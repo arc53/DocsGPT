@@ -4,8 +4,12 @@ import { createRoot, type Root } from 'react-dom/client';
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     // A row's address is part of its buttons' names.
-    t: (key: string, opts?: { address?: string }) =>
-      opts?.address ? `${key} ${opts.address}` : key,
+    t: (key: string, opts?: { address?: string; count?: number }) =>
+      opts?.address
+        ? `${key} ${opts.address}`
+        : opts?.count !== undefined
+          ? `${key}(${opts.count})`
+          : key,
   }),
 }));
 
@@ -316,6 +320,57 @@ describe('SourceConfigModal: read scanned pages and images', () => {
     expect(option.getAttribute('aria-checked')).toBe('false');
     expect(document.body.textContent).toContain(
       'settings.sources.configModal.removeManualChunks',
+    );
+    await act(async () => option.click());
+    await act(async () => button('settings.sources.reingest')!.click());
+    expect(onReingest).toHaveBeenCalledWith(upload, { removeManual: true });
+  });
+
+  it('offers to remove the chunks added by hand only when the source holds some, with how many', async () => {
+    updateSourceConfig.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        success: true,
+        requires_reingest: true,
+        manual_chunks: { total: 0, unattached: 0 },
+      }),
+    });
+    const upload = doc({ type: 'local', config: { parsing: { ocr: 'off' } } });
+    await render(upload, 'paid');
+    await act(async () => ocrSwitch()!.click());
+    await act(async () => button('settings.sources.configModal.save')!.click());
+
+    expect(document.body.textContent).toContain(
+      'settings.sources.configModal.reingestRequired',
+    );
+    expect(document.body.querySelector('#reingest-remove-manual')).toBeNull();
+  });
+
+  it('says how many chunks the option removes and how many no current file holds', async () => {
+    updateSourceConfig.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        success: true,
+        requires_reingest: true,
+        manual_chunks: { total: 4, unattached: 3 },
+      }),
+    });
+    const upload = doc({ type: 'local', config: { parsing: { ocr: 'off' } } });
+    await render(upload, 'paid');
+    await act(async () => ocrSwitch()!.click());
+    await act(async () => button('settings.sources.configModal.save')!.click());
+
+    const option = document.body.querySelector<HTMLButtonElement>(
+      '#reingest-remove-manual',
+    )!;
+    expect(document.body.textContent).toContain(
+      'settings.sources.configModal.removeManualChunksCount(4)',
+    );
+    const hint = document.getElementById(
+      option.getAttribute('aria-describedby')!,
+    );
+    expect(hint?.textContent).toBe(
+      'settings.sources.configModal.removeManualChunksHint(4) settings.sources.configModal.removeManualChunksUnattached(3)',
     );
     await act(async () => option.click());
     await act(async () => button('settings.sources.reingest')!.click());

@@ -29,6 +29,7 @@ import {
   connectionErrorMessage,
 } from '../connectors/connectionErrors';
 import { can } from '../utils/accessUtils';
+import { formatCount } from '../utils/dateTimeUtils';
 import { lastSyncedAt } from './sourceDetails';
 import SourceDetailsFields, {
   type SourceDetails,
@@ -54,6 +55,47 @@ import RetrievalOptions, {
   sourceHasFileLinks,
   sourceReadsFiles,
 } from './components/RetrievalOptions';
+
+/** A source's chunks added by hand: all of them, and those with no file in its tree. */
+interface ManualChunkCounts {
+  total: number;
+  unattached: number;
+}
+
+/** The counts in a config save's answer (`manual_chunks`), or null when it has none. */
+function manualChunkCounts(value: unknown): ManualChunkCounts | null {
+  if (!value || typeof value !== 'object') return null;
+  const { total, unattached } = value as Record<string, unknown>;
+  if (typeof total !== 'number') return null;
+  return {
+    total,
+    unattached: typeof unattached === 'number' ? unattached : 0,
+  };
+}
+
+/**
+ * The line under "Also remove N chunks added by hand": unticked they stay,
+ * and how many of them no current file holds.
+ */
+function removeManualHint(
+  counts: ManualChunkCounts,
+  t: (key: string, options?: Record<string, unknown>) => string,
+): string {
+  const keep = t('settings.sources.configModal.removeManualChunksHint', {
+    count: counts.total,
+  });
+  if (counts.unattached <= 0) return keep;
+  const loose =
+    counts.unattached >= counts.total
+      ? t('settings.sources.configModal.removeManualChunksAllUnattached', {
+          count: counts.total,
+        })
+      : t('settings.sources.configModal.removeManualChunksUnattached', {
+          count: counts.unattached,
+          formatted: formatCount(counts.unattached),
+        });
+  return `${keep} ${loose}`;
+}
 
 interface SourceConfigModalProps {
   modalState: ActiveState;
@@ -164,6 +206,13 @@ export default function SourceConfigModal({
   >(false);
   // The re-ingest also deletes the chunks added by hand (D23); off by default.
   const [removeManual, setRemoveManual] = useState(false);
+  // How many chunks were added by hand, from the save's answer (D23): the
+  // option shows only for a source that holds some. Null: not counted (an
+  // older server, a store that couldn't be read), so the option shows
+  // without a count.
+  const [manualChunks, setManualChunks] = useState<ManualChunkCounts | null>(
+    null,
+  );
 
   useEffect(() => {
     if (modalState === 'ACTIVE') {
@@ -181,6 +230,7 @@ export default function SourceConfigModal({
       setError(null);
       setReingestPrompt(false);
       setRemoveManual(false);
+      setManualChunks(null);
     }
   }, [modalState, document, savedSchedule]);
 
@@ -341,6 +391,7 @@ export default function SourceConfigModal({
         ...patch,
         config: { ...document.config, ...optionsToConfig(options) },
       });
+      setManualChunks(manualChunkCounts(data.manual_chunks));
       if (data.requires_reingest) {
         setReingestPrompt('chunking');
       } else if (data.reingest_for_ocr) {
@@ -463,16 +514,46 @@ export default function SourceConfigModal({
                 )}
               </AlertDescription>
             </Alert>
-            <div className="flex items-center gap-3">
-              <Checkbox
-                id="reingest-remove-manual"
-                checked={removeManual}
-                onCheckedChange={(checked) => setRemoveManual(checked === true)}
-              />
-              <Label htmlFor="reingest-remove-manual">
-                {t('settings.sources.configModal.removeManualChunks')}
-              </Label>
-            </div>
+            {manualChunks === null ? (
+              <div className="flex items-center gap-3">
+                <Checkbox
+                  id="reingest-remove-manual"
+                  checked={removeManual}
+                  onCheckedChange={(checked) =>
+                    setRemoveManual(checked === true)
+                  }
+                />
+                <Label htmlFor="reingest-remove-manual">
+                  {t('settings.sources.configModal.removeManualChunks')}
+                </Label>
+              </div>
+            ) : manualChunks.total > 0 ? (
+              <div className="flex items-start gap-3">
+                <Checkbox
+                  id="reingest-remove-manual"
+                  className="mt-0.5"
+                  checked={removeManual}
+                  onCheckedChange={(checked) =>
+                    setRemoveManual(checked === true)
+                  }
+                  aria-describedby="reingest-remove-manual-hint"
+                />
+                <div className="flex flex-col gap-1">
+                  <Label htmlFor="reingest-remove-manual">
+                    {t('settings.sources.configModal.removeManualChunksCount', {
+                      count: manualChunks.total,
+                      formatted: formatCount(manualChunks.total),
+                    })}
+                  </Label>
+                  <p
+                    id="reingest-remove-manual-hint"
+                    className="text-muted-foreground text-xs"
+                  >
+                    {removeManualHint(manualChunks, t)}
+                  </p>
+                </div>
+              </div>
+            ) : null}
           </div>
         ) : (
           <div className="flex flex-col gap-4">
