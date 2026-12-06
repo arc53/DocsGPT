@@ -437,9 +437,11 @@ export default function TestRetrievalModal({
   const opening = useRef(0);
   // The source the open modal shows, for a save that lands after a reopening.
   const shown = useRef<Doc | null>(null);
-  // Each source's latest save, by the order they started (the modal stays
-  // mounted across openings): an earlier one that lands later is stale.
-  const saves = useRef({ count: 0, latest: new Map<string, number>() });
+  // Numbers saves in the order they started, and keeps each source's latest
+  // one that succeeded (the modal stays mounted across openings): an earlier
+  // one that lands after it is stale; one that lands after a later failed
+  // one is what the server holds.
+  const saves = useRef({ count: 0, applied: new Map<string, number>() });
   // Comparing with retriever order and picking a strictness show what the
   // relevance model changes, so they are offered only where it is on.
   const relevanceAvailable = decision.relevance;
@@ -542,7 +544,6 @@ export default function TestRetrievalModal({
     const savedOpening = opening.current;
     const stillOpen = () => opening.current === savedOpening;
     const save = ++saves.current.count;
-    saves.current.latest.set(sourceId, save);
     setSaving(true);
     setSaveError(null);
     try {
@@ -565,10 +566,11 @@ export default function TestRetrievalModal({
       // The form is the source's now, so the footer goes away; the list
       // entry updates even when another source is open by now. Reopened
       // meanwhile, the same source moves its baseline and keeps the form.
-      // A save the user made after this one is what both keep: which one the
-      // server committed last can't be told here, and the later one is what
-      // the user meant.
-      if (saves.current.latest.get(sourceId) !== save) return;
+      // A save the user made after this one, already applied, is what both
+      // keep: which one the server committed last can't be told here, and
+      // the later one is what the user meant.
+      if ((saves.current.applied.get(sourceId) ?? 0) > save) return;
+      saves.current.applied.set(sourceId, save);
       if (stillOpen()) setSaved(options);
       else if (shown.current?.id === sourceId)
         setSaved(

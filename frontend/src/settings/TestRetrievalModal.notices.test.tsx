@@ -860,4 +860,60 @@ describe('TestRetrievalModal notices', () => {
     expect(onSaved).toHaveBeenCalledTimes(1);
     expect(onSaved.mock.calls[0][0].chunks).toBe(6);
   });
+
+  // The later save failed, so the earlier one is what the server holds.
+  it('keeps an earlier save of the source when the later one fails', async () => {
+    okRun();
+    const finishes: ((value: unknown) => void)[] = [];
+    updateSourceConfig.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finishes.push(resolve);
+        }),
+    );
+    const onSaved = renderWith(doc({ retrieval: { chunks: 4 } }));
+    typeQuery('insurance');
+    setChunks('8');
+    await run();
+    await act(async () => saveButton()!.click());
+
+    act(() => {
+      root.render(
+        <TestRetrievalModal
+          modalState="INACTIVE"
+          setModalState={() => undefined}
+          document={null}
+        />,
+      );
+    });
+    renderWith(doc({ retrieval: { chunks: 4 } }), onSaved);
+    typeQuery('insurance');
+    setChunks('6');
+    await run();
+    await act(async () => saveButton()!.click());
+    expect(finishes).toHaveLength(2);
+
+    await act(async () =>
+      finishes[1]({ ok: false, status: 500, json: async () => ({}) }),
+    );
+    await act(async () =>
+      finishes[0]({ ok: true, json: async () => ({ success: true }) }),
+    );
+
+    // The form keeps 6; the source holds 8, so 6 is still a change.
+    expect(
+      document.body.querySelector<HTMLInputElement>('#retrieval-chunks')!.value,
+    ).toBe('6');
+    expect(footer()).not.toBeNull();
+    expect(onSaved).toHaveBeenCalledTimes(1);
+    expect(onSaved.mock.calls[0][0].chunks).toBe(8);
+    // Reset puts back what the source holds.
+    const reset = Array.from(
+      footer()!.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((b) => b.textContent === 'settings.sources.testRetrieval.reset')!;
+    act(() => reset.click());
+    expect(
+      document.body.querySelector<HTMLInputElement>('#retrieval-chunks')!.value,
+    ).toBe('8');
+  });
 });
