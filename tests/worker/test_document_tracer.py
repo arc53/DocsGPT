@@ -1452,12 +1452,17 @@ class TestFailedFetchesAndHandAddedChunks:
         assert {c["metadata"].get("doc_key") for c in hand} == {SETUP_URL, None}
         # Nor do they make a document, or change one's row.
         assert set(remote_world.rows()) == {SETUP_URL, NOTES_URL}
+        setup_id = str(document_id(SOURCE_ID, SETUP_URL))
+        held = {c["text"]: c["metadata"].get("doc_id") for c in hand}
+        assert held == {
+            "A note added by hand about the setup page.": setup_id, "A note added by hand to no page at all.": None,
+        }
 
         # The page leaves the source: its chunks go, the hand-added one stays with the id it had.
         remote_world.sync("website", _site(NOTES_URL))
         assert set(remote_world.rows()) == {NOTES_URL}
         hand = [c for c in remote_world.store().get_chunks() if c["metadata"].get("chunk_origin") == "manual"]
-        assert len(hand) == 2
+        assert {c["text"]: c["metadata"].get("doc_id") for c in hand} == held
 
 
 # ---------------------------------------------------------------------------
