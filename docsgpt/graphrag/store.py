@@ -1146,6 +1146,7 @@ class GraphStore:
         def _write(conn):
             cursor = conn.cursor()
             node_ids: Dict[str, str] = {}
+            exact_ids: Dict[str, str] = {}
             edges_added = 0
             try:
                 # ``commit()`` can report connection loss *after* the server
@@ -1184,7 +1185,9 @@ class GraphStore:
                         name_embeddings.get(normalized_name),
                     )
                     # A relationship names its endpoint without a type: the
-                    # chunk's first entity of that name is the one it means.
+                    # chunk's first entity spelled that way is the one it
+                    # means, else its first entity of that name's key.
+                    exact_ids.setdefault(str(entity["name"]).strip(), node_id)
                     node_ids.setdefault(normalized_name, node_id)
                     linked.append(node_id)
                     self._link_node_chunk(cursor, source_id, node_id, chunk_id)
@@ -1200,10 +1203,10 @@ class GraphStore:
                 edge_ids: List[str] = []
                 for rel in relationships:
                     src_id = self._resolve_endpoint(
-                        cursor, source_id, rel.get("source"), node_ids, name_embeddings
+                        cursor, source_id, rel.get("source"), node_ids, name_embeddings, exact_ids
                     )
                     dst_id = self._resolve_endpoint(
-                        cursor, source_id, rel.get("target"), node_ids, name_embeddings
+                        cursor, source_id, rel.get("target"), node_ids, name_embeddings, exact_ids
                     )
                     if src_id is None or dst_id is None:
                         continue
@@ -1261,18 +1264,33 @@ class GraphStore:
         name: Any,
         node_ids: Dict[str, str],
         name_embeddings: Dict[str, List[float]],
+        exact_ids: Optional[Dict[str, str]] = None,
     ) -> Optional[str]:
         """Resolve a relationship endpoint to a node id.
 
-        The chunk's own entity of that name first, then the source's node of
-        that name (the most mentioned, when several types share it), else a
-        new untyped node.
+        The chunk's own entity spelled exactly so first (one name can be two
+        entities of different types, D34), then its entity of that name's
+        key, then the source's node of that name (the most mentioned, when
+        several types share it), else a new untyped node.
+
+        Args:
+            cursor: Open cursor; the caller owns the transaction.
+            source_id: The source.
+            name: The endpoint as the relationship names it.
+            node_ids: The chunk's nodes by name key, filled with what is resolved here.
+            name_embeddings: Name embeddings by name key, for a new node.
+            exact_ids: The chunk's entities by their stripped spelling.
+
+        Returns:
+            The node id, or ``None`` for an empty name.
         """
         if name is None:
             return None
         clean = str(name).strip()
         if not clean:
             return None
+        if exact_ids and clean in exact_ids:
+            return exact_ids[clean]
         from docsgpt.graphrag.naming import normalize_entity_name
 
         normalized_name = normalize_entity_name(clean)

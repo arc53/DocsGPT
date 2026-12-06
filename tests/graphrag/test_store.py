@@ -2760,6 +2760,25 @@ class TestGraphEvidenceLive:
         store.delete_chunks(source_id, ["c9"])
         assert store.count_nodes(source_id) == 0
 
+    def test_a_relationship_endpoint_spelled_as_one_of_two_same_named_entities_joins_that_one(
+        self, store, source_id
+    ):
+        """PR #3441 F16: the person Jordan comes first, the relationship names the country JORDAN."""
+        store.apply_chunk(source_id, "c1", [
+            self._entity("Jordan", "person", "A pilot"),
+            self._entity("JORDAN", "country", "A kingdom"),
+            self._entity("Iraq", "country", "A republic"),
+        ], [{"source": "JORDAN", "target": "Iraq", "type": "borders", "description": "d"}], {})
+
+        country = store.get_node_by_normalized(source_id, "jordan", type="country")
+        [relation] = store.relations_for_chunks(source_id, ["c1"])["c1"]
+        assert relation["source"] == "JORDAN"
+        conn = store._get_connection()
+        with conn.cursor() as cursor:
+            cursor.execute("SELECT src_node_id::text FROM graph_edges WHERE source_id = %s;", (source_id,))
+            assert cursor.fetchall() == [(country["id"],)]
+        conn.rollback()
+
     def test_a_chunks_relations_carry_what_that_chunk_asserted(self, store, source_id):
         """PR #3441 F18: c1 said "in 2020" with weight 1; c2 and c3 said "for cash" with weight 5."""
         for chunk_id, description, weight in (("c1", "in 2020", 1.0), ("c2", "for cash", 5.0),
