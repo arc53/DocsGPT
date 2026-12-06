@@ -416,7 +416,7 @@ class TestUploadTracer:
     def test_a_surviving_file_keeps_its_key_when_the_name_it_lost_to_is_removed(
         self, pg_conn, upload_world, task_self,
     ):
-        """Review F13: two promoted attachments sent as notes.md are stored as notes.md and notes-2.md.
+        """Two promoted attachments sent as notes.md are stored as notes.md and notes-2.md.
 
         Removing the first frees the name notes.md; the survivor's unchanged chunks keep ``doc_key``
         notes-2.md, so its catalog row must keep that key too (no chunk may claim a document the

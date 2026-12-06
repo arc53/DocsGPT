@@ -1607,7 +1607,7 @@ class _TextEmbedding:
 @pytest.mark.fresh_db
 @pytest.mark.usefixtures("requires_pgvector")
 class TestSeedVectorsFollowTheText:
-    """A node's or an edge's vector is the embedding of the text it ends up with (PR #3441 F14, F17)."""
+    """A node's or an edge's vector is the embedding of the text it ends up with."""
 
     @pytest.fixture
     def embedding(self, monkeypatch):

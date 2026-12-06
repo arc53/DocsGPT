@@ -848,7 +848,7 @@ class TestReingestThatDiesPartWay:
         assert old["a.md"]["sha256"] == "h-a" and new["docs"]["new"]["c.md"]["sha256"] == "h-c"
 
     def test_a_retry_after_a_replacement_keeps_the_replacing_uploader(self):
-        """Review F26: bob replaces alice's file and the run dies after saving the pending structure.
+        """Bob replaces alice's file and the run dies after saving the pending structure.
 
         The retry finds no old hash (pending) and keeps the old entry's facts, so bob's bytes
         must already be bob's in the pending entry. A re-chunk of unchanged bytes keeps alice.

@@ -295,7 +295,7 @@ class TestManualChunksAndStaleness:
 
 @pytest.mark.unit
 class TestDistinctUpstreamNamesKeepDistinctKeys:
-    """Review F19 / F20: two objects or files the origin keeps apart must not share a ``doc_key``."""
+    """Two objects or files the origin keeps apart must not share a ``doc_key``."""
 
     @pytest.mark.parametrize("one, other", [
         ("reports/a.txt", "/reports/a.txt"),  # S3 keys may begin with "/"

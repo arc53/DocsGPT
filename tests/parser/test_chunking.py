@@ -486,7 +486,7 @@ class TestChunkerHeaderBudgetEdges:
 
 @pytest.mark.unit
 class TestChunkerOverlapWithDuplicatedHeader:
-    """Review F01: the header guard runs before the overlap is reserved."""
+    """The header guard runs before the overlap is reserved."""
 
     def test_header_plus_overlap_leave_room_for_new_text(self):
         """A header of 56% plus the maximum overlap (50%) left a one-token body piece per chunk.

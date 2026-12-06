@@ -2763,7 +2763,7 @@ class TestGraphEvidenceLive:
     def test_a_node_kept_only_by_another_chunks_edge_loses_the_deleted_chunks_description(
         self, store, source_id, embeddings
     ):
-        """PR #3441 F15: c2 relates Acme to Globex without naming Globex as an entity; c1 alone described it."""
+        """Chunk c2 relates Acme to Globex without naming Globex as an entity; c1 alone described it."""
         store.apply_chunk(source_id, "c1", [self._entity("Globex", "organization", "Secret buyer (c1)")], [], {})
         store.apply_chunk(source_id, "c2", [self._entity("Acme", "organization", "A company")],
                           [{"source": "Acme", "target": "Globex", "type": "acquired", "description": "d"}], {})
@@ -2779,7 +2779,7 @@ class TestGraphEvidenceLive:
     def test_a_relationship_endpoint_spelled_as_one_of_two_same_named_entities_joins_that_one(
         self, store, source_id
     ):
-        """PR #3441 F16: the person Jordan comes first, the relationship names the country JORDAN."""
+        """The person Jordan comes first, the relationship names the country JORDAN."""
         store.apply_chunk(source_id, "c1", [
             self._entity("Jordan", "person", "A pilot"),
             self._entity("JORDAN", "country", "A kingdom"),
@@ -2796,7 +2796,7 @@ class TestGraphEvidenceLive:
         conn.rollback()
 
     def test_a_chunks_relations_carry_what_that_chunk_asserted(self, store, source_id):
-        """PR #3441 F18: c1 said "in 2020" with weight 1; c2 and c3 said "for cash" with weight 5."""
+        """Chunk c1 said "in 2020" with weight 1; c2 and c3 said "for cash" with weight 5."""
         for chunk_id, description, weight in (("c1", "in 2020", 1.0), ("c2", "for cash", 5.0),
                                               ("c3", "for cash", 5.0)):
             store.apply_chunk(

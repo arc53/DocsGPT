@@ -66,7 +66,7 @@ class TestOriginalPaths:
         assert paths == {"notes.md": "notes.md", "notes-2.md": "notes-2.md"}
 
     def test_a_kept_file_keeps_its_path_when_the_name_it_lost_to_is_freed(self):
-        """F13: removing ``notes.md`` must not hand its name to ``notes-2.md``, whose chunks keep their key."""
+        """Removing ``notes.md`` must not hand its name to ``notes-2.md``, whose chunks keep their key."""
         names = {"notes.md": "notes.md", "notes-2.md": "notes.md"}
         before = upload_original_paths(["notes.md", "notes-2.md"], None, names)
         assert upload_original_paths(["notes-2.md"], None, names) == {"notes-2.md": "notes.md"}

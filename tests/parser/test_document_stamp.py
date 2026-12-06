@@ -152,7 +152,7 @@ class TestRemote:
         assert plan.updates["b"]["doc_key"] == "s3://bucket/b.txt"
 
     def test_s3_objects_named_apart_by_a_leading_slash_or_space_stay_two_documents(self):
-        """F19: the key after the bucket's ``/`` is the object's own, from its fields or its address."""
+        """The key after the bucket's ``/`` is the object's own, from its fields or its address."""
         plan = plan_stamp(
             SOURCE,
             {"type": "s3"},
@@ -173,7 +173,7 @@ class TestRemote:
         assert plan.updates["b"]["path"] == "/a.txt"
 
     def test_github_files_named_apart_by_a_space_stay_two_documents(self):
-        """F20: a git name's leading space is its own."""
+        """A git name's leading space is its own."""
         plan = plan_stamp(
             SOURCE,
             {"type": "github"},
