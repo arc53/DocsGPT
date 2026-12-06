@@ -90,6 +90,8 @@ class TestChunkMatchesPath:
         # Web and Reddit chunks carry no file_path/key: the tree keys them by title.
         ({"source": "https://docs.docsgpt.cloud/", "title": "Home - DocsGPT"}, "Home - DocsGPT"),
         ({"source": "https://reddit.com/r/x/comments/1", "title": "A post"}, "A post"),
+        # A hand-added chunk tied to a document by its id alone names it by the document's path.
+        ({"path": "guide/a.md", "chunk_origin": "manual"}, "guide/a.md"),
     ])
     def test_matches(self, metadata, path):
         from docsgpt.api.user.sources.chunks import _chunk_matches_path
@@ -823,6 +825,31 @@ class TestGetChunksAddedByHand:
         assert response.status_code == 200
         assert [c["doc_id"] for c in response.json["chunks"]] == ["m2"]
         assert response.json["total"] == 1
+
+    def test_a_chunk_tied_to_a_file_by_its_document_path_alone_is_listed_with_that_file(self, app, pg_conn):
+        """A chunk added with only a document id carries the document's ``path``: it is that file's, not orphaned."""
+        from docsgpt.api.user.sources.chunks import GetChunks
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-get-manual-path"
+        src = SourcesRepository(pg_conn).create(
+            "src", user_id=user, directory_structure={"guide": {"a.md": {"type": "t"}}},
+        )
+        store = MagicMock()
+        store.get_chunks.return_value = [
+            {"doc_id": "m1", "text": "by id", "metadata": {"path": "guide/a.md", "chunk_origin": "manual"}},
+        ]
+
+        def _listed(query):
+            with _patch_db(pg_conn), patch(
+                "docsgpt.api.user.sources.chunks.get_vector_store", return_value=store,
+            ), app.test_request_context(f"/api/get_chunks?id={src['id']}&{query}"):
+                from flask import request
+                request.decoded_token = {"sub": user}
+                return [c["doc_id"] for c in GetChunks().get().json["chunks"]]
+
+        assert _listed("path=guide/a.md") == ["m1"]
+        assert _listed("manual=unattached") == []
 
 
 class TestAddChunk:

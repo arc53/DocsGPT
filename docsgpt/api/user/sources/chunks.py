@@ -163,16 +163,27 @@ def tree_file_paths(structure: Any, prefix: str = "") -> set:
     return paths
 
 
+#: The chunk metadata fields that name the tree file a chunk belongs to (``path`` is the document's, D23).
+_FILE_FIELDS = ("path", "source", "file_path")
+
+
+def _keyed_by_title(metadata: dict) -> bool:
+    """Whether the tree can only know a chunk by its title: a remote ingest's, with no ``file_path`` or ``key``."""
+    source = metadata.get("source") or ""
+    return isinstance(source, str) and "://" in source and not metadata.get("file_path") and not metadata.get("key")
+
+
 def _attached(metadata: dict, tree_paths: set) -> bool:
-    """Whether a chunk names a file the tree still holds (as ``_chunk_matches_path`` matches one)."""
-    for name in ("path", "source", "file_path"):
+    """Whether a chunk names a file the tree still holds, matched as ``_chunk_matches_path`` matches one."""
+    for name in _FILE_FIELDS:
         value = metadata.get(name)
         if not isinstance(value, str) or not value:
             continue
         parts = value.split("/")
         if any("/".join(parts[i:]) in tree_paths for i in range(len(parts))):
             return True
-    return False
+    title = metadata.get("title")
+    return _keyed_by_title(metadata) and isinstance(title, str) and title in tree_paths
 
 
 def unattached_manual_chunks(chunks: List[dict], structure: Any) -> List[dict]:
@@ -337,19 +348,17 @@ def _chunk_matches_path(metadata: dict, path: str) -> bool:
         path: The file's key path in the source's ``directory_structure``.
 
     Returns:
-        True when the chunk's ``source`` or ``file_path`` names that file, or
-        when the worker could only have keyed it by title: a remote ingest
-        (web page, Reddit post) whose chunks carry no ``file_path`` or ``key``
-        (see ``remote_worker``). Sources ingested that way stay browsable
-        without a re-ingest.
+        True when the chunk's document ``path``, ``source`` or ``file_path``
+        names that file, or when the worker could only have keyed it by
+        title: a remote ingest (web page, Reddit post) whose chunks carry no
+        ``file_path`` or ``key`` (see ``remote_worker``). Sources ingested that
+        way stay browsable without a re-ingest.
     """
-    source = metadata.get("source") or ""
-    file_path = metadata.get("file_path") or ""
-    if _path_ends_with(source, path) or _path_ends_with(file_path, path):
-        return True
-    if "://" in source and not file_path and not metadata.get("key"):
-        return metadata.get("title") == path
-    return False
+    for name in _FILE_FIELDS:
+        value = metadata.get(name)
+        if isinstance(value, str) and _path_ends_with(value, path):
+            return True
+    return _keyed_by_title(metadata) and metadata.get("title") == path
 
 
 def _injection_level(p) -> str | None:
