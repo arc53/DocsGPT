@@ -392,11 +392,21 @@ const TreeBrowser: React.FC<TreeBrowserProps> = ({
     setCurrentPath((prev) => [...prev, dirName]);
   }, []);
 
-  const refreshDirectory = useCallback(async () => {
+  // A refresh asked for while one is out (a second chunk delete) reads again
+  // once it lands: the client shares an in-flight GET, so a read of its own
+  // would get the first one's answer, from before the change.
+  const refreshing = useRef<Promise<boolean> | null>(null);
+  const refreshAgain = useRef(false);
+
+  const readDirectory = useCallback(async () => {
     try {
-      const response = await userService.getDirectoryStructure(docId, token);
-      const data = await response.json();
-      if (!mountedRef.current) return false;
+      let data;
+      do {
+        refreshAgain.current = false;
+        const response = await userService.getDirectoryStructure(docId, token);
+        data = await response.json();
+        if (!mountedRef.current) return false;
+      } while (refreshAgain.current);
       if (data && data.directory_structure) {
         setDirectoryStructure(
           prepareStructure(data.directory_structure, variant),
@@ -411,6 +421,18 @@ const TreeBrowser: React.FC<TreeBrowserProps> = ({
       return false;
     }
   }, [docId, token, variant]);
+
+  const refreshDirectory = useCallback((): Promise<boolean> => {
+    if (refreshing.current) {
+      refreshAgain.current = true;
+      return refreshing.current;
+    }
+    const read = readDirectory().finally(() => {
+      refreshing.current = null;
+    });
+    refreshing.current = read;
+    return read;
+  }, [readDirectory]);
 
   const resetPath = useCallback(() => {
     setSelectedFile(null);

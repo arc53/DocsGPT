@@ -923,6 +923,60 @@ describe('TreeBrowser', () => {
     expect(container.querySelector('table')).not.toBeNull();
   });
 
+  // The client shares an in-flight GET, so a refresh asked for while one is
+  // out gets that read's answer, from before the second change.
+  it('a refresh asked for while one is out reads again once it lands', async () => {
+    const controllerRef = newControllerRef();
+    const file = { type: 'md', size_bytes: 1, token_count: 1 };
+    await render(
+      { 'a.md': file, 'b.md': file, 'c.md': file, 'd.md': file },
+      { controllerRef },
+    );
+    const getStructure = vi.mocked(userService.getDirectoryStructure);
+    const original = getStructure.getMockImplementation()!;
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let gate: Promise<void> = held;
+    let pending: Promise<Response> | null = null;
+    getStructure.mockImplementation(() => {
+      if (pending) return pending;
+      // The server's tree when the request goes out.
+      const structure = state.structure;
+      pending = gate
+        .then(() => ({
+          json: async () => ({ directory_structure: structure }),
+        }))
+        .finally(() => {
+          pending = null;
+        }) as Promise<Response>;
+      gate = Promise.resolve();
+      return pending;
+    });
+
+    try {
+      // One delete, its refresh held; a second delete before it lands.
+      state.structure = { 'a.md': file, 'b.md': file, 'c.md': file };
+      let first: Promise<boolean> | undefined;
+      let second: Promise<boolean> | undefined;
+      await act(async () => {
+        first = controllerRef.current!.refreshDirectory();
+      });
+      state.structure = { 'a.md': file, 'b.md': file };
+      await act(async () => {
+        second = controllerRef.current!.refreshDirectory();
+      });
+      await act(async () => {
+        release();
+        await Promise.all([first, second]);
+      });
+      expect(rows()).toEqual(['a.md', 'b.md']);
+    } finally {
+      getStructure.mockImplementation(original);
+    }
+  });
+
   it('a refresh that drops the open folder steps up to the deepest one left', async () => {
     const controllerRef = newControllerRef();
     await render(
