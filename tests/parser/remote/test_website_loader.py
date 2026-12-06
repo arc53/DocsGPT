@@ -96,9 +96,12 @@ class FakeWeb:
         content = body if isinstance(body, bytes) else body.encode()
         sent = more[0] if more else {}
         asked = headers or {}
-        if (sent.get("ETag") and asked.get("If-None-Match") == sent["ETag"]) or (
-            sent.get("Last-Modified") and asked.get("If-Modified-Since") == sent["Last-Modified"]
-        ):
+        if "If-None-Match" in asked:
+            # RFC 9110: with If-None-Match sent, If-Modified-Since is ignored.
+            unchanged = bool(sent.get("ETag")) and asked["If-None-Match"] == sent["ETag"]
+        else:
+            unchanged = bool(sent.get("Last-Modified")) and asked.get("If-Modified-Since") == sent["Last-Modified"]
+        if unchanged:
             # A conditional request for the page as it still is (D22).
             response.status_code = 304
             response.headers.update(sent)
@@ -133,6 +136,39 @@ def web():
 
 def sources(docs):
     return [d.extra_info["source"] for d in docs]
+
+
+class TestConditionalValidators:
+    """A server answers ``If-None-Match`` alone when it is sent: ``If-Modified-Since`` is then ignored (RFC 9110)."""
+
+    LAST_MODIFIED = "Tue, 05 Mar 2024 10:00:00 GMT"
+
+    def test_a_page_whose_etag_changed_is_fetched_again_although_its_date_did_not(self, web):
+        from docsgpt.storage.db.document_identity import url_key
+
+        url = "https://x.io/a"
+        web({url: page("A", "The new text of page A, written out in a full sentence.") + (
+            {"ETag": '"v2"', "Last-Modified": self.LAST_MODIFIED},
+        )})
+        loader = WebsiteLoader()
+        loader.previous = {url_key(url): {"http_etag": '"v1"', "http_last_modified": self.LAST_MODIFIED}}
+
+        docs = loader.load_data({"entries": [{"url": url, "mode": "page"}]})
+
+        assert not loader.not_modified
+        assert len(docs) == 1 and "new text of page A" in docs[0].text
+
+    def test_a_page_whose_etag_still_matches_is_kept_on_its_304(self, web):
+        from docsgpt.storage.db.document_identity import url_key
+
+        url = "https://x.io/a"
+        web({url: page("A") + ({"ETag": '"v1"', "Last-Modified": "Wed, 06 Mar 2024 10:00:00 GMT"},)})
+        loader = WebsiteLoader()
+        loader.previous = {url_key(url): {"http_etag": '"v1"', "http_last_modified": self.LAST_MODIFIED}}
+
+        docs = loader.load_data({"entries": [{"url": url, "mode": "page"}]})
+
+        assert docs == [] and len(loader.not_modified) == 1
 
 
 class TestSiteScope:
