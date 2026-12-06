@@ -341,6 +341,21 @@ class TestCreateView:
 
 
 @pytest.mark.unit
+class TestPageFacts:
+    def test_a_page_without_a_channel_still_names_its_editor(self):
+        """A page last written before edits carried a channel: the listing still says who changed it."""
+        from docsgpt.agents.tools.wiki import _page_facts
+
+        assert _page_facts({"title": "A", "version": 3}, "this user") == ' (title "A", version 3, by this user)'
+
+    def test_a_channel_carries_its_editor_in_brackets(self):
+        from docsgpt.agents.tools.wiki import _page_facts
+
+        assert _page_facts({"updated_via": "human"}, "another person") == " (by human (another person))"
+        assert _page_facts({}) == ""
+
+
+@pytest.mark.unit
 class TestStrReplace:
     def _seed(self, wiki_tool, content):
         wiki_tool.execute_action("wiki_create", path="/p.md", content=content)

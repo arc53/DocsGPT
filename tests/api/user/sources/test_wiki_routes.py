@@ -1232,6 +1232,27 @@ class TestWikiDeletedPages:
         response, _ = _call(app, pg_conn, "u-del-stranger", f"/api/sources/{sid}/wiki/deleted")
         assert response.status_code == 404
 
+    def test_no_token_is_401(self, app, pg_conn):
+        from docsgpt.api.user.sources.routes import WikiDeletedPages
+
+        sid, _ = _wiki_with_page(pg_conn, "u-del-anon")
+        with _patch_db(pg_conn), app.test_request_context(f"/api/sources/{sid}/wiki/deleted"):
+            from flask import request
+
+            request.decoded_token = None
+            response = WikiDeletedPages().get(sid)
+        assert response.status_code == 401
+
+    def test_a_listing_that_fails_is_400_not_an_empty_list(self, app, pg_conn):
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPageRevisionsRepository
+
+        owner = "u-del-fail"
+        sid, _ = _wiki_with_page(pg_conn, owner)
+        with patch.object(WikiPageRevisionsRepository, "list_deleted", side_effect=RuntimeError("down")):
+            response, _ = _call(app, pg_conn, owner, f"/api/sources/{sid}/wiki/deleted")
+        assert response.status_code == 400
+        assert response.json == {"success": False}
+
     def test_another_wikis_deleted_pages_are_not_listed(self, app, pg_conn):
         from docsgpt.storage.db.repositories.wiki_pages import WikiEdit, WikiPagesRepository
 

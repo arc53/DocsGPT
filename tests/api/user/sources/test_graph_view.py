@@ -684,6 +684,34 @@ class TestSourceGraphNode:
         assert node["not_extracted"] == 12
         store.count_unextracted_chunks.assert_called_once_with(sid)
 
+    def test_a_catalog_that_cannot_be_read_keeps_the_chunks_own_titles(self, app, pg_conn):
+        from docsgpt.api.user.sources.routes import SourceGraphNode
+        from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
+
+        user = "u-graph-node-titles-down"
+        sid = _graphrag_source(pg_conn, user)
+        store = MagicMock()
+        store.count_unextracted_chunks.return_value = 0
+        store.get_node_detail.return_value = {
+            "id": "n1", "name": "Ada", "type": "person", "description": None, "degree": 0, "doc_freq": 1,
+            "relationships": [], "relationships_total": 0,
+            "chunks": [{"chunk_id": "5", "text": "body", "metadata": {}, "document_title": "brief.docx",
+                        "location": None, "doc_id": str(uuid.uuid4())}],
+            "chunks_total": 1, "documents_total": 1,
+        }
+
+        with _patch_db(pg_conn), patch(
+            "docsgpt.graphrag.store.GraphStore", return_value=store
+        ), patch.object(
+            SourceDocumentsRepository, "titles", side_effect=RuntimeError("down")
+        ), app.test_request_context(f"/api/sources/{sid}/graph/node/n1"):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            response = SourceGraphNode().get(sid, "n1")
+
+        assert response.status_code == 200
+        assert response.json["node"]["chunks"][0]["document_title"] == "brief.docx"
+
     def test_unknown_node_404(self, app, pg_conn):
         from docsgpt.api.user.sources.routes import SourceGraphNode
 
@@ -841,6 +869,42 @@ class TestSourceGraphChunk:
 
         assert response.status_code == 400
         mock_store.assert_not_called()
+
+    def test_a_source_that_cannot_be_resolved_is_400(self, app, pg_conn):
+        from docsgpt.api.user.sources.routes import SourceGraphChunk
+
+        user = "u-graph-chunk-resolve"
+        sid = _graphrag_source(pg_conn, user)
+
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.sources.routes.load_source", side_effect=RuntimeError("down")
+        ), patch(
+            "docsgpt.graphrag.store.GraphStore"
+        ) as mock_store, app.test_request_context(f"/api/sources/{sid}/graph/chunk/7"):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            response = SourceGraphChunk().get(sid, "7")
+
+        assert response.status_code == 400
+        mock_store.assert_not_called()
+
+    def test_a_graph_store_that_fails_is_400_not_404(self, app, pg_conn):
+        from docsgpt.api.user.sources.routes import SourceGraphChunk
+
+        user = "u-graph-chunk-down"
+        sid = _graphrag_source(pg_conn, user)
+        store = _chunk_store()
+        store.get_chunk_texts.side_effect = RuntimeError("down")
+
+        with _patch_db(pg_conn), patch(
+            "docsgpt.graphrag.store.GraphStore", return_value=store
+        ), app.test_request_context(f"/api/sources/{sid}/graph/chunk/7"):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            response = SourceGraphChunk().get(sid, "7")
+
+        assert response.status_code == 400
+        assert response.json == {"success": False}
 
 
 #: Stored chunk metadata with keys no chunk route may return beside allowlisted ones.

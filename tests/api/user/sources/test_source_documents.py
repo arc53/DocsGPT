@@ -138,12 +138,25 @@ class TestTheRow:
             ("https://user:pass@example.com/a?b=1", "https://example.com/a?b=1"),
             ("javascript:alert(1)", None),
             ("ftp://example.com/x", None),
+            ("HTTPS://example.com:8443/a", "https://example.com:8443/a"),
+            ("https://example.com:99999/a", None),
         ],
     )
     def test_a_link_is_web_only_and_without_credentials(self, app, pg_conn, url, expected):
         sid = _source(pg_conn)
         _catalog(pg_conn, sid, url=url)
         assert _get(app, pg_conn, sid, "?path=Contracts/msa.pdf").json["document"]["url"] == expected
+
+    def test_a_row_without_a_parse_record_has_none(self, app, pg_conn):
+        sid = _source(pg_conn)
+        _catalog(pg_conn, sid, parse=None)
+        assert _get(app, pg_conn, sid, "?path=Contracts/msa.pdf").json["document"]["parse"] is None
+
+    def test_a_catalog_that_cannot_be_read_is_400(self, app, pg_conn):
+        sid = _source(pg_conn)
+        with patch.object(SourceDocumentsRepository, "get_by_path", side_effect=RuntimeError("down")):
+            response = _get(app, pg_conn, sid, "?path=Contracts/msa.pdf")
+        assert response.status_code == 400 and response.json == {"success": False}
 
     def test_a_tree_path_its_row_does_not_spell_is_found_through_its_chunks(self, app, pg_conn):
         """An upload's tree names the stored file; its row names the file as uploaded."""
@@ -249,6 +262,35 @@ class TestTreePathToRow:
         chunks = [
             {"text": "r", "metadata": {"source": "inputs/u/Q3_report.md", "doc_id": root}},
             {"text": "r2", "metadata": {"source": "inputs/u/Q3_report.md", "doc_id": root}},
+        ]
+        assert self._path_of(app, pg_conn, sid, chunks) == "Q3 report.md"
+
+
+    def test_a_nested_file_listed_after_the_file_itself_is_passed_over(self, app, pg_conn):
+        sid = _source(pg_conn)
+        root, nested = self._rows(pg_conn, sid)
+        chunks = [
+            {"text": "r", "metadata": {"source": "Q3_report.md", "path": "Q3 report.md", "doc_id": root}},
+            {"text": "n", "metadata": {"source": "guides/Q3_report.md", "doc_id": nested}},
+        ]
+        assert self._path_of(app, pg_conn, sid, chunks) == "Q3 report.md"
+
+    def test_a_chunk_whose_path_names_the_file_wins_and_other_files_are_ignored(self, app, pg_conn):
+        sid = _source(pg_conn)
+        root, nested = self._rows(pg_conn, sid)
+        chunks = [
+            {"text": "o", "metadata": {"source": "other.md", "doc_id": nested}},
+            {"text": "n", "metadata": {"source": "guides/Q3_report.md", "doc_id": nested}},
+            {"text": "r", "metadata": {"source": "inputs/u/upload.bin", "path": "Q3_report.md", "doc_id": root}},
+        ]
+        assert self._path_of(app, pg_conn, sid, chunks) == "Q3 report.md"
+
+    def test_a_remote_chunk_keyed_by_its_title_wins_over_a_nested_file(self, app, pg_conn):
+        sid = _source(pg_conn)
+        root, nested = self._rows(pg_conn, sid)
+        chunks = [
+            {"text": "n", "metadata": {"source": "guides/Q3_report.md", "doc_id": nested}},
+            {"text": "r", "metadata": {"source": "https://example.com/q3", "title": "Q3_report.md", "doc_id": root}},
         ]
         assert self._path_of(app, pg_conn, sid, chunks) == "Q3 report.md"
 

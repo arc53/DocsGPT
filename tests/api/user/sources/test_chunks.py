@@ -2422,6 +2422,19 @@ class TestChunkByKeyProvenance:
         response, _ = _get_by_key(app, pg_conn, src["id"], "u-prov", store=self._store(self.TEXT))
         assert response.json["indexed_at"] is None
 
+    def test_a_catalog_that_cannot_be_read_gives_no_indexed_time_but_still_the_chunk(self, app, pg_conn):
+        from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
+
+        src = _seed_source(pg_conn, user="u-prov")
+        doc_id, _ = _seed_document(pg_conn, src["id"])
+        with patch.object(SourceDocumentsRepository, "get", side_effect=RuntimeError("down")):
+            response, _ = _get_by_key(
+                app, pg_conn, src["id"], "u-prov", store=self._store(self.TEXT, {"doc_id": str(doc_id)}),
+            )
+        assert response.status_code == 200
+        assert response.json["chunk"]["text"] == self.TEXT
+        assert response.json["indexed_at"] is None
+
     def test_a_document_of_another_source_gives_no_indexed_time(self, app, pg_conn):
         # Chunk metadata is writable through the chunk API: a doc_id in it never reads another source's catalog.
         src = _seed_source(pg_conn, user="u-prov")
