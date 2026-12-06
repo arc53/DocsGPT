@@ -1644,6 +1644,48 @@ class TestGoogleDriveTracer:
         ])
         assert {key: row["id"] for key, row in rows.items()} == ids
 
+    def test_an_unchanged_file_gains_the_listings_facts_without_embedding(self, drive, pg_conn):
+        """Step 9a's note (M06b): facts a listing gives reach a file synced before them, from the listing alone."""
+        from sqlalchemy import text
+
+        from docsgpt.storage.db.document_identity import FACT_FIELDS
+
+        world, tree = drive
+        tree.items["n1"].update(createdTime="2024-01-01T09:00:00.000Z", owners=[{"displayName": "Ada"}])
+        world.ingest()
+        # As a sync before step 9a left the source: no facts on chunks, rows or manifest records.
+        for chunk in world.store.chunks.values():
+            for name in (*FACT_FIELDS, "origin"):
+                chunk["metadata"].pop(name, None)
+        pg_conn.execute(text(
+            "UPDATE source_documents SET media_type = NULL, version = NULL, author = NULL, "
+            "origin_created_at = NULL, origin_modified_at = NULL"
+        ))
+        manifest = SourcesRepository(pg_conn).get_remote_files(SOURCE_ID)
+        for record in manifest["files"].values():
+            record.pop("facts", None)
+        worker._save_source_sync_state(SOURCE_ID, remote_files=manifest)
+        indexed = {key: row["indexed_at"] for key, row in world.rows().items()}
+        embedded = len(world.store.embedded)
+
+        result = world.sync()
+
+        assert len(world.store.embedded) == embedded
+        assert (result.get("files_metadata_updated"), result["files_moved"], result["files_changed"]) == (3, 0, 0)
+        _check_layers(pg_conn, world.store, SOURCE_ID, [
+            Expected("n1", "notes.md", "notes.md", NOTES, url="https://drive/n1", path="Team/notes.md",
+                     facts={"media_type": "text/markdown", "author": "Ada", "version": "1",
+                            "origin_created_at": "2024-01-01T09:00:00+00:00"}),
+            Expected("h1", "Handbook.html", "Getting started", HTML, url="https://drive/h1",
+                     path="Team/Handbook.html", facts={"media_type": "text/html"}),
+            Expected("g1", "guide.md", "guide.md", GUIDE, path="Team/guide.md"),
+        ])
+        # Same revision: the rows keep when they were indexed.
+        assert {key: row["indexed_at"] for key, row in world.rows().items()} == indexed
+        # Nothing left to refresh.
+        again = world.sync()
+        assert again.get("files_metadata_updated", 0) == 0 and len(world.store.embedded) == embedded
+
     def test_a_chunk_added_by_hand_survives_a_sync_and_a_rebuild(self, drive, pg_conn):
         """D23: neither a file-by-file sync of its file nor a full rebuild drops it."""
         world, tree = drive

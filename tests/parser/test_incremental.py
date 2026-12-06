@@ -496,8 +496,31 @@ class TestConnectorRecord:
 
         assert incremental.connector_record(FileEntry(id="page:1", path="P.html", key="c:S:1"), 3) == {
             "path": "P.html", "version": None, "url": None, "tokens": 3, "key": "c:S:1",
+            "facts": incremental.NO_FACTS_TAG,
         }
         assert "key" not in incremental.connector_record(FileEntry(id="f1", path="a.md"))
+
+
+@pytest.mark.unit
+class TestListedFacts:
+    """Step 9a's note (M06b): an unchanged file whose listed facts differ from its record's is refreshed."""
+
+    def test_new_facts_at_the_same_version_are_a_metadata_only_move(self):
+        entry = FileEntry(id="a", path="a.md", version="v1", author="Ada", mime_type="text/markdown")
+        plan = incremental.plan_connector_sync({"a": _record("a.md")}, SelectionListing([entry]), {})
+        assert [(r["path"], e.path) for r, e in plan.moved] == [("a.md", "a.md")]
+        assert incremental.facts_only(*plan.moved[0]) and plan.to_download() == []
+
+    def test_a_record_with_the_listed_facts_is_unchanged(self):
+        entry = FileEntry(id="a", path="a.md", version="v1", author="Ada")
+        plan = incremental.plan_connector_sync(
+            {"a": incremental.connector_record(entry, 5)}, SelectionListing([entry]), {},
+        )
+        assert plan.empty and plan.unchanged == 1
+
+    def test_a_file_listed_with_no_facts_needs_no_refresh_from_an_old_record(self):
+        plan = incremental.plan_connector_sync({"a": _record("a.md")}, SelectionListing([_entry("a", "a.md")]), {})
+        assert plan.empty
 
 
 class _Store:
@@ -781,7 +804,11 @@ class TestSkippedFiles:
 class TestPlanWithSkippedFiles:
     """A file left out as over the token limit is not planned again until something changes."""
 
-    MANIFEST = {"a": _record("a.txt", tokens=60), "b": _record("b.txt", tokens=30)}
+    # Recorded as listed (``connector_record``): the facts a listing gives match, so nothing is refreshed.
+    MANIFEST = {
+        "a": incremental.connector_record(_sized("a", "a.txt"), 60),
+        "b": incremental.connector_record(_sized("b", "b.txt"), 30),
+    }
 
     def _plan(self, entries, skipped, limit=100, manifest=None, complete=True, failed=None, retry_reasons=()):
         listing = SelectionListing(entries=entries, complete=complete)
@@ -890,7 +917,10 @@ class TestPlanWithSkippedFiles:
         assert incremental.stored_skipped_files(manifest) == skipped
 
     def test_no_room_at_all_reads_nothing(self):
-        manifest = {"a": _record("a.txt", tokens=60), "b": _record("b.txt", tokens=40)}
+        manifest = {
+            "a": incremental.connector_record(_sized("a", "a.txt"), 60),
+            "b": incremental.connector_record(_sized("b", "b.txt"), 40),
+        }
         plan = self._plan(
             self._entries(_sized("small", "small.txt", size=20)), {"small": _over("small", "small.txt")},
             manifest=manifest,

@@ -195,6 +195,7 @@ class Relocation:
         """The file's catalog row as the move leaves it; ``None`` when no chunk of it was rewritten."""
         if self.changes is None:
             return None
+        facts = connector_facts(self.entry)
         return DocumentRecord(
             doc_key=self.changes["doc_key"],
             path=self.changes["path"],
@@ -203,4 +204,7 @@ class Relocation:
             url=self.changes["url"],
             upstream_id=self.entry.id,
             fetched_at=fetched_at,
+            # What the listing says about it now (a row from before its facts gains them, M06b).
+            **{name: facts.get(name) for name in
+               ("media_type", "version", "origin_created_at", "origin_modified_at", "author")},
         )

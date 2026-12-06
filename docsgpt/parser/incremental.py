@@ -516,13 +516,42 @@ def stored_failed_files(remote_data: Any, manifest: Any) -> Dict[str, "FailedFil
     return load_failed_files(remote_data.get("failed_files") if isinstance(remote_data, dict) else None)
 
 
+def _facts_hash(facts: Dict[str, Any]) -> str:
+    payload = json.dumps(facts, sort_keys=True, default=str)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def connector_facts_tag(entry: FileEntry) -> str:
+    """A 16-hex hash of the facts a listing gives about a file (``connector_facts``, M04).
+
+    Kept on the file's manifest record (``facts``): a later listing whose
+    facts hash differently, the file's version unchanged, has its chunks'
+    metadata and its row refreshed from the listing alone (M06b). A record
+    from before the hash counts as holding none (:data:`NO_FACTS_TAG`), so a
+    file listed with facts gains them once. The id and the version, which
+    the record keeps already, are left out.
+    """
+    from docsgpt.parser.connector_documents import connector_facts
+
+    facts = {k: v for k, v in connector_facts(entry).items() if k not in ("upstream_id", "version")}
+    return _facts_hash(facts)
+
+
+#: The facts tag of a file listed with no facts beyond its id and version.
+NO_FACTS_TAG = _facts_hash({})
+
+
 def connector_record(entry: FileEntry, tokens: int = 0) -> Dict[str, Any]:
     """A connector manifest's record of one indexed file.
 
     A file whose document key is not its id (``FileEntry.key``) keeps the key,
     so a file no longer listed can still be named in the document catalog.
+    ``facts`` is :func:`connector_facts_tag`.
     """
-    record = {"path": entry.path, "version": entry.version, "url": entry.url, "tokens": int(tokens or 0)}
+    record = {
+        "path": entry.path, "version": entry.version, "url": entry.url, "tokens": int(tokens or 0),
+        "facts": connector_facts_tag(entry),
+    }
     if entry.key:
         record["key"] = entry.key
     return record
@@ -580,8 +609,8 @@ class ConnectorPlan:
         added: Files the index doesn't hold (new ones, and failed ones being retried).
         changed: ``(old record, entry)`` for files whose version moved on.
         moved: ``(old record, entry)`` for files at a new path, or with a new
-            link, at the same version: their chunks' metadata is rewritten,
-            nothing is downloaded or embedded.
+            link or new listed facts, at the same version: their chunks'
+            metadata is rewritten, nothing is downloaded or embedded.
         removed: ``(id, old record)`` for files no longer in the selection.
         unchanged: How many files need nothing.
         retrying: Ids in ``added`` that failed before.
@@ -707,9 +736,23 @@ def _over_limit_due(
     return due
 
 
-def _relocated(record: Dict[str, Any], entry: FileEntry) -> bool:
-    """Whether a file the index holds at this version is now listed at another path or with another link."""
-    return record.get("path") != entry.path or record.get("url") != entry.url
+def _relocated(record: Dict[str, Any], entry: FileEntry, facts: bool = True) -> bool:
+    """Whether a file the index holds at this version is now listed at another path, link or facts.
+
+    New facts alone (``connector_facts_tag``; a record without one predates
+    them) take the same metadata-only path as a move (M06b). Not with
+    ``facts`` off: a listing of a newer version the index doesn't hold
+    describes that version, not the indexed one.
+    """
+    return (
+        record.get("path") != entry.path or record.get("url") != entry.url
+        or (facts and record.get("facts", NO_FACTS_TAG) != connector_facts_tag(entry))
+    )
+
+
+def facts_only(record: Dict[str, Any], entry: FileEntry) -> bool:
+    """Whether a planned move changes only the file's listed facts, not where it is nor its link."""
+    return record.get("path") == entry.path and record.get("url") == entry.url
 
 
 def plan_connector_sync(
@@ -817,7 +860,8 @@ def plan_connector_sync(
             # Left out on purpose, and the reason still holds: not downloaded,
             # not read. The index keeps what it has of the file.
             plan.skipped[entry.id] = replace(skip, path=entry.path)
-            if record is not None and _relocated(record, entry):
+            # Its listed facts are the index's only when the index holds this version.
+            if record is not None and _relocated(record, entry, facts=record.get("version") == entry.version):
                 plan.moved.append((record, entry))
             else:
                 plan.unchanged += 1
@@ -833,8 +877,8 @@ def plan_connector_sync(
         version = record.get("version")
         if entry.id in contested or version is None or version != entry.version or entry.version is None:
             if stuck:
-                # The new version failed for good; the index keeps the old one.
-                if _relocated(record, entry) and version is not None:
+                # The new version failed for good; the index keeps the old one (and its facts).
+                if _relocated(record, entry, facts=False) and version is not None:
                     plan.moved.append((record, entry))
                 else:
                     plan.unchanged += 1

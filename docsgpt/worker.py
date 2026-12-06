@@ -8484,6 +8484,7 @@ def _apply_connector_plan(
     for record, entry in plan.moved:
         new_manifest[entry.id] = {
             **record, "path": entry.path, "url": entry.url, **({"key": entry.key} if entry.key else {}),
+            "facts": incremental.connector_facts_tag(entry),
         }
     for entry in to_download:
         if entry.id in read:
@@ -8561,10 +8562,13 @@ def _apply_connector_plan(
     ocr_state = _ocr_skipped_state(new_skipped)
     _save_ocr_skipped(source_id, user, ocr_state, actor_id)
 
+    # A file whose listed facts alone changed (or predate the facts) is a metadata update, not a move.
+    refreshed = sum(1 for record, entry in plan.moved if incremental.facts_only(record, entry))
     counts = {
         "files_added": sum(1 for entry in plan.added if entry.id in read),
         "files_changed": len(changed_read),
-        "files_moved": len(plan.moved),
+        "files_moved": len(plan.moved) - refreshed,
+        **({"files_metadata_updated": refreshed} if refreshed else {}),
         "files_removed": len(plan.removed),
         "files_failed": len(new_failed),
         "files_deferred": len(deferred) + plan.deferred,
