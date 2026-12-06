@@ -918,13 +918,16 @@ class UpdateChunk(Resource):
                 ),
                 "metadata": fields.Raw(
                     required=False,
-                    description="Updated metadata associated with the chunk",
+                    description="Metadata to change: only ``title`` (text or null) is applied, other keys are "
+                    "ignored",
                 ),
             },
         )
     )
     @api.doc(
-        description="Updates an existing chunk in the document." + _BUSY_NOTE + _MODEL_NOTE,
+        description="Updates an existing chunk in the document. A changed text drops the chunk's location in the "
+        "old text (``loc``, ``char_start``, ``char_end``); its ``ordinal`` stays. 400 when ``metadata`` is not an "
+        "object or its ``title`` is not text." + _BUSY_NOTE + _MODEL_NOTE,
     )
     def put(self):
         decoded_token = request.decoded_token
@@ -941,11 +944,6 @@ class UpdateChunk(Resource):
         text = data.get("text")
         metadata = data.get("metadata")
 
-        if text is not None:
-            token_count = num_tokens_from_string(text)
-            if metadata is None:
-                metadata = {}
-            metadata["token_count"] = token_count
         try:
             doc = _resolve_source(doc_id, user, "edit")
         except AccessDenied as err:
@@ -966,8 +964,34 @@ class UpdateChunk(Resource):
             return make_response(jsonify({"success": False}), 500)
 
 
-#: Metadata keys an edit never changes: the chunk's origin and its document identity.
-_EDIT_KEEPS = frozenset({CHUNK_ORIGIN_FIELD, "doc_id", "doc_key"})
+#: The metadata an edit may change: the chunk's title, the name answers cite it by. Everything else is the
+#: ingest's (its document's identity and facts, its place in the document) or the add route's (whether it
+#: was added by hand, D23); other keys an edit sends are ignored.
+EDITABLE_CHUNK_METADATA = frozenset({"title"})
+#: The chunk's place in the text it was cut from (M05). A text edit drops them: they would point into the old
+#: text. ``ordinal`` stays, so the chunk keeps its place in its document.
+_TEXT_POSITION_FIELDS = ("loc", "char_start", "char_end")
+
+
+def _metadata_edit(metadata: Any) -> Optional[Dict[str, Any]]:
+    """The part of an edit's ``metadata`` that is applied (:data:`EDITABLE_CHUNK_METADATA`).
+
+    Args:
+        metadata: What the caller sent; ``None`` for none.
+
+    Returns:
+        dict | None: The fields to merge, or ``None`` when the edit can't be applied: metadata that is not an
+        object, or a title that is neither text nor null.
+    """
+    if metadata is None:
+        return {}
+    if not isinstance(metadata, dict):
+        return None
+    edit = {key: value for key, value in metadata.items() if key in EDITABLE_CHUNK_METADATA}
+    title = edit.get("title")
+    if title is not None and not isinstance(title, str):
+        return None
+    return edit
 
 
 def _update_chunk(
@@ -978,17 +1002,25 @@ def _update_chunk(
     A changed text on a graph source has the chunk's graph extracted again
     (``_reextract_graph_chunk``).
 
+    Only :data:`EDITABLE_CHUNK_METADATA` is merged from ``metadata``. A
+    changed text drops the chunk's place in the old text
+    (``loc``, ``char_start``, ``char_end``).
+
     Args:
         doc: The source row.
         chunk_id: The chunk.
         text: Its new text, or ``None`` to keep it.
-        metadata: Fields merged into its metadata, or ``None``.
+        metadata: Fields to merge into its metadata, or ``None``.
         actor_id: Who made the edit; the re-extraction bills them.
 
     Returns:
         Response: 200 with the chunk's (possibly new) id, 404 when it is
-        gone, 400 for metadata the store refuses, 500 when the store fails.
+        gone, 400 for metadata that can't be applied or the store refuses,
+        500 when the store fails.
     """
+    edit = _metadata_edit(metadata)
+    if edit is None:
+        return make_response(jsonify({"error": "Invalid metadata"}), 400)
     original_chunk_id = chunk_id
     pending_remaps = _resume_pending_graph_remaps(doc)
     chunk_id = _resolve_remapped_id(chunk_id, pending_remaps)
@@ -1000,17 +1032,13 @@ def _update_chunk(
         return make_response(jsonify({"error": "Chunk not found"}), 404)
     new_text = text if text is not None else existing_chunk["text"]
 
-    if metadata is not None:
-        new_metadata = existing_chunk["metadata"].copy()
-        # Whether the chunk was added by hand is the add route's to say (D23), and which document it belongs to
-        # the catalog's: never an edit's.
-        new_metadata.update({key: value for key, value in metadata.items() if key not in _EDIT_KEEPS})
-    else:
-        new_metadata = existing_chunk["metadata"].copy()
+    new_metadata = {**(existing_chunk.get("metadata") or {}), **edit}
     text_changed = text is not None and text != existing_chunk.get("text")
     if text is not None:
         new_metadata["token_count"] = num_tokens_from_string(new_text)
     if text_changed:
+        for field in _TEXT_POSITION_FIELDS:
+            new_metadata.pop(field, None)
         # Invalidate the original parent group even if this edit also changes
         # or removes parent_text in the supplied metadata.
         parent_text = (existing_chunk.get("metadata") or {}).get("parent_text")

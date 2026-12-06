@@ -981,6 +981,82 @@ class TestGetChunksOrder:
         assert [c["doc_id"] for c in chunks] == ["c2", "c3"]
 
 
+class TestUpdateChunkWritableMetadata:
+    def _put(self, app, pg_conn, user, held, body):
+        from docsgpt.api.user.sources.chunks import UpdateChunk
+
+        src = _seed_source(pg_conn, user=user)
+        store = MagicMock()
+        store.get_chunks.return_value = [{"doc_id": "c1", "text": "old text", "metadata": dict(held)}]
+        store.update_chunk.return_value = "c1"
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.sources.chunks.get_vector_store", return_value=store,
+        ), app.test_request_context(
+            "/api/update_chunk", method="PUT", json={"id": str(src["id"]), "chunk_id": "c1", **body},
+        ):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            response = UpdateChunk().put()
+        return response, store
+
+    HELD = {
+        "title": "T",
+        "loc": {"page_start": 3},
+        "char_start": 10,
+        "char_end": 40,
+        "ordinal": 7,
+        "author": "Upstream",
+        "url": "https://example.com/a",
+        "origin_modified_at": "2026-01-01",
+    }
+
+    def test_an_edit_changes_the_title_and_nothing_else(self, app, pg_conn):
+        forged = {
+            "title": "New",
+            "loc": {"page_start": 99},
+            "ordinal": 0,
+            "author": "Someone",
+            "url": "javascript:alert(1)",
+            "origin_modified_at": "1999-01-01",
+            "extra": "x",
+        }
+        response, store = self._put(app, pg_conn, "u-upd-title", self.HELD, {"metadata": forged})
+
+        assert response.status_code == 200
+        written = store.update_chunk.call_args.args[2]
+        assert written == {**self.HELD, "title": "New"}
+
+    def test_a_text_edit_drops_the_chunks_place_in_the_old_text(self, app, pg_conn):
+        response, store = self._put(app, pg_conn, "u-upd-text", self.HELD, {"text": "new text"})
+
+        assert response.status_code == 200
+        written = store.update_chunk.call_args.args[2]
+        assert not {"loc", "char_start", "char_end"} & set(written)
+        assert written["ordinal"] == 7 and written["author"] == "Upstream" and written["title"] == "T"
+
+    def test_the_same_text_keeps_its_place(self, app, pg_conn):
+        response, store = self._put(
+            app, pg_conn, "u-upd-same", self.HELD, {"text": "old text", "metadata": {"title": "New"}},
+        )
+
+        assert response.status_code == 200
+        written = store.update_chunk.call_args.args[2]
+        assert written["loc"] == {"page_start": 3} and (written["char_start"], written["char_end"]) == (10, 40)
+
+    @pytest.mark.parametrize("title", [42, ["a"], {"x": 1}])
+    def test_a_title_that_is_not_text_is_refused(self, app, pg_conn, title):
+        response, store = self._put(app, pg_conn, "u-upd-bad-title", self.HELD, {"metadata": {"title": title}})
+
+        assert response.status_code == 400
+        store.update_chunk.assert_not_called()
+
+    def test_metadata_that_is_not_an_object_is_refused(self, app, pg_conn):
+        response, store = self._put(app, pg_conn, "u-upd-bad-meta", self.HELD, {"metadata": ["title"]})
+
+        assert response.status_code == 400
+        store.update_chunk.assert_not_called()
+
+
 class TestAddChunk:
     def test_returns_401_unauthenticated(self, app):
         from docsgpt.api.user.sources.chunks import AddChunk
