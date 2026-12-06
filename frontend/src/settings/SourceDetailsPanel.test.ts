@@ -1,7 +1,11 @@
 import type { TFunction } from 'i18next';
 
 import type { Doc } from '../models/misc';
-import { shortModelName, sourceKindLine } from './SourceDetailsPanel';
+import {
+  indexedTextValue,
+  shortModelName,
+  sourceKindLine,
+} from './SourceDetailsPanel';
 
 const t = ((key: string, opts?: Record<string, unknown>) =>
   opts && 'formatted' in opts
@@ -38,6 +42,13 @@ describe('SourceDetailsPanel helpers', () => {
         { name: "Lena's Drive" },
       ),
     ).toBe("Google Drive · Lena's Drive · 7 files");
+  });
+
+  it('says the indexed text size, zero included; a dash while unknown', () => {
+    expect(indexedTextValue(0)).toBe('0 Bytes');
+    expect(indexedTextValue(2048)).toBe('2 KB');
+    expect(indexedTextValue(null)).toBe('—');
+    expect(indexedTextValue(undefined)).toBe('—');
   });
 
   it('shortens a model to its last segment', () => {
