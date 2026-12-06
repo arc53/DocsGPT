@@ -528,10 +528,17 @@ class AnydocParser(BaseParser):
         return result
 
     def _record_fallback_metadata(self, path: Path, fallback: BaseParser) -> None:
-        """Keep what the fallback parser reported for ``path``: OCR pages and API usage, page count, layout."""
+        """Keep what the fallback parser reported for ``path``: OCR pages and API usage, page count, layout.
+
+        The engine it names wins over ``last_engine``: a fallback that handed
+        the file on again (docling's spreadsheet gate to pandas) names the
+        parser that read it there.
+        """
         try:
             fallback_metadata = dict(fallback.get_file_metadata(path) or {})
         except Exception:  # noqa: BLE001 - metadata must never fail a parse
             return
-        fallback_metadata.pop("parse_engine", None)
+        reported = fallback_metadata.pop("parse_engine", None)
+        if isinstance(reported, str) and reported.strip():
+            self.last_engine = reported.strip()
         self._last_fallback_metadata = (path, fallback_metadata)

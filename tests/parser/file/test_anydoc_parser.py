@@ -648,6 +648,33 @@ def test_resource_limit_on_a_spreadsheet_delegates_to_the_tabular_fallback(tmp_p
     assert parser.last_engine == "_RecordingFallback"
 
 
+def test_a_spreadsheet_the_fallback_hands_on_keeps_the_engine_that_read_it(tmp_path, monkeypatch):
+    """docling hands an oversized workbook to pandas; the record names pandas, not docling."""
+    from docsgpt.parser.parse_record import build_parse_record
+
+    fake = _fake_anydoc(monkeypatch, None)
+
+    def _refuse(path):
+        raise fake.ResourceLimitError("resource limit exceeded (max_xml_nodes): 2000000")
+
+    class DoclingXLSXParser(_RecordingFallback):
+        """Reports the parser it delegated to, and keeps no ``last_engine`` of its own."""
+
+        def get_file_metadata(self, file):
+            return {"parse_engine": "ExcelParser"}
+
+    fake.to_markdown = _refuse
+    parser = AnydocParser(fallback_parser=DoclingXLSXParser())
+    path = tmp_path / "big.xlsx"
+    path.write_bytes(b"PK")
+
+    parser.parse_file(path)
+
+    assert parser.last_engine == "ExcelParser"
+    assert parser.get_file_metadata(path)["parse_engine"] == "ExcelParser"
+    assert build_parse_record(parser, parser.get_file_metadata(path))["engine"] == "pandas"
+
+
 def test_resource_limit_on_a_spreadsheet_without_fallback_is_terminal(tmp_path, monkeypatch):
     fake = _fake_anydoc(monkeypatch, None)
 
