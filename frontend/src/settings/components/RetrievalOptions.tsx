@@ -619,8 +619,12 @@ type RetrievalOptionsProps = {
   // deployment (see `SourceOcrMode`), for a source that reads files.
   // `off`, the default, leaves it out: there is nothing to switch.
   sourceOcr?: SourceOcrMode;
+  // A row that replaces the Relevance group's mode and strictness rows, so
+  // the relevance pick shows once (the retrieval tester's picker, which
+  // re-runs the test on a pick). Shown only with the decision model on.
+  relevancePicker?: ReactNode;
   // Rows the caller adds at the end of the body, inside the disclosure (the
-  // retrieval tester's relevance pick and comparison switch).
+  // retrieval tester's comparison switch).
   children?: ReactNode;
 };
 
@@ -647,6 +651,7 @@ export default function RetrievalOptions({
   variant = 'default',
   linksAvailable = false,
   sourceOcr = 'off',
+  relevancePicker,
   children,
 }: RetrievalOptionsProps) {
   const { t } = useTranslation();
@@ -769,78 +774,82 @@ export default function RetrievalOptions({
     <div className="flex flex-col gap-3">
       <GroupHeader title={tr('relevance.title')} tag={tag('relevance.tag')} />
       <SettingRows>
-        <SettingRow
-          label={tr('relevance.mode')}
-          htmlFor="retrieval-relevance-mode"
-          description={tr('relevance.modeHint')}
-          alignStart
-        >
-          <Select
-            value={reranker.mode}
-            disabled={disabled}
-            onValueChange={(v) => {
-              const mode = v as RelevanceMode;
-              setReranker({
-                mode,
-                ...(mode === 'filter' && !(reranker.min_relevance > 0)
-                  ? { min_relevance: DEFAULT_MIN_RELEVANCE }
-                  : {}),
-              });
-            }}
-          >
-            <SelectTrigger
-              id="retrieval-relevance-mode"
-              className="w-52"
-              size="field"
+        {relevancePicker ?? (
+          <>
+            <SettingRow
+              label={tr('relevance.mode')}
+              htmlFor="retrieval-relevance-mode"
+              description={tr('relevance.modeHint')}
+              alignStart
             >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {(['off', 'reorder', 'filter'] as const).map((mode) => (
-                <SelectItem key={mode} value={mode}>
-                  {tr(`relevance.modes.${mode}`)}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </SettingRow>
+              <Select
+                value={reranker.mode}
+                disabled={disabled}
+                onValueChange={(v) => {
+                  const mode = v as RelevanceMode;
+                  setReranker({
+                    mode,
+                    ...(mode === 'filter' && !(reranker.min_relevance > 0)
+                      ? { min_relevance: DEFAULT_MIN_RELEVANCE }
+                      : {}),
+                  });
+                }}
+              >
+                <SelectTrigger
+                  id="retrieval-relevance-mode"
+                  className="w-52"
+                  size="field"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {(['off', 'reorder', 'filter'] as const).map((mode) => (
+                    <SelectItem key={mode} value={mode}>
+                      {tr(`relevance.modes.${mode}`)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </SettingRow>
 
-        {filtering && (
-          <SettingRow
-            label={tr('relevance.strictness')}
-            htmlFor="retrieval-relevance-strictness"
-            description={tr('relevance.strictnessHint')}
-            alignStart
-            stack
-          >
-            <ToggleGroup
-              id="retrieval-relevance-strictness"
-              type="single"
-              value={strictness}
-              disabled={disabled}
-              aria-label={tr('relevance.strictness')}
-              onValueChange={(v) =>
-                v &&
-                v !== 'custom' &&
-                setReranker({
-                  min_relevance: RELEVANCE_PRESETS[v as RelevancePreset],
-                })
-              }
-            >
-              {PRESET_KEYS.map((key) => (
-                <ToggleGroupItem key={key} value={key}>
-                  {tr(`relevance.presets.${key}`)}
-                </ToggleGroupItem>
-              ))}
-              {strictness === 'custom' && (
-                <ToggleGroupItem value="custom">
-                  {tr('relevance.presets.custom', {
-                    value: reranker.min_relevance,
-                  })}
-                </ToggleGroupItem>
-              )}
-            </ToggleGroup>
-          </SettingRow>
+            {filtering && (
+              <SettingRow
+                label={tr('relevance.strictness')}
+                htmlFor="retrieval-relevance-strictness"
+                description={tr('relevance.strictnessHint')}
+                alignStart
+                stack
+              >
+                <ToggleGroup
+                  id="retrieval-relevance-strictness"
+                  type="single"
+                  value={strictness}
+                  disabled={disabled}
+                  aria-label={tr('relevance.strictness')}
+                  onValueChange={(v) =>
+                    v &&
+                    v !== 'custom' &&
+                    setReranker({
+                      min_relevance: RELEVANCE_PRESETS[v as RelevancePreset],
+                    })
+                  }
+                >
+                  {PRESET_KEYS.map((key) => (
+                    <ToggleGroupItem key={key} value={key}>
+                      {tr(`relevance.presets.${key}`)}
+                    </ToggleGroupItem>
+                  ))}
+                  {strictness === 'custom' && (
+                    <ToggleGroupItem value="custom">
+                      {tr('relevance.presets.custom', {
+                        value: reranker.min_relevance,
+                      })}
+                    </ToggleGroupItem>
+                  )}
+                </ToggleGroup>
+              </SettingRow>
+            )}
+          </>
         )}
       </SettingRows>
     </div>

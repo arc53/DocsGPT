@@ -659,9 +659,8 @@ export default function TestRetrievalModal({
           storeCapabilities={storeCapabilities}
           availableModels={availableModels}
           decision={decision}
-        >
-          {relevanceAvailable && (
-            <SettingRows>
+          relevancePicker={
+            relevanceAvailable ? (
               <SettingRow
                 label={tr('strictness')}
                 htmlFor="test-retrieval-strictness"
@@ -702,6 +701,11 @@ export default function TestRetrievalModal({
                   )}
                 </ToggleGroup>
               </SettingRow>
+            ) : undefined
+          }
+        >
+          {relevanceAvailable && (
+            <SettingRows>
               <SettingRow
                 label={tr('compare')}
                 htmlFor="test-retrieval-compare"

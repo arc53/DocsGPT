@@ -374,11 +374,41 @@ describe('TestRetrievalModal notices', () => {
     });
   });
 
+  // The tester's picker stands in for the Relevance group's mode select and
+  // strictness row, so the relevance pick shows once, in either reranker mode.
+  it('shows one relevance strictness control, whatever the saved mode', () => {
+    const strictnessGroups = () =>
+      document.body.querySelectorAll('[data-slot="toggle-group"]');
+    for (const config of [
+      undefined,
+      {
+        retrieval: { reranker: { type: 'decision', min_relevance: 0.3 } },
+      } as Doc['config'],
+    ]) {
+      renderWith(doc(config));
+      expect(strictnessGroups()).toHaveLength(1);
+      expect(
+        document.body.querySelector('#test-retrieval-strictness'),
+      ).not.toBeNull();
+      expect(
+        document.body.querySelector('#retrieval-relevance-strictness'),
+      ).toBeNull();
+      expect(
+        document.body.querySelector('#retrieval-relevance-mode'),
+      ).toBeNull();
+    }
+  });
+
   it('offers no strictness picker while the model is off', () => {
-    render(doc(undefined));
+    render(
+      doc({
+        retrieval: { reranker: { type: 'decision', min_relevance: 0.3 } },
+      } as Doc['config']),
+    );
     expect(
       document.body.querySelector('[data-slot="toggle-group-item"]'),
     ).toBeNull();
+    expect(document.body.querySelector('#retrieval-relevance-mode')).toBeNull();
   });
 
   const footer = () =>
