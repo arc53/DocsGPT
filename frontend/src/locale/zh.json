@@ -4514,7 +4514,7 @@
       "addNew": "添加新文档",
       "addSource": "添加知识",
       "addedByHand": "手动添加",
-      "addedByHandHint": "所属文件已删除的块",
+      "addedByHandHint": "不属于任何现有文件的块",
       "allKnowledge": "全部知识",
       "chunkCount_one": "{{formatted}} 个文本块",
       "chunkCount_other": "{{formatted}} 个文本块",

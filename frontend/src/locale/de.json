@@ -4560,7 +4560,7 @@
       "addNew": "Neu hinzufügen",
       "addSource": "Wissen hinzufügen",
       "addedByHand": "Von Hand hinzugefügt",
-      "addedByHandHint": "Chunks, deren Datei entfernt wurde",
+      "addedByHandHint": "Chunks, die zu keiner aktuellen Datei gehören",
       "allKnowledge": "Gesamtes Wissen",
       "chunkCount_one": "{{formatted}} Chunk",
       "chunkCount_other": "{{formatted}} Chunks",

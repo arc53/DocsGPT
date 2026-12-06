@@ -4725,7 +4725,7 @@
       "addNew": "Agregar Nuevo",
       "addSource": "Añadir conocimiento",
       "addedByHand": "Agregado a mano",
-      "addedByHandHint": "Fragmentos cuyo archivo ya no está",
+      "addedByHandHint": "Fragmentos que no pertenecen a ningún archivo actual",
       "allKnowledge": "Todo el conocimiento",
       "chunkCount_many": "{{formatted}} fragmentos",
       "chunkCount_one": "{{formatted}} fragmento",

@@ -4581,7 +4581,7 @@
       "addNew": "Add New",
       "addSource": "Add knowledge",
       "addedByHand": "Added by hand",
-      "addedByHandHint": "Chunks whose file is gone",
+      "addedByHandHint": "Chunks not tied to a current file",
       "allKnowledge": "All knowledge",
       "chunkCount_one": "{{formatted}} chunk",
       "chunkCount_other": "{{formatted}} chunks",

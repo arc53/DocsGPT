@@ -4890,7 +4890,7 @@
       "addNew": "добавить новый",
       "addSource": "Добавить знания",
       "addedByHand": "Добавлено вручную",
-      "addedByHandHint": "Фрагменты, файл которых удалён",
+      "addedByHandHint": "Фрагменты, не относящиеся ни к одному текущему файлу",
       "allKnowledge": "Все знания",
       "chunkCount_few": "{{formatted}} фрагмента",
       "chunkCount_many": "{{formatted}} фрагментов",

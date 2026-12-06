@@ -4517,7 +4517,7 @@
       "addNew": "新規追加",
       "addSource": "ナレッジを追加",
       "addedByHand": "手動で追加",
-      "addedByHandHint": "ファイルが削除されたチャンク",
+      "addedByHandHint": "現在のファイルに属さないチャンク",
       "allKnowledge": "すべてのナレッジ",
       "chunkCount_one": "{{formatted}} 件のチャンク",
       "chunkCount_other": "{{formatted}} 件のチャンク",

@@ -4517,7 +4517,7 @@
       "addNew": "新增文件",
       "addSource": "新增知識",
       "addedByHand": "手動新增",
-      "addedByHandHint": "所屬檔案已刪除的區塊",
+      "addedByHandHint": "不屬於任何現有檔案的區塊",
       "allKnowledge": "所有知識",
       "chunkCount_one": "{{formatted}} 個文本塊",
       "chunkCount_other": "{{formatted}} 個文本塊",

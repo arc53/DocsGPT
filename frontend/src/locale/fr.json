@@ -4725,7 +4725,7 @@
       "addNew": "Ajouter",
       "addSource": "Ajouter des connaissances",
       "addedByHand": "Ajouté à la main",
-      "addedByHandHint": "Fragments dont le fichier a disparu",
+      "addedByHandHint": "Fragments qui ne sont rattachés à aucun fichier actuel",
       "allKnowledge": "Toutes les connaissances",
       "chunkCount_many": "{{formatted}} fragments",
       "chunkCount_one": "{{formatted}} fragment",
