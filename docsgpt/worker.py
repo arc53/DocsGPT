@@ -10339,8 +10339,9 @@ def _replace_web_page(store: Any, chunker: Any, doc: Document, path: str, old_ur
 
     Returns:
         ``{"key", "path", "leaf", "old_url", "requested_urls", "old_ids",
-        "new_ids", "documents"}``: the tree change for the page, the chunks it
-        replaces and the ones it added, and its catalog row.
+        "new_ids", "documents", "record"}``: the tree change for the page, the
+        chunks it replaces and the ones it added, its catalog row, and its
+        sync manifest record (``None`` when it stored no chunk).
 
     Raises:
         Exception: Whatever adding the chunks raised; none of them stay.
@@ -10378,6 +10379,14 @@ def _replace_web_page(store: Any, chunker: Any, doc: Document, path: str, old_ur
         content_hashes, fetched_at=datetime.datetime.fromisoformat(fetched_at),
     )
     new_ids = [chunk_id for chunk_id in added if chunk_id is not None]
+    # What the next sync compares the page with (D21) and asks for it by (D22):
+    # this copy's, never the one it replaced.
+    record = None
+    if texts:
+        record = {**incremental.file_hashes(texts, metadatas), "tokens": token_count}
+        fetch = incremental.fetch_validators(metadatas[0])
+        if fetch:
+            record["fetch"] = fetch
     leaf = {
         "type": "text/markdown",
         "size_bytes": size_bytes,
@@ -10396,6 +10405,7 @@ def _replace_web_page(store: Any, chunker: Any, doc: Document, path: str, old_ur
         "new_ids": new_ids,
         "leaf": leaf,
         "documents": documents,
+        "record": record,
     }
 
 
@@ -10509,6 +10519,34 @@ def _delete_change_chunks(store: Any, change: Dict[str, Any], which: str) -> Non
         )
 
 
+def _manifest_with_pages(raw: Any, records: Dict[str, Optional[Dict[str, Any]]]) -> Optional[Dict[str, Any]]:
+    """A Website source's sync manifest with the records of the pages a page change wrote or removed.
+
+    A refreshed page's record holds its new copy's hashes and validators, so
+    the next sync never takes the replaced copy's for the page as indexed: a
+    ``304`` to the old ETag, or the old text back upstream, would otherwise
+    keep the refreshed copy (D21, D22). A removed page's record goes.
+
+    Args:
+        raw: ``sources.remote_files`` as stored.
+        records: ``{path: record}``; ``None`` drops the path's record.
+
+    Returns:
+        The manifest to store, or ``None`` when the source has no content
+        manifest to change (the next sync then reads every page anyway).
+    """
+    manifest = incremental._manifest_object(raw)
+    if manifest is None or manifest.get("kind") != "content" or not isinstance(manifest.get("files"), dict):
+        return None
+    files = dict(manifest["files"])
+    for path, record in records.items():
+        if record is None:
+            files.pop(path, None)
+        else:
+            files[path] = record
+    return {**manifest, "files": files}
+
+
 def _write_page_documents(source_id: str, records: List[DocumentRecord], paths: Iterable[str]) -> None:
     """Record a Website or wiki page change in the catalog once its new chunks are stored and old ones deleted (D39).
 
@@ -10577,7 +10615,16 @@ def _save_page_changes(
                 present = {_web_page_key(url) for _, url in web_pages(structure)}
                 kept = [change for change in changes if change["old_url"] is None or _change_keys(change) & present]
                 paths = _apply_page_changes(structure, kept)
-                repo.update(source_id, user, _tree_fields(row, structure))
+                written = {change["path"]: change.get("record") for change in kept}
+                leaves = {path for path, _leaf in _tree_leaves(structure)}
+                manifest = _manifest_with_pages(
+                    repo.get_remote_files(source_id),
+                    {path: written.get(path) if path in leaves else None for path in paths},
+                )
+                repo.update(
+                    source_id, user,
+                    {**_tree_fields(row, structure), **({"remote_files": manifest} if manifest is not None else {})},
+                )
     except Exception:
         # No entry lists the new chunks: take them out, and the old copies stay as they were.
         for change in changes:
@@ -10771,7 +10818,14 @@ def _remove_web_pages(
             if (_web_page_key(leaf["url"]) in removed_keys if leaf.get("url") else path in legacy_paths)
         ]
         remove_pages(tree, stale)
-        repo.update(source_id, user, {**_tree_fields(row, tree), **store_totals(store)})
+        manifest = _manifest_with_pages(repo.get_remote_files(source_id), dict.fromkeys(stale))
+        repo.update(
+            source_id, user,
+            {
+                **_tree_fields(row, tree), **store_totals(store),
+                **({"remote_files": manifest} if manifest is not None else {}),
+            },
+        )
     # Their rows go after their chunks.
     _write_page_documents(source_id, [], {*stale, *(path for path, _url in found)})
     return {"pages": len(found), "paths": [path for path, _url in found]}

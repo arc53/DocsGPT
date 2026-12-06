@@ -2240,6 +2240,76 @@ class TestWebsiteConditionalSyncEdges:
         assert "current setup" in texts
         assert "retired setup" not in texts
 
+    def test_a_refresh_leaves_no_validator_that_vouches_for_the_text_it_replaced(
+        self, remote_world, fake_web, task_self,
+    ):
+        """Sync indexes A (ETag v1), a refresh stores B (v2), upstream rolls back to A: the next sync must store A."""
+        version_a = page("Setup guide", "Install the agent, then point it at your documents.") + ({"ETag": '"v1"'},)
+        version_b = page("Setup guide", "Install the agent on Thursday, then point it elsewhere.") + ({"ETag": '"v2"'},)
+        sites = {SETUP_URL: version_a}
+        fake_web(sites)
+        remote_world.ingest("website", _site(SETUP_URL))
+
+        sites[SETUP_URL] = version_b
+        worker.website_pages_worker(task_self, SOURCE_ID, OWNER, "refresh", file_path="guide/setup.md", url=SETUP_URL)
+        assert "Thursday" in _texts_by_url(remote_world)[SETUP_URL]
+
+        sites[SETUP_URL] = version_a
+        remote_world.sync("website", _site(SETUP_URL))
+
+        assert "Thursday" not in _texts_by_url(remote_world)[SETUP_URL]
+
+    def test_a_refresh_leaves_no_text_hash_that_vouches_for_the_text_it_replaced(
+        self, remote_world, fake_web, task_self,
+    ):
+        """The same rollback with no validators at all: the stale record's text hash matches A, so B stays."""
+        version_a = page("Setup guide", "Install the agent, then point it at your documents.")
+        version_b = page("Setup guide", "Install the agent on Thursday, then point it elsewhere.")
+        sites = {SETUP_URL: version_a}
+        fake_web(sites)
+        remote_world.ingest("website", _site(SETUP_URL))
+
+        sites[SETUP_URL] = version_b
+        worker.website_pages_worker(task_self, SOURCE_ID, OWNER, "refresh", file_path="guide/setup.md", url=SETUP_URL)
+        sites[SETUP_URL] = version_a
+        remote_world.sync("website", _site(SETUP_URL))
+
+        assert "Thursday" not in _texts_by_url(remote_world)[SETUP_URL]
+
+    @pytest.mark.parametrize("validators", [{"ETag": '"v2"'}, {}])
+    def test_a_sync_after_a_refresh_embeds_nothing_when_the_page_is_unchanged(
+        self, remote_world, fake_web, task_self, validators,
+    ):
+        """The refreshed copy's record is the one a sync would write: its 304, or its text again, keeps it."""
+        version_b = page("Setup guide", "Install the agent on Thursday, then point it elsewhere.") + (validators,)
+        sites = {SETUP_URL: page("Setup guide", "Install the agent, then point it at your documents.")}
+        fake_web(sites)
+        remote_world.ingest("website", _site(SETUP_URL))
+        sites[SETUP_URL] = version_b
+        worker.website_pages_worker(task_self, SOURCE_ID, OWNER, "refresh", file_path="guide/setup.md", url=SETUP_URL)
+        remote_world.embedded.clear()
+
+        remote_world.sync("website", _site(SETUP_URL))
+
+        assert remote_world.embedded == []
+        assert "Thursday" in _texts_by_url(remote_world)[SETUP_URL]
+
+    def test_a_removed_page_leaves_no_manifest_record(self, remote_world, fake_web, task_self):
+        """A page removed on its own takes its record with it: none vouches for it if it is added back."""
+        fake_web({SETUP_URL: page("Setup guide") + ({"ETag": '"v1"'},), NOTES_URL: _notes_page()})
+        remote_world.ingest("website", _site(SETUP_URL, NOTES_URL))
+
+        def recorded():
+            return set(SourcesRepository(remote_world.pg).get_remote_files(SOURCE_ID)["files"])
+
+        assert recorded() == {"guide/setup.md", "notes.md"}
+        SourcesRepository(remote_world.pg).update(SOURCE_ID, OWNER, {"remote_data": _site(NOTES_URL)})
+        worker.website_pages_worker(
+            task_self, SOURCE_ID, OWNER, "remove", pages=[{"path": "guide/setup.md", "url": SETUP_URL}],
+        )
+
+        assert recorded() == {"notes.md"}
+
     def test_an_unchanged_page_keeps_its_path_when_a_colliding_page_is_fetched(self, remote_world, fake_web):
         """``/a`` (a.md) answers 304 and ``/a.html`` (a-2.md) changes: both pages stay indexed."""
         a, a_html = "https://docs.example.com/a", "https://docs.example.com/a.html"
