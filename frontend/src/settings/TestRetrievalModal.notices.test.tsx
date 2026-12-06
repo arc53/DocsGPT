@@ -667,4 +667,70 @@ describe('TestRetrievalModal notices', () => {
     expect(scrolled).toHaveBeenCalled();
     delete (Element.prototype as Partial<Element>).scrollIntoView;
   });
+
+  // React reuses rank 1's card for the next run's rank 1, so an open
+  // preview must not carry over to a different chunk.
+  it('closes an open chunk preview when the next run puts another chunk in its place', async () => {
+    const chunkRun = (text: string) =>
+      testSourceRetrieval.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          success: true,
+          chunks: [
+            {
+              rank: 1,
+              text,
+              title: null,
+              filename: 'a.txt',
+              source: 'a.txt',
+              tokens: 10,
+              score: 0.8,
+              score_kind: 'cosine_similarity',
+            },
+          ],
+          total: 1,
+          retriever: 'classic',
+          latency_ms: 10,
+        }),
+      });
+    // jsdom has no layout: a long chunk overflows its clamp, a short one fits.
+    const height = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      'scrollHeight',
+    );
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return (this.textContent ?? '').startsWith('Long') ? 200 : 0;
+      },
+    });
+    Element.prototype.scrollIntoView = vi.fn();
+    try {
+      render(doc(undefined));
+      typeQuery('demurrage');
+      chunkRun('Long chunk that the clamp cuts off.');
+      await run();
+      const toggle = () =>
+        Array.from(document.body.querySelectorAll('button')).find((b) =>
+          b.textContent?.startsWith('settings.sources.testRetrieval.show'),
+        );
+      expect(toggle()?.textContent).toBe(
+        'settings.sources.testRetrieval.showMore',
+      );
+      act(() => toggle()!.click());
+      expect(toggle()?.textContent).toBe(
+        'settings.sources.testRetrieval.showLess',
+      );
+
+      chunkRun('Short chunk.');
+      await run();
+      expect(document.body.textContent).toContain('Short chunk.');
+      expect(toggle()).toBeUndefined();
+    } finally {
+      if (height)
+        Object.defineProperty(HTMLElement.prototype, 'scrollHeight', height);
+      else Reflect.deleteProperty(HTMLElement.prototype, 'scrollHeight');
+      delete (Element.prototype as Partial<Element>).scrollIntoView;
+    }
+  });
 });

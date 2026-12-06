@@ -383,7 +383,9 @@ export function RetrievedChunkCard({ chunk }: { chunk: RetrievedChunk }) {
           </MetaItem>
         </MetaLine>
       </div>
-      <ChunkPreview text={chunk.text} />
+      {/* Keyed by the text: the next run's card at this rank reuses this
+          one, and its preview must start closed and measure its own chunk. */}
+      <ChunkPreview key={chunk.text} text={chunk.text} />
     </Card>
   );
 }
