@@ -1458,6 +1458,22 @@ class TestReingestRemovesHandAddedChunks:
         mocks["reingest"].assert_called_once()
         assert "manual_chunks" not in (SourcesRepository(pg_conn).get(str(src["id"]), user)["metadata"] or {})
 
+    def test_a_reingest_that_fails_to_queue_still_reports_the_chunks_it_removed(self, app, pg_conn):
+        """The removal the caller asked for is done before the queueing fails; the answer says so, not just failure."""
+        user = "u-reingest-drop-unqueued"
+        src = _seed_source(pg_conn, user, file_path="inputs/x")
+        store = _ManualStore([_manual("m1"), {"doc_id": "f1", "text": "fetched", "metadata": {"source": "a.md"}}])
+        mocks = {
+            "reingest": MagicMock(side_effect=RuntimeError("broker down")),
+            "sync": MagicMock(), "connector": MagicMock(), "task_ids": [],
+        }
+
+        response, _ = self._run(app, pg_conn, user, src, store, body={"remove_manual": True}, mocks=mocks)
+
+        assert response.status_code == 400 and response.json["success"] is False
+        assert response.json["manual_chunks_removed"] == 1
+        assert set(store.chunks) == {"f1"}
+
     def test_a_busy_source_is_refused_and_nothing_queued(self, app, pg_conn):
         from docsgpt.vectorstore.index_lock import SourceBusy
 

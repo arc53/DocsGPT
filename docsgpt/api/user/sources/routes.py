@@ -1418,7 +1418,8 @@ class ReingestSource(Resource):
             "remove_manual": fields.Boolean(
                 required=False,
                 description="Also delete the chunks added by hand (kept by default). 409 source_busy while "
-                "a sync or an edit holds the source; the answer then carries manual_chunks_removed.",
+                "a sync or an edit holds the source. They go before the reingest is queued, so the answer "
+                "carries manual_chunks_removed, a failure to queue it included.",
             ),
         },
     )
@@ -1537,7 +1538,11 @@ class ReingestSource(Resource):
             if rebuild_task_id is not None:
                 # Nothing was queued: a retry with the same key runs.
                 _release_claim(idempotency_key)
-            return make_response(jsonify({"success": False}), 400)
+            # The chunks asked to go are gone already: the answer says so, and a retry only queues the reingest.
+            return make_response(jsonify({
+                "success": False,
+                **({"manual_chunks_removed": removed_manual} if removed_manual is not None else {}),
+            }), 400)
         try:
             with db_session() as conn:
                 record_event(
