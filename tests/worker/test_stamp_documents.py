@@ -192,7 +192,7 @@ class TestStampOnStores:
         assert rows["Справка/guide.md"]["content_hash"] == "sha-guide"
         assert str(rows["Справка/guide.md"]["id"]) == guide["doc_id"]
         mark = _mark(pg_conn, source_id)
-        assert (mark["version"], mark["done"]) == (STAMP_VERSION, True)
+        assert (mark["version"], mark["done"], mark["legacy"]) == (STAMP_VERSION, True, 0)
 
     @pytest.mark.parametrize("store_fixture", ["faiss_store", "qdrant_store"])
     def test_a_connector_source_is_stamped_by_provider_id(self, request, store_fixture, pg_conn, patch_worker_db):
@@ -212,6 +212,8 @@ class TestStampOnStores:
         rows = {row["doc_key"]: row for row in SourceDocumentsRepository(pg_conn).list_for_source(source_id)}
         assert set(rows) == {"drive-1", "drive-2"}
         assert (rows["drive-2"]["upstream_id"], rows["drive-2"]["version"]) == ("drive-2", "v7")
+        # The chunk left legacy keeps a document filter on this source reading chunk metadata.
+        assert _mark(pg_conn, source_id)["legacy"] == 1
 
     def test_a_second_run_writes_nothing(self, faiss_store, pg_conn, patch_worker_db, monkeypatch):
         source_id = _upload_source(pg_conn)

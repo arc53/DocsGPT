@@ -93,10 +93,15 @@ def _db(conn):
     return patch("docsgpt.storage.db.session.db_readonly", _yield)
 
 
-def _source(conn, docs):
+def _source(conn, docs, *, legacy=None):
+    """A source with ``docs`` in its catalog; ``legacy`` = what its finished stamp pass left (None: not run)."""
     source_id = str(uuid.uuid4())
-    SourcesRepository(conn).create("Handbook", source_id=source_id, user_id="u-filter", type="local")
+    sources = SourcesRepository(conn)
+    sources.create("Handbook", source_id=source_id, user_id="u-filter", type="local")
     SourceDocumentsRepository(conn).upsert(source_id, docs)
+    if legacy is not None:
+        mark = {"version": 2, "done": True, "legacy": legacy}
+        sources.set_metadata_key(source_id, "u-filter", "documents_stamped", mark)
     return source_id
 
 
@@ -145,7 +150,7 @@ class TestCatalogLookup:
             assert resolve_document_ids(str(uuid.uuid4()), DocumentFilter.parse(path_prefix="docs/")) is None
 
     def test_the_scope_asks_the_store_what_it_can_filter(self, pg_conn):
-        source_id = _source(pg_conn, [DocumentRecord("docs/a.md", path="docs/a.md")])
+        source_id = _source(pg_conn, [DocumentRecord("docs/a.md", path="docs/a.md")], legacy=0)
 
         capable_store = frozenset({"filtered_search", "keyed_lookup"})
         with _db(pg_conn):
@@ -165,3 +170,45 @@ class TestCatalogLookup:
 
         assert store_capabilities(Mock()) == frozenset()
         assert store_capabilities(object()) == frozenset()
+
+
+class TestPartlyCatalogedSource:
+    """One catalog row does not mean every chunk has document identity."""
+
+    def test_a_legacy_chunk_still_matches_a_path_filter(self, pg_conn):
+        # Like the stamp pass leaving ``Team/stray.txt`` legacy next to two stamped Drive files.
+        source_id = _source(pg_conn, [DocumentRecord("drive-1", path="Team/plan.docx")])
+        flt = DocumentFilter.parse(path_prefix="Team/stray")
+        with _db(pg_conn):
+            basic = filter_scope(flt, source_id, frozenset())
+            capable = filter_scope(flt, source_id, frozenset({"filtered_search"}))
+        assert not basic.empty and basic.keep({"source": "Team/stray.txt"})
+        # A capable store can't filter a chunk without doc_id in its search: the filter runs after.
+        assert not capable.empty and not capable.in_store and capable.legacy
+
+    def test_a_folder_filter_keeps_stamped_and_legacy_chunks(self, pg_conn):
+        source_id = _source(pg_conn, [DocumentRecord("drive-1", path="Team/plan.docx")])
+        stamped = str(document_id(source_id, "drive-1"))
+        with _db(pg_conn):
+            scope = filter_scope(DocumentFilter.parse(path_prefix="Team/"), source_id, frozenset())
+        assert scope.keep({"doc_id": stamped, "path": "Team/plan.docx"})
+        assert scope.keep({"source": "Team/stray.txt"})
+        assert not scope.keep({"source": "Other/x.txt"})
+        # A stamped chunk is judged by its row, a hand-added one never by its own path.
+        assert not scope.keep({"doc_id": DOC, "path": "Team/other.md"})
+        assert not scope.keep({"path": "Team/notes.md", "chunk_origin": "manual"})
+
+    def test_a_stamp_pass_that_left_legacy_chunks_keeps_the_fallback(self, pg_conn):
+        source_id = _source(pg_conn, [DocumentRecord("drive-1", path="Team/plan.docx")], legacy=3)
+        with _db(pg_conn):
+            scope = filter_scope(DocumentFilter.parse(path_prefix="Team/"), source_id, frozenset({"filtered_search"}))
+        assert (scope.in_store, scope.legacy) == (False, True)
+
+    def test_a_source_without_legacy_chunks_filters_in_the_store_and_can_be_empty(self, pg_conn):
+        source_id = _source(pg_conn, [DocumentRecord("drive-1", path="Team/plan.docx")], legacy=0)
+        with _db(pg_conn):
+            scope = filter_scope(DocumentFilter.parse(path_prefix="Team/"), source_id, frozenset({"filtered_search"}))
+            none = filter_scope(DocumentFilter.parse(path_prefix="Other/"), source_id, frozenset({"filtered_search"}))
+        assert (scope.in_store, scope.legacy) == (True, False)
+        assert not scope.keep({"source": "Team/stray.txt"})
+        assert none.empty

@@ -606,7 +606,7 @@ class GraphRAGRetriever(BaseRetriever):
             scope = filter_scope(self.document_filter, source_id, VectorCreator.capabilities(settings.VECTOR_STORE))
         if scope is not None and scope.empty:
             return []
-        if scope is not None and scope.doc_ids is None:
+        if scope is not None and (scope.doc_ids is None or scope.legacy):
             self.__dict__.setdefault("_filter_after", []).append(source_id)
         seed_rows = self._seed_rows(store, source_id, query_embedding)
         if not seed_rows:

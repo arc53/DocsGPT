@@ -11991,7 +11991,8 @@ def _extract_graph(
     return summary
 
 
-#: ``sources.metadata`` key: the stamp pass's last visit, ``{"version", "done", "at"}`` (decision D12).
+#: ``sources.metadata`` key: the stamp pass's last visit, ``{"version", "done", "at", "legacy"}`` (decision D12);
+#: ``legacy`` counts the chunks it left without document identity (a document filter reads it).
 DOCUMENTS_STAMPED = "documents_stamped"
 #: Sources the beat's stamp pass visits per tick (``stamp_pending_sources``).
 STAMP_SOURCES_PER_TICK = 5
@@ -12004,19 +12005,30 @@ def _stamp_rewrites_in_place() -> bool:
     return "metadata_rewrite" in VectorCreator.capabilities(settings.VECTOR_STORE)
 
 
-def _mark_stamped(row: Dict[str, Any], done: bool) -> None:
-    """Record the stamp pass's visit on the source (``DOCUMENTS_STAMPED``); a finished one already recorded is kept.
+def _mark_stamped(row: Dict[str, Any], done: bool, legacy: Optional[int] = None) -> None:
+    """Record the stamp pass's visit on the source (``DOCUMENTS_STAMPED``); an identical finished one is kept.
 
     Never raises: without the mark the beat only visits the source again.
+
+    Args:
+        row: The source row.
+        done: Whether the pass finished.
+        legacy: How many chunks it left without document identity (hand-added
+            ones not counted); ``None`` when it did not finish.
     """
     from docsgpt.parser.document_stamp import STAMP_VERSION
 
     mark = SourceOperationalState.parse(row.get("metadata")).documents_stamped
-    if done and isinstance(mark, dict) and mark.get("version") == STAMP_VERSION and mark.get("done") is True:
+    if (
+        done and isinstance(mark, dict) and mark.get("version") == STAMP_VERSION and mark.get("done") is True
+        and mark.get("legacy") == legacy
+    ):
         return
     value = {
         "version": STAMP_VERSION, "done": done, "at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
     }
+    if legacy is not None:
+        value["legacy"] = legacy
     try:
         with db_session() as conn:
             SourcesRepository(conn).set_metadata_key(str(row["id"]), row["user_id"], DOCUMENTS_STAMPED, value)
@@ -12052,7 +12064,7 @@ def _stamp_source(row: Dict[str, Any], remote_files: Any, dry_run: bool) -> Dict
         have = {doc["doc_key"] for doc in catalog.list_for_source(source_id)}
         missing = [record for record in plan.records if record.doc_key not in have]
         added = catalog.upsert(source_id, missing) if missing else 0
-    _mark_stamped(row, done=True)
+    _mark_stamped(row, done=True, legacy=plan.legacy)
     return {"status": "stamped", **counts, "documents_added": added}
 
 

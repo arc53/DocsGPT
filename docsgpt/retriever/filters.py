@@ -20,7 +20,7 @@ from datetime import date, datetime
 from typing import Any, Callable, Dict, FrozenSet, Iterable, Optional
 
 from docsgpt.retriever.labels import document_id_of, origin_day
-from docsgpt.storage.db.document_identity import normalize_relative_path
+from docsgpt.storage.db.document_identity import is_manual_chunk, normalize_relative_path
 
 logger = logging.getLogger(__name__)
 
@@ -203,19 +203,22 @@ class FilterScope:
 
     Attributes:
         doc_ids: The documents to search, or ``None`` when the filter is read
-            from chunk metadata (no catalog). Empty: nothing can match.
+            from chunk metadata (no catalog). Empty: no cataloged document matches.
         in_store: The store applies ``doc_ids`` in its search.
         keep: The post-filter on a hit's metadata, when not ``in_store``.
+        legacy: The source may still hold chunks without document identity,
+            which ``keep`` matches by their metadata (never in the store).
     """
 
     doc_ids: Optional[FrozenSet[str]]
     in_store: bool
     keep: Callable[[Dict[str, Any]], bool]
+    legacy: bool = False
 
     @property
     def empty(self) -> bool:
-        """Whether the catalog says no document of the source is inside the filter."""
-        return self.doc_ids is not None and not self.doc_ids
+        """Whether nothing of the source can be inside the filter: no cataloged document and no legacy chunk."""
+        return self.doc_ids is not None and not self.doc_ids and not self.legacy
 
 
 def store_capabilities(store: Any) -> FrozenSet[str]:
@@ -227,17 +230,32 @@ def store_capabilities(store: Any) -> FrozenSet[str]:
     return frozenset(caps) if isinstance(caps, (set, frozenset)) else frozenset()
 
 
-def resolve_document_ids(source_id: str, flt: DocumentFilter) -> Optional[FrozenSet[str]]:
-    """The ids of the source's documents inside ``flt``, from its document catalog.
+def _catalog_complete(mark: Any) -> bool:
+    """Whether the stamp pass's mark (``documents_stamped``) says every chunk of the source has document identity.
+
+    Chunks added by hand don't count (they never match a path or date filter).
+    A source the pass has not finished, or whose mark predates the count,
+    may still hold legacy chunks.
+    """
+    if not isinstance(mark, dict) or mark.get("done") is not True:
+        return False
+    legacy = mark.get("legacy")
+    return isinstance(legacy, int) and not isinstance(legacy, bool) and legacy == 0
+
+
+def lookup_documents(source_id: str, flt: DocumentFilter) -> Optional[tuple]:
+    """The source's documents inside ``flt`` from its catalog, and whether the catalog covers every chunk.
 
     Args:
         source_id: The source.
         flt: The filter; only its path and dates are read here.
 
     Returns:
-        frozenset | None: The ids, or ``None`` when the source has no catalog
-        rows (chunks written before document identity) or the lookup failed,
-        so the caller filters on chunk metadata instead.
+        tuple | None: ``(ids, complete)``: the ids (∩ ``flt.doc_ids``) and
+        whether the source is known to hold no legacy chunk (its stamp pass
+        finished leaving none); ``None`` when the source has no catalog rows
+        (chunks written before document identity) or the lookup failed, so
+        the caller filters on chunk metadata instead.
     """
     from sqlalchemy import text
 
@@ -265,7 +283,8 @@ def resolve_document_ids(source_id: str, flt: DocumentFilter) -> Optional[Frozen
             row = conn.execute(
                 text(
                     "SELECT EXISTS (SELECT 1 FROM source_documents WHERE source_id = CAST(:sid AS uuid)) AS cataloged, "
-                    f"ARRAY(SELECT id::text FROM source_documents WHERE {' AND '.join(where)}) AS ids"
+                    f"ARRAY(SELECT id::text FROM source_documents WHERE {' AND '.join(where)}) AS ids, "
+                    "(SELECT metadata -> 'documents_stamped' FROM sources WHERE id = CAST(:sid AS uuid)) AS stamped"
                 ),
                 params,
             ).one()
@@ -275,13 +294,34 @@ def resolve_document_ids(source_id: str, flt: DocumentFilter) -> Optional[Frozen
     if not row.cataloged:
         return None
     ids = frozenset(row.ids or ())
-    return ids & flt.doc_ids if flt.doc_ids else ids
+    return (ids & flt.doc_ids if flt.doc_ids else ids), _catalog_complete(row.stamped)
+
+
+def resolve_document_ids(source_id: str, flt: DocumentFilter) -> Optional[FrozenSet[str]]:
+    """The ids of the source's documents inside ``flt``, from its document catalog.
+
+    Args:
+        source_id: The source.
+        flt: The filter; only its path and dates are read here.
+
+    Returns:
+        frozenset | None: The ids, or ``None`` when the source has no catalog
+        rows or the lookup failed (:func:`lookup_documents`).
+    """
+    found = lookup_documents(source_id, flt)
+    return found[0] if found is not None else None
 
 
 def filter_scope(
     flt: Optional[DocumentFilter], source_id: str, capabilities: FrozenSet[str],
 ) -> Optional[FilterScope]:
     """How the search of ``source_id`` applies ``flt``; ``None`` without a filter.
+
+    A path or date resolves to documents in the catalog. The store applies
+    them only when the source holds no legacy chunk; otherwise the search is
+    fetched wider and filtered after, keeping the cataloged documents and the
+    legacy chunks whose own metadata matches (a chunk added by hand matches
+    only through its document).
 
     Args:
         flt: The search's filter.
@@ -293,12 +333,25 @@ def filter_scope(
     """
     if flt is None or not flt.active:
         return None
-    doc_ids: Optional[FrozenSet[str]] = flt.doc_ids
-    if flt.needs_catalog:
-        doc_ids = resolve_document_ids(source_id, flt)
-    if doc_ids is None:
+    if not flt.needs_catalog:
+        doc_ids = flt.doc_ids
+        return FilterScope(
+            doc_ids, FILTERED_SEARCH in capabilities, lambda metadata: document_id_of(metadata) in doc_ids,
+        )
+    found = lookup_documents(source_id, flt)
+    if found is None:
         return FilterScope(None, False, flt.matches)
-    return FilterScope(doc_ids, FILTERED_SEARCH in capabilities, lambda metadata: document_id_of(metadata) in doc_ids)
+    ids, complete = found
+    if complete:
+        return FilterScope(ids, FILTERED_SEARCH in capabilities, lambda metadata: document_id_of(metadata) in ids)
+
+    def keep(metadata: Dict[str, Any]) -> bool:
+        doc_id = document_id_of(metadata)
+        if doc_id is not None:
+            return doc_id in ids
+        return not is_manual_chunk(metadata) and flt.matches(metadata)
+
+    return FilterScope(ids, False, keep, legacy=True)
 
 
 def hit_metadata(hit: Any) -> Dict[str, Any]:

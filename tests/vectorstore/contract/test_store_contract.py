@@ -356,20 +356,25 @@ class TestPathPrefixThroughTheCatalog:
     A store without ``filtered_search`` gets the same answer here from a wider pool filtered afterwards.
     """
 
-    def test_path_prefix_finds_what_top_k_then_filter_misses(self, backend, pg_conn, monkeypatch):
+    def _world(self, backend, pg_conn, monkeypatch, *, legacy_src: bool = False):
+        """Thirty guide chunks close to the query outrank two src chunks; returns ``(source_id, search, src id)``.
+
+        With ``legacy_src`` the src chunks carry no document identity (written
+        before it) and the stamp pass has not finished; otherwise the source
+        is marked as holding no legacy chunk.
+        """
         import math
         import uuid
         from contextlib import contextmanager
         from unittest.mock import MagicMock, patch
 
         from docsgpt.retriever.classic_rag import ClassicRAG
-        from docsgpt.retriever.filters import DocumentFilter
         from docsgpt.storage.db.document_identity import DocumentRecord, document_id
         from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
         from docsgpt.storage.db.repositories.sources import SourcesRepository
         from tests.vectorstore.contract import conftest as contract
 
-        # Thirty guide chunks close to the query outrank the two src chunks, more than a fetch's 20.
+        # More guide chunks than a fetch's 20.
         guide = [f"guide passage {i}" for i in range(30)]
         src = ["src passage 0", "src passage 1"]
         for i, text in enumerate(guide):
@@ -380,14 +385,16 @@ class TestPathPrefixThroughTheCatalog:
             monkeypatch.setitem(contract.THRESHOLD_FIXTURE, text, [math.cos(angle), math.sin(angle), 0.0, 0.0])
 
         source_id = str(uuid.uuid4())
-        SourcesRepository(pg_conn).create("Docs", source_id=source_id, user_id="u-filter", type="local")
-        SourceDocumentsRepository(pg_conn).upsert(source_id, [
-            DocumentRecord("guide/a.md", path="guide/a.md"), DocumentRecord("src/b.md", path="src/b.md"),
-        ])
+        sources = SourcesRepository(pg_conn)
+        sources.create("Docs", source_id=source_id, user_id="u-filter", type="local")
+        records = [DocumentRecord("guide/a.md", path="guide/a.md")]
+        if not legacy_src:
+            records.append(DocumentRecord("src/b.md", path="src/b.md"))
+            sources.set_metadata_key(source_id, "u-filter", "documents_stamped", {"done": True, "legacy": 0})
+        SourceDocumentsRepository(pg_conn).upsert(source_id, records)
         a, b = (str(document_id(source_id, key)) for key in ("guide/a.md", "src/b.md"))
-        backend.make(source_id).add_chunks(
-            guide + src, [{"path": "guide/a.md", "doc_id": a}] * 30 + [{"path": "src/b.md", "doc_id": b}] * 2,
-        )
+        src_meta = {"source": "src/b.md"} if legacy_src else {"path": "src/b.md", "doc_id": b}
+        backend.make(source_id).add_chunks(guide + src, [{"path": "guide/a.md", "doc_id": a}] * 30 + [src_meta] * 2)
 
         @contextmanager
         def _conn():
@@ -404,17 +411,36 @@ class TestPathPrefixThroughTheCatalog:
                 rag.document_filter = document_filter
                 return rag, rag.search()
 
+        return source_id, search, b
+
+    def test_path_prefix_finds_what_top_k_then_filter_misses(self, backend, pg_conn, monkeypatch):
+        from docsgpt.retriever.filters import DocumentFilter
+
+        source_id, search, b = self._world(backend, pg_conn, monkeypatch)
         _, unfiltered = search(None)
         assert not any(doc["text"].startswith("src") for doc in unfiltered)
 
         rag, docs = search(DocumentFilter.parse(path_prefix="src/"))
-        assert [doc["text"] for doc in docs] == src
+        assert [doc["text"] for doc in docs] == ["src passage 0", "src passage 1"]
         assert {doc["doc_id"] for doc in docs} == {b}
         if "filtered_search" in _caps(backend):
             assert rag.last_filter_after == (), "the store applied the filter in its search"
         else:
             # A basic store searched a wider pool and the filter ran after it, which the caller is told.
             assert rag.last_filter_after == (source_id,)
+
+    def test_a_partly_cataloged_source_still_finds_its_legacy_chunks(self, backend, pg_conn, monkeypatch):
+        """One catalog row doesn't mean every chunk has a document: legacy chunks match by their own path."""
+        from docsgpt.retriever.filters import DocumentFilter
+
+        source_id, search, _ = self._world(backend, pg_conn, monkeypatch, legacy_src=True)
+
+        rag, docs = search(DocumentFilter.parse(path_prefix="src/"))
+        assert [doc["text"] for doc in docs] == ["src passage 0", "src passage 1"]
+        # Filtered after a wider fetch, on every store, and the caller is told.
+        assert rag.last_filter_after == (source_id,)
+        rag, docs = search(DocumentFilter.parse(path_prefix="guide/"))
+        assert docs and all(doc["text"].startswith("guide") for doc in docs)
 
 
 class TestRemoteChangeHashes:
