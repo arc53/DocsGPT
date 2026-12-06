@@ -595,8 +595,9 @@ def _replace_source_documents(source_id: str, records: List[DocumentRecord]) -> 
     """Make ``records`` the source's document catalog, once its whole index is stored (decision D39).
 
     For an index written whole (a first ingest, or one delivered again): the
-    rows follow the index. Best effort: a failure leaves the source marked
-    for a catalog repair (``request_catalog_repair``).
+    rows follow the index. A failure leaves the source marked for a catalog
+    repair (``request_catalog_repair``); when the mark fails too,
+    ``CatalogRepairUnrecorded`` stops the run before it records its files.
     """
     try:
         with db_session() as conn:
@@ -607,7 +608,10 @@ def _replace_source_documents(source_id: str, records: List[DocumentRecord]) -> 
 
 
 def _delete_documents(source_id: str, keys: Iterable[str]) -> None:
-    """Delete documents' catalog rows, after their chunks were deleted (decision D39). Never raises.
+    """Delete documents' catalog rows, after their chunks were deleted (decision D39).
+
+    A failure marks the source for a catalog repair; ``CatalogRepairUnrecorded``
+    when the mark fails too.
 
     A sync that then dies before storing the documents' new chunks leaves
     neither, rather than rows naming chunks the index no longer holds.
@@ -631,7 +635,8 @@ def _write_document_changes(
 ) -> None:
     """Record a file-by-file change in the catalog, after its chunk writes and deletes (decision D39).
 
-    A failure marks the source for a catalog repair (``request_catalog_repair``).
+    A failure marks the source for a catalog repair (``request_catalog_repair``);
+    ``CatalogRepairUnrecorded`` when the mark fails too, so the sync stores no manifest.
 
     Args:
         source_id: The source.
@@ -3821,8 +3826,9 @@ def _write_remote_document_changes(
     Rows are written for the documents whose chunks this sync stored or
     rewrote; every other row goes unless its document was loaded again
     (unchanged) or kept while its fetch failed, found by its ``path``, which
-    is the tree path the sync keeps it under. Logged, never raised: the
-    outcome is chunks without a row (read as legacy), never a row without chunks.
+    is the tree path the sync keeps it under. A failure marks the source for
+    a catalog repair (``request_catalog_repair``); ``CatalogRepairUnrecorded``
+    when the mark fails too, so the sync stores no manifest or fingerprint.
 
     Args:
         source_id: The source.

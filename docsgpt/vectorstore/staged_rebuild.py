@@ -40,6 +40,15 @@ logger = logging.getLogger(__name__)
 _STAGING_SUFFIX = ":staging"
 
 
+class CatalogRepairUnrecorded(RuntimeError):
+    """A catalog write failed after its chunks were stored, and so did the mark asking for its repair.
+
+    Nothing then tells a document filter or the stamp pass that the rows are
+    stale, so the sync stops here: it stores no manifest or fingerprint, and
+    the next one redoes the files.
+    """
+
+
 def staging_id(source_id: str) -> str:
     """The id a full rebuild of ``source_id`` embeds under until it is swapped in."""
     return f"{source_id}{_STAGING_SUFFIX}"
@@ -98,6 +107,8 @@ def promote_staged_index(
             the live index is kept, and the staged chunks and the source's
             checkpoint are dropped so the next rebuild starts afresh rather
             than resume from them.
+        CatalogRepairUnrecorded: The swap went through, but the catalog
+            write after it and the mark asking for its repair both failed.
         Exception: Whatever the store raised. The live index is kept, except
             on Qdrant when deleting the old points kept failing after the new
             ones moved in: both sets then stay searchable until the source's
@@ -139,10 +150,13 @@ def _catalog_writer(source_id: str, documents: Sequence[DocumentRecord]):
 
 
 def _replace_catalog(source_id: str, documents: Sequence[DocumentRecord]) -> None:
-    """Make ``documents`` the source's catalog, after a swap that could not include it. Never raises.
+    """Make ``documents`` the source's catalog, after a swap that could not include it.
 
     A failure leaves the previous rows beside the new index, so the source
     is marked for a catalog repair (:func:`request_catalog_repair`).
+
+    Raises:
+        CatalogRepairUnrecorded: The mark could not be written either.
     """
     from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
 
@@ -155,7 +169,7 @@ def _replace_catalog(source_id: str, documents: Sequence[DocumentRecord]) -> Non
 
 
 def request_catalog_repair(source_id: str) -> bool:
-    """Mark a source whose catalog write failed after its chunks were stored for a repair. Never raises.
+    """Mark a source whose catalog write failed after its chunks were stored for a repair.
 
     Its rows may then name paths, dates or documents its index no longer
     holds: until the stamp pass rebuilds them from the chunks (or a write of
@@ -167,18 +181,21 @@ def request_catalog_repair(source_id: str) -> bool:
         source_id: The source (never a staging id).
 
     Returns:
-        Whether the mark was written. When it was not, the database refused
-        two writes in a row, and the sync's own writes after it most likely
-        fail as well, which withholds its fingerprint.
+        Whether a row was marked; ``False`` when the source is gone.
+
+    Raises:
+        CatalogRepairUnrecorded: The mark could not be written. Nothing would
+            then say the rows are stale, so the sync must stop before it
+            stores the manifest and fingerprint that vouch for its index.
     """
     from docsgpt.storage.db.repositories.sources import SourcesRepository
 
     try:
         with db_session() as conn:
             return SourcesRepository(conn).request_documents_repair(str(source_id))
-    except Exception as err:  # noqa: BLE001 - logged; the catalog stays as the failed write left it
+    except Exception as err:
         logger.error(f"Could not mark the catalog of source {source_id} for a repair: {err}", exc_info=True)
-        return False
+        raise CatalogRepairUnrecorded(f"Could not record that the catalog of source {source_id} is stale") from err
 
 
 def _forget_checkpoint(source_id: str) -> None:

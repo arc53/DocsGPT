@@ -180,6 +180,33 @@ class TestPromoteWithDocuments:
         assert (mark["done"], mark["repair"]) == (False, True)
         assert [row["doc_key"] for row in SourceDocumentsRepository(pg_conn).list_for_source(source["id"])] == ["old"]
 
+    def test_a_catalog_write_and_a_repair_mark_that_both_fail_fail_the_promote(self, stores, monkeypatch):
+        """Nothing then says the rows are stale: the sync must stop before it stores its fingerprint."""
+        from docsgpt.storage.db.document_identity import DocumentRecord
+        from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        def _create(store_type, *args, source_id=None, **kwargs):
+            store = MagicMock(name=f"store:{source_id}")
+            store.shares_catalog_transaction.return_value = False
+            store.promote_staged.return_value = 3
+            stores[source_id] = store
+            return store
+
+        monkeypatch.setattr(VectorCreator, "create_vectorstore", staticmethod(_create))
+        monkeypatch.setattr(staged_rebuild, "db_session", MagicMock())
+        monkeypatch.setattr(
+            SourceDocumentsRepository, "replace_for_source", MagicMock(side_effect=RuntimeError("deadlock")),
+        )
+        monkeypatch.setattr(
+            SourcesRepository, "request_documents_repair", MagicMock(side_effect=RuntimeError("still down")),
+        )
+        source = "6a1f2c3e-0b4d-4e5f-8a9b-0c1d2e3f4a5b"
+
+        with pytest.raises(staged_rebuild.CatalogRepairUnrecorded):
+            staged_rebuild.promote_staged_index(source, f"{source}:staging", 3, documents=[DocumentRecord("a")])
+        stores[source].promote_staged.assert_called_once()
+
 
 @pytest.mark.unit
 class TestDiscard:
