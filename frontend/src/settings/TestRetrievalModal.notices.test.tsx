@@ -815,4 +815,49 @@ describe('TestRetrievalModal notices', () => {
     expect(saveButton()?.disabled).toBe(false);
     expect(onSaved).toHaveBeenCalledTimes(1);
   });
+
+  // Two saves of one source, the second from a reopening: the user's last
+  // save is the one the baseline and the list keep, whichever lands last.
+  it("keeps the later save's baseline when an earlier save of the source lands after it", async () => {
+    okRun();
+    const finishes: ((value: unknown) => void)[] = [];
+    updateSourceConfig.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finishes.push(resolve);
+        }),
+    );
+    const onSaved = renderWith(doc({ retrieval: { chunks: 4 } }));
+    typeQuery('insurance');
+    setChunks('8');
+    await run();
+    await act(async () => saveButton()!.click());
+
+    act(() => {
+      root.render(
+        <TestRetrievalModal
+          modalState="INACTIVE"
+          setModalState={() => undefined}
+          document={null}
+        />,
+      );
+    });
+    renderWith(doc({ retrieval: { chunks: 4 } }), onSaved);
+    typeQuery('insurance');
+    setChunks('6');
+    await run();
+    await act(async () => saveButton()!.click());
+    expect(finishes).toHaveLength(2);
+
+    const ok = { ok: true, json: async () => ({ success: true }) };
+    await act(async () => finishes[1](ok));
+    await act(async () => finishes[0](ok));
+
+    expect(
+      document.body.querySelector<HTMLInputElement>('#retrieval-chunks')!.value,
+    ).toBe('6');
+    expect(footer()).toBeNull();
+    expect(onSaved).toHaveBeenCalledTimes(1);
+    expect(onSaved.mock.calls[0][0].chunks).toBe(6);
+  });
 });
