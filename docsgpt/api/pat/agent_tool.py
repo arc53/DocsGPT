@@ -324,6 +324,13 @@ CATALOG: tuple[Action, ...] = (
     ),
     Action("get_source_files", "GET", "/api/directory_structure", "Read the file tree of a source.", {"id": _req(_SOURCE_ID)}),
     Action(
+        "get_source_document",
+        "GET",
+        "/api/sources/<string:source_id>/documents",
+        "Read one document of a source: its title, link, author, dates, parser and failed fetches.",
+        {"source_id": _req(_SOURCE_ID), "path": _req("The file's path in the source's file tree.")},
+    ),
+    Action(
         "list_chunks",
         "GET",
         "/api/get_chunks",

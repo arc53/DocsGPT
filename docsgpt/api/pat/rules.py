@@ -326,6 +326,8 @@ RULES: dict[tuple[str, str], Rule] = {
     # The chunk behind a citation; scoped to its source like get_chunks.
     ("/api/sources/<string:source_id>/chunk", "GET"): _rule("sources:read", (VIEW, "source_id")),
     ("/api/sources/<string:source_id>/workspace", "GET"): _rule("sources:read", (VIEW, "source_id")),
+    # One document's catalog row, by its tree path; scoped to its source like directory_structure.
+    ("/api/sources/<string:source_id>/documents", "GET"): _rule("sources:read", (VIEW, "source_id")),
     ("/api/sources/<string:source_id>/wiki/pages", "GET"): _rule("sources:read", (VIEW, "source_id")),
     ("/api/sources/<string:source_id>/wiki/page", "GET"): _rule("sources:read", (VIEW, "source_id")),
     ("/api/sources/<string:source_id>/wiki/settings", "GET"): _rule("sources:read", (VIEW, "source_id")),
