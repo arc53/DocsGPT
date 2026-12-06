@@ -491,3 +491,26 @@ class TestTextBeforeTheFirstHeading:
         reader, docs = _read(tmp_path / "b.md", MarkdownParser())
 
         assert all(not doc.layout.section for doc in docs)
+
+
+class TestDescribeWarnings:
+    """A parse record's warnings as a reader gets them: a stable code (and its number) beside the stored text."""
+
+    def test_a_pdf_trust_warning_gets_its_code_and_number(self):
+        from docsgpt.parser.file.pdf_trust import FONTS_WITHOUT_TOUNICODE
+        from docsgpt.parser.parse_record import describe_warnings
+
+        text = "2 composite (Type0) font(s) carry no ToUnicode map; extracted text may silently omit glyphs"
+        assert describe_warnings([text]) == [{"code": FONTS_WITHOUT_TOUNICODE, "count": 2, "message": text}]
+
+    def test_text_with_no_code_keeps_its_text_only(self):
+        from docsgpt.parser.parse_record import describe_warnings
+
+        assert describe_warnings(["Something else"]) == [{"code": None, "message": "Something else"}]
+
+    def test_anything_but_a_list_of_text_describes_nothing(self):
+        from docsgpt.parser.parse_record import describe_warnings
+
+        assert describe_warnings(None) == []
+        assert describe_warnings("one string") == []
+        assert describe_warnings([{"code": "x"}, 3, ""]) == []

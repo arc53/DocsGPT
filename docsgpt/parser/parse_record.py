@@ -34,7 +34,7 @@ import datetime
 import functools
 import logging
 from importlib import metadata as package_metadata
-from typing import Any, Dict, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -227,3 +227,34 @@ def record_properties(record: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
     """The document properties a record carries (``author``, ``created``, ``modified``), or ``{}``."""
     properties = record.get("properties") if isinstance(record, Mapping) else None
     return dict(properties) if isinstance(properties, Mapping) else {}
+
+
+def describe_warnings(warnings: Any) -> List[Dict[str, Any]]:
+    """A parse record's warnings as a reader gets them: each one's stable code beside its stored text.
+
+    The warnings are stored as English text (``warnings`` above). The PDF
+    trust check's carry a code (``pdf_trust.warning_code``), and the number
+    in the text as ``count``, so the UI words them in the reader's language;
+    any other text has no code and is shown as written.
+
+    Args:
+        warnings: The record's ``warnings``.
+
+    Returns:
+        ``[{"code", "message"}, ...]`` (``count`` too when the text has one);
+        empty when ``warnings`` is no list, and without entries that aren't text.
+    """
+    from docsgpt.parser.file.pdf_trust import warning_code
+
+    if not isinstance(warnings, (list, tuple)):
+        return []
+    described: List[Dict[str, Any]] = []
+    for warning in warnings:
+        if not isinstance(warning, str) or not warning.strip():
+            continue
+        found = warning_code(warning)
+        entry: Dict[str, Any] = {"code": found[0] if found else None, "message": warning}
+        if found and found[1] is not None:
+            entry["count"] = found[1]
+        described.append(entry)
+    return described
