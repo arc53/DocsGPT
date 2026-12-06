@@ -4684,7 +4684,7 @@
         "inDocsgpt": "In DocsGPT",
         "indexed": "Indexiert",
         "lastFetched": "Zuletzt abgerufen",
-        "legacy": "Diese Datei wurde hinzugefügt, bevor Dokumentdetails gespeichert wurden. Sie werden beim nächsten Sync oder Neuimport ergänzt.",
+        "legacy": "Diese Datei wurde indexiert, bevor Dokumentdetails gespeichert wurden. Je nach Vektorspeicher werden sie im Hintergrund ergänzt oder wenn die Datei das nächste Mal indexiert wird.",
         "link": "Link",
         "loadError": "Die Details dieses Dokuments konnten nicht geladen werden.",
         "modified": "Geändert",

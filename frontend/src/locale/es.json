@@ -4859,7 +4859,7 @@
         "inDocsgpt": "En DocsGPT",
         "indexed": "Indexado",
         "lastFetched": "Última obtención",
-        "legacy": "Este archivo se añadió antes de que se guardaran los detalles de los documentos. Se completarán en su próxima sincronización o reingesta.",
+        "legacy": "Este archivo se indexó antes de que se guardaran los detalles de los documentos. Según el almacén vectorial, se completan en segundo plano o la próxima vez que se indexe el archivo.",
         "link": "Enlace",
         "loadError": "No se pudieron cargar los detalles de este documento.",
         "modified": "Modificado",

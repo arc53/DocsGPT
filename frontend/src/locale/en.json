@@ -4705,7 +4705,7 @@
         "inDocsgpt": "In DocsGPT",
         "indexed": "Indexed",
         "lastFetched": "Last fetched",
-        "legacy": "This file was added before document details were kept. They fill in at its next sync or re-ingest.",
+        "legacy": "This file was indexed before document details were kept. Depending on the vector store, they’re added in the background or the next time the file is indexed.",
         "link": "Link",
         "loadError": "Couldn’t load this document’s details.",
         "modified": "Modified",
