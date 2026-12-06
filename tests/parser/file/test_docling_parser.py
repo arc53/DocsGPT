@@ -1270,6 +1270,23 @@ class TestOCRDropoutGuard:
         assert "near-empty" in messages
         assert "Recovered scan.pdf on retry" in messages
 
+    def test_a_recovered_parse_records_the_retry_page_count(self):
+        from docsgpt.parser.file.docling_parser import DoclingPDFParser
+
+        parser = DoclingPDFParser(ocr_enabled=True)
+        degraded = MagicMock()
+        degraded.convert.return_value = _mock_conversion("<!-- image -->", pages=2)
+        parser._converter = degraded
+        fresh = MagicMock()
+        fresh.convert.return_value = _mock_conversion(
+            "Recovered scanned text for all five pages of the document, page by page. " * 3, pages=5,
+        )
+
+        with patch.object(parser, "_create_converter", return_value=fresh):
+            parser.parse_file(Path("scan.pdf"))
+
+        assert parser.get_file_metadata(Path("scan.pdf"))["pdf_pages"] == 5
+
     def test_near_empty_both_passes_raises_document_parse_error(self):
         from docsgpt.parser.file.base_parser import DocumentParseError
         from docsgpt.parser.file.docling_parser import DoclingPDFParser

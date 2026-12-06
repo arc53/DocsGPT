@@ -651,7 +651,7 @@ class DoclingParser(BaseParser):
 
     def _recover_from_ocr_dropout(
         self, file: Path, first_pass_chars: int, pages: int
-    ) -> str:
+    ) -> Tuple[str, int]:
         """Retry a near-empty OCR parse once on a fresh full-page-OCR converter.
 
         Docling caches its pipeline (and the threaded page queue behind it) on
@@ -671,8 +671,10 @@ class DoclingParser(BaseParser):
             pages: Page count reported for the first pass.
 
         Returns:
-            The retry's content: either because it cleared the chars-per-page
-            floor, or because the document is genuinely text-sparse.
+            ``(content, pages)``: the retry's content, either because it
+            cleared the chars-per-page floor or because the document is
+            genuinely text-sparse, and the page count the retry reported
+            (never below the first pass's).
 
         Raises:
             DocumentParseError: Only with positive evidence of a dropout — a
@@ -708,7 +710,7 @@ class DoclingParser(BaseParser):
                 retry_pages,
                 first_pass_chars,
             )
-            return content
+            return content, retry_pages
 
         detail = ""
         layer_pages = layer_chars = 0
@@ -748,7 +750,7 @@ class DoclingParser(BaseParser):
             retry_pages,
             detail,
         )
-        return content
+        return content, retry_pages
 
     def parse_file(self, file: Path, errors: str = "ignore") -> Union[str, List[str]]:
         """Parse file using docling with hybrid OCR.
@@ -799,7 +801,7 @@ class DoclingParser(BaseParser):
             if self._ocr_guard_applies(file) and chars < (
                 _ocr_min_chars_per_page() * pages
             ):
-                content = self._recover_from_ocr_dropout(file, chars, pages)
+                content, pages = self._recover_from_ocr_dropout(file, chars, pages)
             self._note_parse(Path(file), pages)
             return content
 
