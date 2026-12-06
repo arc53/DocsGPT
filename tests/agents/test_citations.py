@@ -76,6 +76,25 @@ class TestRegisterCitation:
         other = {**_doc(2), "chunk_key": chunk_key("same")}
         assert register_citation(registry, other) == 2
 
+    def test_the_same_passage_in_two_documents_is_two_citations(self):
+        # Manual chunks of two documents, no ``source`` of their own: same title, same text, same source.
+        doc_a, doc_b = "0c6f7d4e-6b1e-5b8e-9a51-6a3e0f1d2c3a", "8d2b1a90-3c4d-5e6f-8a9b-0c1d2e3f4a5b"
+        first = {**_doc(1, source="src-1", source_id="src-1", doc_id=doc_a), "chunk_key": chunk_key("same")}
+        second = {**first, "doc_id": doc_b}
+        registry = [first]
+        assert register_citation(registry, second) == 2
+        assert registry[1]["doc_id"] == doc_b
+        assert register_citation(registry, {**second, "score": 0.4}) == 2
+
+    def test_the_same_legacy_passage_in_two_sources_is_two_citations(self):
+        first = {**_doc(1, source_id="src-1"), "chunk_key": chunk_key("same")}
+        registry = [first]
+        assert register_citation(registry, {**first, "source_id": "src-2"}) == 2
+
+    def test_a_legacy_passage_keeps_its_number_without_document_ids(self):
+        registry = [_doc(1, source_id="src-1")]
+        assert register_citation(registry, _doc(1, source_id="docsgpt/indexes/src-1/")) == 1
+
 
 def _internal_tool(hits, registry):
     tool = InternalSearchTool({"source": {"active_docs": ["s1"]}, "citation_registry": registry})
