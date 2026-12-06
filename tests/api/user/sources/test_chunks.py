@@ -779,6 +779,33 @@ class TestGetChunks:
         assert response.status_code == 500
 
 
+class TestGetChunksAddedByHand:
+    def test_the_hand_added_chunks_whose_document_is_gone_are_listed_on_their_own(self, app, pg_conn):
+        """D23: the file tree's "Added by hand" group."""
+        from docsgpt.api.user.sources.chunks import GetChunks
+
+        user = "u-get-manual"
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        src = SourcesRepository(pg_conn).create("src", user_id=user, directory_structure={"a.md": {"type": "t"}})
+        store = MagicMock()
+        store.get_chunks.return_value = [
+            {"doc_id": "m1", "text": "on a", "metadata": {"source": "a.md", "chunk_origin": "manual"}},
+            {"doc_id": "m2", "text": "orphan", "metadata": {"source": "gone.md", "chunk_origin": "manual"}},
+            {"doc_id": "f1", "text": "fetched", "metadata": {"source": "gone.md"}},
+        ]
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.sources.chunks.get_vector_store", return_value=store,
+        ), app.test_request_context(f"/api/get_chunks?id={src['id']}&manual=unattached"):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            response = GetChunks().get()
+
+        assert response.status_code == 200
+        assert [c["doc_id"] for c in response.json["chunks"]] == ["m2"]
+        assert response.json["total"] == 1
+
+
 class TestAddChunk:
     def test_returns_401_unauthenticated(self, app):
         from docsgpt.api.user.sources.chunks import AddChunk

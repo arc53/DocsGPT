@@ -3,7 +3,7 @@
 import json
 import math
 import uuid
-from typing import Any, Callable, NamedTuple, Optional
+from typing import Any, Callable, Dict, NamedTuple, Optional
 from urllib.parse import urlparse
 
 from flask import Response, current_app, jsonify, make_response, redirect, request
@@ -40,6 +40,8 @@ from docsgpt.api.user.sources.access import (
     edit_lock,
     load_source,
 )
+from docsgpt.api.user.base import get_vector_store
+from docsgpt.api.user.sources.chunks import remove_manual_chunks, unattached_manual_chunks
 from docsgpt.api.user.sources.upload import (
     _claim_task_or_get_cached,
     _read_idempotency_key,
@@ -83,6 +85,8 @@ from docsgpt.storage.db.repositories.wiki_pages import (
 from docsgpt.storage.db import source_defaults
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.storage.db.source_config import SourceConfig, validation_message
+from docsgpt.storage.db.document_identity import is_stale
+from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
 from docsgpt.storage.db.source_record import SourceOperationalState, record_fields
 from docsgpt.storage.storage_creator import StorageCreator
 from docsgpt.utils import check_required_fields
@@ -1409,7 +1413,14 @@ def _remote_rebuild(doc: dict, owner: str, actor: str) -> Optional[_Rebuild] | R
 class ReingestSource(Resource):
     reingest_source_model = api.model(
         "ReingestSourceModel",
-        {"source_id": fields.String(required=True, description="Source ID")},
+        {
+            "source_id": fields.String(required=True, description="Source ID"),
+            "remove_manual": fields.Boolean(
+                required=False,
+                description="Also delete the chunks added by hand (kept by default). 409 source_busy while "
+                "a sync or an edit holds the source; the answer then carries manual_chunks_removed.",
+            ),
+        },
     )
 
     @api.expect(reingest_source_model)
@@ -1492,6 +1503,22 @@ class ReingestSource(Resource):
                 f"{err}",
                 exc_info=True,
             )
+        removed_manual = None
+        if data.get("remove_manual") is True:
+            # D23: asked for, the chunks added by hand go first; by default a re-ingest keeps them.
+            try:
+                removed_manual = remove_manual_chunks(doc)
+            except SourceBusy:
+                if rebuild_task_id is not None:
+                    _release_claim(idempotency_key)
+                return error_response(SOURCE_BUSY, 409, code="source_busy")
+            except Exception as err:
+                current_app.logger.error(
+                    f"Could not remove the hand-added chunks of source {source_id}: {err}", exc_info=True,
+                )
+                if rebuild_task_id is not None:
+                    _release_claim(idempotency_key)
+                return make_response(jsonify({"success": False}), 500)
         try:
             if rebuild is not None:
                 task = rebuild.queue(rebuild_task_id, idempotency_key)
@@ -1528,13 +1555,64 @@ class ReingestSource(Resource):
                 f"Could not audit reingest for {resolved_source_id}: {err}",
                 exc_info=True,
             )
-        return make_response(jsonify({"success": True, "task_id": task.id}), 200)
+        return make_response(jsonify({
+            "success": True, "task_id": task.id,
+            **({"manual_chunks_removed": removed_manual} if removed_manual is not None else {}),
+        }), 200)
+
+
+def _tree_marks(doc: dict, structure: Any) -> Dict[str, Any]:
+    """What the file tree marks beside the files: failing fetches (D1) and orphaned hand-added chunks (D23).
+
+    ``fetch_failures``: ``{path: {failures, error, since, stale}}`` for each
+    file whose last syncs in a row could not fetch it (from its catalog row,
+    else the source's own per-path count for a file with no row); ``stale``
+    from ``STALE_AFTER_FAILURES``. ``manual_chunks``: ``{"unattached": n}``,
+    the chunks added by hand whose document is gone, looked for only on a
+    source that holds some. Each key is left out when there is nothing to
+    say; a failure to read is logged and leaves it out.
+    """
+    marks: Dict[str, Any] = {}
+    source_id = str(doc["id"])
+    state = SourceOperationalState.parse(doc.get("metadata"))
+    failing: Dict[str, Dict[str, Any]] = {}
+    try:
+        with db_readonly() as conn:
+            for row in SourceDocumentsRepository(conn).failing_for_source(source_id):
+                if row.get("path"):
+                    failing[row["path"]] = {
+                        "failures": row["fetch_failures"], "error": row.get("last_fetch_error"),
+                        "since": row.get("fetch_failing_since"),
+                    }
+    except Exception as err:  # noqa: BLE001 - the tree still shows; the marks are extra
+        current_app.logger.warning(f"Could not read the failing documents of source {source_id}: {err}")
+    for path, entry in (state.fetch_failures or {}).items():
+        if isinstance(entry, dict) and path not in failing:
+            failing[path] = {name: entry.get(name) for name in ("failures", "error", "since")}
+    if failing:
+        marks["fetch_failures"] = {
+            path: {**entry, "stale": is_stale(entry.get("failures"))} for path, entry in failing.items()
+        }
+    if state.manual_chunks:
+        try:
+            chunks = get_vector_store(source_id).get_chunks() or []
+            unattached = len(unattached_manual_chunks(chunks, structure))
+        except Exception as err:  # noqa: BLE001 - the group just isn't shown this time
+            current_app.logger.warning(f"Could not look for the hand-added chunks of source {source_id}: {err}")
+            unattached = 0
+        if unattached:
+            marks["manual_chunks"] = {"unattached": unattached}
+    return marks
 
 
 @sources_ns.route("/directory_structure")
 class DirectoryStructure(Resource):
     @api.doc(
-        description="Get the directory structure for a document",
+        description=(
+            "Get the directory structure for a document. Also fetch_failures ({path: {failures, error, since, "
+            "stale}}) for files whose last syncs could not fetch them, and manual_chunks ({unattached}) when "
+            "chunks added by hand outlived their document."
+        ),
         params={"id": "The document ID"},
     )
     def get(self):
@@ -1551,6 +1629,7 @@ class DirectoryStructure(Resource):
                 doc, _ra = load_source(conn, doc_id, user, "use")
             directory_structure = doc.get("directory_structure", {})
             base_path = doc.get("file_path", "")
+            extra = _tree_marks(doc, directory_structure)
 
             provider = None
             remote_data = doc.get("remote_data")
@@ -1571,6 +1650,7 @@ class DirectoryStructure(Resource):
                         "directory_structure": directory_structure,
                         "base_path": base_path,
                         "provider": provider,
+                        **extra,
                     }
                 ),
                 200,

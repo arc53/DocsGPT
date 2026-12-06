@@ -16,7 +16,7 @@ from docsgpt.api.user.utils import error_response
 from docsgpt.core.settings import settings
 from docsgpt.guardrails import injection_scoring
 from docsgpt.guardrails.checks.model_injection import FLAG_THRESHOLD, THRESHOLD
-from docsgpt.storage.db.document_identity import CHUNK_ORIGIN_FIELD, MANUAL_ORIGIN
+from docsgpt.storage.db.document_identity import CHUNK_ORIGIN_FIELD, MANUAL_ORIGIN, is_manual_chunk
 from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
 from docsgpt.storage.db.repositories.sources import AllowlistFull, SourcesRepository
 from docsgpt.storage.db.session import db_readonly, db_session
@@ -147,6 +147,79 @@ def _note_manual_chunks(doc: dict) -> None:
             SourcesRepository(conn).set_metadata_key(str(doc["id"]), doc.get("user_id"), "manual_chunks", True)
     except Exception as err:  # noqa: BLE001 - the chunk is added; the tree just won't look for orphans yet
         current_app.logger.warning(f"Could not mark source {doc.get('id')} as holding manual chunks: {err}")
+
+
+def tree_file_paths(structure: Any, prefix: str = "") -> set:
+    """The file paths of a source's ``directory_structure``: every node with a ``type``, as the file tree reads it."""
+    paths: set = set()
+    if not isinstance(structure, dict):
+        return paths
+    for name, node in structure.items():
+        path = f"{prefix}/{name}" if prefix else str(name)
+        if isinstance(node, dict) and node.get("type"):
+            paths.add(path)
+        elif isinstance(node, dict):
+            paths |= tree_file_paths(node, path)
+    return paths
+
+
+def _attached(metadata: dict, tree_paths: set) -> bool:
+    """Whether a chunk names a file the tree still holds (as ``_chunk_matches_path`` matches one)."""
+    for name in ("path", "source", "file_path"):
+        value = metadata.get(name)
+        if not isinstance(value, str) or not value:
+            continue
+        parts = value.split("/")
+        if any("/".join(parts[i:]) in tree_paths for i in range(len(parts))):
+            return True
+    return False
+
+
+def unattached_manual_chunks(chunks: List[dict], structure: Any) -> List[dict]:
+    """The chunks added by hand whose document the source's tree no longer holds, or that never had one (D23).
+
+    The file tree lists them under "Added by hand"; a hand-added chunk whose
+    file is still there is listed with that file's chunks.
+    """
+    tree_paths = tree_file_paths(structure)
+    return [
+        chunk for chunk in chunks
+        if is_manual_chunk(chunk.get("metadata")) and not _attached(chunk.get("metadata") or {}, tree_paths)
+    ]
+
+
+def remove_manual_chunks(doc: dict) -> int:
+    """Delete every chunk added by hand to a source (D23: a re-ingest asked to), under its index lock.
+
+    Their graph links go with them and the source's totals drop; the
+    source's ``manual_chunks`` mark is cleared.
+
+    Args:
+        doc: The source row.
+
+    Returns:
+        How many chunks were deleted.
+
+    Raises:
+        SourceBusy: A sync or another edit holds the source.
+        Exception: Whatever listing or deleting raised.
+    """
+    with edit_lock(str(doc["id"])):
+        store = get_vector_store(str(doc["id"]))
+        manual = [chunk for chunk in (store.get_chunks() or []) if is_manual_chunk(chunk.get("metadata"))]
+        removed = 0
+        for chunk in manual:
+            if store.delete_chunk(chunk["doc_id"]):
+                removed += 1
+                _adjust_counts(doc, text_removed=chunk.get("text") or "", chunks=-1)
+                _delete_graph_chunk(doc, str(chunk["doc_id"]))
+    if removed == len(manual):
+        try:
+            with db_session() as conn:
+                SourcesRepository(conn).remove_metadata_key(str(doc["id"]), doc.get("user_id"), "manual_chunks")
+        except Exception as err:  # noqa: BLE001 - the mark only makes the tree look; nothing is lost
+            current_app.logger.warning(f"Could not clear the manual-chunks mark of source {doc.get('id')}: {err}")
+    return removed
 
 
 def _adjust_counts(doc: dict, text_added: str = "", text_removed: str = "", chunks: int = 0) -> None:
@@ -334,6 +407,10 @@ class GetChunks(Resource):
                 "Optional: `flagged` keeps the chunks whose cached prompt-injection score is suspected or high "
                 "(marked safe ones included)"
             ),
+            "manual": (
+                "Optional: `unattached` lists only the chunks added by hand whose document the source no longer "
+                "holds (the file tree's Added by hand group)"
+            ),
         },
     )
     def get(self):
@@ -347,6 +424,7 @@ class GetChunks(Resource):
         path = request.args.get("path")
         search_term = request.args.get("search", "").strip().lower()
         flagged_only = request.args.get("injection") == "flagged"
+        unattached_only = request.args.get("manual") == "unattached"
 
         if not doc_id:
             return make_response(jsonify({"error": "Invalid doc_id"}), 400)
@@ -361,6 +439,8 @@ class GetChunks(Resource):
         try:
             store = get_vector_store(resolved_id)
             chunks = store.get_chunks()
+            if unattached_only:
+                chunks = unattached_manual_chunks(chunks or [], doc.get("directory_structure"))
 
             filtered_chunks = []
             for chunk in chunks:
