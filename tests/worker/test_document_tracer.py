@@ -2145,3 +2145,34 @@ class TestChangeDetectionEdges:
         monkeypatch.setattr(VectorCreator, "create_vectorstore", _failing(ConnectionError("storage unreachable")))
         with pytest.raises(Exception, match="storage unreachable"):
             worker._open_index_to_carry(SOURCE_ID)
+
+    def test_an_s3_pdf_parsed_without_some_pages_is_read_again_on_the_next_sync(
+        self, remote_world, bucket, monkeypatch,
+    ):
+        """OCR failed for a page (no refusal): the text is indexed, but neither ETag nor fingerprint vouches for it."""
+        from pathlib import Path
+
+        from docsgpt.parser.file import bulk
+
+        pdf = (Path(__file__).parents[1] / "e2e/fixtures/docs/small.pdf").read_bytes()
+        meta = {"parse_engine": "pdf-engine", "pdf_pages": 2, "ocr_pages_failed": 1}
+        monkeypatch.setattr(bulk.DEFAULT_FILE_EXTRACTOR[".pdf"], "get_file_metadata", lambda file: dict(meta))
+        bucket.objects.update({"reports/q1.pdf": pdf, "notes.md": NOTES})
+        remote_world.ingest("s3", S3_DATA)
+        assert remote_world.rows()["s3://tracer-bucket/reports/q1.pdf"]["parse"].get("partial") is True
+        bucket.reads.clear()
+
+        # Nothing changed upstream and OCR still fails: read again, and again kept unvouched for.
+        remote_world.sync("s3", S3_DATA)
+        assert bucket.reads == ["reports/q1.pdf"]
+        bucket.reads.clear()
+
+        # OCR works again; nothing changed upstream.
+        meta.pop("ocr_pages_failed")
+        remote_world.sync("s3", S3_DATA)
+        assert bucket.reads == ["reports/q1.pdf"], "only the partly parsed PDF is read again"
+
+        # Read whole now: the next sync reads nothing again.
+        bucket.reads.clear()
+        assert remote_world.sync("s3", S3_DATA)["no_changes"] is True
+        assert bucket.reads == []

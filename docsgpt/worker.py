@@ -2940,6 +2940,12 @@ def remote_worker(
         # Each document's identity, before chunking copies it to every chunk;
         # the hashes of their texts go on their catalog rows.
         content_hashes = stamp_remote_documents(raw_docs, source_id_for_events)
+        # Files read without every page (OCR failed for some, an S3 PDF say):
+        # their text is indexed, but no validator nor fingerprint vouches for
+        # it, so the next sync reads them again.
+        partly_read = _partly_read_paths(raw_docs)
+        if partly_read:
+            fingerprint = None
 
         cfg = SourceConfig.parse(config)
         chunker = ChunkerCreator.create_chunker(
@@ -3041,6 +3047,8 @@ def remote_worker(
             config, _REMOTE_INGEST_VERSION, settings.EMBEDDINGS_NAME,
         )
         content_files = _content_files(docs)
+        for path in partly_read & set(content_files or {}):
+            content_files[path]["partial"] = True
         if operation_mode == "sync" and doc_id and content_files is not None:
             outcome = _sync_remote_changes(
                 self,
@@ -3538,6 +3546,23 @@ def _kept_on_rebuild(
     return {path: reason for path, reason in keep.items() if path not in loaded}
 
 
+def _partly_read_paths(raw_docs: Iterable[Any]) -> set:
+    """The tree paths of the loaded documents read without every page: OCR failed for some (``pages_failed``).
+
+    A path as :func:`_content_files` names it (``legacy_path_key``).
+    """
+    from docsgpt.vectorstore.base import legacy_path_key
+
+    out = set()
+    for doc in raw_docs:
+        meta = getattr(doc, "extra_info", None) or {}
+        if meta.get("ocr_pages_failed") or _parse_ocr(doc).get("pages_failed"):
+            path = legacy_path_key(meta) or getattr(doc, "doc_id", None)
+            if path:
+                out.add(str(path))
+    return out
+
+
 def _content_files(docs: List[Any]) -> Optional[Dict[str, Dict[str, Any]]]:
     """A remote ingest's chunks grouped by the file they came from, with each file's two hashes.
 
@@ -3569,12 +3594,15 @@ def _content_files(docs: List[Any]) -> Optional[Dict[str, Dict[str, Any]]]:
 
 
 def _content_manifest(files: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
-    """A content manifest's files: each path's text and metadata hashes, token count and fetch validators."""
+    """A content manifest's files: each path's text and metadata hashes, token count and fetch validators.
+
+    A file read without every page (``partial``) keeps no validators: its next fetch is never skipped.
+    """
     out = {}
     for path, group in files.items():
         record = {"text_sha": group["text_sha"], "meta_sha": group["meta_sha"], "tokens": group["tokens"]}
         docs = group.get("docs") or []
-        fetch = incremental.fetch_validators(dict(docs[0].metadata)) if docs else None
+        fetch = incremental.fetch_validators(dict(docs[0].metadata)) if docs and not group.get("partial") else None
         if fetch:
             # What the next sync's fetch of the file can be conditional on (D22).
             record["fetch"] = fetch
