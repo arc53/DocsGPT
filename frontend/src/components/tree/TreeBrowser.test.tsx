@@ -977,6 +977,46 @@ describe('TreeBrowser', () => {
     }
   });
 
+  it('a refresh asked for while a failing one is out still reads again', async () => {
+    const controllerRef = newControllerRef();
+    const file = { type: 'md', size_bytes: 1, token_count: 1 };
+    await render(
+      { 'a.md': file, 'b.md': file, 'c.md': file },
+      { controllerRef },
+    );
+    const getStructure = vi.mocked(userService.getDirectoryStructure);
+    const readsBefore = getStructure.mock.calls.length;
+    let fail: (reason: Error) => void = () => undefined;
+    getStructure.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          fail = reject;
+        }),
+    );
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      let first: Promise<boolean> | undefined;
+      let second: Promise<boolean> | undefined;
+      await act(async () => {
+        first = controllerRef.current!.refreshDirectory();
+      });
+      state.structure = { 'a.md': file, 'b.md': file };
+      await act(async () => {
+        second = controllerRef.current!.refreshDirectory();
+      });
+      await act(async () => {
+        fail(new Error('network'));
+        await Promise.all([first, second]);
+      });
+      expect(rows()).toEqual(['a.md', 'b.md']);
+      // The failed read, then one for the queued refresh: no loop.
+      expect(getStructure.mock.calls.length - readsBefore).toBe(2);
+    } finally {
+      error.mockRestore();
+    }
+  });
+
   it('a refresh that drops the open folder steps up to the deepest one left', async () => {
     const controllerRef = newControllerRef();
     await render(

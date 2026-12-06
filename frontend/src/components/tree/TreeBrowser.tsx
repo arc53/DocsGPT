@@ -393,8 +393,8 @@ const TreeBrowser: React.FC<TreeBrowserProps> = ({
   }, []);
 
   // A refresh asked for while one is out (a second chunk delete) reads again
-  // once it lands: the client shares an in-flight GET, so a read of its own
-  // would get the first one's answer, from before the change.
+  // once it lands, failed or not: the client shares an in-flight GET, so a
+  // read of its own would get the first one's answer, from before the change.
   const refreshing = useRef<Promise<boolean> | null>(null);
   const refreshAgain = useRef(false);
 
@@ -403,8 +403,16 @@ const TreeBrowser: React.FC<TreeBrowserProps> = ({
       let data;
       do {
         refreshAgain.current = false;
-        const response = await userService.getDirectoryStructure(docId, token);
-        data = await response.json();
+        try {
+          const response = await userService.getDirectoryStructure(
+            docId,
+            token,
+          );
+          data = await response.json();
+        } catch (err) {
+          console.error('Error refreshing directory structure:', err);
+          data = null;
+        }
         if (!mountedRef.current) return false;
       } while (refreshAgain.current);
       if (data && data.directory_structure) {
