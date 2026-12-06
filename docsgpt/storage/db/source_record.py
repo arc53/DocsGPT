@@ -9,6 +9,7 @@ from typing import Any, Dict, Iterable, List, Optional
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from docsgpt.core.settings import settings
 from docsgpt.storage.db.source_config import SourceConfig
 from docsgpt.vectorstore.model_registry import DEFAULT_LEGACY, resolve
 
@@ -156,7 +157,8 @@ def record_fields(row: dict) -> dict:
         sync or reingest), with ``date``, its old name, kept one release for
         widget and extension callers. None of them is a document's date.
         ``description`` is the owner's note (or None). ``model`` is the one that built the index (``source_model``), not
-        the current setting.
+        the current setting; ``model_current`` says whether that is the current ``EMBEDDINGS_NAME`` (an older
+        model's index can't take chunk edits until a re-ingest), so callers never need the setting itself.
     """
     return {
         "description": row.get("description"),
@@ -165,6 +167,7 @@ def record_fields(row: dict) -> dict:
         "last_synced_at": row.get("date"),
         "date": row.get("date"),
         "model": source_model(row),
+        "model_current": same_model(source_model(row), settings.EMBEDDINGS_NAME),
         # Whether its files form a tree, spelled as the frontend reads it.
         "isNested": bool(row.get("directory_structure")),
         "tokens": coerce_count(row.get("tokens")),
