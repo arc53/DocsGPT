@@ -763,6 +763,7 @@ class ChunkByKey(Resource):
         metadata = chunk.get("metadata") or {}
         # The store falls back on the excerpt only when no chunk hashes to the key.
         matched = "key" if chunk_key(chunk.get("text") or "") == key else "excerpt"
+        chunk = {**chunk, "metadata": allowlisted_chunk_metadata(metadata)}
         return make_response(
             jsonify(
                 {

@@ -2364,6 +2364,20 @@ class TestChunkByKeyProvenance:
         assert response.status_code == 200
         assert response.json["matched"] == "key"
 
+    def test_the_chunk_carries_only_allowlisted_metadata(self, app, pg_conn):
+        from docsgpt.retriever.labels import chunk_key
+
+        src = _seed_source(pg_conn, user="u-prov")
+        metadata = {"source": "contracts/msa.pdf", "loc": {"page": 3}, "parent_text": "window", "origin": {"etag": "x"}}
+        response, _ = _get_by_key(
+            app, pg_conn, src["id"], "u-prov", key=chunk_key(self.TEXT), store=self._store(self.TEXT, metadata),
+        )
+        assert response.status_code == 200
+        returned = response.json["chunk"]["metadata"]
+        assert {key: returned[key] for key in returned if key != "token_count"} == {
+            "source": "contracts/msa.pdf", "loc": {"page": 3},
+        }
+
     def test_a_chunk_found_by_the_excerpt_is_matched_by_excerpt(self, app, pg_conn):
         # The key missed, so the passage's text changed after the answer.
         src = _seed_source(pg_conn, user="u-prov")
