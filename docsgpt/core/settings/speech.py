@@ -21,7 +21,7 @@ class SpeechSettings(SettingsGroup):
     )
     ELEVENLABS_API_KEY: Optional[str] = Field(default=None, description="ElevenLabs API key.")
     ELEVENLABS_VOICE_ID: str = Field(
-        default="nPczCjzI2devNBz1zQrb",
+        default="8dEUmyPMdDdK91vboYih",
         description="ElevenLabs voice to speak with; an ID from your ElevenLabs voice library.",
     )
     STT_PROVIDER: Literal["openai", "faster_whisper", "none"] = Field(
