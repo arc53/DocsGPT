@@ -852,6 +852,135 @@ class TestGetChunksAddedByHand:
         assert _listed("manual=unattached") == []
 
 
+def _list_chunks(app, pg_conn, src, user, chunks, query="&per_page=50"):
+    """``GET /api/get_chunks`` on ``src`` over a store holding ``chunks``; the response's chunk list."""
+    from docsgpt.api.user.sources.chunks import GetChunks
+
+    store = MagicMock()
+    store.get_chunks.return_value = chunks
+    with _patch_db(pg_conn), patch(
+        "docsgpt.api.user.sources.chunks.get_vector_store", return_value=store,
+    ), app.test_request_context(f"/api/get_chunks?id={src['id']}{query}"):
+        from flask import request
+        request.decoded_token = {"sub": user}
+        response = GetChunks().get()
+    assert response.status_code == 200
+    return response.json["chunks"]
+
+
+class TestGetChunksMetadataAllowlist:
+    def test_only_the_allowlisted_metadata_comes_back(self, app, pg_conn):
+        """The chunk inspector's facts and the chunk's origin; nothing else the store holds."""
+        user = "u-get-allow"
+        src = _seed_source(pg_conn, user=user)
+        shown = {
+            "doc_id": "0c6f7d4e-6b1e-5b8e-9a51-6a3e0f1d2c3a",
+            "path": "contracts/msa.pdf",
+            "filename": "msa.pdf",
+            "source": "contracts/msa.pdf",
+            "title": "Halvorsen MSA",
+            "url": "https://example.com/msa.pdf",
+            "loc": {"page_start": 14, "heading_path": ["7 Liability", "7.2 Limitation"]},
+            "ordinal": 22,
+            "origin_modified_at": "2026-03-18T00:00:00+00:00",
+            "origin_created_at": "2026-01-02T00:00:00+00:00",
+            "author": "Halvorsen Logistik AS",
+            "chunk_origin": "manual",
+            "token_count": 286,
+        }
+        hidden = {
+            "doc_key": "contracts/msa.pdf",
+            "char_start": 100,
+            "char_end": 900,
+            "parent_id": "p-1",
+            "parent_text": "the whole section",
+            "origin": {"commit": "abc"},
+            "remote_token": "secret",
+            "injection": {"decision": "safe"},
+        }
+        chunks = _list_chunks(app, pg_conn, src, user, [{"doc_id": "c1", "text": "t", "metadata": {**shown, **hidden}}])
+
+        assert chunks[0]["metadata"] == shown
+
+    def test_a_legacy_chunk_keeps_its_file_and_gets_a_token_count(self, app, pg_conn):
+        user = "u-get-allow-legacy"
+        src = _seed_source(pg_conn, user=user)
+        chunks = _list_chunks(
+            app, pg_conn, src, user,
+            [{"doc_id": "c1", "text": "four words of text", "metadata": {"file_path": "a.md", "store_only": 1}}],
+        )
+
+        metadata = chunks[0]["metadata"]
+        assert metadata["file_path"] == "a.md" and metadata["token_count"] > 0
+        assert "store_only" not in metadata
+
+    def test_the_helper_reads_a_missing_or_odd_metadata_as_empty(self):
+        from docsgpt.api.user.sources.chunks import allowlisted_chunk_metadata
+
+        assert allowlisted_chunk_metadata(None) == {}
+        assert allowlisted_chunk_metadata("x") == {}
+        assert allowlisted_chunk_metadata({"title": "T", "secret": 1}) == {"title": "T"}
+
+
+class TestGetChunksOrder:
+    DOC_A = "0c6f7d4e-6b1e-5b8e-9a51-6a3e0f1d2c3a"
+    DOC_B = "1d7f8e5f-7c2f-6c9f-0b62-7b4f1e2d3c4b"
+
+    def test_a_documents_chunks_come_in_ordinal_order(self, app, pg_conn):
+        user = "u-get-order"
+        src = _seed_source(pg_conn, user=user)
+        stored = [
+            {"doc_id": "a2", "text": "a2", "metadata": {"doc_id": self.DOC_A, "ordinal": 2}},
+            {"doc_id": "a0", "text": "a0", "metadata": {"doc_id": self.DOC_A, "ordinal": "0"}},
+            {"doc_id": "b1", "text": "b1", "metadata": {"doc_id": self.DOC_B, "ordinal": 1}},
+            {"doc_id": "a-manual", "text": "m", "metadata": {"doc_id": self.DOC_A, "chunk_origin": "manual"}},
+            {"doc_id": "a1", "text": "a1", "metadata": {"doc_id": self.DOC_A, "ordinal": 1}},
+            {"doc_id": "b0", "text": "b0", "metadata": {"doc_id": self.DOC_B, "ordinal": 0}},
+        ]
+
+        chunks = _list_chunks(app, pg_conn, src, user, stored)
+
+        # Documents in the order the store first lists them; a chunk without an ordinal (added by hand) last.
+        assert [c["doc_id"] for c in chunks] == ["a0", "a1", "a2", "a-manual", "b0", "b1"]
+
+    def test_legacy_chunks_keep_the_stores_order(self, app, pg_conn):
+        user = "u-get-order-legacy"
+        src = _seed_source(pg_conn, user=user)
+        stored = [
+            {"doc_id": f"c{i}", "text": f"t{i}", "metadata": {"source": "a.md" if i % 2 else "b.md"}}
+            for i in (3, 1, 4, 0, 2)
+        ]
+
+        chunks = _list_chunks(app, pg_conn, src, user, stored)
+
+        assert [c["doc_id"] for c in chunks] == ["c3", "c1", "c4", "c0", "c2"]
+
+    def test_an_unreadable_ordinal_counts_as_none(self, app, pg_conn):
+        user = "u-get-order-odd"
+        src = _seed_source(pg_conn, user=user)
+        stored = [
+            {"doc_id": "x", "text": "x", "metadata": {"doc_id": self.DOC_A, "ordinal": "first"}},
+            {"doc_id": "y", "text": "y", "metadata": {"doc_id": self.DOC_A, "ordinal": True}},
+            {"doc_id": "z", "text": "z", "metadata": {"doc_id": self.DOC_A, "ordinal": 5}},
+        ]
+
+        chunks = _list_chunks(app, pg_conn, src, user, stored)
+
+        assert [c["doc_id"] for c in chunks] == ["z", "x", "y"]
+
+    def test_pages_follow_the_sorted_order(self, app, pg_conn):
+        user = "u-get-order-page"
+        src = _seed_source(pg_conn, user=user)
+        stored = [
+            {"doc_id": f"c{n}", "text": f"t{n}", "metadata": {"doc_id": self.DOC_A, "ordinal": n}}
+            for n in (4, 2, 0, 3, 1)
+        ]
+
+        chunks = _list_chunks(app, pg_conn, src, user, stored, query="&per_page=2&page=2")
+
+        assert [c["doc_id"] for c in chunks] == ["c2", "c3"]
+
+
 class TestAddChunk:
     def test_returns_401_unauthenticated(self, app):
         from docsgpt.api.user.sources.chunks import AddChunk

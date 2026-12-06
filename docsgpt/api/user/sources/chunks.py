@@ -16,7 +16,7 @@ from docsgpt.api.user.utils import error_response
 from docsgpt.core.settings import settings
 from docsgpt.guardrails import injection_scoring
 from docsgpt.guardrails.checks.model_injection import FLAG_THRESHOLD, THRESHOLD
-from docsgpt.retriever.labels import author_of, chunk_key, document_id_of, location_of, origin_date
+from docsgpt.retriever.labels import DATE_KEYS, author_of, chunk_key, document_id_of, location_of, origin_date
 from docsgpt.storage.db.document_identity import CHUNK_ORIGIN_FIELD, MANUAL_ORIGIN, is_manual_chunk
 from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
 from docsgpt.storage.db.repositories.sources import AllowlistFull, SourcesRepository
@@ -309,6 +309,75 @@ def _has_usable_token_count(metadata: dict) -> bool:
     return math.isfinite(value) and value > 0
 
 
+#: The chunk metadata a chunk route returns: the document a chunk belongs to (its id, path, file name, title,
+#: link and the older ``source`` / ``file_path`` / ``file_name``), where in it the chunk sits (``loc``,
+#: ``ordinal``), the document's dates and author (the facts answers cite it by, D27), whether it was added by
+#: hand, and its token count. Anything else a store holds (offsets, parent windows, upstream ``origin`` facts,
+#: whatever a loader or the chunk API wrote) stays in the store.
+CHUNK_METADATA_ALLOWLIST: tuple = (
+    "doc_id", "path", "filename", "title", "url", "source", "file_path", "file_name",
+    "loc", "ordinal",
+    *DATE_KEYS,
+    "author",
+    CHUNK_ORIGIN_FIELD,
+    "token_count",
+)
+
+
+def allowlisted_chunk_metadata(metadata: Any) -> Dict[str, Any]:
+    """The part of a chunk's stored metadata a chunk route may return (:data:`CHUNK_METADATA_ALLOWLIST`).
+
+    Args:
+        metadata: The chunk's stored metadata; anything but a dict reads as empty.
+
+    Returns:
+        dict: The allowlisted keys the metadata holds, values unchanged.
+    """
+    if not isinstance(metadata, dict):
+        return {}
+    return {key: metadata[key] for key in CHUNK_METADATA_ALLOWLIST if key in metadata}
+
+
+def _ordinal(metadata: dict) -> Optional[float]:
+    """The chunk's place in its document (``ordinal``, M05) as a number; ``None`` when it has no readable one."""
+    value = metadata.get("ordinal")
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        try:
+            value = float(value)
+        except ValueError:
+            return None
+    if isinstance(value, (int, float)) and math.isfinite(value):
+        return float(value)
+    return None
+
+
+def in_document_order(chunks: List[dict]) -> List[dict]:
+    """``chunks`` with each document's chunks in ``ordinal`` order, so "chunk n" is the n-th of its document.
+
+    Documents (by ``metadata.doc_id``) keep the order the store first lists them in. Within one, chunks with an
+    ordinal come first, by it; those without one (added by hand, or stored before ordinals) follow in store
+    order. Chunks with no document id are one group, in store order, so a legacy source lists as it always did.
+
+    Args:
+        chunks: The store's chunks, in its order.
+
+    Returns:
+        list: The same chunks, reordered; the sort is stable.
+    """
+    groups: Dict[Any, int] = {}
+    keyed = []
+    for index, chunk in enumerate(chunks):
+        metadata = chunk.get("metadata") if isinstance(chunk.get("metadata"), dict) else {}
+        document = metadata.get("doc_id") if isinstance(metadata.get("doc_id"), str) else None
+        group = groups.setdefault(document, len(groups))
+        ordinal = _ordinal(metadata)
+        keyed.append(((group, ordinal is None, ordinal or 0.0, index), chunk))
+    keyed.sort(key=lambda pair: pair[0])
+    return [chunk for _, chunk in keyed]
+
+
 def _with_token_counts(chunks: list) -> list:
     """Fill in ``metadata.token_count`` for chunks that were stored without one.
 
@@ -411,7 +480,13 @@ def _with_injection(chunks: list, doc: dict) -> list:
 @sources_chunks_ns.route("/get_chunks")
 class GetChunks(Resource):
     @api.doc(
-        description="Retrieves chunks from a document, optionally filtered by file path and search term",
+        description=(
+            "Retrieves chunks from a document, optionally filtered by file path and search term. Each document's "
+            "chunks come in their order in it (``ordinal``); chunks without one follow in the store's order. A "
+            "chunk's ``metadata`` holds only its document's identity (``doc_id``, ``path``, ``filename``, "
+            "``title``, ``url``, the older ``source``), its place (``loc``, ``ordinal``), the document's dates and "
+            "``author``, ``chunk_origin`` and ``token_count``"
+        ),
         params={
             "id": "The document ID",
             "page": "Page number for pagination",
@@ -480,10 +555,14 @@ class GetChunks(Resource):
                     if c["injection"] is not None and c["injection"]["level"] is not None
                 ]
 
+            chunks = in_document_order(chunks)
             total_chunks = len(chunks)
             start = (page - 1) * per_page
             end = start + per_page
-            paginated_chunks = _with_token_counts(chunks[start:end])
+            paginated_chunks = _with_token_counts(
+                [{**chunk, "metadata": allowlisted_chunk_metadata(chunk.get("metadata"))}
+                 for chunk in chunks[start:end]]
+            )
             if not flagged_only:
                 _with_injection(paginated_chunks, doc)
 
