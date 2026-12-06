@@ -2820,6 +2820,27 @@ class TestGraphEvidenceLive:
         [relation] = store.relations_for_chunks(legacy, ["c1"])["c1"]
         assert (relation["description"], relation["weight"]) == ("Ada designed it", 3.0)
 
+    def test_source_keys_in_another_schema_do_not_count_as_the_graphs_own(self, store):
+        """Constraint names are per schema: keys of the same names on other tables say nothing about these."""
+        from docsgpt.graphrag.schema import SOURCE_LINKED_TABLES, source_fk_name
+
+        conn = store._get_connection()
+        with conn.cursor() as cursor:
+            cursor.execute("CREATE SCHEMA elsewhere;")
+            cursor.execute("CREATE TABLE elsewhere.sources (id uuid PRIMARY KEY);")
+            for table in SOURCE_LINKED_TABLES:
+                cursor.execute(
+                    f"CREATE TABLE elsewhere.{table} (source_id uuid, CONSTRAINT {source_fk_name(table)} "
+                    "FOREIGN KEY (source_id) REFERENCES elsewhere.sources(id) ON DELETE CASCADE);"
+                )
+        conn.commit()
+        try:
+            assert store.sources_linked() is False
+        finally:
+            with conn.cursor() as cursor:
+                cursor.execute("DROP SCHEMA elsewhere CASCADE;")
+            conn.commit()
+
     def test_a_graph_in_the_app_database_goes_with_its_source(self, store, source_id):
         """Boot links the graph tables to ``sources`` when they share a database, orphans deleted first."""
         conn = store._get_connection()

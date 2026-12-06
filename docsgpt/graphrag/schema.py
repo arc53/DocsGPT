@@ -131,11 +131,18 @@ def unlink_sources_statement(table: str) -> str:
 def sources_linked_query() -> str:
     """A query answering whether every graph table carries its source FK.
 
+    Each key must sit on the graph table this connection resolves and be a
+    cascading foreign key to the ``sources`` it resolves: constraint names are
+    unique only per table, so a key of the same name elsewhere (another
+    schema's graph) says nothing about these tables.
+
     Returns:
         str: ``SELECT <bool>``.
     """
     checks = " AND ".join(
-        f"EXISTS (SELECT 1 FROM pg_constraint WHERE conname = '{source_fk_name(table)}')"
+        f"EXISTS (SELECT 1 FROM pg_constraint WHERE conname = '{source_fk_name(table)}' "
+        f"AND conrelid = to_regclass('{table}') AND contype = 'f' "
+        "AND confrelid = to_regclass('sources') AND confdeltype = 'c')"
         for table in SOURCE_LINKED_TABLES
     )
     return f"SELECT {checks}"
