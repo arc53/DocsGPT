@@ -373,3 +373,24 @@ class TestRestoreKeepsThePage:
             repo.upsert(sid, "/a.md", "one more", expected_version=2, expected_id=str(uuid.uuid4()), edit=HUMAN)
         assert repo.upsert(sid, "/a.md", "one more", expected_version=2, edit=HUMAN)["version"] == 2
         assert repo.get_by_id(sid, str(page["id"]))["version"] == 2
+
+    def test_a_restore_that_races_another_for_the_next_version_is_a_conflict(self, pg_conn, monkeypatch):
+        """Another restore and a delete took the version this one read: a conflict, not a database error."""
+        repo = WikiPagesRepository(pg_conn)
+        sid = _source(pg_conn)
+        page = repo.upsert(sid, "/a.md", "body", edit=HUMAN)
+        repo.delete_by_path(sid, "/a.md", edit=HUMAN)
+        tombstone = _history(pg_conn, page["id"])[0]
+        restored = repo.restore(sid, tombstone["id"], HUMAN)
+        repo.delete_by_path(sid, "/a.md", edit=HUMAN)
+        # This restore read the history before the other restore and the delete were written.
+        monkeypatch.setattr(WikiPageRevisionsRepository, "last_version", lambda self, page_id: tombstone["version"])
+
+        with pytest.raises(WikiPageConflict):
+            repo.restore(sid, tombstone["id"], WikiEdit(actor="bob", channel="human"))
+        monkeypatch.undo()
+
+        # The transaction is still usable, the page still deleted, and each stored version unique.
+        assert repo.get_by_id(sid, str(page["id"])) is None
+        versions = [r["version"] for r in _history(pg_conn, page["id"])]
+        assert len(versions) == len(set(versions)) and restored["version"] in versions

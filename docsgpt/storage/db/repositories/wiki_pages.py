@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from typing import Any, Iterable, Optional
 
 from sqlalchemy import Connection, text
+from sqlalchemy.exc import IntegrityError
 
 from docsgpt.storage.db.base_repository import like_escape, looks_like_uuid, row_to_dict
 from docsgpt.utils import num_tokens_from_string
@@ -75,6 +76,12 @@ def _uuid_or_none(value: Any) -> Optional[str]:
 
 class WikiPageConflict(Exception):
     """Raised when a version-checked upsert loses an optimistic-lock race."""
+
+
+def _constraint(err: IntegrityError) -> Optional[str]:
+    """The name of the constraint an integrity error broke, when the driver reports it."""
+    diag = getattr(getattr(err, "orig", None), "diag", None)
+    return getattr(diag, "constraint_name", None)
 
 
 def _json_or_none(value: Any) -> Optional[str]:
@@ -336,7 +343,8 @@ class WikiPagesRepository:
         Raises:
             LookupError: The revision is not this wiki's or holds no content.
             WikiPageConflict: The page changed since ``expected_version``, or
-                (deleted) another page holds its path.
+                (deleted) another page holds its path, or another restore or
+                delete wrote the version this one read.
         """
         revision = self._revisions.get(source_id, revision_id)
         if revision is None or revision.get("content") is None:
@@ -357,6 +365,33 @@ class WikiPagesRepository:
             )
         if expected_version:
             raise WikiPageConflict(f"Page {revision['path']} was deleted (expected version {expected_version}).")
+        try:
+            # A savepoint: a version another restore took since it was read
+            # undoes this write alone, and the caller's transaction carries on.
+            with self._conn.begin_nested():
+                return self._recreate(source_id, revision, edit)
+        except IntegrityError as err:
+            if _constraint(err) != "wiki_page_revisions_page_version_key":
+                raise
+            raise WikiPageConflict(
+                f"Page {revision['path']} was restored or deleted meanwhile; read its history again.",
+            ) from err
+
+    def _recreate(self, source_id: str, revision: dict, edit: WikiEdit) -> dict:
+        """Make a deleted page again from ``revision`` under its own id, its version after its history's last.
+
+        Args:
+            source_id: The wiki source.
+            revision: The revision restored (a tombstone, or an older revision of the page).
+            edit: Who restores it.
+
+        Returns:
+            The page row as written.
+
+        Raises:
+            WikiPageConflict: Another page holds the revision's path.
+            IntegrityError: The next version was taken since it was read.
+        """
         content = revision["content"]
         row = self._conn.execute(
             text(
