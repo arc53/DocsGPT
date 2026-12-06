@@ -968,10 +968,10 @@ class TestConvertSourceToWikiWorker:
         _patch_store(
             monkeypatch,
             [
-                _chunk("one", source="https://x.example/item?id=1"),
-                _chunk("two", source="https://x.example/item?id=2"),
+                _chunk("one", source="https://x.example/item?id=1&lang=en", chunk_index=0),
+                _chunk("two", source="https://x.example/item?id=2&lang=en"),
                 # The query's pairs in another order, and a fragment: the same page.
-                _chunk("one more", source="https://x.example/item?id=1#part", chunk_index=1),
+                _chunk("one more", source="https://x.example/item?lang=en&id=1#part", chunk_index=1),
             ],
         )
         _patch_reembed(monkeypatch)
@@ -979,6 +979,7 @@ class TestConvertSourceToWikiWorker:
         result = worker.convert_source_to_wiki_worker(task_self, source_id, "alice")
 
         assert result["pages_created"] == 2
+        assert sorted(page["content"] for page in _pages(pg_conn, result).values()) == ["one\n\none more", "two"]
 
     def test_title_alone_never_groups_chunks(
         self, pg_conn, patch_worker_db, task_self, monkeypatch
