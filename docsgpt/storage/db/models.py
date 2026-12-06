@@ -872,6 +872,9 @@ wiki_page_revisions_table = Table(
     Column("message_id", UUID(as_uuid=True)),
     # The revision a restore copied.
     Column("restored_from", UUID(as_uuid=True)),
+    # The page's creator and original documents at this revision, so restoring a deleted page keeps them.
+    Column("page_created_by", Text),
+    Column("origin_documents", JSONB),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     UniqueConstraint("page_id", "version", name="wiki_page_revisions_page_version_key"),
     CheckConstraint(

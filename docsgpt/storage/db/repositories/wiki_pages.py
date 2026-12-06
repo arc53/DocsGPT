@@ -77,6 +77,11 @@ class WikiPageConflict(Exception):
     """Raised when a version-checked upsert loses an optimistic-lock race."""
 
 
+def _json_or_none(value: Any) -> Optional[str]:
+    """``value`` as JSON text for a ``jsonb`` parameter, or ``None``."""
+    return json.dumps(value) if value is not None else None
+
+
 def _content_hash(content: str) -> str:
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
 
@@ -304,8 +309,8 @@ class WikiPagesRepository:
         kept when the revision has none), locked and matched by id and
         version, so a page that took its old path is never written. A
         deleted page is made again under its own id at the revision's path,
-        its version carrying on from its history, unless another page holds
-        that path now.
+        its version carrying on from its history, its creator and original
+        documents from its tombstone, unless another page holds that path now.
 
         Args:
             source_id: The wiki source.
@@ -346,10 +351,11 @@ class WikiPagesRepository:
                 """
                 INSERT INTO wiki_pages
                     (id, source_id, path, title, content, token_count, content_hash,
-                     version, updated_by, updated_via, created_by, embed_status)
+                     version, updated_by, updated_via, created_by, origin_documents, embed_status)
                 VALUES
                     (CAST(:page_id AS uuid), CAST(:source_id AS uuid), :path, :title, :content, :token_count,
-                     :content_hash, :version, :updated_by, :updated_via, :updated_by, 'pending')
+                     :content_hash, :version, :updated_by, :updated_via, :created_by,
+                     CAST(:origin_documents AS jsonb), 'pending')
                 ON CONFLICT DO NOTHING
                 RETURNING *
                 """
@@ -365,6 +371,9 @@ class WikiPagesRepository:
                 "version": self._revisions.last_version(str(revision["page_id"])) + 1,
                 "updated_by": edit.actor,
                 "updated_via": edit.channel,
+                # The page's own creator and origins, kept by its tombstone; the restorer is its last editor.
+                "created_by": revision.get("page_created_by"),
+                "origin_documents": _json_or_none(revision.get("origin_documents")),
             },
         ).fetchone()
         if row is None:
@@ -638,6 +647,8 @@ class WikiPageRevisionsRepository:
             "conversation_id": _uuid_or_none(edit.conversation_id),
             "message_id": _uuid_or_none(edit.message_id),
             "restored_from": _uuid_or_none(restored_from),
+            "page_created_by": page.get("created_by"),
+            "origin_documents": _json_or_none(page.get("origin_documents")),
         }
         latest = self._conn.execute(
             text(
@@ -652,6 +663,7 @@ class WikiPageRevisionsRepository:
                 text(
                     "UPDATE wiki_page_revisions SET version = :version, path = :path, title = :title, "
                     "content = :content, content_hash = :content_hash, message_id = CAST(:message_id AS uuid), "
+                    "origin_documents = CAST(:origin_documents AS jsonb), "
                     "created_at = now() WHERE id = CAST(:id AS uuid)"
                 ),
                 {**fields, "id": revision_id},
@@ -662,12 +674,13 @@ class WikiPageRevisionsRepository:
                     """
                     INSERT INTO wiki_page_revisions
                         (page_id, source_id, path, version, action, title, content, content_hash, actor, channel,
-                         agent_id, conversation_id, message_id, restored_from)
+                         agent_id, conversation_id, message_id, restored_from, page_created_by, origin_documents)
                     VALUES
                         (CAST(:page_id AS uuid), CAST(:source_id AS uuid), :path, :version, :action, :title,
                          :content, :content_hash, :actor, :channel,
                          (SELECT id FROM agents WHERE id = CAST(:agent_id AS uuid)),
-                         CAST(:conversation_id AS uuid), CAST(:message_id AS uuid), CAST(:restored_from AS uuid))
+                         CAST(:conversation_id AS uuid), CAST(:message_id AS uuid), CAST(:restored_from AS uuid),
+                         :page_created_by, CAST(:origin_documents AS jsonb))
                     RETURNING id
                     """
                 ),
@@ -817,7 +830,8 @@ class WikiPageRevisionsRepository:
 #: A revision's columns but its text, as a listing shows it; reads add ``r.content``.
 _LISTED_COLUMNS = (
     "r.id, r.page_id, r.source_id, r.path, r.version, r.action, r.title, r.content_hash, r.actor, r.channel, "
-    "r.agent_id, r.conversation_id, r.message_id, r.restored_from, r.created_at, agents.name AS agent_name"
+    "r.agent_id, r.conversation_id, r.message_id, r.restored_from, r.page_created_by, r.origin_documents, "
+    "r.created_at, agents.name AS agent_name"
 )
 
 #: Revisions with the name of the agent that wrote each (none once the agent is deleted).

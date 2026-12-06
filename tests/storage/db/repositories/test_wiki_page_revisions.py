@@ -280,6 +280,21 @@ def test_a_page_keeps_its_last_50_revisions(pg_conn):
 
 
 class TestRestoreKeepsThePage:
+    def test_restoring_a_deleted_page_keeps_its_creator_and_origin_documents(self, pg_conn):
+        repo = WikiPagesRepository(pg_conn)
+        sid = _source(pg_conn)
+        origin = [{"source_id": sid, "doc_id": str(uuid.uuid4()), "path": "a.md"}]
+        page = repo.upsert(
+            sid, "/a.md", "body", edit=WikiEdit(actor="alice", channel="conversion"), origin_documents=origin,
+        )
+        repo.delete_by_path(sid, "/a.md", edit=WikiEdit(actor="bob", channel="human"))
+        tombstone = _history(pg_conn, page["id"])[0]
+
+        restored = repo.restore(sid, tombstone["id"], WikiEdit(actor="bob", channel="human"))
+
+        assert (restored["created_by"], restored["origin_documents"]) == ("alice", origin)
+        assert (restored["updated_by"], _history(pg_conn, page["id"])[0]["actor"]) == ("bob", "bob")
+
     def test_a_restore_writes_the_page_it_read_not_the_one_now_at_its_old_path(self, pg_conn, monkeypatch):
         repo = WikiPagesRepository(pg_conn)
         sid = _source(pg_conn)

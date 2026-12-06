@@ -272,6 +272,7 @@ def test_wiki_revisions_round_trip(pg_conn):
             "SELECT version, action, content, channel FROM wiki_page_revisions WHERE page_id = :p"
         ), {"p": page}).all()
         assert [tuple(row) for row in seeded] == [(3, "edit", "x", "agent")]
+        assert {"page_created_by", "origin_documents"} <= set(_wiki_columns(pg_conn, "wiki_page_revisions"))
 
 
 def test_the_wiki_columns_match_the_model(pg_conn):

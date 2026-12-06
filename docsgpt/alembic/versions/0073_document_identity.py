@@ -191,10 +191,15 @@ def _upgrade_wiki_revisions() -> None:
             conversation_id  uuid,
             message_id       uuid,
             restored_from    uuid,
+            page_created_by  text,
+            origin_documents jsonb,
             created_at       timestamptz NOT NULL DEFAULT now()
         )
         """
     )
+    # What a restore of a deleted page puts back besides its text: who made the page and what it came from.
+    op.execute("ALTER TABLE wiki_page_revisions ADD COLUMN IF NOT EXISTS page_created_by text")
+    op.execute("ALTER TABLE wiki_page_revisions ADD COLUMN IF NOT EXISTS origin_documents jsonb")
     checks = {
         # A page's history in order; also its index.
         "wiki_page_revisions_page_version_key": "UNIQUE (page_id, version)",
@@ -210,10 +215,12 @@ def _upgrade_wiki_revisions() -> None:
     op.execute(
         f"""
         INSERT INTO wiki_page_revisions
-            (page_id, source_id, path, version, action, title, content, content_hash, actor, channel, created_at)
+            (page_id, source_id, path, version, action, title, content, content_hash, actor, channel, created_at,
+             page_created_by, origin_documents)
         SELECT id, source_id, path, version, CASE WHEN version = 1 THEN 'create' ELSE 'edit' END,
                title, content, content_hash, updated_by,
-               CASE WHEN updated_via IN ({_sql_list(WIKI_CHANNELS)}) THEN updated_via END, updated_at
+               CASE WHEN updated_via IN ({_sql_list(WIKI_CHANNELS)}) THEN updated_via END, updated_at,
+               created_by, origin_documents
         FROM wiki_pages
         ON CONFLICT (page_id, version) DO NOTHING
         """
