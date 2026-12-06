@@ -145,7 +145,9 @@ from docsgpt.vectorstore.index_lock import (
     source_index_lock,
 )
 from docsgpt.vectorstore.staged_rebuild import (
+    begin_catalog_write,
     discard_staged_index,
+    end_catalog_write,
     promote_staged_index,
     request_catalog_repair,
     staged_index_id,
@@ -1541,7 +1543,9 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
         ``no_files`` / ``wiki``) rather than raised, which would retry. The
         work holds the source's index lock (``source_index_lock``); a source
         busy past the wait, or deleted meanwhile, is refused the same way
-        (``busy`` / ``gone``).
+        (``busy`` / ``gone``). While it changes the chunks, document filters
+        read chunk metadata rather than the catalog (``begin_catalog_write``);
+        a run that raises leaves them so until the stamp pass repairs the rows.
     """
     # Declared at the function scope so the outer except can include
     # ``name`` in the failed event payload when the failure happens
@@ -1774,6 +1778,8 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                         "reembedded": reembedded or 0,
                     }
 
+                # Filters leave the catalog alone until the run ends cleanly: one that raises keeps the mark.
+                begin_catalog_write(source_id)
                 vector_store = VectorCreator.create_vectorstore(
                     settings.VECTOR_STORE,
                     source_id,
@@ -2083,6 +2089,7 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                         f"Error updating directory_structure in DB: {e}", exc_info=True
                     )
 
+                end_catalog_write(source_id)
                 self.update_state(
                     state="PROGRESS",
                     meta={"current": 100, "status": "Re-ingestion completed"},
@@ -4412,7 +4419,9 @@ def _run_locked_sync(
 
     The lock makes a sync take turns with a Website page change, a wiki
     conversion or another sync on the source: each rewrites the index, and a
-    FAISS index is saved whole. A source busy past the wait, deleted or made a
+    FAISS index is saved whole. While the sync runs, document filters read
+    chunk metadata rather than the catalog (``begin_catalog_write``); one
+    that raises leaves them so until the stamp pass repairs the rows. A source busy past the wait, deleted or made a
     wiki meanwhile is skipped; one whose row can't be read doesn't run.
 
     A redelivered copy of a sync (the same Celery task id) never runs it
@@ -4478,6 +4487,8 @@ def _run_locked_sync(
                 # A sync would replace a wiki's pages with the remote content.
                 return _skipped("wiki")
             try:
+                # Filters leave the catalog alone until the sync ends cleanly: one that raises keeps the mark.
+                begin_catalog_write(str(doc_id))
                 result = run(row)
             except Exception as error:
                 from celery.exceptions import Ignore
@@ -4488,6 +4499,7 @@ def _run_locked_sync(
                         task, row, user, error, actor_id, final=failures_final, manual=notify_skip,
                     )
                 raise
+            end_catalog_write(str(doc_id))
             _record_sync_success(row, user, result)
             record_job_finished(task_id)
             return result
@@ -12070,7 +12082,7 @@ def _mark_stamped(row: Dict[str, Any], done: bool, legacy: Optional[int] = None)
     mark = SourceOperationalState.parse(row.get("metadata")).documents_stamped
     if (
         done and isinstance(mark, dict) and mark.get("version") == STAMP_VERSION and mark.get("done") is True
-        and mark.get("legacy") == legacy
+        and mark.get("legacy") == legacy and not _repair_requested(row)
     ):
         return
     value = {
@@ -12098,9 +12110,14 @@ def _repair_pending(source_id: str) -> bool:
 
 
 def _repair_requested(row: Dict[str, Any]) -> bool:
-    """Whether a failed catalog write marked the source for a repair (``request_catalog_repair``)."""
+    """Whether the source's rows wait for a repair from its chunks.
+
+    Asked for by a failed catalog write (``request_catalog_repair``), or left
+    by a job that changed the chunks and failed (``begin_catalog_write``):
+    read holding the source's lock, no such job is still running.
+    """
     mark = SourceOperationalState.parse(row.get("metadata")).documents_stamped
-    return isinstance(mark, dict) and mark.get("repair") is True
+    return isinstance(mark, dict) and (mark.get("repair") is True or mark.get("writing") is True)
 
 
 def _repair_catalog(catalog: SourceDocumentsRepository, source_id: str, plan: Any, chunks: List[Any]) -> int:

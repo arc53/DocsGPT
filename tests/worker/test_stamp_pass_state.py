@@ -189,6 +189,71 @@ class TestCatalogRepair:
         assert str(document_id(source_id, "guide.md")) in {str(row["id"]) for row in _rows(pg_conn, source_id).values()}
 
 
+@pytest.mark.unit
+class TestCatalogWriteMark:
+    """A sync or re-ingest marks the source while it changes the chunks; one that fails leaves it for the pass."""
+
+    def test_the_mark_keeps_the_pass_state_and_goes_with_its_clear(self, pg_conn):
+        repo = SourcesRepository(pg_conn)
+        stamped = _upload_source(pg_conn)
+        repo.set_metadata_key(stamped, "alice", "documents_stamped", {"version": STAMP_VERSION, "done": True})
+        fresh = _upload_source(pg_conn)
+
+        assert repo.mark_documents_writing(stamped) and repo.mark_documents_writing(fresh)
+        assert _mark(pg_conn, stamped) == {"version": STAMP_VERSION, "done": True, "writing": True}
+        assert _mark(pg_conn, fresh) == {"writing": True}
+
+        assert repo.clear_documents_writing(stamped) and repo.clear_documents_writing(fresh)
+        assert _mark(pg_conn, stamped) == {"version": STAMP_VERSION, "done": True}
+        assert _mark(pg_conn, fresh) is None
+        assert not repo.clear_documents_writing(stamped)
+
+    def test_a_document_filter_reads_chunk_metadata_while_the_mark_is_set(self, pg_conn):
+        repo = SourcesRepository(pg_conn)
+        source_id = _upload_source(pg_conn)
+        SourceDocumentsRepository(pg_conn).upsert(source_id, [DocumentRecord("old/guide.md", path="old/guide.md")])
+        flt = DocumentFilter.parse(path_prefix="old/")
+        repo.mark_documents_writing(source_id)
+        with _filter_reads(pg_conn):
+            assert lookup_documents(source_id, flt) is None
+            repo.clear_documents_writing(source_id)
+            assert lookup_documents(source_id, flt) is not None
+
+    def test_a_mark_left_on_a_finished_source_is_listed_repaired_and_cleared(
+        self, faiss_store, pg_conn, patch_worker_db,
+    ):
+        repo = SourcesRepository(pg_conn)
+        source_id = _upload_source(pg_conn)
+        faiss_store(source_id, UPLOAD_CHUNKS)
+        worker.stamp_source_documents(source_id)
+        # What a sync that failed after moving a document's chunks leaves: its row at the path before.
+        SourceDocumentsRepository(pg_conn).relocate(
+            source_id, [DocumentRecord("Справка/guide.md", path="old/guide.md", filename="guide.md")],
+        )
+        repo.mark_documents_writing(source_id)
+        assert repo.list_to_stamp("documents_stamped", STAMP_VERSION, 10) == [source_id]
+
+        report = worker.stamp_source_documents(source_id)
+
+        assert report["status"] == "stamped" and report["documents_repaired"] >= 1, report
+        assert _rows(pg_conn, source_id)["Справка/guide.md"]["path"] == "Справка/guide.md"
+        assert "writing" not in _mark(pg_conn, source_id)
+        assert repo.list_to_stamp("documents_stamped", STAMP_VERSION, 10) == []
+
+    def test_a_basic_store_repairs_the_rows_of_a_source_left_marked(self, pg_conn, patch_worker_db, monkeypatch):
+        source_id = _upload_source(pg_conn)
+        store = _basic_store(monkeypatch, source_id)
+        SourceDocumentsRepository(pg_conn).upsert(source_id, [DocumentRecord("gone.md", path="gone.md")])
+        SourcesRepository(pg_conn).mark_documents_writing(source_id)
+
+        report = worker.stamp_pending_sources()
+
+        assert [entry["status"] for entry in report["sources"]] == ["repaired"], report
+        assert set(_rows(pg_conn, source_id)) == {"Справка/guide.md"}
+        store.update_chunks_metadata.assert_not_called()
+        assert "writing" not in _mark(pg_conn, source_id)
+
+
 def _basic_store(monkeypatch, source_id):
     """A Milvus-like store: it lists its chunks, and any metadata rewrite would embed (so none may happen)."""
     guide = stamp_chunk_metadata(

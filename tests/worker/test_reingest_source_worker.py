@@ -1188,3 +1188,62 @@ class TestReingestAfterAModelChange:
         assert result["status"] == "skipped" and result["reason"] == "model"
         assert "768-dim" in published[-1][1]["error"]
         assert SourcesRepository(pg_conn).get(str(src["id"]), "alice")["model"] == "some-old-model"
+
+
+@pytest.fixture
+def changed_reingest(pg_conn, monkeypatch):
+    """A local source whose stored file was replaced by another, for a reingest that changes its chunks."""
+    src = SourcesRepository(pg_conn).create(
+        "doc-set", user_id="alice", type="local", file_path="inputs/alice/doc-set",
+        directory_structure={"stale.txt": {"type": "text/plain", "size_bytes": 10, "token_count": 5}},
+    )
+    storage = MagicMock(name="storage")
+    storage.is_directory.return_value = True
+    storage.list_files.return_value = []
+    monkeypatch.setattr(worker.StorageCreator, "get_storage", lambda: storage)
+    reader = MagicMock(name="reader")
+    reader.load_data.return_value = []
+    reader.directory_structure = {"fresh.md": {"type": "text/markdown", "size_bytes": 42, "token_count": 17}}
+    reader.file_token_counts = {"fresh.md": 17}
+    monkeypatch.setattr(worker, "SimpleDirectoryReader", lambda *a, **kw: reader)
+    store = MagicMock(name="vector_store")
+    store.get_chunks.return_value = []
+    monkeypatch.setattr(
+        "docsgpt.vectorstore.vector_creator.VectorCreator.create_vectorstore", lambda *a, **kw: store,
+    )
+    monkeypatch.setattr(worker, "store_totals", lambda store: {"chunk_count": 0, "byte_size": 0})
+    return str(src["id"])
+
+
+def _writing(pg_conn, source_id) -> bool:
+    metadata = SourcesRepository(pg_conn).get(source_id, "alice").get("metadata") or {}
+    return (metadata.get("documents_stamped") or {}).get("writing") is True
+
+
+@pytest.mark.unit
+class TestReingestCatalogWriteMark:
+    """Document filters leave the catalog alone while a reingest changes the chunks, and after one that raises."""
+
+    def test_the_mark_is_set_while_the_catalog_is_written_and_cleared_when_the_run_ends(
+        self, pg_conn, patch_worker_db, task_self, changed_reingest, monkeypatch,
+    ):
+        seen = []
+        real_write = worker._write_document_changes
+        monkeypatch.setattr(
+            worker, "_write_document_changes",
+            lambda *a, **k: seen.append(_writing(pg_conn, changed_reingest)) or real_write(*a, **k),
+        )
+
+        result = worker.reingest_source_worker(task_self, changed_reingest, "alice")
+
+        assert result["status"] == "completed"
+        assert seen == [True]
+        assert not _writing(pg_conn, changed_reingest)
+
+    def test_a_run_that_raises_keeps_the_mark(self, pg_conn, patch_worker_db, task_self, changed_reingest, monkeypatch):
+        monkeypatch.setattr(worker, "_write_document_changes", MagicMock(side_effect=RuntimeError("catalog down")))
+
+        with pytest.raises(RuntimeError):
+            worker.reingest_source_worker(task_self, changed_reingest, "alice")
+
+        assert _writing(pg_conn, changed_reingest)

@@ -811,9 +811,65 @@ class SourcesRepository:
         )
         return result.rowcount > 0
 
-    def list_documents_repairs(self, limit: int) -> list[str]:
-        """Ids of the sources whose catalog waits for a repair (:meth:`request_documents_repair`), oldest first.
+    def mark_documents_writing(self, source_id: str) -> bool:
+        """Mark a source whose chunks a job is about to change: its catalog may lag them until the job ends.
 
+        Sets ``metadata.documents_stamped.writing``, keeping the rest of the
+        mark. While it is set a document filter reads chunk metadata, not the
+        catalog; a job that ends cleanly clears it
+        (:meth:`clear_documents_writing`), and one that fails leaves it for
+        the stamp pass, which repairs the rows from the chunks as it would a
+        :meth:`request_documents_repair`. Not scoped to an owner: the jobs act
+        for none.
+
+        Args:
+            source_id: The source's UUID.
+
+        Returns:
+            bool: Whether a row was marked.
+        """
+        if not looks_like_uuid(str(source_id)):
+            return False
+        result = self._conn.execute(
+            text(
+                "UPDATE sources SET metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{documents_stamped}', "
+                "CASE WHEN jsonb_typeof(metadata -> 'documents_stamped') = 'object' "
+                "THEN metadata -> 'documents_stamped' ELSE '{}'::jsonb END || '{\"writing\": true}'::jsonb) "
+                "WHERE id = CAST(:sid AS uuid)"
+            ),
+            {"sid": str(source_id)},
+        )
+        return result.rowcount > 0
+
+    def clear_documents_writing(self, source_id: str) -> bool:
+        """End a :meth:`mark_documents_writing`, once the job that set it ended cleanly.
+
+        A mark left with nothing else in it goes with it.
+
+        Args:
+            source_id: The source's UUID.
+
+        Returns:
+            bool: Whether a mark was cleared.
+        """
+        if not looks_like_uuid(str(source_id)):
+            return False
+        result = self._conn.execute(
+            text(
+                "UPDATE sources SET metadata = CASE "
+                "WHEN (metadata -> 'documents_stamped') - 'writing' = '{}'::jsonb THEN metadata - 'documents_stamped' "
+                "ELSE metadata #- '{documents_stamped,writing}' END "
+                "WHERE id = CAST(:sid AS uuid) AND metadata -> 'documents_stamped' ->> 'writing' = 'true'"
+            ),
+            {"sid": str(source_id)},
+        )
+        return result.rowcount > 0
+
+    def list_documents_repairs(self, limit: int) -> list[str]:
+        """Ids of the sources whose catalog waits for a repair, oldest first.
+
+        Marked by :meth:`request_documents_repair`, or left marked by a job
+        that failed while it changed the chunks (:meth:`mark_documents_writing`).
         Not scoped to an owner: the pass acts for none.
 
         Args:
@@ -825,7 +881,8 @@ class SourcesRepository:
         rows = self._conn.execute(
             text(
                 "SELECT id FROM sources WHERE jsonb_typeof(metadata) = 'object' "
-                "AND metadata -> 'documents_stamped' ->> 'repair' = 'true' ORDER BY created_at, id LIMIT :limit"
+                "AND (metadata -> 'documents_stamped' ->> 'repair' = 'true' "
+                "OR metadata -> 'documents_stamped' ->> 'writing' = 'true') ORDER BY created_at, id LIMIT :limit"
             ),
             {"limit": int(limit)},
         )
@@ -836,8 +893,10 @@ class SourcesRepository:
 
         ``metadata[key]`` is ``{"version", "done", "at"}``. Sources never
         visited come first, then those whose last try failed, longest ago
-        first, so one that keeps failing never holds the others up. Not scoped
-        to an owner: the pass acts for none.
+        first, so one that keeps failing never holds the others up. A source
+        still marked ``writing`` (:meth:`mark_documents_writing`) by a job that
+        failed is listed even when the pass finished it. Not scoped to an
+        owner: the pass acts for none.
 
         Args:
             key: The pass's ``metadata`` key.
@@ -852,7 +911,8 @@ class SourcesRepository:
             text(
                 "SELECT id FROM sources "
                 "WHERE COALESCE(type, '') <> ALL(CAST(:skip AS text[])) AND jsonb_typeof(metadata) = 'object' "
-                "AND NOT COALESCE(metadata -> :key ->> 'version' = :version AND metadata -> :key ->> 'done' = 'true', false) "
+                "AND (NOT COALESCE(metadata -> :key ->> 'version' = :version AND metadata -> :key ->> 'done' = 'true', false) "
+                "OR metadata -> :key ->> 'writing' = 'true') "
                 "ORDER BY metadata -> :key ->> 'at' NULLS FIRST, created_at, id LIMIT :limit"
             ),
             {"skip": list(skip_types), "key": key, "version": str(version), "limit": int(limit)},

@@ -198,6 +198,44 @@ def request_catalog_repair(source_id: str) -> bool:
         raise CatalogRepairUnrecorded(f"Could not record that the catalog of source {source_id} is stale") from err
 
 
+def begin_catalog_write(source_id: str) -> None:
+    """Mark a source whose chunks a job is about to change, before it changes any.
+
+    Until :func:`end_catalog_write`, a document filter reads chunk metadata,
+    not the catalog (``SourcesRepository.mark_documents_writing``). So a
+    catalog write that fails, with the repair mark after it, never leaves
+    rows a filter trusts: a job that raises keeps the mark, and the stamp
+    pass rebuilds the rows from the chunks.
+
+    Args:
+        source_id: The source (never a staging id).
+
+    Raises:
+        Exception: The mark could not be written; the job must not start.
+    """
+    from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+    with db_session() as conn:
+        SourcesRepository(conn).mark_documents_writing(str(source_id))
+
+
+def end_catalog_write(source_id: str) -> None:
+    """Clear a :func:`begin_catalog_write`, once the job ended without raising. Never raises.
+
+    A job that ends cleanly has written its catalog, or marked it for a
+    repair (``CatalogRepairUnrecorded`` raises when it could do neither). A
+    mark left by a failed clear only sends filters to chunk metadata until
+    the stamp pass visits the source.
+    """
+    from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+    try:
+        with db_session() as conn:
+            SourcesRepository(conn).clear_documents_writing(str(source_id))
+    except Exception as err:  # noqa: BLE001 - the stamp pass clears it on its visit
+        logger.warning(f"Could not clear the catalog write mark of source {source_id}: {err}")
+
+
 def _forget_checkpoint(source_id: str) -> None:
     """Delete a source's ``ingest_chunk_progress`` row, so no rebuild resumes chunks that are gone. Never raises."""
     from docsgpt.storage.db.repositories.ingest_chunk_progress import IngestChunkProgressRepository

@@ -244,8 +244,12 @@ def _catalog_complete(mark: Any) -> bool:
 
 
 def _repair_pending(mark: Any) -> bool:
-    """Whether a failed catalog write left the source's rows out of step with its chunks (``repair``)."""
-    return isinstance(mark, dict) and mark.get("repair") is True
+    """Whether the source's rows may be out of step with its chunks.
+
+    A failed catalog write marked them for a repair (``repair``), or a job
+    changing the chunks is running or failed before it ended (``writing``).
+    """
+    return isinstance(mark, dict) and (mark.get("repair") is True or mark.get("writing") is True)
 
 
 def lookup_documents(source_id: str, flt: DocumentFilter) -> Optional[tuple]:
@@ -261,8 +265,9 @@ def lookup_documents(source_id: str, flt: DocumentFilter) -> Optional[tuple]:
         finished leaving none); ``None`` when the source has no catalog rows
         (chunks written before document identity) or the lookup failed, so
         the caller filters on chunk metadata instead. ``None`` too while a
-        failed catalog write waits for its repair: the rows may then name
-        paths and dates the chunks no longer have.
+        failed catalog write waits for its repair, or while a sync or
+        re-ingest that changes the chunks has not ended cleanly: the rows may
+        then name paths and dates the chunks no longer have.
     """
     from sqlalchemy import text
 

@@ -26,7 +26,7 @@ from docsgpt.workspaces.principal import ADMIN_NOTICE_KINDS, is_principal_id, ro
 
 @pytest.fixture
 def patch_worker_db(pg_conn, monkeypatch):
-    """Redirect ``db_session`` / ``db_readonly`` in ``docsgpt.worker``.
+    """Redirect ``db_session`` / ``db_readonly`` in ``docsgpt.worker``, and ``docsgpt.vectorstore.staged_rebuild``'s.
 
     Both helpers yield the per-test transactional ``pg_conn``, so any
     writes a task performs are visible to the test and roll back on
@@ -40,6 +40,8 @@ def patch_worker_db(pg_conn, monkeypatch):
 
     monkeypatch.setattr("docsgpt.worker.db_session", _use_pg_conn)
     monkeypatch.setattr("docsgpt.worker.db_readonly", _use_pg_conn)
+    # The catalog marks a sync or re-ingest sets and clears (``begin_catalog_write``) and the repair mark.
+    monkeypatch.setattr("docsgpt.vectorstore.staged_rebuild.db_session", _use_pg_conn)
 
 
 @pytest.fixture
