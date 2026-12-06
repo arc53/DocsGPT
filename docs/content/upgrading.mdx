@@ -282,8 +282,11 @@ An uploaded file (a folder file, an archive member or an attachment added to Kno
 row when it is indexed, and its chunks carry `doc_id`, `doc_key`, `path`, `filename` and `title`. `path`
 and `filename` are the names it was uploaded with, also when they are not in Latin letters. `title` is
 the document's own title (an HTML page's `<title>`, a PDF's) where it has one, and the file name
-otherwise; before, it was always the file name. `source` keeps the value it had. Files indexed before
-this release keep their chunks as they are until they are indexed again.
+otherwise; before, it was always the file name. `source` keeps the value it had. On pgvector, FAISS and
+Qdrant, files indexed before this release gain their rows and these fields from the periodic
+`stamp-documents` task (or `docsgpt stamp-documents`), which reads what the source already stores and
+embeds nothing. On Milvus, Elasticsearch and MongoDB, where rewriting chunk metadata embeds again, they
+keep their chunks as they are until they are indexed again.
 
 Web pages, GitHub files, S3 objects, Reddit posts and Linear issues and documents get the same rows and
 fields, plus `url` where the document has a link. A page is keyed by its address, so pages at one path
