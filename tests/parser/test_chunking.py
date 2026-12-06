@@ -542,3 +542,21 @@ class TestChunkerOverlapCost:
         assert chunker._overlap_start("x" * 5_000, 4_000, 0) == 4_000
         assert tokenizer.encode_lengths == []
 
+
+@pytest.mark.unit
+class TestChunkerOverlapRoomForOneCharacter:
+    """A character that fits ``max_tokens`` always splits, whatever the overlap leaves."""
+
+    @pytest.mark.parametrize("header", ["", "Title\nAuthor\nDate\n"])
+    def test_a_character_larger_than_the_room_the_overlap_leaves(self, header):
+        counter = tokenization.TiktokenCounter()
+        emoji = "\U0001f9ec"  # 3 cl100k tokens
+        assert counter.count(emoji) == 3
+        text = header + "ab" + emoji * 3
+        chunker = Chunker(max_tokens=4, min_tokens=0, chunk_overlap=2)
+        chunker.counter = counter
+
+        chunks = chunker.chunk([Document(text=text, doc_id="d")])
+
+        assert all(counter.count(c.text) <= 4 for c in chunks)
+        assert "".join(c.text for c in chunks) == text

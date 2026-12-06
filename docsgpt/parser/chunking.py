@@ -115,20 +115,33 @@ class Chunker:
                 self.counter, body, rest_budget, first_max_tokens=with_header_budget,
             )
         except ValueError:
-            # The header leaves fewer tokens than a single body character needs
-            # (an emoji is up to four). As when the header fills the budget, it
-            # goes back to being ordinary text.
-            logger.warning(
-                "Header of %s leaves %d token(s), too few for a body character; "
-                "treating it as body text.",
-                doc.doc_id,
-                with_header_budget,
-            )
-            body = f"{header}{body}"
-            header = ""
-            body_pieces = split_to_token_limit(
-                self.counter, body, max(1, self.max_tokens - overlap), first_max_tokens=self.max_tokens,
-            )
+            if header:
+                # The header leaves fewer tokens than a single body character
+                # needs (an emoji is up to four). As when the header fills the
+                # budget, it goes back to being ordinary text.
+                logger.warning(
+                    "Header of %s leaves %d token(s), too few for a body character; "
+                    "treating it as body text.",
+                    doc.doc_id,
+                    with_header_budget,
+                )
+                body = f"{header}{body}"
+                header = ""
+            try:
+                body_pieces = split_to_token_limit(
+                    self.counter, body, max(1, self.max_tokens - overlap), first_max_tokens=self.max_tokens,
+                )
+            except ValueError:
+                # The room the overlap leaves is too small for a character that
+                # fits ``max_tokens``: this document's chunks carry no overlap.
+                logger.warning(
+                    "Overlap of %d token(s) leaves too little room for a character of %s; "
+                    "splitting it without overlap.",
+                    overlap,
+                    doc.doc_id,
+                )
+                overlap = 0
+                body_pieces = split_to_token_limit(self.counter, body, self.max_tokens)
 
         if not body_pieces and header:
             # Nothing but a header: the loop below only ever emits the header
