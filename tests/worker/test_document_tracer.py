@@ -2329,6 +2329,71 @@ class TestWebsiteConditionalSyncEdges:
         assert "gamma" in texts.get(a_html, ""), texts
         assert set(remote_world.rows()) == {a, a_html}
 
+    LINKED = (
+        "<html><head><title>Setup guide</title></head><body><main><p>Install the agent from "
+        "<a href='https://example.com/download'>the download page</a>, then point it at your documents.</p>"
+        "</main></body></html>"
+    )
+
+    def test_a_changed_keep_links_reaches_a_page_that_answers_304(self, remote_world, fake_web):
+        """Toggling keep_links must change the stored text of every page, unchanged ones included."""
+        fake_web({SETUP_URL: ("text/html; charset=utf-8", self.LINKED, {"ETag": '"v1"'})})
+        remote_world.ingest("website", _site(SETUP_URL))
+        assert "https://example.com/download" not in _texts_by_url(remote_world)[SETUP_URL]
+
+        remote_world.sync("website", {**_site(SETUP_URL), "keep_links": True})
+
+        assert "https://example.com/download" in _texts_by_url(remote_world)[SETUP_URL]
+
+    def test_a_keep_links_toggle_re_embeds_only_the_pages_whose_text_changed(self, remote_world, fake_web):
+        """The switch fetches every page whole once; a page without links reads the same and is not embedded."""
+        sites = {
+            SETUP_URL: ("text/html; charset=utf-8", self.LINKED, {"ETag": '"v1"'}),
+            NOTES_URL: _notes_page() + ({"ETag": '"n1"'},),
+        }
+        web = fake_web(sites)
+        remote_world.ingest("website", _site(SETUP_URL, NOTES_URL))
+        remote_world.embedded.clear()
+
+        on = {**_site(SETUP_URL, NOTES_URL), "keep_links": True}
+        result = remote_world.sync("website", on)
+
+        assert "If-None-Match" not in (web.headers[NOTES_URL] or {})
+        assert result["files_changed"] == 1
+        assert remote_world.embedded and all("https://example.com/download" in t for t in remote_world.embedded)
+        assert "https://example.com/download" in _texts_by_url(remote_world)[SETUP_URL]
+
+        # Under the new setting the validators are trusted again.
+        remote_world.embedded.clear()
+        remote_world.sync("website", on)
+        assert web.headers[NOTES_URL]["If-None-Match"] == '"n1"' and remote_world.embedded == []
+
+    def test_a_keep_links_source_whose_validators_name_no_setting_re_embeds_nothing(self, remote_world, fake_web):
+        """A manifest whose validators were stored without the setting: its pages are fetched whole, none embedded."""
+        sites = {SETUP_URL: ("text/html; charset=utf-8", self.LINKED, {"ETag": '"v1"'})}
+        web = fake_web(sites)
+        on = {**_site(SETUP_URL), "keep_links": True}
+        remote_world.ingest("website", on)
+        repo = SourcesRepository(remote_world.pg)
+        manifest = repo.get_remote_files(SOURCE_ID)
+        for record in manifest["files"].values():
+            record["fetch"].pop("inputs")
+        repo.update(SOURCE_ID, OWNER, {"remote_files": manifest})
+        held = {cid: dict(chunk) for cid, chunk in remote_world.store().chunks.items()}
+        remote_world.embedded.clear()
+
+        result = remote_world.sync("website", on)
+
+        assert "If-None-Match" not in (web.headers[SETUP_URL] or {})
+        assert remote_world.embedded == [] and result.get("files_changed", 0) == 0
+        assert remote_world.store().chunks == held
+        assert all(r["fetch"]["inputs"] == {"keep_links": True} for r in repo.get_remote_files(SOURCE_ID)["files"].values())
+
+        # That sync tagged the record: the next one asks for the page only if it changed, and embeds nothing.
+        web.headers.clear()
+        remote_world.sync("website", on)
+        assert web.headers[SETUP_URL]["If-None-Match"] == '"v1"' and remote_world.embedded == []
+
 
 def _leaf_paths(tree: dict, prefix: str = "") -> List[str]:
     """Every leaf path of a directory structure."""

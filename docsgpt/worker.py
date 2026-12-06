@@ -2870,6 +2870,7 @@ def remote_worker(
             _conditional_sync(
                 source_id_for_events, user,
                 incremental.settings_keys(config, _REMOTE_INGEST_VERSION, settings.EMBEDDINGS_NAME),
+                fetch_inputs=_fetch_inputs(loader, source_data),
             )
             if operation_mode == "sync" and doc_id else None
         )
@@ -3050,6 +3051,11 @@ def remote_worker(
         content_files = _content_files(docs)
         for path in partly_read & set(content_files or {}):
             content_files[path]["partial"] = True
+        if content_files is not None:
+            # The settings this load extracted the files' text with, kept beside their validators.
+            inputs = _fetch_inputs(loader, source_data)
+            for group in content_files.values():
+                group["fetch_inputs"] = inputs
         if operation_mode == "sync" and doc_id and content_files is not None:
             outcome = _sync_remote_changes(
                 self,
@@ -3608,9 +3614,37 @@ def _content_manifest(files: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, A
         fetch = incremental.fetch_validators(dict(docs[0].metadata)) if docs and not group.get("partial") else None
         if fetch:
             # What the next sync's fetch of the file can be conditional on (D22).
-            record["fetch"] = fetch
+            record["fetch"] = _with_fetch_inputs(fetch, group.get("fetch_inputs"))
         out[path] = record
     return out
+
+
+def _fetch_inputs(loader: str, source_data: Any) -> Optional[Dict[str, Any]]:
+    """The loader settings that change the text a fetched document gives, or ``None`` when none do.
+
+    A Website source's ``keep_links`` keeps link URLs in page text, so a page
+    unchanged upstream reads differently once it is switched. A manifest
+    record keeps them beside its validators (``_with_fetch_inputs``), and a
+    sync sends those validators only while the settings are the same
+    (``_conditional_sync``): a switch fetches every page whole once, and the
+    text hash re-embeds only the pages whose text changed.
+
+    Args:
+        loader: The remote loader's name.
+        source_data: The loader's input (a Website source's config, as a dict or JSON).
+    """
+    if loader != "website":
+        return None
+    try:
+        raw = json.loads(source_data) if isinstance(source_data, str) else source_data
+    except ValueError:
+        raw = None
+    return {"keep_links": bool(raw.get("keep_links")) if isinstance(raw, dict) else False}
+
+
+def _with_fetch_inputs(fetch: Dict[str, Any], inputs: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """A manifest record's ``fetch`` with the settings its text was extracted under (``_fetch_inputs``)."""
+    return {**fetch, "inputs": inputs} if inputs is not None else fetch
 
 
 @dataclass
@@ -3644,7 +3678,7 @@ class _ConditionalSync:
 
 
 def _conditional_sync(
-    source_id: str, user: str, keys: Tuple[str, Optional[str]],
+    source_id: str, user: str, keys: Tuple[str, Optional[str]], fetch_inputs: Optional[Dict[str, Any]] = None,
 ) -> Optional[_ConditionalSync]:
     """What a sync may skip fetching, from the manifest its last sync stored; ``None`` when it must load all.
 
@@ -3658,6 +3692,8 @@ def _conditional_sync(
         source_id: The source.
         user: Its owner.
         keys: The settings key and its legacy form (``incremental.settings_keys``).
+        fetch_inputs: The loader settings the load extracts text with (``_fetch_inputs``):
+            a record's validators are sent only when it was fetched under the same ones.
     """
     try:
         with db_readonly() as conn:
@@ -3684,9 +3720,14 @@ def _conditional_sync(
             pending = True
             continue
         fetch = record.get("fetch")
-        if isinstance(fetch, dict) and isinstance(fetch.get("doc_key"), str):
-            previous[fetch["doc_key"]] = {k: v for k, v in fetch.items() if k != "doc_key"}
-            paths[fetch["doc_key"]] = path
+        if not isinstance(fetch, dict) or not isinstance(fetch.get("doc_key"), str):
+            continue
+        if fetch.get("inputs") != fetch_inputs:
+            # Its text was extracted under other settings (or before they were
+            # recorded): a 304 would keep it, so it is fetched whole.
+            continue
+        previous[fetch["doc_key"]] = {k: v for k, v in fetch.items() if k not in ("doc_key", "inputs")}
+        paths[fetch["doc_key"]] = path
     return _ConditionalSync(
         previous=previous, paths=paths, fingerprint=incremental.manifest_fingerprint(raw),
         clean=not pending and not metadata.get(FETCH_FAILURES_KEY),
@@ -10320,7 +10361,8 @@ def _update_page_graph(
 
 
 def _replace_web_page(store: Any, chunker: Any, doc: Document, path: str, old_url: Optional[str],
-                      fetched_at: str, source_id: str) -> Dict[str, Any]:
+                      fetched_at: str, source_id: str,
+                      fetch_inputs: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Store a fetched page's new chunks, in one batch; its previous copy stays until the tree is written.
 
     ``add_chunks`` stores all of them or none, so a page is never left with
@@ -10336,6 +10378,8 @@ def _replace_web_page(store: Any, chunker: Any, doc: Document, path: str, old_ur
         old_url: The stored address of the copy it replaces, if any.
         fetched_at: When it was fetched (ISO 8601).
         source_id: The source, whose identity the page's chunks are stamped with.
+        fetch_inputs: The settings the page was extracted with (``_fetch_inputs``),
+            kept with its validators.
 
     Returns:
         ``{"key", "path", "leaf", "old_url", "requested_urls", "old_ids",
@@ -10386,7 +10430,7 @@ def _replace_web_page(store: Any, chunker: Any, doc: Document, path: str, old_ur
         record = {**incremental.file_hashes(texts, metadatas), "tokens": token_count}
         fetch = incremental.fetch_validators(metadatas[0])
         if fetch:
-            record["fetch"] = fetch
+            record["fetch"] = _with_fetch_inputs(fetch, fetch_inputs)
     leaf = {
         "type": "text/markdown",
         "size_bytes": size_bytes,
@@ -11167,7 +11211,10 @@ def _run_website_pages(
             )
         try:
             changes.append(
-                _replace_web_page(store, chunker, doc, target["path"], target["old_url"], fetched_at, source_id)
+                _replace_web_page(
+                    store, chunker, doc, target["path"], target["old_url"], fetched_at, source_id,
+                    fetch_inputs=_fetch_inputs("website", config),
+                )
             )
         except Exception as err:  # noqa: BLE001 - re-raised once the finished pages are saved
             failure = err
