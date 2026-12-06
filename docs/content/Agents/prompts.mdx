@@ -331,8 +331,14 @@ question as `<document index="1">`, `<document index="2">` and so on, and each
 search-tool result continues the same numbering as `[n]`. When the answer
 writes `[2]`, the chat shows it as a pill that opens source 2: its full
 passage, the knowledge it came from, and a link to that passage in
-**Knowledge**. Every source the answer received is listed under it either way;
-citations only decide whether the text points at them.
+**Knowledge**. The passage's details list what is known about where it came
+from: its file, its place in the document (page, section), when the document
+was last modified and who wrote it, as the answer was given them, and when the
+document was indexed, marked "after this answer" when it was re-indexed since.
+When the passage's text changed after the answer, a warning says the answer may
+be out of date and the reader shows the current text. Every source the answer
+received is listed under it either way; citations only decide whether the text
+points at them.
 
 How a prompt gets the citation rules depends on its kind:
 
