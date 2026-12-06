@@ -614,6 +614,30 @@ class TestAWikiEmbeddedWithAnotherModel:
         assert {page["embed_status"] for page in repo.list_for_source(source_id)} == {"embedded"}
         assert self._model(pg_conn, source_id) == settings.EMBEDDINGS_NAME
 
+    def test_a_page_that_fails_in_the_rebuild_loses_its_catalog_row(self, pg_conn, task_self, wiki):
+        """Its old chunks were purged before its new ones failed: its row goes too; the others keep theirs."""
+        from docsgpt.storage.db.document_identity import DocumentRecord, wiki_page_key
+        from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
+
+        source_id, repo, store = wiki
+        pages = {page["path"]: page for page in repo.list_for_source(source_id)}
+        SourceDocumentsRepository(pg_conn).upsert(source_id, [
+            DocumentRecord(doc_key=wiki_page_key(pages[path]["id"]), path=path.lstrip("/"))
+            for path in ("/b.md", "/c.md")
+        ])
+
+        def _add(texts, metadatas):
+            if metadatas[0]["source"] == "b.md":
+                raise RuntimeError("embed boom")
+
+        store.add_chunks.side_effect = _add
+
+        with pytest.raises(RuntimeError, match="1 page"):
+            worker.reembed_wiki_page_worker(task_self, source_id, "/a.md", "h", "alice")
+
+        paths = {row["path"] for row in SourceDocumentsRepository(pg_conn).list_for_source(source_id)}
+        assert paths == {"a.md", "c.md"}
+
     def test_a_wiki_with_no_model_recorded_is_rebuilt_as_the_legacy_model(
         self, pg_conn, task_self, wiki, monkeypatch,
     ):
@@ -895,6 +919,28 @@ class TestWikiPagesInTheCatalog:
         assert (after["id"], after["path"]) == (before["id"], "b.md")
         # Retrieval sees the catalog's document: the one chunk left carries the row's id at the new path.
         assert [(chunk["path"], chunk["doc_id"]) for chunk in self._chunks(wiki)] == [("b.md", str(before["id"]))]
+
+    def test_an_edit_whose_new_chunks_fail_to_store_drops_the_old_row(
+        self, pg_conn, patch_worker_db, task_self, wiki, monkeypatch,
+    ):
+        """The old chunks are purged before the new ones fail: no row may describe chunks that are gone."""
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        repo = WikiPagesRepository(pg_conn)
+        repo.upsert(wiki, "/a.md", "old body")
+        self._embed(task_self, wiki, "/a.md")
+        assert len(self._rows(pg_conn, wiki)) == 1
+
+        repo.upsert(wiki, "/a.md", "new body")
+        monkeypatch.setattr(
+            "docsgpt.vectorstore.faiss.FaissStore.add_chunks",
+            lambda self, texts, metadatas: (_ for _ in ()).throw(RuntimeError("embed boom")),
+        )
+        with pytest.raises(RuntimeError, match="embed boom"):
+            self._embed(task_self, wiki, "/a.md")
+
+        assert self._chunks(wiki) == []
+        assert self._rows(pg_conn, wiki) == []
 
     def test_a_new_page_at_a_deleted_pages_path_is_another_document(self, pg_conn, patch_worker_db, task_self, wiki):
         from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository

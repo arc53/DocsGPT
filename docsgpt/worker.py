@@ -10010,6 +10010,31 @@ def _write_wiki_page_document(source_id: str, page: Optional[Dict[str, Any]], pa
     _write_page_documents(source_id, [record] if record is not None else [], [tree_path])
 
 
+def _replace_wiki_page_chunks(store: Any, cfg: SourceConfig, source_id: str, path: str, page: Dict[str, Any]) -> int:
+    """Add a page's new chunks after its old ones were purged, then write its catalog row (D39).
+
+    A failed add drops the page's row before raising: its old chunks are
+    gone, and a row never outlives its chunks.
+
+    Args:
+        store: The wiki's vector store.
+        cfg: The source's config.
+        source_id: The wiki source.
+        path: The page path.
+        page: The page row.
+
+    Returns:
+        The number of chunks added.
+    """
+    try:
+        added = _add_wiki_page_chunks(store, cfg, path, page)
+    except Exception:
+        _write_wiki_page_document(source_id, None, path, 0)
+        raise
+    _write_wiki_page_document(source_id, page, path, added)
+    return added
+
+
 def _reembed_other_wiki_pages(store: Any, cfg: SourceConfig, source_id: str, done_path: str) -> List[str]:
     """Re-embed every page of a wiki but ``done_path``, each marked at the version it embedded.
 
@@ -10033,8 +10058,7 @@ def _reembed_other_wiki_pages(store: Any, cfg: SourceConfig, source_id: str, don
         status = "embedded"
         try:
             _purge_wiki_page_chunks(store, page["path"])
-            added = _add_wiki_page_chunks(store, cfg, page["path"], page)
-            _write_wiki_page_document(source_id, page, page["path"], added)
+            _replace_wiki_page_chunks(store, cfg, source_id, page["path"], page)
         except Exception:
             logging.exception("Re-embedding wiki page %s of %s failed", page["path"], source_id)
             failed.append(page["path"])
@@ -10093,8 +10117,7 @@ def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str
             version = page.get("version")
             page_id = page.get("id")
 
-            added = _add_wiki_page_chunks(store, cfg, path, page)
-            _write_wiki_page_document(source_id, page, path, added)
+            added = _replace_wiki_page_chunks(store, cfg, source_id, path, page)
 
             with db_session() as conn:
                 marked = WikiPagesRepository(conn).set_embed_status(
