@@ -135,7 +135,10 @@ def _original_folder(folder: str, folders: Mapping[str, str]) -> str:
 
 
 def upload_original_paths(
-    stored_paths: Iterable[str], sync_manifest: Any = None, file_name_map: Any = None,
+    stored_paths: Iterable[str],
+    sync_manifest: Any = None,
+    file_name_map: Any = None,
+    previous: Optional[Mapping[str, str]] = None,
 ) -> Dict[str, str]:
     """The original relative path of each stored file of an upload source.
 
@@ -145,10 +148,17 @@ def upload_original_paths(
     far as either knows them, and the stored path otherwise. No two files get
     one path (one key): a file whose path is taken keeps its stored path.
 
+    A file still stored keeps the path ``previous`` gave it before any other
+    file is placed, so its key never moves to free a name another file gave
+    up: ``notes-2.md``, sent as ``notes.md``, stays ``notes-2.md`` once the
+    ``notes.md`` stored beside it is removed, as its chunks and row are keyed.
+
     Args:
         stored_paths: The files' paths relative to the source, as stored (each chunk's ``source``).
         sync_manifest: The source's ``sync_manifest`` (or the one the upload built), as a dict or JSON.
         file_name_map: The source's ``file_name_map`` (stored path -> name the file was sent with).
+        previous: What this function gave the source's files on its last ingest (stored path ->
+            original path), for a reingest; ``None`` otherwise.
 
     Returns:
         ``{stored path as given: original relative path}``.
@@ -169,15 +179,20 @@ def upload_original_paths(
             original = f"{folder}/{sent_name}" if folder else sent_name
         originals[given] = original
 
+    before = {normalize_relative_path(key): value for key, value in (previous or {}).items()
+              if isinstance(key, str) and isinstance(value, str) and value}
     out: Dict[str, str] = {}
     taken: set = set()
-    # Paths the manifest gives first, so a guess never takes a path a file was really sent under; then
-    # files stored under their own name, so another file sent with that name never takes it from them.
+    # The paths files already had first, so a kept file keeps its key; then paths the manifest gives,
+    # so a guess never takes a path a file was really sent under; then files stored under their own
+    # name, so another file sent with that name never takes it from them.
     for given in sorted(stored, key=lambda path: (
-        stored[path] not in by_stored, originals[path] != stored[path], stored[path],
+        stored[path] not in before, stored[path] not in by_stored, originals[path] != stored[path], stored[path],
     )):
         norm, original = stored[given], originals[given]
         candidates = [original, norm] if original != norm else [norm]
+        if norm in before:
+            candidates.insert(0, before[norm])
         chosen = next((path for path in candidates if path and _key_or_none(path) not in taken), None)
         count = 2
         while chosen is None:

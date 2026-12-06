@@ -65,6 +65,18 @@ class TestOriginalPaths:
         paths = upload_original_paths(["notes.md", "notes-2.md"], None, names)
         assert paths == {"notes.md": "notes.md", "notes-2.md": "notes-2.md"}
 
+    def test_a_kept_file_keeps_its_path_when_the_name_it_lost_to_is_freed(self):
+        """F13: removing ``notes.md`` must not hand its name to ``notes-2.md``, whose chunks keep their key."""
+        names = {"notes.md": "notes.md", "notes-2.md": "notes.md"}
+        before = upload_original_paths(["notes.md", "notes-2.md"], None, names)
+        assert upload_original_paths(["notes-2.md"], None, names) == {"notes-2.md": "notes.md"}
+        assert upload_original_paths(["notes-2.md"], None, names, previous=before) == {"notes-2.md": "notes-2.md"}
+
+    def test_a_kept_path_wins_over_a_new_files_manifest_path(self):
+        manifest = _manifest({"a.md": "a-new.md"})
+        paths = upload_original_paths(["a-old.md", "a-new.md"], manifest, previous={"a-old.md": "a.md"})
+        assert paths == {"a-old.md": "a.md", "a-new.md": "a-new.md"}
+
     def test_unreadable_records_are_ignored(self):
         assert upload_original_paths(["a.md"], "not json", ["not", "a", "map"]) == {"a.md": "a.md"}
 

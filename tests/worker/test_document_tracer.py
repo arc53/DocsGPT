@@ -413,6 +413,35 @@ class TestUploadTracer:
             ids.append(sorted(row["id"] for row in rows.values()))
         assert ids[0] == ids[1]
 
+    def test_a_surviving_file_keeps_its_key_when_the_name_it_lost_to_is_removed(
+        self, pg_conn, upload_world, task_self,
+    ):
+        """Review F13: two promoted attachments sent as notes.md are stored as notes.md and notes-2.md.
+
+        Removing the first frees the name notes.md; the survivor's unchanged chunks keep ``doc_key``
+        notes-2.md, so its catalog row must keep that key too (no chunk may claim a document the
+        catalog dropped).
+        """
+        storage, store = upload_world
+        storage.files[f"{BASE}/notes.md"] = NOTES
+        storage.files[f"{BASE}/notes-2.md"] = CHAPTER
+        file_name_map = {"notes.md": "notes.md", "notes-2.md": "notes.md"}
+        worker.ingest_worker(
+            task_self, "inputs", [".md"], "tracer", BASE, "tracer", OWNER,
+            file_name_map=file_name_map, source_id=SOURCE_ID,
+        )
+        _check_layers(pg_conn, store, SOURCE_ID, [
+            Expected("notes.md", "notes.md", "notes.md", NOTES, stored="notes.md"),
+            Expected("notes-2.md", "notes-2.md", "notes-2.md", CHAPTER, stored="notes-2.md"),
+        ])
+
+        storage.files.pop(f"{BASE}/notes.md")
+        assert worker.reingest_source_worker(task_self, SOURCE_ID, OWNER)["status"] == "completed"
+
+        _check_layers(pg_conn, store, SOURCE_ID, [
+            Expected("notes-2.md", "notes-2.md", "notes-2.md", CHAPTER, stored="notes-2.md"),
+        ])
+
 
 # ---------------------------------------------------------------------------
 # Remote origins: website pages, GitHub, S3, Reddit, Linear

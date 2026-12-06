@@ -1748,9 +1748,13 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                     source_id,
                     settings.EMBEDDINGS_KEY,
                 )
-                # Each stored file's original relative path: its document's key.
+                # Each stored file's original relative path: its document's key. A file
+                # kept from the last run keeps the key it had there, which its chunks hold.
                 original_paths = upload_original_paths(
                     _structure_files(directory_structure), source.get("sync_manifest"), file_name_map,
+                    previous=upload_original_paths(
+                        _structure_files(old_directory_structure), source.get("sync_manifest"), file_name_map,
+                    ),
                 )
 
                 self.update_state(
