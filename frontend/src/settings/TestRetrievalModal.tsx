@@ -126,8 +126,9 @@ interface TestRetrievalModalProps {
   availableModels?: Model[];
   // The decision-model controls the operator turned on (/api/config).
   decision?: DecisionFeatures;
-  // After "Save to source" stored the tested retrieval block on the source.
-  onSaved?: (retrieval: SourceRetrievalConfig) => void;
+  // After "Save to source" stored the tested retrieval block on the source:
+  // the source saved, which another may have replaced in the modal since.
+  onSaved?: (retrieval: SourceRetrievalConfig, document: Doc) => void;
 }
 
 const STRICTNESS: RelevanceStrictness[] = [
@@ -431,6 +432,9 @@ export default function TestRetrievalModal({
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const summaryRef = useRef<HTMLDivElement>(null);
+  // Counts openings: the modal stays mounted from one source to the next, so
+  // a save that lands after another opening must leave the form alone.
+  const opening = useRef(0);
   // Comparing with retriever order and picking a strictness show what the
   // relevance model changes, so they are offered only where it is on.
   const relevanceAvailable = decision.relevance;
@@ -438,6 +442,7 @@ export default function TestRetrievalModal({
 
   useEffect(() => {
     if (modalState === 'ACTIVE') {
+      opening.current += 1;
       const initial = configToOptions(document?.config);
       setSaved(initial);
       setOptions(initial);
@@ -526,16 +531,21 @@ export default function TestRetrievalModal({
   // block goes alone and chunking and graph stay as saved.
   const handleSave = async () => {
     if (!document?.id || !testedShown || !canSave || !tested) return;
+    const source = document;
+    const sourceId = document.id;
+    const savedOpening = opening.current;
+    const stillOpen = () => opening.current === savedOpening;
     setSaving(true);
     setSaveError(null);
     try {
       const response = await userService.updateSourceConfig(
-        document.id,
+        sourceId,
         { retrieval: tested },
         token,
       );
       const data = await response.json().catch(() => ({}));
       if (!response.ok || !data?.success) {
+        if (!stillOpen()) return;
         setSaveError(
           response.status === 403
             ? t('settings.sources.configModal.errors.forbidden')
@@ -544,13 +554,15 @@ export default function TestRetrievalModal({
         );
         return;
       }
-      // The form is the source's now, so the footer goes away.
-      setSaved(options);
-      onSaved?.(tested);
+      // The form is the source's now, so the footer goes away; the list
+      // entry updates even when another source is open by now.
+      if (stillOpen()) setSaved(options);
+      onSaved?.(tested, source);
     } catch {
-      setSaveError(t('settings.sources.configModal.errors.saveFailed'));
+      if (stillOpen())
+        setSaveError(t('settings.sources.configModal.errors.saveFailed'));
     } finally {
-      setSaving(false);
+      if (stillOpen()) setSaving(false);
     }
   };
 

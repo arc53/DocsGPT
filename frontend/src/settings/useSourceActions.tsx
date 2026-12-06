@@ -507,10 +507,11 @@ export function useSourceActions({
         storeCapabilities={storeCapabilities}
         availableModels={availableModels}
         decision={decision}
-        // The open source and the list both show the saved config.
-        onSaved={(retrieval) =>
-          toTest?.id &&
-          onPatched(toTest.id, { config: { ...toTest.config, retrieval } })
+        // The open source and the list both show the saved config. The
+        // source saved is passed back: another may be open by the time it lands.
+        onSaved={(retrieval, saved) =>
+          saved.id &&
+          onPatched(saved.id, { config: { ...saved.config, retrieval } })
         }
       />
 

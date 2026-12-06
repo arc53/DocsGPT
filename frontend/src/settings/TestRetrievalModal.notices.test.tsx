@@ -513,7 +513,10 @@ describe('TestRetrievalModal notices', () => {
     );
     expect(body.retrieval.chunks).toBe(4);
     expect(body.retrieval.reranker.min_relevance).toBe(0.3);
-    expect(onSaved).toHaveBeenCalledWith(body.retrieval);
+    expect(onSaved).toHaveBeenCalledWith(
+      body.retrieval,
+      expect.objectContaining({ id: 'src-1' }),
+    );
     // The form is the source's now: the footer goes, with no "Saved" Alert.
     expect(footer()).toBeNull();
     expect(alerts()).toHaveLength(0);
@@ -732,5 +735,42 @@ describe('TestRetrievalModal notices', () => {
       else Reflect.deleteProperty(HTMLElement.prototype, 'scrollHeight');
       delete (Element.prototype as Partial<Element>).scrollIntoView;
     }
+  });
+
+  // The modal stays mounted across sources, so a save that lands after
+  // another source opened is that first source's, not the open one's.
+  it("keeps the open source's baseline when an earlier source's save lands", async () => {
+    okRun();
+    let finish: (value: unknown) => void = () => undefined;
+    updateSourceConfig.mockReturnValue(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const sourceA = doc({ retrieval: { chunks: 4 } });
+    const onSaved = renderWith(sourceA);
+    typeQuery('insurance');
+    setChunks('8');
+    await run();
+    await act(async () => saveButton()!.click());
+    expect(updateSourceConfig).toHaveBeenCalledTimes(1);
+
+    // Source B opens in the same modal while A's save is in flight.
+    const sourceB = doc({ retrieval: { chunks: 6 } }, { id: 'src-2' });
+    renderWith(sourceB, onSaved);
+    await act(async () => {
+      finish({ ok: true, json: async () => ({ success: true }) });
+    });
+
+    // B's form and baseline stay B's: nothing to save or reset.
+    expect(
+      document.body.querySelector<HTMLInputElement>('#retrieval-chunks')!.value,
+    ).toBe('6');
+    expect(footer()).toBeNull();
+    // The list entry that updates is A's, with A's tested block.
+    expect(onSaved).toHaveBeenCalledTimes(1);
+    const [retrieval, saved] = onSaved.mock.calls[0];
+    expect(retrieval.chunks).toBe(8);
+    expect(saved.id).toBe('src-1');
   });
 });
