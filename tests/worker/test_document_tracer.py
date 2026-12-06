@@ -983,7 +983,9 @@ class FakeBucket:
     def get_paginator(self, name):
         return SimpleNamespace(paginate=lambda Bucket, Prefix: [
             {"Contents": [
-                {"Key": key, "ETag": self.etag(key), "Size": len(self.objects[key])}
+                {"Key": key, "ETag": self.etag(key), "Size": len(self.objects[key]),
+                 **({"LastModified": self.heads[key]["LastModified"]}
+                    if "LastModified" in self.heads.get(key, {}) else {})}
                 for key in sorted(self.objects) if key.startswith(Prefix)
             ]}
         ])
@@ -2012,3 +2014,40 @@ class TestPromotedAttachmentTracer:
             # The second "notes.md" can't take the name the first has: it keeps the one it is stored under.
             Expected("notes-2.md", "notes-2.md", "notes-2.md", ADDED, origin=lineage(3), facts=facts),
         ])
+
+
+# ---------------------------------------------------------------------------
+# Change detection edge cases: what a conditional fetch, a fingerprint or a rebuild must not miss
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.unit
+class TestChangeDetectionEdges:
+    """A metadata-only S3 replace, a branch that moves during a load, an unreadable old index, a partial parse."""
+
+    def test_an_s3_metadata_only_replace_refreshes_the_objects_facts(self, remote_world, bucket):
+        """CopyObject onto the same key with new metadata: same bytes and ETag, a new LastModified (D22)."""
+        import datetime
+
+        utc = datetime.timezone.utc
+        bucket.objects["docs/plain.md"] = NOTES
+        bucket.heads["docs/plain.md"] = {
+            "ETag": '"e1"', "LastModified": datetime.datetime(2024, 1, 1, tzinfo=utc),
+            "Metadata": {"department": "finance"},
+        }
+        remote_world.ingest("s3", S3_DATA)
+        remote_world.embedded.clear()
+
+        bucket.heads["docs/plain.md"] = {
+            "ETag": '"e1"', "LastModified": datetime.datetime(2025, 6, 1, tzinfo=utc),
+            "Metadata": {"department": "legal"},
+        }
+        result = remote_world.sync("s3", S3_DATA)
+
+        # Read again, but the same text: its metadata is rewritten in place, nothing is embedded.
+        assert result["files_metadata_updated"] == 1 and remote_world.embedded == []
+
+        row = remote_world.rows()["s3://tracer-bucket/docs/plain.md"]
+        assert _row_value("origin_modified_at", row["origin_modified_at"]) == "2025-06-01T00:00:00+00:00"
+        for chunk in remote_world.store().get_chunks():
+            assert chunk["metadata"]["origin"]["metadata"] == [{"name": "department", "value": "legal"}]

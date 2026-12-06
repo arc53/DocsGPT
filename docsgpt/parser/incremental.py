@@ -1022,8 +1022,9 @@ def manifest_fingerprint(raw: Any) -> Optional[str]:
 
 
 #: The chunk metadata keys a remote file's next fetch can be made conditional on (D22): a GitHub blob sha
-#: or an S3 ETag (``version``), a web page's ``ETag`` and ``Last-Modified``.
-FETCH_VALIDATOR_KEYS: Tuple[str, ...] = ("version", "http_etag", "http_last_modified")
+#: or an S3 ETag (``version``), a web page's ``ETag`` and ``Last-Modified``, and when upstream says it last
+#: changed (``origin_modified_at``: an S3 object's ``LastModified``, which moves when only its metadata does).
+FETCH_VALIDATOR_KEYS: Tuple[str, ...] = ("version", "http_etag", "http_last_modified", "origin_modified_at")
 
 
 def fetch_validators(metadata: Any) -> Optional[Dict[str, Any]]:

@@ -12,7 +12,7 @@ from docsgpt.parser.ingest_limits import check_file_count
 from docsgpt.parser.remote.base import BaseRemote
 from docsgpt.parser.remote.remote_documents import remote_identity
 from docsgpt.parser.schema.base import Document
-from docsgpt.storage.db.document_identity import document_facts, s3_key
+from docsgpt.storage.db.document_identity import document_facts, s3_key, upstream_time
 
 try:
     import boto3
@@ -593,10 +593,20 @@ class S3Loader(BaseRemote):
         return objects
 
     def _unchanged(self, bucket: str, key: str) -> bool:
-        """Whether the listing shows the object the index holds: the same ETag as its last read (D22)."""
-        held = self.previous_validators(s3_key(bucket, key)).get("version")
-        listed = self.listed.get(key, {}).get("ETag")
-        return bool(held) and isinstance(listed, str) and listed == held
+        """Whether the listing shows the object the index holds: the same ETag and LastModified as its last read (D22).
+
+        Replacing an object's metadata in place keeps its bytes and ETag but
+        moves its ``LastModified``: it is read again, so its facts are. A
+        record kept before the time was a validator compares the ETag alone.
+        """
+        held = self.previous_validators(s3_key(bucket, key))
+        listed = self.listed.get(key, {})
+        etag = listed.get("ETag")
+        if not held.get("version") or not isinstance(etag, str) or etag != held["version"]:
+            return False
+        held_time = upstream_time(held.get("origin_modified_at"))
+        listed_time = upstream_time(listed.get("LastModified"))
+        return held_time is None or listed_time is None or held_time == listed_time
 
     def sync_fingerprint(self, inputs: Any) -> Optional[str]:
         """A hash of the bucket listing under the prefix: every object's key, ETag, size and time (D22).
