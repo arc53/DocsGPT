@@ -310,7 +310,7 @@ The test runs the same retrieval pipeline as an answer: the same retriever, `chu
 - It applies the source's settings even when `PER_SOURCE_RETRIEVAL_ENABLED=false`, where answers use the classic retriever. `DECISION_RELEVANCE_ENABLED` still applies, but not `DECISION_RELEVANCE_ROLLOUT_PERCENT`: a test has no conversation to put in an arm.
 - Pre-screening without its own `model` uses the instance's default model, since a test has no chat model behind it. Settings that differ from the saved ones may use at most 20 pre-screening LLM calls (`candidate_k` / `batch_size`) and at most `DECISION_RELEVANCE_MAX_PASSAGES` (100) chunks scored by the decision model.
 
-While `DECISION_RELEVANCE_ENABLED` is on, **Relevance for this test** under **Advanced settings** (Off, Reorder, Loose, Balanced, Strict) runs the test again with that relevance setting. Each chunk shows its **relevance**, the summary says whether the model ordered the result, and **Compare with retriever order** lists every candidate in the order the retriever ranked it, with its relevance and what became of it: kept, promoted from past the retriever's own top-k, or dropped.
+While `DECISION_RELEVANCE_ENABLED` is on, **Relevance for this test** in the **Relevance** group under **Advanced settings** (Off, Reorder, Loose, Balanced, Strict) takes the place of the relevance mode and strictness and runs the test again with that setting. Each chunk shows its **relevance**, the summary says whether the model ordered the result, and **Compare with retriever order** lists every candidate in the order the retriever ranked it, with its relevance and what became of it: kept, promoted from past the retriever's own top-k, or dropped.
 
 ### Reading the scores
 
