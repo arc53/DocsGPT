@@ -380,6 +380,29 @@ class TestFirstConversations:
 
         assert found == {str(sent["id"]): early, str(member["id"]): early}
 
+    def test_a_member_sent_on_its_own_takes_its_own_first_conversation(self, pg_conn):
+        repo = _repo(pg_conn)
+        parent = repo.create("u", "bundle.zip", "/z", metadata={"archive": {"members": 2}})
+        alone = repo.create("u", "m.txt", "/m", metadata={"parent_attachment_id": str(parent["id"])})
+        never = repo.create("u", "n.txt", "/n", metadata={"parent_attachment_id": str(parent["id"])})
+        first, later = self._conversation(pg_conn), self._conversation(pg_conn)
+        self._message(pg_conn, first, "u", 0, [alone["id"]], "2024-01-01T00:00:00Z")
+        self._message(pg_conn, later, "u", 0, [parent["id"]], "2024-02-01T00:00:00Z")
+
+        found = repo.first_conversations([alone, never], "u")
+
+        # The member was sent before its archive; the other member only came with the archive.
+        assert found == {str(alone["id"]): first, str(never["id"]): later}
+
+    def test_a_member_sent_only_on_its_own_takes_that_conversation(self, pg_conn):
+        repo = _repo(pg_conn)
+        parent = repo.create("u", "bundle.zip", "/z", metadata={"archive": {"members": 1}})
+        member = repo.create("u", "m.txt", "/m", metadata={"parent_attachment_id": str(parent["id"])})
+        conversation = self._conversation(pg_conn)
+        self._message(pg_conn, conversation, "u", 0, [member["id"]], "2024-01-01T00:00:00Z")
+
+        assert repo.first_conversations([member], "u") == {str(member["id"]): conversation}
+
     def test_only_the_owners_messages_count(self, pg_conn):
         repo = _repo(pg_conn)
         sent = repo.create("u", "a.txt", "/a")
