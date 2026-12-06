@@ -4596,6 +4596,32 @@
       "deleteWarning": "「{{name}}」を削除しますか？",
       "deleting": "削除中…",
       "deletingTitle": "削除中...",
+      "details": {
+        "action": "詳細",
+        "addDescription": "追加する",
+        "added": "追加日",
+        "addedBy": "{{name}} が追加",
+        "changed": "変更日",
+        "changedHint": "名前、説明、設定、またはチャンク",
+        "dates": "日付",
+        "description": "説明",
+        "files_one": "{{formatted}} 件のファイル",
+        "files_other": "{{formatted}} 件のファイル",
+        "index": "インデックス",
+        "indexed": "インデックス作成",
+        "indexedHint": "最後の取り込み、同期、または再取り込み",
+        "indexedText": "インデックス済みテキスト",
+        "kind": {
+          "files": "アップロード",
+          "synced": "同期",
+          "websites": "ウェブサイト",
+          "wikis": "Wiki"
+        },
+        "model": "埋め込みモデル",
+        "noDescription": "説明はまだありません。",
+        "notCounted": "チャンク数とサイズは次回の再取り込み時に集計されます。",
+        "olderModel": "古い埋め込みモデルでインデックスされています。チャンクを編集するには再取り込みしてください。"
+      },
       "duplicate": {
         "message": "これはすでにソース「{{name}}」として追加されています。もう一度追加する代わりに、開くか同期してください。",
         "open": "既存のソースを開く"

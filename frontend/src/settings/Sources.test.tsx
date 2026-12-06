@@ -33,6 +33,7 @@ const {
       modalState: string;
       onSaved: (patch: Record<string, unknown>) => void;
       syncing?: boolean;
+      document?: { id?: string } | null;
     },
   },
   // The last props each view was given.
@@ -435,6 +436,7 @@ describe('Sources access', () => {
     expect(dialog!.textContent).toContain('settings.sources.errors.forbidden');
   });
 
+  const DETAILS = 'settings.sources.details.action';
   const VIEW = 'settings.sources.view';
   const TEST = 'settings.sources.testRetrieval.action';
   const CONVERT = 'settings.sources.wiki.convert.action';
@@ -442,7 +444,7 @@ describe('Sources access', () => {
   const DELETE = 'settings.sources.delete';
   const EDIT_CONFIG = 'settings.sources.editConfig';
   const VIEW_CONFIG = 'settings.sources.viewConfig';
-  const FULL = [VIEW, EDIT_CONFIG, TEST, CONVERT, SHARE, DELETE];
+  const FULL = [DETAILS, VIEW, EDIT_CONFIG, TEST, CONVERT, SHARE, DELETE];
 
   // `eye`: whether the config item carries the Eye icon, as every View
   // label does.
@@ -463,7 +465,7 @@ describe('Sources access', () => {
         team_access: 'editor',
         allowed_actions: EDITOR,
       },
-      [VIEW, EDIT_CONFIG, TEST],
+      [DETAILS, VIEW, EDIT_CONFIG, TEST],
       false,
     ],
     // A blank source is turned into a wiki in place, not copied, which its
@@ -477,7 +479,7 @@ describe('Sources access', () => {
         allowed_actions: EDITOR,
         blank: true,
       },
-      [VIEW, EDIT_CONFIG, TEST, CONVERT],
+      [DETAILS, VIEW, EDIT_CONFIG, TEST, CONVERT],
       false,
     ],
     [
@@ -487,7 +489,7 @@ describe('Sources access', () => {
         ownership: 'team',
         allowed_actions: [...EDITOR, 'share', 'delete'],
       },
-      [VIEW, EDIT_CONFIG, TEST, SHARE, DELETE],
+      [DETAILS, VIEW, EDIT_CONFIG, TEST, SHARE, DELETE],
       false,
     ],
     [
@@ -498,7 +500,7 @@ describe('Sources access', () => {
         workspace: { kind: 'team', team_id: 't-1' },
         allowed_actions: EDITOR,
       },
-      [VIEW, EDIT_CONFIG, TEST, CONVERT, SHARE],
+      [DETAILS, VIEW, EDIT_CONFIG, TEST, CONVERT, SHARE],
       false,
     ],
     [
@@ -509,20 +511,29 @@ describe('Sources access', () => {
         team_access: 'viewer',
         allowed_actions: VIEWER,
       },
-      [VIEW, VIEW_CONFIG, TEST],
+      [DETAILS, VIEW, VIEW_CONFIG, TEST],
       true,
     ],
     [
       'viewer without view_config: no config item',
       { access: 'viewer', ownership: 'team', allowed_actions: ['use'] },
-      [VIEW, TEST],
+      [DETAILS, VIEW, TEST],
       null,
     ],
     // No access fields: the caller's own, filed like any.
     [
       'no access fields',
       {},
-      [VIEW, EDIT_CONFIG, TEST, CONVERT, SHARE, 'folders.moveToFolder', DELETE],
+      [
+        DETAILS,
+        VIEW,
+        EDIT_CONFIG,
+        TEST,
+        CONVERT,
+        SHARE,
+        'folders.moveToFolder',
+        DELETE,
+      ],
       false,
     ],
   ])('the card menu of %s', async (_, fields, expected, eye) => {
@@ -532,6 +543,82 @@ describe('Sources access', () => {
       expect(
         menuIcon(eye ? VIEW_CONFIG : EDIT_CONFIG).includes('lucide-eye'),
       ).toBe(eye);
+  });
+
+  const detailsPanel = () =>
+    document.querySelector<HTMLElement>('[role="dialog"]');
+
+  it('Details shows the dates, the index and an older model, and the pencil opens Source settings', async () => {
+    await render(
+      doc({
+        access: 'editor',
+        allowed_actions: EDITOR,
+        created_at: '2026-09-08T07:23:00Z',
+        last_synced_at: '2026-09-08T07:23:00Z',
+        updated_at: '2026-09-08T07:23:00Z',
+        model: 'huggingface_sentence-transformers/all-mpnet-base-v2',
+        model_current: false,
+        tokens: 41280,
+        chunk_count: null,
+        byte_size: null,
+      }),
+    );
+    await menuItems();
+    await clickItem(DETAILS);
+    const panel = detailsPanel()!;
+    expect(panel.querySelector('h2')?.textContent).toBe('Contracts');
+    expect(
+      Array.from(panel.querySelectorAll('dt')).map((dt) => dt.textContent),
+    ).toEqual([
+      'settings.sources.details.added',
+      'settings.sources.details.indexed',
+      'settings.sources.details.changed',
+      'settings.sources.tokens',
+      'settings.sources.chunks',
+      'settings.sources.details.indexedText',
+      'settings.sources.details.model',
+    ]);
+    expect(panel.textContent).toContain('all-mpnet-base-v2');
+    expect(panel.textContent).toContain('settings.sources.details.olderModel');
+    expect(panel.textContent).toContain('settings.sources.details.notCounted');
+    // Counts not known yet keep their rows, as a dash.
+    const dd = Array.from(panel.querySelectorAll('dd')).map(
+      (el) => el.textContent,
+    );
+    expect(dd[4]).toBe('—');
+    expect(dd[5]).toBe('—');
+    expect(panel.textContent).toContain(
+      'settings.sources.details.noDescription',
+    );
+
+    const pencil = panel.querySelector<HTMLButtonElement>(
+      'button[aria-label="settings.sources.editConfig"]',
+    )!;
+    await act(async () => pencil.click());
+    expect(configModal.props?.modalState).toBe('ACTIVE');
+    expect(configModal.props?.document?.id).toBe('src-1');
+  });
+
+  it('a viewer reads the details with no pencil and no Add one', async () => {
+    await render(
+      doc({
+        access: 'viewer',
+        ownership: 'team',
+        allowed_actions: VIEWER,
+        description: 'Carrier contracts, signed copies only.',
+        model_current: true,
+      }),
+    );
+    await menuItems();
+    await clickItem(DETAILS);
+    const panel = detailsPanel()!;
+    expect(panel.textContent).toContain(
+      'Carrier contracts, signed copies only.',
+    );
+    expect(panel.textContent).not.toContain('olderModel');
+    expect(
+      panel.querySelector('button[aria-label="settings.sources.editConfig"]'),
+    ).toBeNull();
   });
 
   // The connection is managed on the Connectors page; a synced source's
@@ -766,6 +853,7 @@ describe('Sources access', () => {
       }),
     );
     expect(await menuItems()).toEqual([
+      'settings.sources.details.action',
       'settings.sources.view',
       'settings.sources.syncNow',
       'settings.sources.editConfig',
@@ -903,6 +991,7 @@ describe('Sources access', () => {
       'source-view-menu',
     );
     expect(await viewMenu()).toEqual([
+      'settings.sources.details.action',
       'settings.sources.editConfig',
       'settings.sources.wiki.convert.action',
       'settings.sources.shareWithTeam',

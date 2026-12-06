@@ -4639,6 +4639,32 @@
       "deleteWarning": "\"{{name}}\" löschen?",
       "deleting": "Wird gelöscht…",
       "deletingTitle": "Wird gelöscht...",
+      "details": {
+        "action": "Details",
+        "addDescription": "Hinzufügen",
+        "added": "Hinzugefügt",
+        "addedBy": "von {{name}}",
+        "changed": "Geändert",
+        "changedHint": "Name, Beschreibung, Einstellungen oder Chunks",
+        "dates": "Daten",
+        "description": "Beschreibung",
+        "files_one": "{{formatted}} Datei",
+        "files_other": "{{formatted}} Dateien",
+        "index": "Index",
+        "indexed": "Indexiert",
+        "indexedHint": "Letzter Import, Sync oder Neuimport",
+        "indexedText": "Indexierter Text",
+        "kind": {
+          "files": "Upload",
+          "synced": "Synchronisiert",
+          "websites": "Website",
+          "wikis": "Wiki"
+        },
+        "model": "Embedding-Modell",
+        "noDescription": "Noch keine Beschreibung.",
+        "notCounted": "Chunks und Größe werden beim nächsten Neuimport gezählt.",
+        "olderModel": "Mit einem älteren Embedding-Modell indexiert. Neu importieren, um die Chunks zu bearbeiten."
+      },
       "duplicate": {
         "message": "Das ist bereits eine Quelle: „{{name}}“. Öffne oder synchronisiere sie, statt sie erneut hinzuzufügen.",
         "open": "Vorhandene öffnen"

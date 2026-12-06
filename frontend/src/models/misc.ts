@@ -106,6 +106,9 @@ export type Doc = {
   updated_at?: string;
   // The embedding model its index was built with.
   model: string;
+  // Whether that is the current embedding model (sources API); false means
+  // its chunks can't be edited until a re-ingest.
+  model_current?: boolean;
   // The index's size: tokens, chunks and UTF-8 bytes of chunk text (sources
   // API); null until the next ingest, sync or reingest counts them.
   tokens?: number | null;

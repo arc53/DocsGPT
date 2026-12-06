@@ -2,6 +2,7 @@ import {
   BookOpen,
   Eye,
   FolderInput,
+  Info,
   Network,
   RefreshCw,
   Search,
@@ -37,6 +38,7 @@ import useRetrievalAvailability from './components/useRetrievalAvailability';
 import ConvertToWikiModal from './ConvertToWikiModal';
 import EnableGraphRAGModal from './EnableGraphRAGModal';
 import SourceConfigModal from './SourceConfigModal';
+import SourceDetailsPanel from './SourceDetailsPanel';
 import {
   canSyncSource,
   isGraphSource,
@@ -121,6 +123,9 @@ export function useSourceActions({
   const [wikiSettingsOf, setWikiSettingsOf] = useState<Doc | null>(null);
   const [toDelete, setToDelete] = useState<Doc | null>(null);
   const [toMove, setToMove] = useState<Doc | null>(null);
+  // The source whose Details panel shows; kept while it closes.
+  const [detailsOf, setDetailsOf] = useState<Doc | null>(null);
+  const [detailsOpen, setDetailsOpen] = useState(false);
 
   const {
     graphRAGAvailable,
@@ -235,7 +240,18 @@ export function useSourceActions({
   const openTestRetrieval = (doc: Doc) => setToTest(doc);
 
   /**
-   * The source's actions. On the card: View, Reingest (failed), Sync now,
+   * Where a source's Details pencil goes: Wiki settings for a wiki (its
+   * owner's), else Source settings for an editor; null for anyone else.
+   */
+  const settingsOpener = (doc: Doc): (() => void) | null => {
+    if (!doc.id) return null;
+    if (isWikiSource(doc))
+      return can(doc, 'manage_settings') ? () => setWikiSettingsOf(doc) : null;
+    return can(doc, 'edit') ? () => setToConfigure(doc) : null;
+  };
+
+  /**
+   * The source's actions, Details first. On the card: View, Reingest (failed), Sync now,
    * Settings, Test retrieval, Convert to wiki, Share, Move to folder (anyone
    * who can see it files it in their own folders, but a team's source only in
    * the team's), Move to team… or Move to Personal…, then Delete set apart. In the opened view the same, less View and Test retrieval
@@ -247,7 +263,16 @@ export function useSourceActions({
     // The server's allowed_actions decide every write (utils/accessUtils).
     const canEdit = can(doc, 'edit');
     const card = place === 'card';
-    const options: MenuOption[] = [];
+    const options: MenuOption[] = [
+      {
+        icon: Info,
+        label: t('settings.sources.details.action'),
+        onClick: () => {
+          setDetailsOf(doc);
+          setDetailsOpen(true);
+        },
+      },
+    ];
 
     if (card) {
       options.push({
@@ -377,8 +402,30 @@ export function useSourceActions({
     onDeleted(doc);
   };
 
+  const openSettings = detailsOf ? settingsOpener(detailsOf) : null;
+  // The panel closes as the settings open over it.
+  const fromDetails = (open: (() => void) | null) =>
+    open
+      ? () => {
+          setDetailsOpen(false);
+          open();
+        }
+      : undefined;
+
   const modals: ReactNode = (
     <>
+      {detailsOf ? (
+        <SourceDetailsPanel
+          doc={detailsOf}
+          open={detailsOpen}
+          onOpenChange={setDetailsOpen}
+          onEdit={fromDetails(openSettings)}
+          // The description is edited in Source settings; a wiki has none there.
+          onAddDescription={
+            isWikiSource(detailsOf) ? undefined : fromDetails(openSettings)
+          }
+        />
+      ) : null}
       {toDelete && (
         <ConfirmationModal
           message={t('settings.sources.deleteWarning', {

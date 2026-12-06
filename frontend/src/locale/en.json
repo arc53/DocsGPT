@@ -4660,6 +4660,32 @@
       "deleteWarning": "Delete \"{{name}}\"?",
       "deleting": "Deleting…",
       "deletingTitle": "Deleting...",
+      "details": {
+        "action": "Details",
+        "addDescription": "Add one",
+        "added": "Added",
+        "addedBy": "by {{name}}",
+        "changed": "Changed",
+        "changedHint": "Name, description, settings or chunks",
+        "dates": "Dates",
+        "description": "Description",
+        "files_one": "{{formatted}} file",
+        "files_other": "{{formatted}} files",
+        "index": "Index",
+        "indexed": "Indexed",
+        "indexedHint": "Last ingest, sync or re-ingest",
+        "indexedText": "Indexed text",
+        "kind": {
+          "files": "Upload",
+          "synced": "Synced",
+          "websites": "Website",
+          "wikis": "Wiki"
+        },
+        "model": "Embedding model",
+        "noDescription": "No description yet.",
+        "notCounted": "Chunks and size are counted at the next re-ingest.",
+        "olderModel": "Indexed with an older embedding model. Re-ingest to edit its chunks."
+      },
       "duplicate": {
         "message": "This is already a source: “{{name}}”. Open it or sync it instead of adding it again.",
         "open": "Open existing"

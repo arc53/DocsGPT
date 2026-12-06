@@ -4593,6 +4593,32 @@
       "deleteWarning": "删除“{{name}}”？",
       "deleting": "正在删除…",
       "deletingTitle": "正在删除...",
+      "details": {
+        "action": "详情",
+        "addDescription": "添加",
+        "added": "添加时间",
+        "addedBy": "由 {{name}} 添加",
+        "changed": "更改时间",
+        "changedHint": "名称、描述、设置或文本块",
+        "dates": "日期",
+        "description": "描述",
+        "files_one": "{{formatted}} 个文件",
+        "files_other": "{{formatted}} 个文件",
+        "index": "索引",
+        "indexed": "索引时间",
+        "indexedHint": "最近一次导入、同步或重新导入",
+        "indexedText": "已索引文本",
+        "kind": {
+          "files": "上传",
+          "synced": "已同步",
+          "websites": "网站",
+          "wikis": "Wiki"
+        },
+        "model": "嵌入模型",
+        "noDescription": "暂无描述。",
+        "notCounted": "文本块数量和大小将在下次重新导入时统计。",
+        "olderModel": "使用较旧的嵌入模型建立索引。重新导入后才能编辑其文本块。"
+      },
       "duplicate": {
         "message": "这已经是一个来源：“{{name}}”。请打开或同步它，而不是再次添加。",
         "open": "打开现有来源"

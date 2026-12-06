@@ -4596,6 +4596,32 @@
       "deleteWarning": "要刪除「{{name}}」嗎？",
       "deleting": "正在刪除…",
       "deletingTitle": "正在刪除...",
+      "details": {
+        "action": "詳情",
+        "addDescription": "新增",
+        "added": "新增時間",
+        "addedBy": "由 {{name}} 新增",
+        "changed": "變更時間",
+        "changedHint": "名稱、描述、設定或文本塊",
+        "dates": "日期",
+        "description": "描述",
+        "files_one": "{{formatted}} 個檔案",
+        "files_other": "{{formatted}} 個檔案",
+        "index": "索引",
+        "indexed": "索引時間",
+        "indexedHint": "最近一次匯入、同步或重新匯入",
+        "indexedText": "已索引文字",
+        "kind": {
+          "files": "上傳",
+          "synced": "已同步",
+          "websites": "網站",
+          "wikis": "Wiki"
+        },
+        "model": "嵌入模型",
+        "noDescription": "尚無描述。",
+        "notCounted": "文本塊數量和大小將在下次重新匯入時統計。",
+        "olderModel": "使用較舊的嵌入模型建立索引。重新匯入後才能編輯其文本塊。"
+      },
       "duplicate": {
         "message": "這已經是一個來源：「{{name}}」。請開啟或同步它，而不是再次新增。",
         "open": "開啟現有來源"

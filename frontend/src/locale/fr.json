@@ -4811,6 +4811,33 @@
       "deleteWarning": "Supprimer « {{name}} » ?",
       "deleting": "Suppression…",
       "deletingTitle": "Suppression…",
+      "details": {
+        "action": "Détails",
+        "addDescription": "En ajouter une",
+        "added": "Ajoutée",
+        "addedBy": "par {{name}}",
+        "changed": "Modifiée",
+        "changedHint": "Nom, description, paramètres ou fragments",
+        "dates": "Dates",
+        "description": "Description",
+        "files_many": "{{formatted}} fichiers",
+        "files_one": "{{formatted}} fichier",
+        "files_other": "{{formatted}} fichiers",
+        "index": "Index",
+        "indexed": "Indexée",
+        "indexedHint": "Dernière ingestion, synchronisation ou réingestion",
+        "indexedText": "Texte indexé",
+        "kind": {
+          "files": "Import",
+          "synced": "Synchronisée",
+          "websites": "Site web",
+          "wikis": "Wiki"
+        },
+        "model": "Modèle d’embeddings",
+        "noDescription": "Pas encore de description.",
+        "notCounted": "Les fragments et la taille sont comptés à la prochaine réingestion.",
+        "olderModel": "Indexée avec un ancien modèle d’embeddings. Réingérez-la pour modifier ses fragments."
+      },
       "duplicate": {
         "message": "C’est déjà une source : « {{name}} ». Ouvrez-la ou synchronisez-la au lieu de l’ajouter à nouveau.",
         "open": "Ouvrir l’existante"
