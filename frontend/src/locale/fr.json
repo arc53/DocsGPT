@@ -5546,7 +5546,9 @@
           "removedText": "Supprimé : ",
           "restore": "Restaurer cette version",
           "restoredToast": "Page restaurée",
+          "sameText": "Le texte correspond à la page actuelle. La restauration rétablit le titre.",
           "title": "Historique de la page",
+          "titleChange": "Cette version s’intitule « {{title}} ». La page s’intitule maintenant « {{current}} ».",
           "versionLoadFailed": "Impossible de charger cette version.",
           "versionTitle": "Version {{version}}"
         },

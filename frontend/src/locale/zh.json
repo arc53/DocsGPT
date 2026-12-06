@@ -5280,7 +5280,9 @@
           "removedText": "已删除：",
           "restore": "恢复此版本",
           "restoredToast": "页面已恢复",
+          "sameText": "正文与当前页面相同。恢复后将还原标题。",
           "title": "页面历史",
+          "titleChange": "此版本的标题为“{{title}}”。页面当前的标题为“{{current}}”。",
           "versionLoadFailed": "无法加载此版本。",
           "versionTitle": "版本 {{version}}"
         },

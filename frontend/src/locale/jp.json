@@ -5283,7 +5283,9 @@
           "removedText": "削除: ",
           "restore": "このバージョンを復元",
           "restoredToast": "ページを復元しました",
+          "sameText": "本文は現在のページと同じです。復元するとタイトルが元に戻ります。",
           "title": "ページの履歴",
+          "titleChange": "このバージョンのタイトルは「{{title}}」です。現在のページのタイトルは「{{current}}」です。",
           "versionLoadFailed": "このバージョンを読み込めませんでした。",
           "versionTitle": "バージョン {{version}}"
         },

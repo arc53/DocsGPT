@@ -5349,7 +5349,9 @@
           "removedText": "Removed: ",
           "restore": "Restore this version",
           "restoredToast": "Page restored",
+          "sameText": "The text matches the page as it is now. Restoring brings back the title.",
           "title": "Page history",
+          "titleChange": "This version is titled “{{title}}”. The page is titled “{{current}}” now.",
           "versionLoadFailed": "Could not load this version.",
           "versionTitle": "Version {{version}}"
         },

@@ -5328,7 +5328,9 @@
           "removedText": "Entfernt: ",
           "restore": "Diese Version wiederherstellen",
           "restoredToast": "Seite wiederhergestellt",
+          "sameText": "Der Text stimmt mit der aktuellen Seite überein. Beim Wiederherstellen kommt der Titel zurück.",
           "title": "Seitenverlauf",
+          "titleChange": "Diese Version heißt „{{title}}“. Die Seite heißt jetzt „{{current}}“.",
           "versionLoadFailed": "Diese Version konnte nicht geladen werden.",
           "versionTitle": "Version {{version}}"
         },

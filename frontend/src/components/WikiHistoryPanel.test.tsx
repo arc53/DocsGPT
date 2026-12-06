@@ -249,6 +249,31 @@ describe('WikiHistoryPanel', () => {
     expect(buttonByText('history.restore')).toBeUndefined();
   });
 
+  it('offers to restore a version whose text matches but whose title differs, and says so', async () => {
+    service.getWikiRevision.mockResolvedValue(
+      respond(200, {
+        revision: { ...REVISIONS[1], content: 'Transit 38-hour.\n' },
+      }),
+    );
+    service.getWikiRevisions.mockResolvedValue(
+      respond(200, {
+        revisions: [
+          REVISIONS[0],
+          { ...REVISIONS[1], title: 'Baltic Star Line' },
+          REVISIONS[2],
+        ],
+      }),
+    );
+    await render();
+    await click(rows()[1]);
+    expect(document.body.textContent).not.toContain('history.noChanges');
+    expect(document.body.textContent).toContain(
+      'history.titleChange(title=Baltic Star Line,current=Baltic Star)',
+    );
+    expect(document.body.textContent).toContain('history.sameText');
+    expect(buttonByText('history.restore')).toBeTruthy();
+  });
+
   it('links the reader to the chat their agent edited in', async () => {
     await render();
     await click(rows()[0]);

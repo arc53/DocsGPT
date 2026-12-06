@@ -233,6 +233,13 @@ export default function WikiHistoryPanel({
 
   const pageLabel = page ? wikiPageLabel(page, homeLabel) : '';
   const noEscape = { interpolation: { escapeValue: false } };
+  // A restore writes the version's title back too (a version without one
+  // keeps the page's), so a title-only difference is a change to restore.
+  const versionTitle = selected?.title?.trim() || null;
+  const titleChanged =
+    mode === 'page' &&
+    !!versionTitle &&
+    versionTitle !== (page?.title?.trim() || null);
 
   const openRevision = (revision: WikiRevisionNode) => {
     setSelected(revision);
@@ -387,12 +394,22 @@ export default function WikiHistoryPanel({
         </>
       );
     }
+    const titleLine = titleChanged ? (
+      <p className="text-sm">
+        {t(`${KEY}.titleChange`, {
+          title: versionTitle,
+          current: pageLabel,
+          ...noEscape,
+        })}
+      </p>
+    ) : null;
     if (changes === 0) {
       return (
         <>
           {chat}
+          {titleLine}
           <p className="text-muted-foreground text-sm">
-            {t(`${KEY}.noChanges`)}
+            {titleChanged ? t(`${KEY}.sameText`) : t(`${KEY}.noChanges`)}
           </p>
         </>
       );
@@ -400,6 +417,7 @@ export default function WikiHistoryPanel({
     return (
       <>
         {chat}
+        {titleLine}
         <section className="flex flex-col gap-2">
           <SectionHeader
             as="h4"
@@ -454,7 +472,7 @@ export default function WikiHistoryPanel({
     canEdit &&
     !!selected &&
     version.state === 'ready' &&
-    (mode === 'deleted' || changes > 0);
+    (mode === 'deleted' || changes > 0 || titleChanged);
 
   const listHeader =
     mode === 'deleted' ? (
