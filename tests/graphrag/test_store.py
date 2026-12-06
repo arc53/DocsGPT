@@ -2672,6 +2672,42 @@ class TestGraphEvidenceLive:
         assert "Acme (organization): Acme (c2)" in embedded
         assert "Acme acquired Globex: Acme owns Globex." in embedded
 
+    def test_a_refresh_never_overwrites_the_vector_of_text_written_while_it_embedded(
+        self, store, source_id, embeddings, monkeypatch
+    ):
+        """Another writer commits newer text and its vector between the refresh's read and its write."""
+        import psycopg
+
+        self._acquisition(store, source_id, "c1", "Acme acquired Globex in 2020.")
+        self._acquisition(store, source_id, "c2", "Acme owns Globex.")
+        acme = store.get_node_by_normalized(source_id, "acme")
+        newer = "[" + ",".join(["9"] + ["0"] * (TEST_EMBEDDING_DIM - 1)) + "]"
+        embed = embeddings.embed_documents
+
+        def racing(texts):
+            with psycopg.connect(store._connection_string, autocommit=True) as other:
+                other.execute(
+                    "UPDATE graph_nodes SET description = 'Newer', name_embedding = %s::vector WHERE id = %s;",
+                    (newer, acme["id"]),
+                )
+                other.execute(
+                    "UPDATE graph_edges SET description = 'Newer', fact_embedding = %s::vector "
+                    "WHERE source_id = %s;", (newer, source_id),
+                )
+            return embed(texts)
+
+        monkeypatch.setattr(embeddings, "embed_documents", racing)
+        store.delete_chunks(source_id, ["c1"])
+
+        conn = store._get_connection()
+        with conn.cursor() as cursor:
+            cursor.execute("SELECT name_embedding::text FROM graph_nodes WHERE id = %s;", (acme["id"],))
+            [(node_vector,)] = cursor.fetchall()
+            cursor.execute("SELECT fact_embedding::text FROM graph_edges WHERE source_id = %s;", (source_id,))
+            [(edge_vector,)] = cursor.fetchall()
+        conn.rollback()
+        assert node_vector == newer and edge_vector == newer
+
     def test_each_contribution_is_an_assertion_with_its_provenance(self, store, source_id):
         doc_id = str(uuid.uuid4())
         self._acquisition(store, source_id, "c1", "Acme acquired Globex.", "Acme acquired Globex", doc_id=doc_id)

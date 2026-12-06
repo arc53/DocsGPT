@@ -3191,6 +3191,11 @@ class GraphStore:
         embedding call, after the graph change committed; a failure is logged
         and leaves the old vectors.
 
+        No lock is held while the model embeds, so each vector is written only
+        if its row still holds the text it was computed from: a row another
+        writer changed meanwhile (an extraction, a later deletion) keeps the
+        vector that writer gives it.
+
         Args:
             source_id: The source.
             node_ids: Nodes to re-embed.
@@ -3211,7 +3216,7 @@ class GraphStore:
                     (source_id, list(node_ids)),
                 )
                 nodes = [
-                    (str(row[0]), _seed_text({"name": row[1], "type": row[2], "description": row[3]}))
+                    (str(row[0]), _seed_text({"name": row[1], "type": row[2], "description": row[3]}), row[1:])
                     for row in cursor.fetchall()
                 ]
                 cursor.execute(
@@ -3222,31 +3227,42 @@ class GraphStore:
                 )
                 edges = [
                     (str(row[0]), _fact_text({"source": row[1], "target": row[2], "type": row[3],
-                                              "description": row[4]}))
+                                              "description": row[4]}), row[1:])
                     for row in cursor.fetchall()
                 ]
             conn.rollback()
-            nodes = [(row_id, text) for row_id, text in nodes if text]
-            edges = [(row_id, text) for row_id, text in edges if text]
+            nodes = [row for row in nodes if row[1]]
+            edges = [row for row in edges if row[1]]
             if not nodes and not edges:
                 return
-            vectors = (embedding or get_embeddings()).embed_documents([text for _, text in nodes + edges])
+            vectors = (embedding or get_embeddings()).embed_documents([text for _, text, _ in nodes + edges])
 
+            # Each write names the columns its text was built from, as read.
+            node_write = (
+                "UPDATE graph_nodes SET name_embedding = %s::vector WHERE source_id = %s AND id = %s "
+                "AND name IS NOT DISTINCT FROM %s AND type IS NOT DISTINCT FROM %s "
+                "AND description IS NOT DISTINCT FROM %s;"
+            )
+            edge_write = (
+                "UPDATE graph_edges e SET fact_embedding = %s::vector FROM graph_nodes s, graph_nodes d "
+                "WHERE e.source_id = %s AND e.id = %s AND s.id = e.src_node_id AND d.id = e.dst_node_id "
+                "AND s.name IS NOT DISTINCT FROM %s AND d.name IS NOT DISTINCT FROM %s "
+                "AND e.type IS NOT DISTINCT FROM %s AND e.description IS NOT DISTINCT FROM %s;"
+            )
             updates = (
-                ("graph_nodes", "name_embedding", nodes, vectors[: len(nodes)]),
-                ("graph_edges", "fact_embedding", edges, vectors[len(nodes):]),
+                (node_write, nodes, vectors[: len(nodes)]),
+                (edge_write, edges, vectors[len(nodes):]),
             )
 
             def _write(conn):
                 with conn.cursor() as cursor:
-                    for table, column, rows, row_vectors in updates:
+                    for statement, rows, row_vectors in updates:
                         if not rows:
                             continue
                         cursor.executemany(
-                            sql.SQL("UPDATE {} SET {} = %s::vector WHERE source_id = %s AND id = %s;").format(
-                                sql.Identifier(table), sql.Identifier(column)
-                            ),
-                            [(vector, source_id, row_id) for (row_id, _), vector in zip(rows, row_vectors)],
+                            statement,
+                            [(vector, source_id, row_id, *read)
+                             for (row_id, _, read), vector in zip(rows, row_vectors)],
                         )
                 conn.commit()
 
