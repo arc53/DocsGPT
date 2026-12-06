@@ -1062,7 +1062,17 @@ const TreeBrowser: React.FC<TreeBrowserProps> = ({
         fileName={file.name}
         controllerRef={chunksControllerRef}
         onOpenChunkChange={setOpenChunkPosition}
-        onTotalChange={(total) => setOpenFileChunks({ id: file.id, total })}
+        onTotalChange={(total) => {
+          setOpenFileChunks({ id: file.id, total });
+          // The group's own list is the newer count: emptied, it closes and
+          // leaves the root.
+          if (file.id === ADDED_BY_HAND)
+            setMarks((current) =>
+              current.addedByHand === total
+                ? current
+                : { ...current, addedByHand: total },
+            );
+        }}
         canEdit={canEdit}
         linkedChunk={file.id === linkedFile ? linkedChunk : undefined}
       />
