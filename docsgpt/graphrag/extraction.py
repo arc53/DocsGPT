@@ -510,6 +510,9 @@ def _build_graph(
     node_upserts = 0
     edges = 0
     chunks_processed = 0
+    # Nodes and edges whose derived text outgrew the vector a chunk wrote,
+    # re-embedded once at the end of the build.
+    stale: Dict[str, set] = {}
     failed_chunks = 0
     total = len(to_process)
 
@@ -579,6 +582,7 @@ def _build_graph(
                 extraction_key=fingerprint,
                 doc_id=doc_ids.get(chunk_id),
                 provenance=provenance,
+                stale=stale,
             )
         except Exception as exc:
             logger.warning(
@@ -644,6 +648,10 @@ def _build_graph(
         if pool is not None:
             pool.shutdown(wait=True)
 
+    # Best effort: a failure is logged and leaves the vectors the chunks wrote.
+    store.refresh_embeddings(
+        source_id, sorted(stale.get("nodes", ())), sorted(stale.get("edges", ())), embedding=embedding
+    )
     try:
         store.set_node_degrees(source_id)
     except Exception as exc:

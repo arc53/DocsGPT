@@ -1382,6 +1382,9 @@ class _ProgressGraphStore:
     def set_node_degrees(self, source_id):
         pass
 
+    def refresh_embeddings(self, source_id, node_ids, edge_ids, embedding=None):
+        pass
+
     def count_nodes(self, source_id, strict=False):
         return 0
 
@@ -1650,6 +1653,50 @@ class TestSeedVectorsFollowTheText:
             nodes = self._nodes(store, source_id)
             assert nodes[("Mercury", "planet")][1] == embedding.vector("Mercury (planet): Closest to the sun")
             assert nodes[("Mercury", "element")][1] == embedding.vector("Mercury (element): A liquid metal")
+        finally:
+            store.delete_by_source(source_id)
+            store.close()
+
+    def test_a_node_described_by_two_chunks_is_embedded_from_both(self, monkeypatch, postgresql, embedding):
+        store = _live_store(monkeypatch, postgresql.info)
+        source_id = str(uuid.uuid4())
+        llm = _ScriptedLLM({
+            "Acme buys.": [_extraction_json([{"name": "Acme", "type": "org", "description": "A buyer"}], [])],
+            "Acme sells.": [_extraction_json([{"name": "Acme", "type": "org", "description": "A seller"}], [])],
+        })
+        _install_stub_llm(monkeypatch, llm)
+        try:
+            extract_graph_for_source(source_id, "owner-1", [_chunk("c1", "Acme buys.")], config=SourceConfig())
+            extract_graph_for_source(source_id, "owner-1", [_chunk("c2", "Acme sells.")], config=SourceConfig())
+            description, vector = self._nodes(store, source_id)[("Acme", "org")]
+            assert description == "A buyer A seller"
+            assert vector == embedding.vector(f"Acme (org): {description}")
+        finally:
+            store.delete_by_source(source_id)
+            store.close()
+
+    def test_an_edge_whose_best_supported_description_changes_is_embedded_again(
+        self, monkeypatch, postgresql, embedding
+    ):
+        store = _live_store(monkeypatch, postgresql.info)
+        source_id = str(uuid.uuid4())
+        entities = [{"name": "Acme", "type": "org", "description": "d"},
+                    {"name": "Globex", "type": "org", "description": "d"}]
+
+        def said(description):
+            return [_extraction_json(entities, [{"source": "Acme", "target": "Globex", "type": "acquired",
+                                                 "description": description}])]
+
+        llm = _ScriptedLLM({"One.": said("in 2020"), "Two.": said("for cash"), "Three.": said("for cash")})
+        _install_stub_llm(monkeypatch, llm)
+        try:
+            for chunk_id, text in (("c1", "One."), ("c2", "Two."), ("c3", "Three.")):
+                extract_graph_for_source(source_id, "owner-1", [_chunk(chunk_id, text)], config=SourceConfig())
+            [(description, vector)] = self._rows(
+                store, "SELECT description, fact_embedding::text FROM graph_edges WHERE source_id = %s;", source_id
+            )
+            assert description == "for cash"
+            assert json.loads(vector) == embedding.vector("Acme acquired Globex: for cash")
         finally:
             store.delete_by_source(source_id)
             store.close()

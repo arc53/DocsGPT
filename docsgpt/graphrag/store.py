@@ -59,6 +59,10 @@ MAX_NODE_RELATIONSHIPS = 300
 # at most this many, so a hub named in every chunk stays readable.
 MAX_NODE_DESCRIPTIONS = 10
 
+# Most nodes (and, separately, edges) re-embedded in one embedding call when a
+# build refreshes the vectors its derived text left behind.
+REFRESH_EMBEDDINGS_BATCH = 256
+
 # The unique key nodes merge on (D34): the name's merge key and the type's.
 NODE_KEY_INDEX = "graph_nodes_source_name_type_idx"
 # The key before D34, on the name alone; dropped once the new one exists.
@@ -1127,6 +1131,7 @@ class GraphStore:
         extraction_key: Optional[str] = None,
         doc_id: Optional[str] = None,
         provenance: Optional[Dict[str, Optional[str]]] = None,
+        stale: Optional[Dict[str, set]] = None,
     ) -> tuple[int, int]:
         """Write one chunk's extracted entities and relationships in one transaction.
 
@@ -1158,14 +1163,26 @@ class GraphStore:
         deleted (its tombstone), checked under the same source lock. The row
         records ``content_hash`` and ``extraction_key``, which a sync matches
         the re-embedded chunks against.
+
+        A vector is embedded from the text of one chunk, while the node or
+        edge ends up with text derived from every chunk: a node whose seed
+        text is no longer the one its vector came from, and an edge whose
+        description the derivation changed, are added to ``stale`` (``nodes``
+        and ``edges`` sets) once the write commits, for the caller to
+        re-embed once per build (``refresh_embeddings``).
         Returns ``(nodes_upserted, edges_added)``.
         """
+        from docsgpt.graphrag.extraction import _seed_text
+
         self._ensure_tables_once()
 
         def _write(conn):
             cursor = conn.cursor()
             node_ids: Dict[str, str] = {}
             exact_ids: Dict[str, str] = {}
+            # The text each node's vector was just embedded from (the last
+            # upsert that carried one wins, as in ``_upsert_node``).
+            embedded_text: Dict[str, str] = {}
             edges_added = 0
             try:
                 # ``commit()`` can report connection loss *after* the server
@@ -1194,6 +1211,10 @@ class GraphStore:
                 linked: List[str] = []
                 for entity in entities:
                     normalized_name = entity["normalized_name"]
+                    vector = name_embeddings.get(
+                        entity_embedding_key(normalized_name, entity.get("type")),
+                        name_embeddings.get(normalized_name),
+                    )
                     node_id = self._upsert_node(
                         cursor,
                         source_id,
@@ -1201,11 +1222,10 @@ class GraphStore:
                         normalized_name,
                         entity.get("type"),
                         entity.get("description"),
-                        name_embeddings.get(
-                            entity_embedding_key(normalized_name, entity.get("type")),
-                            name_embeddings.get(normalized_name),
-                        ),
+                        vector,
                     )
+                    if vector is not None:
+                        embedded_text[node_id] = _seed_text(entity)
                     # A relationship names its endpoint without a type: the
                     # chunk's first entity spelled that way is the one it
                     # means, else its first entity of that name's key.
@@ -1257,7 +1277,19 @@ class GraphStore:
                             description=rel.get("description"), evidence=rel.get("evidence"), weight=weight,
                         )
 
-                self._derive_from_assertions(cursor, source_id, linked, edge_ids)
+                _, changed_edges = self._derive_from_assertions(cursor, source_id, linked, edge_ids)
+                stale_nodes: List[str] = []
+                if embedded_text:
+                    cursor.execute(
+                        "SELECT id, name, type, description FROM graph_nodes "
+                        "WHERE source_id = %s AND id = ANY(%s::uuid[]);",
+                        (source_id, list(embedded_text)),
+                    )
+                    stale_nodes = [
+                        str(row[0]) for row in cursor.fetchall()
+                        if _seed_text({"name": row[1], "type": row[2], "description": row[3]})
+                        != embedded_text[str(row[0])]
+                    ]
                 self._recount_doc_freq(cursor, source_id, linked)
                 cursor.execute(
                     """
@@ -1270,6 +1302,9 @@ class GraphStore:
                     (source_id, str(chunk_id), content_hash, extraction_key),
                 )
                 conn.commit()
+                if stale is not None:
+                    stale.setdefault("nodes", set()).update(stale_nodes)
+                    stale.setdefault("edges", set()).update(changed_edges)
                 return len(entities), edges_added
             except Exception:
                 _safe_rollback(conn)
@@ -3122,7 +3157,31 @@ class GraphStore:
         self._refresh_embeddings(source_id, changed.get("nodes", []), changed.get("edges", []))
         return result
 
-    def _refresh_embeddings(self, source_id: str, node_ids: List[str], edge_ids: List[str]) -> None:
+    def refresh_embeddings(
+        self, source_id: str, node_ids: List[str], edge_ids: List[str], embedding=None
+    ) -> None:
+        """Re-embed nodes and edges from the text they hold now, in batches, best effort.
+
+        For a build's ``apply_chunk`` ``stale`` ids: one pass at the end of
+        the build rather than one per chunk, so an entity many chunks
+        describe is embedded again once.
+
+        Args:
+            source_id: The source.
+            node_ids: Nodes to re-embed.
+            edge_ids: Edges to re-embed.
+            embedding: The embeddings model; the configured one when omitted.
+        """
+        nodes, edges = sorted(set(node_ids or [])), sorted(set(edge_ids or []))
+        size = REFRESH_EMBEDDINGS_BATCH
+        for start in range(0, max(len(nodes), len(edges)), size):
+            self._refresh_embeddings(
+                source_id, nodes[start:start + size], edges[start:start + size], embedding=embedding
+            )
+
+    def _refresh_embeddings(
+        self, source_id: str, node_ids: List[str], edge_ids: List[str], embedding=None
+    ) -> None:
         """Re-embed nodes and edges whose derived text changed, best effort.
 
         A node's vector is taken from ``name (type): description`` and an
@@ -3136,6 +3195,7 @@ class GraphStore:
             source_id: The source.
             node_ids: Nodes to re-embed.
             edge_ids: Edges to re-embed.
+            embedding: The embeddings model; the configured one when omitted.
         """
         if not node_ids and not edge_ids:
             return
@@ -3170,7 +3230,7 @@ class GraphStore:
             edges = [(row_id, text) for row_id, text in edges if text]
             if not nodes and not edges:
                 return
-            vectors = get_embeddings().embed_documents([text for _, text in nodes + edges])
+            vectors = (embedding or get_embeddings()).embed_documents([text for _, text in nodes + edges])
 
             updates = (
                 ("graph_nodes", "name_embedding", nodes, vectors[: len(nodes)]),
