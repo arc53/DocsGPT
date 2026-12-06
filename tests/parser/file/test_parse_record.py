@@ -116,6 +116,25 @@ class TestEnginesRecordThemselves:
         for chunk in chunks:
             assert parsed[chunk.extra_info["char_start"]:chunk.extra_info["char_end"]] == chunk.text
 
+    def test_a_plain_read_times_the_read(self, tmp_path, monkeypatch):
+        import builtins
+
+        from docsgpt.parser.file import bulk
+
+        (tmp_path / "a.txt").write_text("plain words")
+        clock = [100.0]
+        monkeypatch.setattr(bulk, "_monotonic", lambda: clock[0])
+
+        def slow_open(*args, **kwargs):
+            clock[0] += 2.5
+            return builtins.open(*args, **kwargs)
+
+        monkeypatch.setattr(bulk, "open", slow_open, raising=False)
+
+        _, docs = _read(tmp_path / "a.txt")
+
+        assert _record(docs)["duration_ms"] == 2500
+
     def test_a_cache_hit_says_so(self, tmp_path):
         record = build_parse_record(PDFParser(), {"parse_engine": "pypdf", "pdf_pages": 2}, cached=True,
                                     duration_ms=5)

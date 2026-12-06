@@ -838,9 +838,11 @@ class SimpleDirectoryReader(BaseReader):
                 "firecrawl-anydoc is not installed (pip install firecrawl-anydoc)"
             )
         # do standard read
-        self._note_parse(input_file, None, cached=False, started=_monotonic())
+        started = _monotonic()
         with open(input_file, "r", encoding="utf-8", errors=self.errors) as f:
-            return f.read(), {}
+            text = f.read()
+        self._note_parse(input_file, None, cached=False, started=started)
+        return text, {}
 
     def _note_parse(self, input_file: Path, parser: Optional[BaseParser], cached: bool, started: float) -> None:
         """Remember how ``input_file`` was just parsed, for its parse record."""
