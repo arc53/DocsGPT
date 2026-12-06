@@ -219,6 +219,23 @@ class TestSpreadsheets:
         assert pear[0].extra_info["loc"]["row_start"] == 2
 
 
+    @staticmethod
+    def _rows(parser, path: Path):
+        """``(sheet, row, line)`` per row span the parser reported for ``path``."""
+        text = parser.parse_file(path)
+        spans = parser.get_file_metadata(path)["layout"]["rows"]
+        return [(value[0], value[1], text[start:end]) for start, end, value in spans]
+
+    @pytest.mark.parametrize("selector", ["Beta", 1, [1]])
+    def test_a_selected_sheet_keeps_its_name(self, tmp_path, selector):
+        path = self._workbook(tmp_path / "book.xlsx")
+
+        rows = self._rows(ExcelParser(pandas_config={"sheet_name": selector}), path)
+
+        assert {sheet for sheet, _, _ in rows} == {"Beta"}
+        assert [row for _, row, _ in rows] == [1, 2]
+
+
 @pytest.mark.unit
 class TestOcrAccountingLeavesTheChunks:
     def test_the_parse_record_holds_the_file_totals_and_no_chunk_does(self, tmp_path):

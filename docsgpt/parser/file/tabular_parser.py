@@ -261,6 +261,31 @@ def _joined_with_rows(
     return "".join(parts), spans
 
 
+def _is_position(selector: Any) -> bool:
+    """Whether a ``sheet_name`` selector is a sheet's position rather than its name."""
+    return isinstance(selector, int) and not isinstance(selector, bool)
+
+
+def _sheet_names(file: Path, options: Mapping[str, Any]) -> List[str]:
+    """The workbook's sheet names, in order; ``[]`` when they cannot be read.
+
+    Args:
+        file: The workbook.
+        options: The ``read_excel`` options it was read with (their ``engine``).
+
+    Returns:
+        The names, so a sheet selected by position is named by its name.
+    """
+    import pandas as pd
+
+    try:
+        with pd.ExcelFile(file, engine=options.get("engine"), engine_kwargs=options.get("engine_kwargs")) as book:
+            return [str(name) for name in book.sheet_names]
+    except Exception:  # noqa: BLE001 - the rows stand without their sheet's name
+        logger.debug("Could not read the sheet names of %s", Path(file).name, exc_info=True)
+        return []
+
+
 class CSVParser(BaseParser):
     """CSV parser.
 
@@ -491,8 +516,15 @@ class ExcelParser(BaseParser):
                 f"Failed to parse {Path(file).name}: the reader for this workbook format is not installed ({exc})"
             ) from exc
         # Every sheet (``sheet_name=None`` gives them by name); a ``sheet_name``
-        # in ``pandas_config`` that names one gives a single DataFrame.
-        sheets = list(read.items()) if isinstance(read, dict) else [(None, read)]
+        # in ``pandas_config`` that names one gives a single DataFrame, and a
+        # position (or a list holding one) is resolved to the sheet's name.
+        sheets = list(read.items()) if isinstance(read, dict) else [(options.get("sheet_name"), read)]
+        if any(_is_position(name) for name, _ in sheets):
+            names = _sheet_names(file, options)
+            sheets = [
+                ((names[name] if 0 <= name < len(names) else None) if _is_position(name) else name, df)
+                for name, df in sheets
+            ]
 
         if not self._concat_rows:
             return [
