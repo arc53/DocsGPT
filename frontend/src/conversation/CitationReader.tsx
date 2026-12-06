@@ -194,7 +194,11 @@ export default function CitationReader({
   };
   const current = ready?.labels ?? {};
   const [first, second] = changed ? [current, told] : [told, current];
-  const location = first.location || second.location;
+  // A location is the passage's place in its document, and a text edit drops
+  // it: the answer's would describe text that is no longer there.
+  const location = changed
+    ? current.location
+    : first.location || second.location;
   const modified = first.date || second.date;
   const author = first.author || second.author;
   const indexedAt = ready?.indexedAt || undefined;

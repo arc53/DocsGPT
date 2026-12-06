@@ -615,6 +615,25 @@ describe('CitationReader › provenance', () => {
     );
   });
 
+  it("leaves out the answer's location for an edited passage that lost its own", async () => {
+    // A text edit drops the chunk's place in its document (update_chunk),
+    // so the answer's page no longer describes the text shown.
+    service.getSourceChunk.mockReturnValue(
+      json(200, {
+        ...CHUNK,
+        matched: 'excerpt',
+        indexed_at: '2026-12-02T08:00:00+00:00',
+        labels: { date: '2026-12-01' },
+      }),
+    );
+    await render(LABELLED, '2026-11-30T09:00:00');
+    expect(changedAlert()).toBeDefined();
+    expect(facts()).not.toHaveProperty('location');
+    // The document's own facts still hold for its edited text.
+    expect(facts().modified).toBe('01/12/2026');
+    expect(facts().author).toBe('Halvorsen Logistik AS');
+  });
+
   it("keeps the answer's facts for a passage that is gone", async () => {
     service.getSourceChunk.mockReturnValue(
       json(404, { message: 'Chunk not found', reason: 'chunk_missing' }),
