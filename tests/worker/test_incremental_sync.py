@@ -3690,7 +3690,10 @@ class TestRemoteChangeHashes:
         result = remote.sync()
 
         assert (result["files_changed"], result["files_metadata_updated"]) == (1, 1)
-        assert all("rewritten" in text for text in remote.store.embedded)
+        assert remote.store.embedded and all("rewritten" in text for text in remote.store.embedded)
+        stored = [remote.store.chunks[cid]["text"] for cid in remote.store.by_source()["guide/p1.md"]]
+        assert stored and any("rewritten page one" in text for text in stored)
+        assert not any("page 1 text" in text for text in stored)
         assert remote.store.by_source()["guide/p2.md"] == kept
         assert remote.store.chunks[kept[0]]["metadata"]["title"] == "Page two"
 
