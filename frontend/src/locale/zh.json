@@ -4633,7 +4633,7 @@
           "lastError": "最后的错误：{{error}}。",
           "retryNext": "下次同步将重试。",
           "retrying": "正在重试",
-          "retryingRuns_one": "最近一次同步无法获取此文件。",
+          "retryingRuns_one": "最近 {{formatted}} 次同步无法获取此文件。",
           "retryingRuns_other": "最近 {{formatted}} 次同步无法获取此文件。"
         },
         "fileName": "文件名",

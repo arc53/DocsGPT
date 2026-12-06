@@ -4636,7 +4636,7 @@
           "lastError": "最後的錯誤：{{error}}。",
           "retryNext": "下次同步將重試。",
           "retrying": "正在重試",
-          "retryingRuns_one": "最近一次同步無法擷取此檔案。",
+          "retryingRuns_one": "最近 {{formatted}} 次同步無法擷取此檔案。",
           "retryingRuns_other": "最近 {{formatted}} 次同步無法擷取此檔案。"
         },
         "fileName": "檔案名稱",

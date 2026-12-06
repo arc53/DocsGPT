@@ -4679,7 +4679,7 @@
           "lastError": "Letzter Fehler: {{error}}.",
           "retryNext": "Der nächste Sync versucht es erneut.",
           "retrying": "Neuer Versuch",
-          "retryingRuns_one": "Der letzte Sync konnte diese Datei nicht abrufen.",
+          "retryingRuns_one": "Der letzte {{formatted}} Sync konnte diese Datei nicht abrufen.",
           "retryingRuns_other": "Die letzten {{formatted}} Syncs konnten diese Datei nicht abrufen."
         },
         "fileName": "Dateiname",

@@ -4636,7 +4636,7 @@
           "lastError": "最後のエラー: {{error}}。",
           "retryNext": "次回の同期で再試行します。",
           "retrying": "再試行中",
-          "retryingRuns_one": "直近の同期でこのファイルを取得できませんでした。",
+          "retryingRuns_one": "直近 {{formatted}} 回の同期でこのファイルを取得できませんでした。",
           "retryingRuns_other": "直近 {{formatted}} 回の同期でこのファイルを取得できませんでした。"
         },
         "fileName": "ファイル名",

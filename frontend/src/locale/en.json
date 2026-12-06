@@ -4700,7 +4700,7 @@
           "lastError": "Last error: {{error}}.",
           "retryNext": "The next sync tries again.",
           "retrying": "Retrying",
-          "retryingRuns_one": "The last sync couldn’t fetch this file.",
+          "retryingRuns_one": "The last {{formatted}} sync couldn’t fetch this file.",
           "retryingRuns_other": "The last {{formatted}} syncs couldn’t fetch this file."
         },
         "fileName": "File name",

@@ -4854,7 +4854,7 @@
           "retryNext": "La próxima sincronización lo volverá a intentar.",
           "retrying": "Reintentando",
           "retryingRuns_many": "Las últimas {{formatted}} sincronizaciones no pudieron obtener este archivo.",
-          "retryingRuns_one": "La última sincronización no pudo obtener este archivo.",
+          "retryingRuns_one": "La última {{formatted}} sincronización no pudo obtener este archivo.",
           "retryingRuns_other": "Las últimas {{formatted}} sincronizaciones no pudieron obtener este archivo."
         },
         "fileName": "Nombre de archivo",

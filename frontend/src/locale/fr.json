@@ -4854,7 +4854,7 @@
           "retryNext": "La prochaine synchronisation réessaiera.",
           "retrying": "Nouvel essai",
           "retryingRuns_many": "Les {{formatted}} dernières synchronisations n’ont pas pu récupérer ce fichier.",
-          "retryingRuns_one": "La dernière synchronisation n’a pas pu récupérer ce fichier.",
+          "retryingRuns_one": "La {{formatted}} dernière synchronisation n’a pas pu récupérer ce fichier.",
           "retryingRuns_other": "Les {{formatted}} dernières synchronisations n’ont pas pu récupérer ce fichier."
         },
         "fileName": "Nom du fichier",
