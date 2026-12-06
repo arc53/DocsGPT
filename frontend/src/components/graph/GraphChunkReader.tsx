@@ -17,15 +17,29 @@ import { Alert, AlertDescription } from '../ui/alert';
 import { Button } from '../ui/button';
 import { FormField } from '../ui/form-field';
 import { Input } from '../ui/input';
+import { SectionHeader } from '../ui/section-header';
 import { PanelBody, PanelFooter, PanelHeader } from '../ui/side-panel';
-import type { GraphNodeChunk } from '../graphViewUtils';
-import { chunkFileName, chunkFilePath, chunkHeading } from './graphCanvasUtils';
+import {
+  formatEdgeWeight,
+  type GraphChunkFact,
+  type GraphNodeChunk,
+} from '../graphViewUtils';
+import {
+  chunkFactText,
+  chunkFileName,
+  chunkFilePath,
+  chunkHeading,
+} from './graphCanvasUtils';
 
 interface GraphChunkReaderProps {
   docId: string;
   chunk: GraphNodeChunk;
-  /** The entity's name, marked in the rendered chunk. */
+  /** Marked in the rendered chunk: the entity's name, or a citation's quote. */
   highlight: string;
+  /** The relationships the chunk supports; omitted shows no list. */
+  facts?: GraphChunkFact[];
+  /** The entity the panel shows, so a fact reads from its side. */
+  nodeId?: string;
   /** Back to the entity (the header's arrow, Open in Files, a saved edit). */
   onBack: () => void;
   /** Show the chunk's file on the Files tab; omitted hides the button. */
@@ -46,6 +60,8 @@ export default function GraphChunkReader({
   docId,
   chunk,
   highlight,
+  facts,
+  nodeId,
   onBack,
   onOpenInFiles,
   onSaved,
@@ -77,9 +93,23 @@ export default function GraphChunkReader({
   );
   const hasTokens = tokens !== UNKNOWN_TOKEN_COUNT;
   const heading = chunkHeading(chunk.text);
-  const title = heading || file || t('settings.sources.graphrag.view.chunk');
-  const meta =
-    file && hasTokens
+  // The API names the chunk by its document (and where in it the chunk sits);
+  // an older one leaves the heading and file name to do it.
+  const documentTitle = (chunk.document_title ?? '').trim();
+  const tokenText = hasTokens
+    ? t('settings.sources.graphrag.view.chunkTokens', { tokens })
+    : '';
+  const located = [(chunk.location ?? '').trim(), tokenText]
+    .filter(Boolean)
+    .join(' · ');
+  const title =
+    documentTitle ||
+    heading ||
+    file ||
+    t('settings.sources.graphrag.view.chunk');
+  const meta = documentTitle
+    ? located
+    : file && hasTokens
       ? t('settings.sources.graphrag.view.chunkMeta', {
           file,
           tokens,
@@ -90,12 +120,8 @@ export default function GraphChunkReader({
         : file;
   // When the file name is already the title, the read header shows only the
   // token count; the edit drawer keeps the full line.
-  const readMeta =
-    heading || !file
-      ? meta
-      : hasTokens
-        ? t('settings.sources.graphrag.view.chunkTokens', { tokens })
-        : '';
+  const readMeta = documentTitle || heading || !file ? meta : tokenText;
+  const relatedTo = t('settings.sources.graphrag.view.relatedTo');
 
   const showOpenInFiles = !!onOpenInFiles && !!path;
 
@@ -171,6 +197,36 @@ export default function GraphChunkReader({
       />
       <PanelBody>
         <SourceMarkdown content={chunk.text ?? ''} highlight={highlight} />
+        {facts && facts.length > 0 ? (
+          <section className="flex flex-col gap-2">
+            <SectionHeader
+              as="h4"
+              size="xs"
+              title={t('settings.sources.graphrag.view.chunkFacts')}
+              count={facts.length}
+            />
+            <ul className="text-sm">
+              {facts.map((fact) => {
+                const weight = formatEdgeWeight(fact.weight);
+                return (
+                  <li
+                    key={fact.id}
+                    className="flex items-baseline justify-between gap-3 py-1"
+                  >
+                    <span className="min-w-0 wrap-break-word">
+                      {chunkFactText(fact, nodeId, relatedTo)}
+                    </span>
+                    {weight ? (
+                      <span className="text-muted-foreground shrink-0 text-xs tabular-nums">
+                        {t('settings.sources.graphrag.view.weight', { weight })}
+                      </span>
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        ) : null}
       </PanelBody>
       {/* A reader with nothing to open or edit gets no action row. */}
       {showOpenInFiles || canEdit ? (

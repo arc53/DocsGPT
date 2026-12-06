@@ -27,21 +27,63 @@ export interface GraphNodeChunk {
   chunk_id: string;
   text: string;
   metadata?: Record<string, unknown>;
+  /** Its document's title (the catalog's, else the chunk's own or file name). */
+  document_title?: string | null;
+  /** Where in the document it sits: `p. 3`, `§ Setup › Install`. */
+  location?: string | null;
+  doc_id?: string | null;
+}
+
+/** A chunk cited behind an edge, with the quote it gave when it kept one. */
+export interface GraphCitation {
+  chunk_id: string;
+  /** Null for a graph built before evidence was kept per chunk. */
+  quote?: string | null;
+  doc_id?: string | null;
+  document_title?: string | null;
+  location?: string | null;
+  model?: string | null;
+  run_id?: string | null;
 }
 
 /** One edge touching a node, joined to the node at its other end. */
 export interface GraphRelationship {
+  /** The neighbour's id. */
   id: string;
   name: string;
   type?: string | null;
   degree: number;
   edge_type?: string | null;
   direction?: 'out' | 'in';
+  edge_id?: string;
+  edge_description?: string | null;
+  /** 0–10, the best supporting chunk's. */
+  edge_weight?: number | null;
+  edge_chunk_ids?: string[];
+  citations?: GraphCitation[];
+}
+
+/** A relationship a chunk supports (`/graph/chunk`'s facts). */
+export interface GraphChunkFact {
+  id: string;
+  source: string;
+  type?: string | null;
+  target: string;
+  description?: string | null;
+  weight?: number | null;
+  source_node_id?: string;
+  target_node_id?: string;
 }
 
 export interface GraphNodeDetail extends GraphNode {
   doc_freq?: number;
   chunks: GraphNodeChunk[];
+  /** Every chunk linked to the node; above `chunks.length` when capped. */
+  chunks_total?: number;
+  /** The documents those chunks come from; null when the count failed. */
+  documents_total?: number | null;
+  /** The source's chunks the graph does not cover (source-wide). */
+  not_extracted?: number;
   /** The strongest edges, capped server-side (`MAX_NODE_RELATIONSHIPS`). */
   relationships?: GraphRelationship[];
   /** Every edge the node takes part in; above `relationships.length` when capped. */
@@ -282,7 +324,16 @@ export interface RelationshipRow {
   degree: number;
   /** Distinct normalised labels, first seen first; empty when none had one. */
   labels: string[];
+  /** The neighbour's edges, strongest first (unweighted last). */
+  edges: GraphRelationship[];
+  /** The strongest edge's weight; null when none has one. */
+  strongest: number | null;
 }
+
+const edgeWeight = (rel: GraphRelationship): number | null =>
+  typeof rel.edge_weight === 'number' && Number.isFinite(rel.edge_weight)
+    ? rel.edge_weight
+    : null;
 
 /**
  * One row per neighbour: the node's edges grouped by the node at the other
@@ -302,14 +353,37 @@ export function groupRelationships(
       type: rel.type,
       degree: rel.degree,
       labels: [],
+      edges: [],
+      strongest: null,
     };
     const label = normalizeEdgeLabel(rel.edge_type);
     if (label && !row.labels.includes(label)) row.labels.push(label);
+    row.edges.push(rel);
+    const weight = edgeWeight(rel);
+    if (weight !== null && (row.strongest === null || weight > row.strongest))
+      row.strongest = weight;
     rows.set(rel.id, row);
+  }
+  for (const row of rows.values()) {
+    // A stable sort: equal weights keep the API's order.
+    row.edges.sort(
+      (a, b) => (edgeWeight(b) ?? -Infinity) - (edgeWeight(a) ?? -Infinity),
+    );
   }
   return [...rows.values()].sort(
     (a, b) => b.degree - a.degree || a.name.localeCompare(b.name),
   );
+}
+
+/**
+ * An edge weight (0–10) as the panel shows it, "9" of "9/10": rounded to a
+ * whole number; null when there is none.
+ */
+export function formatEdgeWeight(
+  weight: number | null | undefined,
+): string | null {
+  if (typeof weight !== 'number' || !Number.isFinite(weight)) return null;
+  return String(Math.round(Math.min(10, Math.max(0, weight))));
 }
 
 /**

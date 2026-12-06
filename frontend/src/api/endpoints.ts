@@ -153,6 +153,8 @@ const endpoints = {
     },
     SOURCE_GRAPH_NODE: (id: string, nodeId: string) =>
       `/api/sources/${id}/graph/node/${encodeURIComponent(nodeId)}`,
+    SOURCE_GRAPH_CHUNK: (id: string, chunkId: string) =>
+      `/api/sources/${id}/graph/chunk/${encodeURIComponent(chunkId)}`,
     TASK_STATUS: (taskId: string) => `/api/task_status?task_id=${taskId}`,
     WIKI_PAGES: (id: string) => `/api/sources/${id}/wiki/pages`,
     WIKI_PAGE: (id: string, path: string) =>

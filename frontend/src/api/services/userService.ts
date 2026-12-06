@@ -285,6 +285,15 @@ const userService = {
       endpoints.USER.SOURCE_GRAPH_NODE(sourceId, nodeId),
       token,
     ),
+  getSourceGraphChunk: (
+    sourceId: string,
+    chunkId: string,
+    token: string | null,
+  ): Promise<Response> =>
+    throttledApiClient.get(
+      endpoints.USER.SOURCE_GRAPH_CHUNK(sourceId, chunkId),
+      token,
+    ),
   getTaskStatus: (taskId: string, token: string | null): Promise<Response> =>
     apiClient.get(endpoints.USER.TASK_STATUS(taskId), token),
   getWikiPages: (sourceId: string, token: string | null): Promise<Response> =>

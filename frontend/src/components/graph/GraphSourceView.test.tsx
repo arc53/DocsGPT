@@ -248,6 +248,8 @@ vi.mock('../../api/services/userService', () => ({
     getSourceGraph: vi.fn(),
     getSourceGraphNodes: vi.fn(),
     getSourceGraphNode: vi.fn(),
+    // A chunk's facts load behind the reader; failing leaves it as it is.
+    getSourceGraphChunk: vi.fn(async () => ({ ok: false, status: 404 })),
   },
 }));
 
