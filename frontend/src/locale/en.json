@@ -4724,6 +4724,7 @@
         "parsing": "Parsing",
         "partial": "Some pages were left out because their OCR failed or was refused.",
         "seconds": "{{seconds}} s",
+        "unavailable": "Couldn’t look up this document’s details just now. Try again later.",
         "uploaded": "Uploaded",
         "version": "Version",
         "warnings": {

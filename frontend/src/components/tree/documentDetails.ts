@@ -48,9 +48,14 @@ export interface SourceDocumentRecord {
   parse?: DocumentParse | null;
 }
 
-/** The route's answer: the row (null for a document indexed before the catalog) and its failed fetches. */
+/**
+ * The route's answer: the row (null for a document indexed before the catalog,
+ * or when the lookup failed: `unavailable`) and its failed fetches.
+ */
 export interface SourceDocumentResponse {
   document: SourceDocumentRecord | null;
+  /** The lookup failed: `document` is null, but the file may have details. */
+  unavailable?: boolean;
   fetch_failure: FetchFailure | null;
 }
 

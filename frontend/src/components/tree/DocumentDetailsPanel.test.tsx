@@ -98,6 +98,19 @@ describe('DocumentDetailsPanel', () => {
     expect(panel().querySelector('a')).toBeNull();
   });
 
+  it('says the details are unavailable when their lookup failed, not that the file is legacy', async () => {
+    reply.body = {
+      success: true,
+      document: null,
+      unavailable: true,
+      fetch_failure: null,
+    };
+    await render({ node: { type: 'pdf', token_count: 3 } });
+    expect(panel().textContent).toContain(`${KEY}.unavailable`);
+    expect(panel().textContent).not.toContain(`${KEY}.legacy`);
+    expect(labels()).toContain('settings.sources.tokens');
+  });
+
   it('a legacy document still shows what the tree knows', async () => {
     reply.body = { success: true, document: null, fetch_failure: null };
     await render({

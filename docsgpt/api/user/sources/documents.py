@@ -176,11 +176,12 @@ class SourceDocument(Resource):
     @api.doc(
         description=(
             "One document of a source, by its path in the source's file tree (read access: owner or shared). "
-            "Returns {success, path, document, fetch_failure}: document is its catalog row (id, "
+            "Returns {success, path, document, unavailable, fetch_failure}: document is its catalog row (id, "
             "title, filename, path, url, media_type, upstream_id, version, origin_created_at, origin_modified_at, "
             "author, fetched_at, indexed_at, parse {engine, engine_version, parsed_at, duration_ms, cached, pages, "
             "partial, ocr, transcript, warnings [{code, message, count}]}), or null for a document indexed before the "
-            "catalog; fetch_failure is {failures, error, since, stale} while "
+            "catalog or when it could not be looked up; unavailable is true when the lookup failed (the details "
+            "may exist, try again later), false otherwise; fetch_failure is {failures, error, since, stale} while "
             "its last syncs could not fetch it, else null. 400 without a path."
         ),
         params={"path": "The file's path in the source's directory_structure"},
@@ -207,12 +208,15 @@ class SourceDocument(Resource):
                 resolved = str(doc["id"])
                 repo = SourceDocumentsRepository(conn)
                 row = repo.get_by_path(resolved, path)
+            # A lookup that failed is not a document indexed before the catalog: the panel says so apart.
+            unavailable = False
             if row is None:
                 try:
                     doc_id = _document_id_from_chunks(resolved, path)
                 except Exception as err:  # noqa: BLE001 - the panel shows what the tree knows
                     current_app.logger.warning(f"Could not read the chunks of source {resolved}: {err}")
                     doc_id = None
+                    unavailable = True
                 if doc_id:
                     with db_readonly() as conn:
                         row = SourceDocumentsRepository(conn).get(resolved, doc_id)
@@ -227,6 +231,7 @@ class SourceDocument(Resource):
                     "success": True,
                     "path": path,
                     "document": public_document(row) if row else None,
+                    "unavailable": unavailable,
                     "fetch_failure": _fetch_failure(row, doc, path),
                 }
             ),

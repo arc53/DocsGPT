@@ -76,7 +76,8 @@ function Section({ title, rows }: { title: string; rows: ReactNode[] }) {
  * (author, dates, version), what DocsGPT holds of it and what read it, from
  * its catalog row. Read-only, so it has no footer. Rows with no value are
  * left out and so is an empty section; a document indexed before the
- * catalog existed says so in one line and shows what the tree knows.
+ * catalog existed says so in one line and shows what the tree knows, as
+ * does one whose details could not be looked up just now.
  */
 export default function DocumentDetailsPanel({
   open,
@@ -110,6 +111,7 @@ export default function DocumentDetailsPanel({
         setLoaded({
           status: 'ready',
           document: data.document ?? null,
+          unavailable: data.unavailable === true,
           fetch_failure: data.fetch_failure ?? null,
         });
       })
@@ -221,7 +223,7 @@ export default function DocumentDetailsPanel({
           </Alert>
         ) : !doc ? (
           <p className="text-muted-foreground text-sm">
-            {t(`${label}.legacy`)}
+            {t(ready?.unavailable ? `${label}.unavailable` : `${label}.legacy`)}
           </p>
         ) : null}
         <Section

@@ -4879,6 +4879,7 @@
         "parsing": "Analyse",
         "partial": "Certaines pages ont été laissées de côté, car leur OCR a échoué ou a été refusé.",
         "seconds": "{{seconds}} s",
+        "unavailable": "Impossible de consulter les détails de ce document pour le moment. Réessayez plus tard.",
         "uploaded": "Importé",
         "version": "Version",
         "warnings": {

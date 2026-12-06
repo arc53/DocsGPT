@@ -4703,6 +4703,7 @@
         "parsing": "Verarbeitung",
         "partial": "Einige Seiten fehlen, weil ihre OCR fehlschlug oder abgelehnt wurde.",
         "seconds": "{{seconds}} s",
+        "unavailable": "Die Details dieses Dokuments konnten gerade nicht abgerufen werden. Versuche es später erneut.",
         "uploaded": "Hochgeladen",
         "version": "Version",
         "warnings": {

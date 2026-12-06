@@ -4657,6 +4657,7 @@
         "parsing": "解析",
         "partial": "部分页面因 OCR 失败或被拒绝而未包含在内。",
         "seconds": "{{seconds}} 秒",
+        "unavailable": "暂时无法查询此文档的详情。请稍后再试。",
         "uploaded": "上传时间",
         "version": "版本",
         "warnings": {

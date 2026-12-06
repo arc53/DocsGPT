@@ -167,11 +167,27 @@ class TestTheRow:
         assert response.status_code == 200
         assert response.json["document"] is None
 
-    def test_a_store_that_fails_leaves_the_document_unknown(self, app, pg_conn):
+    def test_a_legacy_document_is_not_unavailable(self, app, pg_conn):
+        """A lookup that completed and found no row: the panel says the file predates document details."""
+        sid = _source(pg_conn)
+        store = MagicMock()
+        store.get_chunks.return_value = []
+        with patch(f"{MODULE}.get_vector_store", return_value=store):
+            response = _get(app, pg_conn, sid, "?path=old.pdf")
+        assert response.json["document"] is None and response.json["unavailable"] is False
+
+    def test_a_found_row_is_not_unavailable(self, app, pg_conn):
+        sid = _source(pg_conn)
+        _catalog(pg_conn, sid)
+        assert _get(app, pg_conn, sid, "?path=Contracts/msa.pdf").json["unavailable"] is False
+
+    def test_a_store_that_fails_says_the_details_are_unavailable(self, app, pg_conn):
+        """A failed lookup is not a legacy file: the panel must not say the file predates document details."""
         sid = _source(pg_conn)
         with patch(f"{MODULE}.get_vector_store", side_effect=RuntimeError("down")):
             response = _get(app, pg_conn, sid, "?path=old.pdf")
         assert response.status_code == 200 and response.json["document"] is None
+        assert response.json["unavailable"] is True
 
 
 class TestTreePathToRow:

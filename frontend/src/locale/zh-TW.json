@@ -4660,6 +4660,7 @@
         "parsing": "解析",
         "partial": "部分頁面因 OCR 失敗或遭拒絕而未包含在內。",
         "seconds": "{{seconds}} 秒",
+        "unavailable": "暫時無法查詢此文件的詳情。請稍後再試。",
         "uploaded": "上傳時間",
         "version": "版本",
         "warnings": {
