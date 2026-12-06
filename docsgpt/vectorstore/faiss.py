@@ -708,13 +708,14 @@ class FaissStore(BaseVectorStore):
         return results
 
     def _rows_of_documents(self, doc_ids: Iterable[str]) -> List[int]:
-        """The index rows whose chunks belong to ``doc_ids``."""
+        """The index rows whose chunks belong to ``doc_ids``; a ``doc_id`` that isn't a string reads as unattached."""
         wanted = set(doc_ids)
-        return [
-            row
-            for row, chunk_id in self.index_to_docstore_id.items()
-            if ((self.documents.get(chunk_id) or {}).get("metadata") or {}).get("doc_id") in wanted
-        ]
+        rows = []
+        for row, chunk_id in self.index_to_docstore_id.items():
+            doc_id = ((self.documents.get(chunk_id) or {}).get("metadata") or {}).get("doc_id")
+            if isinstance(doc_id, str) and doc_id in wanted:
+                rows.append(row)
+        return rows
 
     def _search_rows(self, vector: np.ndarray, k: int, rows: List[int]) -> Tuple[Any, Any]:
         """Search only ``rows`` of the index, exactly: an id selector, else every row filtered after.

@@ -334,6 +334,22 @@ class TestDocumentFilters:
         assert [doc.page_content for doc in hits] == ["middle ground"]
 
 
+    def test_a_malformed_stored_document_id_does_not_break_the_search(self, backend):
+        """A list or object left in ``metadata.doc_id`` (an old chunk edit) reads as unattached."""
+        _requires(backend, "filtered_search")
+        texts = list(THRESHOLD_FIXTURE)
+        metadatas = [
+            {"source": "a.md", "doc_id": [DOC_A]},
+            {"source": "a.md", "doc_id": {"id": DOC_A}},
+            {"source": "b.md", "doc_id": DOC_B},
+            {"source": "b.md", "doc_id": DOC_B},
+        ]
+        backend.make("src").add_chunks(texts, metadatas)
+        store = backend.make("src")
+        hits = store.search(THRESHOLD_QUERY, k=4, doc_ids=frozenset({DOC_B}))
+        assert [doc.page_content for doc in hits] == ["middle ground", "beta far"]
+
+
 class TestPathPrefixThroughTheCatalog:
     """D28 end to end: a path filter resolves to documents in the catalog and the store searches only those.
 

@@ -819,6 +819,10 @@ class UpdateChunk(Resource):
             return make_response(jsonify({"success": False}), 500)
 
 
+#: Metadata keys an edit never changes: the chunk's origin and its document identity.
+_EDIT_KEEPS = frozenset({CHUNK_ORIGIN_FIELD, "doc_id", "doc_key"})
+
+
 def _update_chunk(
     doc: dict, chunk_id: str, text: Optional[str], metadata: Optional[dict], actor_id: Optional[str] = None,
 ):
@@ -851,8 +855,9 @@ def _update_chunk(
 
     if metadata is not None:
         new_metadata = existing_chunk["metadata"].copy()
-        # Whether the chunk was added by hand is the add route's to say (D23), never an edit's.
-        new_metadata.update({key: value for key, value in metadata.items() if key != CHUNK_ORIGIN_FIELD})
+        # Whether the chunk was added by hand is the add route's to say (D23), and which document it belongs to
+        # the catalog's: never an edit's.
+        new_metadata.update({key: value for key, value in metadata.items() if key not in _EDIT_KEEPS})
     else:
         new_metadata = existing_chunk["metadata"].copy()
     text_changed = text is not None and text != existing_chunk.get("text")

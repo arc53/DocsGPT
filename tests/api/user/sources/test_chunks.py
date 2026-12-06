@@ -418,6 +418,25 @@ def test_metadata_only_and_unchanged_text_edits_preserve_parent_text(app):
     assert all(call.args[2]["parent_text"] == parent for call in store.update_chunk.call_args_list)
 
 
+def test_an_edit_does_not_change_a_chunks_document_identity(app):
+    """``doc_id``/``doc_key`` belong to the catalog; an edit's metadata can't rewrite them."""
+    from docsgpt.api.user.sources.chunks import _update_chunk
+
+    identity = {"doc_id": "0c6f7d4e-6b1e-5b8e-9a51-6a3e0f1d2c3a", "doc_key": "guide.md"}
+    original = {"doc_id": "chunk", "text": "child", "metadata": {**identity, "title": "Guide"}}
+    store = MagicMock()
+    store.get_chunks.return_value = [original]
+    store.update_chunk.return_value = "chunk"
+    with app.app_context(), patch("docsgpt.api.user.sources.chunks.get_vector_store", return_value=store):
+        response = _update_chunk(
+            {"id": "source"}, "chunk", None, {"doc_id": ["x"], "doc_key": {"k": 1}, "title": "New"},
+        )
+
+    assert response.status_code == 200
+    written = store.update_chunk.call_args.args[2]
+    assert (written["doc_id"], written["doc_key"], written["title"]) == (identity["doc_id"], identity["doc_key"], "New")
+
+
 def test_second_text_edit_does_not_clear_the_invalidated_parent_again(app):
     from docsgpt.api.user.sources.chunks import _update_chunk
 
