@@ -49,6 +49,14 @@ def _folded(text: Any) -> str:
     return _WHITESPACE.sub(" ", str(text or "")).strip().casefold()
 
 
+def _distance(row: Dict[str, Any]) -> float:
+    """A matched node's distance to the query; an unknown one ranks last."""
+    try:
+        return float(row.get("distance"))
+    except (TypeError, ValueError):
+        return float("inf")
+
+
 def citation_doc(source_id: str, chunk: Dict[str, Any]) -> Dict[str, Any]:
     """A graph chunk as the citation an answer can number and open.
 
@@ -154,11 +162,16 @@ class GraphSearchTool(Tool):
             return "Entity search is unavailable."
 
         store = self._get_store()
-        found = [
-            (source_id, row)
-            for source_id in self._sources()
-            for row in store.search_nodes_by_embedding(source_id, embedding, k=limit)
-        ][:limit]
+        # Each source returns its own nearest; ranked together before the cut, so a
+        # close match in a later source is not crowded out by weak ones in the first.
+        found = sorted(
+            (
+                (source_id, row)
+                for source_id in self._sources()
+                for row in store.search_nodes_by_embedding(source_id, embedding, k=limit)
+            ),
+            key=lambda match: _distance(match[1]),
+        )[:limit]
         if not found:
             return f"No entities found for {query!r}."
         citations: Dict[str, Dict[str, List[str]]] = {}

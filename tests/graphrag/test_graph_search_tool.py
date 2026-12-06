@@ -104,6 +104,23 @@ class TestActions:
         assert "Quill" in result
         assert "0.80" in result
 
+    def test_search_entities_ranks_every_sources_matches_before_the_limit(self, monkeypatch):
+        """A close match in a later source is not crowded out by weak matches in the first one."""
+        weak = [{"id": f"w{i}", "name": f"Weak{i}", "distance": 0.7 + i / 100} for i in range(3)]
+        exact = [{"id": "q", "name": "Quill", "distance": 0.0}, {"id": "q2", "name": "Quillon", "distance": 0.75}]
+
+        class _PerSource(_StubStore):
+            def search_nodes_by_embedding(self, source_id, embedding, k=10):
+                return (weak if source_id == "src-1" else exact)[:k]
+
+        tool = _tool(monkeypatch, _PerSource())
+        tool.config["source"] = {"active_docs": ["src-1", "src-2"]}
+
+        result = tool.execute_action("search_entities", query="quill", k=3)
+
+        names = [line.split(" (")[0][2:] for line in result.splitlines() if line.startswith("- ")]
+        assert names == ["Quill", "Weak0", "Weak1"]
+
     def test_search_entities_requires_a_query(self, monkeypatch):
         tool = _tool(monkeypatch, _StubStore())
 
