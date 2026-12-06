@@ -411,6 +411,37 @@ def prompt_fields(doc: Dict[str, Any]) -> List[Tuple[str, str]]:
     return fields
 
 
+def title_withheld(doc: Dict[str, Any]) -> bool:
+    """Whether a retrieval control withheld the document's title from the prompt (:data:`WITHHELD_FIELDS_KEY`).
+
+    The ``filename`` label repeats the title when the chunk names no file, so
+    a renderer that falls back to it must check this first.
+
+    Args:
+        doc: A retrieved document.
+
+    Returns:
+        bool: True when the title is withheld.
+    """
+    return "title" in set(doc.get(WITHHELD_FIELDS_KEY) or ())
+
+
+def prompt_title(doc: Dict[str, Any]) -> str:
+    """The name the model sees for a retrieved document: its screened title (else file name), else ``"Untitled"``.
+
+    The ``source`` value of :func:`prompt_fields`, so a withheld title is left
+    out together with its file-name fallback. The document keeps its labels for
+    the client's citation.
+
+    Args:
+        doc: A retrieved document.
+
+    Returns:
+        str: The name, on one line.
+    """
+    return next((value for name, value in prompt_fields(doc) if name == "source"), "") or UNTITLED
+
+
 def screened_values(doc: Dict[str, Any]) -> Iterable[Tuple[str, str]]:
     """``(field, one-line value)`` for each of :data:`SCREENED_FIELDS` the document carries.
 

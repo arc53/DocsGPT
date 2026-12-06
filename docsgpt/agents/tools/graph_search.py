@@ -32,7 +32,7 @@ from docsgpt.agents.citations import register_citation
 from docsgpt.agents.tools.action_contracts import contract, scalar
 from docsgpt.agents.tools.base import Tool
 from docsgpt.graphrag import graphrag_available
-from docsgpt.retriever.labels import UNTITLED, labels_from_metadata, prompt_fields
+from docsgpt.retriever.labels import labels_from_metadata, prompt_title
 
 logger = logging.getLogger(__name__)
 
@@ -55,24 +55,6 @@ def _distance(row: Dict[str, Any]) -> float:
         return float(row.get("distance"))
     except (TypeError, ValueError):
         return float("inf")
-
-
-def prompt_title(doc: Dict[str, Any]) -> str:
-    """The name the model sees for a cited document: its screened title, else ``"Untitled"``.
-
-    Read through ``prompt_fields``, as a search hit's header is: a title a
-    retrieval control withheld is left out there, and so is its file-name
-    fallback, so a withheld title never reaches the model through the
-    ``filename`` label (which repeats the title when the chunk names no file).
-    The document keeps its labels for the client's citation.
-
-    Args:
-        doc: A screened citation document.
-
-    Returns:
-        str: The title, on one line.
-    """
-    return next((value for name, value in prompt_fields(doc) if name == "source"), "") or UNTITLED
 
 
 def citation_doc(source_id: str, chunk: Dict[str, Any]) -> Dict[str, Any]:
