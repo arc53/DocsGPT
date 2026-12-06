@@ -2889,6 +2889,7 @@ def remote_worker(
                         if conditional.unchanged():
                             return None, tally
                         remote_loader.previous = conditional.previous
+                        remote_loader.held_paths = conditional.paths
                     return remote_loader.load_data(loader_input), tally
                 finally:
                     if operation_mode == "sync" and doc_id:

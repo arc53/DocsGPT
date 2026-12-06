@@ -2240,6 +2240,25 @@ class TestWebsiteConditionalSyncEdges:
         assert "current setup" in texts
         assert "retired setup" not in texts
 
+    def test_an_unchanged_page_keeps_its_path_when_a_colliding_page_is_fetched(self, remote_world, fake_web):
+        """``/a`` (a.md) answers 304 and ``/a.html`` (a-2.md) changes: both pages stay indexed."""
+        a, a_html = "https://docs.example.com/a", "https://docs.example.com/a.html"
+        sites = {
+            a: page("Plain", "The plain address explains alpha in a full sentence.") + ({"ETag": '"a1"'},),
+            a_html: page("Html", "The html address explains beta in a full sentence."),
+        }
+        fake_web(sites)
+        remote_world.ingest("website", _site(a, a_html))
+        assert set(_leaf_paths(remote_world.tree())) == {"a.md", "a-2.md"}
+
+        sites[a_html] = page("Html", "The html address explains gamma now, in a full sentence.")
+        remote_world.sync("website", _site(a, a_html))
+
+        texts = _texts_by_url(remote_world)
+        assert "alpha" in texts.get(a, ""), texts
+        assert "gamma" in texts.get(a_html, ""), texts
+        assert set(remote_world.rows()) == {a, a_html}
+
 
 def _leaf_paths(tree: dict, prefix: str = "") -> List[str]:
     """Every leaf path of a directory structure."""

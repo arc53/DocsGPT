@@ -35,6 +35,7 @@ from docsgpt.parser.remote.page_content import (
     MAX_URL_LENGTH,
     FetchBudget,
     bare_host,
+    document_key,
     explicit_port,
     fetch_page,
     final_url,
@@ -754,7 +755,12 @@ class WebsiteLoader(BaseRemote):
             # cap or the load's deadline, or a site cut short.
             "limit_reached": bool(pages_cut or pages_late) or any(site["limit_reached"] for site in site_reports),
         }
-        return dedupe_virtual_paths(documents)
+        # A page kept unchanged keeps the path it is indexed at: a fetched page never takes it.
+        fetched = {document_key(doc.extra_info["source"]) for doc in documents}
+        reserved = {
+            path for doc_key, path in self.held_paths.items() if doc_key in self.not_modified and doc_key not in fetched
+        }
+        return dedupe_virtual_paths(documents, reserved)
 
     def _page_count(self, loaded: Mapping[str, Any]) -> int:
         """The pages the load holds so far: those it fetched and those kept unchanged (D22), each once.

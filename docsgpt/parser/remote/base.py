@@ -195,7 +195,7 @@ def normalize_page_url(url: str) -> str:
     return urlunsplit(parts._replace(query=query, fragment=""))
 
 
-def dedupe_virtual_paths(documents: List[Document]) -> List[Document]:
+def dedupe_virtual_paths(documents: List[Document], reserved: AbstractSet[str] = frozenset()) -> List[Document]:
     """Give distinct pages that share a virtual ``file_path`` distinct ones.
 
     ``url_to_virtual_path`` folds some different URLs onto one path (``/a`` and
@@ -209,9 +209,14 @@ def dedupe_virtual_paths(documents: List[Document]) -> List[Document]:
     via two fragments, or with its query parameters in another order) are one
     page and keep one path.
 
+    A ``reserved`` path belongs to a page the load kept without fetching
+    (D22): no loaded page takes it, so the first of them moves on to ``-2``
+    too, as it would beside that page in a full load.
+
     Args:
         documents: Loaded documents; each ``extra_info`` carries ``source``
             (the page URL) and ``file_path``. Others are left untouched.
+        reserved: Paths other pages hold.
 
     Returns:
         ``documents``, with colliding ``file_path`` values rewritten in place.
@@ -225,14 +230,16 @@ def dedupe_virtual_paths(documents: List[Document]) -> List[Document]:
         page = normalize_page_url(str(info.get("source") or path))
         pages_by_path.setdefault(path, {}).setdefault(page, []).append(doc)
 
-    taken = set(pages_by_path)
+    taken = set(pages_by_path) | set(reserved)
     for path in sorted(pages_by_path):
         pages = pages_by_path[path]
-        if len(pages) < 2:
+        # Only a path no other page holds is kept, by the first page at it.
+        first = 0 if path in reserved else 1
+        if len(pages) <= first:
             continue
         stem = path[: -len(".md")] if path.endswith(".md") else path
         suffix = 1
-        for page in sorted(pages)[1:]:
+        for page in sorted(pages)[first:]:
             suffix += 1
             while f"{stem}-{suffix}.md" in taken:
                 suffix += 1
@@ -285,6 +292,8 @@ class BaseRemote:
     previous: Mapping[str, Mapping[str, Any]] = MappingProxyType({})
     #: The ``doc_key`` of each document the last load found unchanged and did not fetch.
     not_modified: AbstractSet[str] = frozenset()
+    #: The tree path of each document in ``previous``, by ``doc_key`` (set by a sync with it).
+    held_paths: Mapping[str, str] = MappingProxyType({})
 
     def sync_fingerprint(self, inputs: Any) -> Optional[str]:
         """A cheap fingerprint of everything a load of ``inputs`` would read, without reading it (M06b).
