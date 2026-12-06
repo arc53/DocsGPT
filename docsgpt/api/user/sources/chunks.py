@@ -21,7 +21,7 @@ from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepo
 from docsgpt.storage.db.repositories.sources import AllowlistFull, SourcesRepository
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.storage.db.source_config import SourceConfig
-from docsgpt.storage.db.source_record import SourceOperationalState, same_model, source_model
+from docsgpt.storage.db.source_record import same_model, source_model
 from docsgpt.utils import check_required_fields, num_tokens_from_string
 from docsgpt.vectorstore.base import InvalidChunkMetadataError, ParentClearError
 from docsgpt.vectorstore.index_lock import SourceBusy
@@ -138,10 +138,12 @@ def _manual_chunk_metadata(source_id: str, metadata: dict) -> dict:
 
 
 def _note_manual_chunks(doc: dict) -> None:
-    """Mark the source as holding chunks added by hand (``metadata.manual_chunks``), once; best effort."""
-    state = SourceOperationalState.parse(doc.get("metadata"))
-    if state.manual_chunks:
-        return
+    """Mark the source as holding chunks added by hand (``metadata.manual_chunks``); best effort.
+
+    Called holding the source's edit lock, and written every time: the row
+    the caller read before taking the lock may show a mark that a removal
+    cleared since.
+    """
     try:
         with db_session() as conn:
             SourcesRepository(conn).set_metadata_key(str(doc["id"]), doc.get("user_id"), "manual_chunks", True)
@@ -203,7 +205,7 @@ def remove_manual_chunks(doc: dict) -> int:
     """Delete every chunk added by hand to a source (D23: a re-ingest asked to), under its index lock.
 
     Their graph links go with them and the source's totals drop; the
-    source's ``manual_chunks`` mark is cleared.
+    source's ``manual_chunks`` mark is cleared before the lock is released.
 
     Args:
         doc: The source row.
@@ -224,12 +226,15 @@ def remove_manual_chunks(doc: dict) -> int:
                 removed += 1
                 _adjust_counts(doc, text_removed=chunk.get("text") or "", chunks=-1)
                 _delete_graph_chunk(doc, str(chunk["doc_id"]))
-    if removed == len(manual):
-        try:
-            with db_session() as conn:
-                SourcesRepository(conn).remove_metadata_key(str(doc["id"]), doc.get("user_id"), "manual_chunks")
-        except Exception as err:  # noqa: BLE001 - the mark only makes the tree look; nothing is lost
-            current_app.logger.warning(f"Could not clear the manual-chunks mark of source {doc.get('id')}: {err}")
+        # Still under the lock: a chunk added right after it releases sets the mark again.
+        if removed == len(manual):
+            try:
+                with db_session() as conn:
+                    SourcesRepository(conn).remove_metadata_key(str(doc["id"]), doc.get("user_id"), "manual_chunks")
+            except Exception as err:  # noqa: BLE001 - the mark only makes the tree look; nothing is lost
+                current_app.logger.warning(
+                    f"Could not clear the manual-chunks mark of source {doc.get('id')}: {err}",
+                )
     return removed
 
 

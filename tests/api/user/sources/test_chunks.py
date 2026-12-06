@@ -978,6 +978,76 @@ class TestAddChunk:
         # The source now knows it holds chunks added by hand.
         assert SourcesRepository(pg_conn).get(str(src["id"]), user)["metadata"]["manual_chunks"] is True
 
+    def test_a_chunk_added_after_a_removal_cleared_the_mark_marks_the_source_again(self, app, pg_conn):
+        """The mark read before the edit lock may be stale: a removal can clear it before the add takes the lock."""
+        from docsgpt.api.user.sources.chunks import AddChunk
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-add-mark-race"
+        src = _seed_source(pg_conn, user=user)
+        repo = SourcesRepository(pg_conn)
+        repo.set_metadata_key(str(src["id"]), user, "manual_chunks", True)
+
+        @contextmanager
+        def _removal_just_ran(source_id, **kwargs):
+            # The add read the source with the mark; a removal cleared it before the add got the lock.
+            repo.remove_metadata_key(str(src["id"]), user, "manual_chunks")
+            yield
+
+        fake_store = MagicMock()
+        fake_store.add_chunk.return_value = "chunk-id-4"
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.sources.chunks.get_vector_store", return_value=fake_store,
+        ), patch("docsgpt.api.user.sources.chunks.db_session", _yield_conn(pg_conn)), patch(
+            "docsgpt.api.user.sources.chunks.edit_lock", _removal_just_ran,
+        ), app.test_request_context(
+            "/api/add_chunk", method="POST", json={"id": str(src["id"]), "text": "by hand", "metadata": {}},
+        ):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            response = AddChunk().post()
+
+        assert response.status_code == 201
+        assert repo.get(str(src["id"]), user)["metadata"].get("manual_chunks") is True
+
+    def test_a_removal_clears_the_mark_while_it_holds_the_edit_lock(self, app, pg_conn):
+        """Cleared after the lock, the mark could drop a chunk an add stored in between."""
+        from docsgpt.api.user.sources.chunks import remove_manual_chunks
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-remove-mark-lock"
+        src = _seed_source(pg_conn, user=user)
+        repo = SourcesRepository(pg_conn)
+        repo.set_metadata_key(str(src["id"]), user, "manual_chunks", True)
+        store = MagicMock()
+        store.get_chunks.return_value = [{"doc_id": "m1", "text": "x", "metadata": {"chunk_origin": "manual"}}]
+        store.delete_chunk.return_value = True
+        held = {"now": False, "at_clear": None}
+
+        @contextmanager
+        def _lock(source_id, **kwargs):
+            held["now"] = True
+            try:
+                yield
+            finally:
+                held["now"] = False
+
+        real_remove = SourcesRepository.remove_metadata_key
+
+        def _remove(self, *args, **kwargs):
+            held["at_clear"] = held["now"]
+            return real_remove(self, *args, **kwargs)
+
+        with app.app_context(), patch(
+            "docsgpt.api.user.sources.chunks.get_vector_store", return_value=store,
+        ), patch("docsgpt.api.user.sources.chunks.db_session", _yield_conn(pg_conn)), patch(
+            "docsgpt.api.user.sources.chunks.edit_lock", _lock,
+        ), patch.object(SourcesRepository, "remove_metadata_key", _remove):
+            assert remove_manual_chunks(repo.get(str(src["id"]), user)) == 1
+
+        assert held["at_clear"] is True
+        assert "manual_chunks" not in (repo.get(str(src["id"]), user)["metadata"] or {})
+
     def test_a_document_the_caller_names_by_id_is_used_when_it_is_the_sources(self, app, pg_conn):
         from docsgpt.storage.db.document_identity import DocumentRecord, document_id
         from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
