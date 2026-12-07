@@ -5152,6 +5152,7 @@
         },
         "filteredAfterSearch": "filtered after the search",
         "latency": "{{ms}} ms",
+        "matchedByName": "Matched by name",
         "noScore": "no score",
         "noScoreHint": "This retriever ranks chunks without producing a comparable per-chunk score.",
         "queryPlaceholder": "Ask something this source should answer...",

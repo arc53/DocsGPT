@@ -407,14 +407,14 @@ class TestPathPrefixThroughTheCatalog:
         def _conn():
             yield pg_conn
 
-        def search(document_filter):
+        def search(document_filter, question=THRESHOLD_QUERY):
             with patch("docsgpt.retriever.classic_rag.VectorCreator") as vc, patch(
                 "docsgpt.retriever.classic_rag.LLMCreator.create_llm", return_value=MagicMock(),
             ), patch("docsgpt.storage.db.session.db_readonly", _conn), patch(
                 "docsgpt.connectors.attribution.db_readonly", _conn,
             ):
                 vc.create_vectorstore.side_effect = lambda _name, sid, *a, **k: backend.make(sid)
-                rag = ClassicRAG(source={"question": THRESHOLD_QUERY, "active_docs": [source_id]}, chunks=2)
+                rag = ClassicRAG(source={"question": question, "active_docs": [source_id]}, chunks=2)
                 rag.document_filter = document_filter
                 return rag, rag.search()
 
@@ -514,6 +514,45 @@ class TestNameThroughTheCatalog:
         # Filtered after a wider fetch on every store, and how many documents have the name is not known.
         assert rag.last_filter_after == (source_id,)
         assert (rag.last_filter_documents, rag.last_filter_too_broad) == ({}, ())
+
+
+class TestAutomaticNameLookup:
+    """D48 end to end: a question that names the document by its code finds it with no filter.
+
+    Only a store that filters in its search gets the lookup; on the others the
+    search is what it was.
+    """
+
+    _world = TestPathPrefixThroughTheCatalog._world
+
+    def _ask(self, backend, pg_conn, monkeypatch, question):
+        from tests.vectorstore.contract import conftest as contract
+
+        # The question points where the plain query does, so only the lookup can change what comes back.
+        monkeypatch.setitem(contract.THRESHOLD_FIXTURE, question, [1.0, 0.0, 0.0, 0.0])
+        source_id, search, b = self._world(backend, pg_conn, monkeypatch)
+        _, docs = search(None, question=question)
+        return [(doc["text"], doc.get("name_match", False)) for doc in docs], b, docs
+
+    def test_a_question_with_the_code_finds_the_named_document(self, backend, pg_conn, monkeypatch):
+        found, b, docs = self._ask(backend, pg_conn, monkeypatch, "alpha for X-1241241?")
+        if "filtered_search" not in _caps(backend):
+            assert found == [("guide passage 0", False), ("guide passage 1", False)]
+            return
+        # Half of the top k for the named document, then the usual hits.
+        assert found == [("src passage 0", True), ("guide passage 0", False)]
+        assert docs[0]["doc_id"] == b
+
+    def test_a_near_miss_code_names_nothing(self, backend, pg_conn, monkeypatch):
+        found, _, _ = self._ask(backend, pg_conn, monkeypatch, "alpha for X12412410?")
+        assert found == [("guide passage 0", False), ("guide passage 1", False)]
+
+    def test_the_switch_turns_it_off(self, backend, pg_conn, monkeypatch):
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "RETRIEVAL_NAME_LOOKUP_ENABLED", False)
+        found, _, _ = self._ask(backend, pg_conn, monkeypatch, "alpha for X1241241?")
+        assert found == [("guide passage 0", False), ("guide passage 1", False)]
 
 
 class TestRemoteChangeHashes:

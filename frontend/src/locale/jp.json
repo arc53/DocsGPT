@@ -5088,6 +5088,7 @@
         },
         "filteredAfterSearch": "検索後にフィルター",
         "latency": "{{ms}} ms",
+        "matchedByName": "名前で一致",
         "noScore": "スコアなし",
         "noScoreHint": "このリトリーバーは、比較可能なチャンクごとのスコアを生成せずにチャンクをランク付けします。",
         "queryPlaceholder": "このソースが回答できそうな質問を入力...",

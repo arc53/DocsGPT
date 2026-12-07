@@ -249,6 +249,20 @@ class TestSourceSearchRetrieval:
         assert (second["doc_id"], second["parent_expanded"], second["metadata"]) == (None, False, {"title": "Untitled"})
         assert "prompt_withheld" not in first and "source_name" not in first
 
+    def test_a_chunk_of_a_document_the_question_names_says_so(self, app, pg_conn):
+        # D48: the automatic name lookup marks the hits of the documents a question names by a code.
+        user = "u-name-match"
+        src = _seed_source(pg_conn, user=user)
+        fake = MagicMock()
+        fake.search.return_value = [
+            {"text": "Mount the bracket.", "title": "X1241241 Manual", "name_match": True},
+            {"text": "Mount the panel.", "title": "X1241242 Manual"},
+        ]
+        with _patch_db(pg_conn), patch("docsgpt.api.user.sources.retrieval_test.Dispatcher", return_value=fake):
+            response = _post(app, str(src["id"]), {"query": "How do I set up X1241241?"}, user=user)
+
+        assert [chunk["name_match"] for chunk in response.json["chunks"]] == [True, False]
+
     def test_a_document_filter_is_tried_and_reported(self, app, pg_conn):
         user = "u-filter"
         src = _seed_source(pg_conn, user=user)

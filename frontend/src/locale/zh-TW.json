@@ -5088,6 +5088,7 @@
         },
         "filteredAfterSearch": "搜尋後篩選",
         "latency": "{{ms}} ms",
+        "matchedByName": "依名稱比對",
         "noScore": "無分數",
         "noScoreHint": "此檢索器對區塊排序時，不會產生可比較的個別區塊分數。",
         "queryPlaceholder": "輸入此來源應能回答的問題...",

@@ -5131,6 +5131,7 @@
         },
         "filteredAfterSearch": "nach der Suche gefiltert",
         "latency": "{{ms}} ms",
+        "matchedByName": "Über den Namen gefunden",
         "noScore": "kein Score",
         "noScoreHint": "Dieser Retriever ordnet Chunks, ohne einen vergleichbaren Score pro Chunk zu erzeugen.",
         "queryPlaceholder": "Frage etwas, das diese Quelle beantworten sollte...",

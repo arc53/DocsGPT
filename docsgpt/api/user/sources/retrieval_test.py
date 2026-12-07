@@ -392,9 +392,10 @@ def _chunk(doc: dict, *, rank: Optional[int]) -> dict:
 
     Besides the text and score it carries the chunk's identity (``doc_id``,
     its document; ``chunk_key``, what a citation finds it by; ``source_id``),
-    the allowlisted ``metadata`` the model is shown with it (D27) and
+    the allowlisted ``metadata`` the model is shown with it (D27),
     ``parent_expanded``: whether a parent window replaced the chunk that
-    matched (``matched_text``).
+    matched (``matched_text``), and ``name_match``: whether the automatic
+    name lookup found it (D48).
 
     Args:
         doc: A retrieved doc.
@@ -421,6 +422,8 @@ def _chunk(doc: dict, *, rank: Optional[int]) -> dict:
         # The decision model's p(relevant), when a relevance stage ordered the
         # result by it.
         "relevance": doc.get("relevance"),
+        # Found by the automatic name lookup (D48): the question names its document by a code.
+        "name_match": bool(doc.get("name_match")),
     }
     if expanded:
         chunk["matched_text"] = matched

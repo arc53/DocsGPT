@@ -11,21 +11,14 @@ behaviour.
 from typing import Any, List, Optional
 
 from docsgpt.retriever.classic_rag import ClassicRAG
-from docsgpt.retriever.filters import POST_FILTER_MAX, POST_FILTER_WIDEN, FilterScope, keep_hits
+from docsgpt.retriever.filters import POST_FILTER_MAX, POST_FILTER_WIDEN, FilterScope, hit_key, keep_hits
 
 RRF_K = 60
 
 
 def _doc_key(doc):
-    """Stable identity for a hit so the same chunk fuses across both lists."""
-    if hasattr(doc, "page_content") and hasattr(doc, "metadata"):
-        content = doc.page_content
-        metadata = doc.metadata or {}
-    else:
-        content = doc.get("text", doc.get("page_content", ""))
-        metadata = doc.get("metadata") or {}
-    source = metadata.get("source", "")
-    return (source, content)
+    """Stable identity for a hit so the same chunk fuses across both lists (``filters.hit_key``)."""
+    return hit_key(doc)
 
 
 def fuse_with_scores(vector_hits, keyword_hits, k=RRF_K):

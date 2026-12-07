@@ -535,6 +535,77 @@ def lookup_documents(source_id: str, flt: DocumentFilter) -> Optional[DocumentLo
     return DocumentLookup(ids, complete)
 
 
+class NameRow(NamedTuple):
+    """A cataloged document's names, as the automatic name lookup checks them (D48)."""
+
+    id: str
+    title: Optional[str]
+    filename: Optional[str]
+    path: Optional[str]
+
+
+def name_candidates(
+    source_id: str, terms: Sequence[str], limit: int,
+) -> Optional[Dict[str, Tuple[NameRow, ...]]]:
+    """For each term, the source's documents whose names contain it (D41), in one round trip.
+
+    The automatic name lookup (D48) reads this; only a catalog that covers
+    every chunk answers, since a document missing from it could not be
+    searched by id.
+
+    Args:
+        source_id: The source.
+        terms: Normalised terms (:func:`normalize_name`), each matched as one word.
+        limit: Most documents read per term; reading ``limit`` tells the
+            caller the term may match more.
+
+    Returns:
+        dict | None: ``{term: rows}``, at most ``limit`` rows per term in no
+        set order; ``None`` when the source's catalog may not cover every
+        chunk (stamp pass not finished, legacy chunks, a repair or a write
+        pending), when it is not a source id, or when the query failed.
+    """
+    from sqlalchemy import text
+
+    from docsgpt.storage.db.session import db_readonly
+
+    terms = list(dict.fromkeys(term for term in terms if term))
+    try:
+        source_uuid = str(uuid.UUID(str(source_id)))
+    except ValueError:
+        return None
+    if not terms:
+        return {}
+    params: Dict[str, Any] = {"sid": source_uuid}
+    columns = []
+    for index, term in enumerate(terms):
+        clause = name_clause((term,), params, prefix=f"term{index}")
+        columns.append(
+            "(SELECT coalesce(jsonb_agg(jsonb_build_array(id::text, title, filename, path)), '[]'::jsonb) "
+            "FROM (SELECT id, title, filename, path FROM source_documents "
+            f"WHERE source_id = CAST(:sid AS uuid) AND {clause} LIMIT {int(limit)}) AS found) AS term_{index}"
+        )
+    try:
+        with db_readonly() as conn:
+            row = conn.execute(
+                text(
+                    "SELECT (SELECT metadata -> 'documents_stamped' FROM sources WHERE id = CAST(:sid AS uuid)) "
+                    f"AS stamped, {', '.join(columns)}"
+                ),
+                params,
+            ).one()
+    except Exception:
+        logger.warning("name lookup failed for %s; searching without it", source_id, exc_info=True)
+        return None
+    # A source with no rows has nothing to find; the stamp mark alone decides whether the catalog is whole.
+    if _repair_pending(row.stamped) or not _catalog_complete(row.stamped):
+        return None
+    return {
+        term: tuple(NameRow(*found) for found in (getattr(row, f"term_{index}") or ()))
+        for index, term in enumerate(terms)
+    }
+
+
 def resolve_document_ids(source_id: str, flt: DocumentFilter) -> Optional[FrozenSet[str]]:
     """The ids of the source's documents inside ``flt``, from its document catalog.
 
@@ -607,6 +678,23 @@ def hit_metadata(hit: Any) -> Dict[str, Any]:
     if metadata is None and isinstance(hit, dict):
         metadata = hit.get("metadata")
     return metadata if isinstance(metadata, dict) else {}
+
+
+def hit_key(hit: Any) -> Tuple[Any, Any]:
+    """A search hit's chunk identity, whatever its shape: its metadata's ``source`` and its text.
+
+    The same chunk found by two searches of one source has the same key, so
+    hybrid fusion and the name lookup (D48) see it once.
+    """
+    if isinstance(hit, tuple) and hit:
+        hit = hit[0]
+    if hasattr(hit, "page_content") and hasattr(hit, "metadata"):
+        content = hit.page_content
+        metadata = hit.metadata or {}
+    else:
+        content = hit.get("text", hit.get("page_content", ""))
+        metadata = hit.get("metadata") or {}
+    return (metadata.get("source", ""), content)
 
 
 def keep_hits(hits: Iterable[Any], scope: FilterScope) -> list:

@@ -5334,6 +5334,7 @@
         },
         "filteredAfterSearch": "filtré après la recherche",
         "latency": "{{ms}} ms",
+        "matchedByName": "Trouvé par le nom",
         "noScore": "aucun score",
         "noScoreHint": "Ce moteur de récupération classe les fragments sans produire de score comparable par fragment.",
         "queryPlaceholder": "Posez une question à laquelle cette source devrait répondre…",

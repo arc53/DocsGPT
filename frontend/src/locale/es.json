@@ -5334,6 +5334,7 @@
         },
         "filteredAfterSearch": "filtrado después de la búsqueda",
         "latency": "{{ms}} ms",
+        "matchedByName": "Encontrado por el nombre",
         "noScore": "sin puntuación",
         "noScoreHint": "Este recuperador ordena los fragmentos sin producir una puntuación comparable por fragmento.",
         "queryPlaceholder": "Pregunta algo que esta fuente debería responder...",

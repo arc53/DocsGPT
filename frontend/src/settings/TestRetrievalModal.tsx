@@ -68,6 +68,9 @@ export type RetrievedChunk = {
   // The decision model's p(relevant), when a relevance stage ordered the
   // result by it.
   relevance?: number | null;
+  // Found by the automatic name lookup: the question names the chunk's
+  // document by a code in its title, file name or path.
+  name_match?: boolean;
   // The allowlisted facts the model is shown with the chunk (D27): its
   // document's title, where in the document it sits, and so on.
   metadata?: {
@@ -369,6 +372,11 @@ export function RetrievedChunkCard({ chunk }: { chunk: RetrievedChunk }) {
           >
             {name}
           </span>
+          {chunk.name_match ? (
+            <Badge variant="info">
+              {t('settings.sources.testRetrieval.matchedByName')}
+            </Badge>
+          ) : null}
         </div>
         <div className="flex shrink-0 flex-row items-center gap-3 pt-0.5">
           <ScoreBadge chunk={chunk} />

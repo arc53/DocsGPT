@@ -5085,6 +5085,7 @@
         },
         "filteredAfterSearch": "搜索后筛选",
         "latency": "{{ms}} 毫秒",
+        "matchedByName": "按名称匹配",
         "noScore": "无得分",
         "noScoreHint": "此检索器对文本块进行排序，但不会产生可比较的单块得分。",
         "queryPlaceholder": "输入一个此来源应能回答的问题...",
