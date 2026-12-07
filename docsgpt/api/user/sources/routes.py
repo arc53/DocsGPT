@@ -99,6 +99,8 @@ from docsgpt.workspaces.principal import is_principal_id
 
 
 WIKI_INDEX_PATH = "/index.md"
+# Longest wiki page title a page save takes, in characters: the title is copied into every chunk of the page.
+MAX_WIKI_TITLE_CHARS = 512
 
 # Longest graph-node search term forwarded to the store; longer input is truncated.
 _GRAPH_SEARCH_MAX_LEN = 200
@@ -988,7 +990,12 @@ def _delete_source_unlocked(owner: str, doc: dict, *, actor: Optional[str] = Non
         )
         return False
     try:
+        from docsgpt.worker import move_waiting_agents_before_delete
+
         with db_session() as conn:
+            # A wiki copy's agent move that still waits on this source would
+            # find its agents emptied (ON DELETE SET NULL): make it first.
+            move_waiting_agents_before_delete(conn, resolved_id)
             # The AFTER DELETE trigger drops the source's team grants; the
             # owner switches have no FK, so clear them here.
             SourcesRepository(conn).delete(resolved_id, owner)
@@ -1938,12 +1945,38 @@ def _wiki_revision_node(revision):
     return node
 
 
+def _wiki_content_refusal(content: Any, field: str) -> Optional[Response]:
+    """The 400 for page content that isn't text, or the 413 for content over the page size cap.
+
+    The cap is the agent's wiki tool's (``MAX_WIKI_PAGE_BYTES``), in UTF-8 bytes.
+
+    Args:
+        content: The content the request sent.
+        field: The request field it came in, named in the 400.
+
+    Returns:
+        The refusal, or ``None`` for text within the cap.
+    """
+    if not isinstance(content, str):
+        return make_response(jsonify({"success": False, "message": f"{field} must be text"}), 400)
+    size = len(content.encode("utf-8"))
+    if size > MAX_WIKI_PAGE_BYTES:
+        return make_response(
+            jsonify({
+                "success": False,
+                "message": f"Page too large: {size} bytes exceeds the {MAX_WIKI_PAGE_BYTES} byte limit.",
+            }),
+            413,
+        )
+    return None
+
+
 _wiki_page_edit_model = sources_ns.model(
     "WikiPageEditModel",
     {
         "path": fields.String(required=True, description="Page path"),
         "content": fields.String(required=True, description="Markdown content"),
-        "title": fields.String(description="Page title; omitted keeps the page's current title"),
+        "title": fields.String(description="Page title (512 characters at most); omitted keeps the current title"),
         "expected_version": fields.Integer(
             description="Optimistic-lock version from the last read; 0 creates the page only"
         ),
@@ -1970,7 +2003,8 @@ class CreateWikiSource(Resource):
     @api.doc(
         description="Create an LLM-editable wiki source. No ingestion task is "
         "enqueued; pages are authored via the WikiTool. An optional "
-        "initial_content seeds /index.md and triggers its per-page re-embed."
+        "initial_content seeds /index.md and triggers its per-page re-embed; "
+        "one over the page size cap (1,000,000 UTF-8 bytes) returns 413."
     )
     def post(self):
         decoded_token = request.decoded_token
@@ -1987,6 +2021,10 @@ class CreateWikiSource(Resource):
                 jsonify({"success": False, "message": "Name is required"}), 400
             )
         initial_content = data.get("initial_content")
+        if initial_content is not None:
+            content_refusal = _wiki_content_refusal(initial_content, "initial_content")
+            if content_refusal is not None:
+                return content_refusal
         # In a team the wiki is the team's, and names who created it.
         workspace, workspace_refusal = creation_workspace(user)
         if workspace_refusal is not None:
@@ -2161,21 +2199,15 @@ class WikiPage(Resource):
                 jsonify({"success": False, "message": "Invalid page path"}), 400
             )
         content = data["content"]
-        if not isinstance(content, str):
-            return make_response(jsonify({"success": False, "message": "content must be text"}), 400)
-        # The cap the agent's wiki tool enforces, in UTF-8 bytes.
-        size = len(content.encode("utf-8"))
-        if size > MAX_WIKI_PAGE_BYTES:
-            return make_response(
-                jsonify({
-                    "success": False,
-                    "message": f"Page too large: {size} bytes exceeds the {MAX_WIKI_PAGE_BYTES} byte limit.",
-                }),
-                413,
-            )
+        content_refusal = _wiki_content_refusal(content, "content")
+        if content_refusal is not None:
+            return content_refusal
         title = data.get("title")
         if title is not None and not isinstance(title, str):
             return make_response(jsonify({"success": False, "message": "title must be text"}), 400)
+        if title is not None and len(title) > MAX_WIKI_TITLE_CHARS:
+            message = f"Title too long: {len(title)} characters exceeds the {MAX_WIKI_TITLE_CHARS} character limit."
+            return make_response(jsonify({"success": False, "message": message}), 400)
         expected_version = data.get("expected_version")
         # 0 is create-only: the editor's save of a page deleted since it was read.
         if expected_version is not None and (
@@ -2525,19 +2557,38 @@ def _move_agents_refusal(conn, ra: ResourceAccess):
     return make_response(jsonify({"success": False, "message": message}), 403)
 
 
+def _wiki_copy_id(owner: str, user: str, source_id: str, client_key: Optional[str]) -> str:
+    """The id a conversion's wiki copy is created under.
+
+    Args:
+        owner: The source's owner, whose the copy is.
+        user: The caller, so another person's key never names their copy.
+        source_id: The source being copied.
+        client_key: The request's ``Idempotency-Key`` header, if any.
+
+    Returns:
+        ``uuid5`` of the four with a key, so a repeat names the same copy; a fresh ``uuid4`` without one.
+    """
+    if not client_key:
+        return str(uuid.uuid4())
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"docsgpt-wiki-copy:{owner}:{user}:{source_id}:{client_key}"))
+
+
 @sources_ns.route("/sources/<string:source_id>/wiki/convert")
 class ConvertSourceToWiki(Resource):
     @api.doc(
         description="Convert an ingested source into a wiki. A blank source is "
         "enabled inline; a source with files is copied into a new wiki source "
-        "('<name> (wiki)', same folder and settings, graph off) by a task, and "
+        "('<name> (wiki)', at the root, same settings, graph off) by a task, and "
         "the original keeps its chunks, graph and sync (poll the task for the "
         "per-file summary; source_id names the copy). Body: move_agents (bool) "
         "points the owner's agents that use the original at the copy; it needs "
         "the source's owner (or, for a team's source, a team role that edits "
         "the team's agents) and, for a token, agents:write with no agent "
         "allowlist. Write access required (owner/editor); copying a source "
-        "takes its owner, or a member of the team that owns it."
+        "takes its owner, or a member of the team that owns it, and a token "
+        "with no source allowlist. Honours an Idempotency-Key header: a repeat "
+        "with the same key names the same copy and makes no second one."
     )
     def post(self, source_id):
         decoded_token = request.decoded_token
@@ -2545,6 +2596,9 @@ class ConvertSourceToWiki(Resource):
             return make_response(jsonify({"success": False}), 401)
         user = decoded_token.get("sub")
         move_agents = (request.get_json(silent=True) or {}).get("move_agents") is True
+        client_key, key_error = _read_idempotency_key()
+        if key_error is not None:
+            return key_error
         try:
             with db_session() as conn:
                 # Owner or team editor; writes and re-embeds run as the owner.
@@ -2613,14 +2667,22 @@ class ConvertSourceToWiki(Resource):
                 if not _acts_for_owner(ra):
                     message = "Only the source's owner can copy it into a wiki."
                     return make_response(jsonify({"success": False, "message": message}), 403)
+                # The copy is a new source no allowlist names, which a token held to
+                # some sources may not create (POST /api/sources/wiki is closed to it).
+                if allowed_ids(request, "sources") is not None:
+                    message = "A token restricted to specific sources can't copy a source into a new wiki."
+                    return make_response(jsonify({"success": False, "message": message}), 403)
         except Exception as err:
             current_app.logger.error(
                 f"Error preparing wiki conversion for {source_id}: {err}",
                 exc_info=True,
             )
             return make_response(jsonify({"success": False}), 400)
-        # Picked here so a redelivered task finds the copy it already made.
-        copy_id = str(uuid.uuid4())
+        # Picked here so a redelivered task finds the copy it already made, and
+        # so a client's repeat (same Idempotency-Key) finds it too: the task's
+        # key is the same, so it waits for the first run or answers with its
+        # result, and a run after a failure finishes the same copy.
+        copy_id = _wiki_copy_id(owner, user, resolved_source_id, client_key)
         try:
             task = convert_source_to_wiki.delay(
                 source_id=resolved_source_id,

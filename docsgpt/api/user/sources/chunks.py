@@ -74,8 +74,9 @@ def _model_refusal(doc: dict):
     A chunk embedded with the current model in an index built by another
     would mix two vector spaces in one index, and the source's model can't
     be assumed loadable after a switch: the source has to be re-ingested.
-    A delete embeds nothing and is not refused; a wiki page edit takes its
-    own route.
+    A wiki can't be: its first page edit re-embeds every page, as
+    ``docsgpt reembed`` does. A delete embeds nothing and is not refused; a
+    wiki page edit takes its own route.
 
     Args:
         doc: The source row.
@@ -86,9 +87,13 @@ def _model_refusal(doc: dict):
     built_with = source_model(doc)
     if same_model(built_with, settings.EMBEDDINGS_NAME):
         return None
+    if doc.get("type") == "wiki" or SourceConfig.parse(doc.get("config")).kind == "wiki":
+        remedy = "To re-embed it with the current model, edit one of its pages or run docsgpt reembed."
+    else:
+        remedy = "Re-ingest it to edit its chunks."
     return error_response(
         f"This source was indexed with {built_with}, and the current embedding model is "
-        f"{settings.EMBEDDINGS_NAME}. Re-ingest it to edit its chunks.",
+        f"{settings.EMBEDDINGS_NAME}. {remedy}",
         409,
         code=MODEL_MISMATCH,
         source_model=built_with,

@@ -21,8 +21,13 @@
 * The ``updated_at`` trigger of ``sources`` stops moving the date for
   operational writes: a change only to ``metadata`` (sync slots, failure
   counters, OCR tallies), ``date`` (the last sync), ``sync_manifest`` or
-  ``remote_files`` keeps it. A writer that sets ``updated_at`` itself still
-  wins, as before.
+  ``remote_files`` keeps it. A writer that sets ``updated_at`` itself now
+  wins (before, the trigger overwrote it).
+* ``app_metadata.key`` compares bytes (the ``C`` collation): the boot check of
+  the server's C library reads and writes its marker through
+  ``app_metadata_pkey`` before it rebuilds any index, so that index's order
+  must not depend on the libc. Changing the collation rebuilds the index; the
+  table is not rewritten.
 
 Idempotent both ways. Downgrade puts the columns back (``retriever`` filled
 from the config, ``language`` from the name, ``tokens`` as text), drops the
@@ -55,6 +60,16 @@ def _column_type(column: str):
             "WHERE table_schema = current_schema() AND table_name = 'sources' AND column_name = :column"
         ),
         {"column": column},
+    ).scalar()
+
+
+def _app_metadata_key_collation() -> str:
+    """Return the collation of ``app_metadata.key`` (``default`` when it uses the database's)."""
+    return op.get_bind().execute(
+        sa.text(
+            "SELECT c.collname FROM pg_attribute a JOIN pg_collation c ON c.oid = a.attcollation "
+            "WHERE a.attrelid = 'app_metadata'::regclass AND a.attname = 'key'"
+        )
     ).scalar()
 
 
@@ -116,10 +131,14 @@ def upgrade() -> None:
         )
         op.execute("ALTER TABLE sources DROP COLUMN retriever")
     op.execute("ALTER TABLE sources ENABLE TRIGGER sources_set_updated_at")
+    if _app_metadata_key_collation() != "C":
+        op.execute('ALTER TABLE app_metadata ALTER COLUMN key TYPE text COLLATE "C"')
 
 
 def downgrade() -> None:
-    """Put back ``retriever``, ``credential_mode``, text ``tokens`` and the generic trigger."""
+    """Put back ``retriever``, ``credential_mode``, text ``tokens``, the generic trigger and libc-ordered keys."""
+    if _app_metadata_key_collation() != "default":
+        op.execute('ALTER TABLE app_metadata ALTER COLUMN key TYPE text COLLATE "default"')
     op.execute("DROP TRIGGER IF EXISTS sources_set_updated_at ON sources")
     op.execute("DROP FUNCTION IF EXISTS sources_set_updated_at()")
     op.execute(

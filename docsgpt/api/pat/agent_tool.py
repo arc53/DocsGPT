@@ -470,7 +470,7 @@ CATALOG: tuple[Action, ...] = (
            {"source_id": _req(_SOURCE_ID), "revision_id": _req("The revision's id, from list_wiki_revisions.")},
            {"expected_version": _int("The page's version from get_wiki_page; refused if the page changed since.")}),
     Action("convert_source_to_wiki", "POST", "/api/sources/<string:source_id>/wiki/convert",
-           "Copy an ingested source into a new wiki source beside it; the original stays as it is. "
+           "Copy an ingested source into a new wiki source; the original stays as it is. "
            "Returns a task_id and the copy's source_id when it has files to convert.",
            {"source_id": _req(_SOURCE_ID)},
            {"move_agents": _bool("Point your agents that use the original at the copy.")}),

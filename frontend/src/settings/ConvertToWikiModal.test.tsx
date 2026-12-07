@@ -45,11 +45,14 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
-const render = async (doc: Partial<Doc>) => {
+const render = async (
+  doc: Partial<Doc>,
+  modalState: 'ACTIVE' | 'INACTIVE' = 'ACTIVE',
+) => {
   await act(async () => {
     root.render(
       <ConvertToWikiModal
-        modalState="ACTIVE"
+        modalState={modalState}
         setModalState={() => undefined}
         document={{ id: 'src-1', name: 'Notes', ...doc } as Doc}
         onConverted={() => undefined}
@@ -92,9 +95,35 @@ describe('ConvertToWikiModal', () => {
     expect(text).not.toContain(MOVE_AGENTS);
 
     await confirm();
-    expect(convertToWiki).toHaveBeenCalledWith('src-1', 'token', {
-      moveAgents: false,
+    expect(convertToWiki).toHaveBeenCalledWith(
+      'src-1',
+      'token',
+      expect.objectContaining({ moveAgents: false }),
+    );
+  });
+
+  it('sends one idempotency key per opening, so a repeat reuses the copy', async () => {
+    convertToWiki.mockResolvedValue({
+      ok: false,
+      status: 500,
+      json: async () => ({ success: false }),
     });
+    const keyOfCall = (n: number) =>
+      (convertToWiki.mock.calls[n][2] as { idempotencyKey?: string })
+        .idempotencyKey;
+
+    await render({ blank: false });
+    await confirm();
+    const first = keyOfCall(0);
+    expect(first).toEqual(expect.any(String));
+    expect(first).not.toBe('');
+
+    // Closed and opened again: a new conversion, so a new key.
+    await render({ blank: false }, 'INACTIVE');
+    await render({ blank: false });
+    await confirm();
+    expect(keyOfCall(1)).toEqual(expect.any(String));
+    expect(keyOfCall(1)).not.toBe(first);
   });
 
   it.each([

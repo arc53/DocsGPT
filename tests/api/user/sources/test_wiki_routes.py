@@ -169,6 +169,47 @@ class TestCreateWikiSource:
         assert page_response.status_code == 200
         assert page_response.json["page"]["content"] == "# Hello\nworld"
 
+    @staticmethod
+    def _create(app, pg_conn, user, body):
+        from docsgpt.api.user.sources.routes import CreateWikiSource
+
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.sources.routes.reembed_wiki_page.delay"
+        ) as mock_reembed, app.test_request_context("/api/sources/wiki", method="POST", json=body):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            return CreateWikiSource().post(), mock_reembed
+
+    @staticmethod
+    def _source_count(pg_conn, user):
+        from sqlalchemy import text
+
+        return pg_conn.execute(text("SELECT count(*) FROM sources WHERE user_id = :u"), {"u": user}).scalar()
+
+    def test_a_seed_over_the_page_size_cap_is_refused(self, app, pg_conn):
+        # The page PUT and the agent tool refuse a page over MAX_WIKI_PAGE_BYTES; the seed must too.
+        from docsgpt.agents.tools.wiki import MAX_WIKI_PAGE_BYTES
+
+        user = "u-wiki-seed-big"
+        response, mock_reembed = self._create(
+            app, pg_conn, user, {"name": "Big", "initial_content": "a" * (MAX_WIKI_PAGE_BYTES + 1)},
+        )
+
+        assert response.status_code == 413
+        assert str(MAX_WIKI_PAGE_BYTES) in response.json["message"]
+        assert self._source_count(pg_conn, user) == 0
+        mock_reembed.assert_not_called()
+
+    @pytest.mark.parametrize("initial_content", [5, ["# Hi"], {"text": "# Hi"}, True])
+    def test_a_seed_that_is_not_text_is_400(self, app, pg_conn, initial_content):
+        user = "u-wiki-seed-bad"
+        response, mock_reembed = self._create(app, pg_conn, user, {"name": "Bad", "initial_content": initial_content})
+
+        assert response.status_code == 400
+        assert response.json["message"] == "initial_content must be text"
+        assert self._source_count(pg_conn, user) == 0
+        mock_reembed.assert_not_called()
+
 
 class TestWikiPages:
     def test_returns_401_unauthenticated(self, app):
@@ -475,6 +516,97 @@ class TestConvertSourceToWiki:
         assert response.status_code == 200
         assert mock_convert.call_args.kwargs["move_agents"] is True
 
+    def _convert_running_the_task(self, app, pg_conn, user, sid, headers=None):
+        """POST a conversion whose task runs at once, against ``pg_conn``."""
+        from unittest.mock import MagicMock
+
+        from docsgpt import worker
+        from docsgpt.api.user.sources.routes import ConvertSourceToWiki
+
+        @contextmanager
+        def _yield():
+            yield pg_conn
+
+        store = MagicMock(name="vectorstore")
+        store.get_chunks.return_value = [{"text": "body.", "metadata": {"source": "a.md"}}]
+
+        def run(**kwargs):
+            kwargs.pop("idempotency_key")
+            worker.convert_source_to_wiki_worker(MagicMock(), **kwargs)
+            return type("T", (), {"id": f"task-{uuid.uuid4().hex[:6]}"})()
+
+        with _patch_db(pg_conn), patch("docsgpt.worker.db_session", _yield), patch(
+            "docsgpt.worker.db_readonly", _yield,
+        ), patch(
+            "docsgpt.vectorstore.vector_creator.VectorCreator.create_vectorstore", return_value=store,
+        ), patch("docsgpt.api.user.tasks.reembed_wiki_page.delay"), patch(
+            "docsgpt.api.user.sources.routes.convert_source_to_wiki.delay", side_effect=run,
+        ) as mock_convert, app.test_request_context(
+            f"/api/sources/{sid}/wiki/convert", method="POST", headers=headers or {},
+        ):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            response = ConvertSourceToWiki().post(sid)
+        return response, mock_convert
+
+    def _copies(self, pg_conn, user):
+        from sqlalchemy import text
+
+        return pg_conn.execute(
+            text("SELECT count(*) FROM sources WHERE user_id = :u AND name = 'files (wiki)'"), {"u": user},
+        ).scalar()
+
+    def test_a_repeat_with_the_same_idempotency_key_reuses_the_copy(self, app, pg_conn):
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-convert-repeat"
+        sid = str(SourcesRepository(pg_conn).create(
+            "files", user_id=user, type="file", directory_structure={"a.md": {"type": "text/markdown"}},
+        )["id"])
+        headers = {"Idempotency-Key": "modal-open-1"}
+
+        first, first_task = self._convert_running_the_task(app, pg_conn, user, sid, headers)
+        again, again_task = self._convert_running_the_task(app, pg_conn, user, sid, headers)
+
+        assert first.status_code == again.status_code == 200
+        assert first.json["source_id"] == again.json["source_id"]
+        assert first_task.call_args.kwargs["idempotency_key"] == again_task.call_args.kwargs["idempotency_key"]
+        assert self._copies(pg_conn, user) == 1
+
+        # Another key (the modal opened again) is another copy.
+        other, _ = self._convert_running_the_task(app, pg_conn, user, sid, {"Idempotency-Key": "modal-open-2"})
+        assert other.json["source_id"] != first.json["source_id"]
+        assert self._copies(pg_conn, user) == 2
+
+    def test_without_an_idempotency_key_each_request_makes_its_own_copy(self, app, pg_conn):
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-convert-keyless"
+        sid = str(SourcesRepository(pg_conn).create(
+            "files", user_id=user, type="file", directory_structure={"a.md": {"type": "text/markdown"}},
+        )["id"])
+
+        first, _ = self._convert_running_the_task(app, pg_conn, user, sid)
+        again, _ = self._convert_running_the_task(app, pg_conn, user, sid)
+
+        assert first.json["source_id"] != again.json["source_id"]
+        assert self._copies(pg_conn, user) == 2
+
+    def test_an_oversized_idempotency_key_is_400(self, app, pg_conn):
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-convert-longkey"
+        sid = str(SourcesRepository(pg_conn).create(
+            "files", user_id=user, type="file", directory_structure={"a.md": {"type": "text/markdown"}},
+        )["id"])
+
+        response, mock_convert = self._convert_running_the_task(
+            app, pg_conn, user, sid, {"Idempotency-Key": "k" * 257},
+        )
+
+        assert response.status_code == 400
+        mock_convert.assert_not_called()
+
     def test_in_progress_ingest_rejected_409(self, app, pg_conn):
         from docsgpt.api.user.sources.routes import ConvertSourceToWiki
         from docsgpt.storage.db.repositories.ingest_chunk_progress import (
@@ -763,6 +895,28 @@ class TestWikiPageEdit:
         response = self._put(app, pg_conn, sid, user, {"path": "/t.md", "content": "x", "title": 5})
 
         assert response.status_code == 400
+
+    def test_a_title_over_the_cap_is_400(self, app, pg_conn):
+        # The title is copied into every chunk of the page.
+        from docsgpt.api.user.sources.routes import MAX_WIKI_TITLE_CHARS
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        user = "u-edit-title-long"
+        sid = str(SourcesRepository(pg_conn).create("wiki", user_id=user, type="wiki", config={"kind": "wiki"})["id"])
+
+        response = self._put(
+            app, pg_conn, sid, user, {"path": "/t.md", "content": "x", "title": "t" * (MAX_WIKI_TITLE_CHARS + 1)},
+        )
+
+        assert response.status_code == 400
+        assert str(MAX_WIKI_TITLE_CHARS) in response.json["message"]
+        assert WikiPagesRepository(pg_conn).get_by_path(sid, "/t.md") is None
+
+        response = self._put(
+            app, pg_conn, sid, user, {"path": "/t.md", "content": "x", "title": "é" * MAX_WIKI_TITLE_CHARS},
+        )
+        assert response.status_code == 200
 
     def test_traversal_path_returns_400(self, app, pg_conn):
         from docsgpt.api.user.sources.routes import WikiPage

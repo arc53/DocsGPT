@@ -5,7 +5,7 @@ from collections import deque
 from typing import Callable, Dict, List, Optional, Set, Union
 from urllib.parse import urldefrag, urljoin
 
-from docsgpt.parser.remote.base import BaseRemote, dedupe_virtual_paths, fetch_failure
+from docsgpt.parser.remote.base import BaseRemote, dedupe_virtual_paths, fetch_failure, unreachable_for_now
 from docsgpt.parser.remote.page_content import (
     FetchBudget,
     fetch_page,
@@ -52,6 +52,15 @@ class CrawlerLoader(BaseRemote):
         self.budget = budget
         # Whether the last crawl stopped at the limit with pages left to visit.
         self.limit_reached = False
+        # Whether the last crawl stopped because the fetch budget or the load's
+        # deadline ran out (not the page limit): the pages it did not reach may
+        # still be on the site.
+        self.cut_short = False
+        # Whether a page of the last crawl failed for a reason that may pass
+        # (a timeout, a 5xx; ``unreachable_for_now``): its links were never
+        # followed, so a page it leads to may still be on the site. A refused
+        # page (401, 403, an unsafe address) says what is there and doesn't count.
+        self.transient_failure = False
         # ``{url: reason}`` of the pages that could not be fetched (not those
         # that answered 404 or 410): a sync keeps their indexed chunks.
         self.fetch_failed: Dict[str, str] = {}
@@ -71,6 +80,8 @@ class CrawlerLoader(BaseRemote):
             the links it was reached by (``note_requested_url``), a later one
             that redirects to it included.
         """
+        self.cut_short = False
+        self.transient_failure = False
         url = inputs
         if isinstance(url, list) and url:
             url = url[0]
@@ -123,6 +134,7 @@ class CrawlerLoader(BaseRemote):
             done.add(current_key)
             if self.budget is not None and not self.budget.take():
                 self.limit_reached = True
+                self.cut_short = True
                 break
             is_seed = current_key == seed_key
             if keep_seed or not is_seed:
@@ -192,6 +204,8 @@ class CrawlerLoader(BaseRemote):
                     self.fetch_failed[current_url] = reason
                 else:
                     self.gone.add(current_url)
+                if unreachable_for_now(e):
+                    self.transient_failure = True
                 continue
 
             # Queue the page's links in document order, resolved as a browser

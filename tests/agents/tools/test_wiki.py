@@ -57,7 +57,9 @@ class _FakeWikiRepo:
             return existing
         if existing is not None and title is None:
             title = existing.get("title")
-        if expected_version is not None and existing is None:
+        if expected_version == 0 and existing is not None:
+            raise WikiPageConflict("page exists")
+        if expected_version is not None and expected_version != 0 and existing is None:
             raise WikiPageConflict("page deleted")
         if expected_version is not None and existing is not None:
             if existing["version"] != expected_version:
@@ -1036,6 +1038,83 @@ class TestTheAgentWritesAtTheVersionItRead:
         assert "Page not found" in tool.execute_action("wiki_view", path="/a.md")
         assert "Page created" in tool.execute_action("wiki_create", path="/a.md", content="agent")
 
+    def test_a_create_at_the_version_read_before_a_re_read_found_it_gone_goes_through(self, pg_wiki, pg_conn):
+        # Bug: the model passes the version it read, so every retry after "Page not found" conflicted again.
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        tool, source_id = pg_wiki
+        self._human_edit(pg_conn, source_id, "/a.md", "one")
+        tool.execute_action("wiki_view", path="/a.md")
+        WikiPagesRepository(pg_conn).delete_by_path(source_id, "/a.md")
+        assert "changed since it was read" in tool.execute_action("wiki_create", path="/a.md", content="x", version=1)
+        tool.execute_action("wiki_view", path="/a.md")
+
+        result = tool.execute_action("wiki_create", path="/a.md", content="agent", version=1)
+
+        assert "Page created" in result
+        assert self._content(pg_conn, source_id, "/a.md") == "agent"
+
+    @pytest.mark.parametrize("version", [0, -1])
+    def test_a_create_at_version_0_or_less_on_a_new_path_creates_it(self, pg_wiki, pg_conn, version):
+        tool, source_id = pg_wiki
+
+        result = tool.execute_action("wiki_create", path="/new.md", content="agent", version=version)
+
+        assert "Page created" in result
+        assert self._content(pg_conn, source_id, "/new.md") == "agent"
+
+    def test_a_create_at_version_0_over_a_page_conflicts(self, pg_wiki, pg_conn):
+        tool, source_id = pg_wiki
+        self._human_edit(pg_conn, source_id, "/a.md", "human")
+
+        result = tool.execute_action("wiki_create", path="/a.md", content="agent", version=0)
+
+        assert "changed since it was read" in result
+        assert self._content(pg_conn, source_id, "/a.md") == "human"
+
+    def test_a_version_from_an_earlier_turn_on_a_deleted_page_says_how_to_recreate_it(self, pg_wiki, pg_conn):
+        # A new turn loads a fresh tool; the model passes the version its earlier read showed.
+        tool, source_id = pg_wiki
+
+        result = tool.execute_action("wiki_create", path="/a.md", content="agent", version=3)
+
+        assert result.startswith("Error: Page /a.md was deleted since it was read.")
+        assert "call wiki_create again without version" in result
+
+        # The next create goes through, whether the model drops the version or not.
+        assert "Page created" in tool.execute_action("wiki_create", path="/a.md", content="agent", version=3)
+        assert self._content(pg_conn, source_id, "/a.md") == "agent"
+
+    def test_a_page_made_after_the_run_saw_it_gone_is_not_overwritten(self, pg_wiki, pg_conn):
+        tool, source_id = pg_wiki
+        tool.execute_action("wiki_create", path="/a.md", content="agent", version=3)
+        self._human_edit(pg_conn, source_id, "/a.md", "human")
+
+        result = tool.execute_action("wiki_create", path="/a.md", content="agent")
+
+        assert "changed since it was read" in result
+        assert self._content(pg_conn, source_id, "/a.md") == "human"
+
+        tool.execute_action("wiki_view", path="/a.md")
+        assert "Page created" in tool.execute_action("wiki_create", path="/a.md", content="agent")
+
+    def test_a_create_racing_another_create_of_a_new_page_conflicts(self, pg_wiki, pg_conn, monkeypatch):
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        tool, source_id = pg_wiki
+        real_upsert = WikiPagesRepository.upsert
+
+        def upsert_after_a_create(self, sid, path, *args, **kwargs):
+            real_upsert(WikiPagesRepository(pg_conn), sid, path, "human", updated_via="human")
+            return real_upsert(self, sid, path, *args, **kwargs)
+
+        monkeypatch.setattr(WikiPagesRepository, "upsert", upsert_after_a_create)
+        result = tool.execute_action("wiki_create", path="/a.md", content="agent")
+        monkeypatch.setattr(WikiPagesRepository, "upsert", real_upsert)
+
+        assert "changed since it was read" in result
+        assert self._content(pg_conn, source_id, "/a.md") == "human"
+
     @pytest.mark.parametrize(
         "action",
         [
@@ -1112,6 +1191,14 @@ class TestTheAgentWritesAtTheVersionItRead:
 
         assert "Page created" in tool.execute_action("wiki_create", path="/a.md", content="agent")
         assert self._content(pg_conn, source_id, "/a.md") == "agent"
+
+    def test_create_at_the_old_version_after_the_run_s_own_delete_goes_through(self, pg_wiki, pg_conn):
+        tool, source_id = pg_wiki
+        self._human_edit(pg_conn, source_id, "/a.md", "one")
+        tool.execute_action("wiki_view", path="/a.md")
+        tool.execute_action("wiki_delete", path="/a.md")
+
+        assert "Page created" in tool.execute_action("wiki_create", path="/a.md", content="agent", version=1)
 
     def test_insert_after_a_human_edit_conflicts(self, pg_wiki, pg_conn):
         tool, source_id = pg_wiki

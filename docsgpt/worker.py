@@ -126,7 +126,9 @@ from docsgpt.storage.db.document_identity import (
     wiki_page_key,
 )
 from docsgpt.storage.db.source_config import SourceConfig
-from docsgpt.storage.db.source_record import SourceOperationalState, chunk_totals, store_totals
+from docsgpt.storage.db.source_record import (
+    SourceOperationalState, chunk_totals, same_model, source_model, store_totals,
+)
 from docsgpt.storage.storage_creator import StorageCreator
 from docsgpt.workspaces.principal import is_principal_id, team_of_principal
 from docsgpt.workspaces.roles import role_at_least, team_role_for
@@ -1893,6 +1895,8 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                                 errors="ignore",
                                 file_metadata=filename_metadata,
                                 parse_cache_user=user,
+                                # The tree was built and hashed by the scan above.
+                                build_structure=False,
                             )
                             try:
                                 # The config as stored, not ``cfg``: parsed, a section that no
@@ -3953,10 +3957,11 @@ def _sync_remote_changes(
     not_modified = {path for path in not_modified if path in manifest and path not in content_files}
     if (
         not content_files and not unfetched and manifest and not getattr(remote_loader, "gone", None)
-        and not not_modified
+        and not not_modified and getattr(remote_loader, "listing_complete", False) is not True
     ):
-        # A load of nothing that reports no failure, nor any page gone (a
-        # listing that came back empty, say), is no proof every file is gone:
+        # A load of nothing that reports no failure, nor any page gone, nor a
+        # file found unchanged, nor a listing read whole (GitHub, S3), is no
+        # proof every file is gone:
         # they are kept as failed.
         logging.warning(f"The {loader} load of source {source_id} returned nothing; keeping its indexed files")
         unfetched = {path: "The load returned nothing" for path in manifest if path not in refused}
@@ -7485,13 +7490,17 @@ def _can_edit_index_in_place(row: Dict[str, Any]) -> bool:
 
     Every store lists, adds and deletes single chunks; not when the index was
     embedded with another model than the one configured now: new chunks would
-    sit beside vectors of another model.
+    sit beside vectors of another model. A row without a model was built by
+    the legacy model, and an alias names its model (``source_model``,
+    ``same_model``), as the chunk routes and the boot check read it.
 
     Args:
         row: The source's row.
+
+    Returns:
+        Whether the index may be edited file by file.
     """
-    model = row.get("model")
-    return not model or model == settings.EMBEDDINGS_NAME
+    return same_model(source_model(row), settings.EMBEDDINGS_NAME)
 
 
 def _lists_selection(loader: Any) -> bool:
@@ -8152,7 +8161,7 @@ def _sync_connector_changes(
         stored_manifest = repo.get_remote_files(source_id) if row is not None else None
     if row is None:
         return None
-    if row.get("model") and row["model"] != settings.EMBEDDINGS_NAME:
+    if not _can_edit_index_in_place(row):
         # Built with another embedding model: rebuild it whole.
         return None
     remote_data = _json_object(row.get("remote_data"))
@@ -10071,10 +10080,14 @@ def _replace_wiki_page_chunks(store: Any, cfg: SourceConfig, source_id: str, pat
     return added
 
 
-def _reembed_other_wiki_pages(store: Any, cfg: SourceConfig, source_id: str, done_path: str) -> List[str]:
+def _reembed_other_wiki_pages(
+    store: Any, cfg: SourceConfig, source_id: str, done_path: str,
+) -> Tuple[List[Dict[str, Any]], List[str]]:
     """Re-embed every page of a wiki but ``done_path``, each marked at the version it embedded.
 
-    A failed page is marked ``failed`` and the rest still run.
+    A failed page is marked ``failed`` and the rest still run. A page whose
+    old chunks were deleted before it failed holds no chunks; one that failed
+    while its old chunks were being deleted may still hold the old model's.
 
     Args:
         store: The wiki's vector store.
@@ -10083,27 +10096,59 @@ def _reembed_other_wiki_pages(store: Any, cfg: SourceConfig, source_id: str, don
         done_path: The page this run already embedded.
 
     Returns:
-        The paths of the pages that failed.
+        ``(the rows of the pages that failed, the paths of those whose old chunks may still be stored)``.
     """
     with db_readonly() as conn:
         pages = WikiPagesRepository(conn).list_for_source(source_id)
-    failed = []
+    failed: List[Dict[str, Any]] = []
+    stale: List[str] = []
     for page in pages:
         if page["path"] == done_path:
             continue
         status = "embedded"
+        purged = False
         try:
             _purge_wiki_page_chunks(store, page["path"])
+            purged = True
             _replace_wiki_page_chunks(store, cfg, source_id, page["path"], page)
         except Exception:
             logging.exception("Re-embedding wiki page %s of %s failed", page["path"], source_id)
-            failed.append(page["path"])
+            failed.append(page)
+            if not purged:
+                stale.append(page["path"])
             status = "failed"
         with db_session() as conn:
             WikiPagesRepository(conn).set_embed_status(
                 source_id, page["path"], status, version=page.get("version"), page_id=page.get("id"),
             )
-    return failed
+    return failed, stale
+
+
+def _queue_failed_wiki_pages(source_id: str, user: str, pages: List[Dict[str, Any]]) -> None:
+    """Queue one re-embed per page that failed during a model rebuild, so a passing failure heals itself.
+
+    The key is the page's own re-embed key plus the model, so it is not
+    answered from the cached result of the page's earlier re-embed, and a
+    later rebuild for another model gets a key of its own. The task runs
+    after the model is stamped, so it re-embeds its page only: a page that
+    fails every time ends ``failed`` once the task's retries run out, and
+    queues nothing more.
+
+    Args:
+        source_id: The wiki source.
+        user: Its owner.
+        pages: The rows of the pages that failed.
+    """
+    from docsgpt.api.user.tasks import reembed_wiki_page
+
+    for page in pages:
+        reembed_wiki_page.delay(
+            source_id,
+            page["path"],
+            page.get("content_hash") or "",
+            user=user,
+            idempotency_key=f"{wiki_reembed_key(page)}:rebuild:{settings.EMBEDDINGS_NAME}",
+        )
 
 
 def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str, Any]:
@@ -10115,8 +10160,10 @@ def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str
 
     A wiki whose stored ``model`` is not the configured one re-embeds every
     page here (D8): the pages are the source of truth, so nothing needs
-    re-ingesting, and the source names the new model only once every page
-    embedded with it. Until then the task fails, so its retry rebuilds again.
+    re-ingesting, and the source names the new model once no page holds the
+    old model's chunks. A page that failed after its old chunks were deleted
+    stays ``failed`` and gets a re-embed task of its own; one whose old
+    chunks are still stored fails the task, so its retry rebuilds again.
 
     Args:
         source: The source row.
@@ -10124,11 +10171,12 @@ def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str
         user: The source owner.
 
     Returns:
-        The status dict ``reembed_wiki_page_worker`` returns.
+        The status dict ``reembed_wiki_page_worker`` returns, with
+        ``failed_pages`` when other pages of a rebuild failed and were queued.
 
     Raises:
-        RuntimeError: Another page of the wiki failed to re-embed with the
-            configured model, or a page's old chunks could not be deleted.
+        RuntimeError: A page's old chunks could not be deleted, this page's
+            or, in a rebuild, another's.
     """
     source_id = str(source["id"])
     cfg = SourceConfig.parse(source.get("config"))
@@ -10184,24 +10232,29 @@ def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str
     # are the legacy model's, as the boot mismatch check reads it. An alias
     # names the same model, so it needs no rebuild.
     rebuild = not same_model(stored_model or DEFAULT_LEGACY, settings.EMBEDDINGS_NAME)
-    failed = _reembed_other_wiki_pages(store, cfg, source_id, path) if rebuild else []
-    if not failed and (rebuild or stored_model is None):
-        # Every page now carries the configured model's vectors; stamping a
-        # NULL also heals it.
+    failed, stale = _reembed_other_wiki_pages(store, cfg, source_id, path) if rebuild else ([], [])
+    if not stale and (rebuild or stored_model is None):
+        # No chunk of the old model is left; stamping a NULL also heals it. A
+        # page that failed after its old chunks went holds none until its
+        # own re-embed, queued below, succeeds.
         with db_session() as conn:
             SourcesRepository(conn).update(source_id, user, {"model": settings.EMBEDDINGS_NAME})
 
     _record_index_totals(store, source_id, user)
-    if failed:
-        # A failed page lost its old chunks and isn't searchable. The source
-        # keeps its old model, so the task's retry rebuilds the wiki again.
+    if stale:
+        # The old model's chunks of these pages are still searchable, so the
+        # source keeps the old model and the task's retry rebuilds the wiki again.
         raise RuntimeError(
-            f"Wiki {source_id} keeps model {stored_model}: {len(failed)} page(s) failed to re-embed "
-            f"with {settings.EMBEDDINGS_NAME}"
+            f"Wiki {source_id} keeps model {stored_model}: {len(stale)} page(s) kept chunks of the old model "
+            f"and {len(failed)} failed to re-embed with {settings.EMBEDDINGS_NAME}"
         )
+    _queue_failed_wiki_pages(source_id, user, failed)
     # A converted wiki's agents move once its last page has embedded.
     _finish_wiki_agent_move(source_id, user)
-    return {"status": "embedded", "added": added, "deleted": deleted}
+    result: Dict[str, Any] = {"status": "embedded", "added": added, "deleted": deleted}
+    if failed:
+        result["failed_pages"] = [page["path"] for page in failed]
+    return result
 
 
 def _alias_fields(aliases: List[str]) -> Dict[str, Any]:
@@ -10909,6 +10962,8 @@ def _remove_web_pages(
     _update_page_graph(cfg, source_id, user, task_id, chunk_ids, actor_id=actor_id)
 
     removed_keys = {_web_page_key(url) for url in urls}
+    # Read before the row lock: it scans every chunk, and the index lock already keeps the index still.
+    totals = store_totals(store)
     with db_session() as conn:
         repo = SourcesRepository(conn)
         row = repo.get_for_update(source_id, user)
@@ -10925,7 +10980,7 @@ def _remove_web_pages(
         repo.update(
             source_id, user,
             {
-                **_tree_fields(row, tree), **store_totals(store),
+                **_tree_fields(row, tree), **totals,
                 **({"remote_files": manifest} if manifest is not None else {}),
             },
         )
@@ -11469,6 +11524,18 @@ def _join_chunk_texts(texts: list[str]) -> str:
     characters between consecutive chunks is removed (the common
     ``chunk_overlap`` case); shorter, possibly legitimate repeats are kept.
     """
+    return "\n\n".join(_trimmed_chunk_texts(texts))
+
+
+def _trimmed_chunk_texts(texts: list[str]) -> list[str]:
+    """Chunk texts with the overlap each shares with the one before it trimmed (``_join_chunk_texts``).
+
+    Args:
+        texts: The chunk texts, in page order.
+
+    Returns:
+        The trimmed texts, empty ones left out.
+    """
     parts: list[str] = []
     for text in texts:
         if parts:
@@ -11483,7 +11550,78 @@ def _join_chunk_texts(texts: list[str]) -> str:
                 text = text[overlap:]
         if text:
             parts.append(text)
-    return "\n\n".join(parts)
+    return parts
+
+
+#: The most UTF-8 bytes a page a conversion writes holds: nine tenths of the
+#: save cap (``MAX_WIKI_PAGE_BYTES``, 1,000,000), so a split page can still be
+#: edited and saved.
+WIKI_COPY_PAGE_MAX_BYTES = 900_000
+
+
+def _cut_text(text: str, limit: int) -> list[str]:
+    """Cut a text into pieces of at most ``limit`` UTF-8 bytes, joined back by ``""``.
+
+    A piece ends after a line break when one falls in the second half of
+    the room it has, else at the last whole character that fits.
+
+    Args:
+        text: The text.
+        limit: The most bytes a piece may hold (at least 4).
+
+    Returns:
+        The pieces, in order; ``[text]`` when it fits.
+    """
+    data = text.encode("utf-8")
+    if len(data) <= limit:
+        return [text]
+    pieces: list[str] = []
+    start = 0
+    while len(data) - start > limit:
+        cut = start + limit
+        # Never inside a character: a UTF-8 continuation byte is 10xxxxxx.
+        while cut > start and (data[cut] & 0xC0) == 0x80:
+            cut -= 1
+        newline = data.rfind(b"\n", start, cut)
+        if newline >= start + limit // 2:
+            cut = newline + 1
+        pieces.append(data[start:cut].decode("utf-8"))
+        start = cut
+    pieces.append(data[start:].decode("utf-8"))
+    return pieces
+
+
+def _wiki_copy_page_contents(parts: list[str], limit: int) -> list[str]:
+    """Pack a page's chunk texts into pages of at most ``limit`` UTF-8 bytes.
+
+    Chunks are joined by a blank line as on one page (``_join_chunk_texts``)
+    and a page ends between two chunks, so the pages joined by a blank line
+    are the one page's text. Only a chunk too big for a page by itself is cut
+    (``_cut_text``), and its pieces join back with nothing between them.
+
+    Args:
+        parts: The trimmed chunk texts, in page order (``_trimmed_chunk_texts``).
+        limit: The most bytes a page may hold.
+
+    Returns:
+        The pages' contents, in order; one when everything fits.
+    """
+    pages: list[str] = []
+    current: list[str] = []
+    size = 0
+    for part in parts:
+        for index, piece in enumerate(_cut_text(part, limit)):
+            separator = "\n\n" if current and index == 0 else ""
+            grown = size + len(separator) + len(piece.encode("utf-8"))
+            if current and grown > limit:
+                pages.append("".join(current))
+                current, separator = [], ""
+                grown = len(piece.encode("utf-8"))
+            current.append(separator + piece)
+            size = grown
+    if current or not pages:
+        pages.append("".join(current))
+    return pages
 
 
 #: Appended to a source's name for the wiki a conversion copies it into.
@@ -11501,8 +11639,11 @@ def convert_source_to_wiki_worker(
     Groups the source's existing vector-store chunks by original document
     (``doc_id``, else the legacy fields its chunks share, never the title
     alone: ``_chunk_page_key``), concatenating each group into one wiki page
-    of a new wiki source: ``"<name> (wiki)"``, filed in the original's folder, with
-    the original's settings and the graph off (``SourceConfig.wiki_enabled``).
+    of a new wiki source: ``"<name> (wiki)"``, filed at the root (an agent fed
+    by the original's folder would otherwise read the copy before its agents
+    move), with the original's settings and the graph off
+    (``SourceConfig.wiki_enabled``). A page over ``WIKI_COPY_PAGE_MAX_BYTES``
+    goes on as ``page-2.md``, ``page-3.md``, ..., split between chunks.
     This works uniformly for every source type, including crawler/remote/
     connector sources that hold no stored originals. Chunks with a missing or
     invalid path are skipped and reported. Embedding is enqueued per page
@@ -11552,8 +11693,6 @@ def _convert_source_to_wiki(
 ) -> Dict[str, Any]:
     """The body of ``convert_source_to_wiki_worker``, run holding the source's index lock."""
     from docsgpt.api.audit import record_event
-    from docsgpt.api.user.folders.service import file_new_source
-    from docsgpt.storage.db.repositories.folders import FolderItemsRepository
     from docsgpt.vectorstore.vector_creator import VectorCreator
 
     source_id = str(source_id)
@@ -11655,9 +11794,9 @@ def _convert_source_to_wiki(
                     {AGENTS_MOVE_PENDING: {"from": source_id, "actor": actor_id}} if move_agents else None
                 ),
             )
-            file_new_source(
-                conn, user, copy_id, FolderItemsRepository(conn).filing(user, "source", source_id),
-            )
+            # Filed at the root, not in the original's folder: an agent fed by
+            # that folder would read the copy as soon as it commits, whatever
+            # ``move_agents`` says.
             record_event(
                 conn,
                 "source.created",
@@ -11668,7 +11807,10 @@ def _convert_source_to_wiki(
                 copied_from=source_id,
                 **({"owner": user} if author and author != user else {}),
             )
-            for key, rel_path in sorted(_unique_page_paths(page_paths).items(), key=lambda item: item[1]):
+            unique_paths = _unique_page_paths(page_paths)
+            # Every page's own path first: a split page must not take one and be overwritten by it.
+            taken = {_wiki_page_path_from_rel(rel_path) for rel_path in unique_paths.values()}
+            for key, rel_path in sorted(unique_paths.items(), key=lambda item: item[1]):
                 page_path = _wiki_page_path_from_rel(rel_path)
                 entries = grouped[key]
                 if any(hint is not None for hint, _ in entries):
@@ -11680,20 +11822,28 @@ def _convert_source_to_wiki(
                         ),
                     )
                     entries = [entry for _, entry in entries]
-                content = _join_chunk_texts([text for _, text in entries])
                 title = _get_display_name(file_name_map, rel_path) or os.path.basename(
                     rel_path
                 )
-                created_pages.append(
-                    repo.upsert(
-                        copy_id,
-                        page_path,
-                        content,
-                        title=title,
-                        edit=conversion,
-                        origin_documents=[_origin_document(source_id, page_origins[key], catalog)],
-                    )
+                # A page over the save cap could never be saved again: it goes
+                # on as page-2.md, page-3.md, ..., split between chunks.
+                contents = _wiki_copy_page_contents(
+                    _trimmed_chunk_texts([text for _, text in entries]), WIKI_COPY_PAGE_MAX_BYTES,
                 )
+                origin = _origin_document(source_id, page_origins[key], catalog)
+                for number, content in enumerate(contents, start=1):
+                    path = page_path if number == 1 else _unique_page_path(page_path, taken)
+                    taken.add(path)
+                    created_pages.append(
+                        repo.upsert(
+                            copy_id,
+                            path,
+                            content,
+                            title=title if number == 1 else f"{title} ({number})",
+                            edit=conversion,
+                            origin_documents=[origin],
+                        )
+                    )
             rebuild_wiki_directory_structure(conn, copy_id, user)
 
     return _queue_wiki_copy_pages(copy_id, user, created_pages, kept_pages, skipped)
@@ -11767,6 +11917,42 @@ def _move_agents_to_copy(conn: Any, owner: str, actor_id: Optional[str], old_sou
         if access is not None and access.can("edit"):
             editable.append(agent_id)
     return agents.move_source(owner, old_source_id, copy_id, agent_ids=editable)
+
+
+def move_waiting_agents_before_delete(conn: Any, source_id: str) -> int:
+    """Make the agent moves that wiki copies of a source still wait on, before the source is deleted.
+
+    ``agents.source_id`` is ``ON DELETE SET NULL``: a move that waits for the
+    copy's pages would find no agent once the original is gone, and leave
+    them with no source. So the delete makes it now, pages embedded or not,
+    as the deferred move would have: as the person who asked for it (the
+    recorded ``actor``, not whoever deletes), each agent checked again
+    (``_move_agents_to_copy``). Each copy's move runs in its own savepoint
+    under the copy's row lock; one that fails is logged and rolled back, and
+    never fails the delete.
+
+    Args:
+        conn: The delete's open transaction; the moves commit with it.
+        source_id: The source about to be deleted.
+
+    Returns:
+        How many agents moved.
+    """
+    sources = SourcesRepository(conn)
+    moved = 0
+    for copy_id, copy_owner in sources.wiki_copies_awaiting_agents(source_id):
+        try:
+            with conn.begin_nested():
+                row = sources.get_for_update(copy_id, copy_owner)
+                pending = SourceOperationalState.parse(row.get("metadata")).agents_move_pending if row else None
+                # A page embed may have made the move meanwhile.
+                if not isinstance(pending, dict) or str(pending.get("from") or "") != str(source_id):
+                    continue
+                moved += _move_agents_to_copy(conn, copy_owner, pending.get("actor"), str(source_id), copy_id)
+                sources.remove_metadata_key(copy_id, copy_owner, AGENTS_MOVE_PENDING)
+        except Exception:
+            logging.exception("Moving the agents of deleted source %s to wiki copy %s failed", source_id, copy_id)
+    return moved
 
 
 def _move_wiki_agents_if_embedded(copy_id: str, user: str) -> Tuple[int, bool]:

@@ -199,8 +199,17 @@ def _faiss_source_ids() -> List[str]:
 
 
 def _qdrant_source_ids() -> List[str]:
-    """Every source id with points in the Qdrant collection (staging ids included, as on pgvector)."""
-    counts = VectorCreator.store_class("qdrant").chunk_counts_by_source() or {}
+    """Every source id with points in the Qdrant collection (staging ids included, as on pgvector).
+
+    Raises:
+        ReembedError: The server is too old to list them (no facet API before 1.12).
+    """
+    from docsgpt.vectorstore.qdrant import QdrantServerTooOld
+
+    try:
+        counts = VectorCreator.store_class("qdrant").chunk_counts_by_source() or {}
+    except QdrantServerTooOld as exc:
+        raise ReembedError(f"{exc}. Or pass --sources with the source ids to re-embed.") from exc
     return sorted(counts)
 
 

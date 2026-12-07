@@ -49,7 +49,7 @@ interface WikiViewerProps {
 }
 
 type EditError = {
-  kind: 'conflict' | 'deleted' | 'forbidden' | 'failed';
+  kind: 'conflict' | 'deleted' | 'forbidden' | 'tooLarge' | 'failed';
 } | null;
 
 /** How often, and how many times, a page being indexed is asked for its status. */
@@ -293,6 +293,9 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
         case 'forbidden':
           setEditError({ kind: 'forbidden' });
           break;
+        case 'tooLarge':
+          setEditError({ kind: 'tooLarge' });
+          break;
         default:
           setEditError({ kind: 'failed' });
       }
@@ -358,7 +361,9 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
         <AlertDescription>
           {editError.kind === 'forbidden'
             ? t('settings.sources.wiki.forbidden')
-            : t('settings.sources.wiki.saveFailed')}
+            : editError.kind === 'tooLarge'
+              ? t('settings.sources.wiki.tooLarge')
+              : t('settings.sources.wiki.saveFailed')}
         </AlertDescription>
       </Alert>
     );
