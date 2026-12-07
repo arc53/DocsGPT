@@ -485,11 +485,16 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
               label: t('settings.sources.wiki.history.menu'),
               onClick: () => openHistory('page'),
             },
-            {
-              icon: ArchiveRestore,
-              label: t('settings.sources.wiki.history.deletedMenu'),
-              onClick: () => openHistory('deleted'),
-            },
+            // The deleted pages are for editors: the API refuses them to a viewer.
+            ...(canEdit
+              ? [
+                  {
+                    icon: ArchiveRestore,
+                    label: t('settings.sources.wiki.history.deletedMenu'),
+                    onClick: () => openHistory('deleted'),
+                  },
+                ]
+              : []),
           ]}
         />
       </>
@@ -572,16 +577,18 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
           illustration="none"
           title={t('settings.sources.wiki.empty')}
           action={
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              shape="pill"
-              onClick={() => openHistory('deleted')}
-            >
-              <ArchiveRestore />
-              {t('settings.sources.wiki.history.deletedMenu')}
-            </Button>
+            canEdit ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                shape="pill"
+                onClick={() => openHistory('deleted')}
+              >
+                <ArchiveRestore />
+                {t('settings.sources.wiki.history.deletedMenu')}
+              </Button>
+            ) : undefined
           }
         />
       );

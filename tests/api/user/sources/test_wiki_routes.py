@@ -1461,19 +1461,30 @@ class TestWikiDeletedPages:
         assert response.status_code == 200
         assert len(response.json["pages"]) == 1
 
-    def test_a_viewer_reads_them_and_a_stranger_gets_404(self, app, pg_conn):
+    def test_an_editor_reads_them_a_viewer_gets_403_and_a_stranger_404(self, app, pg_conn):
         from docsgpt.storage.db.repositories.wiki_pages import WikiEdit, WikiPagesRepository
 
-        owner, viewer = "u-del-owner", "u-del-viewer"
+        owner, editor, viewer = "u-del-owner", "u-del-editor", "u-del-viewer"
         sid, _ = _wiki_with_page(pg_conn, owner)
         WikiPagesRepository(pg_conn).delete_by_path(sid, "/a.md", edit=WikiEdit(actor=owner, channel="human"))
+        _grant_team_access(pg_conn, owner, editor, sid, "editor")
         _grant_team_access(pg_conn, owner, viewer, sid, "viewer")
 
-        response, _ = _call(app, pg_conn, viewer, f"/api/sources/{sid}/wiki/deleted")
+        response, _ = _call(app, pg_conn, editor, f"/api/sources/{sid}/wiki/deleted")
         assert response.status_code == 200
         assert [p["path"] for p in response.json["pages"]] == ["/a.md"]
+        response, _ = _call(app, pg_conn, viewer, f"/api/sources/{sid}/wiki/deleted")
+        assert response.status_code == 403
+        assert "pages" not in response.json
         response, _ = _call(app, pg_conn, "u-del-stranger", f"/api/sources/{sid}/wiki/deleted")
         assert response.status_code == 404
+
+    def test_a_member_of_a_team_the_wiki_was_shared_with_gets_403(self, app, pg_conn):
+        sid, _ = _team_wiki_shared_with_dev(pg_conn)
+        response, _ = _call(app, pg_conn, "rita", f"/api/sources/{sid}/wiki/deleted")
+        assert response.status_code == 403
+        response, _ = _call(app, pg_conn, "eddie", f"/api/sources/{sid}/wiki/deleted")
+        assert response.status_code == 200
 
     def test_no_token_is_401(self, app, pg_conn):
         from docsgpt.api.user.sources.routes import WikiDeletedPages

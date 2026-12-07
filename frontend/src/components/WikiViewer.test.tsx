@@ -606,7 +606,7 @@ describe('WikiViewer', () => {
   it('reaches the deleted pages from an empty wiki', async () => {
     service.getWikiPages.mockResolvedValue(ok({ pages: [] }));
     service.getDeletedWikiPages.mockResolvedValue(ok({ pages: [] }));
-    await render(false);
+    await render(true);
     await act(async () =>
       buttonByText('settings.sources.wiki.history.deletedMenu')!.click(),
     );
@@ -618,6 +618,38 @@ describe('WikiViewer', () => {
     expect(document.body.textContent).toContain(
       'settings.sources.wiki.history.deletedEmpty',
     );
+  });
+
+  // The deleted pages are for editors: the API refuses them to a viewer.
+  it("keeps the deleted pages out of a viewer's reader ⋯", async () => {
+    const menuItems = async () => {
+      const trigger = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="settings.sources.menuAlt"]',
+      )!;
+      await act(async () => {
+        trigger.dispatchEvent(
+          new PointerEvent('pointerdown', { bubbles: true, button: 0 }),
+        );
+        trigger.click();
+      });
+      return Array.from(
+        document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+      ).map((el) => el.textContent);
+    };
+    await render(false, 'index.md');
+    const items = await menuItems();
+    expect(items).toContain('settings.sources.wiki.history.menu');
+    expect(items).not.toContain('settings.sources.wiki.history.deletedMenu');
+  });
+
+  it('offers no deleted pages to a viewer of an empty wiki', async () => {
+    service.getWikiPages.mockResolvedValue(ok({ pages: [] }));
+    await render(false);
+    expect(container.textContent).toContain('settings.sources.wiki.empty');
+    expect(
+      buttonByText('settings.sources.wiki.history.deletedMenu'),
+    ).toBeUndefined();
+    expect(service.getDeletedWikiPages).not.toHaveBeenCalled();
   });
 
   it('renders the page body as markdown through SourceMarkdown, tables included', async () => {

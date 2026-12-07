@@ -2484,7 +2484,7 @@ class WikiRevisions(Resource):
 @sources_ns.route("/sources/<string:source_id>/wiki/deleted")
 class WikiDeletedPages(Resource):
     @api.doc(
-        description="A wiki's deleted pages, newest first (read access): each one's tombstone revision, without "
+        description="A wiki's deleted pages, newest first (write access): each one's tombstone revision, without "
         "the text. Its id restores the page; its page_id lists the page's history. One page of them at a time: "
         "has_more says whether another follows; ask for it with after = the last id returned (a page restored "
         "meanwhile shifts an offset, never after).",
@@ -2509,7 +2509,7 @@ class WikiDeletedPages(Resource):
         try:
             with db_readonly() as conn:
                 try:
-                    doc, ra = load_source(conn, source_id, user, "use")
+                    doc, ra = load_source(conn, source_id, user, "edit")
                 except AccessDenied as err:
                     return denied_response(err)
                 # One past the page says whether another follows.

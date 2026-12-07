@@ -469,7 +469,8 @@ CATALOG: tuple[Action, ...] = (
            {"source_id": _req(_SOURCE_ID), "path": _param("The page's path, e.g. /index.md."),
             "page_id": _param("The page's id, instead of its path.")}),
     Action("list_deleted_wiki_pages", "GET", "/api/sources/<string:source_id>/wiki/deleted",
-           "List a wiki's deleted pages, newest first; restore one with restore_wiki_revision and its id. "
+           "List a wiki's deleted pages, newest first (needs write access to the wiki); restore one with "
+           "restore_wiki_revision and its id. "
            "When has_more is true, call again with after set to the last id returned for the next ones.",
            {"source_id": _req(_SOURCE_ID), "limit": _int("Most to return, up to 200 (default 200)."),
             "after": _param("The id of the last deleted page returned: only the ones after it.")}),
