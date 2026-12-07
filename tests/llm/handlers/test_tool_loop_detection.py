@@ -4,9 +4,13 @@ import logging
 
 import pytest
 
+from pydantic import ValidationError
+
 from docsgpt.core.settings import settings
+from docsgpt.core.settings.agents import AgentSettings
 from docsgpt.llm.handlers.base import (
     _FINALIZE_INSTRUCTION,
+    _LOOP_STOP_INSTRUCTION,
     MAX_TOOL_ITERATIONS,
     LLMResponse,
     ToolCall,
@@ -57,16 +61,23 @@ class _ScriptedLLM(_FakeLLM):
         return _DONE
 
 
-class _FlagHandler(_ScriptHandler):
-    """Notes ``_final_tool_round`` as each round's tools run."""
+class _CountingHandler(_ScriptHandler):
+    """Notes the rounds whose tools ran and the events of rounds skipped as a loop."""
 
     def __init__(self):
         super().__init__()
-        self.final_flags = []
+        self.rounds_run = 0
+        self.skipped = []
 
     def handle_tool_calls(self, *args, **kwargs):
-        self.final_flags.append(self._final_tool_round)
+        self.rounds_run += 1
         return (yield from super().handle_tool_calls(*args, **kwargs))
+
+    def _skip_looping_calls(self, *args, **kwargs):
+        events, result = _drain(super()._skip_looping_calls(*args, **kwargs))
+        self.skipped.extend(events)
+        yield from events
+        return result
 
 
 def _run(rounds, streaming=True, handler=None):
@@ -104,16 +115,34 @@ class TestToolLoopDetection:
         assert tools_seen[-1] is None
         assert all(t is not None for t in tools_seen[:-1])
         assert [bool(_warned(m)) for m in messages_seen] == [False, False, True, True]
-        assert _FINALIZE_INSTRUCTION in str(messages_seen[-1][-1]["content"])
+        assert messages_seen[-1][-1] == {"role": "user", "content": _LOOP_STOP_INSTRUCTION}
+        assert not any(_FINALIZE_INSTRUCTION in str(m.get("content")) for m in messages_seen[-1])
         loop_logs = [r.getMessage() for r in caplog.records if "loop detected" in r.getMessage()]
         assert len(loop_logs) == 2
         assert "search" in loop_logs[0]
 
-    def test_loop_stop_round_is_the_final_tool_round(self, streaming):
-        """The round that ends the loop runs as the final one, so its results are not offloaded to refs."""
-        handler = _FlagHandler()
+    def test_loop_stop_round_is_skipped_not_run(self, streaming):
+        """The repeated calls of the round that ends the loop are answered as skipped, not run a fourth time."""
+        handler = _CountingHandler()
         _run([_call()] * 12, streaming, handler)
-        assert handler.final_flags == [False, False, False, True]
+        assert handler.rounds_run == 3
+        assert [e["data"]["status"] for e in handler.skipped] == ["skipped"]
+        assert handler.skipped[0]["data"]["action_name"] == "search"
+
+    def test_nameless_call_next_to_named_one(self, streaming):
+        """A round with a call missing its name does not break the detector."""
+        nameless = LLMResponse(
+            content="",
+            tool_calls=[
+                ToolCall(id="c1", name="search", arguments={"q": "x"}, index=None),
+                ToolCall(id="c2", name=None, arguments={}, index=None),
+            ],
+            finish_reason="tool_calls",
+            raw_response=None,
+        )
+        _, tools_seen, _, answer = _run([nameless] * 12, streaming)
+        assert answer in ("final answer", "done")
+        assert tools_seen[-1] is None
 
     def test_model_that_changes_course_after_warning_keeps_tools(self, streaming):
         """A model that heeds the warning carries on with tools and is not cut off."""
@@ -156,7 +185,13 @@ class TestToolLoopDetection:
 class TestConfigurableLimit:
     def test_setting_default_is_25(self):
         """The default keeps today's cap."""
-        assert settings.MAX_TOOL_ITERATIONS == MAX_TOOL_ITERATIONS == 25
+        assert AgentSettings.model_fields["MAX_TOOL_ITERATIONS"].default == MAX_TOOL_ITERATIONS == 25
+
+    @pytest.mark.parametrize("value", [0, 201])
+    def test_setting_is_bounded(self, value):
+        """The streaming loop recurses once per round, so the cap stays well below the recursion limit."""
+        with pytest.raises(ValidationError):
+            AgentSettings(MAX_TOOL_ITERATIONS=value)
 
     @pytest.mark.parametrize("streaming", STREAMING)
     @pytest.mark.parametrize("limit", [pytest.param(3, id="lower"), pytest.param(30, id="higher")])

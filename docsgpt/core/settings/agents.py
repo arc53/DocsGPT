@@ -57,6 +57,7 @@ class AgentSettings(SettingsGroup):
     MAX_TOOL_ITERATIONS: int = Field(
         default=25,
         ge=1,
+        le=200,
         description=(
             "Tool-call rounds one turn may run before the model must answer without tools. A turn repeating the "
             "same calls is warned once and then wrapped up early, whatever this cap."

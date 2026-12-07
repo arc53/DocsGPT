@@ -35,6 +35,10 @@ _LOOP_WARNING = (
     "not call them again: try a different approach, or answer the user "
     "with what you have."
 )
+_LOOP_STOP_INSTRUCTION = (
+    "You are still repeating the same tool calls. Answer the user with "
+    "what you have, without calling any more tools."
+)
 
 
 def _max_tool_iterations() -> int:
@@ -68,7 +72,7 @@ class ToolLoopDetector:
             args_key = json.dumps(args, sort_keys=True, default=str)
         except (TypeError, ValueError):
             args_key = repr(args)
-        return (call.name, args_key)
+        return (call.name or "", args_key)
 
     def _cycle(self) -> Optional[int]:
         for period in range(1, _LOOP_MAX_CYCLE + 1):
@@ -1761,6 +1765,34 @@ class LLMHandler(ABC):
                 raise
             logger.debug("Could not advance the context epoch", exc_info=True)
 
+    def _skip_looping_calls(self, tool_calls: List[ToolCall], messages: List[Dict]) -> Generator:
+        """Answer a looping round's calls as skipped instead of running them again.
+
+        Args:
+            tool_calls: The round's repeated tool calls.
+            messages: Current conversation history, returned unchanged.
+
+        Returns:
+            ``(messages, None)``, as ``handle_tool_calls`` returns.
+        """
+        for call in tool_calls:
+            trace_unexecuted_tool_call(
+                call,
+                {"tool_name": "system", "action_name": call.name, "status": "skipped"},
+            )
+            yield {
+                "type": "tool_call",
+                "data": {
+                    "tool_name": "system",
+                    "call_id": call.id,
+                    "action_name": call.name,
+                    "arguments": {},
+                    "result": "Skipped: the same tool call was repeated too many times.",
+                    "status": "skipped",
+                },
+            }
+        return messages, None
+
     def handle_tool_calls(
         self,
         agent,
@@ -2257,12 +2289,17 @@ class LLMHandler(ABC):
             loop = loop_detector.record(parsed.tool_calls)
             # Past the cap the next call has no tools: a stored result could not be read.
             self._final_tool_round = iteration >= max_iterations or loop_detector.stopped
-            tool_handler_gen = self.handle_tool_calls(
-                agent,
-                parsed.tool_calls,
-                tools_dict,
-                messages,
-                reasoning_content=reasoning_for_round,
+            # A loop that went on after the warning is not run a further time.
+            tool_handler_gen = (
+                self._skip_looping_calls(parsed.tool_calls, messages)
+                if loop == "stop"
+                else self.handle_tool_calls(
+                    agent,
+                    parsed.tool_calls,
+                    tools_dict,
+                    messages,
+                    reasoning_content=reasoning_for_round,
+                )
             )
             while True:
                 try:
@@ -2311,7 +2348,7 @@ class LLMHandler(ABC):
                         "reached the context limit" if limit_reached else f"hit cap ({max_iterations})",
                     )
                 messages.append(
-                    {"role": "user", "content": _FINALIZE_INSTRUCTION},
+                    {"role": "user", "content": _LOOP_STOP_INSTRUCTION if loop == "stop" else _FINALIZE_INSTRUCTION},
                 )
                 from docsgpt.activity.flags import check_stream
 
@@ -2527,12 +2564,17 @@ class LLMHandler(ABC):
         round_calls = list(tool_calls.values())
         loop = self._tool_loop.record(round_calls)
         self._final_tool_round = _iteration + 1 >= max_iterations or self._tool_loop.stopped
-        tool_handler_gen = self.handle_tool_calls(
-            agent,
-            round_calls,
-            tools_dict,
-            messages,
-            reasoning_content=reasoning_buffer,
+        # A loop that went on after the warning is not run a further time.
+        tool_handler_gen = (
+            self._skip_looping_calls(round_calls, messages)
+            if loop == "stop"
+            else self.handle_tool_calls(
+                agent,
+                round_calls,
+                tools_dict,
+                messages,
+                reasoning_content=reasoning_buffer,
+            )
         )
         while True:
             try:
@@ -2594,7 +2636,7 @@ class LLMHandler(ABC):
                     max_iterations,
                 )
             messages.append(
-                {"role": "user", "content": _FINALIZE_INSTRUCTION},
+                {"role": "user", "content": _LOOP_STOP_INSTRUCTION if loop == "stop" else _FINALIZE_INSTRUCTION},
             )
         elif loop == "warn":
             messages.append({"role": "user", "content": _LOOP_WARNING})
