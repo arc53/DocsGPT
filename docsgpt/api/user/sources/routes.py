@@ -2285,7 +2285,8 @@ class ConvertSourceToWiki(Resource):
         "the source's owner (or, for a team's source, a team role that edits "
         "the team's agents) and, for a token, agents:write with no agent "
         "allowlist. Write access required (owner/editor); copying a source "
-        "takes its owner, or a member of the team that owns it."
+        "takes its owner, or a member of the team that owns it, and a token "
+        "with no source allowlist."
     )
     def post(self, source_id):
         decoded_token = request.decoded_token
@@ -2360,6 +2361,11 @@ class ConvertSourceToWiki(Resource):
                 # not open it. A team's copy is the team's, as the original.
                 if not _acts_for_owner(ra):
                     message = "Only the source's owner can copy it into a wiki."
+                    return make_response(jsonify({"success": False, "message": message}), 403)
+                # The copy is a new source no allowlist names, which a token held to
+                # some sources may not create (POST /api/sources/wiki is closed to it).
+                if allowed_ids(request, "sources") is not None:
+                    message = "A token restricted to specific sources can't copy a source into a new wiki."
                     return make_response(jsonify({"success": False, "message": message}), 403)
         except Exception as err:
             current_app.logger.error(
