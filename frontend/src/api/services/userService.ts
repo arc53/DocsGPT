@@ -236,6 +236,7 @@ const userService = {
       retrieval?: any;
       compare?: boolean;
       filter?: {
+        name_contains?: string;
         path_prefix?: string;
         date_from?: string;
         date_to?: string;

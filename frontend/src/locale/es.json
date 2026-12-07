@@ -5326,6 +5326,8 @@
           "afterSearch": "En este almacén vectorial el filtro se aplica después de la búsqueda, así que pueden volver menos fragmentos.",
           "anyDate": "Cualquier fecha",
           "from": "Desde",
+          "name": "El nombre contiene",
+          "noDocumentNamed": "Ningún documento tiene «{{name}}» en el título, el nombre de archivo o la ruta.",
           "path": "La ruta empieza por",
           "title": "Filtro",
           "to": "Hasta"

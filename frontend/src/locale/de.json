@@ -5123,6 +5123,8 @@
           "afterSearch": "Bei diesem Vektorspeicher läuft der Filter nach der Suche, daher kommen eventuell weniger Chunks zurück.",
           "anyDate": "Beliebiges Datum",
           "from": "Von",
+          "name": "Name enthält",
+          "noDocumentNamed": "Kein Dokument enthält „{{name}}“ in Titel, Dateiname oder Pfad.",
           "path": "Pfad beginnt mit",
           "title": "Filter",
           "to": "Bis"

@@ -17,16 +17,19 @@ import { formatDateOnly } from '../../utils/dateTimeUtils';
 import type { StoreCapabilities } from './RetrievalOptions';
 
 /**
- * A document filter as the form holds it (M08, D28): a path prefix and an
- * origin-date range, each `''` while unset. Dates are `YYYY-MM-DD`.
+ * A document filter as the form holds it (M08, D28): words of the document's
+ * name (D41: title, file name or path), a path prefix and an origin-date
+ * range, each `''` while unset. Dates are `YYYY-MM-DD`.
  */
 export type DocumentFilterValue = {
+  name_contains: string;
   path_prefix: string;
   date_from: string;
   date_to: string;
 };
 
 export const EMPTY_DOCUMENT_FILTER: DocumentFilterValue = {
+  name_contains: '',
   path_prefix: '',
   date_from: '',
   date_to: '',
@@ -45,6 +48,8 @@ export function documentFilterPayload(
   value: DocumentFilterValue,
 ): DocumentFilterPayload | null {
   const payload: DocumentFilterPayload = {};
+  const name = value.name_contains.trim();
+  if (name) payload.name_contains = name;
   const path = value.path_prefix.trim();
   if (path) payload.path_prefix = path;
   if (value.date_from) payload.date_from = value.date_from;
@@ -157,8 +162,8 @@ type DocumentFilterFieldsProps = {
 };
 
 /**
- * The Test retrieval "Filter" row (M08): the path a document's path starts
- * with and its origin-date range. Every store can filter; one without
+ * The Test retrieval "Filter" row (M08): words of the document's name, the
+ * path a document's path starts with and its origin-date range. Every store can filter; one without
  * `filtered_search` does it after a wider search, which a muted line says.
  */
 export default function DocumentFilterFields({
@@ -174,15 +179,18 @@ export default function DocumentFilterFields({
   return (
     <div className="flex flex-col gap-3">
       <SectionHeader as="h3" size="sm" title={tr('title')} />
-      <div className="grid gap-x-2 gap-y-5 pt-1 sm:grid-cols-4">
-        <div className="sm:col-span-2">
-          <Input
-            label={tr('path')}
-            value={value.path_prefix}
-            className="font-mono"
-            onChange={(e) => set({ path_prefix: e.target.value })}
-          />
-        </div>
+      <div className="grid gap-x-2 gap-y-5 pt-1 sm:grid-cols-2">
+        <Input
+          label={tr('name')}
+          value={value.name_contains}
+          onChange={(e) => set({ name_contains: e.target.value })}
+        />
+        <Input
+          label={tr('path')}
+          value={value.path_prefix}
+          className="font-mono"
+          onChange={(e) => set({ path_prefix: e.target.value })}
+        />
         <FormField label={tr('from')}>
           <DayPicker
             value={value.date_from}

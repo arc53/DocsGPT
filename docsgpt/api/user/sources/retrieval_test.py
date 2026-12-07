@@ -34,7 +34,7 @@ from docsgpt.core.model_utils import get_default_model_id
 from docsgpt.core.settings import settings
 from docsgpt.decisions import record
 from docsgpt.retriever.dispatcher import Dispatcher
-from docsgpt.retriever.filters import DocumentFilter
+from docsgpt.retriever.filters import MAX_NAME_DOCUMENTS, MAX_NAME_LENGTH, MAX_NAME_WORDS, DocumentFilter
 from docsgpt.retriever.labels import PROMPT_FIELDS
 from docsgpt.retriever.stages.relevance import relevance_enabled
 from docsgpt.storage.db.session import db_readonly
@@ -62,7 +62,7 @@ USAGE_SOURCE = "retrieval_test"
 MAX_PRESCREEN_BATCHES = 20
 
 # What a test's ``filter`` may name (``retriever.filters.DocumentFilter``).
-_FILTER_FIELDS = ("doc_ids", "path_prefix", "date_from", "date_to")
+_FILTER_FIELDS = ("doc_ids", "name_contains", "path_prefix", "date_from", "date_to")
 
 # The allowlisted facts the model is shown with each chunk (D27), as the test returns them.
 _METADATA_FIELDS = tuple(key for key, _ in PROMPT_FIELDS)
@@ -90,10 +90,16 @@ class SourceSearch(Resource):
             "filter": fields.Raw(
                 required=False,
                 description="Narrow the search to documents: `doc_ids` (list), "
+                "`name_contains` (words that must all be in the document's title, "
+                "file name or path, in any order; case and the separators "
+                f"space - _ . / \\ are ignored; at most {MAX_NAME_LENGTH} characters and {MAX_NAME_WORDS} words), "
                 "`path_prefix` (a path in the source; ending in / names a folder), "
                 "`date_from` / `date_to` (YYYY-MM-DD, the document's origin date). "
                 "The response's `filter.applied` says whether the store applied it "
-                "in the search or it ran after the search on a wider pool.",
+                "in the search or it ran after the search on a wider pool, and "
+                "`filter.matched_documents` how many documents it resolved to "
+                f"(null when not known). A name that matches more than {MAX_NAME_DOCUMENTS} "
+                "documents is refused with 400.",
             ),
         },
     )
@@ -272,6 +278,15 @@ class SourceSearch(Resource):
                 jsonify({"success": False, "message": "Retrieval failed"}), 500
             )
 
+        # A name that matches too many documents picks none, so the retriever
+        # left the source unsearched (D46). Only the search knows that, so it
+        # is answered here rather than with the other filter errors above.
+        too_broad = getattr(retriever, "last_filter_too_broad", ())
+        if isinstance(too_broad, (tuple, list)) and too_broad:
+            return make_response(
+                jsonify({"success": False, "message": _too_broad_message(document_filter.name_contains)}), 400
+            )
+
         chunks = [_chunk(d, rank=idx) for idx, d in enumerate(docs, start=1)]
         payload = {
             "success": True,
@@ -282,7 +297,11 @@ class SourceSearch(Resource):
             "latency_ms": latency_ms,
             "chunks": chunks,
             "relevance": _relevance_summary(decisions_seen),
-            "filter": _filter_summary(document_filter, getattr(retriever, "last_filter_after", ())),
+            "filter": _filter_summary(
+                document_filter,
+                getattr(retriever, "last_filter_after", ()),
+                _matched_documents(getattr(retriever, "last_filter_documents", None), resolved_id),
+            ),
         }
         if compare:
             ranks = {id(d): idx for idx, d in enumerate(docs, start=1)}
@@ -300,22 +319,70 @@ class SourceSearch(Resource):
         return make_response(jsonify(payload), 200)
 
 
-def _filter_summary(document_filter: DocumentFilter, filtered_after: Any) -> Optional[dict]:
+def _too_broad_message(name: str) -> str:
+    """What a test is told when its name matches too many documents to pick one (D46).
+
+    Args:
+        name: The filter's ``name_contains``.
+
+    Returns:
+        str: The message, asking for more of the name.
+    """
+    return (
+        f"More than {MAX_NAME_DOCUMENTS} documents have '{name}' in their title, file name or path. "
+        "Give more of the name."
+    )
+
+
+def _matched_documents(documents: Any, source_id: str) -> Optional[int]:
+    """How many documents the filter resolved to in ``source_id``; ``None`` when not known.
+
+    The retriever reports a count only for a source whose catalog covers every
+    chunk (``last_filter_documents``); a source it leaves out is not known,
+    which is not the same as zero.
+
+    Args:
+        documents: The retriever's ``last_filter_documents``, ``{source_id: count}``.
+        source_id: The source the test searched.
+
+    Returns:
+        int | None: The count, or ``None``.
+    """
+    if not isinstance(documents, dict):
+        return None
+    count = documents.get(source_id)
+    return count if isinstance(count, int) and not isinstance(count, bool) else None
+
+
+def _filter_summary(
+    document_filter: DocumentFilter, filtered_after: Any, matched_documents: Optional[int] = None,
+) -> Optional[dict]:
     """The filter the test ran with and how it was applied, or ``None`` without one.
 
     ``applied`` is ``in_search`` when the store searched only the filtered
     documents, ``after_search`` when the filter ran after a wider search
     (a store without ``filtered_search``, or a source with no document
-    catalog yet).
+    catalog yet). ``matched_documents`` is how many documents the filter
+    resolved to, or ``None`` when that is not known.
+
+    Args:
+        document_filter: The filter the test ran with.
+        filtered_after: The retriever's ``last_filter_after``.
+        matched_documents: The count from :func:`_matched_documents`.
+
+    Returns:
+        dict | None: The summary.
     """
     if not document_filter.active:
         return None
     after = isinstance(filtered_after, (tuple, list)) and bool(filtered_after)
     return {
         "doc_ids": sorted(document_filter.doc_ids),
+        "name_contains": document_filter.name_contains or None,
         "path_prefix": document_filter.path_prefix or None,
         "date_from": document_filter.date_from.isoformat() if document_filter.date_from else None,
         "date_to": document_filter.date_to.isoformat() if document_filter.date_to else None,
+        "matched_documents": matched_documents,
         "applied": "after_search" if after else "in_search",
     }
 

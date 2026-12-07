@@ -106,10 +106,12 @@ type RetrievalResult = {
   chunks: RetrievedChunk[];
   relevance?: RelevanceRun | null;
   candidates?: RetrievalCandidate[];
-  // The document filter the test ran with, and whether the store applied it
-  // in the search or after a wider one; null without a filter.
+  // The document filter the test ran with, whether the store applied it in
+  // the search or after a wider one, and how many documents it resolved to
+  // (null when not known); null without a filter.
   filter?:
     | (DocumentFilterPayload & {
+        matched_documents?: number | null;
         applied: 'in_search' | 'after_search';
       })
     | null;
@@ -600,10 +602,15 @@ export default function TestRetrievalModal({
   // for an empty result, so say so instead of a bare "no chunks". Read the
   // threshold off the completed run, not the live form — editing the field
   // after a run must not rewrite that run's explanation.
+  // A name no document has explains the empty result before any threshold.
   const ranThreshold = result?.retrieval?.score_threshold ?? null;
-  const emptyMessage = ranThreshold
-    ? tr('emptyWithThreshold', { threshold: ranThreshold })
-    : tr('empty');
+  const ranName = result?.filter?.name_contains;
+  const emptyMessage =
+    ranName && result?.filter?.matched_documents === 0
+      ? tr('filter.noDocumentNamed', { name: ranName })
+      : ranThreshold
+        ? tr('emptyWithThreshold', { threshold: ranThreshold })
+        : tr('empty');
 
   const summary = result
     ? [

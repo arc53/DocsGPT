@@ -5326,6 +5326,8 @@
           "afterSearch": "Sur ce magasin vectoriel, le filtre s’applique après la recherche, donc moins de fragments peuvent revenir.",
           "anyDate": "N’importe quelle date",
           "from": "Du",
+          "name": "Le nom contient",
+          "noDocumentNamed": "Aucun document ne contient « {{name}} » dans son titre, son nom de fichier ou son chemin.",
           "path": "Le chemin commence par",
           "title": "Filtre",
           "to": "Au"

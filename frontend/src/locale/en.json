@@ -5144,6 +5144,8 @@
           "afterSearch": "On this vector store the filter runs after the search, so fewer chunks may come back.",
           "anyDate": "Any date",
           "from": "From",
+          "name": "Name contains",
+          "noDocumentNamed": "No document's title, file name or path contains “{{name}}”.",
           "path": "Path starts with",
           "title": "Filter",
           "to": "To"

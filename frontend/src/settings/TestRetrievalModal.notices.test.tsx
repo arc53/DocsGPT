@@ -609,6 +609,90 @@ describe('TestRetrievalModal notices', () => {
     );
   });
 
+  const filterInput = (label: string) =>
+    Array.from(document.body.querySelectorAll<HTMLInputElement>('input')).find(
+      (el) =>
+        el.labels?.[0]?.textContent ===
+        `settings.sources.testRetrieval.filter.${label}`,
+    )!;
+
+  const nameResult = (matched_documents: number | null) => ({
+    ok: true,
+    json: async () => ({
+      success: true,
+      chunks: [],
+      total: 0,
+      retriever: 'classic',
+      latency_ms: 50,
+      filter: {
+        doc_ids: [],
+        name_contains: 'X1241241',
+        path_prefix: null,
+        date_from: null,
+        date_to: null,
+        matched_documents,
+        applied: 'in_search',
+      },
+    }),
+  });
+
+  it('sends the name filter, and says no document has that name when none matched', async () => {
+    testSourceRetrieval.mockResolvedValue(nameResult(0));
+    render(doc(undefined));
+    typeQuery('how do I set it up');
+    const name = filterInput('name');
+    const setValue = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )?.set;
+    act(() => {
+      setValue?.call(name, ' X1241241 ');
+      name.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await run();
+    expect(testSourceRetrieval.mock.calls[0][1].filter).toEqual({
+      name_contains: 'X1241241',
+    });
+    const empty = document.body.querySelector<HTMLElement>(
+      '[data-slot="empty-state"]',
+    );
+    expect(empty?.textContent).toContain(
+      'settings.sources.testRetrieval.filter.noDocumentNamed',
+    );
+    expect(empty?.textContent).not.toContain(
+      'settings.sources.testRetrieval.empty',
+    );
+  });
+
+  it.each([3, null])(
+    'keeps the plain empty state when the name matched %s documents',
+    async (matched) => {
+      testSourceRetrieval.mockResolvedValue(nameResult(matched));
+      render(doc(undefined));
+      typeQuery('how do I set it up');
+      await run();
+      const empty = document.body.querySelector<HTMLElement>(
+        '[data-slot="empty-state"]',
+      );
+      expect(empty?.textContent).toBe('settings.sources.testRetrieval.empty');
+    },
+  );
+
+  it('shows a name that matches too many documents as the run error', async () => {
+    const message =
+      "More than 200 documents have 'manual' in their title, file name or path. Give more of the name.";
+    testSourceRetrieval.mockResolvedValue({
+      ok: false,
+      status: 400,
+      json: async () => ({ success: false, message }),
+    });
+    render(doc(undefined));
+    typeQuery('how do I set it up');
+    await run();
+    const error = alerts().find((el) => el.textContent?.includes(message));
+    expect(error?.className).toContain('text-destructive');
+  });
+
   it("shows each chunk's document title and location, and the retriever's label", async () => {
     testSourceRetrieval.mockResolvedValue({
       ok: true,
