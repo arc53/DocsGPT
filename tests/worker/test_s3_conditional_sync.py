@@ -9,6 +9,9 @@ The tracer's real ``remote_worker`` and ``S3Loader`` over a fake bucket
 
 from __future__ import annotations
 
+import datetime
+from types import SimpleNamespace
+
 import pytest
 
 from docsgpt.core.settings import settings
@@ -166,3 +169,54 @@ class TestParseFailure:
         assert not result.get("no_changes")
         assert bucket.reads == [PDF_KEY]
         assert _pdf_texts(remote_world) == {"First quarter figures."}
+
+
+def _held(loader, key: str, etag: str, modified: str) -> None:
+    from docsgpt.storage.db.document_identity import s3_key
+
+    loader.previous = {s3_key("b", key): {"version": etag, "origin_modified_at": modified}}
+
+
+@pytest.mark.unit
+class TestListingTimeInMilliseconds:
+    """MinIO lists ``LastModified`` with milliseconds; ``GetObject``'s header, which the index keeps, has seconds."""
+
+    @pytest.mark.parametrize("listed, unchanged", [
+        (datetime.datetime(2024, 1, 2, 3, 4, 5, 123000, tzinfo=datetime.timezone.utc), True),
+        (datetime.datetime(2024, 1, 2, 3, 4, 5, tzinfo=datetime.timezone.utc), True),
+        (datetime.datetime(2024, 1, 2, 3, 4, 6, 123000, tzinfo=datetime.timezone.utc), False),
+    ])
+    def test_the_times_are_compared_at_whole_seconds(self, listed, unchanged):
+        from docsgpt.parser.remote.s3_loader import S3Loader
+
+        loader = S3Loader.__new__(S3Loader)
+        _held(loader, "a.pdf", '"abc"', "2024-01-02T03:04:05+00:00")
+        loader.listed = {"a.pdf": {"ETag": '"abc"', "LastModified": listed}}
+
+        assert loader._unchanged("b", "a.pdf") is unchanged
+
+    def test_only_the_changed_object_is_read(self, remote_world, bucket, monkeypatch):
+        when = datetime.datetime(2024, 1, 2, 3, 4, 5, tzinfo=datetime.timezone.utc)
+        bucket.objects.update({"docs/plain.md": NOTES, "chapter.txt": NOTES_EDITED})
+        for key in bucket.objects:
+            bucket.heads[key] = {"LastModified": when}
+        paginate = bucket.get_paginator
+
+        def ms_listing(name):
+            def _paginate(Bucket, Prefix):
+                pages = paginate(name).paginate(Bucket=Bucket, Prefix=Prefix)
+                for page in pages:
+                    for obj in page["Contents"]:
+                        obj["LastModified"] = obj["LastModified"].replace(microsecond=123000)
+                return pages
+
+            return SimpleNamespace(paginate=_paginate)
+
+        monkeypatch.setattr(bucket, "get_paginator", ms_listing)
+        remote_world.ingest("s3", S3_DATA)
+
+        bucket.objects["docs/plain.md"] = NOTES + b"More.\n"
+        bucket.reads.clear()
+        remote_world.sync("s3", S3_DATA)
+
+        assert bucket.reads == ["docs/plain.md"]
