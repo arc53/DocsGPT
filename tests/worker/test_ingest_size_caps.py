@@ -177,6 +177,79 @@ class TestConnectorIngestCaps:
         assert _failed(published)["reason"] == "too_many_tokens"
 
 
+@pytest.fixture
+def owner_limit(monkeypatch) -> list:
+    """``token_limit_for`` gives ``bob`` a limit of 5 tokens; returns the owners it was asked about.
+
+    ``INGEST_MAX_TOKENS`` stays off, so only the owner's limit can stop an ingest.
+    """
+    asked: list = []
+
+    def _limit_for(owner):
+        asked.append(owner)
+        return 5 if owner == "bob" else 0
+
+    monkeypatch.setattr(settings, "INGEST_MAX_FILES", 0)
+    monkeypatch.setattr(settings, "INGEST_MAX_TOKENS", 0)
+    monkeypatch.setattr(worker, "token_limit_for", _limit_for)
+    return asked
+
+
+@pytest.mark.unit
+class TestOwnerTokenLimit:
+    """Uploads and remote ingests ask ``token_limit_for`` for the owner's limit, like connector ingests."""
+
+    def test_an_upload_over_the_owners_limit_fails(self, task_self, upload_reader, embeds, published, owner_limit):
+        upload_reader.load_data.return_value = _docs(1, text="word " * 50)
+
+        with pytest.raises(IngestTooLarge):
+            worker.ingest_worker(task_self, "inputs", [".md"], "job", "inputs/bob/job/a.md", "a.md", "bob")
+
+        assert owner_limit == ["bob"]
+        assert embeds == []
+        failed = _failed(published)
+        assert failed["reason"] == "too_many_tokens"
+        assert failed["limit"] == 5
+
+    def test_an_upload_under_the_owners_limit_embeds(self, task_self, upload_reader, embeds, published, owner_limit):
+        upload_reader.load_data.return_value = _docs(1, text="word")
+
+        worker.ingest_worker(task_self, "inputs", [".md"], "job", "inputs/bob/job/a.md", "a.md", "bob")
+
+        assert owner_limit == ["bob"]
+        assert len(embeds) == 1
+
+    def test_a_remote_source_over_the_owners_limit_fails(
+        self, tmp_path, task_self, remote_pipeline, embeds, published, owner_limit,
+    ):
+        remote_pipeline.loader.load_data.return_value = _docs(1, text="word " * 50)
+
+        with pytest.raises(IngestTooLarge):
+            worker.remote_worker(
+                task_self, "https://example.com", "feed", "bob", "crawler",
+                directory=str(tmp_path / "temp"), operation_mode="upload",
+            )
+
+        assert owner_limit == ["bob"]
+        assert embeds == []
+        failed = _failed(published)
+        assert failed["reason"] == "too_many_tokens"
+        assert failed["limit"] == 5
+
+    def test_a_remote_source_under_the_owners_limit_embeds(
+        self, tmp_path, task_self, remote_pipeline, embeds, published, owner_limit,
+    ):
+        remote_pipeline.loader.load_data.return_value = _docs(1, text="word")
+
+        worker.remote_worker(
+            task_self, "https://example.com", "feed", "bob", "crawler",
+            directory=str(tmp_path / "temp"), operation_mode="upload",
+        )
+
+        assert owner_limit == ["bob"]
+        assert len(embeds) == 1
+
+
 @pytest.mark.unit
 class TestCappedIngestIsNotRetried:
     def test_every_whole_source_ingest_task_fails_it_at_once(self):

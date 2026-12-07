@@ -31,7 +31,6 @@ import {
   updateUploadTask,
 } from '../upload/uploadSlice';
 import { can, canOpenShare } from '../utils/accessUtils';
-import { formatCount } from '../utils/dateTimeUtils';
 import { agentUseCount } from '../utils/resourceUsage';
 import { useMoveToWorkspace } from '../workspace/move/useMoveToWorkspace';
 import useRetrievalAvailability from './components/useRetrievalAvailability';
@@ -45,6 +44,7 @@ import {
   syncNowIsPrimary,
 } from './sourceKinds';
 import TestRetrievalModal from './TestRetrievalModal';
+import { usedBySentence } from './UsedByAgents';
 import WikiSettingsModal from './WikiSettingsModal';
 
 /** Where a source's menu shows: its card in the grid, or its opened view. */
@@ -377,8 +377,8 @@ export function useSourceActions({
           description={
             agentUseCount(toDelete.used_by) > 0
               ? t('settings.sources.deleteUsedBy', {
-                  count: agentUseCount(toDelete.used_by),
-                  formatted: formatCount(agentUseCount(toDelete.used_by)),
+                  ...usedBySentence(t, toDelete.used_by),
+                  interpolation: { escapeValue: false },
                 })
               : t('settings.sources.deleteConsequence')
           }

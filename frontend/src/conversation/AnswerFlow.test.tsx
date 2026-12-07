@@ -225,6 +225,32 @@ describe('calls that never ran', () => {
   });
 });
 
+describe('a tool script call', () => {
+  const detail = (toolCall: ToolCallsType): string =>
+    renderToStaticMarkup(
+      <I18nextProvider i18n={testI18n}>
+        <ToolCallDetail toolCall={toolCall} />
+      </I18nextProvider>,
+    );
+
+  it('shows its script as code, not as JSON', () => {
+    const html = detail(
+      search({
+        tool_name: 'run_tool_script',
+        action_name: 'run_tool_script',
+        arguments: { code: 'rows = await list_issues()\nlen(rows)' },
+      }),
+    );
+    expect(html).toContain('rows = await list_issues()\nlen(rows)');
+    expect(html).not.toContain('&quot;code&quot;');
+  });
+
+  it('leaves a code argument of another tool as JSON', () => {
+    const html = detail(search({ arguments: { code: 'x = 1' } }));
+    expect(html).toContain('&quot;code&quot;');
+  });
+});
+
 describe('AnswerFlow activity indicator', () => {
   const thoughtThenCall: AnswerSegment[] = [
     { kind: 'thought', text: 'reasoning here' },

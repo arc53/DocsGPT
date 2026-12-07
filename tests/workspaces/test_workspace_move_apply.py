@@ -224,6 +224,26 @@ class TestMoveIn:
                               {"w": wid}).scalar()
         assert cfg["config"]["tools"] == [mine]
 
+    def test_a_steps_saved_prompt_moves_with_it_and_a_teammates_is_dropped(self, pg_conn):
+        tid, principal = team(pg_conn)
+        mine, theirs = prompt(pg_conn, "eddie"), prompt(pg_conn, "olga")
+        wid = workflow(pg_conn, "eddie", nodes=[
+            {"config": {"prompt_id": mine}},
+            {"config": {"prompt_id": theirs, "system_prompt": "own text"}},
+            {"config": {"prompt_id": "strict"}},
+        ])
+        ag = agent(pg_conn, "eddie", "Flow", agent_type="workflow", workflow_id=wid)
+        apply(pg_conn, "eddie", body(tid, [("agent", ag)]))
+        assert owner_of(pg_conn, "prompt", mine) == principal
+        assert owner_of(pg_conn, "prompt", theirs) == "olga"
+        rows = pg_conn.execute(
+            text("SELECT node_id, config FROM workflow_nodes WHERE workflow_id = CAST(:w AS uuid) ORDER BY node_id"),
+            {"w": wid},
+        ).fetchall()
+        assert [cfg["config"]["prompt_id"] for _, cfg in rows] == [mine, None, "strict"]
+        # The step that lost its prompt runs its own text.
+        assert rows[1][1]["config"]["system_prompt"] == "own text"
+
     def test_audit_events(self, pg_conn):
         tid, _ = team(pg_conn)
         top = folder(pg_conn, "eddie", "Project")

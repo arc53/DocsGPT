@@ -562,6 +562,7 @@ def _run_agent_headless(
         "prompt": prompt,
         "chat_history": chat_history or [],
         "retrieved_docs": retrieved_docs,
+        "prompt_template": raw_prompt,
         "prompt_embeds_documents": prompt_embeds_documents(raw_prompt),
         "prompt_cites_sources": prompt_requests_citations(raw_prompt),
         "sources_were_searched": bool(source_active),

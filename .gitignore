@@ -198,6 +198,9 @@ docsgpt/static/
 
 **/indexes
 
+# Large tool results stored for query_tool_result (docsgpt/agents/tool_result_refs.py)
+**/tool_results
+
 **/temp
 
 **/yarn.lock

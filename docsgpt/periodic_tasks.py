@@ -98,6 +98,8 @@ def beat_schedule() -> dict[str, dict[str, Any]]:
         "cleanup-orphaned-ingests": _entry(_TASKS + "cleanup_orphaned_ingests", timedelta(hours=1)),
         # Stored parses of source files unused for PARSE_CACHE_TTL_DAYS.
         "cleanup-parsed-files": _entry(_TASKS + "cleanup_parsed_files", timedelta(hours=24)),
+        # Large tool results stored for query_tool_result, past TOOL_RESULT_REF_RETENTION_DAYS.
+        "cleanup-tool-results": _entry(_TASKS + "cleanup_tool_results", timedelta(hours=24)),
         # Person requests past their deadline: expired, and their runs go on down No answer. A request's
         # shortest wait is an hour, so a minute late is fine; ``expires`` drops a backlog of stale ticks.
         "expire-person-requests": _entry(

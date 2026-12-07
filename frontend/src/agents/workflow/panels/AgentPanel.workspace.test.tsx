@@ -77,7 +77,7 @@ describe('AgentPanel pickers in a workspace', () => {
 
   beforeEach(() => {
     store.state = {
-      workspace: { current: 't1' },
+      workspace: { current: 't1', workspaces: [] },
       preference: {
         token: 'tok',
         sourceDocs: [

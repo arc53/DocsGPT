@@ -1347,6 +1347,14 @@ def cleanup_parsed_files(self):
     return cleanup_stale_parses(settings.PARSE_CACHE_TTL_DAYS)
 
 
+@celery.task(bind=True, acks_late=False)
+def cleanup_tool_results(self):
+    """Delete large tool results stored for ``query_tool_result`` past ``TOOL_RESULT_REF_RETENTION_DAYS``."""
+    from docsgpt.agents.tool_result_refs import sweep_expired
+
+    return sweep_expired()
+
+
 @celery.task(bind=True, acks_late=False, autoretry_for=(), max_retries=0)
 def score_injection_texts(self, texts):
     """Score for prompt injection the texts a turn could not score in time, so the next one finds them cached.

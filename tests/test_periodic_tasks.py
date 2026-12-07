@@ -149,6 +149,7 @@ class TestBeatSchedule:
             "cleanup-trigger-hits": (tasks + "cleanup_trigger_hits", timedelta(hours=24), (), {}),
             "cleanup-orphaned-ingests": (tasks + "cleanup_orphaned_ingests", timedelta(hours=1), (), {}),
             "cleanup-parsed-files": (tasks + "cleanup_parsed_files", timedelta(hours=24), (), {}),
+            "cleanup-tool-results": (tasks + "cleanup_tool_results", timedelta(hours=24), (), {}),
             "expire-person-requests": (
                 tasks + "expire_person_requests",
                 timedelta(seconds=60),
@@ -193,7 +194,7 @@ class TestBeatSchedule:
 
         assert not ANALYTICS_ONLY & set(schedule)
         assert "cleanup-conversation-labels" in schedule
-        assert len(schedule) == 23
+        assert len(schedule) == 24
 
     def test_every_entry_names_a_registered_task(self, monkeypatch):
         """Entries name tasks as strings, so a renamed task would otherwise only fail when beat sends it."""
@@ -226,7 +227,7 @@ class TestScheduleReachesEveryProcess:
         """Every entry is there. A module imported earlier may have added its own with ``add_periodic_task``."""
         expected = periodic_tasks.beat_schedule()
 
-        assert len(expected) >= 23
+        assert len(expected) >= 24
         assert {name: celeryconfig.beat_schedule.get(name) for name in expected} == expected
 
     def test_an_app_rebuilt_from_its_pickle_has_it(self):
@@ -249,7 +250,7 @@ class TestScheduleReachesEveryProcess:
 
         assert seen["imported_app"] is False
         assert seen["imported_tasks"] is False
-        assert len(seen["names"]) == (25 if analytics else 23)
+        assert len(seen["names"]) == (26 if analytics else 24)
         assert ANALYTICS_ONLY <= set(seen["names"]) if analytics else not ANALYTICS_ONLY & set(seen["names"])
         assert {name for name, queue in seen["queues"].items() if queue != "docsgpt"} == (
             ANALYTICS_ONLY if analytics else set()

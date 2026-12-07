@@ -770,9 +770,9 @@ labels and wires it (see FormField).
 - A server-searched list passes `shouldFilter={false}` with `search` /
   `onSearchChange`, and `valueOption` when the picked option isn't in the
   current results.
-- A row's only action opens the item (`rowAction`: the agent form's Prompt
-  picker has Edit, `Pencil`, or View, `Eye`, for a prompt the role can't
-  change). It is a `ghost icon-sm` at the row's end, shown while the row is
+- A row's only action opens the item (`rowAction`: the Prompt picker,
+  `prompts/PromptPicker`, has Edit, `Pencil`, or View, `Eye`, for a prompt
+  the role can't change). It is a `ghost icon-sm` at the row's end, shown while the row is
   hovered or highlighted and always on touch (`pointer-coarse:`, as
   SuggestionRows), follows a `renderItem` body too, closes the picker and
   doesn't pick the row. Only the
@@ -1889,8 +1889,10 @@ compact). A docked panel can be
 `expandable="<surface>"` (the types refuse it on a modal one): Expand in its header steps compact,
 half of the host (never narrower than compact) and full (covering the host,
 the page keeping its scroll underneath), then back, and the last width is
-remembered per surface (the artifact, a workflow node, a graph entity). A
-modal panel never expands. Below `lg` both variants are the same full-width
+remembered per surface (the artifact, a workflow node, a graph entity).
+`atLeast="half"` widens it for a second level that needs room (an AI Agent
+step's prompt view, its crumb back to the step) without changing the width
+it remembers. A modal panel never expands. Below `lg` both variants are the same full-width
 right sheet; a docked panel's sheet opens on the panel, without a ring on
 its first control.
 

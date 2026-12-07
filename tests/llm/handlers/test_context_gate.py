@@ -8,7 +8,6 @@ or refused *before* the usage decorators run).
 """
 
 import json
-import re
 from datetime import datetime, timezone
 from decimal import Decimal
 from unittest.mock import Mock, patch
@@ -238,9 +237,8 @@ def _split(bounded):
 
 
 def _note(tokens, cap, *kept):
-    total = tokens if isinstance(tokens, str) else f"{tokens:,}"
     return (
-        f"[... tool result trimmed: {total} tokens exceeded the {cap:,}-token per-result limit; "
+        f"[... tool result truncated: {tokens:,} tokens exceeded the {cap:,}-token per-result limit; "
         f"{', '.join(kept)}; each cut is marked in place ...]"
     )
 
@@ -250,7 +248,7 @@ class TestJsonAwareBound:
     def test_oversized_api_result_reaches_the_model_as_valid_json(self, monkeypatch):
         _set_cap(monkeypatch, 500)
         result = _api_result(500)
-        tokens = num_tokens_from_string(json.dumps(result))
+        tokens = num_tokens_from_string(str(result))
 
         bounded = _bound_tool_response_for_llm(result)
 
@@ -285,7 +283,7 @@ class TestJsonAwareBound:
         items = [{"id": i, "desc": "d" * 150} for i in range(10)]
         readme = "r" * 200_000
         result = {"items": items, "readme": readme}
-        tokens = num_tokens_from_string(json.dumps(result))
+        tokens = num_tokens_from_string(str(result))
 
         bounded = _bound_tool_response_for_llm(result)
 
@@ -294,10 +292,7 @@ class TestJsonAwareBound:
         head, cut = trimmed["readme"].split("[... ", 1)
         assert readme.startswith(head)
         assert cut == f"{len(readme) - len(head)} more characters not shown]"
-        # A result this long is counted on a prefix only: the note gives a true lower bound.
-        counted = re.match(r"\[\.\.\. tool result trimmed: more than ([\d,]+) tokens", note).group(1)
-        assert 2000 < int(counted.replace(",", "")) < tokens
-        assert note == _note(f"more than {counted}", 2000, f"strings keep their first {len(head):,} characters")
+        assert note == _note(tokens, 2000, f"strings keep their first {len(head):,} characters")
         # The blob gets the budget the records leave, not just the 200-character floor.
         assert len(head) > 2000
         assert num_tokens_from_string(bounded) <= 2000
@@ -331,22 +326,15 @@ class TestJsonAwareBound:
         assert "strings keep their first" in note
         assert num_tokens_from_string(bounded) <= 20000
 
-    def test_long_plain_text_is_cut_to_the_cap_as_before(self, monkeypatch):
-        """Past the counted prefix, the text cut still sizes its start and end on the whole text."""
-        _set_cap(monkeypatch, 20000)
-        text = "<p>hello world</p>" * 100_000 + "東京の天気は晴れです" * 100_000
-
-        bounded = _bound_tool_response_for_llm(text)
-
-        assert f"[... tool result truncated: {num_tokens_from_string(text):,} tokens exceeded" in bounded
-        assert num_tokens_from_string(bounded) <= 20000
-
     @pytest.mark.parametrize("number", [float("nan"), float("inf")])
     def test_non_finite_numbers_get_the_text_cut_not_invalid_json(self, monkeypatch, number):
         _set_cap(monkeypatch, 100)
         result = {"x": number, "rows": list(range(1000))}
 
-        assert "tool result truncated" in _bound_tool_response_for_llm(result)
+        bounded = _bound_tool_response_for_llm(result)
+
+        assert bounded.startswith(str(result)[:20])
+        assert "tool result truncated" in bounded
 
     def test_non_ascii_text_is_kept_unescaped(self, monkeypatch):
         _set_cap(monkeypatch, 500)
@@ -380,16 +368,16 @@ class TestJsonAwareBound:
 
         assert trimmed == {"status": "ok", "rows": ["[... 1 more item not shown]"]}
 
-    def test_json_too_wide_to_trim_falls_back_to_a_json_text_cut(self, monkeypatch):
-        """Thousands of keys have no list or string to shorten: the old cut applies, to JSON text."""
+    def test_json_too_wide_to_trim_falls_back_to_the_text_cut(self, monkeypatch):
+        """Thousands of keys have no list or string to shorten: the existing cut applies."""
         _set_cap(monkeypatch, 100)
         result = {f"k{i}": i for i in range(5000)}
 
         bounded = _bound_tool_response_for_llm(result)
 
-        assert bounded.startswith('{"k0": 0, "k1": 1')
+        assert bounded.startswith(str(result)[:20])
         assert "tool result truncated" in bounded
-        assert len(bounded) < len(json.dumps(result))
+        assert len(bounded) < len(str(result))
 
     @pytest.mark.parametrize(
         "text",
@@ -409,18 +397,6 @@ class TestJsonAwareBound:
         assert "tool result truncated" in bounded
         assert len(bounded) < len(text)
 
-    def test_dict_under_the_cap_is_measured_as_the_json_the_model_gets(self, monkeypatch):
-        """``str()`` of a dict counts fewer tokens than the escaped JSON the handlers send."""
-        _set_cap(monkeypatch, 1100)
-        result = _api_result(40, text="東京")
-        assert num_tokens_from_string(str(result)) <= 1100 < num_tokens_from_string(json.dumps(result))
-
-        bounded = _bound_tool_response_for_llm(result)
-
-        # Unescaped, the whole result fits: nothing is cut and no note is added.
-        assert json.loads(bounded) == result
-        assert "東京 39" in bounded
-
     def test_small_json_text_passes_through_unchanged(self, monkeypatch):
         _set_cap(monkeypatch, 500)
         result = json.dumps(_api_result(2))
@@ -436,3 +412,18 @@ class TestJsonAwareBound:
 
         assert num_tokens_from_string(message["content"]) <= 500
         assert json.loads(message["content"].split("\n\n", 1)[0])["status_code"] == 200
+
+    def test_a_result_that_cannot_be_stored_is_trimmed_as_json(self, monkeypatch):
+        """With no query tool for the turn, ``bound_tool_result_for_llm`` cuts instead of storing."""
+        from docsgpt.llm.handlers.base import bound_tool_result_for_llm
+
+        _set_cap(monkeypatch, 500)
+        result = _api_result(500)
+
+        bounded = bound_tool_result_for_llm(None, None, "call_1", result)
+
+        trimmed, _ = _split(bounded)
+        *kept, _ = trimmed["data"]["items"]
+        assert trimmed["status_code"] == 200
+        assert kept == result["data"]["items"][: len(kept)]
+        assert num_tokens_from_string(bounded) <= 500

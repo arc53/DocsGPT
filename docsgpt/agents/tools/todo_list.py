@@ -1,6 +1,7 @@
 from typing import Any, Dict, List, Optional
 import uuid
 
+from .action_contracts import contract, scalar
 from .base import Tool
 from docsgpt.storage.db.repositories.todos import TodosRepository
 from docsgpt.storage.db.session import db_readonly, db_session
@@ -116,6 +117,33 @@ class TodoListTool(Tool):
             return self._delete(kwargs.get("todo_id"))
 
         return f"Unknown action: {action_name}"
+
+    action_contracts = {
+        "todo_list": contract(
+            scalar("string", "One todo per line as '[id] title (status)', or 'No todos found.'"),
+            read_only=True,
+        ),
+        "todo_create": contract(
+            scalar("string", "What was done, or an error."),
+            read_only=False,
+        ),
+        "todo_get": contract(
+            scalar("string", "The todo's id, title and status, or an error."),
+            read_only=True,
+        ),
+        "todo_update": contract(
+            scalar("string", "What was done, or an error."),
+            read_only=False,
+        ),
+        "todo_complete": contract(
+            scalar("string", "What was done, or an error."),
+            read_only=False,
+        ),
+        "todo_delete": contract(
+            scalar("string", "What was done, or an error."),
+            read_only=False,
+        ),
+    }
 
     def get_actions_metadata(self) -> List[Dict[str, Any]]:
         """Return JSON metadata describing supported actions for tool schemas."""
