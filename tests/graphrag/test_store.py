@@ -2766,7 +2766,7 @@ class TestGraphEvidenceLive:
 
         assert [item["chunk_id"] for item in evidence[acme["id"]]] == ["c1", "c2"]
         assert evidence[str(edge_id)][0] == {
-            "chunk_id": "c1", "evidence": "Acme acquired Globex", "doc_id": None, "model": "gpt-x", "run_id": "run-1",
+            "chunk_id": "c1", "evidence": "Acme acquired Globex", "doc_id": None,
         }
         relationships = store.entity_relationships(source_id, "Acme")
         assert relationships[0]["id"] == str(edge_id)
@@ -2784,7 +2784,7 @@ class TestGraphEvidenceLive:
         assert store.entity_relationships(source_id, "Ada")[0]["id"] == edge
         # Without assertions the citation falls back to the chunks the graph links.
         evidence = store.evidence_for(source_id, node_ids=[ada], edge_ids=[edge])
-        bare = {"chunk_id": "c1", "evidence": None, "doc_id": None, "model": None, "run_id": None}
+        bare = {"chunk_id": "c1", "evidence": None, "doc_id": None}
         assert evidence == {ada: [bare], edge: [bare]}
         # A delete keeps the old text, as before (D40).
         store.link_node_chunk(source_id, ada, "c2")
@@ -2966,7 +2966,7 @@ class TestNodeDetailEvidenceLive:
              "loc": {"heading_path": ["Commercial"]}},
         )
 
-    def test_each_relationship_cites_its_chunk_with_the_quote_document_and_run(self, store, source_id):
+    def test_each_relationship_cites_its_chunk_with_the_quote_and_document_but_not_the_run(self, store, source_id):
         chunk_id = self._brief(store, source_id)
         store.apply_chunk(
             source_id, chunk_id, [self._entity("Halvorsen"), self._entity("Meridian")],
@@ -2983,7 +2983,7 @@ class TestNodeDetailEvidenceLive:
         assert rel["edge_id"] and rel["edge_id"] != rel["id"]
         assert rel["citations"] == [{
             "chunk_id": chunk_id, "quote": "Halvorsen has bought freight from Meridian", "doc_id": self.DOC,
-            "document_title": "Account brief", "location": "§ Commercial", "model": "gpt-x", "run_id": "run-1",
+            "document_title": "Account brief", "location": "§ Commercial",
         }]
         [chunk] = detail["chunks"]
         assert chunk["document_title"] == "Account brief"
@@ -3000,8 +3000,7 @@ class TestNodeDetailEvidenceLive:
         [rel] = store.get_node_detail(source_id, ada)["relationships"]
 
         assert rel["citations"] == [{
-            "chunk_id": chunk_id, "quote": None, "doc_id": None, "document_title": "ada.md",
-            "location": None, "model": None, "run_id": None,
+            "chunk_id": chunk_id, "quote": None, "doc_id": None, "document_title": "ada.md", "location": None,
         }]
 
     def test_documents_total_counts_every_chunk_past_the_cap(self, store, source_id):
@@ -3054,3 +3053,40 @@ class TestChunkLabels:
 
     def test_a_document_really_called_untitled_keeps_its_name(self):
         assert store_module.chunk_labels({"title": "Untitled"})["document_title"] == "Untitled"
+
+
+@pytest.mark.unit
+class TestRelationshipCitationsOmitProvenance:
+    """A node's citations go to every reader, so they name the chunk and document, never the extraction run."""
+
+    def test_a_citation_carries_no_extraction_model_or_run(self):
+        store = GraphStore.__new__(GraphStore)
+        store.evidence_for = MagicMock(return_value={
+            "e1": [{"chunk_id": "c1", "evidence": "Acme acquired Globex", "doc_id": "d1",
+                    "model": "byok-custom-model", "run_id": "run-1"}],
+        })
+        store.get_chunk_metadata = MagicMock(return_value={
+            "c1": {"title": "Account brief", "loc": {"heading_path": ["Commercial"]}},
+        })
+        relationships = [{"id": "n2", "edge_id": "e1"}]
+
+        store._cite_relationships("s1", relationships)
+
+        assert relationships[0]["citations"] == [{
+            "chunk_id": "c1", "quote": "Acme acquired Globex", "doc_id": "d1",
+            "document_title": "Account brief", "location": "§ Commercial",
+        }]
+
+    def test_evidence_reads_no_extraction_model_or_run(self):
+        store = GraphStore.__new__(GraphStore)
+        cursor = MagicMock()
+        cursor.fetchall.return_value = [("e1", "c1", "Acme acquired Globex", "d1")]
+        conn = MagicMock()
+        conn.cursor.return_value = cursor
+        store._get_connection = lambda: conn
+
+        evidence = store.evidence_for("s1", edge_ids=["e1"])
+
+        assert evidence == {"e1": [{"chunk_id": "c1", "evidence": "Acme acquired Globex", "doc_id": "d1"}]}
+        sql = cursor.execute.call_args.args[0]
+        assert "model" not in sql and "run_id" not in sql

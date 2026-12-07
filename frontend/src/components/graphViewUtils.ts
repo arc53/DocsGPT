@@ -42,8 +42,6 @@ export interface GraphCitation {
   doc_id?: string | null;
   document_title?: string | null;
   location?: string | null;
-  model?: string | null;
-  run_id?: string | null;
 }
 
 /** One edge touching a node, joined to the node at its other end. */

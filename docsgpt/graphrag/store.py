@@ -2145,10 +2145,11 @@ class GraphStore:
             per_item: Most chunks per node or edge.
 
         Returns:
-            ``{node or edge id: [{chunk_id, evidence, doc_id, model, run_id}]}``
-            (``model`` and ``run_id``: what extracted it, ``None`` for a chunk
-            with no assertion); an id with nothing behind it is left out.
-            Empty when the read fails.
+            ``{node or edge id: [{chunk_id, evidence, doc_id}]}`` (``evidence``
+            and ``doc_id`` are ``None`` for a chunk with no assertion); an id
+            with nothing behind it is left out. Empty when the read fails.
+            What extracted a fact (model, run) is not read: these rows reach
+            every reader of the graph.
         """
         nodes = [str(n) for n in node_ids or [] if n]
         edges = [str(e) for e in edge_ids or [] if e]
@@ -2162,8 +2163,7 @@ class GraphStore:
                 """
                 WITH asserted AS (
                     SELECT COALESCE(node_id, edge_id)::text AS item, chunk_id,
-                           max(evidence) AS evidence, max(doc_id::text) AS doc_id, max(model) AS model,
-                           max(run_id) AS run_id, min(created_at) AS first_at
+                           max(evidence) AS evidence, max(doc_id::text) AS doc_id, min(created_at) AS first_at
                     FROM graph_assertions
                     WHERE source_id = %(source)s
                       AND (node_id = ANY(%(nodes)s::uuid[]) OR edge_id = ANY(%(edges)s::uuid[]))
@@ -2171,12 +2171,12 @@ class GraphStore:
                 ),
                 linked AS (
                     SELECT c.node_id::text AS item, c.chunk_id, NULL::text AS evidence, NULL::text AS doc_id,
-                           NULL::text AS model, NULL::text AS run_id, NULL::timestamptz AS first_at
+                           NULL::timestamptz AS first_at
                     FROM graph_node_chunks c
                     WHERE c.source_id = %(source)s AND c.node_id = ANY(%(nodes)s::uuid[])
                       AND NOT EXISTS (SELECT 1 FROM asserted a WHERE a.item = c.node_id::text)
                     UNION ALL
-                    SELECT e.id::text, ids.chunk_id, NULL, NULL, NULL, NULL, NULL
+                    SELECT e.id::text, ids.chunk_id, NULL, NULL, NULL
                     FROM graph_edges e
                     CROSS JOIN LATERAL jsonb_array_elements_text(
                         CASE WHEN jsonb_typeof(e.source_chunk_ids) = 'array' THEN e.source_chunk_ids
@@ -2186,23 +2186,22 @@ class GraphStore:
                       AND NOT EXISTS (SELECT 1 FROM asserted a WHERE a.item = e.id::text)
                 ),
                 ranked AS (
-                    SELECT item, chunk_id, evidence, doc_id, model, run_id,
+                    SELECT item, chunk_id, evidence, doc_id,
                            row_number() OVER (
                                PARTITION BY item ORDER BY first_at NULLS LAST, length(chunk_id), chunk_id
                            ) AS place
                     FROM (SELECT * FROM asserted UNION ALL SELECT * FROM linked) every_item
                 )
-                SELECT item, chunk_id, evidence, doc_id, model, run_id FROM ranked
+                SELECT item, chunk_id, evidence, doc_id FROM ranked
                 WHERE place <= %(limit)s
                 ORDER BY item, place;
                 """,
                 {"source": source_id, "nodes": nodes, "edges": edges, "limit": limit},
             )
             result: Dict[str, List[Dict[str, Any]]] = {}
-            for item, chunk_id, evidence, doc_id, model, run_id in cursor.fetchall():
+            for item, chunk_id, evidence, doc_id in cursor.fetchall():
                 result.setdefault(str(item), []).append(
-                    {"chunk_id": str(chunk_id), "evidence": evidence, "doc_id": doc_id,
-                     "model": model, "run_id": run_id}
+                    {"chunk_id": str(chunk_id), "evidence": evidence, "doc_id": doc_id}
                 )
             return result
         except Exception as e:
@@ -2624,8 +2623,9 @@ class GraphStore:
             max_chunks: Most linked chunks to return.
 
         Each relationship cites up to ``EDGE_CITATIONS`` chunks behind its
-        edge (``citations``), with the quote, document and extraction run of
-        its assertion; an edge from a graph built before assertions cites the
+        edge (``citations``), with the quote and document of its assertion
+        (not the model or run that extracted it: every reader of the graph
+        gets these); an edge from a graph built before assertions cites the
         chunks it came from, with no quote (D40). Chunks and citations are
         named by their document (:func:`chunk_labels`), and
         ``documents_total`` counts the documents behind every linked chunk,
@@ -2635,8 +2635,8 @@ class GraphStore:
             dict | None: ``{id, name, type, description, degree, doc_freq,
             relationships: [{id, name, type, degree, edge_type, direction,
             edge_description, edge_weight, edge_chunk_ids, edge_id,
-            citations: [{chunk_id, quote, doc_id, document_title, location,
-            model, run_id}]}], relationships_total, chunks: [{chunk_id, text,
+            citations: [{chunk_id, quote, doc_id, document_title,
+            location}]}], relationships_total, chunks: [{chunk_id, text,
             metadata, document_title, location, doc_id}], chunks_total,
             documents_total, aliases}`` (``aliases``: the other names chunks
             gave it); ``None`` when the node does not belong to the source or
@@ -2730,8 +2730,6 @@ class GraphStore:
                     "doc_id": row.get("doc_id") or labels["doc_id"],
                     "document_title": labels["document_title"],
                     "location": labels["location"],
-                    "model": row.get("model"),
-                    "run_id": row.get("run_id"),
                 })
             rel["citations"] = citations
 

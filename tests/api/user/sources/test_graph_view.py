@@ -655,9 +655,9 @@ class TestSourceGraphNode:
                  "direction": "out", "edge_id": "e1",
                  "citations": [
                      {"chunk_id": "5", "quote": "Ada knew Alan", "doc_id": doc, "document_title": "brief.docx",
-                      "location": None, "model": "gpt-x", "run_id": "r1"},
+                      "location": None},
                      {"chunk_id": "6", "quote": None, "doc_id": stray, "document_title": "kept.md",
-                      "location": None, "model": None, "run_id": None},
+                      "location": None},
                  ]},
             ],
             "relationships_total": 1,
