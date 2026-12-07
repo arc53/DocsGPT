@@ -1090,6 +1090,13 @@ conversation_messages_table = Table(
     Column("request_id", Text),
     UniqueConstraint("conversation_id", "position", name="conversation_messages_conv_pos_uidx"),
 )
+# The messages that carry attachments, by them (0073): an attachment's first conversation.
+Index(
+    "conversation_messages_attachments_idx",
+    conversation_messages_table.c.attachments,
+    postgresql_using="gin",
+    postgresql_where=text("attachments <> '{}'"),
+)
 
 # Per-yield journal of chat-stream events, used by the snapshot+tail
 # reconnect: the route's GET reconnect endpoint reads

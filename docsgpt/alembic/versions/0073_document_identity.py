@@ -253,15 +253,25 @@ def _downgrade_wiki_revisions() -> None:
     op.execute("ALTER TABLE wiki_pages DROP COLUMN IF EXISTS created_by")
 
 
+def _upgrade_message_attachments_index() -> None:
+    """Index the messages that carry attachments by them, for an attachment's first conversation (M04)."""
+    op.execute(
+        "CREATE INDEX IF NOT EXISTS conversation_messages_attachments_idx ON conversation_messages "
+        "USING gin (attachments) WHERE attachments <> '{}'"
+    )
+
+
 def upgrade() -> None:
     """Create the document catalog, then the graph's evidence and source FKs, then the wiki history."""
     _upgrade_source_documents()
     _upgrade_graph_evidence()
     _upgrade_wiki_revisions()
+    _upgrade_message_attachments_index()
 
 
 def downgrade() -> None:
     """Undo the wiki history and the graph evidence, then drop the document catalog and its trigger."""
+    op.execute("DROP INDEX IF EXISTS conversation_messages_attachments_idx")
     _downgrade_wiki_revisions()
     _downgrade_graph_evidence()
     op.execute("DROP TABLE IF EXISTS source_documents")
