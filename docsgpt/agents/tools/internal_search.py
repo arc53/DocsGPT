@@ -8,11 +8,94 @@ from docsgpt.agents.tools.base import Tool
 from docsgpt.core.settings import settings
 from docsgpt.retriever.base import SearchOutcome, named_sources, quote_source_name
 from docsgpt.retriever.dispatcher import Dispatcher, build_dispatcher
-from docsgpt.retriever.filters import MAX_DOC_IDS, MAX_NAME_DOCUMENTS, DocumentFilter
+from docsgpt.retriever.filters import (
+    MAX_DOC_IDS,
+    MAX_NAME_DOCUMENTS,
+    DocumentFilter,
+    name_has_words,
+    name_words,
+)
 from docsgpt.retriever.labels import UNTITLED, prompt_fields
 from docsgpt.retriever.retriever_creator import RetrieverCreator
 
 logger = logging.getLogger(__name__)
+
+#: The most entries one ``list_files`` call lists (D51); ``offset`` pages through the rest.
+MAX_LIST_ENTRIES = 200
+
+#: The keys that make a ``directory_structure`` dict a file's metadata rather than a folder.
+_FILE_KEYS = ("type", "size_bytes", "token_count")
+
+
+def _is_file(value) -> bool:
+    """Whether a ``directory_structure`` entry is a file: a plain value, or a dict of file metadata."""
+    return not isinstance(value, dict) or any(key in value for key in _FILE_KEYS)
+
+
+def _parse_offset(value) -> int:
+    """``list_files``'s ``offset``: a whole number, 0 or more; 0 when not given.
+
+    A model may send the number as text (``"200"``) or as a whole float
+    (``200.0``); both are read.
+
+    Args:
+        value: What the caller sent.
+
+    Returns:
+        int: The offset.
+
+    Raises:
+        ValueError: The value is not a whole number of 0 or more.
+    """
+    if value is None or value == "":
+        return 0
+    number = None
+    if isinstance(value, int) and not isinstance(value, bool):
+        number = value
+    elif isinstance(value, float) and value.is_integer():
+        number = int(value)
+    elif isinstance(value, str) and value.strip().isascii() and value.strip().isdigit():
+        number = int(value.strip())
+    if number is None or number < 0:
+        raise ValueError("offset must be a whole number, 0 or more")
+    return number
+
+
+def _listing_page(header: str, folders: List[str], files: List[str], offset: int, narrow: str) -> str:
+    """One page of a ``list_files`` listing: folders first, at most ``MAX_LIST_ENTRIES`` entries from ``offset``.
+
+    A listing that is cut, or a page after the first, ends with which entries
+    it shows; a cut one also gives the next offset.
+
+    Args:
+        header: The listing's first line.
+        folders: The folder lines, in order.
+        files: The file lines, in order.
+        offset: The entry to start from.
+        narrow: How the footer says to narrow the listing (``"name_contains"``).
+
+    Returns:
+        str: The page, or why ``offset`` is past the end.
+    """
+    total = len(folders) + len(files)
+    if not total:
+        return "\n".join([header, "  (empty)"])
+    if offset >= total:
+        return f"offset={offset} is past the end: the listing has {total:,} entries, so pass an offset below {total}."
+    end = min(offset + MAX_LIST_ENTRIES, total)
+    page_folders = folders[offset:end]
+    page_files = files[max(0, offset - len(folders)):max(0, end - len(folders))]
+    lines = [header]
+    if page_folders:
+        lines += ["Folders:", *page_folders]
+    if page_files:
+        lines += ["Files:", *page_files]
+    if offset or end < total:
+        footer = f"Showing {offset + 1:,} to {end:,} of {total:,}."
+        if end < total:
+            footer += f" Pass offset={end} for more, or {narrow} to narrow it."
+        lines += ["", footer]
+    return "\n".join(lines)
 
 
 def _named(label: str, source_ids, names: Dict[str, str]) -> str:
@@ -405,76 +488,131 @@ class InternalSearchTool(Tool):
         return screen(names) if callable(screen) and names else names
 
     def _execute_list_files(self, **kwargs) -> str:
-        path = kwargs.get("path", "")
-        dir_structure = self._get_directory_structure()
+        """List a folder of the sources' file tree, or find files and folders below it by name (D51).
 
+        Args:
+            **kwargs: ``path`` (the folder; the root when empty),
+                ``name_contains`` (words of the names, the D41 rule) and
+                ``offset`` (the entry to start from).
+
+        Returns:
+            str: One page of the listing, or why it could not be listed.
+        """
+        path = kwargs.get("path") or ""
+        try:
+            name = DocumentFilter.parse(name_contains=kwargs.get("name_contains")).name_contains
+            offset = _parse_offset(kwargs.get("offset"))
+        except ValueError as err:
+            return f"Error: {err}."
+
+        dir_structure = self._get_directory_structure()
         if not dir_structure:
             return "No file structure available for the current sources."
 
         # Navigate to the requested path
         current = dir_structure
+        parts: List[str] = []
         if path:
-            for part in path.strip("/").split("/"):
+            for part in str(path).strip("/").split("/"):
                 if not part:
                     continue
-                if isinstance(current, dict) and part in current:
+                if not _is_file(current) and part in current:
                     current = current[part]
+                    parts.append(part)
                 else:
                     return f"Path '{path}' not found in the file structure."
 
-        # Format the structure for the LLM
-        return self._format_structure(current, path or "/")
+        if name and not _is_file(current):
+            return self._format_matches(current, path or "/", parts, name, offset)
+        return self._format_structure(current, path or "/", offset)
 
-    def _format_structure(self, node: Dict, current_path: str) -> str:
-        if not isinstance(node, dict):
+    def _format_structure(self, node: Dict, current_path: str, offset: int = 0) -> str:
+        """One page of a folder's own subfolders and files, folders first, each sorted by name.
+
+        Args:
+            node: The folder's ``directory_structure`` node.
+            current_path: The folder as the caller named it.
+            offset: The entry to start from.
+
+        Returns:
+            str: The page; a file's node says it is a file.
+        """
+        if _is_file(node):
             return f"'{current_path}' is a file, not a directory."
 
-        lines = [f"File structure at '{current_path}':\n"]
-        folders = []
-        files = []
-
+        folders, files = [], []
         for name, value in sorted(node.items()):
-            if isinstance(value, dict):
-                # Check if it's a file metadata dict or a folder
-                if "type" in value or "size_bytes" in value or "token_count" in value:
-                    # It's a file with metadata
-                    size = value.get("token_count", "")
-                    ftype = value.get("type", "")
-                    info_parts = []
-                    if ftype:
-                        info_parts.append(ftype)
-                    if size:
-                        info_parts.append(f"{size} tokens")
-                    info = f" ({', '.join(info_parts)})" if info_parts else ""
-                    files.append(f"  {name}{info}")
-                else:
-                    # It's a folder
-                    count = self._count_files(value)
-                    folders.append(f"  {name}/ ({count} items)")
-            else:
-                files.append(f"  {name}")
+            (files if _is_file(value) else folders).append(self._entry_line(name, value))
+        return _listing_page(f"File structure at '{current_path}':\n", folders, files, offset, "name_contains")
 
-        if folders:
-            lines.append("Folders:")
-            lines.extend(folders)
-        if files:
-            lines.append("Files:")
-            lines.extend(files)
+    def _format_matches(self, node: Dict, current_path: str, parts: List[str], name: str, offset: int) -> str:
+        """One page of the files and folders below ``node`` whose names hold every word of ``name`` (D41).
+
+        An entry's names are its own and those of the folders between it and
+        ``node`` (not ``node``'s own path), each one a field of the match, so
+        two words may be in a folder's name and a file's. A folder that
+        matches is listed once, without its contents: everything below it
+        matches too, and one line for it keeps a large matching folder from
+        filling the page. Entries are listed by their full paths, folders
+        first, each sorted name by name along the path (the order a folder's
+        own listing uses, one level at a time).
+
+        Args:
+            node: The folder searched.
+            current_path: That folder as the caller named it.
+            parts: That folder's path from the root, one name per item.
+            name: The checked ``name_contains`` value.
+            offset: The entry to start from.
+
+        Returns:
+            str: The page, or that nothing has the name.
+        """
+        words = name_words(name)
+        folders, files = [], []
+        pending = [(node, ())]
+        while pending:
+            folder, trail = pending.pop()
+            for key, value in folder.items():
+                names = (*trail, key)
+                if name_has_words(words, *names):
+                    full_path = "/".join((*parts, *names))
+                    (files if _is_file(value) else folders).append((names, self._entry_line(full_path, value)))
+                elif not _is_file(value):
+                    pending.append((value, names))
         if not folders and not files:
-            lines.append("  (empty)")
+            return (
+                f"No file or folder under '{current_path}' has '{name}' in its name. "
+                "The search action's name_contains also looks in document titles."
+            )
+        header = (
+            f"Files and folders under '{current_path}' whose names contain '{name}' "
+            "(full paths; a matching folder is listed without its contents):\n"
+        )
+        return _listing_page(
+            header,
+            [line for _names, line in sorted(folders)],
+            [line for _names, line in sorted(files)],
+            offset,
+            "add words to name_contains",
+        )
 
-        return "\n".join(lines)
+    def _entry_line(self, label: str, value) -> str:
+        """A listing's line for one entry: ``label (type, N tokens)`` for a file, ``label/ (N items)`` for a folder."""
+        if not _is_file(value):
+            return f"  {label}/ ({self._count_files(value)} items)"
+        info_parts = []
+        if isinstance(value, dict):
+            if value.get("type", ""):
+                info_parts.append(value["type"])
+            if value.get("token_count", ""):
+                info_parts.append(f"{value['token_count']} tokens")
+        info = f" ({', '.join(info_parts)})" if info_parts else ""
+        return f"  {label}{info}"
 
     def _count_files(self, node: Dict) -> int:
         count = 0
         for value in node.values():
-            if isinstance(value, dict):
-                if "type" in value or "size_bytes" in value or "token_count" in value:
-                    count += 1
-                else:
-                    count += self._count_files(value)
-            else:
-                count += 1
+            count += 1 if _is_file(value) else self._count_files(value)
         return count
 
     action_contracts = {
@@ -483,7 +621,11 @@ class InternalSearchTool(Tool):
             read_only=True,
         ),
         "list_files": contract(
-            scalar("string", "The folder's subfolders and files, or why they could not be listed."),
+            scalar(
+                "string",
+                "The folder's subfolders and files (or those below it whose names match), at most "
+                f"{MAX_LIST_ENTRIES} per call, or why they could not be listed.",
+            ),
             read_only=True,
         ),
     }
@@ -516,26 +658,7 @@ class InternalSearchTool(Tool):
         has_structure = self.config.get("has_directory_structure", False)
         actions[0]["parameters"]["properties"].update(filter_parameters(has_structure))
         if has_structure:
-            actions.append(
-                {
-                    "name": "list_files",
-                    "description": (
-                        "Browse the file and folder structure of the knowledge base. "
-                        "Use this to see what files are available before searching. "
-                        "Optionally provide a path to browse a specific folder."
-                    ),
-                    "parameters": {
-                        "properties": {
-                            "path": {
-                                "type": "string",
-                                "description": "Optional: folder path to browse. Leave empty for root.",
-                                "filled_by_llm": True,
-                                "required": False,
-                            }
-                        }
-                    },
-                }
-            )
+            actions.append(list_files_action())
 
         return actions
 
@@ -614,6 +737,57 @@ def filter_parameters(has_directory_structure: bool) -> Dict[str, Dict]:
     return params
 
 
+def list_files_action() -> Dict:
+    """The ``list_files`` action (D51), offered only for sources with a file tree.
+
+    One definition for the tool's own metadata and for the synthetic
+    ``tools_dict`` entry, as :func:`filter_parameters` is for search.
+
+    Returns:
+        dict: The action's name, description and parameter schema.
+    """
+    return {
+        "name": "list_files",
+        "description": (
+            "Browse the file and folder structure of the knowledge base. "
+            "Use this to see what files are available before searching. "
+            "Optionally provide a path to browse a specific folder, or name_contains to find files and "
+            f"folders by name in it and every folder below it. Lists at most {MAX_LIST_ENTRIES} entries per "
+            "call; use offset for the rest."
+        ),
+        "parameters": {
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Optional: folder path to browse. Leave empty for root.",
+                    "filled_by_llm": True,
+                    "required": False,
+                },
+                "name_contains": {
+                    "type": "string",
+                    "description": (
+                        "Optional: list only the files and folders, in this folder and every folder below it, "
+                        "whose names contain these words (every word, in any order, in the file's name or the "
+                        "names of the folders above it; case and separators such as - _ . are ignored). Lists "
+                        "full paths; a matching folder is listed without its contents."
+                    ),
+                    "filled_by_llm": True,
+                    "required": False,
+                },
+                "offset": {
+                    "type": "integer",
+                    "description": (
+                        f"Optional: the entry to start from, for a listing longer than {MAX_LIST_ENTRIES} entries; "
+                        "a cut listing ends with the offset to pass next. Leave empty to start at the first."
+                    ),
+                    "filled_by_llm": True,
+                    "required": False,
+                },
+            }
+        },
+    }
+
+
 def build_internal_tool_entry(has_directory_structure: bool = False) -> Dict:
     """Build the tools_dict entry for InternalSearchTool.
 
@@ -647,27 +821,7 @@ def build_internal_tool_entry(has_directory_structure: bool = False) -> Dict:
 
     search_params["properties"].update(filter_parameters(has_directory_structure))
     if has_directory_structure:
-        actions.append(
-            {
-                "name": "list_files",
-                "description": (
-                    "Browse the file and folder structure of the knowledge base. "
-                    "Use this to see what files are available before searching. "
-                    "Optionally provide a path to browse a specific folder."
-                ),
-                "active": True,
-                "parameters": {
-                    "properties": {
-                        "path": {
-                            "type": "string",
-                            "description": "Optional: folder path to browse. Leave empty for root.",
-                            "filled_by_llm": True,
-                            "required": False,
-                        }
-                    }
-                },
-            }
-        )
+        actions.append({**list_files_action(), "active": True})
 
     return {"name": "internal_search", "actions": actions}
 

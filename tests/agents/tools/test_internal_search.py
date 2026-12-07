@@ -491,6 +491,194 @@ class TestInternalSearchToolListFiles:
         assert "file.txt" in result
 
 
+def _tree_tool(structure):
+    """A tool whose sources have ``structure`` as their file tree."""
+    tool = InternalSearchTool({"source": {}})
+    tool._dir_structure_loaded = True
+    tool._directory_structure = structure
+    return tool
+
+
+def _entries(result):
+    """The entry lines of a listing, in order (the indented lines)."""
+    return [line.strip() for line in result.splitlines() if line.startswith("  ")]
+
+
+_MANUALS = {
+    "manuals": {
+        "X1241241": {"setup.md": {"type": "md", "token_count": 12}},
+        "Y5": {"setup.md": {"type": "md"}},
+        "KD-4410-B.pdf": {"type": "pdf"},
+        "X1241241 Overview.pdf": {"type": "pdf"},
+    },
+    "general": {"warranty.md": {"type": "md"}},
+}
+
+
+@pytest.mark.unit
+class TestListFilesByName:
+    """``list_files`` with ``name_contains`` (D51, the D41 rule over file and folder names)."""
+
+    def test_a_file_name_matches_with_its_full_path(self):
+        result = _tree_tool(_MANUALS).execute_action("list_files", name_contains="KD-4410-B")
+        assert _entries(result) == ["manuals/KD-4410-B.pdf (pdf)"]
+
+    def test_a_folder_name_lists_the_folder_once_not_its_contents(self):
+        result = _tree_tool(_MANUALS).execute_action("list_files", name_contains="X1241241")
+        assert _entries(result) == ["manuals/X1241241/ (1 items)", "manuals/X1241241 Overview.pdf (pdf)"]
+        assert result.index("Folders:") < result.index("Files:")
+
+    def test_searches_the_subfolders_of_path(self):
+        structure = {"a": {"b": {"c": {"X1241241.md": {"type": "md"}}}}, "X1241241.txt": {"type": "txt"}}
+        result = _tree_tool(structure).execute_action("list_files", path="a", name_contains="x1241241")
+        assert _entries(result) == ["a/b/c/X1241241.md (md)"]
+
+    def test_the_folder_searched_is_not_part_of_the_name(self):
+        result = _tree_tool(_MANUALS).execute_action("list_files", path="manuals", name_contains="manuals")
+        assert result.startswith("No file or folder under 'manuals'")
+
+    @pytest.mark.parametrize(
+        "value, name",
+        [("X-1241241", "X1241241.md"), ("X1241241", "X-1241241.md"), ("x_1241241", "X 1241241.md")],
+    )
+    def test_separators_and_case_are_ignored(self, value, name):
+        result = _tree_tool({"docs": {name: {"type": "md"}}}).execute_action("list_files", name_contains=value)
+        assert _entries(result) == [f"docs/{name} (md)"]
+
+    def test_two_words_in_any_order_across_folder_and_file(self):
+        tool = _tree_tool(_MANUALS)
+        result = tool.execute_action("list_files", name_contains="setup X1241241")
+        assert _entries(result) == ["manuals/X1241241/setup.md (md, 12 tokens)"]
+        assert tool.execute_action("list_files", name_contains="setup Z9").startswith("No file or folder")
+
+    def test_no_match_names_the_value_and_the_folder(self):
+        tool = _tree_tool(_MANUALS)
+        assert tool.execute_action("list_files", path="manuals", name_contains=" Z9 ") == (
+            "No file or folder under 'manuals' has 'Z9' in its name. "
+            "The search action's name_contains also looks in document titles."
+        )
+        assert tool.execute_action("list_files", name_contains="Z9").startswith("No file or folder under '/' ")
+
+    @pytest.mark.parametrize(
+        "value, message",
+        [
+            ("--", "Error: name_contains needs a letter or a digit."),
+            (" ".join(f"w{n}" for n in range(9)), "Error: name_contains may have at most 8 words."),
+            ("x" * 201, "Error: name_contains may be at most 200 characters."),
+            (42, "Error: name_contains must be text."),
+        ],
+    )
+    def test_an_invalid_name_is_an_error(self, value, message):
+        assert _tree_tool(_MANUALS).execute_action("list_files", name_contains=value) == message
+
+    def test_a_blank_name_lists_the_folder(self):
+        tool = _tree_tool(_MANUALS)
+        assert tool.execute_action("list_files", name_contains="  ") == tool.execute_action("list_files")
+
+    def test_a_long_match_list_is_paged(self):
+        structure = {"docs": {f"X1-{n:04d}.md": {"type": "md"} for n in range(250)}}
+        result = _tree_tool(structure).execute_action("list_files", name_contains="X1")
+        assert len(_entries(result)) == 200
+        assert result.endswith(
+            "Showing 1 to 200 of 250. Pass offset=200 for more, or add words to name_contains to narrow it."
+        )
+
+
+def _big_tree(folders=12, files=4300):
+    """A folder of ``folders`` subfolders and ``files`` files, keys in no order."""
+    tree = {f"file-{n:05d}.md": {"type": "md"} for n in reversed(range(files))}
+    tree.update({f"dir-{n:03d}": {"a.md": {"type": "md"}} for n in range(folders)})
+    return tree
+
+
+@pytest.mark.unit
+class TestListFilesPaging:
+    """At most ``MAX_LIST_ENTRIES`` entries per call, ``offset`` for the rest (D51)."""
+
+    def test_a_short_listing_is_unchanged(self):
+        result = _tree_tool({"src": {"main.py": {"type": "py"}}, "README.md": {"type": "md", "token_count": 100}})
+        assert result.execute_action("list_files") == (
+            "File structure at '/':\n\nFolders:\n  src/ (1 items)\nFiles:\n  README.md (md, 100 tokens)"
+        )
+
+    def test_a_long_listing_is_cut_at_200_with_the_footer(self):
+        from docsgpt.agents.tools.internal_search import MAX_LIST_ENTRIES
+
+        assert MAX_LIST_ENTRIES == 200
+        result = _tree_tool(_big_tree()).execute_action("list_files")
+        entries = _entries(result)
+        assert len(entries) == 200
+        assert entries[:12] == [f"dir-{n:03d}/ (1 items)" for n in range(12)]
+        assert entries[12] == "file-00000.md (md)"
+        assert result.endswith(
+            "\n\nShowing 1 to 200 of 4,312. Pass offset=200 for more, or name_contains to narrow it."
+        )
+
+    def test_offset_pages_through_without_gaps_or_repeats(self):
+        tool = _tree_tool(_big_tree())
+        seen, offset = [], 0
+        while True:
+            result = tool.execute_action("list_files", offset=offset)
+            seen += _entries(result)
+            if "Pass offset=" not in result:
+                break
+            offset = int(result.rsplit("Pass offset=", 1)[1].split()[0])
+        assert len(seen) == len(set(seen)) == 4312
+        assert seen[:12] == [f"dir-{n:03d}/ (1 items)" for n in range(12)]
+        assert seen[12:] == [f"file-{n:05d}.md (md)" for n in range(4300)]
+        assert result.endswith("Showing 4,201 to 4,312 of 4,312.")
+
+    def test_a_page_keeps_the_section_headings(self):
+        result = _tree_tool(_big_tree(folders=210, files=5)).execute_action("list_files", offset=200)
+        assert "Folders:\n  dir-200/" in result
+        assert "Files:\n  file-00000.md" in result
+        assert result.endswith("Showing 201 to 215 of 215.")
+
+    @pytest.mark.parametrize("offset", [4312, 10_000])
+    def test_an_offset_past_the_end_says_so(self, offset):
+        result = _tree_tool(_big_tree()).execute_action("list_files", offset=offset)
+        assert result == (
+            f"offset={offset} is past the end: the listing has 4,312 entries, so pass an offset below 4312."
+        )
+
+    def test_an_offset_in_an_empty_folder_lists_it_empty(self):
+        result = _tree_tool({"empty": {}}).execute_action("list_files", path="empty", offset=5)
+        assert result == "File structure at 'empty':\n\n  (empty)"
+
+    @pytest.mark.parametrize("offset", ["200", 200.0])
+    def test_an_offset_given_as_text_or_a_whole_float_is_read(self, offset):
+        result = _tree_tool(_big_tree()).execute_action("list_files", offset=offset)
+        assert _entries(result)[0] == "file-00188.md (md)"
+
+    @pytest.mark.parametrize("offset", [-1, "abc", 1.5, True, "-3", [1]])
+    def test_a_bad_offset_is_an_error(self, offset):
+        result = _tree_tool(_big_tree()).execute_action("list_files", offset=offset)
+        assert result == "Error: offset must be a whole number, 0 or more."
+
+    @pytest.mark.parametrize("offset", [None, ""])
+    def test_no_offset_starts_at_the_first(self, offset):
+        tool = _tree_tool(_big_tree())
+        assert tool.execute_action("list_files", offset=offset) == tool.execute_action("list_files")
+
+    def test_a_file_metadata_path_is_a_file(self):
+        result = _tree_tool({"docs": {"readme.md": {"type": "md"}}}).execute_action("list_files", path="docs/readme.md")
+        assert result == "'docs/readme.md' is a file, not a directory."
+
+
+@pytest.mark.unit
+class TestListFilesSchema:
+    def test_the_tool_and_the_tools_dict_entry_offer_the_same_action(self):
+        tool = InternalSearchTool({"source": {}, "has_directory_structure": True})
+        from_tool = next(a for a in tool.get_actions_metadata() if a["name"] == "list_files")
+        from_entry = next(a for a in build_internal_tool_entry(True)["actions"] if a["name"] == "list_files")
+        assert from_entry.pop("active") is True
+        assert from_entry == from_tool
+        properties = from_tool["parameters"]["properties"]
+        assert list(properties) == ["path", "name_contains", "offset"]
+        assert properties["offset"]["type"] == "integer"
+        assert all(param["required"] is False for param in properties.values())
+
+
 # =====================================================================
 # Count Files Helper
 # =====================================================================
