@@ -508,22 +508,30 @@ class GraphStore:
         their identity under the new key and stay unique. The old name-only
         key is dropped after the new one exists. Each step looks before it
         locks, so a database already moved costs a few catalog reads.
+
+        The backfill is one pass over the table however many types it holds
+        (they are free-form model output): each distinct type's key is folded
+        here and the whole map goes in as one parameter, which every row looks
+        its type up in. It runs at boot, under the table's exclusive lock, and
+        only while the column still takes NULL: a moved table is not scanned.
         """
         _add_missing_columns(cursor, "graph_nodes", {"type_key": "TEXT"})
-        cursor.execute("SELECT DISTINCT type FROM graph_nodes WHERE type_key IS NULL;")
-        for (raw_type,) in cursor.fetchall() or []:
-            cursor.execute(
-                "UPDATE graph_nodes SET type_key = %s WHERE type_key IS NULL AND type IS NOT DISTINCT FROM %s;",
-                (graph_type_key(raw_type), raw_type),
-            )
         cursor.execute(
             "SELECT is_nullable FROM information_schema.columns "
             "WHERE table_schema = current_schema() AND table_name = 'graph_nodes' AND column_name = 'type_key';"
         )
         row = cursor.fetchone()
         if row is not None and row[0] == "YES":
+            cursor.execute("SELECT DISTINCT type FROM graph_nodes WHERE type_key IS NULL;")
+            # NULL and "" both fold to "", so a NULL type looks itself up as "".
+            keys = {raw_type or "": graph_type_key(raw_type) for (raw_type,) in cursor.fetchall() or []}
+            if keys:
+                cursor.execute(
+                    "UPDATE graph_nodes SET type_key = COALESCE(%s::jsonb ->> COALESCE(type, ''), '') "
+                    "WHERE type_key IS NULL;",
+                    (Jsonb(keys),),
+                )
             cursor.execute("ALTER TABLE graph_nodes ALTER COLUMN type_key SET DEFAULT '';")
-            cursor.execute("UPDATE graph_nodes SET type_key = '' WHERE type_key IS NULL;")
             cursor.execute("ALTER TABLE graph_nodes ALTER COLUMN type_key SET NOT NULL;")
         cursor.execute(
             sql.SQL(
