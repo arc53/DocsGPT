@@ -1190,6 +1190,31 @@ def _metadata_edit(metadata: Any) -> Optional[Dict[str, Any]]:
     return edit
 
 
+def _touch_document_indexed_at(doc: dict, metadata: dict) -> None:
+    """Move the ``indexed_at`` of the document an edited chunk belongs to, once its new text is stored.
+
+    The citation reader says a passage whose text changed "changed after this
+    answer"; its document's "Indexed" date then says so too. Only an edit of
+    the text: a title edit leaves what the index holds as it was. A chunk
+    without a document of this source changes no row. Best effort: the chunk
+    is updated either way.
+
+    Args:
+        doc: The source row.
+        metadata: The edited chunk's metadata.
+    """
+    doc_id = document_id_of(metadata)
+    if not doc_id:
+        return
+    try:
+        with db_session() as conn:
+            SourceDocumentsRepository(conn).touch_indexed_at(str(doc["id"]), doc_id)
+    except Exception as err:  # noqa: BLE001 - the chunk is updated
+        current_app.logger.warning(
+            f"Could not record when document {doc_id} of source {doc.get('id')} was edited: {err}"
+        )
+
+
 def _update_chunk(
     doc: dict, chunk_id: str, text: Optional[str], metadata: Optional[dict], actor_id: Optional[str] = None,
 ):
@@ -1264,6 +1289,7 @@ def _update_chunk(
                 )
         if text_changed:
             _adjust_counts(doc, text_added=new_text, text_removed=existing_chunk.get("text") or "")
+            _touch_document_indexed_at(doc, new_metadata)
         if new_chunk_id != chunk_id:
             _remap_graph_chunk(doc, chunk_id, new_chunk_id)
         if text_changed:

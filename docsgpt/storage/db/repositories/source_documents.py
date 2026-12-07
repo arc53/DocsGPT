@@ -265,6 +265,29 @@ class SourceDocumentsRepository:
         params = {"source_id": str(uuid.UUID(str(source_id))), "rows": _rows_json(source_id, records)}
         return self._conn.exec_driver_sql(_RELOCATE_SQL, params).rowcount
 
+    def touch_indexed_at(self, source_id: Any, doc_id: Any) -> int:
+        """Set a document's ``indexed_at`` to now: its text in the index was changed by hand (the chunk API).
+
+        Nothing else of the row changes: its hash stays the upstream content's,
+        so the next sync still tells a new revision by it.
+
+        Args:
+            source_id: The source.
+            doc_id: The document; anything but a UUID, or a document of another source, matches nothing.
+
+        Returns:
+            How many rows were written.
+        """
+        if not looks_like_uuid(doc_id):
+            return 0
+        return self._conn.execute(
+            text(
+                "UPDATE source_documents SET indexed_at = now() "
+                "WHERE id = CAST(:id AS uuid) AND source_id = CAST(:source_id AS uuid)"
+            ),
+            {"id": str(doc_id), "source_id": str(source_id)},
+        ).rowcount
+
     def record_fetch_failures(self, source_id: Any, failing: Mapping[str, Tuple[int, str, Any]]) -> int:
         """Write each failing document's failed syncs in a row and clear the rest (D1).
 

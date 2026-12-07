@@ -67,3 +67,28 @@ class TestWritesThatIndexNothing:
 
         assert _indexed_at(repo, source, "a.md") == WHEN
         assert _indexed_at(repo, source, "b.md") > WHEN
+
+
+@pytest.mark.unit
+class TestTouchIndexed:
+    """Finding 17: a chunk's text edited through the chunk API is its document's text indexed again."""
+
+    def test_it_moves_the_documents_date_to_now(self, repo, source, pg_conn):
+        repo.upsert(source["id"], [DocumentRecord(doc_key="a.md", content_hash="h1")])
+        pg_conn.execute(text("UPDATE source_documents SET indexed_at = :t"), {"t": WHEN})
+        row = repo.get_by_key(source["id"], "a.md")
+
+        assert repo.touch_indexed_at(source["id"], row["id"]) == 1
+
+        after = repo.get_by_key(source["id"], "a.md")
+        assert _indexed_at(repo, source) > WHEN and after["content_hash"] == "h1"
+
+    def test_it_reads_no_other_sources_row(self, repo, source, pg_conn):
+        other = SourcesRepository(pg_conn).create(f"other-{secrets.token_hex(4)}", user_id="u")
+        repo.upsert(other["id"], [DocumentRecord(doc_key="a.md")])
+        pg_conn.execute(text("UPDATE source_documents SET indexed_at = :t"), {"t": WHEN})
+        row = repo.get_by_key(other["id"], "a.md")
+
+        assert repo.touch_indexed_at(source["id"], row["id"]) == 0
+        assert repo.touch_indexed_at(source["id"], "not-a-uuid") == 0
+        assert _indexed_at(repo, other) == WHEN
