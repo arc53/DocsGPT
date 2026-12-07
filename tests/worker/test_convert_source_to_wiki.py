@@ -1195,3 +1195,32 @@ class TestConversionProvenance:
         assert pg_conn.execute(
             text("SELECT count(*) FROM auth_events WHERE event LIKE 'source.wiki_page_%'")
         ).scalar() == 0
+
+    def test_each_page_of_a_split_document_lists_its_origin_and_takes_a_free_path(
+        self, pg_conn, patch_worker_db, task_self, monkeypatch
+    ):
+        # Two documents at one path get a page each, and the one split over the cap takes a path neither has.
+        from docsgpt import worker
+
+        monkeypatch.setattr(worker, "WIKI_COPY_PAGE_MAX_BYTES", 40)
+        source_id = _seed_source(pg_conn)
+        _patch_store(monkeypatch, [
+            _chunk("first part of site a.", source="https://a.example/docs/setup", file_path="docs/setup.md",
+                   chunk_index=0),
+            _chunk("second part of site a.", source="https://a.example/docs/setup", file_path="docs/setup.md",
+                   chunk_index=1),
+            _chunk("site b.", source="https://b.example/docs/setup", file_path="docs/setup.md"),
+        ])
+        _patch_reembed(monkeypatch)
+
+        result = worker.convert_source_to_wiki_worker(task_self, source_id, "alice", actor_id="alice")
+
+        pages = _pages(pg_conn, result)
+        assert set(pages) == {"/docs/setup.md", "/docs/setup-2.md", "/docs/setup-3.md"}
+        site_a = sorted(
+            (page for page in pages.values() if page["origin_documents"][0]["url"] == "https://a.example/docs/setup"),
+            key=lambda page: page["title"],
+        )
+        assert [page["content"] for page in site_a] == ["first part of site a.", "second part of site a."]
+        assert [page["title"] for page in site_a] == ["setup.md", "setup.md (2)"]
+        assert all(page["updated_via"] == "conversion" for page in pages.values())
