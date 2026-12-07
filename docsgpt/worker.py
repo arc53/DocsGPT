@@ -3562,7 +3562,8 @@ def _kept_on_rebuild(
 
     Those whose fetch failed (with why), those the load left out because OCR
     was refused, and those found unchanged upstream without being fetched.
-    A load of nothing that reports no failure nor any page gone keeps them all.
+    A load of nothing that reports no failure, nor any page gone, nor a
+    listing read whole (GitHub, S3: ``listing_complete``), keeps them all.
 
     Args:
         remote_loader: The loader, after its load.
@@ -3578,7 +3579,10 @@ def _kept_on_rebuild(
     refused = getattr(remote_loader, "ocr_refused", None)
     refused = set(refused) if isinstance(refused, dict) else set()
     unfetched = _fetch_failed_paths(remote_loader, indexed, tree)
-    if not loaded and not unfetched and indexed and not getattr(remote_loader, "gone", None) and not not_modified:
+    if (
+        not loaded and not unfetched and indexed and not getattr(remote_loader, "gone", None) and not not_modified
+        and getattr(remote_loader, "listing_complete", False) is not True
+    ):
         unfetched = {path: "The load returned nothing" for path in indexed if path not in refused}
     keep: Dict[str, Optional[str]] = {path: None for path in (refused | set(not_modified)) & indexed}
     keep.update(unfetched)

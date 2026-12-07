@@ -3275,6 +3275,31 @@ class TestRemoteIncrementalSync:
         assert (result["files_removed"], result.get("files_failed")) == (4, None)
         assert remote.store.by_source() == {}
 
+    @staticmethod
+    def _two_file_tree() -> Dict[str, Any]:
+        return {"guide": {
+            "a.md": {"type": "md", "size_bytes": 1}, "b.md": {"type": "md", "size_bytes": 1},
+        }}
+
+    def test_a_rebuild_from_a_load_of_nothing_keeps_every_file(self):
+        out = worker._kept_on_rebuild(FakeRemoteLoader({}), self._two_file_tree(), [])
+
+        assert set(out) == {"guide/a.md", "guide/b.md"}
+
+    def test_a_rebuild_from_a_complete_listing_of_nothing_keeps_no_file(self):
+        # The full rebuild takes the same proof as a file-by-file sync: a listing read whole.
+        loader = FakeRemoteLoader({})
+        loader.listing_complete = True
+
+        assert worker._kept_on_rebuild(loader, self._two_file_tree(), []) == {}
+
+    def test_a_rebuild_from_a_complete_listing_still_keeps_a_file_whose_fetch_failed(self):
+        loader = FakeRemoteLoader({})
+        loader.listing_complete = True
+        loader.fetch_failed = {"guide/a.md": "503 Server Error"}
+
+        assert worker._kept_on_rebuild(loader, self._two_file_tree(), []) == {"guide/a.md": "503 Server Error"}
+
     def test_a_pending_page_whose_fetch_fails_keeps_its_chunks_and_no_hash(self, remote):
         remote.sync()
         remote.sync()
