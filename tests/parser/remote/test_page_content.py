@@ -838,6 +838,12 @@ class TestPageFacts:
         assert "origin_modified_at" not in doc.extra_info
         assert "origin_created_at" not in doc.extra_info and "author" not in doc.extra_info
 
+    def test_a_date_out_of_range_in_utc_is_no_date_and_the_page_loads(self):
+        """A "no date" placeholder such as ``0001-01-01T00:00:00+01:00`` has no UTC time a datetime holds."""
+        head = "<meta property='article:published_time' content='0001-01-01T00:00:00+01:00'>"
+        doc = page_document(_page(f"<main>{ARTICLE}</main>", head=head).encode(), "text/html", URL)
+        assert doc.text and "origin_created_at" not in doc.extra_info
+
     def test_an_author_given_as_an_address_is_no_name_and_a_non_web_canonical_is_dropped(self):
         head = (
             "<meta property='article:author' content='https://social.example/ada'>"

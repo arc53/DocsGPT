@@ -297,7 +297,9 @@ def upstream_time(value: Any) -> Optional[datetime.datetime]:
     and seconds since the epoch.
 
     Returns:
-        The time, or ``None`` for anything else (a boolean, an unreadable string).
+        The time, or ``None`` for anything else (a boolean, an unreadable
+        string, a date with no UTC time a datetime can hold, such as
+        ``0001-01-01T00:00:00+01:00``).
     """
     from email.utils import parsedate_to_datetime
 
@@ -322,7 +324,10 @@ def upstream_time(value: Any) -> Optional[datetime.datetime]:
         return None
     if when.tzinfo is None:
         when = when.replace(tzinfo=datetime.timezone.utc)
-    return when.astimezone(datetime.timezone.utc)
+    try:
+        return when.astimezone(datetime.timezone.utc)
+    except OverflowError:
+        return None
 
 
 def _clean_origin(value: Any) -> Any:

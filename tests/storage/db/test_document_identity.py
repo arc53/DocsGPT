@@ -1,5 +1,6 @@
 """The document-identity contract: derived ids, a key per origin, the fields every chunk carries."""
 
+import datetime
 import uuid
 from types import SimpleNamespace
 
@@ -256,6 +257,17 @@ class TestDocumentFacts:
 
     def test_a_boolean_or_an_out_of_range_number_is_no_date(self):
         assert ident.document_facts(origin_modified_at=True, origin_created_at=10 ** 20) == {}
+
+    @pytest.mark.parametrize("value", [
+        # .NET's DateTime.MinValue with a positive offset, and its far end with a negative one:
+        # both parse, but neither has a UTC time a datetime can hold.
+        "0001-01-01T00:00:00+01:00",
+        "9999-12-31T23:30:00-05:00",
+        datetime.datetime(1, 1, 1, tzinfo=datetime.timezone(datetime.timedelta(hours=1))),
+    ])
+    def test_a_date_out_of_range_in_utc_is_no_date(self, value):
+        assert ident.upstream_time(value) is None
+        assert ident.document_facts(origin_modified_at=value) == {}
 
     def test_a_record_takes_the_facts_from_its_first_chunk(self):
         meta = ident.stamp_chunk_metadata({}, SOURCE, "a.md", path="a.md", filename="a.md", title="A")
