@@ -92,6 +92,8 @@ from docsgpt.workspaces.principal import is_principal_id
 
 
 WIKI_INDEX_PATH = "/index.md"
+# Longest wiki page title a page save takes, in characters: the title is copied into every chunk of the page.
+MAX_WIKI_TITLE_CHARS = 512
 
 # Longest graph-node search term forwarded to the store; longer input is truncated.
 _GRAPH_SEARCH_MAX_LEN = 200
@@ -1856,7 +1858,7 @@ _wiki_page_edit_model = sources_ns.model(
     {
         "path": fields.String(required=True, description="Page path"),
         "content": fields.String(required=True, description="Markdown content"),
-        "title": fields.String(description="Page title; omitted keeps the page's current title"),
+        "title": fields.String(description="Page title (512 characters at most); omitted keeps the current title"),
         "expected_version": fields.Integer(
             description="Optimistic-lock version from the last read; 0 creates the page only"
         ),
@@ -2084,6 +2086,9 @@ class WikiPage(Resource):
         title = data.get("title")
         if title is not None and not isinstance(title, str):
             return make_response(jsonify({"success": False, "message": "title must be text"}), 400)
+        if title is not None and len(title) > MAX_WIKI_TITLE_CHARS:
+            message = f"Title too long: {len(title)} characters exceeds the {MAX_WIKI_TITLE_CHARS} character limit."
+            return make_response(jsonify({"success": False, "message": message}), 400)
         expected_version = data.get("expected_version")
         # 0 is create-only: the editor's save of a page deleted since it was read.
         if expected_version is not None and (

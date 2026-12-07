@@ -896,6 +896,28 @@ class TestWikiPageEdit:
 
         assert response.status_code == 400
 
+    def test_a_title_over_the_cap_is_400(self, app, pg_conn):
+        # The title is copied into every chunk of the page.
+        from docsgpt.api.user.sources.routes import MAX_WIKI_TITLE_CHARS
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        user = "u-edit-title-long"
+        sid = str(SourcesRepository(pg_conn).create("wiki", user_id=user, type="wiki", config={"kind": "wiki"})["id"])
+
+        response = self._put(
+            app, pg_conn, sid, user, {"path": "/t.md", "content": "x", "title": "t" * (MAX_WIKI_TITLE_CHARS + 1)},
+        )
+
+        assert response.status_code == 400
+        assert str(MAX_WIKI_TITLE_CHARS) in response.json["message"]
+        assert WikiPagesRepository(pg_conn).get_by_path(sid, "/t.md") is None
+
+        response = self._put(
+            app, pg_conn, sid, user, {"path": "/t.md", "content": "x", "title": "é" * MAX_WIKI_TITLE_CHARS},
+        )
+        assert response.status_code == 200
+
     def test_traversal_path_returns_400(self, app, pg_conn):
         from docsgpt.api.user.sources.routes import WikiPage
         from docsgpt.storage.db.repositories.sources import SourcesRepository
