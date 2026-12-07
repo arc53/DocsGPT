@@ -513,7 +513,7 @@ def filter_parameters(has_directory_structure: bool) -> Dict[str, Dict]:
 def build_internal_tool_entry(has_directory_structure: bool = False) -> Dict:
     """Build the tools_dict entry for InternalSearchTool.
 
-    Dynamically includes list_files and path_filter based on
+    Dynamically includes list_files and path_prefix based on
     whether the sources have directory structure.
     """
     search_params = {
