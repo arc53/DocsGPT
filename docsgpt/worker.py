@@ -10334,6 +10334,18 @@ def _join_chunk_texts(texts: list[str]) -> str:
     characters between consecutive chunks is removed (the common
     ``chunk_overlap`` case); shorter, possibly legitimate repeats are kept.
     """
+    return "\n\n".join(_trimmed_chunk_texts(texts))
+
+
+def _trimmed_chunk_texts(texts: list[str]) -> list[str]:
+    """Chunk texts with the overlap each shares with the one before it trimmed (``_join_chunk_texts``).
+
+    Args:
+        texts: The chunk texts, in page order.
+
+    Returns:
+        The trimmed texts, empty ones left out.
+    """
     parts: list[str] = []
     for text in texts:
         if parts:
@@ -10348,7 +10360,78 @@ def _join_chunk_texts(texts: list[str]) -> str:
                 text = text[overlap:]
         if text:
             parts.append(text)
-    return "\n\n".join(parts)
+    return parts
+
+
+#: The most UTF-8 bytes a page a conversion writes holds: nine tenths of the
+#: save cap (``MAX_WIKI_PAGE_BYTES``, 1,000,000), so a split page can still be
+#: edited and saved.
+WIKI_COPY_PAGE_MAX_BYTES = 900_000
+
+
+def _cut_text(text: str, limit: int) -> list[str]:
+    """Cut a text into pieces of at most ``limit`` UTF-8 bytes, joined back by ``""``.
+
+    A piece ends after a line break when one falls in the second half of
+    the room it has, else at the last whole character that fits.
+
+    Args:
+        text: The text.
+        limit: The most bytes a piece may hold (at least 4).
+
+    Returns:
+        The pieces, in order; ``[text]`` when it fits.
+    """
+    data = text.encode("utf-8")
+    if len(data) <= limit:
+        return [text]
+    pieces: list[str] = []
+    start = 0
+    while len(data) - start > limit:
+        cut = start + limit
+        # Never inside a character: a UTF-8 continuation byte is 10xxxxxx.
+        while cut > start and (data[cut] & 0xC0) == 0x80:
+            cut -= 1
+        newline = data.rfind(b"\n", start, cut)
+        if newline >= start + limit // 2:
+            cut = newline + 1
+        pieces.append(data[start:cut].decode("utf-8"))
+        start = cut
+    pieces.append(data[start:].decode("utf-8"))
+    return pieces
+
+
+def _wiki_copy_page_contents(parts: list[str], limit: int) -> list[str]:
+    """Pack a page's chunk texts into pages of at most ``limit`` UTF-8 bytes.
+
+    Chunks are joined by a blank line as on one page (``_join_chunk_texts``)
+    and a page ends between two chunks, so the pages joined by a blank line
+    are the one page's text. Only a chunk too big for a page by itself is cut
+    (``_cut_text``), and its pieces join back with nothing between them.
+
+    Args:
+        parts: The trimmed chunk texts, in page order (``_trimmed_chunk_texts``).
+        limit: The most bytes a page may hold.
+
+    Returns:
+        The pages' contents, in order; one when everything fits.
+    """
+    pages: list[str] = []
+    current: list[str] = []
+    size = 0
+    for part in parts:
+        for index, piece in enumerate(_cut_text(part, limit)):
+            separator = "\n\n" if current and index == 0 else ""
+            grown = size + len(separator) + len(piece.encode("utf-8"))
+            if current and grown > limit:
+                pages.append("".join(current))
+                current, separator = [], ""
+                grown = len(piece.encode("utf-8"))
+            current.append(separator + piece)
+            size = grown
+    if current or not pages:
+        pages.append("".join(current))
+    return pages
 
 
 #: Appended to a source's name for the wiki a conversion copies it into.
@@ -10522,8 +10605,11 @@ def _convert_source_to_wiki(
                 copied_from=source_id,
                 **({"owner": user} if author and author != user else {}),
             )
+            # Every page's own path first: a split page must not take one and be overwritten by it.
+            page_paths = {rel_path: _wiki_page_path_from_rel(rel_path) for rel_path in grouped}
+            taken = set(page_paths.values())
             for rel_path in sorted(grouped):
-                page_path = _wiki_page_path_from_rel(rel_path)
+                page_path = page_paths[rel_path]
                 entries = grouped[rel_path]
                 if any(hint is not None for hint, _ in entries):
                     entries = sorted(
@@ -10534,20 +10620,27 @@ def _convert_source_to_wiki(
                         ),
                     )
                     entries = [entry for _, entry in entries]
-                content = _join_chunk_texts([text for _, text in entries])
                 title = _get_display_name(file_name_map, rel_path) or os.path.basename(
                     rel_path
                 )
-                created_pages.append(
-                    repo.upsert(
-                        copy_id,
-                        page_path,
-                        content,
-                        title=title,
-                        updated_by=author,
-                        updated_via="agent",
-                    )
+                # A page over the save cap could never be saved again: it goes
+                # on as page-2.md, page-3.md, ..., split between chunks.
+                contents = _wiki_copy_page_contents(
+                    _trimmed_chunk_texts([text for _, text in entries]), WIKI_COPY_PAGE_MAX_BYTES,
                 )
+                for number, content in enumerate(contents, start=1):
+                    path = page_path if number == 1 else _unique_page_path(page_path, taken)
+                    taken.add(path)
+                    created_pages.append(
+                        repo.upsert(
+                            copy_id,
+                            path,
+                            content,
+                            title=title if number == 1 else f"{title} ({number})",
+                            updated_by=author,
+                            updated_via="agent",
+                        )
+                    )
             rebuild_wiki_directory_structure(conn, copy_id, user)
 
     return _queue_wiki_copy_pages(copy_id, user, created_pages, kept_pages, skipped)
