@@ -860,6 +860,44 @@ class TestGetObjectContentAdditional:
         result = s3_loader.get_object_content("bucket", "file.txt")
         assert result is None
 
+    @pytest.mark.parametrize("code, status", [("SlowDown", 503), ("InternalError", 500), ("AccessDenied", 403)])
+    def test_an_object_that_fails_to_download_is_reported_not_dropped(self, s3_loader, code, status):
+        # Throttling or a 5xx is not a deleted object: a sync keeps what the file has indexed.
+        s3_loader.s3_client = MagicMock()
+        s3_loader.s3_client.get_object.side_effect = ClientError(
+            {"Error": {"Code": code, "Message": "Please reduce your request rate."},
+             "ResponseMetadata": {"HTTPStatusCode": status}},
+            "GetObject",
+        )
+
+        assert s3_loader.get_object_content("bucket", "docs/file.txt") is None
+        assert list(s3_loader.fetch_failed) == ["docs/file.txt"]
+        assert code in s3_loader.fetch_failed["docs/file.txt"]
+
+    def test_an_object_deleted_since_the_listing_is_not_a_failure(self, s3_loader):
+        s3_loader.s3_client = MagicMock()
+        s3_loader.s3_client.get_object.side_effect = ClientError(
+            {"Error": {"Code": "NoSuchKey", "Message": "The specified key does not exist."},
+             "ResponseMetadata": {"HTTPStatusCode": 404}},
+            "GetObject",
+        )
+
+        assert s3_loader.get_object_content("bucket", "docs/file.txt") is None
+        assert s3_loader.fetch_failed == {}
+
+    def test_each_load_reports_only_its_own_failures(self, s3_loader, mock_boto3):
+        client = MagicMock()
+        mock_boto3.client.return_value = client
+        client.get_paginator.return_value.paginate.return_value = [{"Contents": [{"Key": "a.txt"}]}]
+        body = MagicMock()
+        body.read.return_value = b"text"
+        client.get_object.return_value = {"Body": body}
+        s3_loader.fetch_failed = {"old.txt": "SlowDown"}
+
+        s3_loader.load_data({"aws_access_key_id": "key", "aws_secret_access_key": "secret", "bucket": "bucket"})
+
+        assert s3_loader.fetch_failed == {}
+
     def test_get_object_text_empty_returns_none(self, s3_loader):
         """Cover line 293/303-304: empty text content returns None."""
         mock_client = MagicMock()

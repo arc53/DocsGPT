@@ -8,7 +8,7 @@ from docsgpt.core.url_validation import SSRFError, validate_url
 from docsgpt.parser.file.base_parser import OcrRefusedError
 from docsgpt.parser.file.constants import SUPPORTED_SOURCE_DOCUMENT_EXTENSIONS
 from docsgpt.parser.ingest_limits import check_file_count
-from docsgpt.parser.remote.base import BaseRemote
+from docsgpt.parser.remote.base import GONE_STATUSES, BaseRemote
 from docsgpt.parser.schema.base import Document
 
 try:
@@ -88,6 +88,10 @@ class S3Loader(BaseRemote):
         #: it (``{key: reason}``): they have no text without OCR. Not gone
         #: from the bucket, so a sync keeps what the source has of them.
         self.ocr_refused: Dict[str, str] = {}
+        #: ``{key: reason}`` of the objects the last load listed but could not
+        #: download (throttled, a 5xx, refused; not one deleted since the
+        #: listing): a sync keeps their indexed chunks.
+        self.fetch_failed: Dict[str, str] = {}
         #: Whether the last load listed the whole prefix: S3 reports no object
         #: as gone, so only a listing read whole shows an object was removed,
         #: and a sync then removes every file even when the load is empty.
@@ -340,14 +344,14 @@ class S3Loader(BaseRemote):
 
         except ClientError as e:
             error_code = e.response.get("Error", {}).get("Code", "")
-            if error_code == "NoSuchKey":
+            status = e.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+            if error_code == "NoSuchKey" or status in GONE_STATUSES:
+                # Deleted since the listing: gone, so a sync removes it.
                 return None
-            elif error_code == "AccessDenied":
-                print(f"Access denied to object: {key}")
-                return None
-            else:
-                print(f"Error fetching object {key}: {e}")
-                return None
+            # Throttled, a 5xx or refused: not gone, so a sync keeps what it has indexed.
+            logger.warning(f"Could not download object {key}: {e}")
+            self.fetch_failed[key] = (str(e) or error_code or type(e).__name__)[:300]
+            return None
 
         return None
 
@@ -439,6 +443,7 @@ class S3Loader(BaseRemote):
             bucket = corrected_bucket
 
         self.ocr_refused = {}
+        self.fetch_failed = {}
         objects = self.list_objects(bucket, prefix)
         check_file_count(sum(1 for key in objects if self.is_text_file(key) or self.is_supported_document(key)))
         documents = []
