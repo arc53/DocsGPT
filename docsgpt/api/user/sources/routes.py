@@ -981,7 +981,12 @@ def _delete_source_unlocked(owner: str, doc: dict, *, actor: Optional[str] = Non
         )
         return False
     try:
+        from docsgpt.worker import move_waiting_agents_before_delete
+
         with db_session() as conn:
+            # A wiki copy's agent move that still waits on this source would
+            # find its agents emptied (ON DELETE SET NULL): make it first.
+            move_waiting_agents_before_delete(conn, resolved_id)
             # The AFTER DELETE trigger drops the source's team grants; the
             # owner switches have no FK, so clear them here.
             SourcesRepository(conn).delete(resolved_id, owner)

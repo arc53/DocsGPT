@@ -681,6 +681,92 @@ class TestDeleteOldIndexes:
         assert response.status_code == 200
 
 
+class TestDeleteMovesWaitingAgents:
+    """Deleting a source makes the agent moves its wiki copies wait on, before ``ON DELETE SET NULL`` empties them."""
+
+    def _delete(self, app, pg_conn, user, source_id, **patches):
+        from docsgpt.api.user.sources.routes import DeleteOldIndexes
+
+        storage = MagicMock()
+        storage.is_directory.return_value = False
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.sources.routes.settings.VECTOR_STORE", "milvus",
+        ), patch(
+            "docsgpt.api.user.sources.routes.StorageCreator.get_storage", return_value=storage,
+        ), patch(
+            "docsgpt.api.user.sources.routes.VectorCreator.create_vectorstore", return_value=MagicMock(),
+        ), app.test_request_context(f"/api/delete_old?source_id={source_id}"):
+            from flask import request
+
+            request.decoded_token = {"sub": user}
+            if patches:
+                with patch.multiple("docsgpt.worker", **patches):
+                    return DeleteOldIndexes().get()
+            return DeleteOldIndexes().get()
+
+    def _copy(self, pg_conn, owner, original_id, actor):
+        return str(_seed_source(
+            pg_conn, owner, name="orig (wiki)", type="wiki", config={"kind": "wiki"},
+            metadata={"agents_move_pending": {"from": original_id, "actor": actor}},
+        )["id"])
+
+    def _pending(self, pg_conn, copy_id, owner):
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+        from docsgpt.storage.db.source_record import SourceOperationalState
+
+        row = SourcesRepository(pg_conn).get_any(copy_id, owner)
+        return SourceOperationalState.parse(row["metadata"]).agents_move_pending
+
+    def test_the_waiting_agents_move_to_the_copy(self, app, pg_conn):
+        from docsgpt.storage.db.repositories.agents import AgentsRepository
+
+        user = "u-del-pending-move"
+        original = str(_seed_source(pg_conn, user, name="orig")["id"])
+        other = str(_seed_source(pg_conn, user, name="other")["id"])
+        copy_id = self._copy(pg_conn, user, original, user)
+        agents = AgentsRepository(pg_conn)
+        primary = agents.create(user, "primary", "published", source_id=original)
+        extra = agents.create(user, "extra", "published", source_id=other, extra_source_ids=[original])
+
+        response = self._delete(app, pg_conn, user, original)
+
+        assert response.status_code == 200
+        assert str(agents.get_any(str(primary["id"]), user)["source_id"]) == copy_id
+        assert [str(s) for s in agents.get_any(str(extra["id"]), user)["extra_source_ids"]] == [copy_id]
+        assert self._pending(pg_conn, copy_id, user) is None
+
+    def test_an_agent_the_person_who_asked_may_not_edit_stays(self, app, pg_conn):
+        # The move runs as the person who asked for it, not as whoever deletes the original.
+        from docsgpt.storage.db.repositories.agents import AgentsRepository
+
+        user = "u-del-pending-actor"
+        original = str(_seed_source(pg_conn, user, name="orig")["id"])
+        copy_id = self._copy(pg_conn, user, original, "someone-else")
+        agents = AgentsRepository(pg_conn)
+        agent = agents.create(user, "private", "published", source_id=original)
+
+        response = self._delete(app, pg_conn, user, original)
+
+        assert response.status_code == 200
+        assert agents.get_any(str(agent["id"]), user)["source_id"] is None
+        assert self._pending(pg_conn, copy_id, user) is None
+
+    def test_a_failed_move_still_deletes_the_source(self, app, pg_conn):
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-del-pending-fail"
+        original = str(_seed_source(pg_conn, user, name="orig")["id"])
+        copy_id = self._copy(pg_conn, user, original, user)
+
+        response = self._delete(
+            app, pg_conn, user, original, _move_agents_to_copy=MagicMock(side_effect=RuntimeError("db down")),
+        )
+
+        assert response.status_code == 200
+        assert SourcesRepository(pg_conn).get_any(original, user) is None
+        assert SourcesRepository(pg_conn).get_any(copy_id, user) is not None
+
+
 class TestDeleteUnderTheIndexLock:
     """A delete holds the source's index lock: a sync or page change saving meanwhile would bring its index back."""
 

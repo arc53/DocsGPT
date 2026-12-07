@@ -10579,6 +10579,42 @@ def _move_agents_to_copy(conn: Any, owner: str, actor_id: Optional[str], old_sou
     return agents.move_source(owner, old_source_id, copy_id, agent_ids=editable)
 
 
+def move_waiting_agents_before_delete(conn: Any, source_id: str) -> int:
+    """Make the agent moves that wiki copies of a source still wait on, before the source is deleted.
+
+    ``agents.source_id`` is ``ON DELETE SET NULL``: a move that waits for the
+    copy's pages would find no agent once the original is gone, and leave
+    them with no source. So the delete makes it now, pages embedded or not,
+    as the deferred move would have: as the person who asked for it (the
+    recorded ``actor``, not whoever deletes), each agent checked again
+    (``_move_agents_to_copy``). Each copy's move runs in its own savepoint
+    under the copy's row lock; one that fails is logged and rolled back, and
+    never fails the delete.
+
+    Args:
+        conn: The delete's open transaction; the moves commit with it.
+        source_id: The source about to be deleted.
+
+    Returns:
+        How many agents moved.
+    """
+    sources = SourcesRepository(conn)
+    moved = 0
+    for copy_id, copy_owner in sources.wiki_copies_awaiting_agents(source_id):
+        try:
+            with conn.begin_nested():
+                row = sources.get_for_update(copy_id, copy_owner)
+                pending = SourceOperationalState.parse(row.get("metadata")).agents_move_pending if row else None
+                # A page embed may have made the move meanwhile.
+                if not isinstance(pending, dict) or str(pending.get("from") or "") != str(source_id):
+                    continue
+                moved += _move_agents_to_copy(conn, copy_owner, pending.get("actor"), str(source_id), copy_id)
+                sources.remove_metadata_key(copy_id, copy_owner, AGENTS_MOVE_PENDING)
+        except Exception:
+            logging.exception("Moving the agents of deleted source %s to wiki copy %s failed", source_id, copy_id)
+    return moved
+
+
 def _move_wiki_agents_if_embedded(copy_id: str, user: str) -> Tuple[int, bool]:
     """Move the agents a conversion asked to move, once every page of the wiki copy has embedded.
 
