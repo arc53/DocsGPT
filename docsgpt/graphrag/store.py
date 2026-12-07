@@ -628,7 +628,26 @@ class GraphStore:
         text derived from them (``_derive_from_assertions``). ``doc_freq`` is
         not touched here: it is the node's linked chunk count, recounted where
         links change (``_recount_doc_freq``).
+
+        A typed upsert takes over the source's untyped node of that name (one
+        a relationship named before any chunk extracted it, D34) when no node
+        of its type exists yet, so the edges already on it stay with the
+        entity. Only an untyped node is taken over, and only by the first type:
+        two typed entities of one name stay two nodes.
         """
+        type_key = graph_type_key(type)
+        if type_key:
+            cursor.execute(
+                """
+                UPDATE graph_nodes SET type = %(type)s, type_key = %(key)s
+                WHERE source_id = %(source)s AND normalized_name = %(name)s AND type_key = ''
+                  AND NOT EXISTS (
+                      SELECT 1 FROM graph_nodes t
+                      WHERE t.source_id = %(source)s AND t.normalized_name = %(name)s AND t.type_key = %(key)s
+                  );
+                """,
+                {"type": type, "key": type_key, "source": source_id, "name": normalized_name},
+            )
         node_id = str(uuid.uuid4())
         cursor.execute(
             """
@@ -665,7 +684,7 @@ class GraphStore:
                 type,
                 description,
                 name_embedding,
-                graph_type_key(type),
+                type_key,
             ),
         )
         return str(cursor.fetchone()[0])
