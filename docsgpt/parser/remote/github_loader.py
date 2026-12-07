@@ -180,6 +180,10 @@ class GitHubLoader(BaseRemote):
         # ``{path: reason}`` of the files the last load could not fetch (not
         # those GitHub says are gone): a sync keeps their indexed chunks.
         self.fetch_failed: Dict[str, str] = {}
+        # Whether the last load listed the whole repository: GitHub reports no
+        # file as gone, so only a listing read whole shows a file was removed,
+        # and a sync then removes every file even when the load is empty.
+        self.listing_complete = False
 
     def _use_token(self, token: Optional[str]) -> None:
         """Send ``token`` (or nothing) on every following request."""
@@ -433,6 +437,9 @@ class GitHubLoader(BaseRemote):
         payload = response.json()
         if isinstance(payload, dict) and "tree" not in payload and "message" in payload:
             raise Exception(f"GitHub API error: {payload.get('message')}")
+        if not isinstance(payload, dict) or not isinstance(payload.get("tree"), list):
+            # Not an empty repository: that would read as every file removed.
+            raise Exception("GitHub API error: the tree answer has no tree")
         entries = [
             (item.get("path", ""), int(item.get("size") or 0))
             for item in payload.get("tree", [])
@@ -654,6 +661,7 @@ class GitHubLoader(BaseRemote):
             GitHubTokenRejected: GitHub refused the connection's token.
         """
         self.fetch_failed = {}
+        self.listing_complete = False
         repo_url, token = self._parse_inputs(inputs)
         if token:
             self._user_token = token
@@ -669,6 +677,7 @@ class GitHubLoader(BaseRemote):
         documents = self._read_archive(repo_name, branch)
         if documents is not None:
             logger.info("Read %d file(s) from the %s@%s archive", len(documents), repo_name, branch)
+            self.listing_complete = True
             return documents
 
         files = self._list_candidate_files(repo_name, branch)
@@ -714,6 +723,8 @@ class GitHubLoader(BaseRemote):
             if not content:
                 continue
             documents.append(self._document(repo_name, branch, file_path, content))
+        # Set last: a listing or fetch that raised above leaves it False.
+        self.listing_complete = True
         return documents
 
     @staticmethod

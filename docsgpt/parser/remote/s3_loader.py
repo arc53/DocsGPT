@@ -88,6 +88,11 @@ class S3Loader(BaseRemote):
         #: it (``{key: reason}``): they have no text without OCR. Not gone
         #: from the bucket, so a sync keeps what the source has of them.
         self.ocr_refused: Dict[str, str] = {}
+        #: Whether the last load listed the whole prefix: S3 reports no object
+        #: as gone, so only a listing read whole shows an object was removed,
+        #: and a sync then removes every file even when the load is empty.
+        self.listing_complete = False
+        self._listing_cut_short = False
 
     def _normalize_endpoint_url(self, endpoint_url: str, bucket: str) -> tuple[str, str]:
         """
@@ -243,6 +248,9 @@ class S3Loader(BaseRemote):
         """
         objects = []
         paginator = self.s3_client.get_paginator("list_objects_v2")
+        # botocore stops without an error when a page says there is more but
+        # names no continuation token (some S3-compatible services).
+        self._listing_cut_short = False
 
         logger.info(f"Listing objects in bucket: '{bucket}' with prefix: '{prefix}'")
         logger.debug(f"S3 client endpoint: {self.s3_client.meta.endpoint_url}")
@@ -251,6 +259,7 @@ class S3Loader(BaseRemote):
             page_count = 0
             for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
                 page_count += 1
+                self._listing_cut_short = bool(page.get("IsTruncated"))
                 logger.debug(f"Processing page {page_count}, keys in response: {list(page.keys())}")
                 if "Contents" in page:
                     for obj in page["Contents"]:
@@ -262,6 +271,8 @@ class S3Loader(BaseRemote):
                     logger.info(f"Page {page_count} has no 'Contents' key - bucket may be empty or prefix not found")
 
             logger.info(f"Found {len(objects)} objects in bucket '{bucket}'")
+            if self._listing_cut_short:
+                logger.warning(f"The listing of bucket '{bucket}' ended on a page that says there is more")
 
         except ClientError as e:
             error_code = e.response.get("Error", {}).get("Code", "")
@@ -393,6 +404,7 @@ class S3Loader(BaseRemote):
         Returns:
             List of Document objects
         """
+        self.listing_complete = False
         if isinstance(inputs, str):
             try:
                 data = json.loads(inputs)
@@ -450,4 +462,6 @@ class S3Loader(BaseRemote):
             )
 
         logger.info(f"Loaded {len(documents)} documents from S3 bucket '{bucket}'")
+        # Set last: a listing or read that raised above leaves it False.
+        self.listing_complete = not self._listing_cut_short
         return documents

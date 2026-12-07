@@ -3212,6 +3212,18 @@ class TestRemoteIncrementalSync:
         assert remote.sync()["files_removed"] == 4
         assert remote.store.by_source() == {}
 
+    def test_a_complete_listing_of_nothing_removes_every_file(self, remote):
+        # GitHub and S3 report no file as gone: a listing they read whole is the proof.
+        remote.sync()
+        remote.sync()
+        remote.loader.listing_complete = True
+        remote.loader.pages.clear()
+
+        result = remote.sync()
+
+        assert (result["files_removed"], result.get("files_failed")) == (4, None)
+        assert remote.store.by_source() == {}
+
     def test_a_pending_page_whose_fetch_fails_keeps_its_chunks_and_no_hash(self, remote):
         remote.sync()
         remote.sync()

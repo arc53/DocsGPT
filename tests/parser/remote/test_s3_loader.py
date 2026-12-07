@@ -654,6 +654,55 @@ class TestLoadData:
         assert docs[0].extra_info["bucket"] == "mybucket"
 
 
+class TestLoadDataListingComplete:
+    """``listing_complete`` lets a sync read an empty load as a prefix emptied of its objects."""
+
+    INPUT = {"aws_access_key_id": "key", "aws_secret_access_key": "secret", "bucket": "bucket"}
+
+    def _client(self, mock_boto3, pages):
+        client = MagicMock()
+        mock_boto3.client.return_value = client
+        client.get_paginator.return_value.paginate.return_value = pages
+        return client
+
+    def test_a_prefix_listed_whole_is_complete_even_when_empty(self, s3_loader, mock_boto3):
+        assert s3_loader.listing_complete is False
+        self._client(mock_boto3, [{"KeyCount": 0}])
+
+        assert s3_loader.load_data(self.INPUT) == []
+        assert s3_loader.listing_complete is True
+
+    def test_a_listing_cut_short_is_not_complete(self, s3_loader, mock_boto3):
+        def pages():
+            yield {"Contents": [{"Key": "a.txt"}]}
+            raise ClientError({"Error": {"Code": "SlowDown", "Message": "Reduce your rate"}}, "ListObjectsV2")
+
+        s3_loader.listing_complete = True
+        self._client(mock_boto3, pages())
+
+        with pytest.raises(Exception, match="SlowDown"):
+            s3_loader.load_data(self.INPUT)
+        assert s3_loader.listing_complete is False
+
+    def test_a_read_that_raises_part_way_is_not_complete(self, s3_loader, mock_boto3):
+        from botocore.exceptions import EndpointConnectionError
+
+        s3_loader.listing_complete = True
+        client = self._client(mock_boto3, [{"Contents": [{"Key": "a.txt"}]}])
+        client.get_object.side_effect = EndpointConnectionError(endpoint_url="https://s3")
+
+        with pytest.raises(EndpointConnectionError):
+            s3_loader.load_data(self.INPUT)
+        assert s3_loader.listing_complete is False
+
+    def test_a_listing_whose_last_page_says_there_is_more_is_not_complete(self, s3_loader, mock_boto3):
+        # botocore ends a listing without an error when a truncated page names no continuation token.
+        self._client(mock_boto3, [{"KeyCount": 0, "IsTruncated": True}])
+
+        assert s3_loader.load_data(self.INPUT) == []
+        assert s3_loader.listing_complete is False
+
+
 class TestProcessDocument:
     """Test document processing."""
 

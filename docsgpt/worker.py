@@ -3209,9 +3209,12 @@ def _sync_remote_changes(
     refused = getattr(remote_loader, "ocr_refused", None)
     refused = refused if isinstance(refused, dict) else {}
     unfetched = _fetch_failed_paths(remote_loader, manifest, row.get("directory_structure"))
-    if not content_files and not unfetched and manifest and not getattr(remote_loader, "gone", None):
-        # A load of nothing that reports no failure, nor any page gone (a
-        # listing that came back empty, say), is no proof every file is gone:
+    if (
+        not content_files and not unfetched and manifest and not getattr(remote_loader, "gone", None)
+        and getattr(remote_loader, "listing_complete", False) is not True
+    ):
+        # A load of nothing that reports no failure, nor any page gone, nor a
+        # listing read whole (GitHub, S3), is no proof every file is gone:
         # they are kept as failed.
         logging.warning(f"The {loader} load of source {source_id} returned nothing; keeping its indexed files")
         unfetched = {path: "The load returned nothing" for path in manifest if path not in refused}
