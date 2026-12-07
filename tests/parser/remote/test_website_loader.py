@@ -1744,6 +1744,37 @@ class TestFetchFailuresAreReported:
         # The links of the page that failed were never followed.
         assert len(loader.incomplete_scopes) == 1 and loader.incomplete_scopes[0]("https://x.io/down/deeper")
 
+    @pytest.mark.parametrize("refusal", [(401, ""), (403, ""), UnsafeUserUrlError("blocked address 10.0.0.5")])
+    def test_a_crawled_link_that_is_refused_does_not_hold_back_the_rest_of_the_site(self, web, refusal):
+        # A refusal says what is there; it is no reason to keep every page the crawl no longer reaches.
+        web({
+            "https://x.io/": page("Home", links=["/a", "/private"]),
+            "https://x.io/a": page("A"),
+            "https://x.io/private": refusal,
+        })
+        loader = WebsiteLoader()
+
+        docs = loader.load_data({"entries": [{"url": "https://x.io/", "mode": "site", "discovery": "links"}]})
+
+        assert sources(docs) == ["https://x.io/", "https://x.io/a"]
+        # The refused page itself is still kept.
+        assert list(loader.fetch_failed) == ["https://x.io/private"]
+        assert loader.incomplete_scopes == []
+
+    @pytest.mark.parametrize("failure", [(429, ""), requests.Timeout("read timed out")])
+    def test_a_crawled_link_that_may_answer_next_time_still_holds_back_the_site(self, web, failure):
+        web({
+            "https://x.io/": page("Home", links=["/a", "/busy"]),
+            "https://x.io/a": page("A"),
+            "https://x.io/busy": failure,
+        })
+        loader = WebsiteLoader()
+
+        loader.load_data({"entries": [{"url": "https://x.io/", "mode": "site", "discovery": "links"}]})
+
+        assert list(loader.fetch_failed) == ["https://x.io/busy"]
+        assert len(loader.incomplete_scopes) == 1 and loader.incomplete_scopes[0]("https://x.io/busy/deeper")
+
     def test_a_crawl_with_no_failure_vouches_for_what_it_did_not_reach(self, web):
         web({"https://x.io/": page("Home", links=["/a", "/gone"]), "https://x.io/a": page("A")})
         loader = WebsiteLoader()

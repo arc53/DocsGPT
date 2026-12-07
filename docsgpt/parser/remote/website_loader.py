@@ -28,7 +28,13 @@ import requests
 import tldextract
 
 from docsgpt.core.settings import settings
-from docsgpt.parser.remote.base import BaseRemote, dedupe_virtual_paths, spans_multiple_hosts, url_to_virtual_path
+from docsgpt.parser.remote.base import (
+    BaseRemote,
+    dedupe_virtual_paths,
+    spans_multiple_hosts,
+    unreachable_for_now,
+    url_to_virtual_path,
+)
 from docsgpt.parser.remote.crawler_loader import CrawlerLoader
 from docsgpt.parser.remote.page_content import (
     MAX_PATH_SEGMENTS,
@@ -47,7 +53,6 @@ from docsgpt.parser.remote.page_content import (
 from docsgpt.parser.remote.sitemap_loader import SITEMAP_SNIFF_BYTES, SitemapLoader, looks_like_sitemap
 from docsgpt.parser.remote.web_loader import WebLoader
 from docsgpt.parser.schema.base import Document
-from docsgpt.security.safe_url import UnresolvableHostError, UnsafeUserUrlError
 
 logger = logging.getLogger(__name__)
 
@@ -226,27 +231,6 @@ class SiteScope:
         return not any(_in_section(section_key, section) for section in self.skip_sections)
 
 
-def _unreachable_for_now(error: BaseException) -> bool:
-    """Whether a discovery fetch failed for a reason that may pass, rather than finding nothing there.
-
-    A timeout, a refused connection, a name that did not resolve, a 5xx or a
-    429 may pass; a 4xx answer, or an address refused as unsafe, says what
-    is (not) there.
-
-    Args:
-        error: What the fetch raised.
-
-    Returns:
-        True when the fetch may succeed another time.
-    """
-    if isinstance(error, UnsafeUserUrlError):
-        return isinstance(error, UnresolvableHostError)
-    status = getattr(getattr(error, "response", None), "status_code", None)
-    if status is None:
-        return isinstance(error, (requests.RequestException, OSError))
-    return status >= 500 or status == 429
-
-
 def _fetch(
     url: str, max_bytes: int, budget: Optional[FetchBudget] = None, failed: Optional[List[str]] = None,
 ) -> Optional[requests.Response]:
@@ -257,7 +241,7 @@ def _fetch(
         max_bytes: The most of the body to read.
         budget: The load's fetch budget; the fetch costs one.
         failed: Collects ``url`` when it could not be fetched this time (a
-            spent budget, or ``_unreachable_for_now``), as opposed to found
+            spent budget, or ``unreachable_for_now``), as opposed to found
             missing.
 
     Returns:
@@ -276,7 +260,7 @@ def _fetch(
         return response
     except Exception as e:  # noqa: BLE001 - discovery is best effort
         logger.debug(f"Sitemap discovery: {url} unavailable ({e})")
-        if failed is not None and _unreachable_for_now(e):
+        if failed is not None and unreachable_for_now(e):
             failed.append(url)
         return None
 
@@ -634,8 +618,8 @@ class WebsiteLoader(BaseRemote):
         self.report: Dict[str, Any] = {}
         # ``{url: reason}`` of the pages the last load could not fetch (not
         # those that answered 404 or 410), and ``accepts`` of each site entry
-        # whose pages could not all be listed (discovery, a sitemap or a
-        # crawled page failed to fetch, the fetch budget or the deadline ran
+        # whose pages could not all be listed (discovery or a sitemap failed
+        # to fetch, a crawled page failed for now, the fetch budget or the deadline ran
         # out, or the site loaded nothing): a sync
         # keeps the indexed chunks of those pages,
         # and of every page of those sites it did not load.
@@ -778,7 +762,8 @@ class WebsiteLoader(BaseRemote):
                 robots.txt or a well-known sitemap, a sitemap failed to fetch
                 or was read only in part (a crawl that follows doesn't make
                 up for it: a page only the sitemap lists may be there), a
-                crawled page failed (its links were never followed), the
+                crawled page failed for a reason that may pass (its links
+                were never followed; ``unreachable_for_now``), the
                 fetch budget or the load's deadline ran out (not the page
                 limit), or nothing loaded at all. A page of the site the load
                 left out may then still be there.
@@ -830,8 +815,10 @@ class WebsiteLoader(BaseRemote):
                 gone.update(loader.gone)
             # Pages the crawl reaches are updated, but it can't confirm a
             # page gone that only a sitemap it could not read would list, nor
-            # one it ran out of fetches or time before reaching.
-            incomplete = incomplete or bool(loader.fetch_failed) or loader.cut_short
+            # one it ran out of fetches or time before reaching, nor one only
+            # a page that failed for now links to. A refused page (401, 403)
+            # is kept by its ``fetch_failed`` entry and holds back no other.
+            incomplete = incomplete or loader.transient_failure or loader.cut_short
         if limit_reached and fetches.spent():
             # Stopped at a limit with no fetches left: the limit came from the
             # fetches left (``budget`` is at most ``fetches.remaining``), not

@@ -6,7 +6,10 @@ from abc import abstractmethod
 from typing import Any, Dict, List, Optional
 from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
 
+import requests
+
 from docsgpt.parser.schema.base import Document
+from docsgpt.security.safe_url import UnresolvableHostError, UnsafeUserUrlError
 from docsgpt.vectorstore.document_class import Document as VectorDocument
 
 _PAGE_EXTENSIONS = (".html", ".htm", ".php", ".asp", ".aspx", ".jsp")
@@ -246,6 +249,27 @@ def fetch_failure(error: BaseException) -> Optional[str]:
     if getattr(response, "status_code", None) in GONE_STATUSES:
         return None
     return (str(error) or type(error).__name__)[:300]
+
+
+def unreachable_for_now(error: BaseException) -> bool:
+    """Whether a fetch failed for a reason that may pass, rather than finding nothing there.
+
+    A timeout, a refused connection, a name that did not resolve, a 5xx or a
+    429 may pass; a 4xx answer, or an address refused as unsafe, says what
+    is (not) there.
+
+    Args:
+        error: What the fetch raised.
+
+    Returns:
+        True when the fetch may succeed another time.
+    """
+    if isinstance(error, UnsafeUserUrlError):
+        return isinstance(error, UnresolvableHostError)
+    status = getattr(getattr(error, "response", None), "status_code", None)
+    if status is None:
+        return isinstance(error, (requests.RequestException, OSError))
+    return status >= 500 or status == 429
 
 
 class BaseRemote:
