@@ -518,6 +518,98 @@ class TestQdrantStagedRebuild:
         assert live.promote_staged("src-A:staging", expected=1) == 1
         assert [c["text"] for c in live.get_chunks()] == ["Third build."]
 
+    @staticmethod
+    def _unapplied_batch(client, status, seen):
+        """A ``batch_update_points`` that records its operations, applies none, and reports ``status``."""
+        from qdrant_client.http.models import UpdateResult, UpdateStatus
+
+        def batch(collection_name, update_operations, **kwargs):
+            seen.append((collection_name, update_operations))
+            return [UpdateResult(operation_id=1, status=UpdateStatus(status)) for _ in update_operations]
+
+        return patch.object(client, "batch_update_points", side_effect=batch)
+
+    @pytest.mark.parametrize("status", ["wait_timeout", "acknowledged", "completed"])
+    def test_a_move_not_confirmed_deletes_nothing(self, live_and_staged, status):
+        """Not completed, or completed with nothing moved: both sets stay, and the live source stays whole."""
+        from docsgpt.vectorstore.base import StagedIndexIncomplete
+
+        live, staged = live_and_staged
+        before = live.get_chunks()
+        delete = Mock(side_effect=AssertionError("deleted the live points"))
+
+        with self._unapplied_batch(live._client, status, []), patch.object(live._client, "delete", delete):
+            with pytest.raises(RuntimeError, match="src-A:staging") as raised:
+                live.promote_staged("src-A:staging", expected=2)
+
+        assert not isinstance(raised.value, StagedIndexIncomplete)
+        delete.assert_not_called()
+        assert live.get_chunks() == before
+        assert "Paris" in live.search("Paris", k=1)[0].page_content
+        assert len(staged.get_chunks()) == 2
+
+    def test_a_partial_move_deletes_nothing(self, live_and_staged):
+        live, staged = live_and_staged
+        real_batch = live._client.batch_update_points
+
+        def one_point_only(collection_name, update_operations, **kwargs):
+            # Mark and move a single staged point, as if the rest had not applied yet.
+            first = staged.get_chunks()[0]["doc_id"]
+            for operation in update_operations:
+                operation.set_payload.filter.must.append(
+                    live._models.HasIdCondition(has_id=[first]),
+                )
+            return real_batch(collection_name=collection_name, update_operations=update_operations, **kwargs)
+
+        with patch.object(live._client, "batch_update_points", side_effect=one_point_only), pytest.raises(
+            RuntimeError, match="1 of 2",
+        ):
+            live.promote_staged("src-A:staging", expected=2)
+
+        assert len(live.get_chunks()) == 4, "the old three stay beside the one moved point"
+        assert len(staged.get_chunks()) == 1
+
+    def test_the_next_promote_clears_a_late_move(self, live_and_staged):
+        """A batch that applies after its promote gave up leaves both sets; the next rebuild's promote replaces them."""
+        live, staged = live_and_staged
+        seen = []
+        with self._unapplied_batch(live._client, "wait_timeout", seen), pytest.raises(RuntimeError):
+            live.promote_staged("src-A:staging", expected=2)
+
+        [(collection, operations)] = seen
+        live._client.batch_update_points(collection_name=collection, update_operations=operations)
+        assert len(live.get_chunks()) == 5 and staged.get_chunks() == []
+
+        staged.add_texts(["Next build."])
+        assert live.promote_staged("src-A:staging", expected=1) == 1
+        assert [c["text"] for c in live.get_chunks()] == ["Next build."]
+
+    def test_an_unconfirmed_move_keeps_the_staged_set_and_the_checkpoint(self, live_and_staged, monkeypatch):
+        """``promote_staged_index`` drops the staging set only for an incomplete one, not for an unconfirmed move."""
+        from docsgpt.vectorstore import staged_rebuild
+        from docsgpt.vectorstore.base import StagedIndexIncomplete
+        from docsgpt.vectorstore.vector_creator import VectorCreator
+
+        live, staged = live_and_staged
+        client = live._client
+        forgotten = []
+        monkeypatch.setattr(staged_rebuild.settings, "VECTOR_STORE", "qdrant")
+        monkeypatch.setattr(staged_rebuild, "_forget_checkpoint", forgotten.append)
+        monkeypatch.setattr(
+            VectorCreator, "create_vectorstore",
+            staticmethod(lambda store_type, *args, source_id=None, **kwargs: _store_for(source_id, client)),
+        )
+
+        with self._unapplied_batch(client, "wait_timeout", []), pytest.raises(RuntimeError) as raised:
+            staged_rebuild.promote_staged_index("src-A", "src-A:staging", 2)
+
+        assert not isinstance(raised.value, StagedIndexIncomplete)
+        assert forgotten == []
+        assert len(live.get_chunks()) == 3 and len(staged.get_chunks()) == 2
+
+        assert staged_rebuild.promote_staged_index("src-A", "src-A:staging", 2) == 2
+        assert sorted(c["text"] for c in live.get_chunks()) == ["Rebuilt: Paris.", "Rebuilt: databases."]
+
     def test_promote_refuses_its_own_id(self, populated):
         with pytest.raises(ValueError):
             populated.promote_staged("src-A")

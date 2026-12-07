@@ -395,6 +395,14 @@ class QdrantStore(BaseVectorStore):
         beside the new ones until it succeeds. A promote that still fails
         leaves both sets; the next one deletes every point it didn't move in.
 
+        The delete waits for Qdrant to report the move completed and for every
+        staged point to be found under this source's id. A move it can't
+        confirm (``wait_timeout``, ``acknowledged``, fewer points moved) raises
+        before anything is deleted: the old points stay searchable, the
+        staged ones stay where the move left them, and the next promote
+        replaces both. That is not ``StagedIndexIncomplete``, whose caller
+        drops the staged points while a late move may still apply.
+
         Args:
             staging_id: The id the rebuild embedded under.
             expected: How many points the rebuild embedded; a staging id
@@ -406,6 +414,7 @@ class QdrantStore(BaseVectorStore):
         Raises:
             StagedIndexIncomplete: The staging id holds another number of points than ``expected``.
             ValueError: ``staging_id`` is this source's own id.
+            RuntimeError: Qdrant didn't confirm the move; nothing was deleted.
             Exception: The delete kept failing; both sets stay.
         """
         staging_id = str(staging_id)
@@ -413,14 +422,13 @@ class QdrantStore(BaseVectorStore):
             raise ValueError("A staged index needs an id of its own")
         models = self._models
         staged = self._source_filter(staging_id)
-        if expected is not None:
-            held = int(self._client.count(self._collection, count_filter=staged, exact=True).count)
-            if held != int(expected):
-                raise StagedIndexIncomplete(
-                    f"staged index {staging_id} holds {held} of {expected} chunks; the live one is kept"
-                )
+        held = int(self._client.count(self._collection, count_filter=staged, exact=True).count)
+        if expected is not None and held != int(expected):
+            raise StagedIndexIncomplete(
+                f"staged index {staging_id} holds {held} of {expected} chunks; the live one is kept"
+            )
         token = uuid.uuid4().hex
-        self._client.batch_update_points(
+        results = self._client.batch_update_points(
             collection_name=self._collection,
             update_operations=[
                 models.SetPayloadOperation(set_payload=models.SetPayload(payload={REBUILD_FIELD: token}, filter=staged)),
@@ -432,7 +440,17 @@ class QdrantStore(BaseVectorStore):
                     )
                 ),
             ],
+            wait=True,
         )
+        unfinished = [
+            str(getattr(result, "status", None)) for result in results or []
+            if getattr(result, "status", None) != models.UpdateStatus.COMPLETED
+        ]
+        if unfinished or not results:
+            raise RuntimeError(
+                f"Qdrant reported moving the staged index {staging_id} in as {', '.join(unfinished) or 'nothing'}, "
+                f"not completed; source {self._source_id} keeps its old points"
+            )
         moved = int(
             self._client.count(
                 self._collection,
@@ -440,6 +458,11 @@ class QdrantStore(BaseVectorStore):
                 exact=True,
             ).count
         )
+        if moved != held:
+            raise RuntimeError(
+                f"Qdrant moved {moved} of {held} points of the staged index {staging_id} in; "
+                f"source {self._source_id} keeps its old points"
+            )
         replaced = models.FilterSelector(
             filter=self._source_filter(self._source_id, must_not=[self._field_is(REBUILD_FIELD, token)]),
         )
