@@ -155,6 +155,25 @@ def test_the_table_refuses_a_row_that_breaks_the_contract(pg_conn, statement, pa
     savepoint.rollback()
 
 
+def test_the_key_is_unique_over_its_hash_also_on_a_database_migrated_before(pg_conn):
+    """A plain UNIQUE (source_id, doc_key) refuses a key past a btree entry's size; the upgrade replaces it."""
+    pg_conn.execute(text("DROP INDEX source_documents_source_key_idx"))
+    pg_conn.execute(text(
+        "ALTER TABLE source_documents ADD CONSTRAINT source_documents_source_key UNIQUE (source_id, doc_key)"
+    ))
+    migration = importlib.import_module(MIGRATION)
+    with patch.object(migration, "op", Operations(MigrationContext.configure(pg_conn))):
+        migration.upgrade()
+        migration.upgrade()
+    assert not pg_conn.execute(text(
+        "SELECT 1 FROM pg_constraint WHERE conname = 'source_documents_source_key'"
+    )).scalar()
+    definition = pg_conn.execute(text(
+        "SELECT indexdef FROM pg_indexes WHERE indexname = 'source_documents_source_key_idx'"
+    )).scalar()
+    assert definition.startswith("CREATE UNIQUE INDEX") and "md5(doc_key)" in definition
+
+
 def test_the_row_id_is_the_derived_document_id(pg_conn):
     source = SourcesRepository(pg_conn).create("docs", user_id="u")
     repo = SourceDocumentsRepository(pg_conn)

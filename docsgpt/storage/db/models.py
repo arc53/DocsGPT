@@ -727,10 +727,16 @@ source_documents_table = Table(
     Column("fetch_failing_since", DateTime(timezone=True)),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
-    UniqueConstraint("source_id", "doc_key", name="source_documents_source_key"),
     CheckConstraint("doc_key <> ''", name="source_documents_key_chk"),
     CheckConstraint("jsonb_typeof(custom) = 'object'", name="source_documents_custom_chk"),
     CheckConstraint("fetch_failures >= 0", name="source_documents_failures_chk"),
+)
+# One row per document of a source, over a hash of the key: a key can pass a btree entry's size.
+Index(
+    "source_documents_source_key_idx",
+    source_documents_table.c.source_id,
+    func.md5(source_documents_table.c.doc_key),
+    unique=True,
 )
 
 # Identity row, one per logical artifact. The stable ``id`` is the handle passed

@@ -118,14 +118,20 @@ def _upgrade_source_documents() -> None:
         """
     )
     checks = {
-        # One row per document of a source; also the index of a source's rows.
-        "source_documents_source_key": "UNIQUE (source_id, doc_key)",
         "source_documents_key_chk": "CHECK (doc_key <> '')",
         "source_documents_custom_chk": "CHECK (jsonb_typeof(custom) = 'object')",
         "source_documents_failures_chk": "CHECK (fetch_failures >= 0)",
     }
     for name, definition in checks.items():
         _add_constraint("source_documents", name, definition)
+    # One row per document of a source; also the index of a source's rows. Over a hash of the key: a key
+    # itself can pass a btree entry's 2,704 bytes (a long upload path), and one such key would fail the
+    # whole write. A database migrated before kept the plain UNIQUE (source_id, doc_key); it is replaced.
+    op.execute("ALTER TABLE source_documents DROP CONSTRAINT IF EXISTS source_documents_source_key")
+    op.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS source_documents_source_key_idx "
+        "ON source_documents (source_id, md5(doc_key))"
+    )
     op.execute("DROP TRIGGER IF EXISTS source_documents_set_updated_at ON source_documents")
     op.execute(
         "CREATE TRIGGER source_documents_set_updated_at BEFORE UPDATE ON source_documents "

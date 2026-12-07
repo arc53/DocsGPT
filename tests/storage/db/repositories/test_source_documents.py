@@ -1,6 +1,7 @@
 """``SourceDocumentsRepository``: the document catalog of a source, written by id derived from its key."""
 
 import datetime
+import secrets
 
 import pytest
 from sqlalchemy import text
@@ -182,6 +183,19 @@ class TestReplace:
         repo.upsert(other["id"], [DocumentRecord(doc_key="a.md")])
         repo.replace_for_source(source["id"], [DocumentRecord(doc_key="b.md")])
         assert _keys(repo, other) == ["a.md"]
+
+    def test_a_key_too_long_for_an_index_entry_is_catalogued_with_the_rest(self, repo, source):
+        """A long upload or repository path whose names don't compress: past a btree entry's 2,704 bytes."""
+        long_key = "/".join(secrets.token_hex(100) for _ in range(15)) + "/notes.md"
+        records = [DocumentRecord(doc_key=f"https://example.com/p{i}") for i in range(20)]
+        written, _ = repo.replace_for_source(source["id"], [*records, DocumentRecord(doc_key=long_key, title="N")])
+        assert written == 21
+        assert repo.get_by_key(source["id"], long_key)["id"] == str(document_id(source["id"], long_key))
+        repo.upsert(source["id"], [DocumentRecord(doc_key=long_key, title="N2")])
+        assert repo.get_by_key(source["id"], long_key)["title"] == "N2"
+        assert repo.count_for_source(source["id"]) == 21
+        assert repo.delete_keys(source["id"], [long_key]) == 1
+        assert repo.get_by_key(source["id"], long_key) is None
 
     def test_the_statements_run_on_a_raw_driver_cursor(self, repo, source, pg_conn):
         """The swap of a staged pgvector rebuild runs them on the store's own psycopg connection."""

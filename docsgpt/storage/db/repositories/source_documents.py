@@ -326,9 +326,13 @@ class SourceDocumentsRepository:
         keys = sorted({key for key in doc_keys if isinstance(key, str) and key})
         if not keys:
             return 0
+        # Found by their derived ids (the primary key): the key index is over a hash of the key.
         return self._conn.execute(
-            text("DELETE FROM source_documents WHERE source_id = CAST(:source_id AS uuid) AND doc_key = ANY(:keys)"),
-            {"source_id": str(source_id), "keys": keys},
+            text(
+                "DELETE FROM source_documents WHERE id = ANY(CAST(:ids AS uuid[])) "
+                "AND source_id = CAST(:source_id AS uuid) AND doc_key = ANY(:keys)"
+            ),
+            {"source_id": str(source_id), "keys": keys, "ids": [str(document_id(source_id, key)) for key in keys]},
         ).rowcount
 
     def prune(self, source_id: Any, keep_keys: Iterable[str]) -> int:
@@ -404,9 +408,14 @@ class SourceDocumentsRepository:
 
     def get_by_key(self, source_id: Any, doc_key: str) -> Optional[Dict[str, Any]]:
         """The row of the source's document ``doc_key``, or ``None``."""
+        if not isinstance(doc_key, str) or not doc_key:
+            return None
         row = self._conn.execute(
-            text("SELECT * FROM source_documents WHERE source_id = CAST(:source_id AS uuid) AND doc_key = :key"),
-            {"source_id": str(source_id), "key": doc_key},
+            text(
+                "SELECT * FROM source_documents WHERE id = CAST(:id AS uuid) "
+                "AND source_id = CAST(:source_id AS uuid) AND doc_key = :key"
+            ),
+            {"id": str(document_id(source_id, doc_key)), "source_id": str(source_id), "key": doc_key},
         ).fetchone()
         return row_to_dict(row) if row is not None else None
 
