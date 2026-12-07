@@ -212,6 +212,9 @@ class GitHubLoader(BaseRemote):
         # commit the tarball holds, and each file's git blob id (the tarball's
         # bytes, else the tree or contents listing).
         self.license: Optional[str] = None
+        # Whether the last branch lookup could not read the repository's
+        # record: its licence is then unknown, not removed.
+        self._lookup_failed = False
         self.commit: Optional[str] = None
         self.blob_shas: Dict[str, str] = {}
         # ``(repo, branch, commit)`` :meth:`sync_fingerprint` saw: the next
@@ -437,6 +440,7 @@ class GitHubLoader(BaseRemote):
         The blob URL used for citations was hard-coded to ``main``, which
         produced dead source links for every ``master``-default repo.
         """
+        self._lookup_failed = False
         try:
             response = self._make_request(f"https://api.github.com/repos/{repo_name}")
             repository = response.json()
@@ -448,6 +452,7 @@ class GitHubLoader(BaseRemote):
         except (GitHubRateLimited, GitHubTokenRejected):
             raise
         except Exception as e:
+            self._lookup_failed = True
             logger.warning(
                 "Could not resolve default branch for %s (%s); assuming 'main'",
                 repo_name, e,
@@ -751,12 +756,36 @@ class GitHubLoader(BaseRemote):
         """The ``?ref=`` a contents request needs to read the pinned commit; empty to read the default branch."""
         return f"?ref={self._ref}" if self._ref else ""
 
+    def _without_held(self, repo_name: str, documents: List[Document]) -> List[Document]:
+        """``documents`` less the files whose blob id is the one the index holds, named in ``not_modified``.
+
+        For a load whose repository lookup failed: the licence is unknown, not
+        removed, so a file whose bytes did not change keeps what the index has
+        instead of having its metadata rewritten without it.
+
+        Args:
+            repo_name: ``owner/name``.
+            documents: The files read from the archive.
+        """
+        owner, _, repo = repo_name.partition("/")
+        kept = []
+        for document in documents:
+            file_path = document.extra_info.get("file_path", "")
+            key = github_key(owner, repo, file_path)
+            held = self.previous_validators(key).get("version")
+            if held and self.blob_shas.get(file_path) == held:
+                self.not_modified.add(key)
+            else:
+                kept.append(document)
+        return kept
+
     def load_data(self, inputs: Union[str, Dict[str, Any]]) -> List[Document]:
         """Load every ingestable text file of a repository as a Document.
 
         On the per-file path, a file whose blob id in the tree listing is the
         one the index holds (``previous``, D22) is not fetched: it is named in
-        ``not_modified`` and left out.
+        ``not_modified`` and left out. When the repository lookup failed, so
+        is such a file read from the archive: it keeps the licence the index has.
 
         Args:
             inputs: The repository URL, or ``{"repo_url", "access_token"}``
@@ -781,6 +810,8 @@ class GitHubLoader(BaseRemote):
         documents = self._read_archive(repo_name, branch)
         if documents is not None:
             logger.info("Read %d file(s) from the %s@%s archive", len(documents), repo_name, branch)
+            if self._lookup_failed:
+                documents = self._without_held(repo_name, documents)
             self.listing_complete = True
             return documents
 
@@ -798,9 +829,12 @@ class GitHubLoader(BaseRemote):
             validators = self.previous_validators(key)
             held = validators.get("version")
             # The listing's blob id is the one indexed: the same bytes, nothing to fetch. A record
-            # from before origin tags were kept says nothing about the facts, and is not read again for them.
+            # from before origin tags were kept says nothing about the facts, and is not read again for them;
+            # nor is one when the repository lookup failed: the licence is unknown, not removed.
             held_facts = validators.get("origin_tag")
-            if held and self.blob_shas.get(file_path) == held and (held_facts is None or held_facts == facts_now):
+            if held and self.blob_shas.get(file_path) == held and (
+                held_facts is None or self._lookup_failed or held_facts == facts_now
+            ):
                 unchanged.add(file_path)
                 self.not_modified.add(key)
         files = [file_path for file_path in files if file_path not in unchanged]

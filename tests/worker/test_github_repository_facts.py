@@ -13,6 +13,7 @@ from __future__ import annotations
 import pytest
 
 from docsgpt.core.settings import settings
+from docsgpt.parser.remote.github_loader import GitHubLoader
 from tests.worker.test_document_tracer import (  # noqa: F401 - fixtures taken by name
     CHAPTER,
     GITHUB_REPO,
@@ -21,6 +22,9 @@ from tests.worker.test_document_tracer import (  # noqa: F401 - fixtures taken b
     github_repo,
     remote_world,
 )
+
+# Taken before the tracer's fixture stands in for it.
+_REAL_DEFAULT_BRANCH = GitHubLoader.get_default_branch
 
 
 def _licence(monkeypatch, name):
@@ -31,6 +35,27 @@ def _licence(monkeypatch, name):
         return "main"
 
     monkeypatch.setattr(GitHubLoader, "get_default_branch", _branch)
+
+
+def _repository_lookup(monkeypatch, files, licence):
+    """Serve ``/repos/{name}`` with ``licence`` through the real branch lookup; it fails while ``down`` is set."""
+    from types import SimpleNamespace
+
+    import requests
+
+    state = {"down": False}
+
+    def get(url, *args, **kwargs):
+        if url == "https://api.github.com/repos/Acme/Handbook":
+            if state["down"]:
+                raise requests.ConnectionError("GitHub is unreachable")
+            record = {"default_branch": "main", "license": {"spdx_id": licence}}
+            return SimpleNamespace(status_code=200, headers={}, json=lambda: record)
+        return files.get(url, *args, **kwargs)
+
+    monkeypatch.setattr(GitHubLoader, "get_default_branch", _REAL_DEFAULT_BRANCH)
+    monkeypatch.setattr("docsgpt.parser.remote.github_loader.requests.get", get)
+    return state
 
 
 def _origins(world, path):
@@ -59,6 +84,31 @@ class TestRepositoryFactsOnHeldFiles:
         assert origins and all(origin.get("license") == "Apache-2.0" for origin in origins)
         # Only the guide's new text was embedded.
         assert len(remote_world.embedded) == 1
+
+    @pytest.mark.parametrize("archive", [False, True], ids=["per-file", "archive"])
+    def test_a_failed_repository_lookup_keeps_the_licence_the_index_has(
+        self, remote_world, github_repo, monkeypatch, archive,
+    ):
+        """The licence is then unknown, not removed: a file whose blob did not change is neither read nor rewritten."""
+        if not archive:
+            monkeypatch.setattr(settings, "GITHUB_INGEST_MAX_ARCHIVE_BYTES", 0)
+        lookup = _repository_lookup(monkeypatch, github_repo, "MIT")
+        github_repo.update({"README.md": NOTES, "docs/guide.md": CHAPTER})
+        remote_world.ingest("github", GITHUB_REPO)
+        assert all(origin.get("license") == "MIT" for origin in _origins(remote_world, "README.md"))
+        github_repo.requests.clear()
+
+        lookup["down"] = True
+        github_repo["docs/guide.md"] = NOTES_EDITED
+        result = remote_world.sync("github", GITHUB_REPO)
+
+        assert result["files_changed"] == 1 and not result.get("files_metadata_updated")
+        origins = _origins(remote_world, "README.md")
+        assert origins and all(origin.get("license") == "MIT" for origin in origins)
+        if not archive:
+            assert [url.rsplit("/contents/", 1)[1].split("?")[0] for url in github_repo.downloads()] == [
+                "docs/guide.md",
+            ]
 
     def test_an_unchanged_licence_leaves_a_held_file_unfetched(self, remote_world, github_repo, monkeypatch):
         monkeypatch.setattr(settings, "GITHUB_INGEST_MAX_ARCHIVE_BYTES", 0)
