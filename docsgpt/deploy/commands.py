@@ -475,11 +475,22 @@ def _native_up(args, context: Context, directory: Path) -> int:
     envfile.update(env_path, updates)
 
     launcher = _docsgpt_launcher()
+    # Services an earlier `up` installed still run the previous release: they would serve it against
+    # the schema the migration changes, and wait on (or hold) the tables it locks. The worker goes
+    # first, as in `down`; the loop below starts them again.
+    stopped = _installed_names(services, names, report=False)
+    if stopped:
+        print("Stopping the services for the migration ...")
+        for name in reversed(stopped):
+            services.stop(name)
     print("Applying database migrations ...")
     # The child reads the stack's settings, not a .env in whatever directory this was run from.
     stack_env = {"DOCSGPT_HOME": str(directory), "DOCSGPT_ENV_FILE": str(env_path)}
     if context.run([*launcher, "migrate"], stack_env) != 0:
-        raise DeployError("`docsgpt migrate` failed; check the database URL and that the server is reachable.")
+        raise DeployError(
+            "`docsgpt migrate` failed; check the database URL and that the server is reachable."
+            + (" The services are stopped; run `docsgpt up` again once it migrates." if stopped else "")
+        )
 
     # The record goes in before the services: if one fails to start, this is still a native install
     # that status, down and uninstall can see and clean up, rather than orphaned units.
