@@ -31,7 +31,7 @@ import bisect
 import re
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 #: Joins the items of a parser's list output into the parsed text the offsets count in.
 PARSED_TEXT_JOINER = "\n"
@@ -126,8 +126,11 @@ class Layout:
             sheet = next(iter(sheets))
             if sheet is not None:
                 loc["sheet"] = sheet
-            loc["row_start"] = min(row for _, row in rows)
-            loc["row_end"] = max(row for _, row in rows)
+            numbers = [row for _, row in rows if row is not None]
+            # A line with no known row (``[sheet, None]``) leaves the range unknown.
+            if numbers and len(numbers) == len(rows):
+                loc["row_start"] = min(numbers)
+                loc["row_end"] = max(numbers)
         segments = self.overlapping("segments", start, end)
         if segments:
             first, last = segments[0], segments[-1]
@@ -273,44 +276,178 @@ def markdown_heading_spans(text: str) -> List[Span]:
 
 
 _TABLE_SEPARATOR = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
+_EMPTY_TABLE_LINE = re.compile(r"^[\s|]*$")
+_MARKDOWN_ESCAPE = re.compile(r"\\([!-/:-@\[-`{-~])")
+_NOT_TEXT = re.compile(r"[\W_]+")
+
+#: The rows of one sheet a converter writes, in order: ``(sheet row number, cells)``.
+SheetRows = Iterable[Tuple[int, Sequence[Any]]]
 
 
-def markdown_table_row_spans(text: str, sheets: bool = True) -> List[Span]:
-    """Row spans of the Markdown tables a spreadsheet converted to (one table per sheet).
+def _markdown_tables(text: str, sheets: bool) -> List[Tuple[Optional[str], List[Tuple[int, int, str]]]]:
+    """The Markdown tables of a converted spreadsheet: the heading above each, and its row lines.
 
-    A table's first line is row 1 (its header), its separator line is skipped,
-    and each line after it is the next row, as a spreadsheet numbers them. With
-    ``sheets``, the sheet is the heading above the table (anydoc writes
-    ``## <sheet>``); without (a CSV), rows carry no sheet.
-
-    Args:
-        text: The converted spreadsheet.
-        sheets: Whether headings name sheets.
-
-    Returns:
-        ``[start, end, [sheet or None, row]]`` per table line.
+    The separator line is left out, and so is a header line with no text in
+    any cell: anydoc writes one of its own when the sheet's first row cannot be
+    a header (a blank, repeated or non-text cell), above that row.
     """
-    spans: List[Span] = []
+    tables: List[Tuple[Optional[str], List[Tuple[int, int, str]]]] = []
     sheet: Optional[str] = None
-    row = 0
-    in_table = False
+    current: Optional[List[Tuple[int, int, str]]] = None
     for offset, line in _lines(text):
         stripped = line.strip()
         heading = _ATX_HEADING.match(line)
         if heading and not stripped.startswith("|"):
-            sheet = heading.group(2).strip() or None
-            in_table = False
+            if sheets:
+                sheet = _MARKDOWN_ESCAPE.sub(r"\1", heading.group(2).strip()) or None
+            current = None
             continue
         if not stripped.startswith("|"):
-            in_table = False
+            current = None
             continue
-        if not in_table:
-            in_table, row = True, 0
-        if row == 1 and _TABLE_SEPARATOR.match(stripped):
+        if current is None:
+            current = []
+            tables.append((sheet, current))
+            current.append((offset, offset + len(line), stripped))
             continue
-        row += 1
-        spans.append([offset, offset + len(line), [sheet if sheets else None, row]])
+        if len(current) == 1 and _TABLE_SEPARATOR.match(stripped):
+            if _EMPTY_TABLE_LINE.match(current[0][2]):
+                current.pop()
+            continue
+        current.append((offset, offset + len(line), stripped))
+    return tables
+
+
+def _row_numbers(lines: Sequence[Tuple[int, int, str]], rows: SheetRows) -> Optional[List[int]]:
+    """The sheet row of each table line, when the source rows match the lines one to one.
+
+    They match when there are as many of each and every text cell of a row is
+    in its line (compared on letters and digits, past Markdown escapes and
+    folded line breaks). Anything else (a hidden row or column the converter
+    left out, a blank row it dropped) numbers no line rather than a wrong one.
+    """
+    numbers: List[int] = []
+    try:
+        source = iter(rows)
+        for _, _, line in lines:
+            item = next(source, None)
+            if item is None:
+                return None
+            number, cells = item
+            written = _NOT_TEXT.sub("", line).casefold()
+            if any(_NOT_TEXT.sub("", cell).casefold() not in written for cell in cells if isinstance(cell, str)):
+                return None
+            numbers.append(number)
+        return numbers if next(source, None) is None else None
+    except Exception:  # noqa: BLE001 - a source that fails part way numbers no line
+        return None
+
+
+def markdown_table_row_spans(
+    text: str, sources: Optional[Sequence[Tuple[Optional[str], SheetRows]]] = None, sheets: bool = True,
+) -> List[Span]:
+    """Row spans of the Markdown tables a spreadsheet converted to (one table per sheet).
+
+    The text alone cannot number rows: anydoc leaves out blank rows above a
+    sheet's first filled one and hidden rows, and drops a CSV's empty lines. So
+    a table's lines take their numbers from the rows ``sources`` read from the
+    file (:func:`spreadsheet_rows`), when they match (:func:`_row_numbers`); a
+    table is matched to the sheet its heading names (anydoc writes
+    ``## <sheet>`` when the workbook has more than one), when no other table
+    has that heading, or to the only source when it has no heading. A table
+    that matches no source names its sheet without a row.
+
+    Args:
+        text: The converted spreadsheet.
+        sources: Per sheet of the file, its name (None for a CSV) and its rows.
+        sheets: Whether headings name sheets.
+
+    Returns:
+        ``[start, end, [sheet or None, row or None]]`` per table line that has
+        a sheet or a row.
+    """
+    sources = list(sources or [])
+    names = [name for name, _ in sources]
+    spans: List[Span] = []
+    tables = _markdown_tables(text, sheets)
+    headings = [sheet for sheet, _ in tables]
+    for sheet, lines in tables:
+        rows: Optional[SheetRows] = None
+        if sheet is not None and names.count(sheet) == 1 and headings.count(sheet) == 1:
+            rows = sources[names.index(sheet)][1]
+        elif sheet is None and len(tables) == 1 and len(sources) == 1:
+            sheet, rows = sources[0]
+        numbers = _row_numbers(lines, rows) if rows is not None else None
+        for index, (start, end, _) in enumerate(lines):
+            row = numbers[index] if numbers else None
+            if sheet is not None or row is not None:
+                spans.append([start, end, [sheet, row]])
     return spans
+
+
+def spreadsheet_rows(path: Any) -> List[Tuple[Optional[str], SheetRows]]:
+    """The rows anydoc writes from a spreadsheet file, numbered as the sheet numbers them.
+
+    A workbook gives each visible worksheet (anydoc leaves hidden ones out)
+    from its first to its last filled row, as calamine reads its range; a
+    hidden row in that range is still there, so that sheet then matches no
+    table. A CSV gives its records, numbered as a spreadsheet shows the file
+    (an empty line is a row, a quoted line break is not), without the empty
+    lines anydoc drops.
+
+    Args:
+        path: The file.
+
+    Returns:
+        ``(sheet name or None, rows)`` per sheet, read lazily; ``[]`` when the
+        file cannot be read.
+    """
+    from pathlib import Path
+
+    file = Path(str(path))
+    suffix = file.suffix.lower()
+    if suffix == ".csv":
+        return [(None, _csv_rows(file))]
+    try:
+        from python_calamine import CalamineWorkbook, SheetTypeEnum, SheetVisibleEnum
+
+        book = CalamineWorkbook.from_path(str(file))
+        return [
+            (meta.name, _sheet_rows(book, meta.name))
+            for meta in book.sheets_metadata
+            if meta.visible == SheetVisibleEnum.Visible and meta.typ == SheetTypeEnum.WorkSheet
+        ]
+    except Exception:  # noqa: BLE001 - rows unread are rows unnumbered
+        return []
+
+
+def _sheet_rows(book: Any, name: str) -> Iterator[Tuple[int, Sequence[Any]]]:
+    """The filled range of one calamine sheet, its first to its last filled row, numbered as the sheet does."""
+    sheet = book.get_sheet_by_name(name)
+    if sheet.start is None or sheet.end is None:
+        return
+    # calamine's rows start at row 1 (blank ones above the range included); a read
+    # that ends anywhere but the range's last row cannot be numbered.
+    first, last = sheet.start[0] + 1, sheet.end[0] + 1
+    number = 0
+    for number, cells in enumerate(sheet.iter_rows(), start=1):
+        if number >= first:
+            yield number, cells
+    if number != last:
+        raise ValueError(f"sheet {name!r} read {number} rows, its range ends at row {last}")
+
+
+def _csv_rows(file: Any) -> Iterator[Tuple[int, Sequence[Any]]]:
+    """A CSV's non-empty records, numbered by record, empty lines counted."""
+    import csv
+
+    from docsgpt.parser.file.tabular_parser import detect_file_separator
+
+    separator = detect_file_separator(file, encoding="utf-8-sig")
+    with open(file, "r", encoding="utf-8-sig", errors="replace", newline="") as handle:
+        for number, record in enumerate(csv.reader(handle, delimiter=separator), start=1):
+            if record:
+                yield number, record
 
 
 def segment_spans(text: str, segments: Iterable[Mapping[str, Any]]) -> List[Span]:
@@ -586,7 +723,7 @@ def file_layout(
     markdown = record.get("engine") in MARKDOWN_ENGINES
     if suffix in SPREADSHEET_SUFFIXES:
         if "rows" not in found and markdown:
-            found["rows"] = markdown_table_row_spans(parsed(), sheets=suffix != ".csv")
+            found["rows"] = markdown_table_row_spans(parsed(), spreadsheet_rows(path), sheets=suffix != ".csv")
     elif "headings" not in found and markdown:
         found["headings"] = markdown_heading_spans(parsed())
     segments = parser_metadata.get("transcript_segments")
