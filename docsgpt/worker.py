@@ -3591,10 +3591,9 @@ def _carry_into_rebuild(
         metas = [incremental._metadata_of(c) for c in chunks]
         old = old_files.get(path) if isinstance(old_files.get(path), dict) else {}
         tokens = int(old.get("tokens") or 0) or sum(count_tokens_windowed(text) for text in texts)
-        carried.manifest[path] = {
-            **incremental.file_hashes(texts, metas), "tokens": tokens,
-            **({"fetch": old["fetch"]} if isinstance(old.get("fetch"), dict) else {}),
-        }
+        # Without its fetch validators: it was not read under this rebuild's
+        # settings, so the next sync fetches it whole instead of keeping it on a 304.
+        carried.manifest[path] = {**incremental.file_hashes(texts, metas), "tokens": tokens}
         carried.tokens += tokens
         carried.docs.extend(_vector_doc(chunk) for chunk in chunks)
         if path in tree:

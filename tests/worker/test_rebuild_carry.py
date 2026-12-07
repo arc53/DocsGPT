@@ -236,3 +236,24 @@ class TestTheTokensOfARebuild:
 
         after = SourcesRepository(pg_conn).get(store.source_id, "dave")["tokens"]
         assert int(after) - int(tokens) == count_tokens_windowed(HAND)
+
+
+@pytest.mark.unit
+def test_a_page_kept_by_a_rebuild_under_new_settings_is_recorded_without_its_validators(
+    remote_world, fake_web,  # noqa: F811
+):
+    """It was not read again, so the next sync must fetch it whole rather than take a 304 for the old text."""
+    sites = {SETUP_URL: _setup_page(), NOTES_URL: _notes_page()}
+    fake_web(sites)
+    remote_world.ingest("website", _site(SETUP_URL, NOTES_URL))
+    raw = dict(SourcesRepository(remote_world.pg).get_remote_files(SOURCE_ID))
+    notes = next(path for path in raw["files"] if "notes" in path)
+    raw["files"][notes] = {**raw["files"][notes], "fetch": {"doc_key": NOTES_URL, "etag": '"v1"'}}
+    raw["settings"] = "the chunking settings before"
+    assert worker._save_source_sync_state(SOURCE_ID, remote_files=raw)
+
+    sites[NOTES_URL] = requests.Timeout("read timed out")
+    remote_world.sync("website", _site(SETUP_URL, NOTES_URL))
+
+    record = SourcesRepository(remote_world.pg).get_remote_files(SOURCE_ID)["files"][notes]
+    assert record.get("text_sha") and "fetch" not in record
