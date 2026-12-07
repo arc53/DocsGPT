@@ -11,6 +11,7 @@ import { SettingRow, SettingRows } from '../components/ui/setting-row';
 import { Switch } from '../components/ui/switch';
 import { ActiveState, Doc } from '../models/misc';
 import { selectToken } from '../preferences/preferenceSlice';
+import { newIdempotencyKey } from '../utils/idempotency';
 
 import {
   ConvertSummary,
@@ -44,6 +45,8 @@ export default function ConvertToWikiModal({
   const [moveAgents, setMoveAgents] = useState(false);
   const moveAgentsId = useId();
   const pollTimer = useRef<number | null>(null);
+  // One key per opening: a repeat of this conversion reuses its copy.
+  const idempotencyKey = useRef(newIdempotencyKey());
   // A blank source becomes a wiki in place: no copy, no kept original, and
   // its agents already use it. The server refuses move_agents to an editor
   // of someone else's source, so the switch is never shown here.
@@ -69,6 +72,7 @@ export default function ConvertToWikiModal({
       setError(null);
       setSummary(null);
       setMoveAgents(false);
+      idempotencyKey.current = newIdempotencyKey();
     }
     return stopPolling;
   }, [modalState, document]);
@@ -114,6 +118,7 @@ export default function ConvertToWikiModal({
     setError(null);
     const start = await startWikiConversion(userService, document.id, token, {
       moveAgents: moveAgents && !inPlace,
+      idempotencyKey: idempotencyKey.current,
     });
     if (start.status === 'enabled') {
       setSummary({

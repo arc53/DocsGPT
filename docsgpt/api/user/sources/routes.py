@@ -2278,6 +2278,23 @@ def _move_agents_refusal(conn, ra: ResourceAccess):
     return make_response(jsonify({"success": False, "message": message}), 403)
 
 
+def _wiki_copy_id(owner: str, user: str, source_id: str, client_key: Optional[str]) -> str:
+    """The id a conversion's wiki copy is created under.
+
+    Args:
+        owner: The source's owner, whose the copy is.
+        user: The caller, so another person's key never names their copy.
+        source_id: The source being copied.
+        client_key: The request's ``Idempotency-Key`` header, if any.
+
+    Returns:
+        ``uuid5`` of the four with a key, so a repeat names the same copy; a fresh ``uuid4`` without one.
+    """
+    if not client_key:
+        return str(uuid.uuid4())
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"docsgpt-wiki-copy:{owner}:{user}:{source_id}:{client_key}"))
+
+
 @sources_ns.route("/sources/<string:source_id>/wiki/convert")
 class ConvertSourceToWiki(Resource):
     @api.doc(
@@ -2291,7 +2308,8 @@ class ConvertSourceToWiki(Resource):
         "the team's agents) and, for a token, agents:write with no agent "
         "allowlist. Write access required (owner/editor); copying a source "
         "takes its owner, or a member of the team that owns it, and a token "
-        "with no source allowlist."
+        "with no source allowlist. Honours an Idempotency-Key header: a repeat "
+        "with the same key names the same copy and makes no second one."
     )
     def post(self, source_id):
         decoded_token = request.decoded_token
@@ -2299,6 +2317,9 @@ class ConvertSourceToWiki(Resource):
             return make_response(jsonify({"success": False}), 401)
         user = decoded_token.get("sub")
         move_agents = (request.get_json(silent=True) or {}).get("move_agents") is True
+        client_key, key_error = _read_idempotency_key()
+        if key_error is not None:
+            return key_error
         try:
             with db_session() as conn:
                 # Owner or team editor; writes and re-embeds run as the owner.
@@ -2378,8 +2399,11 @@ class ConvertSourceToWiki(Resource):
                 exc_info=True,
             )
             return make_response(jsonify({"success": False}), 400)
-        # Picked here so a redelivered task finds the copy it already made.
-        copy_id = str(uuid.uuid4())
+        # Picked here so a redelivered task finds the copy it already made, and
+        # so a client's repeat (same Idempotency-Key) finds it too: the task's
+        # key is the same, so it waits for the first run or answers with its
+        # result, and a run after a failure finishes the same copy.
+        copy_id = _wiki_copy_id(owner, user, resolved_source_id, client_key)
         try:
             task = convert_source_to_wiki.delay(
                 source_id=resolved_source_id,

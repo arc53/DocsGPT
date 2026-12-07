@@ -243,12 +243,17 @@ const userService = {
   convertToWiki: (
     sourceId: string,
     token: string | null,
-    options: { moveAgents: boolean } = { moveAgents: false },
+    options: { moveAgents: boolean; idempotencyKey?: string } = {
+      moveAgents: false,
+    },
   ): Promise<Response> =>
     apiClient.post(
       endpoints.USER.CONVERT_TO_WIKI(sourceId),
       { move_agents: options.moveAgents },
       token,
+      options.idempotencyKey
+        ? { 'Idempotency-Key': options.idempotencyKey }
+        : {},
     ),
   enableGraphRAG: (sourceId: string, token: string | null): Promise<Response> =>
     apiClient.post(endpoints.USER.ENABLE_GRAPHRAG(sourceId), {}, token),

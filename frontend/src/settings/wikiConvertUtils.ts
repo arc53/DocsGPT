@@ -19,6 +19,8 @@ export interface ConvertSummary {
 export interface ConvertOptions {
   /** Point the owner's agents that use the original at the copy. */
   moveAgents: boolean;
+  /** Sent as the Idempotency-Key header: a repeat with the same key reuses the copy. */
+  idempotencyKey?: string;
 }
 
 /**
