@@ -375,6 +375,12 @@ Qdrant, files indexed before this release gain their rows and these fields from 
 embeds nothing. On Milvus, Elasticsearch and MongoDB, where rewriting chunk metadata embeds again, they
 keep their chunks as they are until they are indexed again.
 
+Run the migrations before any process of this release starts. The API and the worker do it themselves
+when they start (`AUTO_MIGRATE`, on by default), and the Kubernetes pods wait for the `postgres-init` Job;
+with `AUTO_MIGRATE` off anywhere else, run `docsgpt migrate` first. Until `0073_document_identity` has run,
+every wiki page write fails, and so does every full rebuild of a source on pgvector in the app database,
+which keeps its previous index.
+
 Web pages, GitHub files, S3 objects, Reddit posts and Linear issues and documents get the same rows and
 fields, plus `url` where the document has a link. A page is keyed by its address, so pages at one path
 on two hosts stay two documents. A GitHub file's `title` is now its file name (its path is in `path`).
