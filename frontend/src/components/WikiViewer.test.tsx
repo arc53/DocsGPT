@@ -422,6 +422,113 @@ describe('WikiViewer', () => {
     expect(container.textContent).not.toContain('stale text');
   });
 
+  const restoreVersion = async (rowIndex?: number) => {
+    if (rowIndex !== undefined) {
+      const rows = document.body.querySelectorAll<HTMLButtonElement>(
+        '[data-slot="list-row"] button',
+      );
+      await act(async () => rows[rowIndex].click());
+    }
+    await act(async () =>
+      buttonByText('settings.sources.wiki.history.restore')!.click(),
+    );
+    await act(async () =>
+      buttonByText('settings.sources.wiki.history.confirmSubmit')!.click(),
+    );
+  };
+
+  const HISTORY = {
+    revisions: [
+      { id: 'r3', page_id: 'p1', path: 'index.md', version: 3, action: 'edit' },
+      { id: 'r2', page_id: 'p1', path: 'index.md', version: 2, action: 'edit' },
+      { id: 'r1', page_id: 'p1', path: 'index.md', version: 1, action: 'edit' },
+    ],
+  };
+
+  const stale = { ok: false, status: 409, json: async () => ({}) };
+
+  it('reloads the page after a stale restore, compares against its latest text, and restores with its new version', async () => {
+    let served = { id: 'p1', path: 'index.md', content: 'v2 text', version: 2 };
+    service.getWikiPage.mockImplementation(async () => ok({ page: served }));
+    service.getWikiRevisions.mockResolvedValue(ok(HISTORY));
+    service.getWikiRevision.mockResolvedValue(
+      ok({ revision: { id: 'r1', content: 'v1 text' } }),
+    );
+    service.restoreWikiRevision
+      .mockResolvedValueOnce(stale)
+      .mockResolvedValueOnce(
+        ok({ page: { id: 'p1', path: 'index.md', version: 4 } }),
+      );
+    await render(true, 'index.md');
+    // An agent writes v3 after the reader loaded v2.
+    served = { id: 'p1', path: 'index.md', content: 'v3 text', version: 3 };
+    await openReaderMenuItem('settings.sources.wiki.history.menu');
+    await restoreVersion(2);
+
+    expect(container.textContent).toContain('v3 text');
+    expect(document.body.textContent).toContain(
+      'settings.sources.wiki.history.pageChanged',
+    );
+    expect(service.getWikiRevisions).toHaveBeenCalledTimes(2);
+    const diff = document.body.querySelector(
+      '[data-testid="wiki-version-diff"]',
+    );
+    expect(diff?.querySelector('ins')?.textContent).toContain('v3');
+    expect(
+      buttonByText('settings.sources.wiki.history.confirmSubmit'),
+    ).toBeUndefined();
+
+    await restoreVersion();
+    expect(service.restoreWikiRevision.mock.calls.map((c) => c[2])).toEqual([
+      { expected_version: 2 },
+      { expected_version: 3 },
+    ]);
+  });
+
+  it('says a page deleted since it was read, shows the version text, and restores it as a deleted page', async () => {
+    let exists = true;
+    service.getWikiPage.mockImplementation(async (_id: string, path: string) =>
+      exists
+        ? ok({ page: { id: 'p1', path, content: 'v3 text', version: 3 } })
+        : { ok: false, status: 404, json: async () => ({}) },
+    );
+    service.getWikiRevisions.mockResolvedValue(ok(HISTORY));
+    service.getWikiRevision.mockResolvedValue(
+      ok({ revision: { id: 'r1', content: 'v1 text' } }),
+    );
+    service.restoreWikiRevision
+      .mockResolvedValueOnce(stale)
+      .mockImplementationOnce(async () => {
+        exists = true;
+        return ok({ page: { id: 'p1', path: 'index.md', version: 5 } });
+      });
+    await render(true, 'index.md');
+    exists = false;
+    await openReaderMenuItem('settings.sources.wiki.history.menu');
+    await restoreVersion(2);
+
+    expect(document.body.textContent).toContain(
+      'settings.sources.wiki.history.pageDeleted',
+    );
+    expect(
+      document.body.querySelector('[data-testid="wiki-version-diff"]'),
+    ).toBeNull();
+    expect(
+      document.body.querySelector('[data-testid="wiki-version-text"]')
+        ?.textContent,
+    ).toBe('v1 text');
+
+    await restoreVersion();
+    expect(service.restoreWikiRevision.mock.calls.map((c) => c[2])).toEqual([
+      { expected_version: 3 },
+      { expected_version: 0 },
+    ]);
+    expect(container.textContent).toContain('v3 text');
+    expect(container.textContent).not.toContain(
+      'settings.sources.wiki.pageLoadFailed',
+    );
+  });
+
   it('reaches the deleted pages from an empty wiki', async () => {
     service.getWikiPages.mockResolvedValue(ok({ pages: [] }));
     service.getDeletedWikiPages.mockResolvedValue(ok({ pages: [] }));

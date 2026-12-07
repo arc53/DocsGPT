@@ -5287,6 +5287,8 @@
           "menu": "頁面歷程",
           "noChanges": "此版本與目前頁面相同。",
           "openChat": "開啟聊天",
+          "pageChanged": "此頁面在您開啟後已變更，因此未還原任何內容。下方的變更現在是與其最新文字的比較：請檢查後再次還原。",
+          "pageDeleted": "此頁面在您開啟後已被刪除。還原此版本後，它將回到 {{path}}。",
           "removedText": "已移除：",
           "restore": "還原此版本",
           "restoredToast": "頁面已還原",

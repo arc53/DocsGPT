@@ -5332,6 +5332,8 @@
           "menu": "Seitenverlauf",
           "noChanges": "Diese Version stimmt mit der aktuellen Seite überein.",
           "openChat": "Chat öffnen",
+          "pageChanged": "Diese Seite wurde seit dem Öffnen geändert, daher wurde nichts wiederhergestellt. Die Änderungen unten beziehen sich jetzt auf ihren neuesten Text: Prüfe sie und stelle erneut wieder her.",
+          "pageDeleted": "Diese Seite wurde seit dem Öffnen gelöscht. Wenn du diese Version wiederherstellst, kommt sie unter {{path}} zurück.",
           "removedText": "Entfernt: ",
           "restore": "Diese Version wiederherstellen",
           "restoredToast": "Seite wiederhergestellt",

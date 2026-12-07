@@ -5550,6 +5550,8 @@
           "menu": "Historique de la page",
           "noChanges": "Cette version correspond à la page actuelle.",
           "openChat": "Ouvrir la conversation",
+          "pageChanged": "Cette page a changé depuis son ouverture, rien n’a donc été restauré. Les modifications ci-dessous portent désormais sur son dernier texte : vérifiez-les et restaurez de nouveau.",
+          "pageDeleted": "Cette page a été supprimée depuis son ouverture. Restaurer cette version la fait revenir à {{path}}.",
           "removedText": "Supprimé : ",
           "restore": "Restaurer cette version",
           "restoredToast": "Page restaurée",

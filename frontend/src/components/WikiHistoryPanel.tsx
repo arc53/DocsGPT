@@ -138,14 +138,21 @@ export interface WikiHistoryPanelProps {
   homeLabel: string;
   /** A restore wrote this page (the panel then closes). */
   onRestored: (page: WikiPageNode) => void;
+  /**
+   * A restore was refused as stale (`page` mode): read the page again and
+   * say how it is now. Without it, the refusal only shows in the confirm.
+   */
+  onStale?: () => Promise<'changed' | 'deleted' | 'failed'>;
 }
 
 /**
  * A wiki page's history (or the wiki's deleted pages) in a modal side panel:
  * the versions newest first, then one version against the page's text now,
  * then Restore (editors only) behind a confirm. A restore is a new write, so
- * it loses nothing; a page changed meanwhile is refused (409) and the
- * confirm says so.
+ * it loses nothing; a page changed meanwhile is refused (409): the page is
+ * read again, the version is shown against its latest text with a note, and
+ * the reader restores again or not. A page deleted meanwhile shows the
+ * version's text and comes back where that version was.
  */
 export default function WikiHistoryPanel({
   open,
@@ -158,6 +165,7 @@ export default function WikiHistoryPanel({
   content,
   homeLabel,
   onRestored,
+  onStale,
 }: WikiHistoryPanelProps) {
   const { t } = useTranslation();
   const [list, setList] = useState<Load<WikiRevisionNode[]>>({
@@ -172,6 +180,11 @@ export default function WikiHistoryPanel({
   const [version, setVersion] = useState<Load<string>>({ state: 'loading' });
   const [versionAttempt, setVersionAttempt] = useState(0);
   const [confirming, setConfirming] = useState(false);
+  // A restore was refused because the page changed since it was read.
+  const [changedNotice, setChangedNotice] = useState(false);
+  // Bumped to read the list again after a refusal, keeping the version open.
+  const [listRefresh, setListRefresh] = useState(0);
+  const keepSelection = useRef(false);
   // Read through a ref: a token refresh is the same reader and must not refetch.
   const token = useSelector(selectToken);
   const tokenRef = useRef(token);
@@ -184,9 +197,13 @@ export default function WikiHistoryPanel({
     // Reset as it opens, not as it closes, so the panel keeps its content
     // while it slides out.
     if (!open) return;
-    setSelected(null);
-    setLastViewed(null);
-    setConfirming(false);
+    if (!keepSelection.current) {
+      setSelected(null);
+      setLastViewed(null);
+      setConfirming(false);
+      setChangedNotice(false);
+    }
+    keepSelection.current = false;
     let cancelled = false;
     listGeneration.current += 1;
     setList({ state: 'loading' });
@@ -224,7 +241,7 @@ export default function WikiHistoryPanel({
     return () => {
       cancelled = true;
     };
-  }, [open, mode, docId, pageId, pagePath, listAttempt]);
+  }, [open, mode, docId, pageId, pagePath, listAttempt, listRefresh]);
 
   // The next page of deleted pages, after the last one listed, appended (a
   // page already listed is skipped); a failure keeps the rows loaded.
@@ -313,12 +330,15 @@ export default function WikiHistoryPanel({
     revision.version === page.version &&
     (!page.id || revision.page_id === page.id);
 
+  // Version 0: the page was deleted since it was read, so it has no text now
+  // to compare with; a restore brings it back (sending 0, create-only).
+  const pageDeleted = mode === 'page' && page?.version === 0;
   const diff = useMemo(
     () =>
-      mode === 'page' && version.state === 'ready'
+      mode === 'page' && !pageDeleted && version.state === 'ready'
         ? diffText(version.value, content)
         : null,
-    [mode, version, content],
+    [mode, pageDeleted, version, content],
   );
   const parts = diff?.parts ?? [];
   const changes = countDiffChanges(parts);
@@ -347,6 +367,18 @@ export default function WikiHistoryPanel({
       mode === 'page' ? page?.version : 0,
       tokenRef.current,
     );
+    // Stale: read the page (and its history) again and close the confirm, so
+    // the reader sees the version against the latest text before restoring
+    // again. Nothing was written, and the next try sends the new version.
+    if (outcome.status === 'conflict' && mode === 'page' && onStale) {
+      const now = await onStale();
+      if (now !== 'failed') {
+        setChangedNotice(now === 'changed');
+        keepSelection.current = true;
+        setListRefresh((n) => n + 1);
+        return;
+      }
+    }
     if (outcome.status !== 'restored') throw outcome.status;
     if (outcome.page) onRestored(outcome.page);
     onOpenChange(false);
@@ -497,6 +529,31 @@ export default function WikiHistoryPanel({
         </>
       );
     }
+    // Deleted since it was read: nothing to compare with, so the version's
+    // text, and where a restore brings the page back (its path then).
+    if (pageDeleted) {
+      return (
+        <>
+          <Alert variant="warning">
+            <AlertDescription>
+              {t(`${KEY}.pageDeleted`, { path: revision.path, ...noEscape })}
+            </AlertDescription>
+          </Alert>
+          {chat}
+          <section className="flex flex-col gap-2">
+            <SectionHeader as="h4" size="xs" title={t(`${KEY}.versionText`)} />
+            <div className={diffBox} data-testid="wiki-version-text">
+              {version.value}
+            </div>
+          </section>
+        </>
+      );
+    }
+    const changedLine = changedNotice ? (
+      <Alert variant="warning">
+        <AlertDescription>{t(`${KEY}.pageChanged`)}</AlertDescription>
+      </Alert>
+    ) : null;
     const titleLine = titleChanged ? (
       <p className="text-sm">
         {t(`${KEY}.titleChange`, {
@@ -509,6 +566,7 @@ export default function WikiHistoryPanel({
     if (changes === 0) {
       return (
         <>
+          {changedLine}
           {chat}
           {titleLine}
           <p className="text-muted-foreground text-sm">
@@ -522,6 +580,7 @@ export default function WikiHistoryPanel({
     if (diff?.whole) {
       return (
         <>
+          {changedLine}
           {chat}
           {titleLine}
           <Alert variant="info" role="note">
@@ -538,6 +597,7 @@ export default function WikiHistoryPanel({
     }
     return (
       <>
+        {changedLine}
         {chat}
         {titleLine}
         <section className="flex flex-col gap-2">
@@ -594,7 +654,7 @@ export default function WikiHistoryPanel({
     canEdit &&
     !!selected &&
     version.state === 'ready' &&
-    (mode === 'deleted' || changes > 0 || titleChanged);
+    (mode === 'deleted' || pageDeleted || changes > 0 || titleChanged);
 
   const listHeader =
     mode === 'deleted' ? (
@@ -672,7 +732,7 @@ export default function WikiHistoryPanel({
                 })
           }
           description={
-            mode === 'deleted'
+            mode === 'deleted' || pageDeleted
               ? t(`${KEY}.confirmDeletedDescription`, {
                   path: selected.path,
                   ...noEscape,

@@ -324,6 +324,36 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
     }
   };
 
+  // A restore refused as stale: read the open page again in place (no
+  // loading state, so the history panel keeps the version it shows), so its
+  // diff and the next restore go against the latest text and version. A page
+  // gone since reads as deleted (version 0), which a restore brings back.
+  const refreshPage = async (): Promise<'changed' | 'deleted' | 'failed'> => {
+    const path = selectedPath;
+    if (!path) return 'failed';
+    try {
+      const response = await userService.getWikiPage(
+        docId,
+        path,
+        tokenRef.current,
+      );
+      if (response.status === 404) {
+        setPage((current) => (current ? { ...current, version: 0 } : current));
+        return 'deleted';
+      }
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = await response.json();
+      const fresh: WikiPageNode | null = data?.page ?? null;
+      if (!fresh) return 'failed';
+      setPage(fresh);
+      setContent(fresh.content ?? '');
+      return 'changed';
+    } catch (error) {
+      console.error('Error reloading wiki page:', error);
+      return 'failed';
+    }
+  };
+
   // A restore is a new write: reload the page (and, for a deleted page, the
   // list it comes back to), then open it. The page reloads even when it is
   // the one already open (deleted under the reader), whose path is unchanged.
@@ -614,6 +644,7 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
         content={content}
         homeLabel={homeLabel}
         onRestored={handleRestored}
+        onStale={refreshPage}
       />
       {canEdit && selectedPath ? (
         <SourceEditSheet

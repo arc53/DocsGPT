@@ -5284,6 +5284,8 @@
           "menu": "页面历史",
           "noChanges": "此版本与当前页面相同。",
           "openChat": "打开聊天",
+          "pageChanged": "此页面在您打开后已被修改，因此未恢复任何内容。下方的更改现在是与其最新文字的对比：请检查后再次恢复。",
+          "pageDeleted": "此页面在您打开后已被删除。恢复此版本后，它将回到 {{path}}。",
           "removedText": "已删除：",
           "restore": "恢复此版本",
           "restoredToast": "页面已恢复",

@@ -5353,6 +5353,8 @@
           "menu": "Page history",
           "noChanges": "This version matches the page as it is now.",
           "openChat": "Open chat",
+          "pageChanged": "This page changed since you opened it, so nothing was restored. The changes below are now against its latest text: check them and restore again.",
+          "pageDeleted": "This page was deleted since you opened it. Restoring this version brings it back at {{path}}.",
           "removedText": "Removed: ",
           "restore": "Restore this version",
           "restoredToast": "Page restored",
