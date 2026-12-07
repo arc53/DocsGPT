@@ -888,6 +888,11 @@ wiki_page_revisions_table = Table(
 )
 
 Index("wiki_page_revisions_source_path_idx", wiki_page_revisions_table.c.source_id, wiki_page_revisions_table.c.path)
+Index(
+    "wiki_page_revisions_agent_idx",
+    wiki_page_revisions_table.c.agent_id,
+    postgresql_where=wiki_page_revisions_table.c.agent_id.isnot(None),
+)
 
 Index(
     "wiki_pages_source_path_prefix_idx",

@@ -223,6 +223,11 @@ def _upgrade_wiki_revisions() -> None:
     op.execute(
         "CREATE INDEX IF NOT EXISTS wiki_page_revisions_source_path_idx ON wiki_page_revisions (source_id, path)"
     )
+    # An agent delete sets its revisions' agent_id to NULL, found through this instead of a scan.
+    op.execute(
+        "CREATE INDEX IF NOT EXISTS wiki_page_revisions_agent_idx ON wiki_page_revisions (agent_id) "
+        "WHERE agent_id IS NOT NULL"
+    )
     # Each page's state now is its first revision, so the first edit after this can be undone.
     op.execute(
         f"""

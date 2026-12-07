@@ -337,6 +337,22 @@ def test_a_revision_outlives_its_page_but_goes_with_its_source(pg_conn):
     assert pg_conn.execute(text(count), {"p": page}).scalar() == 0
 
 
+def test_an_agent_delete_finds_its_revisions_through_an_index(pg_conn):
+    """The FK's ``SET NULL`` looks revisions up by ``agent_id``; without an index every agent delete scans them."""
+    from docsgpt.storage.db.models import wiki_page_revisions_table
+
+    migration = importlib.import_module(MIGRATION)
+    with patch.object(migration, "op", Operations(MigrationContext.configure(pg_conn))):
+        migration.upgrade()
+        migration.upgrade()
+    definition = pg_conn.execute(text(
+        "SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema() "
+        "AND indexname = 'wiki_page_revisions_agent_idx'"
+    )).scalar()
+    assert definition is not None and "(agent_id)" in definition
+    assert "wiki_page_revisions_agent_idx" in {index.name for index in wiki_page_revisions_table.indexes}
+
+
 @pytest.mark.parametrize("statement", [
     # Channels are the five D30 names.
     "INSERT INTO wiki_page_revisions (page_id, source_id, path, version, action, channel) "
