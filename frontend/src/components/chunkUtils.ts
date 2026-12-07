@@ -226,6 +226,8 @@ export function chunkTitle(metadata: ChunkType['metadata']): string | null {
 /**
  * The chunk's document's web address, when it is an http(s) one: anything
  * else (a `javascript:` URL written through the chunk API) is never a link.
+ * A user name and password in it are dropped, as the document panel's link
+ * drops them (`web_link` in `api/user/sources/documents.py`).
  *
  * @param metadata The chunk's metadata.
  * @returns The address, or null.
@@ -235,9 +237,11 @@ export function chunkLink(metadata: ChunkType['metadata']): string | null {
   if (typeof value !== 'string') return null;
   try {
     const url = new URL(value.trim());
-    return url.protocol === 'https:' || url.protocol === 'http:'
-      ? value.trim()
-      : null;
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+    if (!url.username && !url.password) return value.trim();
+    url.username = '';
+    url.password = '';
+    return url.href;
   } catch {
     return null;
   }

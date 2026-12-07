@@ -221,4 +221,14 @@ describe('chunkAuthor, chunkDocument, chunkTitle and chunkLink', () => {
     expect(chunkLink({ url: 'not a url' })).toBeNull();
     expect(chunkLink({})).toBeNull();
   });
+
+  it('drops a user name and password from the link, as the document panel does', () => {
+    expect(
+      chunkLink({ url: 'https://user:secret@intranet.example.com/a?b=1' }),
+    ).toBe('https://intranet.example.com/a?b=1');
+    expect(chunkLink({ url: 'http://user@example.com:8080/x' })).toBe(
+      'http://example.com:8080/x',
+    );
+    expect(chunkLink({ url: 'javascript://user:pw@x/%0aalert(1)' })).toBeNull();
+  });
 });
