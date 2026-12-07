@@ -194,3 +194,45 @@ class TestWhenARebuildReadsTheIndex:
             unreadable.sync("website", _site(SETUP_URL, NOTES_URL))
 
         assert sorted(c["text"] for c in unreadable.store().get_chunks()) == before
+
+
+@pytest.mark.unit
+class TestTheTokensOfARebuild:
+    """A rebuild's token total counts the chunks added by hand it carries, as the chunk API counted them in."""
+
+    def test_a_remote_rebuild_counts_them(self, remote_world, fake_web, monkeypatch):  # noqa: F811
+        from docsgpt.parser.tokenization import count_tokens_windowed
+
+        sites = {SETUP_URL: _setup_page(), NOTES_URL: _notes_page()}
+        fake_web(sites)
+        remote_world.ingest("website", _site(SETUP_URL, NOTES_URL))
+        uploaded: List[int] = []
+        upload = worker.upload_index
+
+        def _recording(full_path, file_data):
+            uploaded.append(int(file_data["tokens"]))
+            return upload(full_path, file_data)
+
+        monkeypatch.setattr(worker, "upload_index", _recording)
+        remote_world.forget_manifest()
+        remote_world.sync("website", _site(SETUP_URL, NOTES_URL))
+        _hand_chunk(remote_world, HAND, None, "tracer")
+        remote_world.forget_manifest()
+        remote_world.sync("website", _site(SETUP_URL, NOTES_URL))
+
+        assert uploaded[1] - uploaded[0] == count_tokens_windowed(HAND)
+
+    def test_a_connector_rebuild_counts_them(self, drive_sync, pg_conn):  # noqa: F811
+        from docsgpt.parser.tokenization import count_tokens_windowed
+
+        loader, store, sync = drive_sync
+        sync()
+        tokens = SourcesRepository(pg_conn).get(store.source_id, "dave")["tokens"]
+        store.add_chunk(HAND, {"source": "tracer", "chunk_origin": "manual"})
+        SourcesRepository(pg_conn).set_metadata_key(store.source_id, "dave", "manual_chunks", True)
+        assert worker._save_source_sync_state(store.source_id, remote_files=None, fingerprint=None)
+
+        sync()
+
+        after = SourcesRepository(pg_conn).get(store.source_id, "dave")["tokens"]
+        assert int(after) - int(tokens) == count_tokens_windowed(HAND)

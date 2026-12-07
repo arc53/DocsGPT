@@ -3448,7 +3448,7 @@ class _Carried:
         tree: Their entries in the source's file tree.
         records: Their catalog rows.
         failed: ``{path: reason}`` of the kept files whose fetch failed.
-        tokens: What the kept files hold.
+        tokens: What the kept files and the chunks added by hand hold.
         row: The source's row as the rebuild found it.
         record: What a rebuild in place keeps in ``sources.remote_files``
             until its index is stored (:data:`REBUILD_CARRY_KIND`); ``None``
@@ -3603,6 +3603,8 @@ def _carry_into_rebuild(
             carried.failed[path] = str(keep[path])
     carried.records = [_record_of(row) for row in rows if row.get("path") in by_path]
     carried.docs.extend(_vector_doc(chunk) for chunk in manual)
+    # Counted as the chunk API counted them in, so deleting one later takes out what it put in.
+    carried.tokens += sum(count_tokens_windowed(chunk["text"]) for chunk in manual)
     if carried.docs and _rebuilds_in_place(source_id):
         carried.record = {"kind": REBUILD_CARRY_KIND, "paths": by_path, "manual": manual}
     if carried.docs:
@@ -9577,9 +9579,10 @@ def _ingest_connector(
             # The chunks added by hand (D23) are carried into the rebuilt index.
             hand_added: List[Any] = []
             carry_record: Optional[Dict[str, Any]] = None
+            hand_tokens = 0
             if operation_mode == "sync":
                 carried = _carry_into_rebuild(source_id_for_events, user, {}, incremental.source_path_key)
-                hand_added, carry_record = carried.docs, carried.record
+                hand_added, carry_record, hand_tokens = carried.docs, carried.record, carried.tokens
                 # The index is rebuilt now: until it is stored again, neither a
                 # manifest nor a fingerprint vouches for it, so a sync that dies
                 # here leaves the next one a full sync. A rebuild in place keeps
@@ -9658,7 +9661,7 @@ def _ingest_connector(
             file_data = {
                 "user": user,
                 "name": job_name,
-                "tokens": tokens,
+                "tokens": tokens + hand_tokens,
                 **chunk_totals([*docs, *hand_added]),
                 "id": source_id_for_events,
                 "type": "connector:file",
