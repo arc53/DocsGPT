@@ -339,6 +339,25 @@ def _sheet_names(file: Path, options: Mapping[str, Any]) -> List[str]:
         return []
 
 
+def _hidden_sheets(file: Path) -> List[str]:
+    """The names of the workbook's hidden and very hidden sheets; ``[]`` when they cannot be read.
+
+    Args:
+        file: The workbook.
+
+    Returns:
+        The names, so a read of every sheet can leave them out, as anydoc does.
+    """
+    try:
+        from python_calamine import CalamineWorkbook, SheetVisibleEnum
+
+        book = CalamineWorkbook.from_path(str(file))
+        return [meta.name for meta in book.sheets_metadata if meta.visible != SheetVisibleEnum.Visible]
+    except Exception:  # noqa: BLE001 - every sheet is read, as before visibility was checked
+        logger.debug("Could not read which sheets of %s are hidden", Path(file).name, exc_info=True)
+        return []
+
+
 class CSVParser(BaseParser):
     """CSV parser.
 
@@ -575,6 +594,11 @@ class ExcelParser(BaseParser):
         # in ``pandas_config`` that names one gives a single DataFrame, and a
         # position (or a list holding one) is resolved to the sheet's name.
         sheets = list(read.items()) if isinstance(read, dict) else [(options.get("sheet_name"), read)]
+        if options.get("sheet_name") is None:
+            # Every sheet a person sees: hidden and very hidden ones stay out, as
+            # anydoc leaves them out. A sheet named in ``pandas_config`` is read.
+            hidden = set(_hidden_sheets(file))
+            sheets = [(name, df) for name, df in sheets if str(name) not in hidden]
         if any(_is_position(name) for name, _ in sheets):
             names = _sheet_names(file, options)
             sheets = [
