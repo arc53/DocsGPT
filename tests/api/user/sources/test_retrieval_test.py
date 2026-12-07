@@ -233,7 +233,8 @@ class TestSourceSearchRetrieval:
             {"text": "The whole parent window.", "matched_text": "The child.", "title": "API / Authentication",
              "filename": "auth.md", "source": "docs/auth.md", "source_id": str(src["id"]), "doc_id": doc_id,
              "chunk_key": "a" * 32, "url": "https://docs.example.com/auth", "date": "2026-03-04",
-             "author": "Jane Roe", "location": "p. 3", "source_name": "Docs", "prompt_withheld": ("author",)},
+             "author": "Jane Roe", "location": "p. 3", "source_name": "Docs", "prompt_withheld": ("author",),
+             "path": "docs/auth.md"},
             {"text": "Plain chunk.", "title": "Untitled", "filename": "Untitled", "chunk_key": "b" * 32},
         ]
         with _patch_db(pg_conn), patch("docsgpt.api.user.sources.retrieval_test.Dispatcher", return_value=fake):
@@ -248,6 +249,8 @@ class TestSourceSearchRetrieval:
         assert first["parent_expanded"] is True and first["matched_text"] == "The child."
         assert (second["doc_id"], second["parent_expanded"], second["metadata"]) == (None, False, {"title": "Untitled"})
         assert "prompt_withheld" not in first and "source_name" not in first
+        # The path the model sees (D54) is prompt-only: the test returns what it always did.
+        assert "path" not in first and "path" not in first["metadata"]
 
     def test_a_chunk_of_a_document_the_question_names_says_so(self, app, pg_conn):
         # D48: the automatic name lookup marks the hits of the documents a question names by a code.

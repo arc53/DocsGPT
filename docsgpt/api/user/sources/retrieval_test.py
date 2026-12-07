@@ -64,8 +64,9 @@ MAX_PRESCREEN_BATCHES = 20
 # What a test's ``filter`` may name (``retriever.filters.DocumentFilter``).
 _FILTER_FIELDS = ("doc_ids", "name_contains", "path_prefix", "date_from", "date_to")
 
-# The allowlisted facts the model is shown with each chunk (D27), as the test returns them.
-_METADATA_FIELDS = tuple(key for key, _ in PROMPT_FIELDS)
+# The allowlisted facts the model is shown with each chunk (D27), as the test returns them. The path (D54) is
+# prompt-only (``connectors.attribution.PROMPT_ONLY_KEYS``), so the test returns what it did before.
+_METADATA_FIELDS = tuple(key for key, _ in PROMPT_FIELDS if key != "path")
 
 
 @sources_search_ns.route("/sources/<string:source_id>/search")

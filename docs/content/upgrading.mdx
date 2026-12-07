@@ -469,6 +469,13 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS source_documents_name_trgm_idx ON source
 
 The index must be written exactly like this, or searches don't use it.
 
+#### The model sees each passage's document path
+
+Retrieved passages now carry their document's path in its source (`<path>` in the documents sent with the
+question, `path:` in search-tool results), so a code that is only in a folder name reaches the model. It
+costs about 15 tokens per passage and is left out when it is only the title or the file name. Nothing the
+API or the chat returns changes.
+
 ### Upgrading to 1.2.0
 
 These apply to 1.2.0.

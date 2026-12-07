@@ -225,6 +225,48 @@ class TestInternalSearchToolSearch:
         assert f'[1] "{shown}"\n' in result
         assert "tmp" not in result and "Temp" not in result
 
+    def test_a_hit_shows_its_documents_path(self):
+        # D54: a code only in a folder name (the title falls back to the file name) reaches the model.
+        tool = _make_tool()
+        mock_retriever = Mock()
+        mock_retriever.search.return_value = [
+            {"text": "Torque: 261.92 Nm", "title": "setup.md", "filename": "setup.md",
+             "path": "manuals/TS-1653-D/setup.md", "source": "manuals/TS-1653-D/setup.md", "source_name": "Manuals",
+             "doc_id": "0c6f7d4e-6b1e-5b8e-9a51-6a3e0f1d2c3a"},
+            {"text": "Other", "title": "Setup guide", "filename": "setup.md", "path": "setup.md"},
+        ]
+        tool._retriever = mock_retriever
+
+        result = tool.execute_action("search", query="q")
+
+        assert (
+            '[1] "setup.md" (knowledge: "Manuals", path: "manuals/TS-1653-D/setup.md", '
+            "document: 0c6f7d4e-6b1e-5b8e-9a51-6a3e0f1d2c3a)\nTorque: 261.92 Nm"
+        ) in result
+        assert '[2] "Setup guide"\nOther' in result
+
+    def test_a_hit_and_a_prefetched_document_show_the_same_facts(self):
+        # D27/D54: one allowlist on both routes, path included.
+        from docsgpt.api.answer.services.prompt_renderer import format_docs_for_prompt
+        from docsgpt.retriever.labels import labels_from_metadata
+
+        metadata = {"doc_id": "0c6f7d4e-6b1e-5b8e-9a51-6a3e0f1d2c3a", "path": "manuals/TS-1653-D/setup.md",
+                    "filename": "setup.md", "title": "setup.md", "source": "manuals/TS-1653-D/setup.md",
+                    "author": "Jane Roe", "origin_modified_at": "2026-03-04T10:00:00Z", "loc": {"page_start": 3}}
+        doc = {**labels_from_metadata(metadata, "Torque", "s"), "text": "Torque"}
+        tool = _make_tool()
+        tool._retriever = Mock(search=Mock(return_value=[dict(doc)]))
+
+        hit = tool.execute_action("search", query="q").split("\n", 1)[0]
+        prefetched = format_docs_for_prompt([dict(doc)])
+
+        shown = [("source", "setup.md"), ("path", "manuals/TS-1653-D/setup.md"), ("date", "2026-03-04"),
+                 ("author", "Jane Roe"), ("location", "p. 3")]
+        for name, value in shown:
+            assert f'<{name}>"{value}"</{name}>' in prefetched
+            assert (f'"{value}"' if name == "source" else f'{name}: "{value}"') in hit
+        assert hit.index("path:") < hit.index("date:")
+
     def test_search_names_the_knowledge_a_hit_came_from(self):
         tool = _make_tool()
         mock_retriever = Mock()

@@ -322,6 +322,22 @@ class TestInTheRetriever:
         assert all("name_match" not in doc.metadata for doc in NAME_HITS + USUAL)
         assert all("name_match" not in doc for doc in docs[2:])
 
+    def test_a_code_only_in_a_folder_reaches_the_prompt(self):
+        # D54: the manual's title falls back to its file name, so only its path names the product.
+        from docsgpt.api.answer.services.prompt_renderer import format_docs_for_prompt
+
+        manual = Mock(page_content="Torque: 261.92 Nm", metadata={
+            "doc_id": NAMED_ID, "doc_key": "manuals/TS-1653-D/setup.md", "path": "manuals/TS-1653-D/setup.md",
+            "filename": "setup.md", "title": "setup.md", "source": "manuals/TS-1653-D/setup.md",
+        })
+        store = _store()
+        store.search.side_effect = lambda q, **kw: [manual]
+        with _searching(store):
+            docs = _rag(question="What torque does the TS-1653-D need?").search()
+
+        assert docs[0]["name_match"] is True
+        assert '<source>"setup.md"</source>\n<path>"manuals/TS-1653-D/setup.md"</path>' in format_docs_for_prompt(docs)
+
     def test_a_name_hit_the_usual_search_found_is_not_repeated(self):
         store = _store()
         store.search.side_effect = lambda q, **kw: list(NAME_HITS[:1] if kw.get("doc_ids") else [NAME_HITS[0], *USUAL])

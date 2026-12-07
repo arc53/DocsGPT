@@ -84,10 +84,11 @@ def source_names(source_ids: list[str]) -> dict[str, str]:
 
 # Chunk keys only the model sees. ``source_name`` (what the owner called the
 # knowledge) is not secret; it is prompt-only metadata the client does not
-# use, so it is left out of what leaves the server, as are the graph
-# relationships GraphRAG shows the model beside a chunk and the list of fields
-# a retrieval control kept out of the prompt.
-PROMPT_ONLY_KEYS = frozenset({"source_name", "graph_relations", WITHHELD_FIELDS_KEY})
+# use, so it is left out of what leaves the server, as are the document's path
+# in its source (D54; the client names a passage's document by its id), the
+# graph relationships GraphRAG shows the model beside a chunk and the list of
+# fields a retrieval control kept out of the prompt.
+PROMPT_ONLY_KEYS = frozenset({"source_name", "path", "graph_relations", WITHHELD_FIELDS_KEY})
 
 
 class GuardedCitationText(str):

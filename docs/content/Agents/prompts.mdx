@@ -318,11 +318,17 @@ Each document names the knowledge it came from (`<knowledge>`) and its
 document's title (`<source>`, the file name when it has no title), and so does
 each search-tool result. A question that names a source, such as "Summarize
 Carrier Contracts 2026", reaches that source's passages even though their files
-are named differently. When they are known, a document also carries its link
-(`<url>`, while the source's **Link to the original files** is on), its origin
-date (`<date>`), its author (`<author>`) and where in the document the passage
-sits (`<location>`: a page, a section or a time range). Nothing else of a
-chunk's metadata reaches the model.
+are named differently. When they are known, a document also carries its path
+in the source (`<path>`, such as `manuals/TS-1653-D/setup.md`, left out when it
+is only the title or the file name), so a product code that is only in a folder
+name reaches the model too. It also carries its link (`<url>`, while the
+source's **Link to the original files** is on), its origin date (`<date>`), its
+author (`<author>`) and where in the document the passage sits (`<location>`: a
+page, a section or a time range). Nothing else of a chunk's metadata reaches the
+model. The title, path, author and location come from the files and where they
+came from, so an item-level `retrieval` [guardrail](/Agents/guardrails#item-level-checks)
+scores them as it scores the passage and leaves out one it blocks, while the
+passage stays; a blocked title takes the path with it.
 
 ## Citations
 
