@@ -747,4 +747,92 @@ describe('GraphNodePanel', () => {
     expect(bodyButton('settings.sources.graphrag.view.chunk')).toBeDefined();
     expect(container.textContent).not.toContain('Untitled');
   });
+
+  it('comes back from a citation to the relationship, lists, scroll and button it left', async () => {
+    const extra = Array.from({ length: RELATIONSHIP_PREVIEW + 1 }, (_, i) => ({
+      id: `n${i}`,
+      name: `Neighbour ${i}`,
+      type: 'Company',
+      degree: 1,
+      edge_type: 'knows',
+      direction: 'out' as const,
+    }));
+    await render({
+      detail: {
+        ...EVIDENCE_DETAIL,
+        relationships: [...EVIDENCE_DETAIL.relationships!, ...extra],
+      },
+    });
+    const startsWith = (prefix: string) =>
+      [...container.querySelectorAll('button')].find((b) =>
+        b.textContent?.startsWith(prefix),
+      )!;
+    await act(async () =>
+      startsWith('settings.sources.graphrag.view.showAll').click(),
+    );
+    const toggle = () =>
+      container.querySelector('button[aria-controls]') as HTMLButtonElement;
+    await act(async () => toggle().click());
+    await act(async () =>
+      startsWith('settings.sources.graphrag.view.moreCitations').click(),
+    );
+    expect(container.textContent).toContain('QBR notes');
+    // jsdom keeps no scroll offset; give the body one.
+    const body = container.querySelector(
+      '[data-slot="panel-body"]',
+    ) as HTMLElement;
+    let offset = 240;
+    Object.defineProperty(body, 'scrollTop', {
+      configurable: true,
+      get: () => offset,
+      set: (value: number) => {
+        offset = value;
+      },
+    });
+    const cite = bodyButton('Account brief · § Overview')!;
+    cite.focus();
+    await act(async () => cite.click());
+    expect(
+      container.querySelector('[aria-label="sidePanel.back"]'),
+    ).not.toBeNull();
+    offset = 0;
+
+    await act(async () =>
+      (
+        container.querySelector(
+          '[aria-label="sidePanel.back"]',
+        ) as HTMLButtonElement
+      ).click(),
+    );
+    expect(relationshipButtons()).toHaveLength(RELATIONSHIP_PREVIEW + 3);
+    expect(toggle().getAttribute('aria-expanded')).toBe('true');
+    expect(container.textContent).toContain('QBR notes');
+    expect(container.querySelector('[data-slot="panel-body"]')).toBe(body);
+    expect(body.scrollTop).toBe(240);
+    expect(document.activeElement).toBe(cite);
+  });
+
+  it('shows only the chunk while it is open', async () => {
+    await render({ detail: EVIDENCE_DETAIL });
+    await act(async () =>
+      (
+        container.querySelector(
+          'button[aria-label="settings.sources.graphrag.view.showEvidence"]',
+        ) as HTMLButtonElement
+      ).click(),
+    );
+    await act(async () => bodyButton('Account brief · § Overview')!.click());
+    const visible = [
+      ...container.querySelectorAll('[data-slot="panel-body"]'),
+    ].filter((el) => !(el as HTMLElement).hidden);
+    expect(visible).toHaveLength(1);
+    expect(
+      container.querySelectorAll('[data-slot="panel-header"]'),
+    ).toHaveLength(1);
+    // One title names the panel: the chunk's, not the entity's.
+    expect(container.querySelectorAll('h2')).toHaveLength(1);
+    expect(container.querySelector('h2')?.textContent).not.toBe(
+      'Nordhaven Logistics B.V.',
+    );
+  });
 });

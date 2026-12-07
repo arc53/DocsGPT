@@ -1,5 +1,12 @@
 import { ChevronDown, ChevronUp, File } from 'lucide-react';
-import { useId, useMemo, useState, type ReactNode } from 'react';
+import {
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 
@@ -84,9 +91,11 @@ interface GraphNodePanelProps {
 /**
  * One entity's side panel content: its facts, the relationships you can
  * follow, then the chunks it was extracted from; a chunk opens as the
- * panel's second level. Render it in the frame's docked SidePanel (a
- * full-width right sheet on a phone), keyed on the node id so the
- * disclosures and the open chunk reset per node.
+ * panel's second level. The node's body stays mounted, hidden, under an open
+ * chunk, so Back returns to the disclosures, scroll position and button it
+ * was opened from. Render it in the frame's docked SidePanel (a full-width
+ * right sheet on a phone), keyed on the node id so the disclosures and the
+ * open chunk reset per node.
  */
 export default function GraphNodePanel({
   docId,
@@ -106,33 +115,57 @@ export default function GraphNodePanel({
   const [openChunk, setOpenChunk] = useState<OpenChunk | null>(null);
   const name = detail?.name ?? node.name;
   const type = detail ? detail.type : node.type;
+  const bodyRef = useRef<HTMLDivElement>(null);
+  // Where the body was when a chunk opened: Back scrolls and focuses there.
+  const returnTo = useRef<{
+    scrollTop: number;
+    focus: HTMLElement | null;
+  } | null>(null);
 
-  if (openChunk) {
-    return (
-      <GraphChunkLevel
-        key={openChunk.chunkId}
-        docId={docId}
-        open={openChunk}
-        nodeId={node.id}
-        // The quote, or the name when the chunk no longer holds it.
-        highlight={openChunk.quote ? [openChunk.quote, name] : name}
-        onBack={() => setOpenChunk(null)}
-        onOpenInFiles={onOpenInFiles}
-        onSaved={onChunkSaved}
-        canEdit={canEdit}
-      />
-    );
-  }
+  const openChunkLevel = (chunk: OpenChunk) => {
+    const body = bodyRef.current;
+    const active = document.activeElement;
+    returnTo.current = {
+      scrollTop: body?.scrollTop ?? 0,
+      focus:
+        active instanceof HTMLElement && body?.contains(active) ? active : null,
+    };
+    setOpenChunk(chunk);
+  };
+
+  useLayoutEffect(() => {
+    const back = returnTo.current;
+    if (openChunk || !back) return;
+    returnTo.current = null;
+    if (back.focus?.isConnected) back.focus.focus({ preventScroll: true });
+    if (bodyRef.current) bodyRef.current.scrollTop = back.scrollTop;
+  }, [openChunk]);
 
   return (
     <>
-      <PanelHeader
-        title={name}
-        description={<GraphTypeBadge fold={fold} type={type} />}
-      >
-        {action ? <div>{action}</div> : null}
-      </PanelHeader>
-      <PanelBody>
+      {openChunk ? (
+        <GraphChunkLevel
+          key={openChunk.chunkId}
+          docId={docId}
+          open={openChunk}
+          nodeId={node.id}
+          // The quote, or the name when the chunk no longer holds it.
+          highlight={openChunk.quote ? [openChunk.quote, name] : name}
+          onBack={() => setOpenChunk(null)}
+          onOpenInFiles={onOpenInFiles}
+          onSaved={onChunkSaved}
+          canEdit={canEdit}
+        />
+      ) : (
+        <PanelHeader
+          title={name}
+          description={<GraphTypeBadge fold={fold} type={type} />}
+        >
+          {action ? <div>{action}</div> : null}
+        </PanelHeader>
+      )}
+      {/* Hidden, not unmounted, under an open chunk. */}
+      <PanelBody ref={bodyRef} hidden={openChunk !== null}>
         {status === 'error' ? (
           <EmptyState
             size="sm"
@@ -146,7 +179,7 @@ export default function GraphNodePanel({
             detail={detail}
             fold={fold}
             onSelectNode={onSelectNode}
-            onOpenChunk={setOpenChunk}
+            onOpenChunk={openChunkLevel}
             overview={overview}
           />
         ) : (
