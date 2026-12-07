@@ -191,6 +191,101 @@ class TestTheMarkFollowsTheChunks:
         assert _mark(pg_conn, src, user) == [{"source": "gone.md"}]
 
 
+def _try_add(app, pg_conn, user, src, store, source):
+    from docsgpt.api.user.sources.chunks import AddChunk
+
+    body = {"id": str(src["id"]), "text": "by hand", "metadata": {"source": source}}
+    with _chunk_api(app, pg_conn, user, store, "/api/add_chunk", "POST", body):
+        return AddChunk().post()
+
+
+class TestAnAddMarksTheSourceFirst:
+    """A chunk stored without its mark would be dropped by the next full rebuild, which reads the mark."""
+
+    def test_the_mark_is_written_before_the_chunk(self, app, pg_conn):
+        user = "u-mark-first"
+        src = _source(pg_conn, user)
+        store = _Store()
+        marks = []
+        add = store.add_chunk
+        store.add_chunk = lambda text, metadata: marks.append(_mark(pg_conn, src, user)) or add(text, metadata)
+
+        _add(app, pg_conn, user, src, store, "gone.md")
+
+        assert marks == [[{"source": "gone.md"}]]
+
+    def test_a_mark_that_cannot_be_written_stores_no_chunk(self, app, pg_conn):
+        user = "u-mark-first-fails"
+        src = _source(pg_conn, user)
+        store = _Store()
+
+        with patch.object(SourcesRepository, "add_manual_chunk_entry", side_effect=RuntimeError("db down")):
+            response = _try_add(app, pg_conn, user, src, store, "gone.md")
+
+        assert response.status_code == 500
+        assert store.chunks == {}
+
+    def test_a_mark_that_updates_no_row_stores_no_chunk(self, app, pg_conn):
+        user = "u-mark-first-no-row"
+        src = _source(pg_conn, user)
+        store = _Store()
+
+        with patch.object(SourcesRepository, "add_manual_chunk_entry", return_value=False):
+            response = _try_add(app, pg_conn, user, src, store, "gone.md")
+
+        assert response.status_code == 500
+        assert store.chunks == {}
+
+    def test_a_chunk_that_cannot_be_stored_leaves_no_stray_entry(self, app, pg_conn):
+        user = "u-mark-first-store-fails"
+        src = _source(pg_conn, user)
+        store = _Store([_manual("m1", "a.md"), _fetched("f1", "a.md")])
+        SourcesRepository(pg_conn).set_metadata_key(str(src["id"]), user, "manual_chunks", [{"source": "a.md"}])
+
+        def _fails(text, metadata):
+            raise RuntimeError("index down")
+
+        store.add_chunk = _fails
+        response = _try_add(app, pg_conn, user, src, store, "gone.md")
+
+        assert response.status_code == 500
+        assert set(store.chunks) == {"m1", "f1"}
+        assert _mark(pg_conn, src, user) == [{"source": "a.md"}]
+
+    def test_invalid_metadata_still_answers_400_and_leaves_no_stray_entry(self, app, pg_conn):
+        from docsgpt.vectorstore.base import InvalidChunkMetadataError
+
+        user = "u-mark-first-invalid"
+        src = _source(pg_conn, user)
+        store = _Store()
+
+        def _rejects(text, metadata):
+            raise InvalidChunkMetadataError("bad key")
+
+        store.add_chunk = _rejects
+        response = _try_add(app, pg_conn, user, src, store, "gone.md")
+
+        assert response.status_code == 400
+        assert _mark(pg_conn, src, user) is None
+
+    def test_when_the_index_cannot_be_listed_either_the_entry_stays(self, app, pg_conn):
+        """An extra entry is harmless, and the next rebuild drops it; a mark cleared wrongly would lose chunks."""
+        user = "u-mark-first-unlisted"
+        src = _source(pg_conn, user)
+        store = _FailingListing()
+        SourcesRepository(pg_conn).set_metadata_key(str(src["id"]), user, "manual_chunks", [{"source": "a.md"}])
+
+        def _fails(text, metadata):
+            raise RuntimeError("index down")
+
+        # Its lenient ``get_chunks`` answers ``[]``: read as "no chunks", the mark would be cleared.
+        store.add_chunk = _fails
+        response = _try_add(app, pg_conn, user, src, store, "gone.md")
+
+        assert response.status_code == 500
+        assert _mark(pg_conn, src, user) == [{"source": "a.md"}, {"source": "gone.md"}]
+
+
 class _FailingListing(BaseVectorStore):
     """A real store's shape whose listing fails: ``get_chunks`` logs it and answers ``[]``, as several stores do."""
 

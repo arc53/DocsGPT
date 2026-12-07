@@ -121,6 +121,7 @@ from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.storage.db.document_identity import (
     DocumentRecord,
     legacy_chunk_count,
+    manual_chunk_entry,
     records_from_chunks,
     stamp_chunk_metadata,
     url_key,
@@ -3231,6 +3232,8 @@ def remote_worker(
                 content_files = None
         else:
             _replace_source_documents(source_id_for_events, documents, legacy)
+        # The rebuilt index is live: the mark says which chunks added by hand it holds.
+        _write_manual_mark(source_id_for_events, carried)
         if connection_id:
             _link_source_to_connection(source_id_for_events, str(connection_id))
         if operation_mode != "sync":
@@ -3454,6 +3457,12 @@ class _Carried:
         record: What a rebuild in place keeps in ``sources.remote_files``
             until its index is stored (:data:`REBUILD_CARRY_KIND`); ``None``
             when it carries nothing or keeps the live index until a swap.
+        manual: The chunks added by hand it carries, as ``_carried_chunk``
+            gives them: once its index is live they are all the index holds,
+            and :func:`_write_manual_mark` writes the source's mark from
+            them. Empty when it could carry none (the index held none, can
+            never be read, or cannot be listed); ``None`` when it did not
+            read the index, which leaves the mark as it is.
     """
 
     docs: List[Any] = dataclasses.field(default_factory=list)
@@ -3464,6 +3473,7 @@ class _Carried:
     tokens: int = 0
     row: Optional[Dict[str, Any]] = None
     record: Optional[Dict[str, Any]] = None
+    manual: Optional[List[Dict[str, Any]]] = None
 
 
 #: ``sources.remote_files`` while a rebuild in place runs: the chunks it
@@ -3562,6 +3572,8 @@ def _carry_into_rebuild(
         # No file to keep, and no chunk added by hand: the chunk API marks the
         # source when it adds one. Nothing to read the index for.
         return carried
+    # From here the rebuilt index holds only the hand-added chunks carried, none when nothing is.
+    carried.manual = []
     store = _open_index_to_carry(source_id)
     if store is None:
         return carried
@@ -3585,6 +3597,7 @@ def _carry_into_rebuild(
         left_manual = [c for c in left.get("manual") or [] if isinstance(c, dict)]
         seen = {incremental.chunk_identity(c) for c in left_manual}
         manual = [*left_manual, *(c for c in manual if incremental.chunk_identity(c) not in seen)]
+    carried.manual = manual
     old_files = (stored or {}).get("files") if isinstance((stored or {}).get("files"), dict) else {}
     tree = incremental.structure_files(carried.row.get("directory_structure"))
     for path, chunks in by_path.items():
@@ -3613,6 +3626,37 @@ def _carry_into_rebuild(
             f"and {len(manual)} chunk(s) added by hand"
         )
     return carried
+
+
+def _write_manual_mark(source_id: str, carried: _Carried) -> None:
+    """Write a source's ``metadata.manual_chunks`` from the chunks added by hand its rebuild carried (D23).
+
+    Called once the rebuilt index is live. The rebuild is the one writer
+    that replaces the whole index, so the mark it leaves is what the index
+    holds: one entry per chunk carried, or no mark when it carried none. A
+    legacy ``true`` becomes the list. A rebuild that did not read the index
+    (``carried.manual`` is ``None``) leaves the mark alone, as does one that
+    would write what the row already holds. Best effort, as the totals
+    written beside it: a write that fails leaves the mark as it was.
+
+    Args:
+        source_id: The source.
+        carried: What the rebuild carried (:func:`_carry_into_rebuild`).
+    """
+    if carried.manual is None or carried.row is None:
+        return
+    entries = [manual_chunk_entry(_json_object(chunk.get("metadata"))) for chunk in carried.manual]
+    if _json_object(carried.row.get("metadata")).get("manual_chunks") == (entries or None):
+        return
+    try:
+        with db_session() as conn:
+            repo = SourcesRepository(conn)
+            if entries:
+                repo.set_metadata_key(source_id, carried.row.get("user_id"), "manual_chunks", entries)
+            else:
+                repo.remove_metadata_key(source_id, carried.row.get("user_id"), "manual_chunks")
+    except Exception as err:  # noqa: BLE001 - the index is stored; only the mark lags
+        logging.warning(f"Could not write the manual-chunks mark of source {source_id}: {err}")
 
 
 def _open_index_to_carry(source_id: str) -> Optional[Any]:
@@ -9580,6 +9624,7 @@ def _ingest_connector(
             hand_added: List[Any] = []
             carry_record: Optional[Dict[str, Any]] = None
             hand_tokens = 0
+            carried = _Carried()
             if operation_mode == "sync":
                 carried = _carry_into_rebuild(source_id_for_events, user, {}, incremental.source_path_key)
                 hand_added, carry_record, hand_tokens = carried.docs, carried.record, carried.tokens
@@ -9720,6 +9765,8 @@ def _ingest_connector(
                 _replace_source_documents(
                     source_id_for_events, document_records, legacy_chunk_count([*docs, *hand_added]),
                 )
+            # The rebuilt index is live: the mark says which chunks added by hand it holds.
+            _write_manual_mark(source_id_for_events, carried)
             if connection_id:
                 _link_source_to_connection(source_id_for_events, connection_id)
             if operation_mode != "sync":

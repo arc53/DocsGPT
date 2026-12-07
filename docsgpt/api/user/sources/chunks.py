@@ -17,7 +17,14 @@ from docsgpt.core.settings import settings
 from docsgpt.guardrails import injection_scoring
 from docsgpt.guardrails.checks.model_injection import FLAG_THRESHOLD, THRESHOLD
 from docsgpt.parser import incremental
-from docsgpt.storage.db.document_identity import CHUNK_ORIGIN_FIELD, MANUAL_ORIGIN, is_manual_chunk
+from docsgpt.storage.db.document_identity import (
+    _FILE_FIELDS,
+    CHUNK_ORIGIN_FIELD,
+    MANUAL_ORIGIN,
+    _keyed_by_title,
+    is_manual_chunk,
+    manual_chunk_entry,
+)
 from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
 from docsgpt.storage.db.repositories.sources import AllowlistFull, SourcesRepository
 from docsgpt.storage.db.session import db_readonly, db_session
@@ -144,23 +151,47 @@ def _manual_chunk_metadata(source_id: str, metadata: dict) -> dict:
 
 
 def _note_manual_chunks(doc: dict, metadata: dict) -> None:
-    """Add a chunk added by hand to the source's ``metadata.manual_chunks``; best effort.
+    """Add a chunk added by hand to the source's ``metadata.manual_chunks``, before the chunk is stored.
 
+    A full rebuild reads the index for chunks added by hand only when the
+    mark is set, so a chunk stored without it would be lost at the next one:
+    the mark goes first, and a mark that can't be written stops the add.
     Called holding the source's edit lock, and appended in the database, not
     from the row the caller read before taking the lock: a removal may have
     cleared the mark since.
 
     Args:
         doc: The source row.
-        metadata: The chunk's stored metadata.
+        metadata: The chunk's metadata, as it will be stored.
+
+    Raises:
+        Exception: The mark was not written (the database failed, or the row is gone).
+    """
+    with db_session() as conn:
+        if not SourcesRepository(conn).add_manual_chunk_entry(
+            str(doc["id"]), doc.get("user_id"), manual_chunk_entry(metadata),
+        ):
+            raise RuntimeError(f"Source {doc.get('id')} is gone: no chunk added by hand can be marked on it")
+
+
+def _unnote_manual_chunk(doc: dict, store: Any) -> None:
+    """Rewrite the mark from the index after a chunk noted by ``_note_manual_chunks`` failed to store; best effort.
+
+    From a listing that raises when it fails: a lenient one reads a failure
+    as "no chunks", and clearing the mark wrongly would lose them at the next
+    rebuild. When the index can't be listed the extra entry stays: the tree
+    counts one chunk too many until the next rebuild or delete writes the mark.
+
+    Args:
+        doc: The source row.
+        store: The source's vector store.
     """
     try:
-        with db_session() as conn:
-            SourcesRepository(conn).add_manual_chunk_entry(
-                str(doc["id"]), doc.get("user_id"), manual_chunk_entry(metadata),
-            )
-    except Exception as err:  # noqa: BLE001 - the chunk is added; the tree just won't look for orphans yet
-        current_app.logger.warning(f"Could not mark source {doc.get('id')} as holding manual chunks: {err}")
+        entries = manual_chunk_entries(incremental.manual_chunks(store))
+    except Exception as err:  # noqa: BLE001 - the add answers its own error
+        current_app.logger.warning(f"Could not list source {doc.get('id')} to tidy its manual-chunks mark: {err}")
+        return
+    write_manual_mark(doc, entries)
 
 
 def tree_file_paths(structure: Any, prefix: str = "") -> set:
@@ -175,16 +206,6 @@ def tree_file_paths(structure: Any, prefix: str = "") -> set:
         elif isinstance(node, dict):
             paths |= tree_file_paths(node, path)
     return paths
-
-
-#: The chunk metadata fields that name the tree file a chunk belongs to (``path`` is the document's, D23).
-_FILE_FIELDS = ("path", "source", "file_path")
-
-
-def _keyed_by_title(metadata: dict) -> bool:
-    """Whether the tree can only know a chunk by its title: a remote ingest's, with no ``file_path`` or ``key``."""
-    source = metadata.get("source") or ""
-    return isinstance(source, str) and "://" in source and not metadata.get("file_path") and not metadata.get("key")
 
 
 def _attached(metadata: dict, tree_paths: set) -> bool:
@@ -211,19 +232,6 @@ def unattached_manual_chunks(chunks: List[dict], structure: Any) -> List[dict]:
         chunk for chunk in chunks
         if is_manual_chunk(chunk.get("metadata")) and not _attached(chunk.get("metadata") or {}, tree_paths)
     ]
-
-
-def manual_chunk_entry(metadata: dict) -> dict:
-    """What the file tree needs of a chunk added by hand to tell whether its file is still there.
-
-    The fields ``_attached`` reads: the file fields the chunk has, and its
-    title when the tree can only know it by that. ``_attached`` answers the
-    same for the entry as for the chunk.
-    """
-    entry = {name: metadata[name] for name in _FILE_FIELDS if isinstance(metadata.get(name), str) and metadata[name]}
-    if _keyed_by_title(metadata) and isinstance(metadata.get("title"), str):
-        entry["title"] = metadata["title"]
-    return entry
 
 
 def manual_chunk_entries(chunks: List[dict]) -> List[dict]:
@@ -740,8 +748,12 @@ class AddChunk(Resource):
         try:
             with edit_lock(str(doc["id"])):
                 store = get_vector_store(str(doc["id"]))
-                chunk_id = store.add_chunk(text, metadata)
                 _note_manual_chunks(doc, metadata)
+                try:
+                    chunk_id = store.add_chunk(text, metadata)
+                except Exception:
+                    _unnote_manual_chunk(doc, store)
+                    raise
                 _adjust_counts(doc, text_added=text, chunks=1)
                 _reextract_graph_chunk(doc, str(chunk_id), text, user, reset=False)
             return make_response(

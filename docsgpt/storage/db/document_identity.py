@@ -276,6 +276,30 @@ def is_manual_chunk(metadata: Any) -> bool:
     return isinstance(metadata, Mapping) and metadata.get(CHUNK_ORIGIN_FIELD) == MANUAL_ORIGIN
 
 
+#: The chunk metadata fields that name the tree file a chunk belongs to (``path`` is the document's, D23).
+_FILE_FIELDS = ("path", "source", "file_path")
+
+
+def _keyed_by_title(metadata: Mapping) -> bool:
+    """Whether the tree can only know a chunk by its title: a remote ingest's, with no ``file_path`` or ``key``."""
+    source = metadata.get("source") or ""
+    return isinstance(source, str) and "://" in source and not metadata.get("file_path") and not metadata.get("key")
+
+
+def manual_chunk_entry(metadata: Mapping) -> Dict[str, str]:
+    """What the file tree needs of a chunk added by hand to tell whether its file is still there.
+
+    One entry of a source's ``metadata.manual_chunks``: the file fields the
+    chunk has, and its title when the tree can only know it by that. The
+    file tree (``chunks._attached``) answers the same for the entry as for
+    the chunk.
+    """
+    entry = {name: metadata[name] for name in _FILE_FIELDS if isinstance(metadata.get(name), str) and metadata[name]}
+    if _keyed_by_title(metadata) and isinstance(metadata.get("title"), str):
+        entry["title"] = metadata["title"]
+    return entry
+
+
 def is_stale(failures: Any) -> bool:
     """Whether a document whose fetch failed ``failures`` syncs in a row is shown as stale (D1)."""
     return isinstance(failures, int) and failures >= STALE_AFTER_FAILURES

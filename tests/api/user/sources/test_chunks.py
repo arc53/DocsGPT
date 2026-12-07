@@ -18,9 +18,10 @@ def _patch_db(conn):
     def _yield():
         yield conn
 
+    # Writes too: an add writes the source's mark before its chunk, and stops when it can't.
     with patch(
         "docsgpt.api.user.sources.chunks.db_readonly", _yield
-    ):
+    ), patch("docsgpt.api.user.sources.chunks.db_session", _yield):
         yield
 
 
