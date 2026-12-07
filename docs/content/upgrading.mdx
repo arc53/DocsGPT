@@ -231,6 +231,39 @@ On every install the migration locks the `sources` and `wiki_pages` tables until
 a source or a wiki page while it runs. It takes a few seconds, longer the more wiki pages the install holds
 (about 15 seconds for 200,000 pages on a local SSD).
 
+#### GraphRAG: graph entities merge on name and type
+
+With GraphRAG on pgvector, the first API or worker process of this release to start moves every graph's
+entities from a key of name alone to one of name and type, and drops the old key. From then on a worker of
+the previous release can't write graph entities, and its graph builds fail. Stop every worker of the
+previous release before the first process of this release starts, as the Kubernetes and pip steps above do.
+
+A rollback does not move the key back, and neither does the `0073_document_identity` downgrade. If you
+restore a backup of the database that holds the graph, there is nothing more to do. Otherwise (you
+downgraded with Alembic, or the graph is in its own database through `PGVECTOR_CONNECTION_STRING`), run
+this in the database that holds the graph, with the API and the worker stopped, before the previous release
+starts:
+
+```sql
+BEGIN;
+CREATE TEMP TABLE graph_rollback_sources ON COMMIT DROP AS
+  SELECT DISTINCT source_id FROM graph_nodes GROUP BY source_id, normalized_name HAVING count(*) > 1;
+SELECT source_id FROM graph_rollback_sources;
+DELETE FROM graph_edges WHERE source_id IN (SELECT source_id FROM graph_rollback_sources);
+DELETE FROM graph_node_chunks WHERE source_id IN (SELECT source_id FROM graph_rollback_sources);
+DELETE FROM graph_ingest_progress WHERE source_id IN (SELECT source_id FROM graph_rollback_sources);
+DELETE FROM graph_pending_chunk_remaps WHERE source_id IN (SELECT source_id FROM graph_rollback_sources);
+DELETE FROM graph_nodes WHERE source_id IN (SELECT source_id FROM graph_rollback_sources);
+DROP TABLE IF EXISTS graph_assertions;
+ALTER TABLE graph_nodes DROP COLUMN IF EXISTS type_key;
+ALTER TABLE graph_nodes ADD CONSTRAINT graph_nodes_source_id_normalized_name_key UNIQUE (source_id, normalized_name);
+COMMIT;
+```
+
+The `SELECT` lists the sources whose graph holds one name under two types, which the old key can't hold:
+their graphs are deleted. Run **Enable GraphRAG** on each of them in the previous release to build it
+again. Every other graph is kept as it is, and upgrading again moves the key again.
+
 #### The bundled Postgres runs our own image
 
 The Compose files and the Kubernetes manifests now run `arc53/docsgpt-postgres:16-0.8.7` (also at
@@ -314,8 +347,8 @@ string (ISO 8601 for dates) instead of failing the save.
 Qdrant now changes chunk metadata without embedding again, rebuilds a synced source beside its live
 points, finds a cited chunk through an indexed chunk key, and works with the re-embed script, the orphan
 sweep and the embedding-width check at startup (see [Vector Stores](/Deploying/Vector-Stores)). The first
-start creates a payload index on `chunk_key` in the collection; on a large collection Qdrant builds it in
-the background. Chunks stored before this release carry no key until they are re-ingested or their
+start creates payload indexes on `chunk_key` and `metadata.doc_id` in the collection; on a large collection
+Qdrant builds them in the background. Chunks stored before this release carry no key until they are re-ingested or their
 metadata changes, so opening a citation in a source that still holds one scans the source. With a `QDRANT_DISTANCE_FUNC` other
 than `Cosine`, Qdrant now reports its own score, labelled as such, and ignores `score_threshold`.
 
