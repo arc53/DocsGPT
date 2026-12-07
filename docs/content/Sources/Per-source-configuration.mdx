@@ -168,7 +168,44 @@ Keyword search for the **hybrid** retriever is currently implemented only for th
 - **`prefetch`** (default) — DocsGPT retrieves the top chunks up front and injects them into the prompt before the model answers. Best for focused Q&A over a source.
 - **`agentic_tool`** — The source is exposed to the model as a search tool it can call on demand, deciding when and what to look up (browse-as-you-go) rather than receiving a bulk prefetch. This is the default exposure for [Wiki sources](/Sources/Wiki-sources).
 
-The search tool can narrow a search: to documents an earlier result named (`doc_ids`, the `document:` id each result shows), to files under a path (`path_prefix`, offered when the source has a file tree; a trailing `/` names a folder) and to an origin date range (`date_from`, `date_to`; a document whose date is unknown is left out). On pgvector, Qdrant and FAISS the filter is part of the search, so the best matches inside it come back. On the other stores, and on a source indexed before documents had ids, the filter runs on a wider search afterwards, and the tool's result says so (see [Vector Stores](/Deploying/Vector-Stores#capabilities)).
+The search tool can narrow a search: to documents an earlier result named (`doc_ids`, the `document:` id each result shows), to documents by name (`name_contains`, [below](#finding-a-document-by-its-name)), to files under a path (`path_prefix`, offered when the source has a file tree; a trailing `/` names a folder) and to an origin date range (`date_from`, `date_to`; a document whose date is unknown is left out). When several are sent, all of them apply. On pgvector, Qdrant and FAISS the filter is part of the search, so the best matches inside it come back. On the other stores, and on a source indexed before documents had ids, the filter runs on a wider search afterwards, and the tool's result says so (see [Vector Stores](/Deploying/Vector-Stores#capabilities)).
+
+A source with a file tree also offers the tool's `list_files` action, which lists a folder (`path`, the top of the tree when empty), folders first. With `name_contains` it lists instead the files and folders in that folder and every folder below it whose names hold every word (an entry's own name and those of the folders between it and the listed folder), by the same rule as the search (below) but over file and folder names only, not document titles. It lists full paths, and a folder whose name matches is listed once, without its contents. One call lists at most 200 entries; a longer listing ends with "Showing 1 to 200 of 4,312. Pass offset=200 for more, or name_contains to narrow it.", and `offset` says where the next call starts.
+
+### Finding a document by its name
+
+A product code or a document's name is often only in its title, file name or folder, never in its text. A plain search for "How do I set up X1241241?" then misses the manual for X1241241, since only the text is searched. Two things cover that case.
+
+`name_contains` narrows a search to the documents whose title, file name or path contains every word of the value, in any order:
+
+- The three fields count as one text, so two words may be in different fields (a folder and a title), but one word is never found across two fields.
+- Case is ignored, and so are the separators space, `-`, `_`, `.`, `/` and `\`, on both sides: `X-1241241` finds `X1241241`, and `x1241241` finds `X1241241.pdf`. `%` is an ordinary character.
+- It is a substring match: `X1241241` also finds `X12412410`. Each result names its document's title, so the model sees which is which.
+- At most 200 characters and 8 words. A word with no letter or digit is dropped, and a value with nothing left is an error, not a match for every document.
+- A name that more than 200 documents of a source match picks no document, so that source is not searched and the caller is asked for more of the name; the other sources are searched as usual. The count comes from the source's document list, so a source indexed before documents had ids has no such limit and is filtered after the search, as above.
+
+The agent's search tool offers `name_contains` on every source, with or without a file tree. When it finds nothing, its result says why where that is known: no document's title, file name or path contains the name, documents matched but none of their passages matched the query, or the name matches too many documents. The same filter is the **Name contains** field in [Test retrieval](#testing-retrieval) and `filter.name_contains` in its [API](#from-the-api).
+
+#### The automatic name lookup
+
+When a search has no document filter, DocsGPT also looks up the codes in the question by name, so a classic agent, or an agentic one whose model leaves the code in its query, finds the manual too:
+
+1. It reads the first five code-like terms in the search query, then in the question as asked. A term is code-like when, with its punctuation at both ends and the separators above removed, it has a digit and at least 3 characters: `X1241241` and `KD-4410-B`, but also `2024` and `230V`.
+2. A term counts only where it is a whole code in a document's title, file name or path: `X1241241` matches `X1241241.pdf`, `X1241241 Manual` and `X-1241241`, but not `X12412410`. A term that is a whole code in more than 5 documents of the source, or found in the names of more than 50, is dropped, so a year or a voltage rarely picks anything.
+3. The source's search also searches the passages of the documents found, with the source's own retriever and similarity threshold. Their best passages come first, at most half of the source's results (at least one), then the usual results without duplicates, cut to the source's top-k as before.
+
+In [Test retrieval](#testing-retrieval) a chunk found this way shows **Matched by name**, and the API returns it with `name_match: true`.
+
+It does not run, and the search is exactly what it is without it, when:
+
+- the search has a document filter (any of the search tool's filters, or one set in Test retrieval);
+- the vector store cannot filter in the search (Milvus, Elasticsearch, MongoDB; see [Vector Stores](/Deploying/Vector-Stores#capabilities));
+- the source's document list does not cover every chunk, as for a source indexed before documents had ids;
+- the question has no code-like term. No document list is read then.
+
+It works in the `classic` and `hybrid` retrievers, and in `graphrag` only for a source that falls back to classic search; the graph ranking does not use it. Known limits: a code written with a space (`X 1241241`) is two terms and finds nothing; a code joined to other letters in the name (`X1241241v2`) is not a whole code; and a name with no digit never triggers it, so pass such a name with `name_contains`. [Pre-screening](#pre-screening-llm-screening) and [relevance](#relevance), both off by default, judge the passage text only, so they can still drop or move down a passage found by name when its text does not mention the code.
+
+`RETRIEVAL_NAME_LOOKUP_ENABLED` (default `true`) in `.env` turns the lookup off for the instance.
 
 ### Pre-screening (LLM screening)
 
@@ -296,11 +333,11 @@ The panel also shows the relevance model's cost on this server and, while `DECIS
 **Test retrieval** shows the chunks a query actually retrieves from one source, so you can tune the retrieval settings without asking questions in a chat. Open it from **Settings → Knowledge**, either with **Test retrieval** in a source's menu or with the **Test retrieval** button at the top of an open source. Anyone who can use the source can run it, including team viewers.
 
 1. Type a query the source should answer.
-2. Optionally narrow it under **Filter**: **Path starts with** keeps documents whose path in the source starts with that text (a trailing `/` names a folder), and **From** and **To** keep documents whose origin date falls in that range (a document whose date is unknown is left out).
+2. Optionally narrow it under **Filter**: **Name contains** keeps documents whose title, file name or path contains every word you type ([the name rule](#finding-a-document-by-its-name)), **Path starts with** keeps documents whose path in the source starts with that text (a trailing `/` names a folder), and **From** and **To** keep documents whose origin date falls in that range (a document whose date is unknown is left out).
 3. Adjust the retrieval settings under **Advanced settings** if you want to try something else. They start from the source's saved settings.
 4. Click **Run**. The result comes into view.
 
-The result lists the chunks in rank order. Each shows its document's title (the file name when it has none), its score, where in the document it sits (a page, a section) when that is known, its token count and its text, with **Show full chunk** when the text is cut. Above them are the number of chunks, the retriever used and the latency. On a vector store that can't filter in the search (see [Vector Stores](/Deploying/Vector-Stores#capabilities)) a line under the filter says that it runs after the search, so fewer chunks may come back. Whenever a filter did run on a wider search afterwards (on such a store, or on a source indexed before documents had ids), the summary says **filtered after the search**.
+The result lists the chunks in rank order. Each shows its document's title (the file name when it has none), its score, where in the document it sits (a page, a section) when that is known, its token count and its text, with **Show full chunk** when the text is cut. Above them are the number of chunks, the retriever used and the latency. On a vector store that can't filter in the search (see [Vector Stores](/Deploying/Vector-Stores#capabilities)) a line under the filter says that it runs after the search, so fewer chunks may come back. Whenever a filter did run on a wider search afterwards (on such a store, or on a source indexed before documents had ids), the summary says **filtered after the search**. When no document has the name you typed, the result says so instead of a bare "no chunks", and a name that more than 200 documents match is refused with a message asking for more of it. Without a filter, a chunk the [automatic name lookup](#the-automatic-name-lookup) found shows **Matched by name**.
 
 The settings you try are used for that test only. Users who can edit the source see **Save to source** and **Reset** at the bottom while the settings differ from the saved ones. **Save to source** stores the retrieval settings on the source, and is enabled only once the result shown was run with exactly those settings, so an untested change is never saved; **Reset** puts the saved settings back. The filter is never saved.
 
@@ -338,7 +375,7 @@ curl -X POST https://your-docsgpt/api/sources/<source_id>/search \
   }'
 ```
 
-`query` is required (at most 2,000 characters). `retrieval` is optional: leave it out to use the source's saved retrieval settings, or send a complete retrieval object (fields you leave out take their defaults, as in the table above). `"compare": true` adds `candidates`. Nothing is saved. The response:
+`query` is required (at most 2,000 characters). `retrieval` is optional: leave it out to use the source's saved retrieval settings, or send a complete retrieval object (fields you leave out take their defaults, as in the table above). `"compare": true` adds `candidates`. `filter` is optional too and takes the fields of the search tool's filter: `doc_ids`, `name_contains`, `path_prefix`, `date_from` and `date_to`, for example `"filter": { "name_contains": "X1241241" }`. An invalid filter, or a name that more than 200 documents match, answers `400`. Nothing is saved. The response:
 
 ```json
 {
@@ -369,6 +406,8 @@ curl -X POST https://your-docsgpt/api/sources/<source_id>/search \
 ```
 
 `score_kind` is `cosine_similarity`, `l2_distance`, `rrf`, `native` (the store's own score) or `null`, matching the labels above; `score` is `null` when `score_kind` is, and can be `null` beside a `score_kind` when that chunk's score couldn't be read. `relevance` on a chunk is the decision model's score when it ordered the result, else `null`. The top-level `relevance` is `null` when the model did not run; otherwise `applied` is `false` after a failure, and `fallback` names the failure (`timeout`, `unavailable`, `error`). Each of `candidates` (with `compare` only) has its place in retriever order (`rank_before`), in the result (`rank`, `null` when not kept), whether it was kept and whether retrieval would have returned it without the model (`baseline`).
+
+`filter` in the response is `null` without a filter. With one, it repeats the fields the test ran with and adds `applied` (`in_search`, or `after_search` when the filter ran on a wider search afterwards) and `matched_documents`, the number of documents the filter resolved to: `0` means no document matched, and `null` means the number is not known, as on a source indexed before documents had ids. A chunk's `name_match` is `true` when the [automatic name lookup](#the-automatic-name-lookup) found it.
 
 ## Editing the config via API
 

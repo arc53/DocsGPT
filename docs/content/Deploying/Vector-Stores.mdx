@@ -41,7 +41,7 @@ A wiki isn't reingested: each of its pages is embedded on the new store the next
 | Cosine scores and the similarity threshold | **Similarity threshold**, **Test retrieval** scores | ✓ | ✓ with `QDRANT_DISTANCE_FUNC=Cosine` (the default); other distances report Qdrant's own score | per index: cosine when its vectors are unit length, else L2 distance | ✓ | – (the store's own score) | – (the store's own score) |
 | Keyword search | The `hybrid` retriever | ✓ | – | – | – | – | – |
 | Find a cited chunk without scanning the source | Opening a citation | ✓ | ✓ (chunks stored before 1.3.0: slower, scans) | ✓ (in memory) | slower: scans | slower: scans | slower: scans |
-| Search only some documents | The search tool's document, path and date filters, **Test retrieval** filters | ✓ | ✓ | ✓ (exact, in memory) | slower: a wider search, filtered after | slower: a wider search, filtered after | slower: a wider search, filtered after |
+| Search only some documents | The search tool's document, name, path and date filters, **Test retrieval** filters, the [automatic name lookup](/Sources/Per-source-configuration#the-automatic-name-lookup), which does not run where this row says slower | ✓ | ✓ | ✓ (exact, in memory) | slower: a wider search, filtered after | slower: a wider search, filtered after | slower: a wider search, filtered after |
 | GraphRAG | [Graph sources](/Sources/GraphRAG) and the graph tool | ✓ | – | – | – | – | – |
 | Operations tooling | The [re-embed script](/Models/embeddings#a-matching-dimension-is-not-a-matching-model), the orphan sweep, the embedding-width check at startup | ✓ | ✓ (the re-embed script keeps the collection's width) | ✓ (re-embed script; each index's width is checked when it opens) | – | – | – |
 

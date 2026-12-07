@@ -432,13 +432,20 @@ the upgrade it is parsed again rather than read from the cache. A scanned PDF is
 hosted OCR engine bills. Only PDFs and workbooks read by the fallback Excel parser miss the cache this
 way; images, audio and other documents keep their stored parses.
 
-#### The search tool's path filter matches from the start of the path
+#### The search tool's path filter is now a name filter
 
-The search tool's `path_filter` parameter is now `path_prefix`; the old name is still accepted. It used
-to keep a result whose address, file name or title contained the value anywhere. It now searches only
-the files whose path in the source starts with it, and a trailing `/` names a folder. A prompt that
-tells an agent to pass a file name, or the name of a folder below the top level, gets no results: give
-the path from the top of the source's file tree, which the tool's `list_files` action shows.
+The search tool's `path_filter` parameter is now `name_contains`; the old name is still accepted and
+means the same. It used to keep the results of a search whose address, file name or title contained the
+value. It now keeps the documents whose title, file name or path contains it, and searches inside those
+documents, so their best passages come back rather than whatever of a wider search they held. The
+value is read as words that must all be found, in any order, with case and the separators space, `-`,
+`_`, `.`, `/` and `\` ignored, so `X-1241241` finds `X1241241.pdf`. A name that more than 200 documents
+of a source match leaves that source unsearched, and the tool asks for more of the name. See
+[Finding a document by its name](/Sources/Per-source-configuration#finding-a-document-by-its-name).
+
+To search only the files under a folder, use the new `path_prefix`: the path from the top of the
+source's file tree, which the tool's `list_files` action shows, with a trailing `/` for a folder. When
+`path_filter` and `path_prefix` are both sent, both apply.
 
 ### Upgrading to 1.2.0
 
