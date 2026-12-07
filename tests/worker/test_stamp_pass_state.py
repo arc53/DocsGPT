@@ -93,6 +93,147 @@ class TestBusySources:
         assert (report["stamped"], report["skipped"]) == (2, 5)
 
 
+class _Killed(BaseException):
+    """Stands for the worker process being killed (an OOM): nothing in the worker catches it."""
+
+
+@pytest.fixture
+def killed_scan(pg_conn, patch_worker_db, held_lock, monkeypatch):
+    """Sources whose chunk scan kills the process: ``killed_scan.add(source_id)``; the others scan no chunk."""
+    monkeypatch.setattr(settings, "VECTOR_STORE", "faiss")
+    doomed = set()
+
+    class _Store:
+        def __init__(self, source_id):
+            self.source_id = source_id
+
+        def _scan_chunks(self):
+            if self.source_id in doomed:
+                raise _Killed()
+            return []
+
+    monkeypatch.setattr(
+        "docsgpt.vectorstore.vector_creator.VectorCreator.create_vectorstore",
+        lambda store, source_id, key: _Store(source_id),
+    )
+    return doomed
+
+
+@pytest.mark.unit
+class TestAVisitThatNeverReports:
+    """A visit killed mid-scan reports nothing, so its start is recorded before the scan."""
+
+    def test_a_killed_visit_sends_the_source_behind_the_never_visited_ones(self, pg_conn, killed_scan):
+        from sqlalchemy import text
+
+        repo = SourcesRepository(pg_conn)
+        big = _upload_source(pg_conn)
+        newer = [_upload_source(pg_conn) for _ in range(6)]
+        for days, source_id in enumerate([big, *newer]):
+            pg_conn.execute(
+                text(
+                    "UPDATE sources SET created_at = now() - make_interval(days => :ago) WHERE id = CAST(:sid AS uuid)"
+                ),
+                {"ago": 10 - days, "sid": source_id},
+            )
+        killed_scan.add(big)
+        assert repo.list_to_stamp("documents_stamped", STAMP_VERSION, 20)[0] == big
+
+        with pytest.raises(_Killed):
+            worker.stamp_pending_sources()
+
+        mark = _mark(pg_conn, big)
+        assert mark["at"] and (mark["attempts"], mark["attempts_version"]) == (1, STAMP_VERSION)
+        assert "done" not in mark
+        assert repo.list_to_stamp("documents_stamped", STAMP_VERSION, 20) == [*newer, big]
+        report = worker.stamp_pending_sources()
+        assert [entry["source_id"] for entry in report["sources"]] == newer[:5]
+
+    def test_the_start_keeps_the_mark_and_a_finished_old_version_stays_unfinished(self, pg_conn, killed_scan):
+        repo = SourcesRepository(pg_conn)
+        source_id = _upload_source(pg_conn)
+        repo.set_metadata_key(
+            source_id, "alice", "documents_stamped",
+            {"version": STAMP_VERSION - 1, "done": True, "legacy": 0, "at": "x", "repair": True},
+        )
+        repo.mark_documents_writing(source_id)
+        killed_scan.add(source_id)
+
+        with pytest.raises(_Killed):
+            worker.stamp_source_documents(source_id)
+
+        mark = _mark(pg_conn, source_id)
+        # A document filter still trusts nothing it did not before; the pass still owes the visit.
+        assert (mark["version"], mark["done"], mark["legacy"]) == (STAMP_VERSION - 1, True, 0)
+        assert (mark["repair"], mark["writing"], mark["attempts"]) == (True, True, 1)
+        assert mark["at"] != "x"
+        assert repo.list_to_stamp("documents_stamped", STAMP_VERSION, 10) == [source_id]
+
+    def test_after_three_killed_visits_the_pass_leaves_the_source_and_a_forced_run_still_visits_it(
+        self, pg_conn, killed_scan,
+    ):
+        repo = SourcesRepository(pg_conn)
+        source_id = _upload_source(pg_conn)
+        repo.request_documents_repair(source_id)
+        killed_scan.add(source_id)
+        for _tick in range(worker.STAMP_MAX_ATTEMPTS):
+            # Repairs go first; it stays listed while it has attempts left.
+            assert repo.list_to_stamp(
+                "documents_stamped", STAMP_VERSION, 10, max_attempts=worker.STAMP_MAX_ATTEMPTS,
+            ) == [source_id]
+            with pytest.raises(_Killed):
+                worker.stamp_pending_sources()
+        assert _mark(pg_conn, source_id)["attempts"] == 3
+
+        assert repo.list_to_stamp(
+            "documents_stamped", STAMP_VERSION, 10, max_attempts=worker.STAMP_MAX_ATTEMPTS,
+        ) == []
+        assert worker.stamp_pending_sources()["sources"] == []
+
+        # ``docsgpt stamp-documents --source`` visits it anyway; a visit that reports clears the count.
+        killed_scan.discard(source_id)
+        assert worker.stamp_source_documents(source_id)["status"] == "stamped"
+        mark = _mark(pg_conn, source_id)
+        assert "attempts" not in mark and "attempts_version" not in mark and mark["done"] is True
+
+    def test_a_basic_store_leaves_a_repair_whose_visits_keep_being_killed(self, pg_conn, killed_scan, monkeypatch):
+        monkeypatch.setattr(worker, "_stamp_rewrites_in_place", lambda: False)
+        source_id = _upload_source(pg_conn)
+        SourcesRepository(pg_conn).request_documents_repair(source_id)
+        killed_scan.add(source_id)
+        for _tick in range(worker.STAMP_MAX_ATTEMPTS):
+            with pytest.raises(_Killed):
+                worker.stamp_pending_sources()
+
+        assert worker.stamp_pending_sources() == {"sources": [], "skipped": "store_reembeds"}
+        assert _mark(pg_conn, source_id)["repair"] is True
+
+    def test_a_failure_the_pass_reports_clears_the_count(self, pg_conn, killed_scan):
+        source_id = _upload_source(pg_conn)
+        SourcesRepository(pg_conn).set_metadata_key(
+            source_id, "alice", "documents_stamped", {"attempts": 2, "attempts_version": STAMP_VERSION},
+        )
+        with patch.object(worker, "_stamp_source", MagicMock(side_effect=MemoryError())):
+            assert worker.stamp_source_documents(source_id)["status"] == "failed"
+
+        mark = _mark(pg_conn, source_id)
+        assert mark["done"] is False and "attempts" not in mark
+
+    def test_attempts_at_an_older_version_do_not_count(self, pg_conn, killed_scan):
+        repo = SourcesRepository(pg_conn)
+        source_id = _upload_source(pg_conn)
+        repo.set_metadata_key(
+            source_id, "alice", "documents_stamped", {"attempts": 3, "attempts_version": STAMP_VERSION - 1},
+        )
+        assert repo.list_to_stamp("documents_stamped", STAMP_VERSION, 10, max_attempts=3) == [source_id]
+        killed_scan.add(source_id)
+        with pytest.raises(_Killed):
+            worker.stamp_source_documents(source_id)
+        assert (_mark(pg_conn, source_id)["attempts"], _mark(pg_conn, source_id)["attempts_version"]) == (
+            1, STAMP_VERSION,
+        )
+
+
 def _yielding(pg_conn):
     """A ``db_session`` / ``db_readonly`` stand-in that yields the test's connection."""
 

@@ -229,8 +229,6 @@ class TestStampOnStores:
         monkeypatch.setattr(worker.incremental, "rewrite_chunks_metadata", rewrite)
         upsert = MagicMock()
         monkeypatch.setattr(SourceDocumentsRepository, "upsert", upsert)
-        set_key = MagicMock()
-        monkeypatch.setattr(SourcesRepository, "set_metadata_key", set_key)
         save = MagicMock()
         monkeypatch.setattr("docsgpt.vectorstore.faiss.FaissStore._save_to_storage", save)
 
@@ -241,8 +239,11 @@ class TestStampOnStores:
         assert rewrite.call_args.args[1] == {}
         save.assert_not_called()
         upsert.assert_not_called()
-        set_key.assert_not_called()
-        assert SourcesRepository(pg_conn).get_any(source_id, "alice")["metadata"] == before
+        # Only the visit's time moves: the mark is the same, and no count of visits begun is left.
+        after = SourcesRepository(pg_conn).get_any(source_id, "alice")["metadata"]
+        assert {**after, "documents_stamped": {**after["documents_stamped"], "at": None}} == {
+            **before, "documents_stamped": {**before["documents_stamped"], "at": None},
+        }
         assert index.embedded() == 0
 
     def test_a_dry_run_writes_nothing(self, faiss_store, pg_conn, patch_worker_db):

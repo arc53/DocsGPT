@@ -12260,6 +12260,9 @@ DOCUMENTS_STAMPED = "documents_stamped"
 STAMP_SOURCES_PER_TICK = 5
 #: How far down its queue a tick looks past busy sources, per source it may visit.
 STAMP_CANDIDATES_PER_SOURCE = 4
+#: Visits of a source at the current stamp version that may begin and never report (a worker killed
+#: mid-scan) before the beat leaves the source alone; ``docsgpt stamp-documents --source`` still visits it.
+STAMP_MAX_ATTEMPTS = 3
 
 
 def _stamp_rewrites_in_place() -> bool:
@@ -12270,9 +12273,11 @@ def _stamp_rewrites_in_place() -> bool:
 
 
 def _mark_stamped(row: Dict[str, Any], done: bool, legacy: Optional[int] = None) -> None:
-    """Record the stamp pass's visit on the source (``DOCUMENTS_STAMPED``); an identical finished one is kept.
+    """Record the stamp pass's visit on the source (``DOCUMENTS_STAMPED``), in place of its start.
 
-    Never raises: without the mark the beat only visits the source again.
+    The whole mark is written again, so the count of visits begun
+    (``_begin_stamp_visit``) goes. Never raises: without the mark the beat
+    only visits the source again.
 
     Args:
         row: The source row.
@@ -12282,12 +12287,6 @@ def _mark_stamped(row: Dict[str, Any], done: bool, legacy: Optional[int] = None)
     """
     from docsgpt.parser.document_stamp import STAMP_VERSION
 
-    mark = SourceOperationalState.parse(row.get("metadata")).documents_stamped
-    if (
-        done and isinstance(mark, dict) and mark.get("version") == STAMP_VERSION and mark.get("done") is True
-        and mark.get("legacy") == legacy and not _repair_requested(row)
-    ):
-        return
     value = {
         "version": STAMP_VERSION, "done": done, "at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
     }
@@ -12301,6 +12300,22 @@ def _mark_stamped(row: Dict[str, Any], done: bool, legacy: Optional[int] = None)
             SourcesRepository(conn).set_metadata_key(str(row["id"]), row["user_id"], DOCUMENTS_STAMPED, value)
     except Exception:  # noqa: BLE001 - the pass is done; the next one finds nothing to write
         logging.warning("Could not record the stamp pass on source %s", row.get("id"), exc_info=True)
+
+
+def _begin_stamp_visit(source_id: str) -> None:
+    """Record a visit's start before its scan (``SourcesRepository.begin_stamp_visit``). Never raises.
+
+    A visit killed before it reports (an OOM on a very large source) then
+    still moves the source behind the others, and counts toward
+    ``STAMP_MAX_ATTEMPTS``.
+    """
+    from docsgpt.parser.document_stamp import STAMP_VERSION
+
+    try:
+        with db_session() as conn:
+            SourcesRepository(conn).begin_stamp_visit(source_id, STAMP_VERSION)
+    except Exception:  # noqa: BLE001 - the visit still runs; only a killed one goes unrecorded
+        logging.warning("Could not record the start of the stamp pass on source %s", source_id, exc_info=True)
 
 
 def _repair_pending(source_id: str) -> bool:
@@ -12465,6 +12480,8 @@ def stamp_source_documents(
             if not rewrites and not _repair_requested(row):
                 # Repaired by another run while this one waited.
                 return {**report, "status": "skipped", "reason": "store_reembeds"}
+            if not dry_run:
+                _begin_stamp_visit(str(row["id"]))
             try:
                 if not rewrites:
                     return {**report, **_repair_rows_only(row, remote_files, dry_run)}
@@ -12504,9 +12521,9 @@ def stamp_pending_sources(limit: Optional[int] = STAMP_SOURCES_PER_TICK, dry_run
     with db_readonly() as conn:
         sources = SourcesRepository(conn)
         if rewrites:
-            ids = sources.list_to_stamp(DOCUMENTS_STAMPED, STAMP_VERSION, candidates)
+            ids = sources.list_to_stamp(DOCUMENTS_STAMPED, STAMP_VERSION, candidates, max_attempts=STAMP_MAX_ATTEMPTS)
         else:
-            ids = sources.list_documents_repairs(candidates)
+            ids = sources.list_documents_repairs(candidates, STAMP_VERSION, STAMP_MAX_ATTEMPTS)
     if not rewrites and not ids:
         return {"sources": [], "skipped": "store_reembeds"}
     reports: List[Dict[str, Any]] = []

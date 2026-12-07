@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import json
 import uuid
 from typing import Any, Optional, Sequence
@@ -42,6 +43,13 @@ _SORT_ALIASES = {"last_synced_at": "date"}
 _OPERATIONAL_COLUMNS = {"date", "metadata", "sync_manifest", "remote_files"}
 # Sort columns that may be NULL (not counted yet): those rows come last either way.
 _NULLABLE_SORT_COLUMNS = {"tokens"}
+
+# A pass's mark (``metadata[:key]``) that has used up its visits at ``:version`` (``begin_stamp_visit``).
+_ATTEMPTS_USED_SQL = (
+    "COALESCE(metadata -> :key ->> 'attempts_version' = :version AND CASE "
+    "WHEN jsonb_typeof(metadata -> :key -> 'attempts') = 'number' "
+    "THEN (metadata -> :key ->> 'attempts')::numeric >= :max_attempts ELSE false END, false)"
+)
 
 
 def _coerce_uuid_ids(extra_ids: Optional[list]) -> list:
@@ -894,7 +902,9 @@ class SourcesRepository:
         )
         return result.rowcount > 0
 
-    def list_documents_repairs(self, limit: int) -> list[str]:
+    def list_documents_repairs(
+        self, limit: int, version: Optional[int] = None, max_attempts: Optional[int] = None,
+    ) -> list[str]:
         """Ids of the sources whose catalog waits for a repair, oldest first.
 
         Marked by :meth:`request_documents_repair`, or left marked by a job
@@ -903,21 +913,78 @@ class SourcesRepository:
 
         Args:
             limit: At most this many.
+            version: The pass's current version, which ``max_attempts`` counts at.
+            max_attempts: Leave out a source whose visits at ``version`` began
+                this many times and never reported (:meth:`begin_stamp_visit`).
 
         Returns:
             Source ids, as strings.
         """
+        capped = max_attempts is not None and version is not None
         rows = self._conn.execute(
             text(
                 "SELECT id FROM sources WHERE jsonb_typeof(metadata) = 'object' "
                 "AND (metadata -> 'documents_stamped' ->> 'repair' = 'true' "
-                "OR metadata -> 'documents_stamped' ->> 'writing' = 'true') ORDER BY created_at, id LIMIT :limit"
+                "OR metadata -> 'documents_stamped' ->> 'writing' = 'true') "
+                + (f"AND NOT {_ATTEMPTS_USED_SQL} " if capped else "")
+                + "ORDER BY created_at, id LIMIT :limit"
             ),
-            {"limit": int(limit)},
+            {
+                "limit": int(limit),
+                **(
+                    {"key": "documents_stamped", "version": str(version), "max_attempts": max_attempts}
+                    if capped else {}
+                ),
+            },
         )
         return [str(row[0]) for row in rows]
 
-    def list_to_stamp(self, key: str, version: int, limit: int, skip_types: Sequence[str] = ()) -> list[str]:
+    def begin_stamp_visit(self, source_id: str, version: int) -> bool:
+        """Record that the stamp pass starts a visit, before it reads the chunks.
+
+        Merges ``at`` (now), ``attempts`` (one more at ``version``, one at
+        another) and ``attempts_version`` into ``metadata.documents_stamped``;
+        ``done``, ``version``, ``legacy``, ``repair`` and ``writing`` stay, so
+        a document filter trusts the catalog no more and no less than before,
+        and a mark finished at an older version still reads unfinished. A
+        visit that reports writes the whole mark again, without the count; a
+        visit killed before it reports (an OOM) leaves the count, so the
+        source goes behind those not visited since, and :meth:`list_to_stamp`
+        leaves it out once the count reaches the pass's cap. Not scoped to an
+        owner: the pass acts for none.
+
+        Args:
+            source_id: The source's UUID.
+            version: The pass's current version.
+
+        Returns:
+            bool: Whether a row was marked.
+        """
+        if not looks_like_uuid(str(source_id)):
+            return False
+        mark = (
+            "CASE WHEN jsonb_typeof(metadata -> 'documents_stamped') = 'object' "
+            "THEN metadata -> 'documents_stamped' ELSE '{}'::jsonb END"
+        )
+        result = self._conn.execute(
+            text(
+                "UPDATE sources SET metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{documents_stamped}', "
+                f"{mark} || jsonb_build_object('at', CAST(:at AS text), 'attempts_version', CAST(:version AS int), "
+                "'attempts', CASE WHEN metadata -> 'documents_stamped' ->> 'attempts_version' = CAST(:version AS text) "
+                "AND jsonb_typeof(metadata -> 'documents_stamped' -> 'attempts') = 'number' "
+                "THEN (metadata -> 'documents_stamped' ->> 'attempts')::numeric + 1 ELSE 1 END)) "
+                "WHERE id = CAST(:sid AS uuid)"
+            ),
+            {
+                "sid": str(source_id), "version": int(version),
+                "at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            },
+        )
+        return result.rowcount > 0
+
+    def list_to_stamp(
+        self, key: str, version: int, limit: int, skip_types: Sequence[str] = (), max_attempts: Optional[int] = None,
+    ) -> list[str]:
         """Ids of the sources a pass versioned in ``metadata[key]`` has not finished at ``version``.
 
         ``metadata[key]`` is ``{"version", "done", "at"}``. A source whose
@@ -927,13 +994,19 @@ class SourcesRepository:
         even when the pass finished it. Its document filters read chunk
         metadata until then. Then sources never visited, then those whose
         last try failed, longest ago first, so one that keeps failing never
-        holds the others up. Not scoped to an owner: the pass acts for none.
+        holds the others up. A visit records its start
+        (:meth:`begin_stamp_visit`), so one killed before it reports goes
+        behind them too, and with ``max_attempts`` a source whose visits keep
+        never reporting is left out. Not scoped to an owner: the pass acts
+        for none.
 
         Args:
             key: The pass's ``metadata`` key.
             version: The pass's current version.
             limit: At most this many.
             skip_types: Source types the pass leaves alone.
+            max_attempts: Leave out a source whose visits at ``version`` began
+                this many times and never reported; ``None`` lists it.
 
         Returns:
             Source ids, as strings.
@@ -944,11 +1017,15 @@ class SourcesRepository:
                 "WHERE COALESCE(type, '') <> ALL(CAST(:skip AS text[])) AND jsonb_typeof(metadata) = 'object' "
                 "AND (NOT COALESCE(metadata -> :key ->> 'version' = :version AND metadata -> :key ->> 'done' = 'true', false) "
                 "OR metadata -> :key ->> 'writing' = 'true') "
-                "ORDER BY COALESCE(metadata -> :key ->> 'writing' = 'true' "
+                + (f"AND NOT {_ATTEMPTS_USED_SQL} " if max_attempts is not None else "")
+                + "ORDER BY COALESCE(metadata -> :key ->> 'writing' = 'true' "
                 "OR metadata -> :key ->> 'repair' = 'true', false) DESC, "
                 "metadata -> :key ->> 'at' NULLS FIRST, created_at, id LIMIT :limit"
             ),
-            {"skip": list(skip_types), "key": key, "version": str(version), "limit": int(limit)},
+            {
+                "skip": list(skip_types), "key": key, "version": str(version), "limit": int(limit),
+                **({"max_attempts": max_attempts} if max_attempts is not None else {}),
+            },
         )
         return [str(row[0]) for row in rows]
 
