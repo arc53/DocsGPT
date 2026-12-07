@@ -400,10 +400,24 @@ def document_facts(
 
 
 def _facts_of(metadata: Mapping[str, Any]) -> Dict[str, Any]:
-    """The catalog columns of the facts a chunk carries (:func:`document_facts`); a fact it lacks is ``None``."""
+    """The catalog columns of the facts a chunk carries (:func:`document_facts`); a fact it lacks is ``None``.
+
+    A chunk with no readable origin date of its own (one an older loader
+    wrote) is dated by the first readable date that loader stored, in the
+    column it stands for (``labels.LEGACY_DATE_KEYS``): the order the date
+    label reads them, so a date filter on the row matches what the label shows.
+    """
+    from docsgpt.retriever.labels import LEGACY_DATE_KEYS
+
     facts: Dict[str, Any] = {name: _clean_text(metadata.get(name)) for name in FACT_FIELDS if name not in _DATE_FIELDS}
     for name in _DATE_FIELDS:
         facts[name] = upstream_time(metadata.get(name)) if isinstance(metadata.get(name), str) else None
+    if facts["origin_created_at"] is None and facts["origin_modified_at"] is None:
+        for key, column in LEGACY_DATE_KEYS:
+            when = upstream_time(metadata.get(key)) if isinstance(metadata.get(key), str) else None
+            if when is not None:
+                facts[column] = when
+                break
     return facts
 
 
