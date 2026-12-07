@@ -9903,6 +9903,8 @@ def _remove_web_pages(
     _update_page_graph(cfg, source_id, user, task_id, chunk_ids, actor_id=actor_id)
 
     removed_keys = {_web_page_key(url) for url in urls}
+    # Read before the row lock: it scans every chunk, and the index lock already keeps the index still.
+    totals = store_totals(store)
     with db_session() as conn:
         repo = SourcesRepository(conn)
         row = repo.get_for_update(source_id, user)
@@ -9915,7 +9917,7 @@ def _remove_web_pages(
             if (_web_page_key(leaf["url"]) in removed_keys if leaf.get("url") else path in legacy_paths)
         ]
         remove_pages(tree, stale)
-        repo.update(source_id, user, {**_tree_fields(row, tree), **store_totals(store)})
+        repo.update(source_id, user, {**_tree_fields(row, tree), **totals})
     return {"pages": len(found), "paths": [path for path, _url in found]}
 
 
