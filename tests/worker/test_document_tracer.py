@@ -124,7 +124,8 @@ class Expected:
     ``origin`` object must hold. ``text`` is a phrase the document's stored
     chunks must hold and ``gone`` one none may hold any more (a changed
     document's new and old text): the store, not only the catalog's hash, has
-    the new text.
+    the new text. ``indexed`` is whether the row has an ``indexed_at``: a row a
+    write that indexed nothing created has none.
     """
 
     doc_key: str
@@ -140,6 +141,7 @@ class Expected:
     origin: Optional[Dict[str, object]] = None
     text: Optional[str] = None
     gone: Optional[str] = None
+    indexed: bool = True
 
 
 def _row_value(name: str, value):
@@ -175,7 +177,7 @@ def _check_layers(conn, store: MemoryStore, source_id: str, expected: List[Expec
             assert row["upstream_id"] == doc.upstream_id
         for name, value in (doc.facts or {}).items():
             assert _row_value(name, row[name]) == value, f"{doc.doc_key}: row {name}"
-        assert row["indexed_at"] is not None
+        assert (row["indexed_at"] is not None) is doc.indexed
         if doc.engine is not None:
             assert row["parse"]["engine"] == doc.engine
 
@@ -990,7 +992,10 @@ class TestGitHubTracer:
         assert remote_world.embedded == []
         assert (result["files_metadata_updated"], result["files_changed"], result["files_added"]) == (2, 0, 0)
         assert sorted(remote_world.store().chunks) == held
-        remote_world.check([_gh("README.md", NOTES), _gh("docs/guide.md", CHAPTER)])
+        # Nothing was indexed again: the rows they gain have no index date.
+        remote_world.check([
+            replace(_gh("README.md", NOTES), indexed=False), replace(_gh("docs/guide.md", CHAPTER), indexed=False),
+        ])
 
 
 class FakeBucket:

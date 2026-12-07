@@ -60,17 +60,20 @@ _NAMES = ", ".join(name for name, _ in _RECORD_COLUMNS)
 # ``indexed_at`` is when the document's current revision was indexed: it moves
 # when the content hash or the upstream version changes (or a row has neither,
 # so a write can't be told from a new revision), never on a write of the same
-# revision (a new title, refreshed facts). The id stays either way.
+# revision (a new title, refreshed facts). A record that indexed nothing
+# (``DocumentRecord.indexed`` false) never moves it, and its new row has none.
+# The id stays either way.
 _UPSERT_SQL = f"""
 INSERT INTO source_documents (source_id, {_NAMES}, indexed_at)
-SELECT s.id, {", ".join(f"r.{name}" for name, _ in _RECORD_COLUMNS)}, now()
+SELECT s.id, {", ".join(f"r.{name}" for name, _ in _RECORD_COLUMNS)}, CASE WHEN r.indexed THEN now() END
 FROM sources s
 CROSS JOIN jsonb_to_recordset(CAST(%(rows)s AS jsonb))
-    AS r({", ".join(f"{name} {kind}" for name, kind in _RECORD_COLUMNS)})
+    AS r({", ".join(f"{name} {kind}" for name, kind in _RECORD_COLUMNS)}, indexed boolean)
 WHERE s.id = CAST(%(source_id)s AS uuid)
 ON CONFLICT (id) DO UPDATE SET
     {", ".join(f"{name} = EXCLUDED.{name}" for name, _ in _RECORD_COLUMNS if name != "id")},
     indexed_at = CASE
+        WHEN EXCLUDED.indexed_at IS NULL THEN source_documents.indexed_at
         WHEN source_documents.indexed_at IS NULL
           OR (source_documents.content_hash IS NULL AND source_documents.version IS NULL)
           OR source_documents.content_hash IS DISTINCT FROM EXCLUDED.content_hash
@@ -91,10 +94,10 @@ _LISTED_FACT_COLUMNS = ("media_type", "version", "origin_created_at", "origin_mo
 
 # The document's content was not stored again: its hash, fetch and index
 # times and fetch failures stay, as do the facts the record leaves out. A
-# document without a row gains one.
+# document without a row gains one, with no ``indexed_at``: nothing was indexed.
 _RELOCATE_SQL = f"""
-INSERT INTO source_documents (source_id, {_NAMES}, indexed_at)
-SELECT s.id, {", ".join(f"r.{name}" for name, _ in _RECORD_COLUMNS)}, now()
+INSERT INTO source_documents (source_id, {_NAMES})
+SELECT s.id, {", ".join(f"r.{name}" for name, _ in _RECORD_COLUMNS)}
 FROM sources s
 CROSS JOIN jsonb_to_recordset(CAST(%(rows)s AS jsonb))
     AS r({", ".join(f"{name} {kind}" for name, kind in _RECORD_COLUMNS)})
@@ -152,6 +155,7 @@ def _rows_json(source_id: Any, records: Iterable[DocumentRecord]) -> str:
     for record in records:
         row = {name: getattr(record, name, None) for name, _ in _RECORD_COLUMNS if name != "id"}
         row["id"] = str(document_id(source_id, record.doc_key))
+        row["indexed"] = bool(getattr(record, "indexed", True))
         rows[record.doc_key] = row
     return json.dumps(list(rows.values()), cls=PGNativeJSONEncoder)
 
@@ -226,7 +230,8 @@ class SourceDocumentsRepository:
 
         Args:
             source_id: The source.
-            records: The documents' rows; a key given twice is written once, the last one.
+            records: The documents' rows; a key given twice is written once, the last one. A record whose
+                ``indexed`` is false keeps its row's ``indexed_at`` (none for a row it creates).
 
         Returns:
             How many rows were written: none when the source is gone.
@@ -245,7 +250,8 @@ class SourceDocumentsRepository:
         change, and so do the listed facts (``media_type``, ``version``, origin
         dates, ``author``) the records name; the hash, the facts they leave
         out, fetch and index times and fetch failures stay. A document without
-        a row gains one.
+        a row gains one, without ``indexed_at`` (the stamp pass's catalog
+        repair writes its rows here too).
 
         Args:
             source_id: The source.

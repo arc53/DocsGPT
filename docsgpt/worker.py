@@ -3512,10 +3512,13 @@ def _vector_doc(chunk: Any) -> Any:
 
 
 def _record_of(row: Dict[str, Any]) -> DocumentRecord:
-    """A catalog row as the record a rebuild writes back, unchanged."""
+    """A catalog row as the record a rebuild writes back, unchanged.
+
+    Its file was not read again (``indexed`` false), so the row keeps its ``indexed_at``.
+    """
     return DocumentRecord(**{
-        name: row.get(name) for name in (f.name for f in dataclasses.fields(DocumentRecord))
-    })
+        name: row.get(name) for name in (f.name for f in dataclasses.fields(DocumentRecord)) if name != "indexed"
+    }, indexed=False)
 
 
 def _carry_into_rebuild(
@@ -4223,16 +4226,21 @@ def _sync_remote_changes(
     if not plan.empty:
         # The catalog, after the chunks: rows for the files stored or rewritten
         # (an existing source's files gain theirs here, as a metadata change).
-        _write_remote_document_changes(
-            source_id,
-            records_from_chunks(
-                [
-                    doc for path in [*plan.added, *plan.changed, *plan.metadata_changed]
-                    for doc in content_files.get(path, {}).get("docs", [])
-                ],
+        # A rewritten file's text was not indexed again: its row keeps its
+        # ``indexed_at`` (none for a row it gains) and takes the text's hash.
+        def _records(paths: List[str]) -> List[DocumentRecord]:
+            return records_from_chunks(
+                [doc for path in paths for doc in content_files.get(path, {}).get("docs", [])],
                 content_hashes,
                 fetched_at=datetime.datetime.fromisoformat(fetched_at),
-            ),
+            )
+
+        _write_remote_document_changes(
+            source_id,
+            [
+                *(dataclasses.replace(record, indexed=False) for record in _records(plan.metadata_changed)),
+                *_records([*plan.added, *plan.changed]),
+            ],
             {doc.metadata.get("doc_key") for doc in docs if isinstance(getattr(doc, "metadata", None), dict)},
             kept,
         )

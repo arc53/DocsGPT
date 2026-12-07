@@ -244,6 +244,10 @@ class DocumentRecord:
     author: Optional[str] = None
     fetched_at: Optional[datetime.datetime] = None
     parse: Optional[Dict[str, Any]] = None
+    #: Not a column: whether this write indexed the document's text. ``False`` for a row written without
+    #: that (the stamp pass, a metadata-only rewrite, a file a full rebuild carries unread): the row keeps
+    #: its ``indexed_at``, and a row it creates has none.
+    indexed: bool = True
 
 
 #: The upstream facts (M04) a document's chunks carry beside its identity, each named as its catalog column.

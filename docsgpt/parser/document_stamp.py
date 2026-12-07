@@ -437,7 +437,9 @@ def plan_stamp(
         plan.updates[chunk_id] = stamped
         identities.setdefault(identity.doc_key, identity)
         with_identity.append({"text": text, "metadata": stamped})
-    records = records_from_chunks(with_identity)
+    # Nothing is indexed: a row the pass creates has no ``indexed_at``, so an answer given before it
+    # never reads as given before its document was indexed.
+    records = [replace(record, indexed=False) for record in records_from_chunks(with_identity)]
     plan.records = [
         replace(record, **{
             name: getattr(identities[record.doc_key], name) or getattr(record, name)
