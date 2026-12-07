@@ -4627,6 +4627,7 @@
         "noDescription": "尚無描述。",
         "notCounted": "文本塊數量和大小將在下次重新匯入時統計。",
         "olderModel": "使用較舊的嵌入模型建立索引。重新匯入後才能編輯其文本塊。",
+        "olderModelWiki": "使用較舊的嵌入模型建立索引。下次編輯任一頁面時，將以目前的模型重新嵌入整個 Wiki。",
         "zeroBytes": "0 位元組"
       },
       "documentDetails": {

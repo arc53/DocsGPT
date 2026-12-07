@@ -626,6 +626,26 @@ describe('Sources access', () => {
     ).toBeNull();
   });
 
+  // A wiki is never re-ingested: its next page edit re-embeds every page.
+  it('Details of a wiki on an older model says a page edit re-embeds it, not to re-ingest', async () => {
+    await render(
+      doc({
+        type: 'wiki',
+        access: 'owner',
+        allowed_actions: OWNER,
+        model: 'huggingface_sentence-transformers/all-mpnet-base-v2',
+        model_current: false,
+      }),
+    );
+    await menuItems();
+    await clickItem(DETAILS);
+    const panel = detailsPanel()!;
+    expect(panel.textContent).toContain(
+      'settings.sources.details.olderModelWiki',
+    );
+    expect(panel.textContent).not.toMatch(/olderModel(?!Wiki)/);
+  });
+
   // The connection is managed on the Connectors page; a synced source's
   // menu keeps only what acts on the source itself.
   it('a synced source has no Manage connection item', async () => {

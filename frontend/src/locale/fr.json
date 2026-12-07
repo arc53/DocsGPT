@@ -4843,6 +4843,7 @@
         "noDescription": "Pas encore de description.",
         "notCounted": "Les fragments et la taille sont comptés à la prochaine réingestion.",
         "olderModel": "Indexée avec un ancien modèle d’embeddings. Réingérez-la pour modifier ses fragments.",
+        "olderModelWiki": "Indexée avec un ancien modèle d’embeddings. La prochaine modification d’une page recalcule les embeddings de tout le wiki avec le modèle actuel.",
         "zeroBytes": "0 octet"
       },
       "documentDetails": {

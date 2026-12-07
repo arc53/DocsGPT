@@ -232,7 +232,14 @@ export default function SourceDetailsPanel({
           <SectionHeader as="h3" size="xs" title={t(`${KEY}.index`)} />
           {doc.model_current === false ? (
             <Alert variant="warning">
-              <AlertDescription>{t(`${KEY}.olderModel`)}</AlertDescription>
+              <AlertDescription>
+                {/* A wiki isn't re-ingested: its next page edit re-embeds every page. */}
+                {t(
+                  sourceKindOf(doc) === 'wikis'
+                    ? `${KEY}.olderModelWiki`
+                    : `${KEY}.olderModel`,
+                )}
+              </AlertDescription>
             </Alert>
           ) : null}
           <DescriptionList>

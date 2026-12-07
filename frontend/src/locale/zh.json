@@ -4624,6 +4624,7 @@
         "noDescription": "暂无描述。",
         "notCounted": "文本块数量和大小将在下次重新导入时统计。",
         "olderModel": "使用较旧的嵌入模型建立索引。重新导入后才能编辑其文本块。",
+        "olderModelWiki": "使用较旧的嵌入模型建立索引。下次编辑任一页面时，将使用当前模型重新嵌入整个 Wiki。",
         "zeroBytes": "0 字节"
       },
       "documentDetails": {
