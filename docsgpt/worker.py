@@ -1709,6 +1709,8 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                                 errors="ignore",
                                 file_metadata=metadata_from_filename,
                                 parse_cache_user=user,
+                                # The tree was built and hashed by the scan above.
+                                build_structure=False,
                             )
                             try:
                                 # The config as stored, not ``cfg``: parsed, a section that no

@@ -619,6 +619,38 @@ class TestBuildDirectoryStructure:
         reader.load_data()
         assert reader.directory_structure == {}
 
+    def test_no_structure_asked_for_hashes_only_the_input_files(self, tmp_path):
+        """A reingest reads the added files under ``base_dir`` for their sources, not the whole tree again."""
+        from docsgpt.parser.file import bulk
+        from docsgpt.parser.file.bulk import SimpleDirectoryReader
+
+        (tmp_path / "docs").mkdir()
+        added = tmp_path / "docs" / "notes.md"
+        added.write_text("# Notes\n\nnew")
+        for name in ("old1.md", "old2.md"):
+            (tmp_path / name).write_text("# Old\n\nkept")
+        mock_parser = MagicMock()
+        mock_parser.parser_config_set = True
+        mock_parser.parse_file.return_value = "content"
+        mock_parser.get_file_metadata.return_value = {}
+        real_sha256 = bulk._file_sha256
+        hashed = []
+
+        def _spy(path):
+            hashed.append(Path(path).resolve())
+            return real_sha256(path)
+
+        with patch.object(bulk, "_file_sha256", _spy):
+            reader = SimpleDirectoryReader(
+                input_files=[str(added)], base_dir=str(tmp_path), file_extractor={".md": mock_parser},
+                file_metadata=lambda name: {}, build_structure=False,
+            )
+            docs = reader.load_data()
+
+        assert reader.directory_structure == {}
+        assert set(hashed) <= {added.resolve()}
+        assert {doc.extra_info["source"] for doc in docs} == {"docs/notes.md"}
+
 
 # =====================================================================
 # get_default_file_extractor
