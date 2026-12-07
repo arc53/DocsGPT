@@ -469,8 +469,10 @@ CATALOG: tuple[Action, ...] = (
            {"source_id": _req(_SOURCE_ID), "path": _param("The page's path, e.g. /index.md."),
             "page_id": _param("The page's id, instead of its path.")}),
     Action("list_deleted_wiki_pages", "GET", "/api/sources/<string:source_id>/wiki/deleted",
-           "List a wiki's deleted pages, newest first; restore one with restore_wiki_revision and its id.",
-           {"source_id": _req(_SOURCE_ID)}),
+           "List a wiki's deleted pages, newest first; restore one with restore_wiki_revision and its id. "
+           "When has_more is true, call again with after set to the last id returned for the next ones.",
+           {"source_id": _req(_SOURCE_ID), "limit": _int("Most to return, up to 200 (default 200)."),
+            "after": _param("The id of the last deleted page returned: only the ones after it.")}),
     Action("get_wiki_revision", "GET", "/api/sources/<string:source_id>/wiki/revisions/<string:revision_id>",
            "Read one revision of a wiki page, with its text.",
            {"source_id": _req(_SOURCE_ID), "revision_id": _req("The revision's id, from list_wiki_revisions.")}),
@@ -478,7 +480,8 @@ CATALOG: tuple[Action, ...] = (
            "/api/sources/<string:source_id>/wiki/revisions/<string:revision_id>/restore",
            "Restore a wiki page to a revision's text and title; a deleted page comes back at its old path.",
            {"source_id": _req(_SOURCE_ID), "revision_id": _req("The revision's id, from list_wiki_revisions.")},
-           {"expected_version": _int("The page's version from get_wiki_page; refused if the page changed since.")}),
+           {"expected_version": _int("The page's version from get_wiki_page; refused if the page changed since. "
+                                     "0 for a deleted page: refused if it was brought back meanwhile.")}),
     Action("convert_source_to_wiki", "POST", "/api/sources/<string:source_id>/wiki/convert",
            "Copy an ingested source into a new wiki source; the original stays as it is. "
            "Returns a task_id and the copy's source_id when it has files to convert.",
