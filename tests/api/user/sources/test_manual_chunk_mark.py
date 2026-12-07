@@ -7,6 +7,7 @@ import pytest
 from flask import Flask
 
 from docsgpt.storage.db.repositories.sources import SourcesRepository
+from docsgpt.vectorstore.base import BaseVectorStore
 
 
 @pytest.fixture
@@ -188,6 +189,42 @@ class TestTheMarkFollowsTheChunks:
         _edit(app, pg_conn, user, src, store, chunk, {"source": "gone.md"})
 
         assert _mark(pg_conn, src, user) == [{"source": "gone.md"}]
+
+
+class _FailingListing(BaseVectorStore):
+    """A real store's shape whose listing fails: ``get_chunks`` logs it and answers ``[]``, as several stores do."""
+
+    def __init__(self):
+        super().__init__()
+        self.deleted = []
+
+    def add_texts(self, texts, metadatas=None, *args, **kwargs):
+        raise NotImplementedError
+
+    def _scan_chunks(self):
+        raise RuntimeError("the index is unreachable")
+
+    def delete_chunks(self, chunk_ids):
+        self.deleted.extend(chunk_ids)
+        return len(self.deleted)
+
+
+class TestRemovingTheHandAddedChunks:
+    def test_a_listing_that_fails_removes_nothing_and_keeps_the_mark(self, app, pg_conn):
+        from docsgpt.api.user.sources.chunks import remove_manual_chunks
+
+        user = "u-mark-remove-unlisted"
+        src = _source(pg_conn, user)
+        SourcesRepository(pg_conn).set_metadata_key(str(src["id"]), user, "manual_chunks", [{"source": "a.md"}])
+        store = _FailingListing()
+
+        with app.app_context(), patch(
+            "docsgpt.api.user.sources.chunks.get_vector_store", return_value=store,
+        ), patch("docsgpt.api.user.sources.chunks.db_session", _yield_conn(pg_conn)), pytest.raises(RuntimeError):
+            remove_manual_chunks(SourcesRepository(pg_conn).get(str(src["id"]), user))
+
+        assert store.deleted == []
+        assert _mark(pg_conn, src, user) == [{"source": "a.md"}]
 
 
 class TestTheTreeReadsTheMark:

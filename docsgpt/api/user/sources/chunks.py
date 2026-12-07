@@ -16,6 +16,7 @@ from docsgpt.api.user.utils import error_response
 from docsgpt.core.settings import settings
 from docsgpt.guardrails import injection_scoring
 from docsgpt.guardrails.checks.model_injection import FLAG_THRESHOLD, THRESHOLD
+from docsgpt.parser import incremental
 from docsgpt.storage.db.document_identity import CHUNK_ORIGIN_FIELD, MANUAL_ORIGIN, is_manual_chunk
 from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
 from docsgpt.storage.db.repositories.sources import AllowlistFull, SourcesRepository
@@ -279,7 +280,8 @@ def remove_manual_chunks(doc: dict) -> int:
     """
     with edit_lock(str(doc["id"])):
         store = get_vector_store(str(doc["id"]))
-        manual = [chunk for chunk in (store.get_chunks() or []) if is_manual_chunk(chunk.get("metadata"))]
+        # A listing that fails raises: read as "no chunks", it would remove none and clear the mark.
+        manual = incremental.manual_chunks(store)
         removed = 0
         for chunk in manual:
             if store.delete_chunk(chunk["doc_id"]):
