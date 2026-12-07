@@ -207,11 +207,14 @@ def _written_under_another_libc(conn, libc: str) -> bool:
 #: collation: the database default when the database uses the libc provider, or
 #: an explicit libc collation. "C" and "POSIX" compare bytes on every libc, and
 #: ICU collations do not use the libc at all. Vector indexes have no collation, so
-#: the slow-to-build HNSW and IVFFlat indexes are left alone.
+#: the slow-to-build HNSW and IVFFlat indexes are left alone. ``may_rebuild`` says
+#: whether the connected role may ``REINDEX`` it: a shared database (Supabase's
+#: ``auth`` and ``storage`` schemas) holds indexes another role owns.
 _LIBC_COLLATED_INDEXES = """
-SELECT DISTINCT format('%I.%I', n.nspname, ic.relname) AS name
+SELECT DISTINCT format('%I.%I', n.nspname, ic.relname) AS name, {may_rebuild} AS may_rebuild
 FROM pg_index i
 JOIN pg_class ic ON ic.oid = i.indexrelid
+JOIN pg_class t ON t.oid = i.indrelid
 JOIN pg_namespace n ON n.oid = ic.relnamespace
 JOIN pg_collation c ON c.oid = ANY (i.indcollation::oid[])
 JOIN pg_database d ON d.datname = current_database()
@@ -227,8 +230,33 @@ ORDER BY name
 """
 
 
+def _libc_collated_indexes_query(server_version_num: int) -> str:
+    """Build :data:`_LIBC_COLLATED_INDEXES` for a server version.
+
+    Each clause is picked here rather than combined in SQL: older servers reject
+    the newer one when the statement runs, and SQL ``OR`` doesn't promise to skip it.
+
+    Args:
+        server_version_num: The server's ``server_version_num``, e.g. ``160004``.
+
+    Returns:
+        The query listing each libc-collated index and whether the role may rebuild it.
+    """
+    # datlocprovider arrived in Postgres 15; before it every database default was libc.
+    default_is_libc = "d.datlocprovider = 'c'" if server_version_num >= 150000 else "true"
+    # REINDEX takes the MAINTAIN privilege from Postgres 17 (unknown before it); earlier, the table's owner.
+    if server_version_num >= 170000:
+        may_rebuild = "has_table_privilege(i.indrelid, 'MAINTAIN')"
+    else:
+        may_rebuild = "pg_has_role(t.relowner, 'USAGE')"
+    return _LIBC_COLLATED_INDEXES.format(default_is_libc=default_is_libc, may_rebuild=may_rebuild)
+
+
 def _reindex_libc_collated(conn, log: logging.Logger) -> list[str]:
     """Rebuild every index whose order depends on the libc, one at a time.
+
+    An index the connected role may not rebuild (another role's table in a shared
+    database) is left alone and named in one warning; it is not a failure.
 
     Args:
         conn: An autocommit SQLAlchemy connection; each ``REINDEX`` commits on
@@ -241,10 +269,17 @@ def _reindex_libc_collated(conn, log: logging.Logger) -> list[str]:
     """
     from sqlalchemy import text
 
-    # datlocprovider arrived in Postgres 15; before it every database default was libc.
-    has_provider = int(conn.execute(text("SELECT current_setting('server_version_num')")).scalar()) >= 150000
-    query = _LIBC_COLLATED_INDEXES.format(default_is_libc="d.datlocprovider = 'c'" if has_provider else "true")
-    names = [row[0] for row in conn.execute(text(query)).fetchall()]
+    version_num = int(conn.execute(text("SELECT current_setting('server_version_num')")).scalar())
+    rows = conn.execute(text(_libc_collated_indexes_query(version_num))).fetchall()
+    names = [name for name, may_rebuild in rows if may_rebuild]
+    skipped = [name for name, may_rebuild in rows if not may_rebuild]
+    if skipped:
+        log.warning(
+            "ensure_database_ready: left %d index(es) on text that another role owns (%s); this role may not "
+            "rebuild them. If their order matters after the C library change, have their owner run REINDEX.",
+            len(skipped),
+            ", ".join(skipped),
+        )
     failed: list[str] = []
     for name in names:
         started = time.monotonic()
