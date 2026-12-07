@@ -340,9 +340,14 @@ class ClassicRAG(BaseRetriever):
             scope = filter_scope(self.document_filter, plan["id"], store_capabilities(docsearch))
             if scope is not None:
                 pool["scope"] = scope
-                if not scope.in_store:
+                if scope.too_broad:
+                    self.__dict__.setdefault("_filter_too_broad", []).append(plan["id"])
+                elif not scope.in_store:
                     self.__dict__.setdefault("_filtered_after", []).append(plan["id"])
-            if scope is not None and scope.empty:
+                if scope.documents is not None:
+                    self.__dict__.setdefault("_filter_documents", {})[plan["id"]] = scope.documents
+            # A name that matches too many documents picks none (D46): the source is not searched.
+            if scope is not None and (scope.empty or scope.too_broad):
                 docs_temp = []
             else:
                 docs_temp = self._fetch_candidates(
@@ -390,6 +395,13 @@ class ClassicRAG(BaseRetriever):
         # Sources whose document filter runs after the search (``last_filter_after``).
         self._filtered_after: List[str] = []
         self.last_filter_after = ()
+        # How many documents the filter resolved to, per source whose catalog
+        # is complete (``last_filter_documents``), and the sources skipped
+        # because its name is too broad (``last_filter_too_broad``).
+        self._filter_documents: Dict[str, int] = {}
+        self.last_filter_documents = {}
+        self._filter_too_broad: List[str] = []
+        self.last_filter_too_broad = ()
         if self.chunks == 0 or not self.vectorstores:
             logger.info(
                 f"ClassicRAG._get_data: Skipping retrieval - chunks={self.chunks}, "
@@ -555,6 +567,8 @@ class ClassicRAG(BaseRetriever):
 
         self.last_outcome = SearchOutcome.of(self.vectorstores, failed)
         self.last_filter_after = tuple(dict.fromkeys(self._filtered_after))
+        self.last_filter_documents = dict(self._filter_documents)
+        self.last_filter_too_broad = tuple(dict.fromkeys(self._filter_too_broad))
         logger.info(
             f"ClassicRAG._get_data: Retrieval complete - retrieved {len(all_docs)} documents "
             f"(requested chunks={self.chunks}, chunks_per_source={chunks_per_source}, "

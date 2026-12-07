@@ -1,4 +1,4 @@
-"""Document filters for retrieval (D28): by document, by path prefix, by origin date.
+"""Document filters for retrieval (D28): by document, by name (D41), by path prefix, by origin date.
 
 A filter names documents, so it is resolved against the source's document
 catalog (``source_documents``, M03) into a set of document ids, and the search
@@ -9,6 +9,13 @@ the filter. Any other store, and a source with no catalog yet (chunks written
 before document identity), is searched with a wider pool and the hits are
 filtered afterwards; the retriever reports those sources
 (``last_filter_after``) so the caller can say the filter ran after the search.
+
+A name (``name_contains``, D41) is matched by one rule in two places that must
+agree: :func:`name_clause` on the catalog and :func:`name_has_words` on chunk
+metadata, both through :func:`normalize_name` and :data:`NAME_SEPARATORS`. A
+name that matches more than ``MAX_NAME_DOCUMENTS`` documents of a source picks
+none (D46): that source is not searched and the retriever reports it
+(``last_filter_too_broad``).
 """
 
 from __future__ import annotations
@@ -17,9 +24,9 @@ import logging
 import uuid
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from typing import Any, Callable, Dict, FrozenSet, Iterable, Optional
+from typing import Any, Callable, Dict, FrozenSet, Iterable, NamedTuple, Optional, Sequence, Tuple
 
-from docsgpt.retriever.labels import document_id_of, origin_day
+from docsgpt.retriever.labels import UNTITLED, display_title, document_id_of, file_label, origin_day
 from docsgpt.storage.db.document_identity import is_manual_chunk, normalize_relative_path
 
 logger = logging.getLogger(__name__)
@@ -34,6 +41,24 @@ POST_FILTER_MAX = 1000
 
 #: Most document ids one filter may name.
 MAX_DOC_IDS = 200
+
+#: The characters a name match ignores on both sides (D41), so ``X-1241241``
+#: finds ``X1241241.pdf``. The one list for the Python match and the SQL
+#: clause, which gets it as a bind parameter.
+NAME_SEPARATORS = " -_./\\"
+_DROP_SEPARATORS = str.maketrans("", "", NAME_SEPARATORS)
+
+#: The longest ``name_contains`` and the most words it may hold.
+MAX_NAME_LENGTH = 200
+MAX_NAME_WORDS = 8
+
+#: Most documents of one source a name may match (D46). A name that matches
+#: more picks no document: the source is not searched and the caller is told.
+MAX_NAME_DOCUMENTS = 200
+
+#: The catalog columns a name is looked for in, in the order of
+#: :func:`chunk_name_fields`.
+NAME_COLUMNS = ("title", "filename", "path")
 
 #: Keys a chunk's path is read from, best first: its document's path (M03),
 #: then what older chunks carried (a page's tree path, an S3 key, an upload's
@@ -78,12 +103,127 @@ def chunk_path(metadata: Dict[str, Any]) -> str:
     return ""
 
 
+def normalize_name(text: Any) -> str:
+    """``text`` as a name match compares it (D41): lowercased, :data:`NAME_SEPARATORS` removed.
+
+    Args:
+        text: A title, a file name, a path or one word of a name filter.
+
+    Returns:
+        str: The normalised text; ``""`` for anything but a string.
+    """
+    return text.lower().translate(_DROP_SEPARATORS) if isinstance(text, str) else ""
+
+
+def name_words(value: Any) -> Tuple[str, ...]:
+    """The words a name filter looks for: ``value`` split on whitespace, each one normalised.
+
+    A word with no letter or digit (``--``, ``%``) is dropped, and a word
+    given twice is looked for once.
+
+    Args:
+        value: What the caller typed, e.g. ``"X-1241241 manual"``.
+
+    Returns:
+        tuple: The words, in order; empty when none is left.
+    """
+    if not isinstance(value, str):
+        return ()
+    words = (normalize_name(word) for word in value.split())
+    return tuple(dict.fromkeys(word for word in words if any(char.isalnum() for char in word)))
+
+
+def name_text(*fields: Any) -> str:
+    """Name fields as the one text a name is looked for in: each normalised, a line break between them.
+
+    The line break is no separator, so a word is never found across two fields.
+
+    Args:
+        *fields: The fields (a title, a file name, a path); ``None`` counts as empty.
+
+    Returns:
+        str: The text.
+    """
+    return "\n".join(normalize_name(value) for value in fields)
+
+
+def name_has_words(words: Sequence[str], *fields: Any) -> bool:
+    """Whether every word is in one of ``fields`` (D41): the Python side of :func:`name_clause`.
+
+    Args:
+        words: Normalised words (:func:`name_words`).
+        *fields: The name fields to look in.
+
+    Returns:
+        bool: True when each word is a substring of the fields' text. No word
+        matches nothing, never everything.
+    """
+    text = name_text(*fields)
+    return bool(words) and all(word in text for word in words)
+
+
+def name_clause(
+    words: Sequence[str],
+    params: Dict[str, Any],
+    *,
+    columns: Sequence[str] = NAME_COLUMNS,
+    prefix: str = "name",
+) -> str:
+    """The SQL condition "this row's name fields hold every word" (D41): the SQL side of :func:`name_has_words`.
+
+    ``strpos`` and not ``LIKE``, so ``%`` is the character itself. The
+    separators and the words are bind parameters.
+
+    Args:
+        words: Normalised words (:func:`name_words`). No word matches no row.
+        params: The statement's parameters; the clause's own are added to it.
+        columns: The text columns to look in, as trusted SQL.
+        prefix: What the clause's parameter names start with, so a statement
+            may hold more than one clause.
+
+    Returns:
+        str: The condition, one ``strpos`` per word joined with ``AND``.
+    """
+    if not words:
+        return "FALSE"
+    fields = " || chr(10) || ".join(f"coalesce({column}, '')" for column in columns)
+    params[f"{prefix}_separators"] = NAME_SEPARATORS
+    clauses = []
+    for index, word in enumerate(words):
+        params[f"{prefix}_word_{index}"] = word
+        clauses.append(
+            f"strpos(translate(lower({fields}), CAST(:{prefix}_separators AS text), ''), "
+            f"CAST(:{prefix}_word_{index} AS text)) > 0"
+        )
+    return " AND ".join(clauses)
+
+
+def chunk_name_fields(metadata: Dict[str, Any]) -> Tuple[str, str, str]:
+    """A chunk's title, file name and path, for a name filter on chunk metadata.
+
+    Args:
+        metadata: The chunk's metadata.
+
+    Returns:
+        tuple: ``(title, file name, path)``, each ``""`` when the chunk has none.
+    """
+    metadata = metadata if isinstance(metadata, dict) else {}
+    title, filename = display_title(metadata), file_label(metadata)
+    # ``display_title`` answers "Untitled" for a chunk that names nothing: that is no name to match.
+    if title == UNTITLED and not filename:
+        title = ""
+    return title, filename, chunk_path(metadata)
+
+
 @dataclass(frozen=True)
 class DocumentFilter:
     """What a search is narrowed to; an empty filter narrows nothing.
 
     Attributes:
         doc_ids: Documents by id (the ``doc_id`` a search result shows).
+        name_contains: Documents whose title, file name or path holds every
+            word of this, in any order; case and :data:`NAME_SEPARATORS` are
+            ignored (D41). The trimmed value as given.
         path_prefix: Documents whose path in the source starts with this,
             case-insensitive; ending in ``/`` it names a folder exactly.
         date_from: Documents whose origin date (modified, else created) is on
@@ -96,6 +236,7 @@ class DocumentFilter:
     path_prefix: str = ""
     date_from: Optional[date] = None
     date_to: Optional[date] = None
+    name_contains: str = ""
 
     @classmethod
     def parse(
@@ -104,6 +245,7 @@ class DocumentFilter:
         path_prefix: Any = None,
         date_from: Any = None,
         date_to: Any = None,
+        name_contains: Any = None,
     ) -> "DocumentFilter":
         """Build a filter from tool or API arguments.
 
@@ -113,6 +255,10 @@ class DocumentFilter:
                 normalised, a trailing ``/`` keeps its folder meaning.
             date_from: First origin day, ``YYYY-MM-DD``.
             date_to: Last origin day, ``YYYY-MM-DD``.
+            name_contains: Words of a document's title, file name or path; at
+                most ``MAX_NAME_LENGTH`` characters and ``MAX_NAME_WORDS``
+                words. A value with no letter or digit is an error, not a
+                match-all.
 
         Returns:
             DocumentFilter: The filter.
@@ -140,23 +286,53 @@ class DocumentFilter:
         start, end = _as_day(date_from, "date_from"), _as_day(date_to, "date_to")
         if start and end and start > end:
             raise ValueError("date_from must not be after date_to")
-        return cls(frozenset(ids), prefix, start, end)
+        return cls(frozenset(ids), prefix, start, end, cls._parse_name(name_contains))
+
+    @staticmethod
+    def _parse_name(value: Any) -> str:
+        """``name_contains`` trimmed; ``""`` when blank.
+
+        Raises:
+            ValueError: It is not text, is too long, has too many words or none.
+        """
+        if value is None:
+            return ""
+        if not isinstance(value, str) or "\x00" in value:
+            raise ValueError("name_contains must be text")
+        name = value.strip()
+        if not name:
+            return ""
+        if len(name) > MAX_NAME_LENGTH:
+            raise ValueError(f"name_contains may be at most {MAX_NAME_LENGTH} characters")
+        words = name_words(name)
+        if not words:
+            raise ValueError("name_contains needs a letter or a digit")
+        if len(words) > MAX_NAME_WORDS:
+            raise ValueError(f"name_contains may have at most {MAX_NAME_WORDS} words")
+        return name
 
     @property
     def active(self) -> bool:
         """Whether the filter narrows anything."""
-        return bool(self.doc_ids or self.path_prefix or self.date_from or self.date_to)
+        return bool(self.doc_ids or self.name_contains or self.path_prefix or self.date_from or self.date_to)
 
     @property
     def needs_catalog(self) -> bool:
-        """Whether resolving it reads the document catalog (a path or a date)."""
-        return bool(self.path_prefix or self.date_from or self.date_to)
+        """Whether resolving it reads the document catalog (a name, a path or a date)."""
+        return bool(self.name_contains or self.path_prefix or self.date_from or self.date_to)
+
+    @property
+    def name_words(self) -> Tuple[str, ...]:
+        """The normalised words ``name_contains`` looks for (:func:`name_words`); empty without a name."""
+        return name_words(self.name_contains)
 
     def describe(self) -> str:
-        """The filter in words for a tool result, e.g. ``in path 'src/' dated 2026-01-01 to 2026-03-31``."""
+        """The filter in words for a tool result, e.g. ``named 'X1241241' in path 'src/' dated 2026-01-01 or later``."""
         parts = []
         if self.doc_ids:
             parts.append(f"in the {len(self.doc_ids)} given document{'s' if len(self.doc_ids) != 1 else ''}")
+        if self.name_contains:
+            parts.append(f"named '{self.name_contains}'")
         if self.path_prefix:
             parts.append(f"in path '{self.path_prefix}'")
         if self.date_from and self.date_to:
@@ -180,8 +356,9 @@ class DocumentFilter:
     def matches(self, metadata: Dict[str, Any]) -> bool:
         """Whether a chunk is inside the filter, read from its own metadata (no catalog).
 
-        The reference for a source without a document catalog: its path from
-        :func:`chunk_path`, its date as the citation reads it.
+        The reference for a source without a document catalog: its names from
+        :func:`chunk_name_fields`, its path from :func:`chunk_path`, its date
+        as the citation reads it.
 
         Args:
             metadata: The chunk's metadata.
@@ -191,6 +368,8 @@ class DocumentFilter:
         """
         metadata = metadata if isinstance(metadata, dict) else {}
         if self.doc_ids and document_id_of(metadata) not in self.doc_ids:
+            return False
+        if self.name_contains and not name_has_words(self.name_words, *chunk_name_fields(metadata)):
             return False
         if self.path_prefix and not self._path_matches(chunk_path(metadata)):
             return False
@@ -208,17 +387,34 @@ class FilterScope:
         keep: The post-filter on a hit's metadata, when not ``in_store``.
         legacy: The source may still hold chunks without document identity,
             which ``keep`` matches by their metadata (never in the store).
+        complete: ``doc_ids`` were read from a catalog that covers every
+            chunk of the source, so their number is how many documents the
+            filter resolved to (:attr:`documents`).
+        too_broad: The filter's name matches more than ``MAX_NAME_DOCUMENTS``
+            documents of the source (D46): the source is not searched, and
+            ``doc_ids`` is empty rather than a part of the list.
     """
 
     doc_ids: Optional[FrozenSet[str]]
     in_store: bool
     keep: Callable[[Dict[str, Any]], bool]
     legacy: bool = False
+    complete: bool = False
+    too_broad: bool = False
 
     @property
     def empty(self) -> bool:
         """Whether nothing of the source can be inside the filter: no cataloged document and no legacy chunk."""
         return self.doc_ids is not None and not self.doc_ids and not self.legacy
+
+    @property
+    def documents(self) -> Optional[int]:
+        """How many documents of the source the filter resolved to; ``None`` when that is not known.
+
+        Known only from a catalog that covers every chunk (``complete``), and
+        not for a name that was too broad.
+        """
+        return len(self.doc_ids) if self.complete and not self.too_broad and self.doc_ids is not None else None
 
 
 def store_capabilities(store: Any) -> FrozenSet[str]:
@@ -252,22 +448,42 @@ def _repair_pending(mark: Any) -> bool:
     return isinstance(mark, dict) and (mark.get("repair") is True or mark.get("writing") is True)
 
 
-def lookup_documents(source_id: str, flt: DocumentFilter) -> Optional[tuple]:
+class DocumentLookup(NamedTuple):
+    """What a source's catalog answers for a filter (:func:`lookup_documents`).
+
+    Attributes:
+        ids: The documents inside the filter; empty when ``too_broad``.
+        complete: The source is known to hold no legacy chunk (its stamp pass
+            finished leaving none), so the catalog covers every chunk.
+        too_broad: The filter's name matches more than ``MAX_NAME_DOCUMENTS``
+            documents (D46).
+    """
+
+    ids: FrozenSet[str]
+    complete: bool
+    too_broad: bool = False
+
+
+def lookup_documents(source_id: str, flt: DocumentFilter) -> Optional[DocumentLookup]:
     """The source's documents inside ``flt`` from its catalog, and whether the catalog covers every chunk.
+
+    A filter with a name reads at most ``MAX_NAME_DOCUMENTS + 1`` ids: one
+    more than the limit means the name is too broad (D46), and then no id is
+    returned, never a part of the list. The filter's other parts (ids, path,
+    dates) count before that limit.
 
     Args:
         source_id: The source.
-        flt: The filter; only its path and dates are read here.
+        flt: The filter.
 
     Returns:
-        tuple | None: ``(ids, complete)``: the ids (∩ ``flt.doc_ids``) and
-        whether the source is known to hold no legacy chunk (its stamp pass
-        finished leaving none); ``None`` when the source has no catalog rows
-        (chunks written before document identity) or the lookup failed, so
-        the caller filters on chunk metadata instead. ``None`` too while a
-        failed catalog write waits for its repair, or while a sync or
-        re-ingest that changes the chunks has not ended cleanly: the rows may
-        then name paths and dates the chunks no longer have.
+        DocumentLookup | None: ``(ids, complete, too_broad)``; ``None`` when
+        the source has no catalog rows (chunks written before document
+        identity) or the lookup failed, so the caller filters on chunk
+        metadata instead. ``None`` too while a failed catalog write waits for
+        its repair, or while a sync or re-ingest that changes the chunks has
+        not ended cleanly: the rows may then name paths and dates the chunks
+        no longer have.
     """
     from sqlalchemy import text
 
@@ -279,6 +495,13 @@ def lookup_documents(source_id: str, flt: DocumentFilter) -> Optional[tuple]:
         return None
     where = ["source_id = CAST(:sid AS uuid)"]
     params: Dict[str, Any] = {"sid": source_uuid}
+    if flt.doc_ids:
+        where.append("id = ANY(CAST(:doc_ids AS uuid[]))")
+        params["doc_ids"] = sorted(flt.doc_ids)
+    limit = ""
+    if flt.name_contains:
+        where.append(name_clause(flt.name_words, params))
+        limit = f" LIMIT {MAX_NAME_DOCUMENTS + 1}"
     if flt.path_prefix:
         escaped = flt.path_prefix.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         where.append("lower(path) LIKE :pattern ESCAPE '\\'")
@@ -295,7 +518,7 @@ def lookup_documents(source_id: str, flt: DocumentFilter) -> Optional[tuple]:
             row = conn.execute(
                 text(
                     "SELECT EXISTS (SELECT 1 FROM source_documents WHERE source_id = CAST(:sid AS uuid)) AS cataloged, "
-                    f"ARRAY(SELECT id::text FROM source_documents WHERE {' AND '.join(where)}) AS ids, "
+                    f"ARRAY(SELECT id::text FROM source_documents WHERE {' AND '.join(where)}{limit}) AS ids, "
                     "(SELECT metadata -> 'documents_stamped' FROM sources WHERE id = CAST(:sid AS uuid)) AS stamped"
                 ),
                 params,
@@ -306,7 +529,10 @@ def lookup_documents(source_id: str, flt: DocumentFilter) -> Optional[tuple]:
     if not row.cataloged or _repair_pending(row.stamped):
         return None
     ids = frozenset(row.ids or ())
-    return (ids & flt.doc_ids if flt.doc_ids else ids), _catalog_complete(row.stamped)
+    complete = _catalog_complete(row.stamped)
+    if limit and len(ids) > MAX_NAME_DOCUMENTS:
+        return DocumentLookup(frozenset(), complete, True)
+    return DocumentLookup(ids, complete)
 
 
 def resolve_document_ids(source_id: str, flt: DocumentFilter) -> Optional[FrozenSet[str]]:
@@ -314,14 +540,16 @@ def resolve_document_ids(source_id: str, flt: DocumentFilter) -> Optional[Frozen
 
     Args:
         source_id: The source.
-        flt: The filter; only its path and dates are read here.
+        flt: The filter.
 
     Returns:
         frozenset | None: The ids, or ``None`` when the source has no catalog
-        rows or the lookup failed (:func:`lookup_documents`).
+        rows or the lookup failed (:func:`lookup_documents`). Empty for a
+        name that is too broad, which only :func:`lookup_documents` tells
+        from a name no document has.
     """
     found = lookup_documents(source_id, flt)
-    return found[0] if found is not None else None
+    return found.ids if found is not None else None
 
 
 def filter_scope(
@@ -329,11 +557,12 @@ def filter_scope(
 ) -> Optional[FilterScope]:
     """How the search of ``source_id`` applies ``flt``; ``None`` without a filter.
 
-    A path or date resolves to documents in the catalog. The store applies
-    them only when the source holds no legacy chunk; otherwise the search is
-    fetched wider and filtered after, keeping the cataloged documents and the
-    legacy chunks whose own metadata matches (a chunk added by hand matches
-    only through its document).
+    A name, path or date resolves to documents in the catalog. The store
+    applies them only when the source holds no legacy chunk; otherwise the
+    search is fetched wider and filtered after, keeping the cataloged
+    documents and the legacy chunks whose own metadata matches (a chunk added
+    by hand matches only through its document). A name that matches too many
+    documents (D46) gives a scope that is ``too_broad`` and keeps nothing.
 
     Args:
         flt: The search's filter.
@@ -353,9 +582,13 @@ def filter_scope(
     found = lookup_documents(source_id, flt)
     if found is None:
         return FilterScope(None, False, flt.matches)
-    ids, complete = found
+    ids, complete, too_broad = found
+    if too_broad:
+        return FilterScope(ids, False, lambda metadata: False, legacy=not complete, complete=complete, too_broad=True)
     if complete:
-        return FilterScope(ids, FILTERED_SEARCH in capabilities, lambda metadata: document_id_of(metadata) in ids)
+        return FilterScope(
+            ids, FILTERED_SEARCH in capabilities, lambda metadata: document_id_of(metadata) in ids, complete=True,
+        )
 
     def keep(metadata: Dict[str, Any]) -> bool:
         doc_id = document_id_of(metadata)

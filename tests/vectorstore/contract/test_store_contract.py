@@ -350,6 +350,10 @@ class TestDocumentFilters:
         assert [doc.page_content for doc in hits] == ["middle ground", "beta far"]
 
 
+#: The title of the document a name filter looks for (D41): its number is in no passage and no path.
+NAMED_TITLE = "X1241241 Installation Manual"
+
+
 class TestPathPrefixThroughTheCatalog:
     """D28 end to end: a path filter resolves to documents in the catalog and the store searches only those.
 
@@ -361,7 +365,8 @@ class TestPathPrefixThroughTheCatalog:
 
         With ``legacy_src`` the src chunks carry no document identity (written
         before it) and the stamp pass has not finished; otherwise the source
-        is marked as holding no legacy chunk.
+        is marked as holding no legacy chunk. Only the src document's title
+        holds the product number ``X1241241``, never a passage.
         """
         import math
         import uuid
@@ -387,14 +392,16 @@ class TestPathPrefixThroughTheCatalog:
         source_id = str(uuid.uuid4())
         sources = SourcesRepository(pg_conn)
         sources.create("Docs", source_id=source_id, user_id="u-filter", type="local")
-        records = [DocumentRecord("guide/a.md", path="guide/a.md")]
+        records = [DocumentRecord("guide/a.md", path="guide/a.md", title="Fleet Guide")]
         if not legacy_src:
-            records.append(DocumentRecord("src/b.md", path="src/b.md"))
+            records.append(DocumentRecord("src/b.md", path="src/b.md", title=NAMED_TITLE))
             sources.set_metadata_key(source_id, "u-filter", "documents_stamped", {"done": True, "legacy": 0})
         SourceDocumentsRepository(pg_conn).upsert(source_id, records)
         a, b = (str(document_id(source_id, key)) for key in ("guide/a.md", "src/b.md"))
         src_meta = {"source": "src/b.md"} if legacy_src else {"path": "src/b.md", "doc_id": b}
-        backend.make(source_id).add_chunks(guide + src, [{"path": "guide/a.md", "doc_id": a}] * 30 + [src_meta] * 2)
+        src_meta["title"] = NAMED_TITLE
+        guide_meta = {"path": "guide/a.md", "doc_id": a, "title": "Fleet Guide"}
+        backend.make(source_id).add_chunks(guide + src, [guide_meta] * 30 + [src_meta] * 2)
 
         @contextmanager
         def _conn():
@@ -441,6 +448,72 @@ class TestPathPrefixThroughTheCatalog:
         assert rag.last_filter_after == (source_id,)
         rag, docs = search(DocumentFilter.parse(path_prefix="guide/"))
         assert docs and all(doc["text"].startswith("guide") for doc in docs)
+
+
+class TestNameThroughTheCatalog:
+    """D41 end to end: a name resolves to documents in the catalog and the store searches only those.
+
+    The named document's passages rank below a full fetch of the guide's, so
+    a search without the name misses them whatever the passages say.
+    """
+
+    _world = TestPathPrefixThroughTheCatalog._world
+
+    def test_a_name_finds_what_top_k_then_filter_misses(self, backend, pg_conn, monkeypatch):
+        from docsgpt.retriever.filters import DocumentFilter
+
+        source_id, search, b = self._world(backend, pg_conn, monkeypatch)
+        _, unfiltered = search(None)
+        assert unfiltered and not any(doc["text"].startswith("src") for doc in unfiltered)
+
+        rag, docs = search(DocumentFilter.parse(name_contains="x-1241241 manual"))
+        assert [doc["text"] for doc in docs] == ["src passage 0", "src passage 1"]
+        assert {doc["doc_id"] for doc in docs} == {b}
+        # The catalog covers every chunk, so how many documents have the name is known on every store.
+        assert rag.last_filter_documents == {source_id: 1} and rag.last_filter_too_broad == ()
+        assert rag.last_filter_after == (() if "filtered_search" in _caps(backend) else (source_id,))
+
+    def test_a_name_no_document_has_finds_nothing_and_says_so(self, backend, pg_conn, monkeypatch):
+        from docsgpt.retriever.filters import DocumentFilter
+
+        source_id, search, _ = self._world(backend, pg_conn, monkeypatch)
+
+        rag, docs = search(DocumentFilter.parse(name_contains="X1241242"))
+        assert docs == []
+        assert rag.last_filter_documents == {source_id: 0} and rag.last_filter_too_broad == ()
+
+    def test_a_name_too_broad_is_not_searched(self, backend, pg_conn, monkeypatch):
+        """D46: more than 200 documents with the name pick none; a longer name finds the one."""
+        from docsgpt.retriever.filters import MAX_NAME_DOCUMENTS, DocumentFilter
+        from docsgpt.storage.db.document_identity import DocumentRecord
+        from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
+
+        source_id, search, b = self._world(backend, pg_conn, monkeypatch)
+        SourceDocumentsRepository(pg_conn).upsert(source_id, [
+            DocumentRecord(f"rev/{i}.md", path=f"rev/{i}.md", title=f"X1241241 Revision {i}")
+            for i in range(MAX_NAME_DOCUMENTS)
+        ])
+
+        rag, docs = search(DocumentFilter.parse(name_contains="X1241241"))
+        assert docs == []
+        assert rag.last_filter_too_broad == (source_id,)
+        assert (rag.last_filter_documents, rag.last_filter_after) == ({}, ())
+
+        rag, docs = search(DocumentFilter.parse(name_contains="X1241241 installation"))
+        assert [doc["text"] for doc in docs] == ["src passage 0", "src passage 1"]
+        assert rag.last_filter_documents == {source_id: 1} and rag.last_filter_too_broad == ()
+
+    def test_a_name_reads_chunk_metadata_in_a_partly_cataloged_source(self, backend, pg_conn, monkeypatch):
+        """The named document's chunks were written before document identity: they match by their own title."""
+        from docsgpt.retriever.filters import DocumentFilter
+
+        source_id, search, _ = self._world(backend, pg_conn, monkeypatch, legacy_src=True)
+
+        rag, docs = search(DocumentFilter.parse(name_contains="X-1241241"))
+        assert [doc["text"] for doc in docs] == ["src passage 0", "src passage 1"]
+        # Filtered after a wider fetch on every store, and how many documents have the name is not known.
+        assert rag.last_filter_after == (source_id,)
+        assert (rag.last_filter_documents, rag.last_filter_too_broad) == ({}, ())
 
 
 class TestRemoteChangeHashes:

@@ -9,7 +9,19 @@ from unittest.mock import patch
 
 import pytest
 
-from docsgpt.retriever.filters import DocumentFilter, chunk_path, filter_scope, resolve_document_ids
+from docsgpt.retriever.filters import (
+    MAX_NAME_DOCUMENTS,
+    NAME_SEPARATORS,
+    DocumentFilter,
+    chunk_path,
+    filter_scope,
+    lookup_documents,
+    name_clause,
+    name_has_words,
+    name_words,
+    normalize_name,
+    resolve_document_ids,
+)
 from docsgpt.storage.db.document_identity import DocumentRecord, document_id
 from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
 from docsgpt.storage.db.repositories.sources import SourcesRepository
@@ -34,6 +46,11 @@ class TestParse:
         ({"date_to": "2026-13-01"}, "date_to"),
         ({"date_from": "2026-03-01", "date_to": "2026-01-01"}, "after"),
         ({"path_prefix": 5}, "path_prefix"),
+        ({"name_contains": 5}, "name_contains must be text"),
+        ({"name_contains": "x" * 201}, "200 characters"),
+        ({"name_contains": "a b c d e f g h i"}, "8 words"),
+        ({"name_contains": "-- .. // %"}, "letter or a digit"),
+        ({"name_contains": "_"}, "letter or a digit"),
     ])
     def test_a_malformed_argument_says_which(self, kwargs, message):
         with pytest.raises(ValueError, match=message):
@@ -48,6 +65,60 @@ class TestParse:
         assert (flt.date_from, flt.date_to) == (datetime.date(2026, 1, 1), datetime.date(2026, 3, 31))
         assert flt.needs_catalog
         assert flt.describe() == "dated 2026-01-01 to 2026-03-31"
+
+    def test_a_name_is_trimmed_and_read_from_the_catalog(self):
+        flt = DocumentFilter.parse(name_contains="  X1241241 ")
+        assert flt.name_contains == "X1241241" and flt.name_words == ("x1241241",)
+        assert flt.active and flt.needs_catalog
+        assert flt.describe() == "named 'X1241241'"
+        assert not DocumentFilter.parse(name_contains="   ").active
+
+    def test_a_name_is_described_with_the_other_parts(self):
+        flt = DocumentFilter.parse(doc_ids=[DOC], name_contains="KD-4410 manual", path_prefix="src/")
+        assert flt.describe() == "in the 1 given document named 'KD-4410 manual' in path 'src/'"
+
+    def test_a_name_of_the_limit_is_accepted(self):
+        assert DocumentFilter.parse(name_contains="x" * 200).active
+        assert DocumentFilter.parse(name_contains="a b c d e f g h").name_words == tuple("abcdefgh")
+        # A word that is only punctuation is dropped, so it does not count as a ninth.
+        assert DocumentFilter.parse(name_contains="a b c d e f g h --").name_words == tuple("abcdefgh")
+
+
+@pytest.mark.unit
+class TestNameRule:
+    """D41: lowercase, separators removed on both sides, every word found, never across two fields."""
+
+    def test_the_separators_are_the_six_the_rule_names(self):
+        assert sorted(NAME_SEPARATORS) == sorted(" -_./\\")
+
+    def test_normalising_lowercases_and_removes_separators(self):
+        assert normalize_name("Manuals/X-1241_241\\Setup Guide.MD") == "manualsx1241241setupguidemd"
+        assert normalize_name("100% (v2)") == "100%(v2)"
+        assert normalize_name(None) == ""
+
+    def test_words_are_normalised_and_a_word_without_a_letter_or_digit_is_dropped(self):
+        assert name_words("X-1241241  Setup_Guide.PDF") == ("x1241241", "setupguidepdf")
+        assert name_words("manual -- 100% %") == ("manual", "100%")
+        assert name_words("Manual manual MAN-UAL") == ("manual",)
+        assert name_words(" ./ ") == ()
+
+    def test_every_word_is_found_and_none_across_two_fields(self):
+        assert name_has_words(("x1241241", "manual"), "Installation Manual", None, "docs/X-1241241/a.md")
+        assert not name_has_words(("x1241241", "reset"), "Installation Manual", None, "docs/X-1241241/a.md")
+        assert not name_has_words(("manualsetup",), "Manual", "setup.md")
+        assert name_has_words(("installationmanual",), "Installation Manual")
+        # No word is no match, on both sides.
+        assert not name_has_words((), "Installation Manual")
+        assert name_clause((), {}) == "FALSE"
+
+    def test_the_clause_binds_the_separators_and_each_word(self):
+        params = {}
+        clause = name_clause(("x1241241", "100%"), params)
+        assert params == {"name_separators": NAME_SEPARATORS, "name_word_0": "x1241241", "name_word_1": "100%"}
+        assert clause.count("strpos(") == 2 and " AND " in clause and "LIKE" not in clause
+        other = {}
+        name_clause(("a",), other, prefix="term3")
+        assert set(other) == {"term3_separators", "term3_word_0"}
 
 
 @pytest.mark.unit
@@ -83,6 +154,52 @@ class TestMatches:
         assert flt.matches({"origin_created_at": "2026-01-01"})
         assert not flt.matches({"origin_modified_at": "2026-02-01T00:00:00Z"})
         assert not flt.matches({"title": "undated"})
+
+    @pytest.mark.parametrize("value, metadata, expected", [
+        # The number only in the title, only in the file name, only in a folder name.
+        ("X1241241", {"title": "X1241241 Installation Manual", "source": "doc-000123.html"}, True),
+        ("X1241241", {"title": "Setup", "filename": "X1241241.md"}, True),
+        ("X1241241", {"title": "Setup", "path": "manuals/X1241241/setup.md"}, True),
+        ("X1241241", {"title": "Setup", "source": "manuals/X1241241/setup.md"}, True),
+        ("X1241241", {"title": "Setup", "path": "manuals/X1241242/setup.md"}, False),
+        # Case and separators are ignored on both sides.
+        ("X-1241241", {"title": "X1241241 Manual"}, True),
+        ("X1241241", {"title": "X-1241241 Manual"}, True),
+        ("x1241241", {"filename": "X1241241.pdf"}, True),
+        ("a_b", {"title": "AB"}, True),
+        # A substring match: the longer code is found too.
+        ("X1241241", {"title": "X12412410 Manual"}, True),
+        ("X12412410", {"title": "X1241241 Manual"}, False),
+        # Every word, in any order, in any field.
+        ("manual X1241241", {"title": "X1241241 Installation Manual"}, True),
+        ("setup X1241241", {"title": "Setup", "path": "manuals/X1241241/a.md"}, True),
+        ("X1241241 reset", {"title": "X1241241 Installation Manual"}, False),
+        # One word is not put together from two fields.
+        ("manualsetup", {"title": "Manual", "filename": "setup.md"}, False),
+        ("installationmanual", {"title": "Installation Manual"}, True),
+        # ``%`` is the character itself.
+        ("100%", {"title": "100% wool"}, True),
+        ("100%", {"title": "1000 wool"}, False),
+        # A chunk that names nothing has no name to match.
+        ("untitled", {}, False),
+        ("untitled", {"title": "Untitled", "source": "notes/untitled.md"}, True),
+    ])
+    def test_name_contains(self, value, metadata, expected):
+        assert DocumentFilter.parse(name_contains=value).matches(metadata) is expected
+
+    def test_a_name_holds_together_with_the_path_the_dates_and_the_ids(self):
+        flt = DocumentFilter.parse(
+            doc_ids=[DOC], name_contains="X1241241", path_prefix="manuals/", date_from="2026-01-01",
+        )
+        inside = {
+            "doc_id": DOC, "title": "X1241241 Manual", "path": "manuals/a.md", "origin_modified_at": "2026-02-01",
+        }
+        assert flt.matches(inside)
+        for key, other in (
+            ("doc_id", str(uuid.uuid4())), ("title", "X999 Manual"), ("path", "guides/a.md"),
+            ("origin_modified_at", "2025-12-31"),
+        ):
+            assert not flt.matches({**inside, key: other}), key
 
 
 def _db(conn):
@@ -170,6 +287,201 @@ class TestCatalogLookup:
 
         assert store_capabilities(Mock()) == frozenset()
         assert store_capabilities(object()) == frozenset()
+
+
+#: ``(title, filename, path)`` of the documents the name tests search.
+NAMED = [
+    ("X1241241 Installation Manual", "doc-000123.html", "doc-000123.html"),
+    (None, "X1241241.md", "X1241241.md"),
+    ("Setup", "setup.md", "manuals/X1241241/setup.md"),
+    ("X-1241241 Quick Start", "qs.pdf", "qs.pdf"),
+    ("X12412410 Manual", "m.pdf", "m.pdf"),
+    ("KD-4410-B Service Guide", "KD_4410_B.PDF", "service/KD_4410_B.PDF"),
+    ("100% Wool Care", "wool.md", "care/wool.md"),
+    ("1000 Wool Care", "wool2.md", "care/wool2.md"),
+    ("Manual", "setup.md", "x/setup.md"),
+    ("Tabs\tand  spaces", "a b.md", "dir with space/a b.md"),
+    ("Back\\slash and under_score", "b_s.txt", "b_s.txt"),
+    (None, None, None),
+]
+
+
+def _named_source(conn, names=NAMED, **kwargs):
+    """A source whose catalog holds ``names``; returns ``(source_id, [document id per name])``."""
+    records = [
+        DocumentRecord(f"doc-{i}", path=path, filename=filename, title=title)
+        for i, (title, filename, path) in enumerate(names)
+    ]
+    source_id = _source(conn, records, **kwargs)
+    return source_id, [str(document_id(source_id, record.doc_key)) for record in records]
+
+
+def _name_metadata(title, filename, path):
+    """The chunk metadata a document with these names stamps on its chunks."""
+    return {key: value for key, value in (("title", title), ("filename", filename), ("path", path)) if value}
+
+
+class TestNameLookup:
+    def _found(self, conn, source_id, ids, **kwargs):
+        with _db(conn):
+            found = resolve_document_ids(source_id, DocumentFilter.parse(**kwargs))
+        return sorted(ids.index(doc_id) for doc_id in found)
+
+    def test_a_name_is_found_in_the_title_the_file_name_or_a_folder(self, pg_conn):
+        source_id, ids = _named_source(pg_conn)
+        # 0: title only, 1: file name (and path), 2: a folder, 3: written with a hyphen, 4: a longer code.
+        assert self._found(pg_conn, source_id, ids, name_contains="X1241241") == [0, 1, 2, 3, 4]
+        assert self._found(pg_conn, source_id, ids, name_contains="x-1241241") == [0, 1, 2, 3, 4]
+        assert self._found(pg_conn, source_id, ids, name_contains="X12412410") == [4]
+        assert self._found(pg_conn, source_id, ids, name_contains="kd4410b") == [5]
+
+    def test_every_word_is_needed_in_any_order_and_any_field(self, pg_conn):
+        source_id, ids = _named_source(pg_conn)
+        # 2 has the number in a folder under ``manuals/``.
+        assert self._found(pg_conn, source_id, ids, name_contains="manual X1241241") == [0, 2, 4]
+        assert self._found(pg_conn, source_id, ids, name_contains="x1241241 MANUAL") == [0, 2, 4]
+        assert self._found(pg_conn, source_id, ids, name_contains="installation X1241241") == [0]
+        assert self._found(pg_conn, source_id, ids, name_contains="setup X1241241") == [2]
+        assert self._found(pg_conn, source_id, ids, name_contains="X1241241 reset") == []
+        # One word is not put together from the title and the file name.
+        assert self._found(pg_conn, source_id, ids, name_contains="manualsetup") == []
+
+    def test_a_percent_sign_is_literal(self, pg_conn):
+        source_id, ids = _named_source(pg_conn)
+        assert self._found(pg_conn, source_id, ids, name_contains="100%") == [6]
+        assert self._found(pg_conn, source_id, ids, name_contains="100") == [6, 7]
+
+    def test_a_name_holds_together_with_the_path_the_dates_and_the_ids(self, pg_conn):
+        source_id = _source(pg_conn, [
+            DocumentRecord("a", path="manuals/a.md", title="X1241241 Manual", origin_modified_at=_at("2026-02-01")),
+            DocumentRecord("b", path="guides/b.md", title="X1241241 Guide", origin_modified_at=_at("2026-02-01")),
+            DocumentRecord("c", path="manuals/c.md", title="X1241241 Notes", origin_modified_at=_at("2025-06-01")),
+            DocumentRecord("d", path="manuals/d.md", title="X999 Manual", origin_modified_at=_at("2026-02-01")),
+        ])
+        a, b, c = (str(document_id(source_id, key)) for key in "abc")
+
+        def found(**kwargs):
+            with _db(pg_conn):
+                return resolve_document_ids(source_id, DocumentFilter.parse(name_contains="X1241241", **kwargs))
+
+        assert found() == {a, b, c}
+        assert found(path_prefix="manuals/") == {a, c}
+        assert found(path_prefix="manuals/", date_from="2026-01-01") == {a}
+        assert found(doc_ids=[b, c]) == {b, c}
+        assert found(doc_ids=[b, c], path_prefix="manuals/", date_from="2026-01-01") == set()
+
+    @pytest.mark.parametrize("value", [
+        "X1241241", "x-1241241", "X_1241241.md", "X12412410", "manual x1241241", "x1241241 manual",
+        "setup X1241241", "X1241241 reset", "kd4410b", "KD-4410-B pdf", "service/kd", "100%", "100", "wool care",
+        "manualsetup", "tabsand", "andspaces", "a b", "dir space", "slashand", "under_score back", "untitled", "md",
+    ])
+    def test_the_catalog_and_chunk_metadata_agree(self, pg_conn, value):
+        """Parity: the SQL clause and :meth:`DocumentFilter.matches` give one answer for every pair."""
+        source_id, ids = _named_source(pg_conn)
+        flt = DocumentFilter.parse(name_contains=value)
+        by_metadata = [i for i, names in enumerate(NAMED) if flt.matches(_name_metadata(*names))]
+        assert self._found(pg_conn, source_id, ids, name_contains=value) == by_metadata
+
+    def test_the_parity_table_matches_something(self):
+        hits = {
+            value: [i for i, names in enumerate(NAMED) if DocumentFilter.parse(name_contains=value).matches(
+                _name_metadata(*names)
+            )]
+            for value in ("X1241241", "tabsand", "andspaces", "slashand", "under_score back", "untitled", "dir space")
+        }
+        assert hits == {
+            "X1241241": [0, 1, 2, 3, 4], "tabsand": [], "andspaces": [9], "slashand": [10],
+            "under_score back": [10], "untitled": [], "dir space": [9],
+        }
+
+
+class TestTooBroadAName:
+    """D46: a name that matches more than 200 documents of a source does not pick a document."""
+
+    def _manuals(self, conn, count):
+        return _source(
+            conn, [DocumentRecord(f"m{i}.md", path=f"m{i}.md", title=f"Manual {i}") for i in range(count)], legacy=0,
+        )
+
+    def test_two_hundred_documents_are_all_searched(self, pg_conn):
+        source_id = self._manuals(pg_conn, MAX_NAME_DOCUMENTS)
+        flt = DocumentFilter.parse(name_contains="manual")
+        with _db(pg_conn):
+            found = lookup_documents(source_id, flt)
+            scope = filter_scope(flt, source_id, frozenset({"filtered_search"}))
+        assert (len(found.ids), found.complete, found.too_broad) == (200, True, False)
+        assert (len(scope.doc_ids), scope.in_store, scope.too_broad, scope.documents) == (200, True, False, 200)
+
+    def test_one_more_is_too_broad_and_nothing_is_cut(self, pg_conn):
+        source_id = self._manuals(pg_conn, MAX_NAME_DOCUMENTS + 1)
+        flt = DocumentFilter.parse(name_contains="manual")
+        with _db(pg_conn):
+            found = lookup_documents(source_id, flt)
+            scope = filter_scope(flt, source_id, frozenset({"filtered_search"}))
+            narrowed = lookup_documents(source_id, DocumentFilter.parse(name_contains="manual 17"))
+        # No part of the list is handed out: 200 of 201 would be a silent cut.
+        assert (found.ids, found.too_broad) == (frozenset(), True)
+        assert scope.too_broad and scope.doc_ids == frozenset() and scope.documents is None
+        assert not scope.keep({"title": "Manual 1"}) and not scope.in_store
+        assert (len(narrowed.ids), narrowed.too_broad) == (12, False)
+
+    def test_the_other_parts_of_the_filter_count_before_the_limit(self, pg_conn):
+        source_id = self._manuals(pg_conn, MAX_NAME_DOCUMENTS + 1)
+        wanted = [str(document_id(source_id, f"m{i}.md")) for i in (3, 150)]
+        with _db(pg_conn):
+            found = lookup_documents(source_id, DocumentFilter.parse(name_contains="manual", doc_ids=wanted))
+            by_path = lookup_documents(source_id, DocumentFilter.parse(name_contains="manual", path_prefix="m1"))
+        assert (found.ids, found.too_broad) == (frozenset(wanted), False)
+        assert (len(by_path.ids), by_path.too_broad) == (111, False)
+
+    def test_a_path_or_a_date_alone_has_no_limit(self, pg_conn):
+        source_id = self._manuals(pg_conn, MAX_NAME_DOCUMENTS + 1)
+        with _db(pg_conn):
+            found = lookup_documents(source_id, DocumentFilter.parse(path_prefix="m"))
+        assert (len(found.ids), found.too_broad) == (201, False)
+
+
+class TestNameWithoutAUsableCatalog:
+    FLT = DocumentFilter.parse(name_contains="X-1241241")
+
+    def _reads_chunk_metadata(self, scope):
+        assert scope.doc_ids is None and not scope.in_store and not scope.too_broad and scope.documents is None
+        assert scope.keep({"title": "X1241241 Manual"}) and scope.keep({"source": "manuals/x1241241/a.md"})
+        assert not scope.keep({"title": "X999 Manual", "source": "manuals/x999/a.md"})
+
+    def test_a_source_without_a_catalog_reads_chunk_metadata(self, pg_conn):
+        source_id = _source(pg_conn, [])
+        with _db(pg_conn):
+            assert lookup_documents(source_id, self.FLT) is None
+            self._reads_chunk_metadata(filter_scope(self.FLT, source_id, frozenset({"filtered_search"})))
+
+    def test_a_pending_repair_reads_chunk_metadata(self, pg_conn):
+        source_id = _source(pg_conn, [DocumentRecord("a.md", path="a.md", title="X1241241 Manual")], legacy=0)
+        SourcesRepository(pg_conn).set_metadata_key(
+            source_id, "u-filter", "documents_stamped", {"version": 2, "done": True, "legacy": 0, "repair": True},
+        )
+        with _db(pg_conn):
+            assert lookup_documents(source_id, self.FLT) is None
+            self._reads_chunk_metadata(filter_scope(self.FLT, source_id, frozenset({"filtered_search"})))
+
+    def test_a_partly_cataloged_source_keeps_its_legacy_chunks_by_their_own_name(self, pg_conn):
+        source_id = _source(pg_conn, [DocumentRecord("a.md", path="a.md", title="X1241241 Manual")])
+        stamped = str(document_id(source_id, "a.md"))
+        with _db(pg_conn):
+            scope = filter_scope(self.FLT, source_id, frozenset({"filtered_search"}))
+        assert scope.doc_ids == {stamped} and scope.legacy and not scope.in_store and scope.documents is None
+        assert scope.keep({"doc_id": stamped}) and scope.keep({"source": "old/X1241241.txt"})
+        assert not scope.keep({"source": "old/other.txt"})
+
+    def test_a_whole_catalog_counts_its_documents(self, pg_conn):
+        source_id = _source(pg_conn, [DocumentRecord("a.md", path="a.md", title="X1241241 Manual")], legacy=0)
+        with _db(pg_conn):
+            scope = filter_scope(self.FLT, source_id, frozenset())
+            none = filter_scope(DocumentFilter.parse(name_contains="X999"), source_id, frozenset())
+            by_id = filter_scope(DocumentFilter.parse(doc_ids=[DOC]), source_id, frozenset())
+        assert (scope.documents, none.documents) == (1, 0)
+        # Ids alone are never looked up, so how many of them the source holds is not known.
+        assert by_id.documents is None
 
 
 class TestPartlyCatalogedSource:
