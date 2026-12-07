@@ -248,6 +248,94 @@ class TestQdrantClientKwargs:
 
 
 @pytest.mark.unit
+class TestQdrantPayloadIndexes:
+    """The two payload indexes are ensured once per process and collection, not on every store construction."""
+
+    @pytest.fixture(autouse=True)
+    def _fresh_process(self):
+        from docsgpt.vectorstore.qdrant import QdrantStore
+
+        QdrantStore.forget_ensured_indexes()
+        yield
+        QdrantStore.forget_ensured_indexes()
+
+    @staticmethod
+    def _build(client, collection="test_collection", url=None):
+        from docsgpt.vectorstore.qdrant import QdrantStore
+
+        with patch(
+            "docsgpt.vectorstore.base.BaseVectorStore._get_embeddings", return_value=_FakeEmbeddings(),
+        ), patch("docsgpt.vectorstore.qdrant.settings") as mock_settings, patch.object(
+            QdrantStore, "_new_client", return_value=client,
+        ):
+            _settings(mock_settings, collection=collection)
+            if url:
+                mock_settings.QDRANT_LOCATION = None
+                mock_settings.QDRANT_URL = url
+            return QdrantStore(source_id="src-A", embeddings_key="k")
+
+    @staticmethod
+    def _client():
+        from qdrant_client import QdrantClient
+
+        client = QdrantClient(location=":memory:")
+        return client, patch.object(client, "create_payload_index", wraps=client.create_payload_index)
+
+    def test_two_constructions_create_the_indexes_once(self):
+        client, spy = self._client()
+        with spy as create_index:
+            self._build(client)
+            self._build(client)
+        assert create_index.call_count == 2
+        assert {c.kwargs["field_name"] for c in create_index.call_args_list} == {"metadata.source_id", "chunk_key"}
+
+    def test_a_new_collection_gets_its_indexes_even_when_the_key_was_seen(self):
+        """Each new in-memory client is an empty store: a collection it creates is indexed again."""
+        first, _ = self._client()
+        self._build(first)
+        second, spy = self._client()
+        with spy as create_index:
+            self._build(second)
+        assert create_index.call_count == 2
+
+    def test_an_existing_collection_is_indexed_once_by_a_new_process(self):
+        client, _ = self._client()
+        self._build(client)
+        from docsgpt.vectorstore.qdrant import QdrantStore
+
+        QdrantStore.forget_ensured_indexes()
+        with patch.object(client, "create_payload_index") as create_index:
+            self._build(client)
+            self._build(client)
+        assert create_index.call_count == 2
+
+    @pytest.mark.parametrize("other", [{"collection": "another"}, {"url": "http://elsewhere:6333"}])
+    def test_another_collection_or_server_is_not_skipped(self, other):
+        from qdrant_client import models
+
+        client, _ = self._client()
+        self._build(client)
+        # Already there, made by someone else: only the key decides.
+        client.create_collection("another", vectors_config=models.VectorParams(size=3, distance=models.Distance.COSINE))
+        with patch.object(client, "create_payload_index") as create_index:
+            self._build(client, **other)
+        assert create_index.call_count == 2
+
+    def test_a_failing_index_does_not_skip_the_other_and_is_retried(self):
+        client, _ = self._client()
+        self._build(client)
+        from docsgpt.vectorstore.qdrant import QdrantStore
+
+        QdrantStore.forget_ensured_indexes()
+        failing = Mock(side_effect=[RuntimeError("qdrant blinked"), None, None, None])
+        with patch.object(client, "create_payload_index", failing):
+            self._build(client)
+            assert [c.kwargs["field_name"] for c in failing.call_args_list] == ["metadata.source_id", "chunk_key"]
+            self._build(client)
+        assert failing.call_count == 4, "a failed index is tried again by the next construction"
+
+
+@pytest.mark.unit
 class TestQdrantUpdateChunk:
     def test_keeps_id_and_position(self, populated):
         before = populated.get_chunks()

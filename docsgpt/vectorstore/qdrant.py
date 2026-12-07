@@ -1,7 +1,7 @@
 import logging
 import time
 import uuid
-from typing import Any, Dict, FrozenSet, Iterable, Iterator, List, Optional, Sequence, Tuple
+from typing import Any, ClassVar, Dict, FrozenSet, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
 
 from docsgpt.core.settings import settings
 from docsgpt.retriever.labels import chunk_key
@@ -140,6 +140,21 @@ class QdrantStore(BaseVectorStore):
             return cls._capabilities | {"score_threshold"}
         return cls._capabilities
 
+    #: ``(server, collection)`` pairs whose payload indexes this process has
+    #: ensured (``_ensure_collection``); the server is what ``_target`` names.
+    _indexed: ClassVar[Set[Tuple[Any, ...]]] = set()
+
+    @classmethod
+    def forget_ensured_indexes(cls) -> None:
+        """Forget which collections have their payload indexes, so the next store ensures them again (tests)."""
+        cls._indexed.clear()
+
+    @staticmethod
+    def _target() -> Tuple[Any, ...]:
+        """The configured server: the ``QdrantClient`` arguments that say which Qdrant it talks to."""
+        kwargs = QdrantStore._client_kwargs()
+        return tuple(kwargs.get(key) for key in ("location", "url", "host", "port", "path", "prefix"))
+
     @classmethod
     def _new_client(cls) -> Any:
         """A client for the configured Qdrant (``_client_kwargs``)."""
@@ -253,12 +268,17 @@ class QdrantStore(BaseVectorStore):
         return dimension
 
     def _ensure_collection(self) -> None:
-        """Create the collection and its payload indexes (source id, chunk key) if missing.
+        """Create the collection if missing, and its payload indexes (source id, chunk key) once per process.
 
-        Adding an index to a live collection is safe, but on a large one
-        Qdrant takes a while to build it; reads work meanwhile.
+        A store is built per query and per source, so the indexes are asked
+        for once per server and collection (``_indexed``), and again right
+        after this store creates the collection. Each index is asked for on
+        its own, so one failing doesn't skip the other; a failure is retried
+        by the next store. Adding an index to a live collection is safe, but
+        on a large one Qdrant takes a while to build it; reads work meanwhile.
         """
         models = self._models
+        created = False
         try:
             if not self._client.collection_exists(self._collection):
                 self._client.create_collection(
@@ -268,16 +288,29 @@ class QdrantStore(BaseVectorStore):
                         distance=models.Distance[settings.QDRANT_DISTANCE_FUNC.upper()],
                     ),
                 )
-            for field in ("metadata.source_id", CHUNK_KEY_FIELD):
+                created = True
+        except Exception as e:
+            # A concurrent worker may have created it first.
+            if "already exists" not in str(e).lower():
+                logging.warning("Qdrant collection setup: %s", e)
+                return
+        key = (self._target(), self._collection)
+        if not created and key in QdrantStore._indexed:
+            return
+        ensured = True
+        for field in ("metadata.source_id", CHUNK_KEY_FIELD):
+            try:
                 self._client.create_payload_index(
                     collection_name=self._collection,
                     field_name=field,
                     field_schema=models.PayloadSchemaType.KEYWORD,
                 )
-        except Exception as e:
-            # A concurrent worker may have created either object first.
-            if "already exists" not in str(e).lower():
-                logging.warning("Qdrant collection setup: %s", e)
+            except Exception as e:
+                if "already exists" not in str(e).lower():
+                    ensured = False
+                    logging.warning("Qdrant payload index on %s: %s", field, e)
+        if ensured:
+            QdrantStore._indexed.add(key)
 
     def _payload(self, text: str, metadata: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         """A point's payload: the text, its chunk key, and the metadata stamped with this source's id."""
