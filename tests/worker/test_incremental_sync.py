@@ -4020,7 +4020,7 @@ def _described(row: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _promote_fails(monkeypatch) -> None:
-    def _fails(source_id, staged_id, expected, documents=None):
+    def _fails(source_id, staged_id, expected, documents=None, legacy=None):
         raise RuntimeError("deadlock")
 
     monkeypatch.setattr(worker, "promote_staged_index", _fails)
@@ -4228,7 +4228,7 @@ class TestStagedFullRebuild:
     def test_a_fingerprint_is_stored_only_once_the_new_index_is_swapped_in(self, staged, unlisted, monkeypatch):
         seen = {}
 
-        def _fails(source_id, staged_id, expected, documents=None):
+        def _fails(source_id, staged_id, expected, documents=None, legacy=None):
             seen["remote_data"] = SourcesRepository(staged.pg).get(staged.source_id, "dave")["remote_data"]
             raise RuntimeError("deadlock")
 

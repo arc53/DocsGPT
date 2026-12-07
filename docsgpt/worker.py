@@ -120,6 +120,7 @@ from docsgpt.quotas.run_limits import RunLimits
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.storage.db.document_identity import (
     DocumentRecord,
+    legacy_chunk_count,
     records_from_chunks,
     stamp_chunk_metadata,
     url_key,
@@ -595,17 +596,19 @@ def _note_attachments(entries: Dict[str, dict], copy_files: Optional[List[dict]]
                 entry[name] = str(planned[key])
 
 
-def _replace_source_documents(source_id: str, records: List[DocumentRecord]) -> None:
+def _replace_source_documents(source_id: str, records: List[DocumentRecord], legacy: Optional[int] = None) -> None:
     """Make ``records`` the source's document catalog, once its whole index is stored (decision D39).
 
     For an index written whole (a first ingest, or one delivered again): the
-    rows follow the index. A failure leaves the source marked for a catalog
+    rows follow the index, and ``legacy``, how many of its chunks carry no
+    identity (``legacy_chunk_count``), goes on the source's stamp mark with
+    them. A failure leaves the source marked for a catalog
     repair (``request_catalog_repair``); when the mark fails too,
     ``CatalogRepairUnrecorded`` stops the run before it records its files.
     """
     try:
         with db_session() as conn:
-            SourceDocumentsRepository(conn).replace_for_source(source_id, records)
+            SourceDocumentsRepository(conn).replace_for_source(source_id, records, legacy)
     except Exception as e:
         logging.error(f"Error recording the documents of source {source_id}: {e}", exc_info=True)
         request_catalog_repair(source_id)
@@ -1407,6 +1410,7 @@ def ingest_worker(
                 records_from_chunks(
                     docs, content_hashes, fetched_at=datetime.datetime.now(datetime.timezone.utc),
                 ),
+                legacy_chunk_count(docs),
             )
             _save_source_ocr(source_id_for_events, user, ocr_tally)
             _save_ocr_skipped(source_id_for_events, user, ocr_tally.refused(), actor_id)
@@ -3207,13 +3211,14 @@ def remote_worker(
         # The documents' rows follow the index (D39): swapped in with a staged
         # rebuild, written once an index built whole is stored otherwise.
         documents = [*records_from_chunks(docs, content_hashes, fetched_at=fetched), *carried.records]
+        legacy = legacy_chunk_count([*docs, *carried.docs])
         if staged:
-            promote_staged_index(source_id_for_events, staged, embedded, documents=documents)
+            promote_staged_index(source_id_for_events, staged, embedded, documents=documents, legacy=legacy)
             if not _publish_swapped_index(source_id_for_events, file_data):
                 # No manifest vouches for an index the row doesn't describe: the next sync rebuilds it.
                 content_files = None
         else:
-            _replace_source_documents(source_id_for_events, documents)
+            _replace_source_documents(source_id_for_events, documents, legacy)
         if connection_id:
             _link_source_to_connection(source_id_for_events, str(connection_id))
         if operation_mode != "sync":
@@ -9576,11 +9581,16 @@ def _ingest_connector(
             recorded = True
             if staged:
                 # The rows become current with the rebuilt index; a swap that fails leaves the old ones.
-                promote_staged_index(source_id_for_events, staged, embedded, documents=document_records)
+                promote_staged_index(
+                    source_id_for_events, staged, embedded, documents=document_records,
+                    legacy=legacy_chunk_count([*docs, *hand_added]),
+                )
                 recorded = _publish_swapped_index(source_id_for_events, file_data)
             else:
                 # Stored whole (a first ingest, or a rebuild in place): the rows follow it now.
-                _replace_source_documents(source_id_for_events, document_records)
+                _replace_source_documents(
+                    source_id_for_events, document_records, legacy_chunk_count([*docs, *hand_added]),
+                )
             if connection_id:
                 _link_source_to_connection(source_id_for_events, connection_id)
             if operation_mode != "sync":

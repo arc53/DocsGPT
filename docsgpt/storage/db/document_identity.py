@@ -510,3 +510,25 @@ def records_from_chunks(
             **facts,
         )
     return list(records.values())
+
+
+def legacy_chunk_count(chunks: Iterable[Any]) -> int:
+    """How many of an index's chunks carry no document identity: what its catalog rows can't name.
+
+    A chunk added by hand doesn't count (it never matches a path or date
+    filter), nor does one without text (the index never holds it).
+
+    Args:
+        chunks: Every chunk of an index written whole, as embedded or carried into it.
+
+    Returns:
+        The count, for the stamp mark's ``legacy``.
+    """
+    count = 0
+    for chunk in chunks:
+        text, metadata = _text_and_metadata(chunk)
+        if not text.strip() or is_manual_chunk(metadata):
+            continue
+        if not (metadata.get("doc_id") and isinstance(metadata.get("doc_key"), str)):
+            count += 1
+    return count

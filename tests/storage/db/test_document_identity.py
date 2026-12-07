@@ -192,6 +192,28 @@ class TestRecordsFromChunks:
 
 
 @pytest.mark.unit
+class TestLegacyChunkCount:
+    """How many chunks of an index written whole carry no document identity (its stamp mark's ``legacy``)."""
+
+    def test_chunks_without_identity_are_counted_and_hand_added_or_empty_ones_are_not(self):
+        a = ident.stamp_chunk_metadata({}, SOURCE, "a.md", path="a.md", filename="a.md", title="A")
+        manual = {ident.CHUNK_ORIGIN_FIELD: ident.MANUAL_ORIGIN}
+        chunks = [
+            _chunk("stamped", **a),
+            _chunk("carried from the old index", source="old.md"),
+            {"text": "no key", "metadata": {"doc_id": a["doc_id"]}},
+            _chunk("added by hand", **manual),
+            _chunk("  ", source="dropped.md"),
+        ]
+        assert ident.legacy_chunk_count(chunks) == 2
+
+    def test_an_index_of_stamped_chunks_has_none(self):
+        a = ident.stamp_chunk_metadata({}, SOURCE, "a.md", path="a.md", filename="a.md", title="A")
+        assert ident.legacy_chunk_count([_chunk("one", **a), {"text": "two", "metadata": a}]) == 0
+        assert ident.legacy_chunk_count([]) == 0
+
+
+@pytest.mark.unit
 class TestDocumentFacts:
     """M04: a loader's upstream facts, one shape, on the chunks and on the row."""
 
