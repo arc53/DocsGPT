@@ -159,7 +159,7 @@ class TestConvertSourceToWikiWorker:
         assert after["sync_frequency"] == "weekly"
         assert after["directory_structure"] == before["directory_structure"]
 
-    def test_copy_is_a_wiki_beside_the_original(
+    def test_copy_is_a_wiki_filed_at_the_root(
         self, pg_conn, patch_worker_db, task_self, monkeypatch
     ):
         from docsgpt import worker
@@ -189,7 +189,9 @@ class TestConvertSourceToWikiWorker:
         # The tree keys a page by its path without the leading slash.
         assert set(copy["directory_structure"]) == {"guide.md"}
         assert copy["directory_structure"]["guide.md"]["type"] == "text/markdown"
-        assert FolderItemsRepository(pg_conn).filing("alice", "source", result["source_id"]) == str(folder["id"])
+        # Filed at the root: an agent fed by the original's folder would read the copy as soon as it commits.
+        assert FolderItemsRepository(pg_conn).filing("alice", "source", result["source_id"]) is None
+        assert FolderItemsRepository(pg_conn).filing("alice", "source", source_id) == str(folder["id"])
 
     def test_copy_of_a_graph_source_has_graph_off(
         self, pg_conn, patch_worker_db, task_self, monkeypatch

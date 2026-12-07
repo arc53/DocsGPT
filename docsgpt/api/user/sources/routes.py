@@ -2278,7 +2278,7 @@ class ConvertSourceToWiki(Resource):
     @api.doc(
         description="Convert an ingested source into a wiki. A blank source is "
         "enabled inline; a source with files is copied into a new wiki source "
-        "('<name> (wiki)', same folder and settings, graph off) by a task, and "
+        "('<name> (wiki)', at the root, same settings, graph off) by a task, and "
         "the original keeps its chunks, graph and sync (poll the task for the "
         "per-file summary; source_id names the copy). Body: move_agents (bool) "
         "points the owner's agents that use the original at the copy; it needs "

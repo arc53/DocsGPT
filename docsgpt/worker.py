@@ -10321,8 +10321,10 @@ def convert_source_to_wiki_worker(
 
     Groups the source's existing vector-store chunks by their page path
     (``metadata.source``), concatenating each group into one wiki page of a
-    new wiki source: ``"<name> (wiki)"``, filed in the original's folder, with
-    the original's settings and the graph off (``SourceConfig.wiki_enabled``).
+    new wiki source: ``"<name> (wiki)"``, filed at the root (an agent fed by
+    the original's folder would otherwise read the copy before its agents
+    move), with the original's settings and the graph off
+    (``SourceConfig.wiki_enabled``).
     This works uniformly for every source type, including crawler/remote/
     connector sources that hold no stored originals. Chunks with a missing or
     invalid path are skipped and reported. Embedding is enqueued per page
@@ -10372,8 +10374,6 @@ def _convert_source_to_wiki(
 ) -> Dict[str, Any]:
     """The body of ``convert_source_to_wiki_worker``, run holding the source's index lock."""
     from docsgpt.api.audit import record_event
-    from docsgpt.api.user.folders.service import file_new_source
-    from docsgpt.storage.db.repositories.folders import FolderItemsRepository
     from docsgpt.vectorstore.vector_creator import VectorCreator
 
     source_id = str(source_id)
@@ -10465,9 +10465,9 @@ def _convert_source_to_wiki(
                     {AGENTS_MOVE_PENDING: {"from": source_id, "actor": actor_id}} if move_agents else None
                 ),
             )
-            file_new_source(
-                conn, user, copy_id, FolderItemsRepository(conn).filing(user, "source", source_id),
-            )
+            # Filed at the root, not in the original's folder: an agent fed by
+            # that folder would read the copy as soon as it commits, whatever
+            # ``move_agents`` says.
             record_event(
                 conn,
                 "source.created",
