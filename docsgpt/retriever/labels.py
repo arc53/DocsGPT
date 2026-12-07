@@ -373,8 +373,10 @@ PROMPT_FIELDS: Tuple[Tuple[str, str], ...] = (
 )
 
 #: The upstream-written fields the injection screen scores, as it scores chunk
-#: text: a page's ``<meta>`` or a post's author sets them, not the owner.
-SCREENED_FIELDS = ("title", "author")
+#: text: a page's ``<meta>`` or a post's author sets them, not the owner, and a
+#: location's ancestor headings, sheet name or object key are not in the
+#: chunk's own text.
+SCREENED_FIELDS = ("title", "author", "location")
 
 #: Prompt-only key listing the fields a retrieval control withheld from the
 #: prompt (the client keeps them; ``client_sources`` drops this key).

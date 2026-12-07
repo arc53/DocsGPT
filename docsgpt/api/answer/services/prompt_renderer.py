@@ -77,8 +77,8 @@ def format_docs_for_prompt(docs: Optional[list]) -> Optional[str]:
     or time range). Nothing else of a chunk's metadata reaches the model. All
     of it is text someone else chose (a source name, an uploaded filename, a
     page's ``<meta>``, a chunk title editable through the chunk API), so each
-    is quoted (``quote_source_name``) and cannot close a tag; the title and
-    author are also scored by the retrieval guardrail first (``_screen_docs``).
+    is quoted (``quote_source_name``) and cannot close a tag; the title,
+    author and location are also scored by the retrieval guardrail first (``_screen_docs``).
     A chunk GraphRAG returned adds a ``<relations>`` subtag with the graph
     relationships it supports, quoted the same way (``format_graph_relations``).
     """

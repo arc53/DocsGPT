@@ -2139,9 +2139,9 @@ class BaseAgent(ABC):
         too, in the same batch: a blocked name is dropped from the document,
         which itself stays unless its text is blocked. The client never sees
         the name (``client_sources``), so dropping it changes only the prompt.
-        The document's title and author come from upstream (a page's
-        ``<meta>``, a post's author) and reach the prompt too (D27), so they
-        are scored in the same batch: a blocked one is listed under
+        The document's title, author and location come from upstream (a page's
+        ``<meta>``, a post's author, the headings above a chunk) and reach the
+        prompt too (D27), so they are scored in the same batch: a blocked one is listed under
         ``prompt_withheld`` and left out of the prompt, while the client keeps
         it (the key itself is prompt-only).
 
