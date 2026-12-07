@@ -803,7 +803,7 @@ class TestSourceGraphChunk:
              "description": "Halvorsen buys freight.", "weight": 9.0,
              "source_node_id": "n1", "target_node_id": "n2"},
         ]
-        store.get_chunk_texts.assert_called_once_with(sid, ["7"])
+        store.get_chunk_texts.assert_called_once_with(sid, ["7"], strict=True)
 
     def test_a_chunk_the_source_does_not_hold_is_404(self, app, pg_conn):
         from docsgpt.api.user.sources.routes import SourceGraphChunk

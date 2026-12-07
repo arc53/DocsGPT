@@ -3347,7 +3347,8 @@ class SourceGraphChunk(Resource):
             from docsgpt.graphrag.store import GraphStore, chunk_labels
 
             store = GraphStore()
-            found = store.get_chunk_texts(resolved_source_id, [chunk_id]).get(chunk_id)
+            # Strict: a failed read is a failing store (400), not a missing chunk (404).
+            found = store.get_chunk_texts(resolved_source_id, [chunk_id], strict=True).get(chunk_id)
             facts = (
                 store.relations_for_chunks(resolved_source_id, [chunk_id], per_chunk=GRAPH_CHUNK_FACTS).get(chunk_id)
                 if found else None

@@ -2477,6 +2477,7 @@ class GraphStore:
         self,
         source_id: str,
         chunk_ids: List[str],
+        strict: bool = False,
     ) -> Dict[str, Dict[str, Any]]:
         """Map chunk ids to ``{"text": ..., "metadata": {...}}`` from the pgvector table.
 
@@ -2485,8 +2486,12 @@ class GraphStore:
         ``PGVectorStore`` uses so a customized deployment still resolves. Chunk
         ids are pgvector document ids (SERIAL) cast to text to match the
         JSONB-sourced string ids without per-id round trips.
+
+        A failed read is empty, as if no chunk were found, unless ``strict``:
+        then it raises, so a caller can tell a failing store from a chunk
+        that is gone.
         """
-        return self._read_chunks(source_id, chunk_ids, with_text=True)
+        return self._read_chunks(source_id, chunk_ids, with_text=True, strict=strict)
 
     def get_chunk_metadata(self, source_id: str, chunk_ids: List[str]) -> Dict[str, Dict[str, Any]]:
         """Map chunk ids to their metadata, without reading their text.
@@ -2505,7 +2510,7 @@ class GraphStore:
         }
 
     def _read_chunks(
-        self, source_id: str, chunk_ids: List[str], with_text: bool
+        self, source_id: str, chunk_ids: List[str], with_text: bool, strict: bool = False
     ) -> Dict[str, Dict[str, Any]]:
         """Read chunks of the source from the pgvector table (see :meth:`get_chunk_texts`).
 
@@ -2513,9 +2518,11 @@ class GraphStore:
             source_id: The source the chunks must belong to.
             chunk_ids: The chunks.
             with_text: Whether to read the text too (``None`` when not).
+            strict: Raise when the read fails instead of returning empty.
 
         Returns:
-            ``{chunk id: {"text", "metadata"}}``; empty when the read fails.
+            ``{chunk id: {"text", "metadata"}}``; empty when the read fails
+            and not ``strict``.
         """
         if not chunk_ids:
             return {}
@@ -2543,6 +2550,8 @@ class GraphStore:
             }
         except Exception as e:
             logging.error(f"Error getting chunk texts: {e}")
+            if strict:
+                raise
             return {}
         finally:
             cursor.close()
