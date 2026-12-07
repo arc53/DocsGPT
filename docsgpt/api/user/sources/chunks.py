@@ -676,6 +676,11 @@ class GetChunks(Resource):
                 "Optional: `unattached` lists only the chunks added by hand whose document the source no longer "
                 "holds (the file tree's Added by hand group)"
             ),
+            "locate": (
+                "Optional: a chunk id. The page returned is the one that holds it (``page`` is then ignored) and "
+                "``position`` is its 1-based place in the list; ``position`` is null when the list doesn't hold it "
+                "(the page asked for is returned) or no id was sent"
+            ),
         },
     )
     def get(self):
@@ -690,6 +695,7 @@ class GetChunks(Resource):
         search_term = request.args.get("search", "").strip().lower()
         flagged_only = request.args.get("injection") == "flagged"
         unattached_only = request.args.get("manual") == "unattached"
+        locate = request.args.get("locate")
 
         if not doc_id:
             return make_response(jsonify({"error": "Invalid doc_id"}), 400)
@@ -732,6 +738,13 @@ class GetChunks(Resource):
 
             chunks = in_document_order(chunks)
             total_chunks = len(chunks)
+            # A store that edits by re-adding (Milvus) moves the chunk under a new id: the reader follows it here.
+            position = next(
+                (index + 1 for index, chunk in enumerate(chunks) if locate and str(chunk.get("doc_id")) == locate),
+                None,
+            )
+            if position is not None and per_page > 0:
+                page = (position - 1) // per_page + 1
             start = (page - 1) * per_page
             end = start + per_page
             paginated_chunks = _with_token_counts(
@@ -747,6 +760,7 @@ class GetChunks(Resource):
                         "page": page,
                         "per_page": per_page,
                         "total": total_chunks,
+                        "position": position,
                         "chunks": paginated_chunks,
                         "path": path if path else None,
                         "search": search_term if search_term else None,

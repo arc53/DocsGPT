@@ -433,6 +433,8 @@ const userService = {
     injection?: 'flagged',
     /** `unattached`: only the chunks added by hand whose file is gone. */
     manual?: 'unattached',
+    /** A chunk id: the page that holds it is returned, with its `position`. */
+    locate?: string,
   ): Promise<any> =>
     throttledApiClient.get(
       endpoints.USER.GET_CHUNKS(
@@ -443,6 +445,7 @@ const userService = {
         search,
         injection,
         manual,
+        locate,
       ),
       token,
     ),

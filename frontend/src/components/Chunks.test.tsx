@@ -1255,7 +1255,8 @@ describe('Chunks', () => {
 
   /**
    * A 3-chunk store the tests reorder: an update adds the new copy where
-   * `placeAt` says (the end by default) and drops the old one.
+   * `placeAt` says (the end by default) and drops the old one. A `locate`
+   * id is answered as the route does: the page holding it, and its position.
    */
   const serveStore = (placeAt?: number) => {
     const store = [
@@ -1264,12 +1265,21 @@ describe('Chunks', () => {
       { doc_id: 'c3', text: '# Third', metadata: {} },
     ];
     service.getDocumentChunks.mockImplementation(
-      async (_id: string, page: number, perPage: number) => {
+      async (
+        _id: string,
+        asked: number,
+        perPage: number,
+        ...rest: unknown[]
+      ) => {
+        const locate = rest[5] as string | undefined;
+        const at = locate ? store.findIndex((c) => c.doc_id === locate) : -1;
+        const page = at >= 0 ? Math.floor(at / perPage) + 1 : asked;
         const start = (page - 1) * perPage;
         return chunksResponse({
           page,
           per_page: perPage,
           total: store.length,
+          position: at >= 0 ? at + 1 : null,
           chunks: store.slice(start, start + perPage),
         });
       },
@@ -1318,7 +1328,9 @@ describe('Chunks', () => {
     expect(container.querySelector('h1')?.textContent).toBe('Second');
   });
 
-  it('an edited chunk the store moved off the probed positions keeps its text but not its place', async () => {
+  it('an edited chunk the store moved to neither its place nor the end is followed by its new id', async () => {
+    // Milvus re-adds an edit under a new id: a chunk added by hand to a
+    // document that isn't last lands at the end of that document's chunks.
     serveStore(1);
     await render({ embedded: true });
     const tiles = container.querySelectorAll<HTMLButtonElement>(
@@ -1328,21 +1340,23 @@ describe('Chunks', () => {
     service.getDocumentChunks.mockClear();
     await editOpenChunk('# First edited');
     expect(container.querySelector('h1')?.textContent).toBe('First edited');
-    // Its position is unknown: no number is claimed and paging is off, so
-    // previous / next can't step from a place the chunk no longer holds.
-    expect(container.textContent).not.toMatch(/chunkPosition \{/);
-    expect(container.textContent).toContain('chunkPositionUnplaced');
+    expect(position()).toEqual([2, 3]);
     expect(buttonByLabel('settings.sources.previousChunk')!.disabled).toBe(
-      true,
+      false,
     );
-    expect(buttonByLabel('settings.sources.nextChunk')!.disabled).toBe(true);
-    // Only the open and last positions are probed: the whole filtered list
-    // (one page of `total`) is never fetched.
+    expect(buttonByLabel('settings.sources.nextChunk')!.disabled).toBe(false);
+    // The list is asked where the new id is: the whole filtered list (one
+    // page of `total`) is never fetched.
+    const located = service.getDocumentChunks.mock.calls.filter(
+      (call: unknown[]) => call[8] === 'c1-new',
+    );
+    expect(located.map((call: unknown[]) => call[2])).toEqual([1]);
     const sizes = service.getDocumentChunks.mock.calls.map(
       (call: unknown[]) => call[2],
     );
-    expect(sizes).toContain(1);
     expect(sizes).not.toContain(3);
+    await act(async () => buttonByLabel('settings.sources.nextChunk')!.click());
+    expect(container.querySelector('h1')?.textContent).toBe('Third');
   });
 
   it('an edited chunk that keeps its place stays put', async () => {
