@@ -1146,7 +1146,10 @@ def carried_chunks(
 
     Returns:
         ``({path: [chunk, ...]}, [manual chunk, ...])``: the chunks at
-        ``paths`` (manual ones left out), and every chunk added by hand (D23).
+        ``paths`` (manual ones left out), and every chunk added by hand (D23),
+        each once: a copy of a chunk already listed (:func:`chunk_identity`;
+        a Qdrant promote that could not delete the old points leaves two) is
+        left out, so the rebuild stores one.
 
     Raises:
         NotImplementedError: The store cannot list its chunks.
@@ -1155,8 +1158,14 @@ def carried_chunks(
     wanted = set(paths)
     by_path: Dict[str, List[Any]] = {}
     manual: List[Any] = []
+    seen: Set[str] = set()
     for chunk in _list_chunks(store):
         metadata = _metadata_of(chunk)
+        if is_manual_chunk(metadata) or (wanted and key(metadata) in wanted):
+            identity = chunk_identity(chunk)
+            if identity in seen:
+                continue
+            seen.add(identity)
         if is_manual_chunk(metadata):
             manual.append(chunk)
         elif wanted:

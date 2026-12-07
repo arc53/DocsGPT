@@ -139,3 +139,25 @@ class TestAFailedRebuildInPlace:
         # The live index was never touched: nothing to keep elsewhere.
         assert SourcesRepository(remote_world.pg).get_remote_files(SOURCE_ID) is None
         assert _manual(remote_world) == [HAND]
+
+
+@pytest.mark.unit
+def test_a_rebuild_of_an_index_holding_two_copies_of_each_chunk_carries_one(remote_world, fake_web):  # noqa: F811
+    """A Qdrant promote whose delete kept failing leaves both point sets: the next rebuild must not keep both."""
+    remote_world.staged = True
+    sites = {SETUP_URL: _setup_page(), NOTES_URL: _notes_page()}
+    fake_web(sites)
+    remote_world.ingest("website", _site(SETUP_URL, NOTES_URL))
+    _hand_chunk(remote_world, HAND, None, "tracer")
+    store = remote_world.store()
+    for chunk in list(store.get_chunks()):
+        store.add_chunk(chunk["text"], dict(chunk["metadata"]))
+    notes = sorted({c["text"] for c in store.get_chunks() if c["metadata"].get("url") == NOTES_URL})
+
+    remote_world.forget_manifest()
+    sites[NOTES_URL] = requests.Timeout("read timed out")
+    remote_world.sync("website", _site(SETUP_URL, NOTES_URL))
+
+    assert _manual(remote_world) == [HAND]
+    kept = sorted(c["text"] for c in remote_world.store().get_chunks() if c["metadata"].get("url") == NOTES_URL)
+    assert notes and kept == notes
