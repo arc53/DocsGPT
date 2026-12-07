@@ -851,21 +851,40 @@ class WikiPageRevisionsRepository:
         ).fetchall()
         return [row_to_dict(row) for row in rows]
 
-    def list_deleted(self, source_id: str, *, limit: int = WIKI_DELETED_LISTED, offset: int = 0) -> list[dict]:
+    def list_deleted(
+        self, source_id: str, *, limit: int = WIKI_DELETED_LISTED, offset: int = 0, after: Optional[str] = None,
+    ) -> list[dict]:
         """The wiki's deleted pages: each one's tombstone, newest first, without its text.
 
         A page counts as deleted while its latest revision is a ``delete`` and
         no page row has its id (a restore brings it back under that id). The
-        order is total (ties broken by id), so ``offset`` pages through them.
+        order is total (ties broken by id), so ``after`` (or ``offset``) pages
+        through them. ``after`` is the safe one: a revision is never removed,
+        so the tombstones after it stay the same when a page listed before it
+        is restored, where an offset would then skip one.
 
         Args:
             source_id: The wiki source.
             limit: The most tombstones returned.
             offset: The tombstones skipped, newest first.
+            after: The id of the last tombstone already listed: only those after it in the order. One this wiki
+                doesn't hold lists none.
 
         Returns:
             The tombstones, each naming its ``page_id``, ``path`` and ``title``.
         """
+        if after is not None and not looks_like_uuid(after):
+            return []
+        cursor = (
+            """
+                AND (r.created_at, r.version, r.id) < (
+                    SELECT c.created_at, c.version, c.id FROM wiki_page_revisions c
+                    WHERE c.id = CAST(:after AS uuid) AND c.source_id = CAST(:source_id AS uuid)
+                )
+            """
+            if after is not None
+            else ""
+        )
         rows = self._conn.execute(
             text(
                 f"""
@@ -877,11 +896,15 @@ class WikiPageRevisionsRepository:
                 )
                 AND r.action = 'delete'
                 AND NOT EXISTS (SELECT 1 FROM wiki_pages p WHERE p.id = r.page_id)
+                {cursor}
                 ORDER BY r.created_at DESC, r.version DESC, r.id DESC
                 LIMIT :limit OFFSET :offset
                 """
             ),
-            {"source_id": source_id, "limit": int(limit), "offset": max(0, int(offset))},
+            {
+                "source_id": source_id, "limit": int(limit), "offset": max(0, int(offset)),
+                **({"after": str(after)} if after is not None else {}),
+            },
         ).fetchall()
         return [row_to_dict(row) for row in rows]
 

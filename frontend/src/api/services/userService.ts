@@ -338,10 +338,10 @@ const userService = {
       data,
       token,
     ),
-  /** One page of a wiki's deleted pages, newest first; `has_more` says another follows. */
+  /** One page of a wiki's deleted pages, newest first, after the id `after`; `has_more` says another follows. */
   getDeletedWikiPages: (
     sourceId: string,
-    page: { limit: number; offset: number },
+    page: { limit: number; after?: string },
     token: string | null,
   ): Promise<Response> =>
     apiClient.get(endpoints.USER.WIKI_DELETED_PAGES(sourceId, page), token),

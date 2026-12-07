@@ -431,7 +431,7 @@ describe('WikiViewer', () => {
     );
     expect(service.getDeletedWikiPages).toHaveBeenCalledWith(
       'doc',
-      { limit: 50, offset: 0 },
+      { limit: 50 },
       null,
     );
     expect(document.body.textContent).toContain(

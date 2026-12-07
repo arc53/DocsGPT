@@ -24,6 +24,9 @@ export const DIFF_BUDGET = 3_000_000;
 /** The most steps one run of changed lines may take word by word. */
 const BLOCK_BUDGET = 300_000;
 
+/** The text with every CRLF or lone CR line end as LF. */
+const toLf = (text: string): string => text.replace(/\r\n?/g, '\n');
+
 /** Lines with their newline kept, so the parts join back into the text. */
 const splitLines = (text: string): string[] =>
   text.match(/[^\n]*\n|[^\n]+/g) ?? [];
@@ -255,7 +258,7 @@ function diffBlock(
  * How `after` differs from `before`: line by line, then word by word inside
  * each run of changed lines, so a one-word edit marks that word and not its
  * line. Joining the `same` and `del` parts gives `before`; the `same` and
- * `ins` parts give `after`. The work is bounded ({@link DIFF_BUDGET}): a run
+ * `ins` parts give `after` (both with their line ends as LF). The work is bounded ({@link DIFF_BUDGET}): a run
  * of changed lines too costly to compare word by word shows as whole lines,
  * and changed lines too costly to compare at all show removed then added,
  * whole (`whole`).
@@ -265,8 +268,10 @@ function diffBlock(
  * @returns The parts, whether the lines were compared, and the steps spent.
  */
 export function diffText(before: string, after: string): TextDiff {
-  const a = splitLines(before);
-  const b = splitLines(after);
+  // Line ends evened out first: a version saved with CRLF against the same
+  // text saved from the editor (LF) is no change.
+  const a = splitLines(toLf(before));
+  const b = splitLines(toLf(after));
   let start = 0;
   while (start < a.length && start < b.length && a[start] === b[start]) {
     start += 1;

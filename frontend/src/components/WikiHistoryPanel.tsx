@@ -48,9 +48,14 @@ const KEY = 'settings.sources.wiki.history';
 /** Deleted pages per request; older ones load as the list's end scrolls into view. */
 const DELETED_PAGE_SIZE = 50;
 
-/** The deleted pages' later loads: the next offset (null at the end), and whether one is loading or failed. */
+/**
+ * The deleted pages' later loads: the last id listed, which the next load
+ * continues after (null at the end), and whether one is loading or failed.
+ * An id, not an offset: a page restored meanwhile would shift an offset past
+ * a row never shown.
+ */
 interface MoreDeleted {
-  next: number | null;
+  next: string | null;
   loading: boolean;
   error: boolean;
   /** A later page was asked for, so the list ran past one page and its end is said. */
@@ -190,7 +195,7 @@ export default function WikiHistoryPanel({
       mode === 'deleted'
         ? userService.getDeletedWikiPages(
             docId,
-            { limit: DELETED_PAGE_SIZE, offset: 0 },
+            { limit: DELETED_PAGE_SIZE },
             tokenRef.current,
           )
         : userService.getWikiRevisions(
@@ -208,8 +213,8 @@ export default function WikiHistoryPanel({
         const value: WikiRevisionNode[] =
           (mode === 'deleted' ? data?.pages : data?.revisions) ?? [];
         setList({ state: 'ready', value });
-        if (mode === 'deleted' && data?.has_more) {
-          setMore({ ...NO_MORE, next: value.length });
+        if (mode === 'deleted' && data?.has_more && value.length) {
+          setMore({ ...NO_MORE, next: value[value.length - 1].id });
         }
       })
       .catch((error) => {
@@ -221,17 +226,17 @@ export default function WikiHistoryPanel({
     };
   }, [open, mode, docId, pageId, pagePath, listAttempt]);
 
-  // The next page of deleted pages, appended (a page already listed, shifted
-  // by a delete since, is skipped); a failure keeps the rows loaded.
+  // The next page of deleted pages, after the last one listed, appended (a
+  // page already listed is skipped); a failure keeps the rows loaded.
   const loadMoreDeleted = () => {
-    const offset = more.next;
-    if (mode !== 'deleted' || offset === null || more.loading) return;
+    const after = more.next;
+    if (mode !== 'deleted' || after === null || more.loading) return;
     const generation = listGeneration.current;
     setMore((m) => ({ ...m, loading: true, error: false, paged: true }));
     userService
       .getDeletedWikiPages(
         docId,
-        { limit: DELETED_PAGE_SIZE, offset },
+        { limit: DELETED_PAGE_SIZE, after },
         tokenRef.current,
       )
       .then((response) => {
@@ -252,7 +257,8 @@ export default function WikiHistoryPanel({
         setMore((m) => ({
           ...m,
           loading: false,
-          next: data?.has_more ? offset + batch.length : null,
+          next:
+            data?.has_more && batch.length ? batch[batch.length - 1].id : null,
         }));
       })
       .catch((error) => {

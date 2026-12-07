@@ -92,6 +92,7 @@ from docsgpt.storage.db.repositories.wiki_pages import (
     wiki_reembed_key,
 )
 from docsgpt.storage.db import source_defaults
+from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.storage.db.source_config import SourceConfig, validation_message
 from docsgpt.storage.db.document_identity import is_stale
@@ -2451,10 +2452,12 @@ class WikiDeletedPages(Resource):
     @api.doc(
         description="A wiki's deleted pages, newest first (read access): each one's tombstone revision, without "
         "the text. Its id restores the page; its page_id lists the page's history. One page of them at a time: "
-        "has_more says whether another follows at offset + the number returned.",
+        "has_more says whether another follows; ask for it with after = the last id returned (a page restored "
+        "meanwhile shifts an offset, never after).",
         params={
             "limit": f"Pages per response (default and most {WIKI_DELETED_LISTED}).",
-            "offset": "Deleted pages skipped, newest first.",
+            "after": "The id of the last deleted page you have: only the ones after it, newest first.",
+            "offset": "Deleted pages skipped, newest first (after is safer).",
         },
     )
     def get(self, source_id):
@@ -2464,6 +2467,11 @@ class WikiDeletedPages(Resource):
         user = decoded_token.get("sub")
         limit = min(max(1, _int_arg("limit", WIKI_DELETED_LISTED)), WIKI_DELETED_LISTED)
         offset = max(0, _int_arg("offset", 0))
+        after = request.args.get("after") or None
+        if after is not None and not looks_like_uuid(after):
+            return make_response(
+                jsonify({"success": False, "message": "after must be a deleted page's id"}), 400
+            )
         try:
             with db_readonly() as conn:
                 try:
@@ -2472,7 +2480,7 @@ class WikiDeletedPages(Resource):
                     return denied_response(err)
                 # One past the page says whether another follows.
                 tombstones = WikiPageRevisionsRepository(conn).list_deleted(
-                    str(doc["id"]), limit=limit + 1, offset=offset,
+                    str(doc["id"]), limit=limit + 1, offset=offset, after=after,
                 )
                 has_more = len(tombstones) > limit
                 tombstones = tombstones[:limit]

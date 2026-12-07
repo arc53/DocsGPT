@@ -211,3 +211,16 @@ describe('countDiffChanges', () => {
     expect(countDiffChanges(diffText('x', 'x'))).toBe(0);
   });
 });
+
+describe('diffText line ends', () => {
+  it('finds no change between CRLF and LF line ends of the same text', () => {
+    const parts = diffText('a\r\nb\r\n', 'a\nb\n');
+    expect(show(parts)).toEqual(['=a\nb\n']);
+    expect(countDiffChanges(parts)).toBe(0);
+  });
+
+  it('marks only the real change in a CRLF text against an LF one', () => {
+    const parts = diffText('one two\r\nkeep\r\n', 'one three\nkeep\n');
+    expect(show(parts)).toEqual(['=one ', '-two', '+three', '=\nkeep\n']);
+  });
+});

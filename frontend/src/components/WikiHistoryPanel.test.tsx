@@ -346,7 +346,7 @@ describe('WikiHistoryPanel', () => {
       await act(async () => reach());
       expect(service.getDeletedWikiPages).toHaveBeenLastCalledWith(
         'doc',
-        { limit: 50, offset: 50 },
+        { limit: 50, after: 't49' },
         'tok',
       );
       expect(rows()).toHaveLength(51);
@@ -385,7 +385,7 @@ describe('WikiHistoryPanel', () => {
     expect(service.getWikiRevisions).not.toHaveBeenCalled();
     expect(service.getDeletedWikiPages).toHaveBeenCalledWith(
       'doc',
-      { limit: 50, offset: 0 },
+      { limit: 50 },
       'tok',
     );
     expect(

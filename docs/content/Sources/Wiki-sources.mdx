@@ -114,10 +114,10 @@ GET  /api/sources/<source_id>/wiki/revisions?path=...                     # a pa
 GET  /api/sources/<source_id>/wiki/revisions?page_id=...                  # the same, by page id
 GET  /api/sources/<source_id>/wiki/revisions/<revision_id>                # one revision, with its text
 POST /api/sources/<source_id>/wiki/revisions/<revision_id>/restore        # restore it
-GET  /api/sources/<source_id>/wiki/deleted?limit=...&offset=...          # the wiki's deleted pages, newest first
+GET  /api/sources/<source_id>/wiki/deleted?limit=...&after=...           # the wiki's deleted pages, newest first
 ```
 
-`/wiki/deleted` returns each deleted page's last revision (its tombstone), without the text, up to `limit` (default and at most 200) at a time; `has_more` says whether more follow at `offset` plus the number returned. The viewer's **Deleted pages** panel loads older ones as you scroll. Restore a deleted page with that revision's `id`. To list the page's earlier revisions, pass its `page_id` to `/wiki/revisions`.
+`/wiki/deleted` returns each deleted page's last revision (its tombstone), without the text, up to `limit` (default and at most 200) at a time; `has_more` says whether more follow. To get them, pass the last returned `id` as `after`: a page restored between requests then never makes you miss one. An `offset` (the number of deleted pages to skip) still works, but can skip a page that way. The viewer's **Deleted pages** panel loads older ones as you scroll. Restore a deleted page with that revision's `id`. To list the page's earlier revisions, pass its `page_id` to `/wiki/revisions`.
 
 Listing by `path` includes the revisions of a page deleted from that path. Restoring writes the revision's text and title back as a new `human` edit (owner or team `editor`); an optional `expected_version` in the body is checked like an edit's and returns `409` when the page changed since. For a page read as deleted, send `expected_version` `0`: if someone brought the page back meanwhile, the restore returns `409` instead of writing over their later edits. Restoring a deleted page brings it back at its old path with its old page id, or returns `409` if another page took the path. Every change is also recorded in the [audit log](/Deploying/Access-Control#audit-log) as `source.wiki_page_<created|edited|renamed|deleted|restored>`.
 
