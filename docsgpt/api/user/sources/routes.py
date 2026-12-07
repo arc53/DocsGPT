@@ -41,7 +41,12 @@ from docsgpt.api.user.sources.access import (
     load_source,
 )
 from docsgpt.api.user.base import get_vector_store
-from docsgpt.api.user.sources.chunks import remove_manual_chunks, unattached_manual_chunks
+from docsgpt.api.user.sources.chunks import (
+    manual_chunk_entries,
+    remove_manual_chunks,
+    unattached_entries,
+    write_manual_mark,
+)
 from docsgpt.api.user.sources.upload import (
     _claim_task_or_get_cached,
     _read_idempotency_key,
@@ -67,6 +72,7 @@ from docsgpt.api.user.team_sharing import visible_with_access
 from docsgpt.api.user.utils import error_response
 from docsgpt.core.settings import settings
 from docsgpt.graphrag import graphrag_available
+from docsgpt.parser import incremental
 from docsgpt.parser.remote.remote_creator import normalize_remote_data
 from docsgpt.parser.remote.website_tree import config_from_legacy, count_pages
 from docsgpt.storage.db.repositories.ingest_chunk_progress import (
@@ -90,7 +96,7 @@ from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepo
 from docsgpt.storage.db.source_record import SourceOperationalState, record_fields
 from docsgpt.storage.storage_creator import StorageCreator
 from docsgpt.utils import check_required_fields
-from docsgpt.vectorstore.index_lock import SourceBusy
+from docsgpt.vectorstore.index_lock import SourceBusy, source_index_lock
 from docsgpt.vectorstore.vector_creator import VectorCreator
 from docsgpt.vectorstore.staged_rebuild import discard_staged_index
 from docsgpt.workspaces.context import Workspace, WorkspaceError
@@ -1605,16 +1611,46 @@ def _tree_marks(doc: dict, structure: Any) -> Dict[str, Any]:
         marks["fetch_failures"] = {
             path: {**entry, "stale": is_stale(entry.get("failures"))} for path, entry in failing.items()
         }
-    if state.manual_chunks:
-        try:
-            chunks = get_vector_store(source_id).get_chunks() or []
-            unattached = len(unattached_manual_chunks(chunks, structure))
-        except Exception as err:  # noqa: BLE001 - the group just isn't shown this time
-            current_app.logger.warning(f"Could not look for the hand-added chunks of source {source_id}: {err}")
-            unattached = 0
-        if unattached:
-            marks["manual_chunks"] = {"unattached": unattached}
+    if isinstance(state.manual_chunks, list):
+        # The mark lists what the tree needs of each chunk added by hand: the index is not read.
+        unattached = unattached_entries(state.manual_chunks, structure)
+    elif state.manual_chunks:
+        unattached = _upgrade_manual_mark(doc, structure)
+    else:
+        unattached = 0
+    if unattached:
+        marks["manual_chunks"] = {"unattached": unattached}
     return marks
+
+
+def _upgrade_manual_mark(doc: dict, structure: Any) -> int:
+    """Count a source's orphaned hand-added chunks from its index, once, for a mark kept as a plain ``true``.
+
+    A source marked before the mark listed its chunks: its index is read,
+    and the list written in place of ``true`` (dropped when it holds none),
+    so later opens read the list. The writing holds the source's index lock,
+    as every chunk write does, without waiting: while a sync or an edit
+    holds it the index is only read, and a later open writes the list.
+
+    Args:
+        doc: The source row.
+        structure: Its ``directory_structure``.
+
+    Returns:
+        How many of its chunks added by hand name no file of the tree; 0 when the index can't be read.
+    """
+    source_id = str(doc["id"])
+    try:
+        try:
+            with source_index_lock(source_id, wait_seconds=0, poll_seconds=0.25):
+                entries = manual_chunk_entries(incremental.manual_chunks(get_vector_store(source_id)))
+                write_manual_mark(doc, entries)
+        except SourceBusy:
+            entries = manual_chunk_entries(incremental.manual_chunks(get_vector_store(source_id)))
+    except Exception as err:  # noqa: BLE001 - the group just isn't shown this time
+        current_app.logger.warning(f"Could not look for the hand-added chunks of source {source_id}: {err}")
+        return 0
+    return unattached_entries(entries, structure)
 
 
 @sources_ns.route("/directory_structure")

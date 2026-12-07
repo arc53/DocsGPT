@@ -142,16 +142,22 @@ def _manual_chunk_metadata(source_id: str, metadata: dict) -> dict:
     return meta
 
 
-def _note_manual_chunks(doc: dict) -> None:
-    """Mark the source as holding chunks added by hand (``metadata.manual_chunks``); best effort.
+def _note_manual_chunks(doc: dict, metadata: dict) -> None:
+    """Add a chunk added by hand to the source's ``metadata.manual_chunks``; best effort.
 
-    Called holding the source's edit lock, and written every time: the row
-    the caller read before taking the lock may show a mark that a removal
-    cleared since.
+    Called holding the source's edit lock, and appended in the database, not
+    from the row the caller read before taking the lock: a removal may have
+    cleared the mark since.
+
+    Args:
+        doc: The source row.
+        metadata: The chunk's stored metadata.
     """
     try:
         with db_session() as conn:
-            SourcesRepository(conn).set_metadata_key(str(doc["id"]), doc.get("user_id"), "manual_chunks", True)
+            SourcesRepository(conn).add_manual_chunk_entry(
+                str(doc["id"]), doc.get("user_id"), manual_chunk_entry(metadata),
+            )
     except Exception as err:  # noqa: BLE001 - the chunk is added; the tree just won't look for orphans yet
         current_app.logger.warning(f"Could not mark source {doc.get('id')} as holding manual chunks: {err}")
 
@@ -204,6 +210,55 @@ def unattached_manual_chunks(chunks: List[dict], structure: Any) -> List[dict]:
         chunk for chunk in chunks
         if is_manual_chunk(chunk.get("metadata")) and not _attached(chunk.get("metadata") or {}, tree_paths)
     ]
+
+
+def manual_chunk_entry(metadata: dict) -> dict:
+    """What the file tree needs of a chunk added by hand to tell whether its file is still there.
+
+    The fields ``_attached`` reads: the file fields the chunk has, and its
+    title when the tree can only know it by that. ``_attached`` answers the
+    same for the entry as for the chunk.
+    """
+    entry = {name: metadata[name] for name in _FILE_FIELDS if isinstance(metadata.get(name), str) and metadata[name]}
+    if _keyed_by_title(metadata) and isinstance(metadata.get("title"), str):
+        entry["title"] = metadata["title"]
+    return entry
+
+
+def manual_chunk_entries(chunks: List[dict]) -> List[dict]:
+    """The ``manual_chunks`` entries of a listing: one per chunk added by hand, in listing order."""
+    return [
+        manual_chunk_entry(chunk.get("metadata") or {}) for chunk in chunks if is_manual_chunk(chunk.get("metadata"))
+    ]
+
+
+def unattached_entries(entries: List[Any], structure: Any) -> int:
+    """How many ``manual_chunks`` entries name no file the source's tree holds (``unattached_manual_chunks``)."""
+    tree_paths = tree_file_paths(structure)
+    return sum(1 for entry in entries if isinstance(entry, dict) and not _attached(entry, tree_paths))
+
+
+def write_manual_mark(doc: dict, entries: List[dict]) -> None:
+    """Replace the source's ``metadata.manual_chunks`` with ``entries``, dropping it when there are none.
+
+    Written from a listing of the whole index, holding the source's edit
+    lock. Best effort: a write that fails leaves the mark as it was, still
+    set, so the file tree's "Added by hand" count is only off until the next
+    delete or edit of a chunk added by hand writes it again.
+
+    Args:
+        doc: The source row.
+        entries: One per chunk added by hand (``manual_chunk_entry``).
+    """
+    try:
+        with db_session() as conn:
+            repo = SourcesRepository(conn)
+            if entries:
+                repo.set_metadata_key(str(doc["id"]), doc.get("user_id"), "manual_chunks", entries)
+            else:
+                repo.remove_metadata_key(str(doc["id"]), doc.get("user_id"), "manual_chunks")
+    except Exception as err:  # noqa: BLE001 - the chunks are written; only the tree's count lags
+        current_app.logger.warning(f"Could not update the manual-chunks mark of source {doc.get('id')}: {err}")
 
 
 def remove_manual_chunks(doc: dict) -> int:
@@ -686,7 +741,7 @@ class AddChunk(Resource):
             with edit_lock(str(doc["id"])):
                 store = get_vector_store(str(doc["id"]))
                 chunk_id = store.add_chunk(text, metadata)
-                _note_manual_chunks(doc)
+                _note_manual_chunks(doc, metadata)
                 _adjust_counts(doc, text_added=text, chunks=1)
                 _reextract_graph_chunk(doc, str(chunk_id), text, user, reset=False)
             return make_response(
@@ -753,6 +808,9 @@ class DeleteChunk(Resource):
                     # row and retries the idempotent graph cleanup below.
                     if deleted:
                         _adjust_counts(doc, text_removed=target.get("text") or "", chunks=-1)
+                        if is_manual_chunk(target.get("metadata")):
+                            # The listing is the whole index: the mark is written from it, dropped with the last.
+                            write_manual_mark(doc, manual_chunk_entries([c for c in chunks if c is not target]))
                         _delete_graph_chunk(doc, chunk_id)
                 else:
                     deleted = False
@@ -897,6 +955,11 @@ def _update_chunk(
             # edited chunk unchanged so no stale parent can expose removed text.
             _drop_sibling_parent_text(store, chunks, existing_chunk, doc, exclude_id=chunk_id)
         new_chunk_id = store.update_chunk(chunk_id, new_text, new_metadata)
+        if is_manual_chunk(existing_chunk.get("metadata")):
+            # An edit can move a chunk added by hand to another file (its ``source``, say).
+            write_manual_mark(doc, manual_chunk_entries([
+                {"metadata": new_metadata} if c is existing_chunk else c for c in chunks
+            ]))
         if text_changed:
             _adjust_counts(doc, text_added=new_text, text_removed=existing_chunk.get("text") or "")
         if new_chunk_id != chunk_id:

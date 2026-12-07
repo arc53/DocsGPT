@@ -975,8 +975,10 @@ class TestAddChunk:
             "guide/setup.md", "guide/setup.md", "setup.md", "https://x/s",
         )
         assert (meta["title"], meta["source"]) == ("My note", "guide/setup.md")
-        # The source now knows it holds chunks added by hand.
-        assert SourcesRepository(pg_conn).get(str(src["id"]), user)["metadata"]["manual_chunks"] is True
+        # The source now knows it holds chunks added by hand, and what the file tree needs of this one.
+        assert SourcesRepository(pg_conn).get(str(src["id"]), user)["metadata"]["manual_chunks"] == [
+            {"path": "guide/setup.md", "source": "guide/setup.md"},
+        ]
 
     def test_a_chunk_added_after_a_removal_cleared_the_mark_marks_the_source_again(self, app, pg_conn):
         """The mark read before the edit lock may be stale: a removal can clear it before the add takes the lock."""
@@ -1008,7 +1010,7 @@ class TestAddChunk:
             response = AddChunk().post()
 
         assert response.status_code == 201
-        assert repo.get(str(src["id"]), user)["metadata"].get("manual_chunks") is True
+        assert repo.get(str(src["id"]), user)["metadata"].get("manual_chunks") == [{}]
 
     def test_a_removal_clears_the_mark_while_it_holds_the_edit_lock(self, app, pg_conn):
         """Cleared after the lock, the mark could drop a chunk an add stored in between."""

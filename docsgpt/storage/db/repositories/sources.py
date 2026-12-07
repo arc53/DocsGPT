@@ -784,6 +784,35 @@ class SourcesRepository:
         )
         return result.rowcount > 0
 
+    def add_manual_chunk_entry(self, source_id: str, user_id: str, entry: dict[str, Any]) -> bool:
+        """Append one chunk added by hand to ``metadata.manual_chunks``, in one statement.
+
+        The list starts with this entry when the source has none. A plain
+        ``true`` (a source marked before the list was kept) stays as it is:
+        it does not say which chunks there are, and the file tree replaces it
+        with the list from one reading of the index.
+
+        Args:
+            source_id: The source's UUID.
+            user_id: The owner's id; the row is scoped to it.
+            entry: What the file tree needs of the chunk (``chunks.manual_chunk_entry``).
+
+        Returns:
+            bool: Whether a row was updated.
+        """
+        result = self._conn.execute(
+            text(
+                "UPDATE sources SET metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{manual_chunks}', "
+                "CASE WHEN jsonb_typeof(metadata->'manual_chunks') = 'array' "
+                "THEN (metadata->'manual_chunks') || jsonb_build_array(CAST(:entry AS jsonb)) "
+                "WHEN metadata->'manual_chunks' = 'true'::jsonb THEN 'true'::jsonb "
+                "ELSE jsonb_build_array(CAST(:entry AS jsonb)) END) "
+                "WHERE id = CAST(:sid AS uuid) AND user_id = :uid"
+            ),
+            {"entry": json.dumps(entry), "sid": str(source_id), "uid": user_id},
+        )
+        return result.rowcount > 0
+
     def request_documents_repair(self, source_id: str) -> bool:
         """Mark a source's document catalog as out of step with its index, for the stamp pass to repair.
 
