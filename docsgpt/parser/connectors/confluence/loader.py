@@ -416,9 +416,13 @@ class ConfluenceLoader(BaseConnectorLoader):
     def sync_fingerprint(self, source_config: Dict[str, Any]) -> Optional[str]:
         """The selection's listing, hashed (``listing_fingerprint``): changes when a page or attachment is
         added, removed, renamed or gets a new version. ``None`` when part of it could not be listed. The
-        download that follows reuses the listing.
+        download that follows reuses the listing, and so does this: the listing this loader just made for the
+        same selection (the one a sync downloaded from) is not walked again.
         """
-        return self.listing_fingerprint(self.list_selection(source_config))
+        config = source_config or {}
+        if self._listing is not None and self._listing[0] == _selection_key(config):
+            return self.listing_fingerprint(self._listing[1])
+        return self.listing_fingerprint(self.list_selection(config))
 
     def _authorized_get(self, url: str, **kwargs: Any) -> requests.Response:
         """GET with the connection's token; on 401 the token is refreshed once and the GET sent again.

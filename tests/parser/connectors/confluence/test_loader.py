@@ -840,6 +840,33 @@ class TestListSelection:
         assert not listing.complete
 
     @pytest.mark.unit
+    def test_the_fingerprint_reuses_the_listing_just_made(self, loader, tmp_path):
+        """A sync or full ingest that listed and downloaded the selection fingerprints that listing, no second walk."""
+        from docsgpt.parser.connectors.confluence.loader import ConfluenceLoader
+
+        calls = []
+        with patch(
+            "docsgpt.parser.connectors.confluence.loader.requests.get", side_effect=self._get(self._routes(), calls),
+        ):
+            listing = loader.list_selection({"folder_ids": ["S"]})
+            calls.clear()
+            fingerprint = loader.sync_fingerprint({"folder_ids": ["S"]})
+            assert calls == []
+            assert fingerprint == loader.listing_fingerprint(listing)
+            # Another selection is listed anew.
+            loader.sync_fingerprint({"folder_ids": ["S"], "file_ids": ["2"]})
+        assert f"{self.BASE}/spaces/S/pages" in calls
+
+        fresh_calls = []
+        with patch(
+            "docsgpt.parser.connectors.confluence.loader.requests.get",
+            side_effect=self._get(self._routes(), fresh_calls),
+        ):
+            fresh = _make_loader()
+            assert isinstance(fresh, ConfluenceLoader) and fresh.sync_fingerprint({"folder_ids": ["S"]}) == fingerprint
+        assert fresh_calls
+
+    @pytest.mark.unit
     def test_download_files_fetches_only_the_given_ids(self, loader, tmp_path):
         routes = self._routes()
         attachment = MagicMock(status_code=200)
