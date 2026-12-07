@@ -83,6 +83,7 @@ def _close(store: object) -> None:
 
 def promote_staged_index(
     source_id: str, staged_id: str, expected: int, documents: Optional[Sequence[DocumentRecord]] = None,
+    legacy: Optional[int] = None,
 ) -> int:
     """Replace a source's chunks with the ones its rebuild embedded under ``staged_id``.
 
@@ -98,6 +99,9 @@ def promote_staged_index(
         expected: How many chunks the rebuild embedded.
         documents: The rebuild's documents, kept pending until now; ``None``
             leaves the catalog alone.
+        legacy: How many of the rebuilt index's chunks carry no document
+            identity, recorded on the source's stamp mark with its catalog
+            (``source_documents.replace_statements``).
 
     Returns:
         The number of chunks moved in.
@@ -120,7 +124,9 @@ def promote_staged_index(
     joined = documents is not None and store.shares_catalog_transaction() is True
     try:
         if joined:
-            moved = store.promote_staged(staged_id, expected=expected, in_swap=_catalog_writer(source_id, documents))
+            moved = store.promote_staged(
+                staged_id, expected=expected, in_swap=_catalog_writer(source_id, documents, legacy),
+            )
         else:
             moved = store.promote_staged(staged_id, expected=expected)
     except StagedIndexIncomplete:
@@ -132,15 +138,15 @@ def promote_staged_index(
         _close(store)
     logger.info("Swapped the rebuilt index of source %s in: %s chunks", source_id, moved)
     if documents is not None and not joined:
-        _replace_catalog(source_id, documents)
+        _replace_catalog(source_id, documents, legacy)
     return moved
 
 
-def _catalog_writer(source_id: str, documents: Sequence[DocumentRecord]):
+def _catalog_writer(source_id: str, documents: Sequence[DocumentRecord], legacy: Optional[int] = None):
     """A swap's ``in_swap``: run the statements that make ``documents`` the source's catalog on its cursor."""
     from docsgpt.storage.db.repositories.source_documents import replace_statements
 
-    statements = replace_statements(source_id, documents)
+    statements = replace_statements(source_id, documents, legacy)
 
     def _write(cursor: Any) -> None:
         for sql, params in statements:
@@ -149,7 +155,7 @@ def _catalog_writer(source_id: str, documents: Sequence[DocumentRecord]):
     return _write
 
 
-def _replace_catalog(source_id: str, documents: Sequence[DocumentRecord]) -> None:
+def _replace_catalog(source_id: str, documents: Sequence[DocumentRecord], legacy: Optional[int] = None) -> None:
     """Make ``documents`` the source's catalog, after a swap that could not include it.
 
     A failure leaves the previous rows beside the new index, so the source
@@ -162,7 +168,7 @@ def _replace_catalog(source_id: str, documents: Sequence[DocumentRecord]) -> Non
 
     try:
         with db_session() as conn:
-            SourceDocumentsRepository(conn).replace_for_source(source_id, documents)
+            SourceDocumentsRepository(conn).replace_for_source(source_id, documents, legacy)
     except Exception as err:  # noqa: BLE001 - the index is swapped; the catalog is repaired from it
         logger.error(f"Could not record the documents of the rebuilt source {source_id}: {err}", exc_info=True)
         request_catalog_repair(source_id)

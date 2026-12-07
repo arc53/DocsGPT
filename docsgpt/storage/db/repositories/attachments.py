@@ -310,12 +310,15 @@ class AttachmentsRepository:
         wanted = sorted({i for ids in sent_as.values() for i in ids if looks_like_uuid(i)})
         if not wanted:
             return {}
+        # ``&&`` and ``<> '{}'`` find the messages through conversation_messages_attachments_idx (a GIN
+        # index over the messages that carry attachments), not by reading every message of the owner.
         result = self._conn.execute(
             text(
                 "SELECT DISTINCT ON (a.id) a.id::text AS attachment_id, m.conversation_id::text AS conversation_id, "
                 "m.timestamp, m.position "
-                "FROM unnest(CAST(:ids AS uuid[])) AS a(id) "
-                "JOIN conversation_messages m ON m.user_id = :user_id AND a.id = ANY(m.attachments) "
+                "FROM conversation_messages m CROSS JOIN LATERAL unnest(m.attachments) AS a(id) "
+                "WHERE m.attachments && CAST(:ids AS uuid[]) AND m.attachments <> '{}' "
+                "AND m.user_id = :user_id AND a.id = ANY(CAST(:ids AS uuid[])) "
                 "ORDER BY a.id, m.timestamp, m.position"
             ),
             {"ids": wanted, "user_id": user_id},

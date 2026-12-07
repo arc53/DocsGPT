@@ -1,6 +1,7 @@
 """``SourceDocumentsRepository``: the document catalog of a source, written by id derived from its key."""
 
 import datetime
+import secrets
 
 import pytest
 from sqlalchemy import text
@@ -183,6 +184,19 @@ class TestReplace:
         repo.replace_for_source(source["id"], [DocumentRecord(doc_key="b.md")])
         assert _keys(repo, other) == ["a.md"]
 
+    def test_a_key_too_long_for_an_index_entry_is_catalogued_with_the_rest(self, repo, source):
+        """A long upload or repository path whose names don't compress: past a btree entry's 2,704 bytes."""
+        long_key = "/".join(secrets.token_hex(100) for _ in range(15)) + "/notes.md"
+        records = [DocumentRecord(doc_key=f"https://example.com/p{i}") for i in range(20)]
+        written, _ = repo.replace_for_source(source["id"], [*records, DocumentRecord(doc_key=long_key, title="N")])
+        assert written == 21
+        assert repo.get_by_key(source["id"], long_key)["id"] == str(document_id(source["id"], long_key))
+        repo.upsert(source["id"], [DocumentRecord(doc_key=long_key, title="N2")])
+        assert repo.get_by_key(source["id"], long_key)["title"] == "N2"
+        assert repo.count_for_source(source["id"]) == 21
+        assert repo.delete_keys(source["id"], [long_key]) == 1
+        assert repo.get_by_key(source["id"], long_key) is None
+
     def test_the_statements_run_on_a_raw_driver_cursor(self, repo, source, pg_conn):
         """The swap of a staged pgvector rebuild runs them on the store's own psycopg connection."""
         repo.upsert(source["id"], [DocumentRecord(doc_key="old.md")])
@@ -193,6 +207,57 @@ class TestReplace:
         finally:
             cursor.close()
         assert _keys(repo, source) == ["new.md"]
+
+
+def _stamp_mark(pg_conn, source):
+    return pg_conn.execute(
+        text("SELECT metadata -> 'documents_stamped' FROM sources WHERE id = CAST(:sid AS uuid)"),
+        {"sid": str(source["id"])},
+    ).scalar()
+
+
+@pytest.mark.unit
+class TestReplaceMarksTheSource:
+    """A whole catalog written with its index says how many of the index's chunks it leaves without identity."""
+
+    def test_an_index_without_legacy_chunks_is_marked_finished_keeping_the_rest_of_the_mark(
+        self, repo, source, pg_conn,
+    ):
+        from docsgpt.parser.document_stamp import STAMP_VERSION
+
+        SourcesRepository(pg_conn).mark_documents_writing(str(source["id"]))
+        repo.replace_for_source(source["id"], [DocumentRecord(doc_key="a.md")], legacy=0)
+        mark = _stamp_mark(pg_conn, source)
+        assert (mark["version"], mark["done"], mark["legacy"], mark["writing"]) == (STAMP_VERSION, True, 0, True)
+        assert mark["at"]
+        # The job's own clean end then leaves the finished mark, not nothing.
+        SourcesRepository(pg_conn).clear_documents_writing(str(source["id"]))
+        assert "writing" not in _stamp_mark(pg_conn, source)
+
+    def test_legacy_chunks_are_counted_and_leave_the_pass_its_visit(self, repo, source, pg_conn):
+        repo.replace_for_source(source["id"], [DocumentRecord(doc_key="a.md")], legacy=3)
+        assert _stamp_mark(pg_conn, source) == {"legacy": 3}
+        # A source the pass finished keeps its visit but no longer reads as complete.
+        SourcesRepository(pg_conn).set_metadata_key(
+            source["id"], "u", "documents_stamped", {"version": 2, "done": True, "legacy": 0, "at": "x"},
+        )
+        repo.replace_for_source(source["id"], [DocumentRecord(doc_key="a.md")], legacy=1)
+        assert _stamp_mark(pg_conn, source) == {"version": 2, "done": True, "legacy": 1, "at": "x"}
+
+    def test_the_mark_ends_a_repair_and_runs_on_a_raw_driver_cursor(self, repo, source, pg_conn):
+        SourcesRepository(pg_conn).request_documents_repair(str(source["id"]))
+        cursor = pg_conn.connection.dbapi_connection.cursor()
+        try:
+            for statement, params in replace_statements(source["id"], [DocumentRecord(doc_key="a.md")], legacy=0):
+                cursor.execute(statement, params)
+        finally:
+            cursor.close()
+        mark = _stamp_mark(pg_conn, source)
+        assert "repair" not in mark and (mark["done"], mark["legacy"]) == (True, 0)
+
+    def test_a_count_not_given_leaves_the_mark_alone(self, repo, source, pg_conn):
+        repo.replace_for_source(source["id"], [DocumentRecord(doc_key="a.md")])
+        assert _stamp_mark(pg_conn, source) is None
 
 
 @pytest.mark.unit

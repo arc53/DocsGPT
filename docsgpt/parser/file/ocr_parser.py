@@ -1306,6 +1306,8 @@ class NativeOcrPdfParser(BaseParser):
 
     ocr_enabled = True
     batch_ocr_pages = True
+    #: Its metadata now has the engine and the page layout: the parse cache reads a PDF again.
+    parse_version = 2
 
     def __init__(
         self,

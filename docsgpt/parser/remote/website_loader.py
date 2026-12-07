@@ -19,6 +19,7 @@ removed by hand survive a sync:
 
 import json
 import logging
+import posixpath
 import re
 import time
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Set, Tuple, Union
@@ -647,7 +648,9 @@ class WebsiteLoader(BaseRemote):
             pages past the limit. Each document's ``requested_urls`` lists
             the other addresses that led to its page (``note_requested_url``):
             entries or links that redirect to a page already loaded are
-            merged into its document instead of dropped.
+            merged into its document instead of dropped. A page that answered
+            ``304 Not Modified`` but must move (a host added or removed changes
+            the naming, ``_named_otherwise``) is fetched whole.
         """
         self.fetch_failed, self.incomplete_scopes, self.gone = {}, [], set()
         # Pages a page entry or a sitemap listed that answered ``304 Not Modified`` (D22). A crawl
@@ -740,6 +743,23 @@ class WebsiteLoader(BaseRemote):
         # several hosts get a folder each.
         # The pages kept unchanged count: naming them otherwise would move every other page.
         include_host = spans_multiple_hosts([d.extra_info["source"] for d in documents] + sorted(self.not_modified))
+        moved = self._named_otherwise(include_host)
+        if moved:
+            # A host added or removed moves every page in or out of a host folder: a page
+            # kept unchanged would stay where it is, so it is fetched whole to move too.
+            page_loader = WebLoader(keep_links=keep_links, budget=fetches)
+            docs = page_loader.load_data(moved)
+            self.not_modified.difference_update(moved)
+            self.fetch_failed.update(page_loader.fetch_failed)
+            self.gone.update(page_loader.gone)
+            for doc in docs:
+                doc.extra_info.setdefault("requested_urls", [])
+                key = page_key(doc.extra_info["source"])
+                if key in seen:
+                    merge_requested_urls(seen[key], doc)
+                    continue
+                seen[key] = doc
+                documents.append(doc)
         for doc in documents:
             doc.extra_info["file_path"] = url_to_virtual_path(doc.extra_info["source"], include_host)
         self.report = {
@@ -755,6 +775,29 @@ class WebsiteLoader(BaseRemote):
             path for doc_key, path in self.held_paths.items() if doc_key in self.not_modified and doc_key not in fetched
         }
         return dedupe_virtual_paths(documents, reserved)
+
+    def _named_otherwise(self, include_host: bool) -> List[str]:
+        """The pages kept unchanged (D22) indexed in the folder the other naming gives them, by key.
+
+        A page is named by its path while the source spans one host, under its
+        host's folder once it spans more (``url_to_virtual_path``). A path that
+        matches neither naming (an address spelled otherwise) is left where it is.
+
+        Args:
+            include_host: Whether the pages are named under their host now.
+        """
+        moved = []
+        for doc_key in sorted(self.not_modified):
+            held = self.held_paths.get(doc_key)
+            if not held:
+                continue
+            folder = posixpath.dirname(held)
+            if (
+                folder == posixpath.dirname(url_to_virtual_path(doc_key, not include_host))
+                and folder != posixpath.dirname(url_to_virtual_path(doc_key, include_host))
+            ):
+                moved.append(doc_key)
+        return moved
 
     def _page_count(self, loaded: Mapping[str, Any]) -> int:
         """The pages the load holds so far: those it fetched and those kept unchanged (D22), each once.

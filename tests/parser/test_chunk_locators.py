@@ -237,10 +237,14 @@ class TestLayoutsFromText:
             "## Alpha\n\n| name | qty |\n| --- | --- |\n| apple | 1 |\n| pear | 2 |\n\n"
             "## Beta\n\n| k | v |\n| --- | --- |\n| x | 1 |\n"
         )
-        spans = markdown_table_row_spans(text)
+        sources = [
+            ("Alpha", iter([(1, ["name", "qty"]), (2, ["apple", 1.0]), (3, ["pear", 2.0])])),
+            ("Beta", iter([(4, ["k", "v"]), (5, ["x", 1.0])])),
+        ]
+        spans = markdown_table_row_spans(text, sources)
 
         assert [value for _, _, value in spans] == [
-            ["Alpha", 1], ["Alpha", 2], ["Alpha", 3], ["Beta", 1], ["Beta", 2],
+            ["Alpha", 1], ["Alpha", 2], ["Alpha", 3], ["Beta", 4], ["Beta", 5],
         ]
         assert text[spans[2][0]:spans[2][1]] == "| pear | 2 |"
         layout = Layout(spans=layout_from_metadata({"rows": spans}))
@@ -249,7 +253,8 @@ class TestLayoutsFromText:
         assert layout.loc(spans[0][0], spans[3][1]) is None
 
     def test_a_csv_has_rows_and_no_sheet(self):
-        spans = markdown_table_row_spans("| a | b |\n| --- | --- |\n| 1 | 2 |\n", sheets=False)
+        source = [(None, iter([(1, ["a", "b"]), (2, ["1", "2"])]))]
+        spans = markdown_table_row_spans("| a | b |\n| --- | --- |\n| 1 | 2 |\n", source, sheets=False)
         layout = Layout(spans=layout_from_metadata({"rows": spans}))
         assert layout.loc(0, 100) == {"row_start": 1, "row_end": 2}
 

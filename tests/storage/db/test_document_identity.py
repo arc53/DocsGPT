@@ -1,5 +1,6 @@
 """The document-identity contract: derived ids, a key per origin, the fields every chunk carries."""
 
+import datetime
 import uuid
 from types import SimpleNamespace
 
@@ -192,6 +193,28 @@ class TestRecordsFromChunks:
 
 
 @pytest.mark.unit
+class TestLegacyChunkCount:
+    """How many chunks of an index written whole carry no document identity (its stamp mark's ``legacy``)."""
+
+    def test_chunks_without_identity_are_counted_and_hand_added_or_empty_ones_are_not(self):
+        a = ident.stamp_chunk_metadata({}, SOURCE, "a.md", path="a.md", filename="a.md", title="A")
+        manual = {ident.CHUNK_ORIGIN_FIELD: ident.MANUAL_ORIGIN}
+        chunks = [
+            _chunk("stamped", **a),
+            _chunk("carried from the old index", source="old.md"),
+            {"text": "no key", "metadata": {"doc_id": a["doc_id"]}},
+            _chunk("added by hand", **manual),
+            _chunk("  ", source="dropped.md"),
+        ]
+        assert ident.legacy_chunk_count(chunks) == 2
+
+    def test_an_index_of_stamped_chunks_has_none(self):
+        a = ident.stamp_chunk_metadata({}, SOURCE, "a.md", path="a.md", filename="a.md", title="A")
+        assert ident.legacy_chunk_count([_chunk("one", **a), {"text": "two", "metadata": a}]) == 0
+        assert ident.legacy_chunk_count([]) == 0
+
+
+@pytest.mark.unit
 class TestDocumentFacts:
     """M04: a loader's upstream facts, one shape, on the chunks and on the row."""
 
@@ -234,6 +257,17 @@ class TestDocumentFacts:
 
     def test_a_boolean_or_an_out_of_range_number_is_no_date(self):
         assert ident.document_facts(origin_modified_at=True, origin_created_at=10 ** 20) == {}
+
+    @pytest.mark.parametrize("value", [
+        # .NET's DateTime.MinValue with a positive offset, and its far end with a negative one:
+        # both parse, but neither has a UTC time a datetime can hold.
+        "0001-01-01T00:00:00+01:00",
+        "9999-12-31T23:30:00-05:00",
+        datetime.datetime(1, 1, 1, tzinfo=datetime.timezone(datetime.timedelta(hours=1))),
+    ])
+    def test_a_date_out_of_range_in_utc_is_no_date(self, value):
+        assert ident.upstream_time(value) is None
+        assert ident.document_facts(origin_modified_at=value) == {}
 
     def test_a_record_takes_the_facts_from_its_first_chunk(self):
         meta = ident.stamp_chunk_metadata({}, SOURCE, "a.md", path="a.md", filename="a.md", title="A")

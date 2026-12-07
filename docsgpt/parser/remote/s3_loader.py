@@ -491,7 +491,10 @@ class S3Loader(BaseRemote):
             self.ocr_refused[key] = refused.reason
             return None
         except Exception as e:
-            print(f"Error processing document {key}: {e}")
+            # A parser timeout or crash: the object is there, so a sync keeps
+            # what it has indexed of it and reads it again next time (D1).
+            logger.warning(f"Could not parse object {key}: {e}")
+            self.fetch_failed[key] = f"Could not parse the file: {str(e) or type(e).__name__}"[:300]
             return None
         finally:
             if os.path.exists(tmp_path):
@@ -616,6 +619,9 @@ class S3Loader(BaseRemote):
         Replacing an object's metadata in place keeps its bytes and ETag but
         moves its ``LastModified``: it is read again, so its facts are. A
         record kept before the time was a validator compares the ETag alone.
+        The times are compared at whole seconds: the kept one is ``GetObject``'s
+        ``Last-Modified`` header, which has none, and some stores (MinIO) list
+        milliseconds.
         """
         held = self.previous_validators(s3_key(bucket, key))
         listed = self.listed.get(key, {})
@@ -624,7 +630,10 @@ class S3Loader(BaseRemote):
             return False
         held_time = upstream_time(held.get("origin_modified_at"))
         listed_time = upstream_time(listed.get("LastModified"))
-        return held_time is None or listed_time is None or held_time == listed_time
+        return (
+            held_time is None or listed_time is None
+            or held_time.replace(microsecond=0) == listed_time.replace(microsecond=0)
+        )
 
     def sync_fingerprint(self, inputs: Any) -> Optional[str]:
         """A hash of the bucket listing under the prefix: every object's key, ETag, size and time (D22).

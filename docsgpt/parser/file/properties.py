@@ -80,17 +80,34 @@ def _clean(found: Dict[str, Optional[str]]) -> Dict[str, str]:
     return {key: value for key, value in found.items() if value}
 
 
+#: Values python-docx, python-pptx and openpyxl write into every file they make
+#: unless the program sets its own (their default templates and core-properties
+#: parts): the library's name as author, a fixed template date, a stock title.
+#: Such a value says nothing about the document, so it is left out.
+_GENERATOR_PLACEHOLDERS = {
+    "title": frozenset({"Word Document", "PowerPoint Presentation"}),
+    "author": frozenset({"python-docx", "openpyxl"}),
+    "created": frozenset({
+        "2013-12-23T23:15:00+00:00", "2013-01-27T09:14:16+00:00",
+    }),
+    "modified": frozenset({
+        "2013-12-23T23:15:00+00:00", "2013-01-27T09:15:58+00:00",
+    }),
+}
+
+
 def _ooxml(archive: zipfile.ZipFile) -> Dict[str, str]:
     raw = _read_part(archive, "docProps/core.xml")
     if raw is None:
         return {}
     root = ET.fromstring(raw)
-    return _clean({
+    found = _clean({
         "title": _text(root.find(f"{_DC}title")),
         "author": _text(root.find(f"{_DC}creator")),
         "created": _iso(_text(root.find(f"{_DCTERMS}created"))),
         "modified": _iso(_text(root.find(f"{_DCTERMS}modified"))),
     })
+    return {key: value for key, value in found.items() if value not in _GENERATOR_PLACEHOLDERS[key]}
 
 
 def _odf(archive: zipfile.ZipFile) -> Dict[str, str]:

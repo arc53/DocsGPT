@@ -45,9 +45,9 @@
 The one migration of the document-identity work: later tables of that work
 are added to this revision rather than to a new one.
 
-Idempotent both ways; downgrade drops the catalog, ``graph_assertions``, the
-graph FKs (the graph tables themselves stay), the wiki history and the pages'
-new columns.
+Idempotent both ways; downgrade drops the catalog with the stamp pass's
+mark on each source, ``graph_assertions``, the graph FKs (the graph tables
+themselves stay), the wiki history and the pages' new columns.
 
 Revision ID: 0073_document_identity
 Revises: 0072_source_record
@@ -74,8 +74,20 @@ def _add_constraint(table: str, name: str, definition: str) -> None:
     )
 
 
+# The stamp pass's mark (``sources.metadata.documents_stamped``) vouches for the catalog's rows: it goes
+# with them, so a catalog made again reads as unfinished until the pass has visited each source.
+_CLEAR_STAMP_MARK = (
+    "UPDATE sources SET metadata = metadata - 'documents_stamped' "
+    "WHERE jsonb_typeof(metadata) = 'object' AND metadata ? 'documents_stamped'"
+)
+
+
 def _upgrade_source_documents() -> None:
     """Create ``source_documents`` with its checks, its source FK and the ``updated_at`` trigger."""
+    # A mark left by a downgrade that predates clearing it (see ``downgrade``).
+    op.execute(
+        f"DO $$ BEGIN IF to_regclass('source_documents') IS NULL THEN {_CLEAR_STAMP_MARK}; END IF; END $$"
+    )
     op.execute(
         """
         CREATE TABLE IF NOT EXISTS source_documents (
@@ -106,14 +118,20 @@ def _upgrade_source_documents() -> None:
         """
     )
     checks = {
-        # One row per document of a source; also the index of a source's rows.
-        "source_documents_source_key": "UNIQUE (source_id, doc_key)",
         "source_documents_key_chk": "CHECK (doc_key <> '')",
         "source_documents_custom_chk": "CHECK (jsonb_typeof(custom) = 'object')",
         "source_documents_failures_chk": "CHECK (fetch_failures >= 0)",
     }
     for name, definition in checks.items():
         _add_constraint("source_documents", name, definition)
+    # One row per document of a source; also the index of a source's rows. Over a hash of the key: a key
+    # itself can pass a btree entry's 2,704 bytes (a long upload path), and one such key would fail the
+    # whole write. A database migrated before kept the plain UNIQUE (source_id, doc_key); it is replaced.
+    op.execute("ALTER TABLE source_documents DROP CONSTRAINT IF EXISTS source_documents_source_key")
+    op.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS source_documents_source_key_idx "
+        "ON source_documents (source_id, md5(doc_key))"
+    )
     op.execute("DROP TRIGGER IF EXISTS source_documents_set_updated_at ON source_documents")
     op.execute(
         "CREATE TRIGGER source_documents_set_updated_at BEFORE UPDATE ON source_documents "
@@ -211,6 +229,11 @@ def _upgrade_wiki_revisions() -> None:
     op.execute(
         "CREATE INDEX IF NOT EXISTS wiki_page_revisions_source_path_idx ON wiki_page_revisions (source_id, path)"
     )
+    # An agent delete sets its revisions' agent_id to NULL, found through this instead of a scan.
+    op.execute(
+        "CREATE INDEX IF NOT EXISTS wiki_page_revisions_agent_idx ON wiki_page_revisions (agent_id) "
+        "WHERE agent_id IS NOT NULL"
+    )
     # Each page's state now is its first revision, so the first edit after this can be undone.
     op.execute(
         f"""
@@ -236,15 +259,26 @@ def _downgrade_wiki_revisions() -> None:
     op.execute("ALTER TABLE wiki_pages DROP COLUMN IF EXISTS created_by")
 
 
+def _upgrade_message_attachments_index() -> None:
+    """Index the messages that carry attachments by them, for an attachment's first conversation (M04)."""
+    op.execute(
+        "CREATE INDEX IF NOT EXISTS conversation_messages_attachments_idx ON conversation_messages "
+        "USING gin (attachments) WHERE attachments <> '{}'"
+    )
+
+
 def upgrade() -> None:
     """Create the document catalog, then the graph's evidence and source FKs, then the wiki history."""
     _upgrade_source_documents()
     _upgrade_graph_evidence()
     _upgrade_wiki_revisions()
+    _upgrade_message_attachments_index()
 
 
 def downgrade() -> None:
     """Undo the wiki history and the graph evidence, then drop the document catalog and its trigger."""
+    op.execute("DROP INDEX IF EXISTS conversation_messages_attachments_idx")
     _downgrade_wiki_revisions()
     _downgrade_graph_evidence()
     op.execute("DROP TABLE IF EXISTS source_documents")
+    op.execute(_CLEAR_STAMP_MARK)

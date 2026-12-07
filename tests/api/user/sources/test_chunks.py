@@ -18,9 +18,10 @@ def _patch_db(conn):
     def _yield():
         yield conn
 
+    # Writes too: an add writes the source's mark before its chunk, and stops when it can't.
     with patch(
         "docsgpt.api.user.sources.chunks.db_readonly", _yield
-    ):
+    ), patch("docsgpt.api.user.sources.chunks.db_session", _yield):
         yield
 
 
@@ -1198,13 +1199,16 @@ class TestAddChunk:
             "guide/setup.md", "guide/setup.md", "setup.md", "https://x/s",
         )
         assert (meta["title"], meta["source"]) == ("My note", "guide/setup.md")
-        # The source now knows it holds chunks added by hand.
-        assert SourcesRepository(pg_conn).get(str(src["id"]), user)["metadata"]["manual_chunks"] is True
+        # The source now knows it holds chunks added by hand, and what the file tree needs of this one.
+        assert SourcesRepository(pg_conn).get(str(src["id"]), user)["metadata"]["manual_chunks"] == [
+            {"path": "guide/setup.md", "source": "guide/setup.md", "tokens": meta["token_count"]},
+        ]
 
     def test_a_chunk_added_after_a_removal_cleared_the_mark_marks_the_source_again(self, app, pg_conn):
         """The mark read before the edit lock may be stale: a removal can clear it before the add takes the lock."""
         from docsgpt.api.user.sources.chunks import AddChunk
         from docsgpt.storage.db.repositories.sources import SourcesRepository
+        from docsgpt.utils import num_tokens_from_string
 
         user = "u-add-mark-race"
         src = _seed_source(pg_conn, user=user)
@@ -1231,7 +1235,9 @@ class TestAddChunk:
             response = AddChunk().post()
 
         assert response.status_code == 201
-        assert repo.get(str(src["id"]), user)["metadata"].get("manual_chunks") is True
+        assert repo.get(str(src["id"]), user)["metadata"].get("manual_chunks") == [
+            {"tokens": num_tokens_from_string("by hand")},
+        ]
 
     def test_a_removal_clears_the_mark_while_it_holds_the_edit_lock(self, app, pg_conn):
         """Cleared after the lock, the mark could drop a chunk an add stored in between."""
@@ -1244,7 +1250,7 @@ class TestAddChunk:
         repo.set_metadata_key(str(src["id"]), user, "manual_chunks", True)
         store = MagicMock()
         store.get_chunks.return_value = [{"doc_id": "m1", "text": "x", "metadata": {"chunk_origin": "manual"}}]
-        store.delete_chunk.return_value = True
+        store.delete_chunks.return_value = 1
         held = {"now": False, "at_clear": None}
 
         @contextmanager
@@ -2600,8 +2606,27 @@ class TestManualChunkCounts:
     @pytest.mark.parametrize("stored, expected", [(41, 41), ("12", 12), ("12.0", 12), (12.6, 12)])
     def test_a_stored_numeric_token_count_is_used_whatever_its_spelling(self, stored, expected):
         """A store can hand ``token_count`` back as text; ``"12.0"`` passes the check, so it must convert too."""
-        from docsgpt.api.user.sources.chunks import manual_chunk_counts
+        from docsgpt.api.user.sources.chunks import manual_chunk_counts, manual_chunk_entries
 
         chunk = {"text": "hand", "metadata": {"chunk_origin": "manual", "source": "gone.md", "token_count": stored}}
 
-        assert manual_chunk_counts([chunk], {}) == {"total": 1, "unattached": 1, "unattached_tokens": expected}
+        entries = manual_chunk_entries([chunk])
+        assert manual_chunk_counts(entries, {}) == {"total": 1, "unattached": 1, "unattached_tokens": expected}
+
+    def test_a_chunk_without_a_token_count_is_counted_from_its_text(self):
+        """A hand-added chunk stored before counts were kept still adds its tokens to the group."""
+        from docsgpt.api.user.sources.chunks import manual_chunk_counts, manual_chunk_entries
+
+        chunk = {"text": "three short words", "metadata": {"chunk_origin": "manual", "source": "gone.md"}}
+
+        entries = manual_chunk_entries([chunk])
+        assert entries[0]["tokens"] > 0
+        assert manual_chunk_counts(entries, {})["unattached_tokens"] == entries[0]["tokens"]
+
+    def test_an_entry_from_an_older_mark_without_tokens_still_counts(self):
+        """A mark written before entries held tokens counts its chunks, with no tokens for them."""
+        from docsgpt.api.user.sources.chunks import manual_chunk_counts
+
+        assert manual_chunk_counts([{"source": "gone.md"}, {"source": "kept.md"}], {"kept.md": {"type": "text/markdown"}}) == {
+            "total": 2, "unattached": 1, "unattached_tokens": 0,
+        }

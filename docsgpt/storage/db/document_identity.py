@@ -25,6 +25,7 @@ Everything here is pure: no database, no storage.
 from __future__ import annotations
 
 import datetime
+import math
 import unicodedata
 import uuid
 from dataclasses import dataclass
@@ -276,6 +277,40 @@ def is_manual_chunk(metadata: Any) -> bool:
     return isinstance(metadata, Mapping) and metadata.get(CHUNK_ORIGIN_FIELD) == MANUAL_ORIGIN
 
 
+#: The chunk metadata fields that name the tree file a chunk belongs to (``path`` is the document's, D23).
+_FILE_FIELDS = ("path", "source", "file_path")
+
+
+def _keyed_by_title(metadata: Mapping) -> bool:
+    """Whether the tree can only know a chunk by its title: a remote ingest's, with no ``file_path`` or ``key``."""
+    source = metadata.get("source") or ""
+    return isinstance(source, str) and "://" in source and not metadata.get("file_path") and not metadata.get("key")
+
+
+def manual_chunk_entry(metadata: Mapping) -> Dict[str, Any]:
+    """What the file tree needs of a chunk added by hand to tell whether its file is still there.
+
+    One entry of a source's ``metadata.manual_chunks``: the file fields the
+    chunk has, its title when the tree can only know it by that, and its
+    ``tokens`` when its ``token_count`` is usable, for the "Added by hand"
+    group's tokens. The file tree (``chunks._attached``) answers the same for
+    the entry as for the chunk.
+    """
+    entry: Dict[str, Any] = {
+        name: metadata[name] for name in _FILE_FIELDS if isinstance(metadata.get(name), str) and metadata[name]
+    }
+    if _keyed_by_title(metadata) and isinstance(metadata.get("title"), str):
+        entry["title"] = metadata["title"]
+    try:
+        # Through float: a store may hand the count back as text such as "12.0".
+        tokens = float(metadata.get("token_count"))
+    except (TypeError, ValueError):
+        tokens = 0.0
+    if math.isfinite(tokens) and tokens > 0:
+        entry["tokens"] = int(tokens)
+    return entry
+
+
 def is_stale(failures: Any) -> bool:
     """Whether a document whose fetch failed ``failures`` syncs in a row is shown as stale (D1)."""
     return isinstance(failures, int) and failures >= STALE_AFTER_FAILURES
@@ -297,7 +332,9 @@ def upstream_time(value: Any) -> Optional[datetime.datetime]:
     and seconds since the epoch.
 
     Returns:
-        The time, or ``None`` for anything else (a boolean, an unreadable string).
+        The time, or ``None`` for anything else (a boolean, an unreadable
+        string, a date with no UTC time a datetime can hold, such as
+        ``0001-01-01T00:00:00+01:00``).
     """
     from email.utils import parsedate_to_datetime
 
@@ -322,7 +359,10 @@ def upstream_time(value: Any) -> Optional[datetime.datetime]:
         return None
     if when.tzinfo is None:
         when = when.replace(tzinfo=datetime.timezone.utc)
-    return when.astimezone(datetime.timezone.utc)
+    try:
+        return when.astimezone(datetime.timezone.utc)
+    except OverflowError:
+        return None
 
 
 def _clean_origin(value: Any) -> Any:
@@ -400,10 +440,24 @@ def document_facts(
 
 
 def _facts_of(metadata: Mapping[str, Any]) -> Dict[str, Any]:
-    """The catalog columns of the facts a chunk carries (:func:`document_facts`); a fact it lacks is ``None``."""
+    """The catalog columns of the facts a chunk carries (:func:`document_facts`); a fact it lacks is ``None``.
+
+    A chunk with no readable origin date of its own (one an older loader
+    wrote) is dated by the first readable date that loader stored, in the
+    column it stands for (``labels.LEGACY_DATE_KEYS``): the order the date
+    label reads them, so a date filter on the row matches what the label shows.
+    """
+    from docsgpt.retriever.labels import LEGACY_DATE_KEYS
+
     facts: Dict[str, Any] = {name: _clean_text(metadata.get(name)) for name in FACT_FIELDS if name not in _DATE_FIELDS}
     for name in _DATE_FIELDS:
         facts[name] = upstream_time(metadata.get(name)) if isinstance(metadata.get(name), str) else None
+    if facts["origin_created_at"] is None and facts["origin_modified_at"] is None:
+        for key, column in LEGACY_DATE_KEYS:
+            when = upstream_time(metadata.get(key)) if isinstance(metadata.get(key), str) else None
+            if when is not None:
+                facts[column] = when
+                break
     return facts
 
 
@@ -496,3 +550,25 @@ def records_from_chunks(
             **facts,
         )
     return list(records.values())
+
+
+def legacy_chunk_count(chunks: Iterable[Any]) -> int:
+    """How many of an index's chunks carry no document identity: what its catalog rows can't name.
+
+    A chunk added by hand doesn't count (it never matches a path or date
+    filter), nor does one without text (the index never holds it).
+
+    Args:
+        chunks: Every chunk of an index written whole, as embedded or carried into it.
+
+    Returns:
+        The count, for the stamp mark's ``legacy``.
+    """
+    count = 0
+    for chunk in chunks:
+        text, metadata = _text_and_metadata(chunk)
+        if not text.strip() or is_manual_chunk(metadata):
+            continue
+        if not (metadata.get("doc_id") and isinstance(metadata.get("doc_key"), str)):
+            count += 1
+    return count

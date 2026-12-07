@@ -43,6 +43,11 @@ MANIFEST_FORMAT = 1
 MAX_TRANSIENT_ATTEMPTS = 3
 #: Failed files kept on a source; a selection with more keeps the first ones and counts the rest.
 MAX_FAILED_FILES = 1000
+#: The ``kind`` of ``sources.remote_files`` while a rebuild in place runs: not
+#: a manifest, but the chunks it carries (``{"paths": {path: [chunk, ...]},
+#: "manual": [chunk, ...]}``), kept until its index is stored. The chunk API
+#: takes a chunk added by hand out of it when it removes, edits or deletes one.
+REBUILD_CARRY_KIND = "rebuild_carry"
 
 TRANSIENT = "transient"
 PERMANENT = "permanent"
@@ -1146,7 +1151,10 @@ def carried_chunks(
 
     Returns:
         ``({path: [chunk, ...]}, [manual chunk, ...])``: the chunks at
-        ``paths`` (manual ones left out), and every chunk added by hand (D23).
+        ``paths`` (manual ones left out), and every chunk added by hand (D23),
+        each once: a copy of a chunk already listed (:func:`chunk_identity`;
+        a Qdrant promote that could not delete the old points leaves two) is
+        left out, so the rebuild stores one.
 
     Raises:
         NotImplementedError: The store cannot list its chunks.
@@ -1155,8 +1163,14 @@ def carried_chunks(
     wanted = set(paths)
     by_path: Dict[str, List[Any]] = {}
     manual: List[Any] = []
+    seen: Set[str] = set()
     for chunk in _list_chunks(store):
         metadata = _metadata_of(chunk)
+        if is_manual_chunk(metadata) or (wanted and key(metadata) in wanted):
+            identity = chunk_identity(chunk)
+            if identity in seen:
+                continue
+            seen.add(identity)
         if is_manual_chunk(metadata):
             manual.append(chunk)
         elif wanted:
@@ -1164,6 +1178,16 @@ def carried_chunks(
             if path in wanted:
                 by_path.setdefault(path, []).append(chunk)
     return by_path, manual
+
+
+def chunk_identity(chunk: Any) -> str:
+    """What makes a stored chunk itself, whatever id the store gave it: its text and metadata, less ``source_id``.
+
+    Two chunks with the same identity are copies of one chunk (a rebuild that
+    stored it twice), never two chunks a reader could tell apart.
+    """
+    metadata = {k: v for k, v in (_metadata_of(chunk) or {}).items() if k != "source_id"}
+    return json.dumps([_chunk_text(chunk), metadata], sort_keys=True, default=str)
 
 
 def manual_chunks(store: Any) -> List[Any]:

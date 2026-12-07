@@ -727,10 +727,16 @@ source_documents_table = Table(
     Column("fetch_failing_since", DateTime(timezone=True)),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
-    UniqueConstraint("source_id", "doc_key", name="source_documents_source_key"),
     CheckConstraint("doc_key <> ''", name="source_documents_key_chk"),
     CheckConstraint("jsonb_typeof(custom) = 'object'", name="source_documents_custom_chk"),
     CheckConstraint("fetch_failures >= 0", name="source_documents_failures_chk"),
+)
+# One row per document of a source, over a hash of the key: a key can pass a btree entry's size.
+Index(
+    "source_documents_source_key_idx",
+    source_documents_table.c.source_id,
+    func.md5(source_documents_table.c.doc_key),
+    unique=True,
 )
 
 # Identity row, one per logical artifact. The stable ``id`` is the handle passed
@@ -888,6 +894,11 @@ wiki_page_revisions_table = Table(
 )
 
 Index("wiki_page_revisions_source_path_idx", wiki_page_revisions_table.c.source_id, wiki_page_revisions_table.c.path)
+Index(
+    "wiki_page_revisions_agent_idx",
+    wiki_page_revisions_table.c.agent_id,
+    postgresql_where=wiki_page_revisions_table.c.agent_id.isnot(None),
+)
 
 Index(
     "wiki_pages_source_path_prefix_idx",
@@ -1084,6 +1095,13 @@ conversation_messages_table = Table(
     Column("status", Text, nullable=False, server_default="complete"),
     Column("request_id", Text),
     UniqueConstraint("conversation_id", "position", name="conversation_messages_conv_pos_uidx"),
+)
+# The messages that carry attachments, by them (0073): an attachment's first conversation.
+Index(
+    "conversation_messages_attachments_idx",
+    conversation_messages_table.c.attachments,
+    postgresql_using="gin",
+    postgresql_where=text("attachments <> '{}'"),
 )
 
 # Per-yield journal of chat-stream events, used by the snapshot+tail

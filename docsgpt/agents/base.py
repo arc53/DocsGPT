@@ -2139,19 +2139,25 @@ class BaseAgent(ABC):
         too, in the same batch: a blocked name is dropped from the document,
         which itself stays unless its text is blocked. The client never sees
         the name (``client_sources``), so dropping it changes only the prompt.
-        The document's title and author come from upstream (a page's
-        ``<meta>``, a post's author) and reach the prompt too (D27), so they
-        are scored in the same batch: a blocked one is listed under
+        The document's title, author and location come from upstream (a page's
+        ``<meta>``, a post's author, the headings above a chunk) and reach the
+        prompt too (D27), so they are scored in the same batch: a blocked one is listed under
         ``prompt_withheld`` and left out of the prompt, while the client keeps
-        it (the key itself is prompt-only).
+        it (the key itself is prompt-only). The graph relationships shown
+        beside a chunk (``graph_relations``, prompt-only) are read out of
+        documents too, and on a graph built before assertions a description
+        is the edge's own, from any chunk: each is scored as the line the
+        model would read, in the same batch, and a blocked one is dropped
+        while the chunk and its other relationships stay.
 
         Args:
             docs: Retrieved documents.
 
         Returns:
-            The documents, the withheld ones replaced and the blocked names dropped.
+            The documents, the withheld ones replaced and the blocked names and relationships dropped.
         """
         from docsgpt.retriever.base import one_line
+        from docsgpt.retriever.graph_relations import GRAPH_RELATIONS_KEY, format_graph_relation
         from docsgpt.retriever.labels import WITHHELD_FIELDS_KEY, screened_values
 
         engine = self.guardrails
@@ -2165,6 +2171,13 @@ class BaseAgent(ABC):
 
         def field_key(value: str) -> tuple:
             return (Stage.RETRIEVAL, "field", value)
+
+        def relation_lines(doc: Dict) -> List[tuple]:
+            # ``(relation, the line the prompt shows)`` for each relationship beside a document that keeps its text.
+            relations = doc.get(GRAPH_RELATIONS_KEY)
+            if doc.get("withheld") or not isinstance(relations, list):
+                return []
+            return [(relation, format_graph_relation(relation)) for relation in relations]
 
         first: Dict[tuple, Dict] = {}
         names: Dict[str, str] = {}
@@ -2185,6 +2198,9 @@ class BaseAgent(ABC):
                 names.setdefault(str(doc.get("source_id") or ""), name)
             for _field, value in screened_values(doc):
                 fields.setdefault(field_key(value), (field_key(value), value, _chunk_ref(doc), None))
+            for _relation, line in relation_lines(doc):
+                if line:
+                    fields.setdefault(field_key(line), (field_key(line), line, _chunk_ref(doc), None))
         todo = list(first.values())
         hints = (_retrieval_hints(todo) if todo else None) or [None] * len(todo)
         self._score_retrieval_items(
@@ -2239,6 +2255,15 @@ class BaseAgent(ABC):
                 )
                 if blocked:
                     doc = {**doc, WITHHELD_FIELDS_KEY: blocked}
+                lines = relation_lines(doc)
+                kept = [
+                    relation for relation, line in lines
+                    if not ((verdict := cache.get(field_key(line))) is not None and verdict.blocked)
+                ]
+                if len(kept) < len(lines):
+                    doc = {**doc, GRAPH_RELATIONS_KEY: kept}
+                    if not kept:
+                        doc.pop(GRAPH_RELATIONS_KEY)
             screened.append(doc)
         return screened
 
@@ -2408,7 +2433,7 @@ class BaseAgent(ABC):
         tools numbered them, so the n-th source is the one the model cited as
         ``[n]`` even when the graph tool ran before internal search.
         """
-        from docsgpt.agents.citations import citation_key
+        from docsgpt.agents.citations import citation_key, same_citation
 
         executor = getattr(self, "tool_executor", None)
         registry = getattr(executor, "citation_registry", None)
@@ -2419,11 +2444,11 @@ class BaseAgent(ABC):
             return
 
         merged = list(self.retrieved_docs or [])
-        seen = {citation_key(d) for d in merged}
+        seen = [citation_key(d) for d in merged]
         for doc in tool_docs:
             k = citation_key(doc)
-            if k not in seen:
-                seen.add(k)
+            if not any(same_citation(k, other) for other in seen):
+                seen.append(k)
                 merged.append(doc)
         self.retrieved_docs = merged
 

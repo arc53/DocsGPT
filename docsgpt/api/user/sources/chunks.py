@@ -16,8 +16,16 @@ from docsgpt.api.user.utils import error_response
 from docsgpt.core.settings import settings
 from docsgpt.guardrails import injection_scoring
 from docsgpt.guardrails.checks.model_injection import FLAG_THRESHOLD, THRESHOLD
+from docsgpt.parser import incremental
 from docsgpt.retriever.labels import DATE_KEYS, author_of, chunk_key, document_id_of, location_of, origin_date
-from docsgpt.storage.db.document_identity import CHUNK_ORIGIN_FIELD, MANUAL_ORIGIN, is_manual_chunk
+from docsgpt.storage.db.document_identity import (
+    _FILE_FIELDS,
+    CHUNK_ORIGIN_FIELD,
+    MANUAL_ORIGIN,
+    _keyed_by_title,
+    is_manual_chunk,
+    manual_chunk_entry,
+)
 from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
 from docsgpt.storage.db.repositories.sources import AllowlistFull, SourcesRepository
 from docsgpt.storage.db.session import db_readonly, db_session
@@ -161,18 +169,48 @@ def _manual_chunk_metadata(source_id: str, metadata: dict) -> dict:
     return meta
 
 
-def _note_manual_chunks(doc: dict) -> None:
-    """Mark the source as holding chunks added by hand (``metadata.manual_chunks``); best effort.
+def _note_manual_chunks(doc: dict, metadata: dict) -> None:
+    """Add a chunk added by hand to the source's ``metadata.manual_chunks``, before the chunk is stored.
 
-    Called holding the source's edit lock, and written every time: the row
-    the caller read before taking the lock may show a mark that a removal
-    cleared since.
+    A full rebuild reads the index for chunks added by hand only when the
+    mark is set, so a chunk stored without it would be lost at the next one:
+    the mark goes first, and a mark that can't be written stops the add.
+    Called holding the source's edit lock, and appended in the database, not
+    from the row the caller read before taking the lock: a removal may have
+    cleared the mark since.
+
+    Args:
+        doc: The source row.
+        metadata: The chunk's metadata, as it will be stored.
+
+    Raises:
+        Exception: The mark was not written (the database failed, or the row is gone).
+    """
+    with db_session() as conn:
+        if not SourcesRepository(conn).add_manual_chunk_entry(
+            str(doc["id"]), doc.get("user_id"), manual_chunk_entry(metadata),
+        ):
+            raise RuntimeError(f"Source {doc.get('id')} is gone: no chunk added by hand can be marked on it")
+
+
+def _unnote_manual_chunk(doc: dict, store: Any) -> None:
+    """Rewrite the mark from the index after a chunk noted by ``_note_manual_chunks`` failed to store; best effort.
+
+    From a listing that raises when it fails: a lenient one reads a failure
+    as "no chunks", and clearing the mark wrongly would lose them at the next
+    rebuild. When the index can't be listed the extra entry stays: the tree
+    counts one chunk too many until the next rebuild or delete writes the mark.
+
+    Args:
+        doc: The source row.
+        store: The source's vector store.
     """
     try:
-        with db_session() as conn:
-            SourcesRepository(conn).set_metadata_key(str(doc["id"]), doc.get("user_id"), "manual_chunks", True)
-    except Exception as err:  # noqa: BLE001 - the chunk is added; the tree just won't look for orphans yet
-        current_app.logger.warning(f"Could not mark source {doc.get('id')} as holding manual chunks: {err}")
+        entries = manual_chunk_entries(incremental.manual_chunks(store))
+    except Exception as err:  # noqa: BLE001 - the add answers its own error
+        current_app.logger.warning(f"Could not list source {doc.get('id')} to tidy its manual-chunks mark: {err}")
+        return
+    write_manual_mark(doc, entries)
 
 
 def tree_file_paths(structure: Any, prefix: str = "") -> set:
@@ -187,16 +225,6 @@ def tree_file_paths(structure: Any, prefix: str = "") -> set:
         elif isinstance(node, dict):
             paths |= tree_file_paths(node, path)
     return paths
-
-
-#: The chunk metadata fields that name the tree file a chunk belongs to (``path`` is the document's, D23).
-_FILE_FIELDS = ("path", "source", "file_path")
-
-
-def _keyed_by_title(metadata: dict) -> bool:
-    """Whether the tree can only know a chunk by its title: a remote ingest's, with no ``file_path`` or ``key``."""
-    source = metadata.get("source") or ""
-    return isinstance(source, str) and "://" in source and not metadata.get("file_path") and not metadata.get("key")
 
 
 def _attached(metadata: dict, tree_paths: set) -> bool:
@@ -234,15 +262,25 @@ def _chunk_tokens(chunk: dict) -> int:
     return num_tokens_from_string(chunk.get("text") or "")
 
 
-def manual_chunk_counts(chunks: List[dict], structure: Any) -> Dict[str, int]:
+def manual_chunk_entries(chunks: List[dict]) -> List[dict]:
+    """The ``manual_chunks`` entries of a listing: one per chunk added by hand, in listing order."""
+    return [
+        manual_chunk_entry({**(chunk.get("metadata") or {}), "token_count": _chunk_tokens(chunk)})
+        for chunk in chunks
+        if is_manual_chunk(chunk.get("metadata"))
+    ]
+
+
+def manual_chunk_counts(entries: List[Any], structure: Any) -> Dict[str, int]:
     """How many chunks were added by hand, how many of them have no file in the tree, and those ones' tokens (D23).
 
-    The file tree's "Added by hand" group shows the unattached count and
-    tokens; the re-ingest prompt says how many chunks its "Also remove
-    chunks added by hand" would delete.
+    Read from the source's ``manual_chunks`` mark, not its index. The file
+    tree's "Added by hand" group shows the unattached count and tokens; the
+    re-ingest prompt says how many chunks its "Also remove chunks added by
+    hand" would delete.
 
     Args:
-        chunks: Every chunk of the source, from one listing of its store.
+        entries: The mark's entries (``manual_chunk_entry``).
         structure: The source's ``directory_structure``.
 
     Returns:
@@ -250,52 +288,129 @@ def manual_chunk_counts(chunks: List[dict], structure: Any) -> Dict[str, int]:
     """
     tree_paths = tree_file_paths(structure)
     total = unattached = tokens = 0
-    for chunk in chunks:
-        metadata = chunk.get("metadata") or {}
-        if not is_manual_chunk(metadata):
+    for entry in entries:
+        if not isinstance(entry, dict):
             continue
         total += 1
-        if not _attached(metadata, tree_paths):
+        if not _attached(entry, tree_paths):
             unattached += 1
-            tokens += _chunk_tokens(chunk)
+            count = entry.get("tokens")
+            tokens += count if isinstance(count, int) and not isinstance(count, bool) else 0
     return {"total": total, "unattached": unattached, "unattached_tokens": tokens}
+
+
+def write_manual_mark(doc: dict, entries: List[dict]) -> None:
+    """Replace the source's ``metadata.manual_chunks`` with ``entries``, dropping it when there are none.
+
+    Written from a listing of the whole index, holding the source's edit
+    lock. Best effort: a write that fails leaves the mark as it was, still
+    set, so the file tree's "Added by hand" count is only off until the next
+    delete or edit of a chunk added by hand writes it again.
+
+    Args:
+        doc: The source row.
+        entries: One per chunk added by hand (``manual_chunk_entry``).
+    """
+    try:
+        with db_session() as conn:
+            repo = SourcesRepository(conn)
+            if entries:
+                repo.set_metadata_key(str(doc["id"]), doc.get("user_id"), "manual_chunks", entries)
+            else:
+                repo.remove_metadata_key(str(doc["id"]), doc.get("user_id"), "manual_chunks")
+    except Exception as err:  # noqa: BLE001 - the chunks are written; only the tree's count lags
+        current_app.logger.warning(f"Could not update the manual-chunks mark of source {doc.get('id')}: {err}")
 
 
 def remove_manual_chunks(doc: dict) -> int:
     """Delete every chunk added by hand to a source (D23: a re-ingest asked to), under its index lock.
 
-    Their graph links go with them and the source's totals drop; the
-    source's ``manual_chunks`` mark is cleared before the lock is released.
+    They go in one ``delete_chunks`` call; when it deletes fewer than
+    listed, the store is listed again to know which went. Their graph links
+    go with them and the source's totals drop; the source's
+    ``manual_chunks`` mark is written from what is left (dropped when
+    nothing is) before the lock is released. Before the delete, they are
+    taken out of what a rebuild in place that failed part way carries
+    (``_forget_carried_manual_chunks``), which its half-built index mostly lacks.
 
     Args:
         doc: The source row.
 
     Returns:
-        How many chunks were deleted.
+        How many chunks were deleted: those of the index, and those only
+        such a rebuild carried, each counted once.
 
     Raises:
         SourceBusy: A sync or another edit holds the source.
-        Exception: Whatever listing or deleting raised.
+        Exception: Whatever listing, deleting or writing that record raised.
     """
     with edit_lock(str(doc["id"])):
         store = get_vector_store(str(doc["id"]))
-        manual = [chunk for chunk in (store.get_chunks() or []) if is_manual_chunk(chunk.get("metadata"))]
-        removed = 0
-        for chunk in manual:
-            if store.delete_chunk(chunk["doc_id"]):
-                removed += 1
-                _adjust_counts(doc, text_removed=chunk.get("text") or "", chunks=-1)
-                _delete_graph_chunk(doc, str(chunk["doc_id"]))
+        # A listing that fails raises: read as "no chunks", it would remove none and clear the mark.
+        manual = incremental.manual_chunks(store)
+        # Before the delete, and raising: a failed rebuild in place would otherwise embed them again.
+        in_index = {incremental.chunk_identity(chunk) for chunk in manual}
+        only_carried = {incremental.chunk_identity(chunk) for chunk in _forget_carried_manual_chunks(doc)} - in_index
+        # One call: a store that saves per write (FAISS) saves the index once, not once per chunk.
+        removed = store.delete_chunks([str(chunk["doc_id"]) for chunk in manual]) if manual else 0
+        left = incremental.manual_chunks(store) if removed != len(manual) else []
+        left_ids = {str(chunk["doc_id"]) for chunk in left}
+        gone = [chunk for chunk in manual if str(chunk["doc_id"]) not in left_ids]
+        for chunk in gone:
+            _adjust_counts(doc, text_removed=chunk.get("text") or "", chunks=-1)
+            _delete_graph_chunk(doc, str(chunk["doc_id"]))
         # Still under the lock: a chunk added right after it releases sets the mark again.
-        if removed == len(manual):
-            try:
-                with db_session() as conn:
-                    SourcesRepository(conn).remove_metadata_key(str(doc["id"]), doc.get("user_id"), "manual_chunks")
-            except Exception as err:  # noqa: BLE001 - the mark only makes the tree look; nothing is lost
-                current_app.logger.warning(
-                    f"Could not clear the manual-chunks mark of source {doc.get('id')}: {err}",
-                )
-    return removed
+        write_manual_mark(doc, manual_chunk_entries(left))
+    return len(gone) + len(only_carried)
+
+
+def _forget_carried_manual_chunks(doc: dict, chunks: Optional[List[Any]] = None) -> List[dict]:
+    """Take chunks added by hand out of what a rebuild in place that failed part way carries.
+
+    Such a rebuild (Milvus, Elasticsearch, MongoDB) leaves the chunks it
+    carries in ``sources.remote_files`` (``incremental.REBUILD_CARRY_KIND``),
+    and its retry embeds them again. A chunk removed, deleted or edited since
+    must go from there too, or the retry brings it (or its old text) back.
+    The caller holds the source's edit lock, which the rebuild also takes.
+    The record's kept files and the record itself stay: its kind is what
+    makes the next sync a full rebuild.
+
+    Args:
+        doc: The source row.
+        chunks: The chunks to take out, as the store lists them (matched by
+            ``incremental.chunk_identity``); ``None`` takes out every one.
+
+    Returns:
+        The record's entries taken out; none when the source has no such record.
+
+    Raises:
+        Exception: The record could not be read or written.
+    """
+    from docsgpt.vectorstore.vector_creator import VectorCreator
+
+    store_class = VectorCreator.store_class(settings.VECTOR_STORE)
+    if store_class.builds_index_files() or store_class.supports_staged_rebuild():
+        # Its rebuild never deletes the live index first, so it leaves no such record.
+        return []
+    source_id = str(doc["id"])
+    with db_session() as conn:
+        repo = SourcesRepository(conn)
+        # The kind alone: a manifest of a large selection runs to megabytes.
+        if repo.get_remote_files_kind(source_id) != incremental.REBUILD_CARRY_KIND:
+            return []
+        # Read again under the row lock, as the worker writes it.
+        row = repo.get_for_update(source_id)
+        record = incremental._manifest_object(repo.get_remote_files(source_id)) if row else None
+        if record is None or record.get("kind") != incremental.REBUILD_CARRY_KIND:
+            return []
+        names = None if chunks is None else {incremental.chunk_identity(chunk) for chunk in chunks}
+        gone: List[dict] = []
+        kept: List[dict] = []
+        for chunk in (c for c in record.get("manual") or [] if isinstance(c, dict)):
+            (gone if names is None or incremental.chunk_identity(chunk) in names else kept).append(chunk)
+        if gone:
+            repo.update(source_id, row.get("user_id"), {"remote_files": {**record, "manual": kept}})
+    return gone
 
 
 def _adjust_counts(doc: dict, text_added: str = "", text_removed: str = "", chunks: int = 0) -> None:
@@ -880,8 +995,12 @@ class AddChunk(Resource):
         try:
             with edit_lock(str(doc["id"])):
                 store = get_vector_store(str(doc["id"]))
-                chunk_id = store.add_chunk(text, metadata)
-                _note_manual_chunks(doc)
+                _note_manual_chunks(doc, metadata)
+                try:
+                    chunk_id = store.add_chunk(text, metadata)
+                except Exception:
+                    _unnote_manual_chunk(doc, store)
+                    raise
                 _adjust_counts(doc, text_added=text, chunks=1)
                 _reextract_graph_chunk(doc, str(chunk_id), text, user, reset=False)
             return make_response(
@@ -948,6 +1067,16 @@ class DeleteChunk(Resource):
                     # row and retries the idempotent graph cleanup below.
                     if deleted:
                         _adjust_counts(doc, text_removed=target.get("text") or "", chunks=-1)
+                        if is_manual_chunk(target.get("metadata")):
+                            # The listing is the whole index: the mark is written from it, dropped with the last.
+                            write_manual_mark(doc, manual_chunk_entries([c for c in chunks if c is not target]))
+                            try:
+                                _forget_carried_manual_chunks(doc, [target])
+                            except Exception as err:  # noqa: BLE001 - the chunk is deleted
+                                current_app.logger.warning(
+                                    f"Could not take chunk {chunk_id} out of what a failed rebuild of source "
+                                    f"{doc.get('id')} carries, which may bring it back: {err}"
+                                )
                         _delete_graph_chunk(doc, chunk_id)
                 else:
                     deleted = False
@@ -1120,6 +1249,19 @@ def _update_chunk(
             # edited chunk unchanged so no stale parent can expose removed text.
             _drop_sibling_parent_text(store, chunks, existing_chunk, doc, exclude_id=chunk_id)
         new_chunk_id = store.update_chunk(chunk_id, new_text, new_metadata)
+        if is_manual_chunk(existing_chunk.get("metadata")):
+            # Its entry follows the edit: the tokens of a new text, the title a chunk known by its title has.
+            write_manual_mark(doc, manual_chunk_entries([
+                {"text": new_text, "metadata": new_metadata} if c is existing_chunk else c for c in chunks
+            ]))
+            # The edited chunk is in the index, where a failed rebuild's retry finds it: its old self must go.
+            try:
+                _forget_carried_manual_chunks(doc, [existing_chunk])
+            except Exception as err:  # noqa: BLE001 - the chunk is updated
+                current_app.logger.warning(
+                    f"Could not take chunk {chunk_id} out of what a failed rebuild of source {doc.get('id')} "
+                    f"carries, which may bring its old text back: {err}"
+                )
         if text_changed:
             _adjust_counts(doc, text_added=new_text, text_removed=existing_chunk.get("text") or "")
         if new_chunk_id != chunk_id:

@@ -24,6 +24,7 @@ same text runs through SQLAlchemy and on a raw psycopg cursor.
 
 from __future__ import annotations
 
+import datetime
 import json
 import uuid
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
@@ -129,6 +130,15 @@ UPDATE sources SET metadata = metadata #- '{documents_stamped,repair}'
 WHERE id = CAST(%(source_id)s AS uuid) AND metadata -> 'documents_stamped' ->> 'repair' = 'true'
 """
 
+# ... and says how many of the index's chunks carry no identity: merged into
+# the stamp pass's mark, whose other keys (a job's ``writing``) stay.
+_MARK_WRITTEN_SQL = """
+UPDATE sources SET metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{documents_stamped}',
+    CASE WHEN jsonb_typeof(metadata -> 'documents_stamped') = 'object'
+    THEN metadata -> 'documents_stamped' ELSE '{}'::jsonb END || CAST(%(mark)s AS jsonb))
+WHERE id = CAST(%(source_id)s AS uuid)
+"""
+
 _PRUNE_SQL = """
 DELETE FROM source_documents
 WHERE source_id = CAST(%(source_id)s AS uuid)
@@ -159,7 +169,27 @@ def upsert_statement(source_id: Any, records: Sequence[DocumentRecord]) -> Tuple
     return _UPSERT_SQL, {"source_id": str(uuid.UUID(str(source_id))), "rows": _rows_json(source_id, records)}
 
 
-def replace_statements(source_id: Any, records: Sequence[DocumentRecord]) -> List[Tuple[str, Dict[str, Any]]]:
+def _written_mark(legacy: int) -> Dict[str, Any]:
+    """What a whole catalog write merges into the source's stamp mark (``documents_stamped``).
+
+    With every chunk carrying identity the pass has nothing left to do: the
+    mark is finished at its version, so a document filter trusts the catalog
+    at once. Otherwise only the count changes: a source the pass never
+    finished is still visited, to stamp what its rules can recover.
+    """
+    from docsgpt.parser.document_stamp import STAMP_VERSION
+
+    if legacy:
+        return {"legacy": int(legacy)}
+    return {
+        "version": STAMP_VERSION, "done": True, "legacy": 0,
+        "at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    }
+
+
+def replace_statements(
+    source_id: Any, records: Sequence[DocumentRecord], legacy: Optional[int] = None,
+) -> List[Tuple[str, Dict[str, Any]]]:
     """The statements that make ``records`` the source's whole catalog: write them, delete every other row.
 
     Run in one transaction: the swap of a rebuilt index, so the catalog
@@ -169,15 +199,20 @@ def replace_statements(source_id: Any, records: Sequence[DocumentRecord]) -> Lis
     Args:
         source_id: The source (never a staging id).
         records: Every document the rebuilt index holds.
+        legacy: How many of the index's chunks carry no document identity
+            (``document_identity.legacy_chunk_count``), recorded on the
+            source's stamp mark; ``None`` leaves the mark alone.
 
     Returns:
         ``[(sql, params), ...]``: the delete of the rows not in ``records``, their write, then the end of
-        any repair the source's catalog was marked for.
+        any repair the source's catalog was marked for, and the count on its mark.
     """
     sql, params = upsert_statement(source_id, records)
     prune = (_PRUNE_SQL, {"source_id": params["source_id"], "rows": params["rows"]})
-    end_repair = (_END_REPAIR_SQL, {"source_id": params["source_id"]})
-    return [prune, (sql, params), end_repair] if records else [prune, end_repair]
+    ends = [(_END_REPAIR_SQL, {"source_id": params["source_id"]})]
+    if legacy is not None:
+        ends.append((_MARK_WRITTEN_SQL, {"source_id": params["source_id"], "mark": json.dumps(_written_mark(legacy))}))
+    return [prune, (sql, params), *ends] if records else [prune, *ends]
 
 
 class SourceDocumentsRepository:
@@ -261,17 +296,21 @@ class SourceDocumentsRepository:
         )
         return [row_to_dict(row) for row in result.fetchall()]
 
-    def replace_for_source(self, source_id: Any, records: Sequence[DocumentRecord]) -> Tuple[int, int]:
+    def replace_for_source(
+        self, source_id: Any, records: Sequence[DocumentRecord], legacy: Optional[int] = None,
+    ) -> Tuple[int, int]:
         """Make ``records`` the source's whole catalog (a rebuild, in the step that swaps its index in).
 
         Args:
             source_id: The source.
             records: Every document the rebuilt index holds.
+            legacy: How many of its chunks carry no document identity, for
+                the source's stamp mark (:func:`replace_statements`).
 
         Returns:
             ``(written, removed)``.
         """
-        prune, *rest = replace_statements(source_id, records)
+        prune, *rest = replace_statements(source_id, records, legacy)
         removed = self._conn.exec_driver_sql(*prune).rowcount
         written = self._conn.exec_driver_sql(*rest[0]).rowcount if records else 0
         for statement in rest[1 if records else 0:]:
@@ -287,9 +326,13 @@ class SourceDocumentsRepository:
         keys = sorted({key for key in doc_keys if isinstance(key, str) and key})
         if not keys:
             return 0
+        # Found by their derived ids (the primary key): the key index is over a hash of the key.
         return self._conn.execute(
-            text("DELETE FROM source_documents WHERE source_id = CAST(:source_id AS uuid) AND doc_key = ANY(:keys)"),
-            {"source_id": str(source_id), "keys": keys},
+            text(
+                "DELETE FROM source_documents WHERE id = ANY(CAST(:ids AS uuid[])) "
+                "AND source_id = CAST(:source_id AS uuid) AND doc_key = ANY(:keys)"
+            ),
+            {"source_id": str(source_id), "keys": keys, "ids": [str(document_id(source_id, key)) for key in keys]},
         ).rowcount
 
     def prune(self, source_id: Any, keep_keys: Iterable[str]) -> int:
@@ -389,9 +432,14 @@ class SourceDocumentsRepository:
 
     def get_by_key(self, source_id: Any, doc_key: str) -> Optional[Dict[str, Any]]:
         """The row of the source's document ``doc_key``, or ``None``."""
+        if not isinstance(doc_key, str) or not doc_key:
+            return None
         row = self._conn.execute(
-            text("SELECT * FROM source_documents WHERE source_id = CAST(:source_id AS uuid) AND doc_key = :key"),
-            {"source_id": str(source_id), "key": doc_key},
+            text(
+                "SELECT * FROM source_documents WHERE id = CAST(:id AS uuid) "
+                "AND source_id = CAST(:source_id AS uuid) AND doc_key = :key"
+            ),
+            {"id": str(document_id(source_id, doc_key)), "source_id": str(source_id), "key": doc_key},
         ).fetchone()
         return row_to_dict(row) if row is not None else None
 

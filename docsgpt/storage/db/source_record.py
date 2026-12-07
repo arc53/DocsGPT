@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import math
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
@@ -214,8 +214,10 @@ class SourceOperationalState(BaseModel):
     copy: ``{from, actor}``, the agents of the source it was copied from
     move to it once every page embedded) and ``documents_stamped`` (the
     stamp pass's last visit: ``{version, done, at}``, ``worker.stamp_source_documents``) and
-    ``manual_chunks`` (``true`` once a chunk was added by hand, D23: the file tree then looks for
-    manual chunks whose document is gone; a re-ingest that removes them clears it).
+    ``manual_chunks`` (set while the source holds chunks added by hand, D23: one entry per chunk,
+    the fields the file tree reads to find the ones whose document is gone, ``chunks.manual_chunk_entry``;
+    the chunk routes keep it and drop it with the last one. A plain ``true`` is a source marked before
+    the entries were kept: the tree reads the index once and writes them).
 
     Unknown keys stay readable (an older row, or a key a newer writer
     added), and a row whose known keys don't fit their types is still read
@@ -237,7 +239,7 @@ class SourceOperationalState(BaseModel):
     injection_review: Optional[Dict[str, Any]] = None
     agents_move_pending: Optional[Dict[str, Any]] = None
     documents_stamped: Optional[Dict[str, Any]] = None
-    manual_chunks: Optional[bool] = None
+    manual_chunks: Optional[Union[List[Dict[str, Any]], bool]] = None
 
     @classmethod
     def parse(cls, raw: Any) -> "SourceOperationalState":

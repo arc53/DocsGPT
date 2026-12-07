@@ -3286,6 +3286,12 @@ class TestRemoteIncrementalSync:
 
         assert set(out) == {"guide/a.md", "guide/b.md"}
 
+    def test_a_rebuild_from_a_load_whose_one_chunk_names_no_file_is_no_load_of_nothing(self):
+        # Two documents: a.md, and one that names no file. b.md was not loaded, nor did its fetch fail.
+        out = worker._kept_on_rebuild(FakeRemoteLoader({}), self._two_file_tree(), ["guide/a.md"], documents=2)
+
+        assert out == {}
+
     def test_a_rebuild_from_a_complete_listing_of_nothing_keeps_no_file(self):
         # The full rebuild takes the same proof as a file-by-file sync: a listing read whole.
         loader = FakeRemoteLoader({})
@@ -4020,7 +4026,7 @@ def _described(row: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _promote_fails(monkeypatch) -> None:
-    def _fails(source_id, staged_id, expected, documents=None):
+    def _fails(source_id, staged_id, expected, documents=None, legacy=None):
         raise RuntimeError("deadlock")
 
     monkeypatch.setattr(worker, "promote_staged_index", _fails)
@@ -4228,7 +4234,7 @@ class TestStagedFullRebuild:
     def test_a_fingerprint_is_stored_only_once_the_new_index_is_swapped_in(self, staged, unlisted, monkeypatch):
         seen = {}
 
-        def _fails(source_id, staged_id, expected, documents=None):
+        def _fails(source_id, staged_id, expected, documents=None, legacy=None):
             seen["remote_data"] = SourcesRepository(staged.pg).get(staged.source_id, "dave")["remote_data"]
             raise RuntimeError("deadlock")
 

@@ -19,15 +19,24 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 #: The title of a chunk whose document has neither a title nor a file name.
 UNTITLED = "Untitled"
 
+#: The upstream dates older loaders stored on chunks, best first, each with
+#: the catalog column it stands for. A document whose chunks carry no origin
+#: date of their own gets the first readable one in its catalog row
+#: (``document_identity.records_from_chunks``), so a date filter on the
+#: catalog and one on chunk metadata match what the label shows.
+LEGACY_DATE_KEYS: Tuple[Tuple[str, str], ...] = (
+    ("last_modified", "origin_modified_at"),
+    ("updated_at", "origin_modified_at"),
+    ("published_at", "origin_created_at"),
+    ("created_at", "origin_created_at"),
+)
+
 #: Chunk keys an origin date is read from, best first: the document's own
 #: (M04), then the upstream dates older loaders stored on chunks.
 DATE_KEYS = (
     "origin_modified_at",
     "origin_created_at",
-    "last_modified",
-    "updated_at",
-    "published_at",
-    "created_at",
+    *(key for key, _ in LEGACY_DATE_KEYS),
 )
 
 #: Longest author label kept; a longer one is cut.
@@ -373,8 +382,10 @@ PROMPT_FIELDS: Tuple[Tuple[str, str], ...] = (
 )
 
 #: The upstream-written fields the injection screen scores, as it scores chunk
-#: text: a page's ``<meta>`` or a post's author sets them, not the owner.
-SCREENED_FIELDS = ("title", "author")
+#: text: a page's ``<meta>`` or a post's author sets them, not the owner, and a
+#: location's ancestor headings, sheet name or object key are not in the
+#: chunk's own text.
+SCREENED_FIELDS = ("title", "author", "location")
 
 #: Prompt-only key listing the fields a retrieval control withheld from the
 #: prompt (the client keeps them; ``client_sources`` drops this key).

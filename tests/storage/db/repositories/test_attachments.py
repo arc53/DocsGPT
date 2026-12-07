@@ -403,6 +403,34 @@ class TestFirstConversations:
 
         assert repo.first_conversations([member], "u") == {str(member["id"]): conversation}
 
+    def test_the_messages_are_found_through_the_attachments_index(self, pg_conn):
+        """Not by reading every message of the owner: a heavy user has hundreds of thousands."""
+        from sqlalchemy import event
+
+        repo = _repo(pg_conn)
+        sent = repo.create("u", "a.txt", "/a")
+        conversation = self._conversation(pg_conn)
+        self._message(pg_conn, conversation, "u", 0, [sent["id"]], "2024-01-01T00:00:00Z")
+        pg_conn.execute(text(
+            "INSERT INTO conversation_messages (conversation_id, user_id, position, attachments) "
+            "SELECT CAST(:c AS uuid), 'u', g, '{}' FROM generate_series(1, 5000) g"
+        ), {"c": conversation})
+        pg_conn.execute(text("ANALYZE conversation_messages"))
+        statements = []
+
+        def capture(conn, cursor, statement, parameters, context, executemany):
+            if "conversation_messages" in statement:
+                statements.append((statement, parameters))
+
+        event.listen(pg_conn, "before_cursor_execute", capture)
+        try:
+            assert repo.first_conversations([sent], "u") == {str(sent["id"]): conversation}
+        finally:
+            event.remove(pg_conn, "before_cursor_execute", capture)
+        (statement, parameters), = statements
+        plan = "\n".join(row[0] for row in pg_conn.exec_driver_sql("EXPLAIN " + statement, parameters))
+        assert "conversation_messages_attachments_idx" in plan, plan
+
     def test_only_the_owners_messages_count(self, pg_conn):
         repo = _repo(pg_conn)
         sent = repo.create("u", "a.txt", "/a")

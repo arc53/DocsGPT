@@ -769,6 +769,16 @@ class TestProcessDocument:
         assert result is None
         assert s3_loader.ocr_refused == {"scans/invoice.pdf": "budget"}
 
+    def test_an_object_whose_parse_fails_is_recorded_as_a_failed_fetch(self, s3_loader):
+        """A parser timeout or crash: the object is there, so a sync keeps what it had of it and looks again."""
+        with patch("docsgpt.parser.file.bulk.SimpleDirectoryReader") as mock_reader_class:
+            mock_reader_class.return_value.load_data.side_effect = RuntimeError("parser timeout")
+            result = s3_loader._process_document(b"%PDF broken", "reports/q1.pdf")
+
+        assert result is None
+        assert "parser timeout" in s3_loader.fetch_failed["reports/q1.pdf"]
+        assert s3_loader.ocr_refused == {}
+
     def test_process_document_cleans_up_temp_file(self, s3_loader):
         """Should clean up temporary file after processing."""
         with patch(

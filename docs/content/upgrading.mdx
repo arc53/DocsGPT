@@ -218,6 +218,52 @@ kubectl rollout status deployment/docsgpt-worker
 the Postgres restart) until the last of them has exited. `kubectl apply -k` starts the API and the worker
 again at the replica counts in the manifests; scale them back to your own if you run more.
 
+#### pip installs: stop the API and the worker first
+
+The [pip install](#pip-install) steps migrate while the old `docsgpt api` and `docsgpt worker` keep running,
+and once the migration has dropped the two `sources` columns every source read in them fails. For this
+upgrade, stop the API, the worker and the analytics worker if you run one, then run `pip install -U docsgpt`
+and `docsgpt migrate`, then start them again. On a `docsgpt up --native` install, `docsgpt upgrade` and
+`docsgpt up` now stop its services before they migrate and start them afterwards, so run `docsgpt up` rather
+than `docsgpt migrate` and `docsgpt restart`.
+
+On every install the migration locks the `sources` and `wiki_pages` tables until it commits, so nothing reads
+a source or a wiki page while it runs. It takes a few seconds, longer the more wiki pages the install holds
+(about 15 seconds for 200,000 pages on a local SSD).
+
+#### GraphRAG: graph entities merge on name and type
+
+With GraphRAG on pgvector, the first API or worker process of this release to start moves every graph's
+entities from a key of name alone to one of name and type, and drops the old key. From then on a worker of
+the previous release can't write graph entities, and its graph builds fail. Stop every worker of the
+previous release before the first process of this release starts, as the Kubernetes and pip steps above do.
+
+A rollback does not move the key back, and neither does the `0073_document_identity` downgrade. If you
+restore a backup of the database that holds the graph, there is nothing more to do. Otherwise (you
+downgraded with Alembic, or the graph is in its own database through `PGVECTOR_CONNECTION_STRING`), run
+this in the database that holds the graph, with the API and the worker stopped, before the previous release
+starts:
+
+```sql
+BEGIN;
+CREATE TEMP TABLE graph_rollback_sources ON COMMIT DROP AS
+  SELECT DISTINCT source_id FROM graph_nodes GROUP BY source_id, normalized_name HAVING count(*) > 1;
+SELECT source_id FROM graph_rollback_sources;
+DELETE FROM graph_edges WHERE source_id IN (SELECT source_id FROM graph_rollback_sources);
+DELETE FROM graph_node_chunks WHERE source_id IN (SELECT source_id FROM graph_rollback_sources);
+DELETE FROM graph_ingest_progress WHERE source_id IN (SELECT source_id FROM graph_rollback_sources);
+DELETE FROM graph_pending_chunk_remaps WHERE source_id IN (SELECT source_id FROM graph_rollback_sources);
+DELETE FROM graph_nodes WHERE source_id IN (SELECT source_id FROM graph_rollback_sources);
+DROP TABLE IF EXISTS graph_assertions;
+ALTER TABLE graph_nodes DROP COLUMN IF EXISTS type_key;
+ALTER TABLE graph_nodes ADD CONSTRAINT graph_nodes_source_id_normalized_name_key UNIQUE (source_id, normalized_name);
+COMMIT;
+```
+
+The `SELECT` lists the sources whose graph holds one name under two types, which the old key can't hold:
+their graphs are deleted. Run **Enable GraphRAG** on each of them in the previous release to build it
+again. Every other graph is kept as it is, and upgrading again moves the key again.
+
 #### The bundled Postgres runs our own image
 
 The Compose files and the Kubernetes manifests now run `arc53/docsgpt-postgres:16-0.8.7` (also at
@@ -301,8 +347,8 @@ string (ISO 8601 for dates) instead of failing the save.
 Qdrant now changes chunk metadata without embedding again, rebuilds a synced source beside its live
 points, finds a cited chunk through an indexed chunk key, and works with the re-embed script, the orphan
 sweep and the embedding-width check at startup (see [Vector Stores](/Deploying/Vector-Stores)). The first
-start creates a payload index on `chunk_key` in the collection; on a large collection Qdrant builds it in
-the background. Chunks stored before this release carry no key until they are re-ingested or their
+start creates payload indexes on `chunk_key` and `metadata.doc_id` in the collection; on a large collection
+Qdrant builds them in the background. Chunks stored before this release carry no key until they are re-ingested or their
 metadata changes, so opening a citation in a source that still holds one scans the source. With a `QDRANT_DISTANCE_FUNC` other
 than `Cosine`, Qdrant now reports its own score, labelled as such, and ignores `score_threshold`.
 
@@ -328,6 +374,12 @@ Qdrant, files indexed before this release gain their rows and these fields from 
 `stamp-documents` task (or `docsgpt stamp-documents`), which reads what the source already stores and
 embeds nothing. On Milvus, Elasticsearch and MongoDB, where rewriting chunk metadata embeds again, they
 keep their chunks as they are until they are indexed again.
+
+Run the migrations before any process of this release starts. The API and the worker do it themselves
+when they start (`AUTO_MIGRATE`, on by default), and the Kubernetes pods wait for the `postgres-init` Job;
+with `AUTO_MIGRATE` off anywhere else, run `docsgpt migrate` first. Until `0073_document_identity` has run,
+every wiki page write fails, and so does every full rebuild of a source on pgvector in the app database,
+which keeps its previous index.
 
 Web pages, GitHub files, S3 objects, Reddit posts and Linear issues and documents get the same rows and
 fields, plus `url` where the document has a link. A page is keyed by its address, so pages at one path
@@ -362,7 +414,31 @@ change, and embeds nothing for it.
 Three changes alter chunk text, so an affected file is embedded again the next time it is indexed: a
 Markdown or reStructuredText file with heading sections smaller than `min_tokens` (they merge now),
 a source using `classic_chunk` with a `chunk_overlap` (it is applied now), and a workbook read by the
-fallback Excel parser (every sheet is read now, not the first).
+fallback Excel parser (every sheet that is not hidden is read now, not the first).
+
+The overlap repeats text at the start of the next chunk, so a source's chunks can now hold up to twice the
+tokens of its text (an overlap of half `max_tokens` or more doubles it), and `INGEST_MAX_TOKENS` counts them
+with the overlap. A source with an overlap that was near that cap:
+
+- **A website, GitHub, S3, Reddit or Linear source** can fail its next sync with `too_many_tokens`, even
+  with nothing changed upstream, and its schedule pauses. It keeps answering from its last index. Lower its
+  `chunk_overlap` and run **Sync now**: changing the setting alone does not lift the pause.
+- **A Google Drive, SharePoint or Confluence source** may leave out the files that no longer fit under the
+  cap instead, as it does for any selection over it, and index the rest.
+- **An upload source** is not refused: its re-ingest is not held to the cap.
+
+The parse cache keeps nothing of a PDF's pages from before, so the first time each PDF is indexed after
+the upgrade it is parsed again rather than read from the cache. A scanned PDF is OCR'd again, which a
+hosted OCR engine bills. Only PDFs and workbooks read by the fallback Excel parser miss the cache this
+way; images, audio and other documents keep their stored parses.
+
+#### The search tool's path filter matches from the start of the path
+
+The search tool's `path_filter` parameter is now `path_prefix`; the old name is still accepted. It used
+to keep a result whose address, file name or title contained the value anywhere. It now searches only
+the files whose path in the source starts with it, and a trailing `/` names a folder. A prompt that
+tells an agent to pass a file name, or the name of a folder below the top level, gets no results: give
+the path from the top of the source's file tree, which the tool's `list_files` action shows.
 
 ### Upgrading to 1.2.0
 

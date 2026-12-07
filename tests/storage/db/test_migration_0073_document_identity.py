@@ -63,6 +63,37 @@ def test_round_trip_creates_then_drops_the_table(pg_conn):
         assert repo.list_for_source(source["id"]) == []
 
 
+def _stamp_mark(conn, source_id):
+    return conn.execute(
+        text("SELECT metadata -> 'documents_stamped' FROM sources WHERE id = CAST(:sid AS uuid)"), {"sid": source_id},
+    ).scalar()
+
+
+def test_the_stamp_mark_goes_with_the_catalog_it_vouches_for(pg_conn):
+    """A finished mark over a catalog the downgrade dropped would make the next partial catalog read complete."""
+    migration = importlib.import_module(MIGRATION)
+    sources = SourcesRepository(pg_conn)
+    source_id = str(sources.create("docs", user_id="u")["id"])
+    finished = {"version": 2, "done": True, "legacy": 0, "at": "x"}
+    sources.set_metadata_key(source_id, "u", "documents_stamped", finished)
+    sources.set_metadata_key(source_id, "u", "kept", 1)
+    with patch.object(migration, "op", Operations(MigrationContext.configure(pg_conn))):
+        migration.downgrade()
+        assert _stamp_mark(pg_conn, source_id) is None
+        assert sources.get(source_id, "u")["metadata"]["kept"] == 1
+
+        # A database downgraded before the downgrade cleared it: the upgrade that creates the table does.
+        sources.set_metadata_key(source_id, "u", "documents_stamped", finished)
+        migration.upgrade()
+        assert _stamp_mark(pg_conn, source_id) is None
+        assert source_id in sources.list_to_stamp("documents_stamped", 2, 100)
+
+        # An upgrade run again over the table it made leaves a mark written since alone.
+        sources.set_metadata_key(source_id, "u", "documents_stamped", finished)
+        migration.upgrade()
+        assert _stamp_mark(pg_conn, source_id) == finished
+
+
 def test_the_columns_match_the_model(pg_conn):
     """The Core table in ``models.py`` declares exactly what the migration creates."""
     columns = _columns(pg_conn)
@@ -122,6 +153,25 @@ def test_the_table_refuses_a_row_that_breaks_the_contract(pg_conn, statement, pa
     with pytest.raises(IntegrityError):
         pg_conn.execute(text(statement), {"source": source["id"], **params})
     savepoint.rollback()
+
+
+def test_the_key_is_unique_over_its_hash_also_on_a_database_migrated_before(pg_conn):
+    """A plain UNIQUE (source_id, doc_key) refuses a key past a btree entry's size; the upgrade replaces it."""
+    pg_conn.execute(text("DROP INDEX source_documents_source_key_idx"))
+    pg_conn.execute(text(
+        "ALTER TABLE source_documents ADD CONSTRAINT source_documents_source_key UNIQUE (source_id, doc_key)"
+    ))
+    migration = importlib.import_module(MIGRATION)
+    with patch.object(migration, "op", Operations(MigrationContext.configure(pg_conn))):
+        migration.upgrade()
+        migration.upgrade()
+    assert not pg_conn.execute(text(
+        "SELECT 1 FROM pg_constraint WHERE conname = 'source_documents_source_key'"
+    )).scalar()
+    definition = pg_conn.execute(text(
+        "SELECT indexdef FROM pg_indexes WHERE indexname = 'source_documents_source_key_idx'"
+    )).scalar()
+    assert definition.startswith("CREATE UNIQUE INDEX") and "md5(doc_key)" in definition
 
 
 def test_the_row_id_is_the_derived_document_id(pg_conn):
@@ -304,6 +354,22 @@ def test_a_revision_outlives_its_page_but_goes_with_its_source(pg_conn):
 
     assert sources.delete(source, "u")
     assert pg_conn.execute(text(count), {"p": page}).scalar() == 0
+
+
+def test_an_agent_delete_finds_its_revisions_through_an_index(pg_conn):
+    """The FK's ``SET NULL`` looks revisions up by ``agent_id``; without an index every agent delete scans them."""
+    from docsgpt.storage.db.models import wiki_page_revisions_table
+
+    migration = importlib.import_module(MIGRATION)
+    with patch.object(migration, "op", Operations(MigrationContext.configure(pg_conn))):
+        migration.upgrade()
+        migration.upgrade()
+    definition = pg_conn.execute(text(
+        "SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema() "
+        "AND indexname = 'wiki_page_revisions_agent_idx'"
+    )).scalar()
+    assert definition is not None and "(agent_id)" in definition
+    assert "wiki_page_revisions_agent_idx" in {index.name for index in wiki_page_revisions_table.indexes}
 
 
 @pytest.mark.parametrize("statement", [

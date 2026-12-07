@@ -84,13 +84,17 @@ class TestPromoteWithDocuments:
         monkeypatch.setattr(staged_rebuild, "_replace_catalog", replaced)
         source = "6a1f2c3e-0b4d-4e5f-8a9b-0c1d2e3f4a5b"
 
-        staged_rebuild.promote_staged_index(source, f"{source}:staging", 3, documents=[DocumentRecord(doc_key="a")])
+        staged_rebuild.promote_staged_index(
+            source, f"{source}:staging", 3, documents=[DocumentRecord(doc_key="a")], legacy=0,
+        )
 
         in_swap = stores[source].promote_staged.call_args.kwargs["in_swap"]
         cursor = MagicMock()
         in_swap(cursor)
         statements = [call.args[0] for call in cursor.execute.call_args_list]
         assert "DELETE FROM source_documents" in statements[0] and "INSERT INTO source_documents" in statements[1]
+        # The source's stamp mark changes in the same transaction as its catalog.
+        assert "documents_stamped" in statements[-1] and "jsonb_set" in statements[-1]
         replaced.assert_not_called()
 
     def test_another_store_writes_them_right_after_its_swap(self, stores, monkeypatch):
@@ -106,14 +110,16 @@ class TestPromoteWithDocuments:
             return store
 
         monkeypatch.setattr(VectorCreator, "create_vectorstore", staticmethod(_create))
-        monkeypatch.setattr(staged_rebuild, "_replace_catalog", lambda source_id, records: order.append(
-            ("catalog", source_id, [record.doc_key for record in records])
+        monkeypatch.setattr(staged_rebuild, "_replace_catalog", lambda source_id, records, legacy: order.append(
+            ("catalog", source_id, [record.doc_key for record in records], legacy)
         ))
 
-        staged_rebuild.promote_staged_index("abc", "abc:staging", 3, documents=[DocumentRecord(doc_key="a")])
+        staged_rebuild.promote_staged_index(
+            "abc", "abc:staging", 3, documents=[DocumentRecord(doc_key="a")], legacy=0,
+        )
 
         stores["abc"].promote_staged.assert_called_once_with("abc:staging", expected=3)
-        assert order == ["swap", ("catalog", "abc", ["a"])]
+        assert order == ["swap", ("catalog", "abc", ["a"], 0)]
 
     def test_a_failed_swap_leaves_the_previous_rows(self, stores, monkeypatch):
         from docsgpt.storage.db.document_identity import DocumentRecord

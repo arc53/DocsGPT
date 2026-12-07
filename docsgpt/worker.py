@@ -120,6 +120,8 @@ from docsgpt.quotas.run_limits import RunLimits
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.storage.db.document_identity import (
     DocumentRecord,
+    legacy_chunk_count,
+    manual_chunk_entry,
     records_from_chunks,
     stamp_chunk_metadata,
     url_key,
@@ -147,6 +149,7 @@ from docsgpt.vectorstore.index_lock import (
     source_index_lock,
 )
 from docsgpt.vectorstore.staged_rebuild import (
+    CatalogRepairUnrecorded,
     begin_catalog_write,
     discard_staged_index,
     end_catalog_write,
@@ -595,17 +598,19 @@ def _note_attachments(entries: Dict[str, dict], copy_files: Optional[List[dict]]
                 entry[name] = str(planned[key])
 
 
-def _replace_source_documents(source_id: str, records: List[DocumentRecord]) -> None:
+def _replace_source_documents(source_id: str, records: List[DocumentRecord], legacy: Optional[int] = None) -> None:
     """Make ``records`` the source's document catalog, once its whole index is stored (decision D39).
 
     For an index written whole (a first ingest, or one delivered again): the
-    rows follow the index. A failure leaves the source marked for a catalog
+    rows follow the index, and ``legacy``, how many of its chunks carry no
+    identity (``legacy_chunk_count``), goes on the source's stamp mark with
+    them. A failure leaves the source marked for a catalog
     repair (``request_catalog_repair``); when the mark fails too,
     ``CatalogRepairUnrecorded`` stops the run before it records its files.
     """
     try:
         with db_session() as conn:
-            SourceDocumentsRepository(conn).replace_for_source(source_id, records)
+            SourceDocumentsRepository(conn).replace_for_source(source_id, records, legacy)
     except Exception as e:
         logging.error(f"Error recording the documents of source {source_id}: {e}", exc_info=True)
         request_catalog_repair(source_id)
@@ -1407,6 +1412,7 @@ def ingest_worker(
                 records_from_chunks(
                     docs, content_hashes, fetched_at=datetime.datetime.now(datetime.timezone.utc),
                 ),
+                legacy_chunk_count(docs),
             )
             _save_source_ocr(source_id_for_events, user, ocr_tally)
             _save_ocr_skipped(source_id_for_events, user, ocr_tally.refused(), actor_id)
@@ -2896,11 +2902,12 @@ def remote_worker(
 
         # A sync fetches only what changed upstream where it can (D22): nothing
         # at all when the source's fingerprint is the last complete sync's.
+        fetch_inputs = _fetch_inputs(loader, source_data, config)
         conditional = (
             _conditional_sync(
                 source_id_for_events, user,
                 incremental.settings_keys(config, _REMOTE_INGEST_VERSION, settings.EMBEDDINGS_NAME),
-                fetch_inputs=_fetch_inputs(loader, source_data),
+                fetch_inputs=fetch_inputs,
             )
             if operation_mode == "sync" and doc_id else None
         )
@@ -2914,7 +2921,9 @@ def remote_worker(
             """
             with _ocr_billed(user, actor_id, source_id_for_events, connection, config=config) as tally:
                 try:
-                    fingerprinted["value"] = _remote_fingerprint(remote_loader, loader_input, source_data)
+                    fingerprinted["value"] = _remote_fingerprint(
+                        remote_loader, loader_input, source_data, fetch_inputs,
+                    )
                     if conditional is not None:
                         conditional.current = fingerprinted["value"]
                         if conditional.unchanged():
@@ -3083,9 +3092,8 @@ def remote_worker(
             content_files[path]["partial"] = True
         if content_files is not None:
             # The settings this load extracted the files' text with, kept beside their validators.
-            inputs = _fetch_inputs(loader, source_data)
             for group in content_files.values():
-                group["fetch_inputs"] = inputs
+                group["fetch_inputs"] = fetch_inputs
         if operation_mode == "sync" and doc_id and content_files is not None:
             outcome = _sync_remote_changes(
                 self,
@@ -3130,7 +3138,12 @@ def remote_worker(
                 source_id_for_events, user,
                 _kept_on_rebuild(
                     remote_loader, (before or {}).get("directory_structure"),
-                    content_files or {}, not_modified,
+                    # The files the chunks name, when one names none (no ``content_files``) too.
+                    content_files if content_files is not None else {
+                        legacy_path_key(doc.metadata) for doc in docs
+                        if isinstance(getattr(doc, "metadata", None), dict) and legacy_path_key(doc.metadata)
+                    },
+                    not_modified, documents=len(docs),
                 ),
                 lambda metadata: legacy_path_key(metadata) or "",
             )
@@ -3141,7 +3154,8 @@ def remote_worker(
                 })
             # The index is rebuilt now: until it is stored again no manifest
             # vouches for it, so a sync that dies here leaves the next one full.
-            _save_source_sync_state(source_id_for_events, remote_files=None)
+            # A rebuild in place keeps what it carries there meanwhile.
+            _save_source_sync_state(source_id_for_events, remote_files=carried.record)
             # Under a staging id where the store can swap it in at once, so
             # searches read the old index until the new one is complete.
             staged = staged_index_id(source_id_for_events)
@@ -3153,6 +3167,9 @@ def remote_worker(
                 index_id=staged,
             )
             assert_index_complete(source_uuid)
+            if carried.record is not None:
+                # The index holds what it carried now.
+                _save_source_sync_state(source_id_for_events, remote_files=None)
         self.update_state(state="PROGRESS", meta={"current": 100})
 
         # Serialize remote_data as JSON if it's a dict (for S3, Reddit, etc.)
@@ -3207,13 +3224,16 @@ def remote_worker(
         # The documents' rows follow the index (D39): swapped in with a staged
         # rebuild, written once an index built whole is stored otherwise.
         documents = [*records_from_chunks(docs, content_hashes, fetched_at=fetched), *carried.records]
+        legacy = legacy_chunk_count([*docs, *carried.docs])
         if staged:
-            promote_staged_index(source_id_for_events, staged, embedded, documents=documents)
+            promote_staged_index(source_id_for_events, staged, embedded, documents=documents, legacy=legacy)
             if not _publish_swapped_index(source_id_for_events, file_data):
                 # No manifest vouches for an index the row doesn't describe: the next sync rebuilds it.
                 content_files = None
         else:
-            _replace_source_documents(source_id_for_events, documents)
+            _replace_source_documents(source_id_for_events, documents, legacy)
+        # The rebuilt index is live: the mark says which chunks added by hand it holds.
+        _write_manual_mark(source_id_for_events, carried)
         if connection_id:
             _link_source_to_connection(source_id_for_events, str(connection_id))
         if operation_mode != "sync":
@@ -3230,7 +3250,11 @@ def remote_worker(
                     source_id_for_events,
                     remote_files=incremental.build_manifest(
                         "content", content_key, {**_content_manifest(content_files), **carried.manifest},
-                        fingerprint=fingerprint if not carried.failed and not _refused_any(remote_loader) else None,
+                        fingerprint=(
+                            fingerprint
+                            if not carried.failed and not _refused_any(remote_loader)
+                            and not _failed_any(remote_loader) else None
+                        ),
                     ),
                 )
             except Exception as err:  # noqa: BLE001 - the index is stored; the next sync is only a full one
@@ -3365,6 +3389,16 @@ def _refused_any(remote_loader: Any) -> bool:
     return isinstance(refused, dict) and bool(refused)
 
 
+def _failed_any(remote_loader: Any) -> bool:
+    """Whether the load could not read a file it listed, one never indexed included (``fetch_failed``).
+
+    A run with one stores no source fingerprint, so the next sync of the same
+    listing loads and tries that file again instead of skipping the source.
+    """
+    failed = getattr(remote_loader, "fetch_failed", None)
+    return isinstance(failed, dict) and bool(failed)
+
+
 def _record_fetch_failures(row: Dict[str, Any], failed: Dict[str, str]) -> None:
     """Count, per path, the syncs in a row that could not fetch it (``metadata.fetch_failures``).
 
@@ -3418,8 +3452,17 @@ class _Carried:
         tree: Their entries in the source's file tree.
         records: Their catalog rows.
         failed: ``{path: reason}`` of the kept files whose fetch failed.
-        tokens: What the kept files hold.
+        tokens: What the kept files and the chunks added by hand hold.
         row: The source's row as the rebuild found it.
+        record: What a rebuild in place keeps in ``sources.remote_files``
+            until its index is stored (:data:`REBUILD_CARRY_KIND`); ``None``
+            when it carries nothing or keeps the live index until a swap.
+        manual: The chunks added by hand it carries, as ``_carried_chunk``
+            gives them: once its index is live they are all the index holds,
+            and :func:`_write_manual_mark` writes the source's mark from
+            them. Empty when it could carry none (the index held none, can
+            never be read, or cannot be listed); ``None`` when it did not
+            read the index, which leaves the mark as it is.
     """
 
     docs: List[Any] = dataclasses.field(default_factory=list)
@@ -3429,6 +3472,33 @@ class _Carried:
     failed: Dict[str, str] = dataclasses.field(default_factory=dict)
     tokens: int = 0
     row: Optional[Dict[str, Any]] = None
+    record: Optional[Dict[str, Any]] = None
+    manual: Optional[List[Dict[str, Any]]] = None
+
+
+#: ``sources.remote_files`` while a rebuild in place runs: the chunks it
+#: carries, which its delete takes out of the index. A rebuild that fails part
+#: way leaves it, so the next one (which it forces, being no manifest) reads
+#: them from here; the rebuild that stores its index clears it.
+REBUILD_CARRY_KIND = incremental.REBUILD_CARRY_KIND
+
+
+def _carried_chunk(chunk: Any) -> Dict[str, Any]:
+    """A stored chunk as a rebuild carries it: its text and its metadata, less the store's source id."""
+    metadata = incremental._metadata_of(chunk)
+    return {
+        "text": str((chunk.get("text") if isinstance(chunk, dict) else getattr(chunk, "text", "")) or ""),
+        "metadata": {k: v for k, v in (metadata or {}).items() if k != "source_id"},
+    }
+
+
+def _rebuilds_in_place(source_id: str) -> bool:
+    """Whether a full rebuild of the source deletes its live chunks before it embeds: Milvus, Elasticsearch, MongoDB."""
+    from docsgpt.vectorstore.vector_creator import VectorCreator
+
+    if staged_index_id(source_id) is not None:
+        return False
+    return not VectorCreator.store_class(settings.VECTOR_STORE).builds_index_files()
 
 
 def _vector_doc(chunk: Any) -> Any:
@@ -3457,7 +3527,8 @@ def _carry_into_rebuild(
     tree entry and record, as a file-by-file sync keeps it: the rebuild
     embeds those chunks again beside the loaded ones. Every chunk added by
     hand (D23) is carried the same way. A file with no chunks left is not
-    kept.
+    kept. With no file to keep and no ``manual_chunks`` mark on the source,
+    the index is not read at all.
 
     An index that is not there, or that can never be read (index files out
     of step with each other, or bytes that are no index), has nothing to
@@ -3466,6 +3537,14 @@ def _carry_into_rebuild(
     an index). Any other failure
     to read raises, so the rebuild stops before it replaces an index whose
     hand-added chunks it could not read.
+
+    A rebuild in place (:func:`_rebuilds_in_place`) deletes the index before
+    it embeds what it carries, so what it carries is also returned as
+    ``record``, for the caller to keep in ``sources.remote_files`` until the
+    index is stored. When an earlier one failed part way and left that
+    record, the kept files and the hand-added chunks are read from it, not
+    from the half-built index (which adds only hand-added chunks it lacks),
+    so the rebuild embeds the same chunks in the same order and resumes it.
 
     Args:
         source_id: The source.
@@ -3488,14 +3567,37 @@ def _carry_into_rebuild(
         rows = SourceDocumentsRepository(conn).list_for_source(source_id) if keep else []
     if carried.row is None:
         return carried
+    left = (stored or {}) if (stored or {}).get("kind") == REBUILD_CARRY_KIND else {}
+    if not keep and not left and not _json_object(carried.row.get("metadata")).get("manual_chunks"):
+        # No file to keep, and no chunk added by hand: the chunk API marks the
+        # source when it adds one. Nothing to read the index for.
+        return carried
+    # From here the rebuilt index holds only the hand-added chunks carried, none when nothing is.
+    carried.manual = []
     store = _open_index_to_carry(source_id)
     if store is None:
         return carried
     try:
-        by_path, manual = incremental.carried_chunks(store, keep, key)
+        found, found_manual = incremental.carried_chunks(store, keep, key)
     except NotImplementedError as err:
         logging.warning(f"The rebuild of source {source_id} keeps nothing of its index: {err}")
         return carried
+    by_path = {path: [_carried_chunk(c) for c in chunks] for path, chunks in found.items()}
+    manual = [_carried_chunk(c) for c in found_manual]
+    if left:
+        # What a rebuild in place that failed part way carried, which its delete took out of the index.
+        left_paths = left.get("paths") if isinstance(left.get("paths"), dict) else {}
+        by_path = {
+            **{
+                path: list(chunks) for path, chunks in left_paths.items()
+                if path in keep and isinstance(chunks, list)
+            },
+            **{path: chunks for path, chunks in by_path.items() if path not in left_paths},
+        }
+        left_manual = [c for c in left.get("manual") or [] if isinstance(c, dict)]
+        seen = {incremental.chunk_identity(c) for c in left_manual}
+        manual = [*left_manual, *(c for c in manual if incremental.chunk_identity(c) not in seen)]
+    carried.manual = manual
     old_files = (stored or {}).get("files") if isinstance((stored or {}).get("files"), dict) else {}
     tree = incremental.structure_files(carried.row.get("directory_structure"))
     for path, chunks in by_path.items():
@@ -3503,10 +3605,9 @@ def _carry_into_rebuild(
         metas = [incremental._metadata_of(c) for c in chunks]
         old = old_files.get(path) if isinstance(old_files.get(path), dict) else {}
         tokens = int(old.get("tokens") or 0) or sum(count_tokens_windowed(text) for text in texts)
-        carried.manifest[path] = {
-            **incremental.file_hashes(texts, metas), "tokens": tokens,
-            **({"fetch": old["fetch"]} if isinstance(old.get("fetch"), dict) else {}),
-        }
+        # Without its fetch validators: it was not read under this rebuild's
+        # settings, so the next sync fetches it whole instead of keeping it on a 304.
+        carried.manifest[path] = {**incremental.file_hashes(texts, metas), "tokens": tokens}
         carried.tokens += tokens
         carried.docs.extend(_vector_doc(chunk) for chunk in chunks)
         if path in tree:
@@ -3515,12 +3616,47 @@ def _carry_into_rebuild(
             carried.failed[path] = str(keep[path])
     carried.records = [_record_of(row) for row in rows if row.get("path") in by_path]
     carried.docs.extend(_vector_doc(chunk) for chunk in manual)
+    # Counted as the chunk API counted them in, so deleting one later takes out what it put in.
+    carried.tokens += sum(count_tokens_windowed(chunk["text"]) for chunk in manual)
+    if carried.docs and _rebuilds_in_place(source_id):
+        carried.record = {"kind": REBUILD_CARRY_KIND, "paths": by_path, "manual": manual}
     if carried.docs:
         logging.info(
             f"The rebuild of source {source_id} keeps {len(by_path)} file(s) it could not fetch or left alone "
             f"and {len(manual)} chunk(s) added by hand"
         )
     return carried
+
+
+def _write_manual_mark(source_id: str, carried: _Carried) -> None:
+    """Write a source's ``metadata.manual_chunks`` from the chunks added by hand its rebuild carried (D23).
+
+    Called once the rebuilt index is live. The rebuild is the one writer
+    that replaces the whole index, so the mark it leaves is what the index
+    holds: one entry per chunk carried, or no mark when it carried none. A
+    legacy ``true`` becomes the list. A rebuild that did not read the index
+    (``carried.manual`` is ``None``) leaves the mark alone, as does one that
+    would write what the row already holds. Best effort, as the totals
+    written beside it: a write that fails leaves the mark as it was.
+
+    Args:
+        source_id: The source.
+        carried: What the rebuild carried (:func:`_carry_into_rebuild`).
+    """
+    if carried.manual is None or carried.row is None:
+        return
+    entries = [manual_chunk_entry(_json_object(chunk.get("metadata"))) for chunk in carried.manual]
+    if _json_object(carried.row.get("metadata")).get("manual_chunks") == (entries or None):
+        return
+    try:
+        with db_session() as conn:
+            repo = SourcesRepository(conn)
+            if entries:
+                repo.set_metadata_key(source_id, carried.row.get("user_id"), "manual_chunks", entries)
+            else:
+                repo.remove_metadata_key(source_id, carried.row.get("user_id"), "manual_chunks")
+    except Exception as err:  # noqa: BLE001 - the index is stored; only the mark lags
+        logging.warning(f"Could not write the manual-chunks mark of source {source_id}: {err}")
 
 
 def _open_index_to_carry(source_id: str) -> Optional[Any]:
@@ -3557,6 +3693,7 @@ def _open_index_to_carry(source_id: str) -> Optional[Any]:
 
 def _kept_on_rebuild(
     remote_loader: Any, tree: Any, loaded: Iterable[str], not_modified: Iterable[str] = (),
+    documents: Optional[int] = None,
 ) -> Dict[str, Optional[str]]:
     """The indexed files a remote rebuild keeps as they are, as a file-by-file sync would (D1).
 
@@ -3570,6 +3707,8 @@ def _kept_on_rebuild(
         tree: The source's ``directory_structure`` before the rebuild.
         loaded: The tree paths the load read.
         not_modified: Tree paths the load found unchanged and did not fetch.
+        documents: How many chunks the load gave, those naming no file
+            included; ``None`` counts ``loaded``. A load with any is no load of nothing.
 
     Returns:
         ``{path: reason or None}``.
@@ -3579,8 +3718,9 @@ def _kept_on_rebuild(
     refused = getattr(remote_loader, "ocr_refused", None)
     refused = set(refused) if isinstance(refused, dict) else set()
     unfetched = _fetch_failed_paths(remote_loader, indexed, tree)
+    nothing = not loaded if documents is None else not documents
     if (
-        not loaded and not unfetched and indexed and not getattr(remote_loader, "gone", None) and not not_modified
+        nothing and not unfetched and indexed and not getattr(remote_loader, "gone", None) and not not_modified
         and getattr(remote_loader, "listing_complete", False) is not True
     ):
         unfetched = {path: "The load returned nothing" for path in indexed if path not in refused}
@@ -3653,20 +3793,25 @@ def _content_manifest(files: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, A
     return out
 
 
-def _fetch_inputs(loader: str, source_data: Any) -> Optional[Dict[str, Any]]:
+def _fetch_inputs(loader: str, source_data: Any, config: Any = None) -> Optional[Dict[str, Any]]:
     """The loader settings that change the text a fetched document gives, or ``None`` when none do.
 
     A Website source's ``keep_links`` keeps link URLs in page text, so a page
-    unchanged upstream reads differently once it is switched. A manifest
-    record keeps them beside its validators (``_with_fetch_inputs``), and a
-    sync sends those validators only while the settings are the same
-    (``_conditional_sync``): a switch fetches every page whole once, and the
-    text hash re-embeds only the pages whose text changed.
+    unchanged upstream reads differently once it is switched. An S3 object
+    that is not plain text goes through a file parser, so its text follows
+    the parse settings (``_parse_settings_key``). A manifest record keeps
+    them beside its validators (``_with_fetch_inputs``), and a sync sends
+    those validators only while the settings are the same
+    (``_conditional_sync``): a switch fetches every file whole once, and the
+    text hash re-embeds only the files whose text changed.
 
     Args:
         loader: The remote loader's name.
         source_data: The loader's input (a Website source's config, as a dict or JSON).
+        config: The source's config: with OCR turned off for it the parse settings are others.
     """
+    if loader == "s3":
+        return {"parse": _parse_settings_key(config)}
     if loader != "website":
         return None
     try:
@@ -3768,11 +3913,20 @@ def _conditional_sync(
     )
 
 
-def _remote_fingerprint(remote_loader: Any, loader_input: Any, source_data: Any) -> Optional[str]:
+def _remote_fingerprint(
+    remote_loader: Any, loader_input: Any, source_data: Any, fetch_inputs: Optional[Dict[str, Any]] = None,
+) -> Optional[str]:
     """A remote load's source fingerprint: the loader's, bound to its input and the release (M06b).
 
     ``None`` when the loader gives none or fails to (logged): the sync loads.
     Errors a load would stop on too (a rate limit, a rejected token) are raised.
+
+    Args:
+        remote_loader: The loader.
+        loader_input: What the loader reads (with a connection's credentials).
+        source_data: The source's stored input.
+        fetch_inputs: The settings the load extracts text with (``_fetch_inputs``):
+            once they change, the source is loaded even with the same listing.
     """
     from docsgpt.parser.remote.github_loader import GitHubRateLimited
 
@@ -3791,6 +3945,8 @@ def _remote_fingerprint(remote_loader: Any, loader_input: Any, source_data: Any)
     # skipping the whole source. Files whose validators still match (an ETag, a blob sha, a 304) are
     # not read again even then; a parser fix that changes their text bumps ``_REMOTE_INGEST_VERSION``.
     payload = {"loader": found, "input": source_data, "release": __version__}
+    if fetch_inputs is not None:
+        payload["inputs"] = fetch_inputs
     return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
 
@@ -3897,8 +4053,9 @@ def _sync_remote_changes(
     whose text changed, or that were added, get their chunks replaced;
     removed files lose theirs; files whose stable metadata alone changed
     (a title, a link, an upstream date) have their chunks' metadata rewritten
-    in place, which embeds nothing on a store with the ``metadata_rewrite``
-    capability; the rest are left alone, a change of a volatile field (a
+    in place on a store with the ``metadata_rewrite`` capability, which embeds
+    nothing (on another store only their rows and records take it, and their
+    chunks when they are next embedded); the rest are left alone, a change of a volatile field (a
     score, a fetch time) included. So a sync of a large repository or site
     where a few pages changed embeds only those. The source's file tree is
     written from this read either way.
@@ -3991,7 +4148,15 @@ def _sync_remote_changes(
     )
     plan.removed = [path for path in plan.removed if path not in kept]
     updates: Dict[str, dict] = {}
-    if plan.metadata_changed:
+    if plan.metadata_changed and not _stamp_rewrites_in_place():
+        # A store without ``metadata_rewrite`` would embed every chunk of these
+        # files again, one request each: the catalog and the manifest take the
+        # change, the chunks when the file's text next changes or the source is rebuilt.
+        logging.info(
+            f"Source {source_id}: {len(plan.metadata_changed)} file(s) changed only their metadata; "
+            "their chunks keep theirs until they are embedded again"
+        )
+    elif plan.metadata_changed:
         if store is None:
             store = VectorCreator.create_vectorstore(settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY)
         if held is None:
@@ -4010,7 +4175,7 @@ def _sync_remote_changes(
     now = datetime.datetime.now(datetime.timezone.utc)
     new_manifest = incremental.build_manifest(
         "content", key, {**_content_manifest(content_files), **kept},
-        fingerprint=fingerprint if not fetch_failed and not refused else None,
+        fingerprint=fingerprint if not fetch_failed and not refused and not _failed_any(remote_loader) else None,
     )
     if kept:
         # Their chunks are still indexed: the source's total counts them as recorded.
@@ -8643,9 +8808,17 @@ def _apply_connector_plan(
     relocations = {
         old_path: Relocation(source_id, entry, facts=holds_listed[entry.id]) for old_path, entry in moved_from.items()
     }
+    # New facts alone, on a store that would embed every chunk to write them:
+    # the manifest and the catalog take them, the chunks at the file's next embed.
+    facts_kept = set() if _stamp_rewrites_in_place() else {
+        record["path"] for record, entry in plan.moved if record.get("path") and incremental.facts_only(record, entry)
+    }
     moved_chunks = incremental.rewrite_chunk_paths(
         store,
-        {old_path: (ids[old_path], relocations[old_path]) for old_path in moved_from if old_path in ids},
+        {
+            old_path: (ids[old_path], relocations[old_path])
+            for old_path in moved_from if old_path in ids and old_path not in facts_kept
+        },
     )
     chunks = [
         (doc.text, dict(doc.extra_info or {}))
@@ -9449,14 +9622,17 @@ def _ingest_connector(
             staged = staged_index_id(source_id_for_events) if operation_mode == "sync" else None
             # The chunks added by hand (D23) are carried into the rebuilt index.
             hand_added: List[Any] = []
+            carry_record: Optional[Dict[str, Any]] = None
+            hand_tokens = 0
+            carried = _Carried()
             if operation_mode == "sync":
-                hand_added = _carry_into_rebuild(
-                    source_id_for_events, user, {}, incremental.source_path_key,
-                ).docs
+                carried = _carry_into_rebuild(source_id_for_events, user, {}, incremental.source_path_key)
+                hand_added, carry_record, hand_tokens = carried.docs, carried.record, carried.tokens
                 # The index is rebuilt now: until it is stored again, neither a
                 # manifest nor a fingerprint vouches for it, so a sync that dies
-                # here leaves the next one a full sync.
-                _save_source_sync_state(source_id_for_events, remote_files=None, fingerprint=None)
+                # here leaves the next one a full sync. A rebuild in place keeps
+                # what it carries there meanwhile.
+                _save_source_sync_state(source_id_for_events, remote_files=carry_record, fingerprint=None)
             self.update_state(
                 state="PROGRESS", meta={"current": 60, "status": "Storing documents"}
             )
@@ -9469,6 +9645,9 @@ def _ingest_connector(
                 index_id=staged,
             )
             assert_index_complete(source_uuid)
+            if carry_record is not None:
+                # The index holds what it carried now.
+                _save_source_sync_state(source_id_for_events, remote_files=None)
 
             # The fingerprint lets the next sync skip an unchanged selection,
             # and the manifest change only what changed. Both are kept when a
@@ -9527,7 +9706,7 @@ def _ingest_connector(
             file_data = {
                 "user": user,
                 "name": job_name,
-                "tokens": tokens,
+                "tokens": tokens + hand_tokens,
                 **chunk_totals([*docs, *hand_added]),
                 "id": source_id_for_events,
                 "type": "connector:file",
@@ -9576,11 +9755,18 @@ def _ingest_connector(
             recorded = True
             if staged:
                 # The rows become current with the rebuilt index; a swap that fails leaves the old ones.
-                promote_staged_index(source_id_for_events, staged, embedded, documents=document_records)
+                promote_staged_index(
+                    source_id_for_events, staged, embedded, documents=document_records,
+                    legacy=legacy_chunk_count([*docs, *hand_added]),
+                )
                 recorded = _publish_swapped_index(source_id_for_events, file_data)
             else:
                 # Stored whole (a first ingest, or a rebuild in place): the rows follow it now.
-                _replace_source_documents(source_id_for_events, document_records)
+                _replace_source_documents(
+                    source_id_for_events, document_records, legacy_chunk_count([*docs, *hand_added]),
+                )
+            # The rebuilt index is live: the mark says which chunks added by hand it holds.
+            _write_manual_mark(source_id_for_events, carried)
             if connection_id:
                 _link_source_to_connection(source_id_for_events, connection_id)
             if operation_mode != "sync":
@@ -10056,7 +10242,11 @@ def _write_wiki_page_document(source_id: str, page: Optional[Dict[str, Any]], pa
     """
     tree_path = wiki_tree_path(path)
     record = _wiki_page_record(page, tree_path) if page is not None and added else None
-    _write_page_documents(source_id, [record] if record is not None else [], [tree_path])
+    try:
+        _write_page_documents(source_id, [record] if record is not None else [], [tree_path])
+    except CatalogRepairUnrecorded as e:
+        # The page is embedded; its row waits for the next write of the page or the stamp pass.
+        logging.error(f"The catalog of wiki source {source_id} is stale at {tree_path}: {e}")
 
 
 def _replace_wiki_page_chunks(store: Any, cfg: SourceConfig, source_id: str, path: str, page: Dict[str, Any]) -> int:
@@ -10710,6 +10900,9 @@ def _manifest_with_pages(raw: Any, records: Dict[str, Optional[Dict[str, Any]]])
 def _write_page_documents(source_id: str, records: List[DocumentRecord], paths: Iterable[str]) -> None:
     """Record a Website or wiki page change in the catalog once its new chunks are stored and old ones deleted (D39).
 
+    A failure marks the source for a catalog repair (``request_catalog_repair``);
+    ``CatalogRepairUnrecorded`` when the mark fails too.
+
     Args:
         source_id: The source.
         records: The rows of the pages stored.
@@ -10729,7 +10922,9 @@ def _write_page_documents(source_id: str, records: List[DocumentRecord], paths: 
             if stale:
                 repo.delete_keys(source_id, stale)
     except Exception as e:
+        # The pages' chunks are stored: the stamp pass rebuilds the rows from them, embedding nothing.
         logging.error(f"Error recording the page changes of source {source_id}: {e}", exc_info=True)
+        request_catalog_repair(source_id)
 
 
 def _save_page_changes(
@@ -11154,10 +11349,13 @@ def website_pages_worker(
         )
         with source_index_lock(source_id):
             source = _website_to_change(source_id, user)
+            # Filters leave the catalog alone until the change ends cleanly: one that raises keeps the mark.
+            begin_catalog_write(source_id)
             if operation == "remove":
                 outcome = _remove_web_pages(source, user, task_id, pages, actor_id)
             else:
                 outcome = _run_website_pages(source, user, operation, urls, file_path, task_id, url, actor_id)
+            end_catalog_write(source_id)
     except Exception as e:
         # The UI waits on this task's id: every way out ends it.
         logging.error("website_pages_worker %s failed: %s", event_operation, e, exc_info=True)
@@ -12247,6 +12445,9 @@ DOCUMENTS_STAMPED = "documents_stamped"
 STAMP_SOURCES_PER_TICK = 5
 #: How far down its queue a tick looks past busy sources, per source it may visit.
 STAMP_CANDIDATES_PER_SOURCE = 4
+#: Visits of a source at the current stamp version that may begin and never report (a worker killed
+#: mid-scan) before the beat leaves the source alone; ``docsgpt stamp-documents --source`` still visits it.
+STAMP_MAX_ATTEMPTS = 3
 
 
 def _stamp_rewrites_in_place() -> bool:
@@ -12257,9 +12458,11 @@ def _stamp_rewrites_in_place() -> bool:
 
 
 def _mark_stamped(row: Dict[str, Any], done: bool, legacy: Optional[int] = None) -> None:
-    """Record the stamp pass's visit on the source (``DOCUMENTS_STAMPED``); an identical finished one is kept.
+    """Record the stamp pass's visit on the source (``DOCUMENTS_STAMPED``), in place of its start.
 
-    Never raises: without the mark the beat only visits the source again.
+    The whole mark is written again, so the count of visits begun
+    (``_begin_stamp_visit``) goes. Never raises: without the mark the beat
+    only visits the source again.
 
     Args:
         row: The source row.
@@ -12269,12 +12472,6 @@ def _mark_stamped(row: Dict[str, Any], done: bool, legacy: Optional[int] = None)
     """
     from docsgpt.parser.document_stamp import STAMP_VERSION
 
-    mark = SourceOperationalState.parse(row.get("metadata")).documents_stamped
-    if (
-        done and isinstance(mark, dict) and mark.get("version") == STAMP_VERSION and mark.get("done") is True
-        and mark.get("legacy") == legacy and not _repair_requested(row)
-    ):
-        return
     value = {
         "version": STAMP_VERSION, "done": done, "at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
     }
@@ -12288,6 +12485,22 @@ def _mark_stamped(row: Dict[str, Any], done: bool, legacy: Optional[int] = None)
             SourcesRepository(conn).set_metadata_key(str(row["id"]), row["user_id"], DOCUMENTS_STAMPED, value)
     except Exception:  # noqa: BLE001 - the pass is done; the next one finds nothing to write
         logging.warning("Could not record the stamp pass on source %s", row.get("id"), exc_info=True)
+
+
+def _begin_stamp_visit(source_id: str) -> None:
+    """Record a visit's start before its scan (``SourcesRepository.begin_stamp_visit``). Never raises.
+
+    A visit killed before it reports (an OOM on a very large source) then
+    still moves the source behind the others, and counts toward
+    ``STAMP_MAX_ATTEMPTS``.
+    """
+    from docsgpt.parser.document_stamp import STAMP_VERSION
+
+    try:
+        with db_session() as conn:
+            SourcesRepository(conn).begin_stamp_visit(source_id, STAMP_VERSION)
+    except Exception:  # noqa: BLE001 - the visit still runs; only a killed one goes unrecorded
+        logging.warning("Could not record the start of the stamp pass on source %s", source_id, exc_info=True)
 
 
 def _repair_pending(source_id: str) -> bool:
@@ -12452,6 +12665,8 @@ def stamp_source_documents(
             if not rewrites and not _repair_requested(row):
                 # Repaired by another run while this one waited.
                 return {**report, "status": "skipped", "reason": "store_reembeds"}
+            if not dry_run:
+                _begin_stamp_visit(str(row["id"]))
             try:
                 if not rewrites:
                     return {**report, **_repair_rows_only(row, remote_files, dry_run)}
@@ -12491,9 +12706,9 @@ def stamp_pending_sources(limit: Optional[int] = STAMP_SOURCES_PER_TICK, dry_run
     with db_readonly() as conn:
         sources = SourcesRepository(conn)
         if rewrites:
-            ids = sources.list_to_stamp(DOCUMENTS_STAMPED, STAMP_VERSION, candidates)
+            ids = sources.list_to_stamp(DOCUMENTS_STAMPED, STAMP_VERSION, candidates, max_attempts=STAMP_MAX_ATTEMPTS)
         else:
-            ids = sources.list_documents_repairs(candidates)
+            ids = sources.list_documents_repairs(candidates, STAMP_VERSION, STAMP_MAX_ATTEMPTS)
     if not rewrites and not ids:
         return {"sources": [], "skipped": "store_reembeds"}
     reports: List[Dict[str, Any]] = []

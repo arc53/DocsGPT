@@ -3,7 +3,7 @@
 import json
 import math
 import uuid
-from typing import Any, Callable, Dict, NamedTuple, Optional
+from typing import Any, Callable, Dict, List, NamedTuple, Optional
 from urllib.parse import urlparse
 
 from flask import Response, current_app, jsonify, make_response, redirect, request
@@ -44,7 +44,9 @@ from docsgpt.api.user.base import get_vector_store
 from docsgpt.api.user.sources.chunks import (
     allowlisted_chunk_metadata,
     manual_chunk_counts,
+    manual_chunk_entries,
     remove_manual_chunks,
+    write_manual_mark,
 )
 from docsgpt.api.user.sources.upload import (
     _claim_task_or_get_cached,
@@ -71,6 +73,7 @@ from docsgpt.api.user.team_sharing import visible_with_access
 from docsgpt.api.user.utils import error_response
 from docsgpt.core.settings import settings
 from docsgpt.graphrag import graphrag_available
+from docsgpt.parser import incremental
 from docsgpt.parser.remote.remote_creator import normalize_remote_data
 from docsgpt.parser.remote.website_tree import config_from_legacy, count_pages
 from docsgpt.storage.db.repositories.ingest_chunk_progress import (
@@ -96,7 +99,7 @@ from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepo
 from docsgpt.storage.db.source_record import SourceOperationalState, record_fields
 from docsgpt.storage.storage_creator import StorageCreator
 from docsgpt.utils import check_required_fields
-from docsgpt.vectorstore.index_lock import SourceBusy
+from docsgpt.vectorstore.index_lock import SourceBusy, source_index_lock
 from docsgpt.vectorstore.vector_creator import VectorCreator
 from docsgpt.vectorstore.staged_rebuild import discard_staged_index
 from docsgpt.workspaces.context import Workspace, WorkspaceError
@@ -1422,6 +1425,13 @@ def _remote_rebuild(doc: dict, owner: str, actor: str) -> Optional[_Rebuild] | R
     return _Rebuild("sync_source", lambda task_id, _key: sync_source.apply_async(kwargs=sync_kwargs, task_id=task_id))
 
 
+#: Why a reingest asked to remove the chunks added by hand went ahead without removing them.
+_MANUAL_NOT_REMOVED = (
+    "The chunks added by hand could not be removed (the index could not be opened or listed). The reingest "
+    "was queued anyway and keeps the ones still there; remove them once it finishes."
+)
+
+
 @sources_ns.route("/sources/reingest")
 class ReingestSource(Resource):
     reingest_source_model = api.model(
@@ -1432,7 +1442,9 @@ class ReingestSource(Resource):
                 required=False,
                 description="Also delete the chunks added by hand (kept by default). 409 source_busy while "
                 "a sync or an edit holds the source. They go before the reingest is queued, so the answer "
-                "carries manual_chunks_removed, a failure to queue it included.",
+                "carries manual_chunks_removed, a failure to queue it included. When they can't be removed "
+                "(the index can't be opened or listed) the reingest is queued all the same and keeps the ones "
+                "still there; the answer then carries manual_chunks_error instead.",
             ),
         },
     )
@@ -1518,6 +1530,7 @@ class ReingestSource(Resource):
                 exc_info=True,
             )
         removed_manual = None
+        manual_error = None
         if data.get("remove_manual") is True:
             # D23: asked for, the chunks added by hand go first; by default a re-ingest keeps them.
             try:
@@ -1527,12 +1540,11 @@ class ReingestSource(Resource):
                     _release_claim(idempotency_key)
                 return error_response(SOURCE_BUSY, 409, code="source_busy")
             except Exception as err:
+                # An index that can't be opened or listed is a reason to re-ingest: it is still queued.
                 current_app.logger.error(
                     f"Could not remove the hand-added chunks of source {source_id}: {err}", exc_info=True,
                 )
-                if rebuild_task_id is not None:
-                    _release_claim(idempotency_key)
-                return make_response(jsonify({"success": False}), 500)
+                manual_error = _MANUAL_NOT_REMOVED
         try:
             if rebuild is not None:
                 task = rebuild.queue(rebuild_task_id, idempotency_key)
@@ -1555,6 +1567,7 @@ class ReingestSource(Resource):
             return make_response(jsonify({
                 "success": False,
                 **({"manual_chunks_removed": removed_manual} if removed_manual is not None else {}),
+                **({"manual_chunks_error": manual_error} if manual_error else {}),
             }), 400)
         try:
             with db_session() as conn:
@@ -1576,24 +1589,27 @@ class ReingestSource(Resource):
         return make_response(jsonify({
             "success": True, "task_id": task.id,
             **({"manual_chunks_removed": removed_manual} if removed_manual is not None else {}),
+            **({"manual_chunks_error": manual_error} if manual_error else {}),
         }), 200)
 
 
 def _manual_chunk_counts(doc: dict, structure: Any) -> Optional[Dict[str, int]]:
     """The source's hand-added chunk counts (:func:`manual_chunk_counts`), or None when they can't be read.
 
-    A source without the ``manual_chunks`` mark holds none, so its store is
-    not listed. A listing that fails is logged and gives None: unknown, not
-    none.
+    Read from the source's ``manual_chunks`` mark: a source without it holds
+    none, and a mark listing its chunks is counted without reading the
+    index. A mark kept as a plain ``true`` is upgraded from the index once
+    (:func:`_upgrade_manual_mark`); an index that can't be read gives None:
+    unknown, not none.
     """
-    if not SourceOperationalState.parse(doc.get("metadata")).manual_chunks:
-        return {"total": 0, "unattached": 0, "unattached_tokens": 0}
-    source_id = str(doc["id"])
-    try:
-        return manual_chunk_counts(get_vector_store(source_id).get_chunks() or [], structure)
-    except Exception as err:  # noqa: BLE001 - callers leave the counts out
-        current_app.logger.warning(f"Could not look for the hand-added chunks of source {source_id}: {err}")
-        return None
+    state = SourceOperationalState.parse(doc.get("metadata"))
+    if isinstance(state.manual_chunks, list):
+        entries: Optional[List[Any]] = state.manual_chunks
+    elif state.manual_chunks:
+        entries = _upgrade_manual_mark(doc)
+    else:
+        entries = []
+    return manual_chunk_counts(entries, structure) if entries is not None else None
 
 
 def _tree_marks(doc: dict, structure: Any) -> Dict[str, Any]:
@@ -1633,6 +1649,35 @@ def _tree_marks(doc: dict, structure: Any) -> Dict[str, Any]:
     if manual and manual["total"]:
         marks["manual_chunks"] = manual
     return marks
+
+
+def _upgrade_manual_mark(doc: dict) -> Optional[List[Dict[str, Any]]]:
+    """List a source's hand-added chunks from its index, once, for a mark kept as a plain ``true``.
+
+    A source marked before the mark listed its chunks: its index is read,
+    and the list written in place of ``true`` (dropped when it holds none),
+    so later opens read the list. The writing holds the source's index lock,
+    as every chunk write does, without waiting: while a sync or an edit
+    holds it the index is only read, and a later open writes the list.
+
+    Args:
+        doc: The source row.
+
+    Returns:
+        The mark's entries (:func:`manual_chunk_entries`); None when the index can't be read.
+    """
+    source_id = str(doc["id"])
+    try:
+        try:
+            with source_index_lock(source_id, wait_seconds=0, poll_seconds=0.25):
+                entries = manual_chunk_entries(incremental.manual_chunks(get_vector_store(source_id)))
+                write_manual_mark(doc, entries)
+        except SourceBusy:
+            entries = manual_chunk_entries(incremental.manual_chunks(get_vector_store(source_id)))
+    except Exception as err:  # noqa: BLE001 - callers leave the counts out
+        current_app.logger.warning(f"Could not look for the hand-added chunks of source {source_id}: {err}")
+        return None
+    return entries
 
 
 @sources_ns.route("/directory_structure")

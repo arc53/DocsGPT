@@ -6,7 +6,8 @@ Turns a source's chunks into the per-source knowledge graph held by
 are added between resolved endpoints, and chunk links are recorded so retrieval
 can join ``graph_node_chunks`` back to the retrievable chunk ids.
 
-Cost controls: exactly one ``.gen()`` per chunk, a hard chunk cap, a resumable ``graph_ingest_progress`` checkpoint (an idempotent retry
+Cost controls: one ``.gen()`` per chunk (a second, with a higher output limit, only for an answer cut
+off at the first), a hard chunk cap, a resumable ``graph_ingest_progress`` checkpoint (an idempotent retry
 never re-bills), and descriptions derived from the chunks' own (no LLM summary pass).
 
 Each entity and relationship a chunk yields is kept as an assertion
@@ -59,14 +60,22 @@ _SYSTEM_PROMPT = (
     '"relationships":[{"source":"","target":"","type":"","description":"",'
     '"weight":1.0,"evidence":""}]}\n'
     "Every relationship source/target must be the name of an extracted entity. "
-    "weight is a number in [0, 10] for relationship strength. evidence is a "
-    "short passage copied exactly from the chunk that states the entity or "
-    "relationship, or empty. No prose."
+    "weight is a number in [0, 10] for relationship strength. evidence is the "
+    "shortest passage copied exactly from the chunk that states the entity or "
+    "relationship (a few words, at most one sentence), or empty. Write compact "
+    "JSON with no indentation or line breaks. No prose."
 )
 
 #: Recorded on every assertion. Bump it with any change to the prompt or to
 #: the shape it asks for, so a fact can be traced to the instructions it came from.
-EXTRACTION_PROMPT_VERSION = "graph-extract-2"
+EXTRACTION_PROMPT_VERSION = "graph-extract-3"
+
+#: Output tokens an extraction call asks for where the provider applies a
+#: default limit (Anthropic's 4,096 cuts a dense table's answer short), and the
+#: higher limit an answer cut off at it is asked again with. Both stay under
+#: what the Anthropic SDK accepts for a call that does not stream (about 21k).
+EXTRACTION_MAX_TOKENS = 8192
+EXTRACTION_RETRY_MAX_TOKENS = 16384
 
 #: Longest evidence quote kept; a longer one is cut.
 MAX_EVIDENCE_CHARS = 300
@@ -330,10 +339,39 @@ def _parse_extraction(raw: Any) -> Optional[Dict[str, List[Dict[str, Any]]]]:
     }
 
 
+def _output_limit(llm, wanted: int) -> Optional[int]:
+    """The ``max_tokens`` ``llm`` should get for ``wanted`` output tokens, or None to send none.
+
+    Asked of the LLM (``BaseLLM.output_token_limit``): only a provider that
+    applies a default limit names one.
+    """
+    limit = getattr(llm, "output_token_limit", None)
+    value = limit(wanted) if callable(limit) else None
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+def _cut_off(llm) -> bool:
+    """Whether ``llm``'s last answer stopped at its output limit.
+
+    Read from the instance that answered: the fallback's, when it did
+    (``BaseLLM.answered_by``'s last entry is the latest call's).
+    """
+    answered = getattr(llm, "answered_by", None)
+    last = answered[-1] if isinstance(answered, list) and answered else None
+    responder = getattr(llm, "_fallback_llm", None) if isinstance(last, dict) and last.get("fallback") else llm
+    return getattr(responder, "_last_finish_reason", None) == "length"
+
+
 def _extract_chunk(
     llm, text: str, chunk_id: Optional[str] = None
 ) -> Optional[Dict[str, List[Dict[str, Any]]]]:
-    """Run exactly one extraction call for a chunk.
+    """Run one extraction call for a chunk, and a second only for an answer cut off at the output limit.
+
+    The second asks for more output (``EXTRACTION_RETRY_MAX_TOKENS``), so it is
+    made only where a higher limit can be sent; the same call again would be
+    cut at the same place. An answer cut off either way is dropped even when
+    it parses: entities come first, so the cut loses the chunk's last
+    relationships, and a chunk written from it would be ``done`` without them.
 
     Both failure modes name the chunk: an unparseable response used to return
     ``None`` silently, so a graph could come back short with nothing in the
@@ -343,16 +381,32 @@ def _extract_chunk(
         {"role": "system", "content": _SYSTEM_PROMPT},
         {"role": "user", "content": f"<chunk>\n{text}\n</chunk>"},
     ]
-    try:
-        response = llm.gen(
-            model=getattr(llm, "model_id", None),
-            messages=messages,
+    limit = _output_limit(llm, EXTRACTION_MAX_TOKENS)
+    while True:
+        try:
+            response = llm.gen(
+                model=getattr(llm, "model_id", None),
+                messages=messages,
+                **({"max_tokens": limit} if limit else {}),
+            )
+        except Exception as exc:
+            logger.warning(
+                "Graph extraction call failed for chunk %s: %s", chunk_id, exc
+            )
+            return None
+        if not _cut_off(llm):
+            break
+        higher = _output_limit(llm, EXTRACTION_RETRY_MAX_TOKENS)
+        if limit is None or higher is None or higher <= limit:
+            logger.warning(
+                "Graph extraction answer for chunk %s was cut off at the output limit (%s).", chunk_id, limit
+            )
+            return None
+        logger.info(
+            "Graph extraction answer for chunk %s was cut off at %s tokens; asking again with %s.",
+            chunk_id, limit, higher,
         )
-    except Exception as exc:
-        logger.warning(
-            "Graph extraction call failed for chunk %s: %s", chunk_id, exc
-        )
-        return None
+        limit = higher
     parsed = _parse_extraction(response)
     if parsed is None:
         logger.warning(
@@ -426,9 +480,11 @@ def extract_graph_for_source(
         A summary ``{nodes, edges, chunks_processed, skipped_over_cap,
         failed_chunks}``, where ``nodes`` is how many distinct nodes the
         source's graph holds after the run — not how many upserts ran, which
-        counts the same entity once per chunk it appears in.
+        counts the same entity once per chunk it appears in. A source
+        deleted part-way stops the build at its next write, and the summary
+        then carries ``source_deleted: True``.
     """
-    kwargs = {"config": config, "request_id": request_id, "progress_cb": progress_cb, "chunk_ids": chunk_ids}
+    kwargs ={"config": config, "request_id": request_id, "progress_cb": progress_cb, "chunk_ids": chunk_ids}
     # Carried into the pool threads with the trace (``tracing.wrap``), so each thread's calls bill the payer too.
     limits = RunLimits.start(payer, bucket="direct")
     with billed_to(payer, request_id, kind="knowledge", team_id=team_of_principal(user), limits=limits):
@@ -475,6 +531,29 @@ def _reset_stale_chunks(
         logger.warning("Could not reset stale graph chunks of source %s: %s", source_id, exc)
         return set()
     return set(stale)
+
+
+def _source_gone(exc: BaseException) -> bool:
+    """Whether a graph write was refused because its source was deleted meanwhile.
+
+    Where the graph shares the app database, every graph table has a foreign
+    key to ``sources``; a write after the delete fails on it. Any other error
+    (another key, a lost connection) is not this.
+
+    Args:
+        exc: What the write raised.
+
+    Returns:
+        bool: True for a violation of a graph table's source key.
+    """
+    from psycopg import errors
+
+    from docsgpt.graphrag.schema import SOURCE_LINKED_TABLES, source_fk_name
+
+    if not isinstance(exc, errors.ForeignKeyViolation):
+        return False
+    constraint = getattr(getattr(exc, "diag", None), "constraint_name", None)
+    return constraint in {source_fk_name(table) for table in SOURCE_LINKED_TABLES}
 
 
 def _build_graph(
@@ -628,6 +707,8 @@ def _build_graph(
                 stale=stale,
             )
         except Exception as exc:
+            if _source_gone(exc):
+                raise
             logger.warning(
                 "Graph extraction embed/write failed for chunk %s: %s", chunk_id, exc
             )
@@ -687,9 +768,24 @@ def _build_graph(
                 ", ".join(str(chunk_id) for _, chunk_id in missed),
             )
             _report()
+    except Exception as exc:
+        if not _source_gone(exc):
+            raise
+        # Deleted mid-build: its graph went with it, and every chunk left would
+        # only call the model to fail on the same key.
+        logger.info("Source %s was deleted during its graph build; stopping.", source_id)
+        return {
+            "nodes": 0,
+            "edges": edges,
+            "chunks_processed": chunks_processed,
+            "skipped_over_cap": skipped_over_cap,
+            "failed_chunks": 0,
+            "source_deleted": True,
+        }
     finally:
         if pool is not None:
-            pool.shutdown(wait=True)
+            # Calls not started yet are dropped when the build stops early.
+            pool.shutdown(wait=True, cancel_futures=True)
 
     # Best effort: a failure is logged and leaves the vectors the chunks wrote.
     store.refresh_embeddings(

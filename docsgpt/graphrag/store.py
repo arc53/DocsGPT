@@ -26,6 +26,7 @@ from docsgpt.graphrag.schema import (
     ASSERTIONS_DDL,
     SOURCE_LINKED_TABLES,
     link_sources_statement,
+    source_lock_key,
     sources_linked_query,
 )
 from docsgpt.storage.db.base_repository import like_escape
@@ -225,10 +226,11 @@ def _lock_source(cursor, source_id: str) -> None:
     this, both could pass a chunk's "done" check before either commits and
     apply it twice. A transaction-scoped advisory lock keyed by the source
     makes them take turns chunk by chunk; the lock is released on commit or
-    rollback, and a hash collision only makes two sources take turns.
+    rollback, and a hash collision only makes two sources take turns. The
+    source's delete takes it too (``SourcesRepository.delete``).
     """
     cursor.execute(
-        "SELECT pg_advisory_xact_lock(hashtext(%s));", (f"graphrag:source:{source_id}",)
+        "SELECT pg_advisory_xact_lock(hashtext(%s));", (source_lock_key(source_id),)
     )
 
 
@@ -538,22 +540,30 @@ class GraphStore:
         their identity under the new key and stay unique. The old name-only
         key is dropped after the new one exists. Each step looks before it
         locks, so a database already moved costs a few catalog reads.
+
+        The backfill is one pass over the table however many types it holds
+        (they are free-form model output): each distinct type's key is folded
+        here and the whole map goes in as one parameter, which every row looks
+        its type up in. It runs at boot, under the table's exclusive lock, and
+        only while the column still takes NULL: a moved table is not scanned.
         """
         _add_missing_columns(cursor, "graph_nodes", {"type_key": "TEXT"})
-        cursor.execute("SELECT DISTINCT type FROM graph_nodes WHERE type_key IS NULL;")
-        for (raw_type,) in cursor.fetchall() or []:
-            cursor.execute(
-                "UPDATE graph_nodes SET type_key = %s WHERE type_key IS NULL AND type IS NOT DISTINCT FROM %s;",
-                (graph_type_key(raw_type), raw_type),
-            )
         cursor.execute(
             "SELECT is_nullable FROM information_schema.columns "
             "WHERE table_schema = current_schema() AND table_name = 'graph_nodes' AND column_name = 'type_key';"
         )
         row = cursor.fetchone()
         if row is not None and row[0] == "YES":
+            cursor.execute("SELECT DISTINCT type FROM graph_nodes WHERE type_key IS NULL;")
+            # NULL and "" both fold to "", so a NULL type looks itself up as "".
+            keys = {raw_type or "": graph_type_key(raw_type) for (raw_type,) in cursor.fetchall() or []}
+            if keys:
+                cursor.execute(
+                    "UPDATE graph_nodes SET type_key = COALESCE(%s::jsonb ->> COALESCE(type, ''), '') "
+                    "WHERE type_key IS NULL;",
+                    (Jsonb(keys),),
+                )
             cursor.execute("ALTER TABLE graph_nodes ALTER COLUMN type_key SET DEFAULT '';")
-            cursor.execute("UPDATE graph_nodes SET type_key = '' WHERE type_key IS NULL;")
             cursor.execute("ALTER TABLE graph_nodes ALTER COLUMN type_key SET NOT NULL;")
         cursor.execute(
             sql.SQL(
@@ -660,7 +670,26 @@ class GraphStore:
         text derived from them (``_derive_from_assertions``). ``doc_freq`` is
         not touched here: it is the node's linked chunk count, recounted where
         links change (``_recount_doc_freq``).
+
+        A typed upsert takes over the source's untyped node of that name (one
+        a relationship named before any chunk extracted it, D34) when no node
+        of its type exists yet, so the edges already on it stay with the
+        entity. Only an untyped node is taken over, and only by the first type:
+        two typed entities of one name stay two nodes.
         """
+        type_key = graph_type_key(type)
+        if type_key:
+            cursor.execute(
+                """
+                UPDATE graph_nodes SET type = %(type)s, type_key = %(key)s
+                WHERE source_id = %(source)s AND normalized_name = %(name)s AND type_key = ''
+                  AND NOT EXISTS (
+                      SELECT 1 FROM graph_nodes t
+                      WHERE t.source_id = %(source)s AND t.normalized_name = %(name)s AND t.type_key = %(key)s
+                  );
+                """,
+                {"type": type, "key": type_key, "source": source_id, "name": normalized_name},
+            )
         node_id = str(uuid.uuid4())
         cursor.execute(
             """
@@ -697,7 +726,7 @@ class GraphStore:
                 type,
                 description,
                 name_embedding,
-                graph_type_key(type),
+                type_key,
             ),
         )
         return str(cursor.fetchone()[0])
@@ -1127,6 +1156,8 @@ class GraphStore:
         conn = self._get_connection()
         cursor = conn.cursor()
         try:
+            # Its row locks would otherwise meet a source delete's cascade in the other order.
+            _lock_source(cursor, source_id)
             self._recount_doc_freq(cursor, source_id)
             conn.commit()
         except Exception as e:
@@ -2815,6 +2846,8 @@ class GraphStore:
         conn = self._get_connection()
         cursor = conn.cursor()
         try:
+            # Its row locks would otherwise meet a source delete's cascade in the other order.
+            _lock_source(cursor, source_id)
             cursor.execute(
                 """
                 UPDATE graph_nodes n
@@ -3279,7 +3312,7 @@ class GraphStore:
                 cursor.close()
 
         result = self._write_with_reconnect(_write)
-        self._refresh_embeddings(source_id, changed.get("nodes", []), changed.get("edges", []))
+        self.refresh_embeddings(source_id, changed.get("nodes", []), changed.get("edges", []))
         return result
 
     def reset_chunks(self, source_id: str, chunk_ids: List[str]) -> Dict[str, int]:
@@ -3331,7 +3364,7 @@ class GraphStore:
                 cursor.close()
 
         result = self._write_with_reconnect(_write)
-        self._refresh_embeddings(source_id, changed.get("nodes", []), changed.get("edges", []))
+        self.refresh_embeddings(source_id, changed.get("nodes", []), changed.get("edges", []))
         return result
 
     def refresh_embeddings(
@@ -3341,7 +3374,9 @@ class GraphStore:
 
         For a build's ``apply_chunk`` ``stale`` ids: one pass at the end of
         the build rather than one per chunk, so an entity many chunks
-        describe is embedded again once.
+        describe is embedded again once. Also for what ``delete_chunks`` and
+        ``reset_chunks`` changed, which on a large page is more than one
+        embedding request may carry.
 
         Args:
             source_id: The source.
@@ -3433,6 +3468,8 @@ class GraphStore:
 
             def _write(conn):
                 with conn.cursor() as cursor:
+                    # Its row locks would otherwise meet a source delete's cascade in the other order.
+                    _lock_source(cursor, source_id)
                     for statement, rows, row_vectors in updates:
                         if not rows:
                             continue

@@ -50,7 +50,7 @@ class TestRegisterCitation:
         assert citation_key("raw") == citation_key("raw")
 
     def test_key_of_an_unhashable_non_dict_is_hashable(self):
-        # The merge puts every key in a set.
+        # A key is a plain tuple, even for an unhashable non-dict.
         hash(citation_key(["raw"]))
 
     def test_a_trimmed_copy_keeps_its_number(self):
@@ -94,6 +94,18 @@ class TestRegisterCitation:
     def test_a_legacy_passage_keeps_its_number_without_document_ids(self):
         registry = [_doc(1, source_id="src-1")]
         assert register_citation(registry, _doc(1, source_id="docsgpt/indexes/src-1/")) == 1
+
+    def test_a_source_stored_before_document_ids_keeps_its_number_when_found_with_one(self):
+        # A turn paused before the upgrade: its stored source has no doc_id, the search after the resume has one.
+        stored = _doc(1, source_id="src-1", chunk_key=chunk_key("text 1"))
+        found = {**stored, "doc_id": "0c6f7d4e-6b1e-5b8e-9a51-6a3e0f1d2c3a", "score": 0.7}
+        registry = [stored]
+        assert register_citation(registry, found) == 1
+        assert registry == [stored]
+        # Either way round, and only for the same source, title and passage.
+        assert register_citation([found], stored) == 1
+        assert register_citation([stored], {**found, "source_id": "src-2"}) == 2
+        assert register_citation([stored], {**found, "chunk_key": chunk_key("text 2")}) == 2
 
 
 def _internal_tool(hits, registry):
@@ -245,6 +257,17 @@ class TestAgentRegistry:
         BaseAgent._collect_internal_sources(agent)
 
         assert agent.retrieved_docs == [redacted]
+
+    def test_a_resumed_turns_stored_source_is_not_listed_again_with_its_document_id(self):
+        stored = _doc(1, source_id="src-1", chunk_key=chunk_key("text 1"))
+        found = {**stored, "doc_id": "0c6f7d4e-6b1e-5b8e-9a51-6a3e0f1d2c3a"}
+        internal = SimpleNamespace(retrieved_docs=[found, _doc(2)])
+        agent = _agent([stored], {f"internal_search:{INTERNAL_TOOL_ID}:u": internal})
+        agent._search_tool_docs = lambda: BaseAgent._search_tool_docs(agent)
+
+        BaseAgent._collect_internal_sources(agent)
+
+        assert agent.retrieved_docs == [stored, _doc(2)]
 
     def test_without_a_registry_the_merge_is_unchanged(self):
         internal = SimpleNamespace(retrieved_docs=[_doc(1), _doc(2)])

@@ -51,6 +51,26 @@ def citation_key(doc: Any) -> Tuple[Any, ...]:
     return (None, None, None, None, id(doc))
 
 
+def same_citation(key: Tuple[Any, ...], other: Tuple[Any, ...]) -> bool:
+    """Whether two :func:`citation_key` values name one citation.
+
+    Equal keys do. So do two that differ only in that one has a ``doc_id``
+    and the other none: a source stored before documents had ids (a turn
+    paused before the upgrade and resumed after it) is the passage a search
+    now finds with its id, and keeps its number.
+
+    Args:
+        key: A citation key.
+        other: Another.
+
+    Returns:
+        bool: True when they are one citation.
+    """
+    if key == other:
+        return True
+    return (key[1] is None) != (other[1] is None) and key[:1] + key[2:] == other[:1] + other[2:]
+
+
 def register_citation(registry: Optional[List[Dict]], doc: Dict) -> Optional[int]:
     """Add ``doc`` to the registry if new and return its 1-based number.
 
@@ -67,7 +87,7 @@ def register_citation(registry: Optional[List[Dict]], doc: Dict) -> Optional[int
         return None
     key = citation_key(doc)
     for index, existing in enumerate(registry):
-        if citation_key(existing) == key:
+        if same_citation(citation_key(existing), key):
             return index + 1
     registry.append(doc)
     return len(registry)

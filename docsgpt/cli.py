@@ -465,7 +465,8 @@ def _stamp_documents(args: argparse.Namespace) -> int:
     the source stores, and each document a catalog row, without embedding
     anything. With ``--source`` it runs on that source, finished or not, and
     waits for a sync holding it; without, on every source the pass has not
-    finished, skipping busy ones. On a store that would embed again to rewrite
+    finished, skipping busy ones and those whose visits kept being killed
+    before they finished (``worker.STAMP_MAX_ATTEMPTS``). On a store that would embed again to rewrite
     metadata (Milvus, Elasticsearch, MongoDB) it only rebuilds, from the
     chunks, the rows of a source a failed catalog write marked for a repair.
     ``--dry-run`` reports what it would write.
@@ -712,7 +713,9 @@ def build_parser() -> argparse.ArgumentParser:
         "stamp-documents",
         help="write document identity onto chunks indexed before it, without embedding (the stamp-documents task)",
     )
-    stamp.add_argument("--source", help="only this source (its id), even if it was stamped before")
+    stamp.add_argument(
+        "--source", help="only this source (its id), even if it was stamped before or its visits kept being killed",
+    )
     stamp.add_argument("--limit", type=int, help="at most this many sources (default: every unfinished one)")
     stamp.add_argument("--dry-run", action="store_true", help="report what would be written; write nothing")
     stamp.set_defaults(func=_stamp_documents)
