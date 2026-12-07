@@ -52,7 +52,7 @@ interface OpenChunk {
   chunkId: string;
   /** The tile's chunk, shown while its facts load. */
   chunk?: GraphNodeChunk;
-  /** The citation's quote, marked instead of the entity's name. */
+  /** The citation's quote, marked instead of the entity's name when found. */
   quote?: string | null;
 }
 
@@ -114,7 +114,8 @@ export default function GraphNodePanel({
         docId={docId}
         open={openChunk}
         nodeId={node.id}
-        highlight={openChunk.quote || name}
+        // The quote, or the name when the chunk no longer holds it.
+        highlight={openChunk.quote ? [openChunk.quote, name] : name}
         onBack={() => setOpenChunk(null)}
         onOpenInFiles={onOpenInFiles}
         onSaved={onChunkSaved}
@@ -183,7 +184,7 @@ function GraphChunkLevel({
   docId: string;
   open: OpenChunk;
   nodeId: string;
-  highlight: string;
+  highlight: string | readonly string[];
   onBack: () => void;
   onOpenInFiles?: (path: string) => void;
   onSaved?: () => void;

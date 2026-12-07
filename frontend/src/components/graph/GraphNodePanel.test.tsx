@@ -664,6 +664,43 @@ describe('GraphNodePanel', () => {
     );
   });
 
+  const openCitationOver = async (text: string) => {
+    getSourceGraphChunk.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        chunk: { chunk_id: 'c7', text, metadata: {} },
+        facts: [],
+      }),
+    });
+    await render({ detail: EVIDENCE_DETAIL });
+    await act(async () =>
+      (
+        container.querySelector(
+          'button[aria-label="settings.sources.graphrag.view.showEvidence"]',
+        ) as HTMLButtonElement
+      ).click(),
+    );
+    await act(async () => bodyButton('Account brief · § Overview')!.click());
+    const dialog = container.querySelector('[data-slot="side-panel"]')!;
+    return [...dialog.querySelectorAll('mark')].map((m) => m.textContent);
+  };
+
+  it('marks a citation quote the chunk breaks over lines and formats', async () => {
+    const marks = await openCitationOver(
+      'Primary freight\nprovider: **Meridian Freight Group**, since 2023.',
+    );
+    expect(marks.join('')).toBe(
+      'Primary freight\nprovider: Meridian Freight Group',
+    );
+  });
+
+  it("marks the entity's name when the chunk no longer holds the quote", async () => {
+    const marks = await openCitationOver(
+      'Meridian now hauls for Nordhaven Logistics B.V. on the Rotterdam lane.',
+    );
+    expect(marks).toEqual(['Nordhaven Logistics B.V.']);
+  });
+
   it('names chunk tiles by document, counts every chunk and says what is not extracted', async () => {
     await render({ detail: EVIDENCE_DETAIL });
     const text = container.textContent ?? '';

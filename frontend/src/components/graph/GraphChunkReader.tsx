@@ -34,8 +34,11 @@ import {
 interface GraphChunkReaderProps {
   docId: string;
   chunk: GraphNodeChunk;
-  /** Marked in the rendered chunk: the entity's name, or a citation's quote. */
-  highlight: string;
+  /**
+   * Marked in the rendered chunk: the entity's name, or a citation's quote
+   * then the name, the first found (`SourceMarkdown`).
+   */
+  highlight: string | readonly string[];
   /** The relationships the chunk supports; omitted shows no list. */
   facts?: GraphChunkFact[];
   /** The entity the panel shows, so a fact reads from its side. */
