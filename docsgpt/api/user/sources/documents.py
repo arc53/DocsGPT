@@ -225,15 +225,20 @@ class SourceDocument(Resource):
     @api.doc(
         description=(
             "One document of a source, by its path in the source's file tree (read access: owner or shared). "
-            "Returns {success, path, document, unavailable, fetch_failure}: document is its catalog row (id, "
+            "Returns {success, path, document, unavailable, shared_path, fetch_failure}: document is its catalog "
+            "row (id, "
             "title, filename, path, url, media_type, upstream_id, version, origin_created_at, origin_modified_at, "
             "author, fetched_at, indexed_at, parse {engine, engine_version, parsed_at, duration_ms, cached, pages, "
             "partial, ocr, transcript, warnings [{code, message, count}]}), or null for a document indexed before the "
             "catalog or when it could not be looked up; unavailable is true when the lookup failed (the details "
-            "may exist, try again later), false otherwise; fetch_failure is {failures, error, since, stale} while "
-            "its last syncs could not fetch it, else null. 400 without a path."
+            "may exist, try again later), false otherwise; shared_path is true when several documents have this "
+            "path and no doc_id picked one (document is then the first by key); fetch_failure is {failures, "
+            "error, since, stale} while its last syncs could not fetch it, else null. 400 without a path."
         ),
-        params={"path": "The file's path in the source's directory_structure"},
+        params={
+            "path": "The file's path in the source's directory_structure",
+            "doc_id": "Optional: the document id a chunk carries; its row wins over the path's",
+        },
     )
     def get(self, source_id: str) -> Response:
         """Return one document's catalog row.
@@ -251,26 +256,32 @@ class SourceDocument(Resource):
         path = request.args.get("path", "")
         if not path.strip() or len(path) > MAX_PATH_CHARS:
             return error_response("A path of at most 2048 characters is required", 400, code="invalid_path")
+        # Not a UUID: read as absent, so the path decides.
+        doc_id = request.args.get("doc_id", "").strip() or None
         try:
             with db_readonly() as conn:
                 doc, _ra = load_source(conn, source_id, user, "use")
                 resolved = str(doc["id"])
                 repo = SourceDocumentsRepository(conn)
-                row = repo.get_by_path(resolved, path) or _upload_row(repo, doc, path)
+                # A chunk's own document (Details opened from a chunk) is the one it names, whatever shares its path.
+                row = repo.get(resolved, doc_id) if doc_id else None
+                at_path = [] if row else repo.rows_at_path(resolved, path)
+                shared_path = len(at_path) > 1
+                row = row or (at_path[0] if at_path else None) or _upload_row(repo, doc, path)
                 # With no row at all, no chunk's doc_id could name one: the index isn't listed.
                 catalogued = row is not None or repo.has_rows(resolved)
             # A lookup that failed is not a document indexed before the catalog: the panel says so apart.
             unavailable = False
             if row is None and catalogued:
                 try:
-                    doc_id = _document_id_from_chunks(resolved, path)
+                    found = _document_id_from_chunks(resolved, path)
                 except Exception as err:  # noqa: BLE001 - the panel shows what the tree knows
                     current_app.logger.warning(f"Could not read the chunks of source {resolved}: {err}")
-                    doc_id = None
+                    found = None
                     unavailable = True
-                if doc_id:
+                if found:
                     with db_readonly() as conn:
-                        row = SourceDocumentsRepository(conn).get(resolved, doc_id)
+                        row = SourceDocumentsRepository(conn).get(resolved, found)
         except AccessDenied as err:
             return denied_response(err)
         except Exception as err:
@@ -283,6 +294,7 @@ class SourceDocument(Resource):
                     "path": path,
                     "document": public_document(row) if row else None,
                     "unavailable": unavailable,
+                    "shared_path": shared_path,
                     "fetch_failure": _fetch_failure(row, doc, path),
                 }
             ),

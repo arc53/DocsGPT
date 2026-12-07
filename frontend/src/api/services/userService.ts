@@ -485,9 +485,10 @@ const userService = {
     sourceId: string,
     path: string,
     token: string | null,
+    docId?: string,
   ): Promise<Response> =>
     throttledApiClient.get(
-      endpoints.USER.SOURCE_DOCUMENT(sourceId, path),
+      endpoints.USER.SOURCE_DOCUMENT(sourceId, path, docId),
       token,
     ),
   addChunk: (data: any, token: string | null): Promise<any> =>

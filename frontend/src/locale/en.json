@@ -4736,6 +4736,7 @@
         "parsing": "Parsing",
         "partial": "Some pages were left out because their OCR failed or was refused.",
         "seconds": "{{seconds}} s",
+        "sharedPath": "Several documents share this path. These are the details of one of them: open a chunk’s Details to see its own document.",
         "unavailable": "Couldn’t look up this document’s details just now. Try again later.",
         "uploaded": "Uploaded",
         "version": "Version",

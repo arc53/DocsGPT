@@ -4715,6 +4715,7 @@
         "parsing": "Verarbeitung",
         "partial": "Einige Seiten fehlen, weil ihre OCR fehlschlug oder abgelehnt wurde.",
         "seconds": "{{seconds}} s",
+        "sharedPath": "Mehrere Dokumente haben diesen Pfad. Dies sind die Details eines davon: Öffne die Details eines Chunks, um sein eigenes Dokument zu sehen.",
         "unavailable": "Die Details dieses Dokuments konnten gerade nicht abgerufen werden. Versuche es später erneut.",
         "uploaded": "Hochgeladen",
         "version": "Version",

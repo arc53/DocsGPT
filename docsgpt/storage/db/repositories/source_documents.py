@@ -485,6 +485,28 @@ class SourceDocumentsRepository:
         ).fetchone()
         return row_to_dict(row) if row is not None else None
 
+    def rows_at_path(self, source_id: Any, path: str, limit: int = 2) -> List[Dict[str, Any]]:
+        """The rows of the source's documents at ``path``, by key: two files of one name in one folder share it.
+
+        Args:
+            source_id: The source.
+            path: The document path.
+            limit: At most this many rows (2 tells one document from several).
+
+        Returns:
+            The rows, first by key; none for a blank path.
+        """
+        if not isinstance(path, str) or not path:
+            return []
+        result = self._conn.execute(
+            text(
+                "SELECT * FROM source_documents WHERE source_id = CAST(:source_id AS uuid) AND path = :path "
+                "ORDER BY doc_key LIMIT :limit"
+            ),
+            {"source_id": str(source_id), "path": path, "limit": int(limit)},
+        )
+        return [row_to_dict(row) for row in result.fetchall()]
+
     def has_rows(self, source_id: Any) -> bool:
         """Whether the source's catalog holds any document (one index probe, not a count)."""
         return bool(self._conn.execute(

@@ -56,6 +56,11 @@ export interface SourceDocumentResponse {
   document: SourceDocumentRecord | null;
   /** The lookup failed: `document` is null, but the file may have details. */
   unavailable?: boolean;
+  /**
+   * Several documents have this path (two files of one name in one folder)
+   * and no document id picked one: `document` is the first of them.
+   */
+  shared_path?: boolean;
   fetch_failure: FetchFailure | null;
 }
 

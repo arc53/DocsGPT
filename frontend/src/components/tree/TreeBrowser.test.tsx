@@ -266,15 +266,20 @@ describe('TreeBrowser', () => {
       'doc',
       'readme.md',
       null,
+      undefined,
     );
     const panel = document.querySelector('[role="dialog"]')!;
     expect(panel.textContent).toContain('Master Services Agreement');
     expect(row().getAttribute('aria-current')).toBe('true');
   });
 
-  it("a chunk's Document row opens the open file's Details", async () => {
+  it("a chunk's Document row opens the open file's Details, for the chunk's own document", async () => {
     state.chunks = [
-      { doc_id: 'c1', text: 'a', metadata: { path: 'legal/2024/msa.pdf' } },
+      {
+        doc_id: 'c1',
+        text: 'a',
+        metadata: { path: 'legal/2024/msa.pdf', doc_id: 'd-msa' },
+      },
     ];
     await render(NESTED);
     await act(async () => (tableRow('legal') as HTMLElement).click());
@@ -297,6 +302,7 @@ describe('TreeBrowser', () => {
       'doc',
       'legal/2024/msa.pdf',
       null,
+      'd-msa',
     );
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
     state.chunks = [];

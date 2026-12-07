@@ -4891,6 +4891,7 @@
         "parsing": "Análisis",
         "partial": "Se omitieron algunas páginas porque su OCR falló o se rechazó.",
         "seconds": "{{seconds}} s",
+        "sharedPath": "Varios documentos comparten esta ruta. Estos son los detalles de uno de ellos: abre los Detalles de un fragmento para ver su propio documento.",
         "unavailable": "No se pudieron consultar los detalles de este documento en este momento. Inténtalo de nuevo más tarde.",
         "uploaded": "Subido",
         "version": "Versión",

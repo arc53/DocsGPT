@@ -86,6 +86,7 @@ describe('DocumentDetailsPanel', () => {
       'src',
       'Contracts/msa.pdf',
       'tok',
+      undefined,
     );
     // Titled by the tree's name, with the tree path under it.
     expect(panel().textContent).toContain('msa.pdf');
@@ -230,6 +231,35 @@ describe('DocumentDetailsPanel', () => {
       expect(alert.textContent).toContain('403 Forbidden');
     },
   );
+
+  it("asks for the row of the chunk's own document when it was opened from one", async () => {
+    reply.body = {
+      success: true,
+      document: { id: 'd2', title: 'MSA 2025', path: 'Contracts/msa.pdf' },
+      shared_path: false,
+      fetch_failure: null,
+    };
+    await render({ docId: 'd2' });
+    expect(userService.getSourceDocument).toHaveBeenLastCalledWith(
+      'src',
+      'Contracts/msa.pdf',
+      'tok',
+      'd2',
+    );
+    expect(panel().textContent).not.toContain(`${KEY}.sharedPath`);
+  });
+
+  it('says when several documents share the path and it shows one of them', async () => {
+    reply.body = {
+      success: true,
+      document: { id: 'd1', title: 'MSA 2024', path: 'Contracts/msa.pdf' },
+      shared_path: true,
+      fetch_failure: null,
+    };
+    await render();
+    expect(panel().textContent).toContain('MSA 2024');
+    expect(panel().textContent).toContain(`${KEY}.sharedPath`);
+  });
 
   it('says when the details could not load', async () => {
     reply.ok = false;

@@ -358,6 +358,8 @@ const TreeBrowser: React.FC<TreeBrowserProps> = ({
   const [detailsFile, setDetailsFile] = useState<{
     id: string;
     name: string;
+    /** The document id of the chunk it was opened from, if any. */
+    docId?: string;
   } | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
 
@@ -1158,8 +1160,8 @@ const TreeBrowser: React.FC<TreeBrowserProps> = ({
         onOpenChunkChange={setOpenChunkPosition}
         // A chunk's document is the open file. Added by hand opens none: its
         // chunks' files are gone, so their Details name them as plain text.
-        onOpenDocument={() => {
-          setDetailsFile({ id: file.id, name: file.name });
+        onOpenDocument={({ docId }) => {
+          setDetailsFile({ id: file.id, name: file.name, docId });
           setDetailsOpen(true);
         }}
         onTotalChange={(total) => {
@@ -1325,6 +1327,7 @@ const TreeBrowser: React.FC<TreeBrowserProps> = ({
         onOpenChange={setDetailsOpen}
         sourceId={docId}
         path={detailsFile?.id ?? null}
+        docId={detailsFile?.docId}
         name={detailsFile?.name ?? ''}
         node={
           detailsFile

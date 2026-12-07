@@ -4891,6 +4891,7 @@
         "parsing": "Analyse",
         "partial": "Certaines pages ont été laissées de côté, car leur OCR a échoué ou a été refusé.",
         "seconds": "{{seconds}} s",
+        "sharedPath": "Plusieurs documents partagent ce chemin. Voici les détails de l’un d’eux : ouvrez les Détails d’un fragment pour voir son propre document.",
         "unavailable": "Impossible de consulter les détails de ce document pour le moment. Réessayez plus tard.",
         "uploaded": "Importé",
         "version": "Version",

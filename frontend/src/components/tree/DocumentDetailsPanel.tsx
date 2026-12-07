@@ -40,6 +40,11 @@ interface DocumentDetailsPanelProps {
   sourceId: string;
   /** The file's path in the source's tree; null while nothing is open. */
   path: string | null;
+  /**
+   * The document id of the chunk the panel was opened from: picks its row
+   * when several documents share the path.
+   */
+  docId?: string;
   /** The name the tree shows for it (its display name, or a page's title). */
   name: string;
   /** Its tree node: the indexed copy's type, size and tokens. */
@@ -84,6 +89,7 @@ export default function DocumentDetailsPanel({
   onOpenChange,
   sourceId,
   path,
+  docId,
   name,
   node,
   chunks,
@@ -100,7 +106,7 @@ export default function DocumentDetailsPanel({
     let live = true;
     setLoaded({ status: 'loading' });
     userService
-      .getSourceDocument(sourceId, path, token)
+      .getSourceDocument(sourceId, path, token, docId)
       .then(async (response) => {
         const data = await response.json().catch(() => null);
         if (!live) return;
@@ -112,6 +118,7 @@ export default function DocumentDetailsPanel({
           status: 'ready',
           document: data.document ?? null,
           unavailable: data.unavailable === true,
+          shared_path: data.shared_path === true,
           fetch_failure: data.fetch_failure ?? null,
         });
       })
@@ -119,7 +126,7 @@ export default function DocumentDetailsPanel({
     return () => {
       live = false;
     };
-  }, [open, sourceId, path, token]);
+  }, [open, sourceId, path, docId, token]);
 
   const ready = loaded.status === 'ready' ? loaded : null;
   const doc = ready?.document ?? null;
@@ -224,6 +231,10 @@ export default function DocumentDetailsPanel({
         ) : !doc ? (
           <p className="text-muted-foreground text-sm">
             {t(ready?.unavailable ? `${label}.unavailable` : `${label}.legacy`)}
+          </p>
+        ) : ready?.shared_path ? (
+          <p className="text-muted-foreground text-sm">
+            {t(`${label}.sharedPath`)}
           </p>
         ) : null}
         <Section

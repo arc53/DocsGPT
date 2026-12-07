@@ -83,3 +83,46 @@ class TestASourceWithNoCatalog:
             response = _get(app, pg_conn, sid, f"?path={path}")
         assert response.status_code == 200
         assert response.json["document"] is None and response.json["unavailable"] is False
+
+
+class TestTwoDocumentsAtOnePath:
+    """Two Drive files of one name in one folder: two rows, one path."""
+
+    def _two(self, pg_conn) -> tuple:
+        sid = str(SourcesRepository(pg_conn).create("drive", user_id=OWNER, type="connector:file")["id"])
+        repo = SourceDocumentsRepository(pg_conn)
+        repo.upsert(sid, [
+            DocumentRecord(doc_key="drive:A", path="Contracts/msa.pdf", filename="msa.pdf", title="MSA 2024"),
+            DocumentRecord(doc_key="drive:B", path="Contracts/msa.pdf", filename="msa.pdf", title="MSA 2025"),
+        ])
+        return sid, str(repo.get_by_key(sid, "drive:A")["id"]), str(repo.get_by_key(sid, "drive:B")["id"])
+
+    def test_the_chunks_document_id_picks_its_row(self, app, pg_conn):
+        sid, _first, second = self._two(pg_conn)
+        with _no_store():
+            body = _get(app, pg_conn, sid, f"?path=Contracts/msa.pdf&doc_id={second}").json
+        assert body["document"]["id"] == second and body["document"]["title"] == "MSA 2025"
+        assert body["shared_path"] is False
+
+    def test_the_path_alone_says_several_documents_share_it(self, app, pg_conn):
+        sid, first, _second = self._two(pg_conn)
+        body = _get(app, pg_conn, sid, "?path=Contracts/msa.pdf").json
+        assert body["document"]["id"] == first
+        assert body["shared_path"] is True
+
+    def test_one_document_at_its_path_is_not_shared(self, app, pg_conn):
+        sid = _upload(pg_conn)
+        _row(pg_conn, sid, doc_key="q3_report.pdf", path="q3_report.pdf")
+        assert _get(app, pg_conn, sid, "?path=q3_report.pdf").json["shared_path"] is False
+
+    @pytest.mark.parametrize("doc_id", ["not-a-uuid", "00000000-0000-0000-0000-000000000000"])
+    def test_an_unknown_or_malformed_document_id_falls_back_to_the_path(self, app, pg_conn, doc_id):
+        sid, first, _second = self._two(pg_conn)
+        body = _get(app, pg_conn, sid, f"?path=Contracts/msa.pdf&doc_id={doc_id}").json
+        assert body["document"]["id"] == first and body["shared_path"] is True
+
+    def test_another_sources_document_id_is_not_read(self, app, pg_conn):
+        sid, _first, _second = self._two(pg_conn)
+        other, _a, other_doc = self._two(pg_conn)
+        body = _get(app, pg_conn, sid, f"?path=Contracts/msa.pdf&doc_id={other_doc}").json
+        assert body["document"]["id"] != other_doc

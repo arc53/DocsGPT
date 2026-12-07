@@ -154,7 +154,7 @@ class TestTheRow:
 
     def test_a_catalog_that_cannot_be_read_is_400(self, app, pg_conn):
         sid = _source(pg_conn)
-        with patch.object(SourceDocumentsRepository, "get_by_path", side_effect=RuntimeError("down")):
+        with patch.object(SourceDocumentsRepository, "rows_at_path", side_effect=RuntimeError("down")):
             response = _get(app, pg_conn, sid, "?path=Contracts/msa.pdf")
         assert response.status_code == 400 and response.json == {"success": False}
 
