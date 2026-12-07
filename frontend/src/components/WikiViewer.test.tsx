@@ -529,6 +529,80 @@ describe('WikiViewer', () => {
     );
   });
 
+  it('opens a deleted page restored at an older path there, and reloads the page list', async () => {
+    let restored = false;
+    service.getWikiPages.mockImplementation(async () =>
+      ok({
+        pages: [
+          { path: restored ? 'old.md' : 'new.md', title: null, token_count: 1 },
+          { path: 'index.md', title: null, token_count: 1 },
+        ],
+      }),
+    );
+    let exists = true;
+    service.getWikiPage.mockImplementation(
+      async (_id: string, path: string) => {
+        if (path === 'new.md') {
+          return exists
+            ? ok({
+                page: { id: 'p1', path, content: 'renamed text', version: 3 },
+              })
+            : { ok: false, status: 404, json: async () => ({}) };
+        }
+        if (path === 'old.md') {
+          return ok({
+            page: { id: 'p1', path, content: 'old text', version: 5 },
+          });
+        }
+        return ok({ page: { id: 'p9', path, content: 'home', version: 1 } });
+      },
+    );
+    service.getWikiRevisions.mockResolvedValue(
+      ok({
+        revisions: [
+          {
+            id: 'r3',
+            page_id: 'p1',
+            path: 'new.md',
+            version: 3,
+            action: 'rename',
+          },
+          {
+            id: 'r2',
+            page_id: 'p1',
+            path: 'old.md',
+            version: 2,
+            action: 'edit',
+          },
+        ],
+      }),
+    );
+    service.getWikiRevision.mockResolvedValue(
+      ok({ revision: { id: 'r2', content: 'old text' } }),
+    );
+    service.restoreWikiRevision
+      .mockResolvedValueOnce(stale)
+      .mockImplementationOnce(async () => {
+        restored = true;
+        return ok({ page: { id: 'p1', path: 'old.md', version: 5 } });
+      });
+    await render(true, 'new.md');
+    exists = false;
+    await openReaderMenuItem('settings.sources.wiki.history.menu');
+    await restoreVersion(1);
+    await restoreVersion();
+
+    expect(service.restoreWikiRevision.mock.calls[1][2]).toEqual({
+      expected_version: 0,
+    });
+    expect(service.getWikiPages).toHaveBeenCalledTimes(2);
+    expect(service.getWikiPage.mock.calls.at(-1)?.[1]).toBe('old.md');
+    expect(container.textContent).toContain('old text');
+    expect(container.textContent).not.toContain(
+      'settings.sources.wiki.pageLoadFailed',
+    );
+  });
+
   it('reaches the deleted pages from an empty wiki', async () => {
     service.getWikiPages.mockResolvedValue(ok({ pages: [] }));
     service.getDeletedWikiPages.mockResolvedValue(ok({ pages: [] }));
