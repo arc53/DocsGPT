@@ -763,8 +763,12 @@ class TestPGVectorStoreGetChunkByKey:
         assert found["doc_id"] == "7"
         sql, params = mock_cursor.execute.call_args[0]
         sql = " ".join(sql.split())
-        assert "WHERE source_id = %s AND strpos(lower(text), %s) > 0 ORDER BY id LIMIT 1" in sql
-        assert params == ("src1", "late pickup")
+        # The chunk where the excerpt sits earliest, not an overlapping chunk before it.
+        assert (
+            "WHERE source_id = %s AND strpos(lower(text), %s) > 0 ORDER BY strpos(lower(text), %s), id LIMIT 1"
+            in sql
+        )
+        assert params == ("src1", "late pickup", "late pickup")
 
     def test_null_metadata_reads_as_empty(self):
         store, _, mock_cursor, _ = _make_store()

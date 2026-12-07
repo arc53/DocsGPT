@@ -1855,6 +1855,8 @@
         "missing": "Ce passage ne figure plus dans la source ; elle a peut-être été modifiée ou réindexée. Affichage de l’extrait enregistré avec la réponse.",
         "openInKnowledge": "Ouvrir dans Connaissances",
         "openLink": "Ouvrir le lien",
+        "otherDocument": "Le document cité par cette réponse ne contient plus ce passage. Affichage du même texte, tiré d’un autre document de la source.",
+        "otherDocumentChanged": "Le document cité par cette réponse ne contient plus ce passage. Affichage d’un passage d’un autre document de la source qui commence par les mêmes mots, la réponse n’est donc peut-être plus à jour.",
         "page": "Page",
         "tokens": "{{tokens}} jetons",
         "withheld": "Les garde-fous de cet agent ont écarté cette source de la réponse, car elle peut contenir une injection de prompt. L’IA n’a pas lu ce passage."

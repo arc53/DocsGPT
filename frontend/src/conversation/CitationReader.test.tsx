@@ -647,4 +647,53 @@ describe('CitationReader › provenance', () => {
     expect(facts()).not.toHaveProperty('indexed');
     expect(changedAlert()).toBeUndefined();
   });
+
+  const alertWith = (key: string) =>
+    [...body().querySelectorAll('[data-slot="alert-description"]')].find(
+      (el) => el.textContent === `conversation.sources.reader.${key}`,
+    );
+
+  it("shows another document's copy as that, with none of its facts or the answer's", async () => {
+    service.getSourceChunk.mockReturnValue(
+      json(200, {
+        ...CHUNK,
+        chunk: { ...CHUNK.chunk, metadata: { path: 'b.pdf', token_count: 12 } },
+        matched: 'key',
+        other_document: true,
+        indexed_at: '2026-12-02T08:00:00+00:00',
+        labels: { location: 'p. 7', date: '2026-04-01', author: 'Someone' },
+      }),
+    );
+    await render(LABELLED, '2026-11-30T09:00:00');
+    expect(alertWith('otherDocument')).toBeDefined();
+    expect(alertWith('otherDocumentChanged')).toBeUndefined();
+    expect(changedAlert()).toBeUndefined();
+    expect(Object.keys(facts())).toEqual(['knowledge', 'file', 'length']);
+    expect(facts().file).toBe('b.pdf');
+  });
+
+  it("says another document's passage only starts the same way", async () => {
+    service.getSourceChunk.mockReturnValue(
+      json(200, {
+        ...CHUNK,
+        matched: 'excerpt',
+        other_document: true,
+        indexed_at: '2026-12-02T08:00:00+00:00',
+        labels: { location: 'p. 7' },
+      }),
+    );
+    await render(LABELLED, '2026-11-30T09:00:00');
+    expect(alertWith('otherDocumentChanged')).toBeDefined();
+    expect(changedAlert()).toBeUndefined();
+    expect(facts()).not.toHaveProperty('location');
+    expect(facts()).not.toHaveProperty('indexed');
+  });
+
+  it('reads an answer looked up before the server sent these fields as found by its key', async () => {
+    service.getSourceChunk.mockReturnValue(json(200, CHUNK));
+    await render(LABELLED);
+    expect(changedAlert()).toBeUndefined();
+    expect(alertWith('otherDocument')).toBeUndefined();
+    expect(facts().location).toBe('p. 14, § 7 Liability');
+  });
 });

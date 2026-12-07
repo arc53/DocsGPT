@@ -637,11 +637,12 @@ class QdrantStore(BaseVectorStore):
         """Find this source's chunk by its text's MD5 in one filtered scroll on the indexed chunk key.
 
         With the citation's ``doc_id`` (D26) the scroll first asks for that
-        document's copy, then for any. A source that still holds points
-        written before they carried a chunk key, and a miss with an
-        ``excerpt`` (a re-chunked source), fall back to the base class's scan:
-        an older duplicate of the text may have the lower id, and the first
-        copy wins. Errors are raised, not read as "no chunk".
+        document's copy, then, without an ``excerpt``, for any. A source that
+        still holds points written before they carried a chunk key, and a
+        miss with an ``excerpt`` (a re-chunked source), fall back to the base
+        class's scan: an older duplicate of the text may have the lower id,
+        the first copy wins, and the cited document's excerpt outranks the key
+        in another document. Errors are raised, not read as "no chunk".
 
         Args:
             key: The chunk key, 32 lowercase hex characters.
@@ -652,10 +653,11 @@ class QdrantStore(BaseVectorStore):
             ``{"doc_id", "text", "metadata"}`` for the lowest point id with
             that key, or ``None``.
         """
+        needle = (excerpt or "").strip()
         records = []
         if doc_id:
             records = self._keyed(key, self._field_is(DOC_ID_FIELD, str(doc_id)))
-        if not records:
+        if not records and not (doc_id and needle):
             records = self._keyed(key)
         if records and not self._has_unkeyed_points():
             payload = records[0].payload or {}
@@ -664,7 +666,7 @@ class QdrantStore(BaseVectorStore):
                 "text": payload.get("page_content") or "",
                 "metadata": payload.get("metadata") or {},
             }
-        if not records and not (excerpt or "").strip() and not self._has_unkeyed_points():
+        if not records and not needle and not self._has_unkeyed_points():
             return None
         return super().get_chunk_by_key(key, excerpt, doc_id=doc_id)
 

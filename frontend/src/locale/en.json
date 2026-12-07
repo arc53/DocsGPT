@@ -1826,6 +1826,8 @@
         "missing": "This passage is no longer in the source; it may have been edited or re-indexed. Showing the excerpt saved with the answer.",
         "openInKnowledge": "Open in Knowledge",
         "openLink": "Open link",
+        "otherDocument": "The document this answer cited no longer has this passage. Showing the same text from another document in the source.",
+        "otherDocumentChanged": "The document this answer cited no longer has this passage. Showing a passage from another document in the source that starts with the same words, so the answer may be out of date.",
         "page": "Page",
         "tokens": "{{tokens}} tokens",
         "withheld": "This agent's guardrails left this source out of the answer because it may contain a prompt injection. The AI did not read this passage."

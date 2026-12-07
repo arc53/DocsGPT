@@ -852,12 +852,16 @@ class ChunkByKey(Resource):
         description=(
             "The chunk behind a citation, found by its content key (its document's "
             "copy first, when the citation names its document), else by its "
-            "excerpt, with what the reader needs about its source. 404 when the "
+            "excerpt (the cited document's chunks before any other document's), "
+            "with what the reader needs about its source. 404 when the "
             "caller cannot see the source, or with reason chunk_missing when "
             "neither finds the chunk (the source was edited); 501 with reason "
             "unsupported when the vector store cannot look chunks up. ``matched`` "
-            "says how it was found: ``key`` (the passage is unchanged since the "
-            "answer) or ``excerpt`` (its text changed). ``indexed_at`` is when its "
+            "says how it was found: ``key`` (the very chunk the answer read) or "
+            "``excerpt`` (its text changed). ``other_document`` is true when the citation names a "
+            "document and the chunk is another document's (the cited one holds "
+            "neither the key nor the excerpt): the chunk's facts are then not the "
+            "cited passage's. ``indexed_at`` is when the chunk's "
             "document's current revision was indexed (null for a chunk without a "
             "document), and ``labels`` the chunk's current location, origin date "
             "and author."
@@ -877,7 +881,7 @@ class ChunkByKey(Resource):
 
         Returns:
             Response: ``{"success", "chunk", "source", "page_path", "matched",
-            "indexed_at", "labels"}``, or an
+            "other_document", "indexed_at", "labels"}``, or an
             error with ``reason`` ``chunk_missing`` (404) or ``unsupported``
             (501) the reader tells apart from a source out of reach.
         """
@@ -903,7 +907,8 @@ class ChunkByKey(Resource):
             current_app.logger.error(f"Error resolving source: {e}", exc_info=True)
             return make_response(jsonify({"success": False}), 400)
         try:
-            chunk = get_vector_store(str(doc["id"])).get_chunk_by_key(key, excerpt=excerpt, doc_id=doc_id)
+            store = get_vector_store(str(doc["id"]))
+            chunk = store.get_chunk_by_key(key, excerpt=excerpt, doc_id=doc_id)
         except NotImplementedError:
             return make_response(
                 jsonify({"success": False, "message": "Chunk lookup not supported", "reason": "unsupported"}),
@@ -918,7 +923,9 @@ class ChunkByKey(Resource):
             )
         source = _citation_source(doc, ra.payload())
         metadata = chunk.get("metadata") or {}
-        # The store falls back on the excerpt only when no chunk hashes to the key.
+        # The store prefers the cited document's excerpt to the key in another
+        # document, so a chunk of another document means the cited one has neither.
+        other_document = bool(doc_id) and document_id_of(metadata) != doc_id
         matched = "key" if chunk_key(chunk.get("text") or "") == key else "excerpt"
         chunk = {**chunk, "metadata": allowlisted_chunk_metadata(metadata)}
         return make_response(
@@ -931,6 +938,7 @@ class ChunkByKey(Resource):
                     # page's path, which the wiki viewer opens directly.
                     "page_path": metadata.get("source") if source["kind"] == "wiki" else None,
                     "matched": matched,
+                    "other_document": other_document,
                     "indexed_at": _document_indexed_at(str(doc["id"]), metadata),
                     "labels": _citation_labels(metadata),
                 }

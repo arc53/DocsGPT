@@ -1855,6 +1855,8 @@
         "missing": "Este pasaje ya no está en la fuente; puede que se haya editado o reindexado. Se muestra el extracto guardado con la respuesta.",
         "openInKnowledge": "Abrir en Conocimiento",
         "openLink": "Abrir enlace",
+        "otherDocument": "El documento que citó esta respuesta ya no contiene este pasaje. Se muestra el mismo texto de otro documento de la fuente.",
+        "otherDocumentChanged": "El documento que citó esta respuesta ya no contiene este pasaje. Se muestra un pasaje de otro documento de la fuente que empieza con las mismas palabras, así que la respuesta puede estar desactualizada.",
         "page": "Página",
         "tokens": "{{tokens}} tokens",
         "withheld": "Las barreras de seguridad de este agente dejaron esta fuente fuera de la respuesta porque puede contener una inyección de prompt. La IA no leyó este pasaje."

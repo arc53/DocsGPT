@@ -829,11 +829,13 @@ class PGVectorStore(BaseVectorStore):
         The source_id index narrows the scan to one source and Postgres's own
         ``md5()`` does the hashing, so no column or index is added. A chunk of
         the citation's document (D26) sorts first; without one (an old
-        citation, a document gone) the lowest id with the text wins. A miss
-        with an ``excerpt`` runs a second query for the first chunk containing
-        it, for a re-chunked source. Errors are raised, not read as "no
-        chunk": a citation that is merely unreachable must not tell the reader
-        the passage is gone.
+        citation) the lowest id with the text wins. When the cited document
+        has no copy of the key and there is an ``excerpt`` (a re-chunked
+        source), a second query looks for it, the cited document's chunk where
+        it sits earliest first: the cited document's own text outranks the key
+        in another document, as in the base class. Errors are raised, not read
+        as "no chunk": a citation that is merely unreachable must not tell the
+        reader the passage is gone.
 
         Args:
             key: The chunk key, 32 lowercase hex characters.
@@ -845,29 +847,40 @@ class PGVectorStore(BaseVectorStore):
         """
         row = self._first_chunk_where(f"md5({self._text_column}) = %s", key, prefer_doc=doc_id)
         needle = (excerpt or "").strip().lower()
-        if row is None and needle:
-            row = self._first_chunk_where(f"strpos(lower({self._text_column}), %s) > 0", needle, prefer_doc=doc_id)
+        if needle and (row is None or (doc_id and (row[2] or {}).get("doc_id") != str(doc_id))):
+            hit = self._first_chunk_where(
+                f"strpos(lower({self._text_column}), %s) > 0", needle, prefer_doc=doc_id, earliest=True,
+            )
+            if hit is not None and (row is None or (hit[2] or {}).get("doc_id") == str(doc_id)):
+                row = hit
         if not row:
             return None
         chunk_id, text, metadata = row
         return {"doc_id": str(chunk_id), "text": text, "metadata": metadata or {}}
 
-    def _first_chunk_where(self, condition: str, value: str, prefer_doc: Optional[str] = None) -> Optional[tuple]:
+    def _first_chunk_where(
+        self, condition: str, value: str, prefer_doc: Optional[str] = None, earliest: bool = False,
+    ) -> Optional[tuple]:
         """The lowest-id ``(id, text, metadata)`` row of this source matching ``condition``.
 
         Args:
             condition: A SQL predicate with one ``%s`` placeholder.
             value: The placeholder's value.
             prefer_doc: A document id whose rows sort before the others.
+            earliest: Among those, sort first the row where ``value`` starts
+                earliest in the lowercased text (an excerpt search).
 
         Returns:
             tuple | None: The row, or ``None``.
         """
         order = "id"
         params: tuple = (self._source_id, value)
+        if earliest:
+            order = f"strpos(lower({self._text_column}), %s), id"
+            params = (self._source_id, value, value)
         if prefer_doc:
-            order = f"({self._metadata_column}->>'doc_id' = %s) DESC NULLS LAST, id"
-            params = (self._source_id, value, str(prefer_doc))
+            order = f"({self._metadata_column}->>'doc_id' = %s) DESC NULLS LAST, {order}"
+            params = (*params[:2], str(prefer_doc), *params[2:])
         conn = self._get_connection()
         cursor = conn.cursor()
         try:

@@ -1805,6 +1805,8 @@
         "missing": "Diese Passage ist nicht mehr in der Quelle, sie wurde womöglich bearbeitet oder neu indexiert. Angezeigt wird der mit der Antwort gespeicherte Auszug.",
         "openInKnowledge": "In Wissen öffnen",
         "openLink": "Link öffnen",
+        "otherDocument": "Das Dokument, das diese Antwort zitiert, enthält diese Passage nicht mehr. Angezeigt wird derselbe Text aus einem anderen Dokument der Quelle.",
+        "otherDocumentChanged": "Das Dokument, das diese Antwort zitiert, enthält diese Passage nicht mehr. Angezeigt wird eine Passage aus einem anderen Dokument der Quelle, die mit denselben Worten beginnt, die Antwort ist daher womöglich veraltet.",
         "page": "Seite",
         "tokens": "{{tokens}} Tokens",
         "withheld": "Die Guardrails dieses Agenten haben diese Quelle aus der Antwort herausgehalten, weil sie eine Prompt-Injection enthalten könnte. Die KI hat diese Passage nicht gelesen."

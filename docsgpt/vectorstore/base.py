@@ -1071,13 +1071,16 @@ class BaseVectorStore(ABC):
         ``key`` is a citation's ``chunk_key`` (the MD5 of the chunk text, see
         ``docsgpt.retriever.labels.chunk_key``) and ``doc_id`` its document
         (D26), so text two documents share (a footer, a licence) reopens the
-        document the answer cited. A citation saved before documents had ids,
-        or whose document is gone, matches on the text alone, and the first
-        copy wins. Default implementation hashes every chunk in one pass of
-        :meth:`_scan_chunks`; override with a query where the store can hash
-        server-side. A re-chunked source no longer has the key, so the same
-        pass also notes the first chunk containing ``excerpt``, the start of
-        the passage the answer saved, its own document's first.
+        document the answer cited. A re-chunked source no longer has the key,
+        so the same pass also looks for ``excerpt``, the start of the passage
+        the answer saved. The cited document comes first: its copy of the key,
+        then the chunk of it where the excerpt sits earliest (the one holding
+        most of the passage, not the overlapping chunk before it), and only
+        then the key in another document and the excerpt in another document.
+        A citation saved before documents had ids matches the key anywhere,
+        then the excerpt anywhere; among equals the first copy wins. Default
+        implementation hashes every chunk in one pass of :meth:`_scan_chunks`;
+        override with a query where the store can hash server-side.
 
         Args:
             key: The chunk key, 32 lowercase hex characters.
@@ -1093,19 +1096,25 @@ class BaseVectorStore(ABC):
         from docsgpt.retriever.labels import chunk_key
 
         needle = (excerpt or "").strip().lower()
-        by_key = by_excerpt = own_excerpt = None
+        other_key = None
+        # (where the excerpt starts, chunk): the cited document's (or, without one, any), and another document's.
+        own_excerpt: Optional[Tuple[int, dict]] = None
+        other_excerpt: Optional[Tuple[int, dict]] = None
         for chunk in self._scan_chunks():
             text = chunk.get("text") or ""
-            own = bool(doc_id) and (chunk.get("metadata") or {}).get("doc_id") == doc_id
+            own = not doc_id or (chunk.get("metadata") or {}).get("doc_id") == doc_id
             if chunk_key(text) == key:
-                if own or not doc_id:
-                    return _chunk_row(chunk)
-                by_key = by_key or chunk
-            if needle and needle in text.lower():
-                by_excerpt = by_excerpt or chunk
                 if own:
-                    own_excerpt = own_excerpt or chunk
-        found = by_key or own_excerpt or by_excerpt
+                    return _chunk_row(chunk)
+                other_key = other_key or chunk
+            at = text.lower().find(needle) if needle else -1
+            if at < 0:
+                continue
+            if own and (own_excerpt is None or at < own_excerpt[0]):
+                own_excerpt = (at, chunk)
+            elif not own and (other_excerpt is None or at < other_excerpt[0]):
+                other_excerpt = (at, chunk)
+        found = own_excerpt[1] if own_excerpt else other_key or (other_excerpt[1] if other_excerpt else None)
         return _chunk_row(found) if found else None
 
     def is_azure_configured(self):

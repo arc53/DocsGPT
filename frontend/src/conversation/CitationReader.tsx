@@ -65,6 +65,11 @@ type ReaderState =
        * answer read) or by the answer's excerpt (its text changed since).
        */
       matched?: 'key' | 'excerpt';
+      /**
+       * The chunk is another document's: the cited one holds neither the
+       * passage nor its opening words. Its facts are not the cited passage's.
+       */
+      otherDocument?: boolean;
       /** When the chunk's document's current revision was indexed. */
       indexedAt?: string | null;
       /** The current chunk's location, origin date and author. */
@@ -84,8 +89,9 @@ type ReaderState =
  * document's origin date and author as the answer was told them (today's
  * chunk fills in what the answer lacks), and when the document was indexed.
  * A passage found only by its excerpt changed after the answer: a warning says
- * so, and its facts are the current text's. Render it inside the panel, keyed
- * on the source.
+ * so, and its facts are the current text's. A copy found in another document
+ * than the one cited says so and shows only its file. Render it inside the
+ * panel, keyed on the source.
  */
 export default function CitationReader({
   source,
@@ -141,6 +147,7 @@ export default function CitationReader({
             source: body.source,
             pagePath: body.page_path,
             matched: body.matched,
+            otherDocument: body.other_document === true,
             indexedAt: body.indexed_at,
             labels: body.labels,
           });
@@ -184,15 +191,16 @@ export default function CitationReader({
       : typeof metadata.source === 'string'
         ? metadata.source
         : source.source;
+  // Another document's copy of the passage: none of its facts are the cited
+  // passage's, and the answer's describe text that is not shown.
+  const otherDocument = Boolean(ready?.otherDocument);
   // A passage found only by the answer's excerpt is today's text, not the
   // one the answer read: its facts come from today's chunk first.
-  const changed = ready?.matched === 'excerpt';
-  const told: ChunkLabels = {
-    location: source.location,
-    date: source.date,
-    author: source.author,
-  };
-  const current = ready?.labels ?? {};
+  const changed = !otherDocument && ready?.matched === 'excerpt';
+  const told: ChunkLabels = otherDocument
+    ? {}
+    : { location: source.location, date: source.date, author: source.author };
+  const current = otherDocument ? {} : (ready?.labels ?? {});
   const [first, second] = changed ? [current, told] : [told, current];
   // A location is the passage's place in its document, and a text edit drops
   // it: the answer's would describe text that is no longer there.
@@ -202,7 +210,7 @@ export default function CitationReader({
   // The document's origin date: modified, else created or published.
   const dated = first.date || second.date;
   const author = first.author || second.author;
-  const indexedAt = ready?.indexedAt || undefined;
+  const indexedAt = (!otherDocument && ready?.indexedAt) || undefined;
   const indexedAfter = Boolean(
     indexedAt && answeredAt && Date.parse(indexedAt) > Date.parse(answeredAt),
   );
@@ -279,6 +287,18 @@ export default function CitationReader({
             </AlertDescription>
           </Alert>
         ) : null}
+        {otherDocument ? (
+          <Alert variant="warning">
+            <AlertDescription>
+              {t(
+                ready?.matched === 'key'
+                  ? 'conversation.sources.reader.otherDocument'
+                  : 'conversation.sources.reader.otherDocumentChanged',
+              )}
+            </AlertDescription>
+          </Alert>
+        ) : null}
+
         {state.status === 'excerpt' ? (
           <Alert variant="info" role="note">
             <AlertDescription>
