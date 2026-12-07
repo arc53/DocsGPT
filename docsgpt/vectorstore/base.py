@@ -1,5 +1,6 @@
 import hashlib
 import logging
+import re
 import threading
 from abc import ABC, abstractmethod
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Tuple
@@ -1117,6 +1118,47 @@ class BaseVectorStore(ABC):
         found = own_excerpt[1] if own_excerpt else other_key or (other_excerpt[1] if other_excerpt else None)
         return _chunk_row(found) if found else None
 
+    def cited_text_intact(self, key: str, excerpt: str, chunk: dict) -> bool:
+        """Whether the text a citation hashed to ``key`` is still in ``chunk``'s document, word for word.
+
+        For a chunk :meth:`get_chunk_by_key` found by the excerpt: the source
+        was cut into chunks again (an edit earlier in the document, a new
+        chunk size, another parser), so no chunk hashes to the key, but the
+        cited text may be unchanged and only split differently. See
+        :func:`cited_text_in`. The default reads the document's chunks through
+        :meth:`_document_chunks`.
+
+        Args:
+            key: The citation's chunk key.
+            excerpt: The start of the cited text, as the answer saved it.
+            chunk: The chunk the excerpt was found in.
+
+        Returns:
+            bool: ``True`` only when some run of the document's text starting
+            at the excerpt hashes to ``key``.
+
+        Raises:
+            NotImplementedError: The store cannot list its chunks.
+        """
+        return cited_text_in(key, excerpt, self._document_chunks(chunk))
+
+    def _document_chunks(self, chunk: dict) -> List[dict]:
+        """The chunks of ``chunk``'s document: those with its ``doc_id``, else its ``source``; else ``chunk`` alone.
+
+        The default filters :meth:`_scan_chunks`; a store that can filter by
+        metadata where the chunks live overrides it.
+
+        Args:
+            chunk: A ``{"doc_id", "text", "metadata"}`` row.
+
+        Returns:
+            list[dict]: The document's chunks, in any order.
+        """
+        field, value = document_field_of(chunk)
+        if not field:
+            return [chunk]
+        return [c for c in self._scan_chunks() if (c.get("metadata") or {}).get(field) == value]
+
     def is_azure_configured(self):
         """Kept for compatibility; delegates to the module-level check."""
         return _azure_configured()
@@ -1133,3 +1175,109 @@ def _chunk_row(chunk: dict) -> dict:
         "text": chunk.get("text", ""),
         "metadata": chunk.get("metadata") or {},
     }
+
+
+# The longest cited text :func:`cited_text_in` tries: a 4,096-token chunk (the
+# cap) at over twelve characters a token.
+_CITED_TEXT_MAX_CHARS = 50_000
+# How many places the excerpt starts at, and how much whitespace before each
+# (a chunk can start with the space or line break the saved excerpt trims), it tries.
+_CITED_TEXT_STARTS_MAX = 5
+_CITED_TEXT_LEAD_MAX = 8
+
+
+def document_field_of(chunk: dict) -> Tuple[Optional[str], Any]:
+    """The metadata field and value that name ``chunk``'s document: ``doc_id``, else ``source``; ``(None, None)``."""
+    metadata = chunk.get("metadata") or {}
+    for field in ("doc_id", "source"):
+        value = metadata.get(field)
+        if isinstance(value, str) and value:
+            return field, value
+    return None, None
+
+
+def _document_runs(chunks: Iterable[dict]) -> List[str]:
+    """A document's text as its chunks join it: one string per unbroken stretch.
+
+    A chunk whose ``char_start``/``char_end`` is its own text's range in the
+    document is laid at that range, in ``ordinal`` order; the next one extends
+    the stretch when it starts inside or right at its end and agrees with the
+    text they overlap on (a chunk overlap). Anything else starts a new stretch:
+    a gap, a range that disagrees, and every chunk without a range, which is
+    a stretch of its own.
+
+    Args:
+        chunks: The document's ``{"text", "metadata"}`` rows.
+
+    Returns:
+        list[str]: The stretches.
+    """
+    placed: List[Tuple[int, int, str]] = []
+    runs: List[str] = []
+    for chunk in chunks:
+        text = chunk.get("text") or ""
+        metadata = chunk.get("metadata") or {}
+        start, end, ordinal = metadata.get("char_start"), metadata.get("char_end"), metadata.get("ordinal")
+        if all(isinstance(n, int) and not isinstance(n, bool) for n in (start, end)) and end - start == len(text):
+            placed.append((ordinal if isinstance(ordinal, int) else -1, start, text))
+        elif text:
+            runs.append(text)
+    run_start, run = 0, None
+    for _, start, text in sorted(placed, key=lambda item: item[:2]):
+        if run is not None and run_start <= start <= run_start + len(run):
+            seam = run_start + len(run) - start
+            if run[start - run_start:start - run_start + len(text)] == text[:seam]:
+                run += text[seam:]
+                continue
+        if run:
+            runs.append(run)
+        run_start, run = start, text
+    if run:
+        runs.append(run)
+    return runs
+
+
+def cited_text_in(key: str, excerpt: str, chunks: Iterable[dict]) -> bool:
+    """Whether a run of the document's text that starts at ``excerpt`` hashes to the citation's ``key``.
+
+    A citation saves only its chunk's key (the MD5 of the whole text) and the
+    start of the text: finding the excerpt says the opening words are still
+    there, not the rest. This checks the rest: from each place the excerpt
+    starts in the stretches :func:`_document_runs` joins (and from the
+    whitespace just before it), it hashes every longer run, so a match is the
+    cited text, word for word, now cut into chunks differently. Text the
+    chunker did not cut from one range of the document (a header repeated on
+    each chunk, a chunk added by hand) can't be confirmed this way.
+
+    Args:
+        key: The citation's chunk key, 32 lowercase hex characters.
+        excerpt: The start of the cited text, matched case-insensitively.
+        chunks: The document's chunks.
+
+    Returns:
+        bool: Whether the cited text is there unchanged.
+    """
+    excerpt = (excerpt or "").strip()
+    try:
+        target = bytes.fromhex(key)
+    except ValueError:
+        return False
+    if not excerpt:
+        return False
+    pattern = re.compile(re.escape(excerpt), re.IGNORECASE)
+    tried = 0
+    for run in _document_runs(chunks):
+        for found in pattern.finditer(run):
+            if tried >= _CITED_TEXT_STARTS_MAX:
+                return False
+            tried += 1
+            first = found.start()
+            while first > 0 and found.start() - first < _CITED_TEXT_LEAD_MAX and run[first - 1].isspace():
+                first -= 1
+            for begin in range(first, found.start() + 1):
+                digest = hashlib.md5(usedforsecurity=False)
+                for char in run[begin:begin + _CITED_TEXT_MAX_CHARS]:
+                    digest.update(char.encode())
+                    if digest.copy().digest() == target:
+                        return True
+    return False

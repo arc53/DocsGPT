@@ -2403,14 +2403,15 @@ class TestChunkByKeyProvenance:
         }
 
     def test_a_chunk_found_by_the_excerpt_is_matched_by_excerpt(self, app, pg_conn):
-        # The key missed, so the passage's text changed after the answer.
+        # The key missed and the store finds no run of the document that hashes to it: only the
+        # opening words are still there, so the passage's text changed after the answer.
         src = _seed_source(pg_conn, user="u-prov")
-        response, _ = _get_by_key(
-            app, pg_conn, src["id"], "u-prov", store=self._store("7.2 ... shall not exceed 10 SDR"),
-            excerpt="7.2",
-        )
+        store = self._store("7.2 ... shall not exceed 10 SDR")
+        store.cited_text_intact.return_value = False
+        response, _ = _get_by_key(app, pg_conn, src["id"], "u-prov", store=store, excerpt="7.2")
         assert response.status_code == 200
         assert response.json["matched"] == "excerpt"
+        store.cited_text_intact.assert_called_once_with(KEY, "7.2", store.get_chunk_by_key.return_value)
 
     def test_indexed_at_is_the_chunks_document_revision_time(self, app, pg_conn):
         src = _seed_source(pg_conn, user="u-prov")

@@ -8,7 +8,7 @@ from psycopg.types.json import Jsonb
 from docsgpt.core.settings import settings
 from docsgpt.utils import strip_null_bytes
 from docsgpt.vectorstore import pgconn
-from docsgpt.vectorstore.base import CAPABILITIES, BaseVectorStore, StagedIndexIncomplete
+from docsgpt.vectorstore.base import CAPABILITIES, BaseVectorStore, StagedIndexIncomplete, document_field_of
 from docsgpt.vectorstore.document_class import Document
 
 # table name -> IVFFlat ``lists`` (None when the table has no such index)
@@ -857,6 +857,22 @@ class PGVectorStore(BaseVectorStore):
             return None
         chunk_id, text, metadata = row
         return {"doc_id": str(chunk_id), "text": text, "metadata": metadata or {}}
+
+    def _document_chunks(self, chunk: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """The chunks of ``chunk``'s document, by its ``doc_id`` (else ``source``), read in one filtered query."""
+        field, value = document_field_of(chunk)
+        if not field:
+            return [chunk]
+        rows = self._run_statement(
+            f"SELECT id, {self._text_column}, {self._metadata_column} "
+            f"FROM {self._table_name} WHERE source_id = %s AND {self._metadata_column}->>%s = %s ORDER BY id;",
+            (self._source_id, field, value),
+            fetch=True,
+        )
+        return [
+            {"doc_id": str(doc_id), "text": text, "metadata": metadata or {}}
+            for doc_id, text, metadata in rows
+        ]
 
     def _first_chunk_where(
         self, condition: str, value: str, prefer_doc: Optional[str] = None, earliest: bool = False,

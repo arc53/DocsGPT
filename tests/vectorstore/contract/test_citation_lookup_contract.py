@@ -1,4 +1,4 @@
-"""The citation lookup on every store: the cited document's own matches first.
+"""The citation lookup on every store: the cited document's own matches first, and a re-cut passage confirmed.
 
 Runs once per store (``backend`` in this folder's conftest), so a store that overrides ``get_chunk_by_key``
 (pgvector, Qdrant) ranks as the base class's scan does.
@@ -30,3 +30,20 @@ def test_the_cited_documents_excerpt_outranks_the_key_in_another_document(backen
     # Without an excerpt of its own to fall back on, the other document's copy of the text is the match.
     assert store.get_chunk_by_key(chunk_key(OLD), doc_id=DOC_A)["metadata"]["source"] == "b.md"
 
+
+def test_a_passage_cut_differently_is_confirmed_unchanged(backend):
+    first, second = "Late pickup fees apply after 6pm ", "on weekdays and after noon on Saturdays."
+    store = backend.make("src")
+    store.add_chunks([first, second], [
+        {"source": "a.md", "doc_id": DOC_A, "ordinal": 0, "char_start": 0, "char_end": len(first)},
+        {"source": "a.md", "doc_id": DOC_A, "ordinal": 1, "char_start": len(first),
+         "char_end": len(first) + len(second)},
+    ])
+    store = backend.make("src")
+    cited = "fees apply after 6pm on weekdays"
+
+    found = store.get_chunk_by_key(chunk_key(cited), excerpt="fees apply", doc_id=DOC_A)
+
+    assert found["text"] == first
+    assert store.cited_text_intact(chunk_key(cited), "fees apply", found) is True
+    assert store.cited_text_intact(chunk_key(cited + " only"), "fees apply", found) is False

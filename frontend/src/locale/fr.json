@@ -1858,6 +1858,7 @@
         "otherDocument": "Le document cité par cette réponse ne contient plus ce passage. Affichage du même texte, tiré d’un autre document de la source.",
         "otherDocumentChanged": "Le document cité par cette réponse ne contient plus ce passage. Affichage d’un passage d’un autre document de la source qui commence par les mêmes mots, la réponse n’est donc peut-être plus à jour.",
         "page": "Page",
+        "recut": "La source a été découpée en passages autrement depuis cette réponse, mais le texte cité n’a pas changé. Affichage du passage où il commence désormais.",
         "tokens": "{{tokens}} jetons",
         "withheld": "Les garde-fous de cet agent ont écarté cette source de la réponse, car elle peut contenir une injection de prompt. L’IA n’a pas lu ce passage."
       },

@@ -653,6 +653,41 @@ describe('CitationReader › provenance', () => {
       (el) => el.textContent === `conversation.sources.reader.${key}`,
     );
 
+  it("says a re-cut passage is unchanged, and keeps the answer's location", async () => {
+    // Found by its excerpt with the whole cited text still in the document:
+    // only the chunk around it was cut differently.
+    service.getSourceChunk.mockReturnValue(
+      json(200, {
+        ...CHUNK,
+        matched: 'recut',
+        other_document: false,
+        indexed_at: '2026-11-28T10:00:00+00:00',
+        labels: { location: 'p. 13', date: '2026-04-01', author: 'Someone' },
+      }),
+    );
+    await render(LABELLED, '2026-11-30T09:00:00');
+    expect(changedAlert()).toBeUndefined();
+    expect(alertWith('recut')).toBeDefined();
+    expect(facts().location).toBe('p. 14, § 7 Liability');
+    expect(facts().date).toBe('18/03/2026');
+    expect(facts().indexed).toBe('28/11/2026');
+  });
+
+  it("never fills a re-cut passage's location from the chunk it now starts in", async () => {
+    service.getSourceChunk.mockReturnValue(
+      json(200, {
+        ...CHUNK,
+        matched: 'recut',
+        indexed_at: null,
+        labels: { location: 'p. 13', date: '2026-04-01' },
+      }),
+    );
+    await render(FILE);
+    expect(facts()).not.toHaveProperty('location');
+    // The document's own facts still hold: it is the same document.
+    expect(facts().date).toBe('01/04/2026');
+  });
+
   it("shows another document's copy as that, with none of its facts or the answer's", async () => {
     service.getSourceChunk.mockReturnValue(
       json(200, {
@@ -693,6 +728,7 @@ describe('CitationReader › provenance', () => {
     service.getSourceChunk.mockReturnValue(json(200, CHUNK));
     await render(LABELLED);
     expect(changedAlert()).toBeUndefined();
+    expect(alertWith('recut')).toBeUndefined();
     expect(alertWith('otherDocument')).toBeUndefined();
     expect(facts().location).toBe('p. 14, § 7 Liability');
   });

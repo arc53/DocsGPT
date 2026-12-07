@@ -1858,6 +1858,7 @@
         "otherDocument": "El documento que citó esta respuesta ya no contiene este pasaje. Se muestra el mismo texto de otro documento de la fuente.",
         "otherDocumentChanged": "El documento que citó esta respuesta ya no contiene este pasaje. Se muestra un pasaje de otro documento de la fuente que empieza con las mismas palabras, así que la respuesta puede estar desactualizada.",
         "page": "Página",
+        "recut": "La fuente se dividió en pasajes de otra forma después de esta respuesta, pero el texto citado no ha cambiado. Se muestra el pasaje en el que ahora empieza.",
         "tokens": "{{tokens}} tokens",
         "withheld": "Las barreras de seguridad de este agente dejaron esta fuente fuera de la respuesta porque puede contener una inyección de prompt. La IA no leyó este pasaje."
       },

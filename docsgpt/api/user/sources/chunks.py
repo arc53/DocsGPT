@@ -846,6 +846,33 @@ def _document_indexed_at(source_id: str, metadata: dict) -> Optional[str]:
     return (row or {}).get("indexed_at") or None
 
 
+def _cited_text_intact(store: Any, key: str, excerpt: Optional[str], chunk: dict) -> bool:
+    """Whether the cited text is still in the found chunk's document word for word, only cut differently.
+
+    A lookup that can't tell (no excerpt, a store that can't list its chunks,
+    a failed read) says no, so the reader keeps its "changed" warning rather
+    than vouching for text it did not check.
+
+    Args:
+        store: The source's vector store.
+        key: The citation's chunk key.
+        excerpt: The start of the cited text, as the answer saved it.
+        chunk: The chunk the excerpt was found in.
+
+    Returns:
+        bool: ``True`` when the store confirmed the whole text.
+    """
+    if not excerpt:
+        return False
+    try:
+        return store.cited_text_intact(key, excerpt, chunk) is True
+    except NotImplementedError:
+        return False
+    except Exception as e:
+        current_app.logger.warning(f"Error checking cited text {key}: {e}", exc_info=True)
+        return False
+
+
 @sources_chunks_ns.route("/sources/<string:source_id>/chunk")
 class ChunkByKey(Resource):
     @api.doc(
@@ -857,8 +884,11 @@ class ChunkByKey(Resource):
             "caller cannot see the source, or with reason chunk_missing when "
             "neither finds the chunk (the source was edited); 501 with reason "
             "unsupported when the vector store cannot look chunks up. ``matched`` "
-            "says how it was found: ``key`` (the very chunk the answer read) or "
-            "``excerpt`` (its text changed). ``other_document`` is true when the citation names a "
+            "says how it was found: ``key`` (the very chunk the answer read), "
+            "``recut`` (found by the excerpt, and the whole cited text is still in "
+            "its document word for word: the document was only cut into chunks "
+            "differently) or ``excerpt`` (only its opening words were found: its "
+            "text changed). ``other_document`` is true when the citation names a "
             "document and the chunk is another document's (the cited one holds "
             "neither the key nor the excerpt): the chunk's facts are then not the "
             "cited passage's. ``indexed_at`` is when the chunk's "
@@ -927,6 +957,8 @@ class ChunkByKey(Resource):
         # document, so a chunk of another document means the cited one has neither.
         other_document = bool(doc_id) and document_id_of(metadata) != doc_id
         matched = "key" if chunk_key(chunk.get("text") or "") == key else "excerpt"
+        if matched == "excerpt" and not other_document and _cited_text_intact(store, key, excerpt, chunk):
+            matched = "recut"
         chunk = {**chunk, "metadata": allowlisted_chunk_metadata(metadata)}
         return make_response(
             jsonify(

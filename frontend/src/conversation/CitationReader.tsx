@@ -62,9 +62,11 @@ type ReaderState =
       pagePath?: string | null;
       /**
        * How the chunk was found: by its key (the passage is the one the
-       * answer read) or by the answer's excerpt (its text changed since).
+       * answer read), by the answer's excerpt with the whole cited text still
+       * in its document word for word (`recut`: only the chunks were cut
+       * differently), or by the excerpt alone (its text changed since).
        */
-      matched?: 'key' | 'excerpt';
+      matched?: 'key' | 'recut' | 'excerpt';
       /**
        * The chunk is another document's: the cited one holds neither the
        * passage nor its opening words. Its facts are not the cited passage's.
@@ -88,7 +90,9 @@ type ReaderState =
  * Its facts say where the passage came from (D37): its location, its
  * document's origin date and author as the answer was told them (today's
  * chunk fills in what the answer lacks), and when the document was indexed.
- * A passage found only by its excerpt changed after the answer: a warning says
+ * A passage found by its excerpt whose whole text is still there was only cut
+ * into chunks differently: a note says so, and the answer's location stays.
+ * One found only by its opening words changed after the answer: a warning says
  * so, and its facts are the current text's. A copy found in another document
  * than the one cited says so and shows only its file. Render it inside the
  * panel, keyed on the source.
@@ -197,16 +201,21 @@ export default function CitationReader({
   // A passage found only by the answer's excerpt is today's text, not the
   // one the answer read: its facts come from today's chunk first.
   const changed = !otherDocument && ready?.matched === 'excerpt';
+  // The cited text is unchanged, only the chunk around it was cut again.
+  const recut = !otherDocument && ready?.matched === 'recut';
   const told: ChunkLabels = otherDocument
     ? {}
     : { location: source.location, date: source.date, author: source.author };
   const current = otherDocument ? {} : (ready?.labels ?? {});
   const [first, second] = changed ? [current, told] : [told, current];
-  // A location is the passage's place in its document, and a text edit drops
-  // it: the answer's would describe text that is no longer there.
+  // A location is the passage's place in its document. A text edit drops it,
+  // so the answer's would describe text that is no longer there; after a
+  // re-cut the found chunk's covers other text, so only the answer's holds.
   const location = changed
     ? current.location
-    : first.location || second.location;
+    : recut
+      ? told.location
+      : first.location || second.location;
   // The document's origin date: modified, else created or published.
   const dated = first.date || second.date;
   const author = first.author || second.author;
@@ -298,7 +307,13 @@ export default function CitationReader({
             </AlertDescription>
           </Alert>
         ) : null}
-
+        {recut ? (
+          <Alert variant="info" role="note">
+            <AlertDescription>
+              {t('conversation.sources.reader.recut')}
+            </AlertDescription>
+          </Alert>
+        ) : null}
         {state.status === 'excerpt' ? (
           <Alert variant="info" role="note">
             <AlertDescription>

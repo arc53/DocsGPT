@@ -1808,6 +1808,7 @@
         "otherDocument": "Das Dokument, das diese Antwort zitiert, enthält diese Passage nicht mehr. Angezeigt wird derselbe Text aus einem anderen Dokument der Quelle.",
         "otherDocumentChanged": "Das Dokument, das diese Antwort zitiert, enthält diese Passage nicht mehr. Angezeigt wird eine Passage aus einem anderen Dokument der Quelle, die mit denselben Worten beginnt, die Antwort ist daher womöglich veraltet.",
         "page": "Seite",
+        "recut": "Die Quelle wurde seit dieser Antwort anders in Passagen aufgeteilt, der zitierte Text ist aber unverändert. Angezeigt wird die Passage, in der er jetzt beginnt.",
         "tokens": "{{tokens}} Tokens",
         "withheld": "Die Guardrails dieses Agenten haben diese Quelle aus der Antwort herausgehalten, weil sie eine Prompt-Injection enthalten könnte. Die KI hat diese Passage nicht gelesen."
       },

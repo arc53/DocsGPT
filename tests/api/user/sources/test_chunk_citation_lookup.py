@@ -1,11 +1,11 @@
-"""The citation reader's lookup (``GET /api/sources/<id>/chunk``): the cited document first, and ``other_document``.
+"""The citation reader's lookup (``GET /api/sources/<id>/chunk``): what ``matched`` and ``other_document`` back.
 
 The store behind these tests is the base class's scan (FAISS, Milvus, Elasticsearch and MongoDB look chunks up
 this way), over a fixed listing.
 """
 
 from contextlib import contextmanager
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from flask import Flask
@@ -44,6 +44,8 @@ class _ScanStore:
     """The base class's lookup over a fixed listing."""
 
     get_chunk_by_key = BaseVectorStore.get_chunk_by_key
+    cited_text_intact = BaseVectorStore.cited_text_intact
+    _document_chunks = BaseVectorStore._document_chunks
 
     def __init__(self, chunks):
         self._chunks = chunks
@@ -83,6 +85,61 @@ def _cut(text, doc_id=DOC_A, max_tokens=60):
 def _excerpt(text):
     """The excerpt the reader sends: the saved 100-character preview's first 80 characters."""
     return text[:100].strip()[:80].strip()
+
+
+class TestRecutPassage:
+    """Finding 3: a passage whose words are unchanged but whose chunk was cut differently."""
+
+    def test_an_edit_earlier_in_the_document_reads_as_recut_not_changed(self, app, pg_conn):
+        user = "u-cite-recut"
+        src = _source(pg_conn, user)
+        cited = _cut(BODY)[5]["text"]
+        current = _cut("Preamble added later by the editor. " + BODY)
+        assert chunk_key(cited) not in {chunk_key(c["text"]) for c in current}
+
+        response = _lookup(app, pg_conn, src, user, _ScanStore(current),
+                           chunk_key=chunk_key(cited), doc_id=DOC_A, excerpt=_excerpt(cited))
+
+        assert response.status_code == 200
+        assert response.json["matched"] == "recut"
+        assert response.json["other_document"] is False
+        assert _excerpt(cited).lower() in response.json["chunk"]["text"].lower()
+
+    def test_a_smaller_chunk_size_reads_as_recut(self, app, pg_conn):
+        user = "u-cite-resize"
+        src = _source(pg_conn, user)
+        cited = _cut(BODY, max_tokens=120)[3]["text"]
+
+        response = _lookup(app, pg_conn, src, user, _ScanStore(_cut(BODY, max_tokens=50)),
+                           chunk_key=chunk_key(cited), doc_id=DOC_A, excerpt=_excerpt(cited))
+
+        assert response.json["matched"] == "recut"
+
+    def test_words_changed_past_the_excerpt_still_read_as_changed(self, app, pg_conn):
+        user = "u-cite-edit"
+        src = _source(pg_conn, user)
+        cited = _cut(BODY)[5]["text"]
+        # The opening words stay; a later word in the cited passage changes.
+        tail_word = cited.split()[-3]
+        edited = BODY.replace(cited, cited[:120] + cited[120:].replace(tail_word, tail_word + "X", 1))
+        assert edited != BODY
+
+        response = _lookup(app, pg_conn, src, user, _ScanStore(_cut(edited)),
+                           chunk_key=chunk_key(cited), doc_id=DOC_A, excerpt=_excerpt(cited))
+
+        assert response.json["matched"] == "excerpt"
+
+    def test_a_store_that_cannot_check_keeps_the_changed_mark(self, app, pg_conn):
+        user = "u-cite-nocheck"
+        src = _source(pg_conn, user)
+        store = MagicMock()
+        store.get_chunk_by_key.return_value = {"doc_id": "7", "text": "7.2 ... 10 SDR", "metadata": {}}
+        store.cited_text_intact.side_effect = RuntimeError("down")
+
+        response = _lookup(app, pg_conn, src, user, store, chunk_key="0" * 32, excerpt="7.2")
+
+        assert response.status_code == 200
+        assert response.json["matched"] == "excerpt"
 
 
 class TestCitedDocumentFirst:
