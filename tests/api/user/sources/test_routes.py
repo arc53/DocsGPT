@@ -1563,6 +1563,29 @@ class TestReingestRemovesHandAddedChunks:
         assert response.json["manual_chunks_removed"] == 1
         assert set(store.chunks) == {"f1"}
 
+    def test_an_index_that_cannot_be_opened_is_still_reingested_and_the_answer_says_the_chunks_stay(
+        self, app, pg_conn,
+    ):
+        """An index that can't be read is a reason to re-ingest: the removal failing doesn't stop it."""
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-reingest-drop-unopened"
+        src = _seed_source(pg_conn, user, file_path="inputs/x")
+        SourcesRepository(pg_conn).set_metadata_key(str(src["id"]), user, "manual_chunks", [{"source": "a.md"}])
+
+        with patch(
+            "docsgpt.api.user.sources.chunks.get_vector_store", side_effect=FileNotFoundError("index.faiss"),
+        ), patch("docsgpt.api.user.sources.chunks.db_session", _yield_conn(pg_conn)):
+            response, mocks = _reingest(app, pg_conn, user, str(src["id"]), body={"remove_manual": True})
+
+        assert response.status_code == 200 and response.json["success"] is True
+        mocks["reingest"].assert_called_once()
+        assert "manual_chunks_removed" not in response.json
+        assert "keeps" in response.json["manual_chunks_error"]
+        assert SourcesRepository(pg_conn).get(str(src["id"]), user)["metadata"]["manual_chunks"] == [
+            {"source": "a.md"},
+        ]
+
     def test_a_busy_source_is_refused_and_nothing_queued(self, app, pg_conn):
         from docsgpt.vectorstore.index_lock import SourceBusy
 
