@@ -2673,6 +2673,29 @@ class TestIncrementalSafety:
 
         assert harness.loader.full_downloads == 1
 
+    def test_no_recorded_model_reads_as_the_legacy_model(self, monkeypatch):
+        """A row without a model pre-dates the column, so the legacy model (mpnet) built it."""
+        monkeypatch.setattr(worker.settings, "EMBEDDINGS_NAME", "ibm-granite/granite-embedding-311m-multilingual-r2")
+        assert not worker._can_edit_index_in_place({"model": None})
+
+        monkeypatch.setattr(worker.settings, "EMBEDDINGS_NAME", "huggingface_sentence-transformers/all-mpnet-base-v2")
+        assert worker._can_edit_index_in_place({"model": None})
+
+    def test_an_alias_of_the_configured_model_edits_in_place(self, monkeypatch):
+        monkeypatch.setattr(worker.settings, "EMBEDDINGS_NAME", "huggingface_sentence-transformers/all-mpnet-base-v2")
+        assert worker._can_edit_index_in_place({"model": "all-mpnet-base-v2"})
+        assert not worker._can_edit_index_in_place({"model": "granite-311m"})
+
+    def test_a_connector_source_without_a_model_rebuilds_on_another_install_model(self, harness, monkeypatch):
+        harness.sync()
+        SourcesRepository(harness.pg).update(harness.source_id, "dave", {"model": None})
+        monkeypatch.setattr(worker.settings, "EMBEDDINGS_NAME", "new-model")
+        harness.reset()
+
+        harness.sync()
+
+        assert harness.loader.full_downloads == 1
+
     def test_a_permanent_failure_is_tried_again_once_the_parse_settings_change(self, harness, monkeypatch):
         harness.parser.broken["doc3.md"] = "permanent"
         harness.sync()

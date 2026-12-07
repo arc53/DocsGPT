@@ -101,7 +101,9 @@ from docsgpt.quotas.payer import (
 from docsgpt.quotas.run_limits import RunLimits
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.storage.db.source_config import SourceConfig
-from docsgpt.storage.db.source_record import SourceOperationalState, chunk_totals, store_totals
+from docsgpt.storage.db.source_record import (
+    SourceOperationalState, chunk_totals, same_model, source_model, store_totals,
+)
 from docsgpt.storage.storage_creator import StorageCreator
 from docsgpt.workspaces.principal import is_principal_id, team_of_principal
 from docsgpt.workspaces.roles import role_at_least, team_role_for
@@ -6694,13 +6696,17 @@ def _can_edit_index_in_place(row: Dict[str, Any]) -> bool:
 
     Every store lists, adds and deletes single chunks; not when the index was
     embedded with another model than the one configured now: new chunks would
-    sit beside vectors of another model.
+    sit beside vectors of another model. A row without a model was built by
+    the legacy model, and an alias names its model (``source_model``,
+    ``same_model``), as the chunk routes and the boot check read it.
 
     Args:
         row: The source's row.
+
+    Returns:
+        Whether the index may be edited file by file.
     """
-    model = row.get("model")
-    return not model or model == settings.EMBEDDINGS_NAME
+    return same_model(source_model(row), settings.EMBEDDINGS_NAME)
 
 
 def _lists_selection(loader: Any) -> bool:
@@ -7337,7 +7343,7 @@ def _sync_connector_changes(
         stored_manifest = repo.get_remote_files(source_id) if row is not None else None
     if row is None:
         return None
-    if row.get("model") and row["model"] != settings.EMBEDDINGS_NAME:
+    if not _can_edit_index_in_place(row):
         # Built with another embedding model: rebuild it whole.
         return None
     remote_data = _json_object(row.get("remote_data"))
