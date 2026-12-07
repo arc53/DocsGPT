@@ -43,6 +43,11 @@ MANIFEST_FORMAT = 1
 MAX_TRANSIENT_ATTEMPTS = 3
 #: Failed files kept on a source; a selection with more keeps the first ones and counts the rest.
 MAX_FAILED_FILES = 1000
+#: The ``kind`` of ``sources.remote_files`` while a rebuild in place runs: not
+#: a manifest, but the chunks it carries (``{"paths": {path: [chunk, ...]},
+#: "manual": [chunk, ...]}``), kept until its index is stored. The chunk API
+#: takes a chunk added by hand out of it when it removes, edits or deletes one.
+REBUILD_CARRY_KIND = "rebuild_carry"
 
 TRANSIENT = "transient"
 PERMANENT = "permanent"

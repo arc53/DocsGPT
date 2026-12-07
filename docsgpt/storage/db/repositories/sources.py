@@ -579,6 +579,21 @@ class SourcesRepository:
             text("SELECT remote_files FROM sources WHERE id = CAST(:id AS uuid)"), {"id": str(source_id)},
         ).scalar()
 
+    def get_remote_files_kind(self, source_id: str) -> Optional[str]:
+        """The ``kind`` of a source's sync manifest, read without the manifest itself.
+
+        Args:
+            source_id: The source's uuid.
+
+        Returns:
+            The manifest's ``kind``, or ``None`` (no manifest, none named, or no such source).
+        """
+        if not looks_like_uuid(str(source_id)):
+            return None
+        return self._conn.execute(
+            text("SELECT remote_files ->> 'kind' FROM sources WHERE id = CAST(:id AS uuid)"), {"id": str(source_id)},
+        ).scalar()
+
     def get_directory_structure(self, source_id: str) -> Optional[dict]:
         """One source's ``directory_structure``, with no access check: the caller has already made one.
 

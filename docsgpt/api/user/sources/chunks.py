@@ -277,22 +277,28 @@ def remove_manual_chunks(doc: dict) -> int:
     listed, the store is listed again to know which went. Their graph links
     go with them and the source's totals drop; the source's
     ``manual_chunks`` mark is written from what is left (dropped when
-    nothing is) before the lock is released.
+    nothing is) before the lock is released. Before the delete, they are
+    taken out of what a rebuild in place that failed part way carries
+    (``_forget_carried_manual_chunks``), which its half-built index mostly lacks.
 
     Args:
         doc: The source row.
 
     Returns:
-        How many chunks were deleted.
+        How many chunks were deleted: those of the index, and those only
+        such a rebuild carried, each counted once.
 
     Raises:
         SourceBusy: A sync or another edit holds the source.
-        Exception: Whatever listing or deleting raised.
+        Exception: Whatever listing, deleting or writing that record raised.
     """
     with edit_lock(str(doc["id"])):
         store = get_vector_store(str(doc["id"]))
         # A listing that fails raises: read as "no chunks", it would remove none and clear the mark.
         manual = incremental.manual_chunks(store)
+        # Before the delete, and raising: a failed rebuild in place would otherwise embed them again.
+        in_index = {incremental.chunk_identity(chunk) for chunk in manual}
+        only_carried = {incremental.chunk_identity(chunk) for chunk in _forget_carried_manual_chunks(doc)} - in_index
         # One call: a store that saves per write (FAISS) saves the index once, not once per chunk.
         removed = store.delete_chunks([str(chunk["doc_id"]) for chunk in manual]) if manual else 0
         left = incremental.manual_chunks(store) if removed != len(manual) else []
@@ -303,7 +309,56 @@ def remove_manual_chunks(doc: dict) -> int:
             _delete_graph_chunk(doc, str(chunk["doc_id"]))
         # Still under the lock: a chunk added right after it releases sets the mark again.
         write_manual_mark(doc, manual_chunk_entries(left))
-    return len(gone)
+    return len(gone) + len(only_carried)
+
+
+def _forget_carried_manual_chunks(doc: dict, chunks: Optional[List[Any]] = None) -> List[dict]:
+    """Take chunks added by hand out of what a rebuild in place that failed part way carries.
+
+    Such a rebuild (Milvus, Elasticsearch, MongoDB) leaves the chunks it
+    carries in ``sources.remote_files`` (``incremental.REBUILD_CARRY_KIND``),
+    and its retry embeds them again. A chunk removed, deleted or edited since
+    must go from there too, or the retry brings it (or its old text) back.
+    The caller holds the source's edit lock, which the rebuild also takes.
+    The record's kept files and the record itself stay: its kind is what
+    makes the next sync a full rebuild.
+
+    Args:
+        doc: The source row.
+        chunks: The chunks to take out, as the store lists them (matched by
+            ``incremental.chunk_identity``); ``None`` takes out every one.
+
+    Returns:
+        The record's entries taken out; none when the source has no such record.
+
+    Raises:
+        Exception: The record could not be read or written.
+    """
+    from docsgpt.vectorstore.vector_creator import VectorCreator
+
+    store_class = VectorCreator.store_class(settings.VECTOR_STORE)
+    if store_class.builds_index_files() or store_class.supports_staged_rebuild():
+        # Its rebuild never deletes the live index first, so it leaves no such record.
+        return []
+    source_id = str(doc["id"])
+    with db_session() as conn:
+        repo = SourcesRepository(conn)
+        # The kind alone: a manifest of a large selection runs to megabytes.
+        if repo.get_remote_files_kind(source_id) != incremental.REBUILD_CARRY_KIND:
+            return []
+        # Read again under the row lock, as the worker writes it.
+        row = repo.get_for_update(source_id)
+        record = incremental._manifest_object(repo.get_remote_files(source_id)) if row else None
+        if record is None or record.get("kind") != incremental.REBUILD_CARRY_KIND:
+            return []
+        names = None if chunks is None else {incremental.chunk_identity(chunk) for chunk in chunks}
+        gone: List[dict] = []
+        kept: List[dict] = []
+        for chunk in (c for c in record.get("manual") or [] if isinstance(c, dict)):
+            (gone if names is None or incremental.chunk_identity(chunk) in names else kept).append(chunk)
+        if gone:
+            repo.update(source_id, row.get("user_id"), {"remote_files": {**record, "manual": kept}})
+    return gone
 
 
 def _adjust_counts(doc: dict, text_added: str = "", text_removed: str = "", chunks: int = 0) -> None:
@@ -823,6 +878,13 @@ class DeleteChunk(Resource):
                         if is_manual_chunk(target.get("metadata")):
                             # The listing is the whole index: the mark is written from it, dropped with the last.
                             write_manual_mark(doc, manual_chunk_entries([c for c in chunks if c is not target]))
+                            try:
+                                _forget_carried_manual_chunks(doc, [target])
+                            except Exception as err:  # noqa: BLE001 - the chunk is deleted
+                                current_app.logger.warning(
+                                    f"Could not take chunk {chunk_id} out of what a failed rebuild of source "
+                                    f"{doc.get('id')} carries, which may bring it back: {err}"
+                                )
                         _delete_graph_chunk(doc, chunk_id)
                 else:
                     deleted = False
@@ -972,6 +1034,14 @@ def _update_chunk(
             write_manual_mark(doc, manual_chunk_entries([
                 {"metadata": new_metadata} if c is existing_chunk else c for c in chunks
             ]))
+            # The edited chunk is in the index, where a failed rebuild's retry finds it: its old self must go.
+            try:
+                _forget_carried_manual_chunks(doc, [existing_chunk])
+            except Exception as err:  # noqa: BLE001 - the chunk is updated
+                current_app.logger.warning(
+                    f"Could not take chunk {chunk_id} out of what a failed rebuild of source {doc.get('id')} "
+                    f"carries, which may bring its old text back: {err}"
+                )
         if text_changed:
             _adjust_counts(doc, text_added=new_text, text_removed=existing_chunk.get("text") or "")
         if new_chunk_id != chunk_id:

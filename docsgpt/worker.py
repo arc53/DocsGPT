@@ -3480,7 +3480,7 @@ class _Carried:
 #: carries, which its delete takes out of the index. A rebuild that fails part
 #: way leaves it, so the next one (which it forces, being no manifest) reads
 #: them from here; the rebuild that stores its index clears it.
-REBUILD_CARRY_KIND = "rebuild_carry"
+REBUILD_CARRY_KIND = incremental.REBUILD_CARRY_KIND
 
 
 def _carried_chunk(chunk: Any) -> Dict[str, Any]:
