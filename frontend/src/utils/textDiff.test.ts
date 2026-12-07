@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest';
 
-import { countDiffChanges, diffText, type DiffPart } from './textDiff';
+import {
+  countDiffChanges,
+  DIFF_BUDGET,
+  diffText as diffResult,
+  type DiffPart,
+} from './textDiff';
+
+/** The parts alone, as most cases read them. */
+const diffText = (before: string, after: string) =>
+  diffResult(before, after).parts;
 
 /** The parts as `=same`, `-del`, `+ins` strings, easy to read in a failure. */
 const show = (parts: DiffPart[]) =>
@@ -71,6 +80,124 @@ describe('diffText', () => {
     const after = Array.from({ length: 3000 }, (_, i) => `new ${i}`).join('\n');
     const parts = diffText(before, after);
     expect(sides(parts)).toEqual({ before, after });
+  });
+});
+
+describe('diffText on large pages', () => {
+  /** A seeded generator, so the random cases are the same on every run. */
+  const random = (seed: number) => () => {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    return seed / 2147483648;
+  };
+
+  /** The longest common subsequence's length, the plain way, for small lists. */
+  const lcsLength = (a: string[], b: string[]) => {
+    const row = new Array(b.length + 1).fill(0);
+    for (let i = a.length - 1; i >= 0; i -= 1) {
+      let diagonal = 0;
+      for (let j = b.length - 1; j >= 0; j -= 1) {
+        const below = row[j];
+        row[j] = a[i] === b[j] ? diagonal + 1 : Math.max(row[j], row[j + 1]);
+        diagonal = below;
+      }
+    }
+    return row[0];
+  };
+
+  it('keeps every shared line of random edits to a long page, and rebuilds both texts', () => {
+    // 2,000 lines a side: past the full table's size, so the edit-count diff runs.
+    const next = random(7);
+    const pick = () => `${'abcde'[Math.floor(next() * 5)]}\n`;
+    for (let round = 0; round < 6; round += 1) {
+      const a = Array.from({ length: 2000 }, pick);
+      const b = [...a];
+      for (let edit = 0; edit < 30; edit += 1) {
+        const at = Math.floor(next() * b.length);
+        const roll = next();
+        if (roll < 0.34) b.splice(at, 1);
+        else if (roll < 0.67) b.splice(at, 0, pick());
+        else b[at] = pick();
+      }
+      // Edits at both ends too, so nothing is trimmed off before comparing.
+      b[0] = 'x\n';
+      b[b.length - 1] = 'y\n';
+      const result = diffResult(a.join(''), b.join(''));
+      expect(sides(result.parts)).toEqual({
+        before: a.join(''),
+        after: b.join(''),
+      });
+      // A run of changed lines shares no line with its other side, so only
+      // its newlines match word by word: the kept letters are the kept lines.
+      const shared = result.parts
+        .filter((p) => p.kind === 'same')
+        .reduce((sum, p) => sum + p.text.replace(/\s/g, '').length, 0);
+      expect(shared).toBe(lcsLength(a, b));
+      expect(result.whole).toBe(false);
+    }
+  });
+
+  it('compares a long page with scattered edits line by line', () => {
+    const lines = Array.from(
+      { length: 4000 },
+      (_, i) => `- item ${i} some words here ok\n`,
+    );
+    const before = lines.join('');
+    const after = lines
+      .map((l, i) => (i % 40 === 0 ? l.replace('some', 'other') : l))
+      .join('');
+    const result = diffResult(before, after);
+    expect(result.whole).toBe(false);
+    expect(countDiffChanges(result.parts)).toBe(100);
+    expect(result.parts.find((p) => p.kind === 'del')?.text).toBe('some');
+    expect(sides(result.parts)).toEqual({ before, after });
+  });
+
+  it('bounds the work on many long changed lines, marking them as whole lines', () => {
+    // ~150 changed lines of ~1,000 words, each beside a kept line (about 735 KB).
+    const word = (i: number, salt: string) => `w${salt}${i % 97}`;
+    const lineA = (k: number) =>
+      Array.from({ length: 999 }, (_, i) => word(i + k, 'a')).join(' ') + '\n';
+    const lineB = (k: number) =>
+      Array.from({ length: 999 }, (_, i) =>
+        word(i + k, i % 2 ? 'a' : 'b'),
+      ).join(' ') + '\n';
+    const a: string[] = [];
+    const b: string[] = [];
+    for (let k = 0; k < 150; k += 1) {
+      a.push(lineA(k), `same ${k}\n`);
+      b.push(lineB(k), `same ${k}\n`);
+    }
+    const before = a.join('');
+    const after = b.join('');
+    const result = diffResult(before, after);
+    expect(result.work).toBeLessThanOrEqual(DIFF_BUDGET * 1.01);
+    expect(result.whole).toBe(false);
+    // The kept lines between still read as kept; past the budget a changed
+    // line shows removed then added whole, one change each.
+    expect(countDiffChanges(result.parts)).toBeLessThan(150 * 50);
+    expect(
+      result.parts.some((p) => p.kind === 'del' && p.text === lineA(149)),
+    ).toBe(true);
+    expect(sides(result.parts)).toEqual({ before, after });
+  });
+
+  it('says when the changed lines were too many to compare, and still rebuilds both texts', () => {
+    const before = Array.from({ length: 3000 }, (_, i) => `old ${i}\n`).join(
+      '',
+    );
+    const after = Array.from({ length: 3000 }, (_, i) => `new ${i}\n`).join('');
+    const result = diffResult(before, after);
+    expect(result.whole).toBe(true);
+    expect(result.work).toBeLessThanOrEqual(DIFF_BUDGET * 1.01);
+    expect(show(result.parts)).toEqual([`-${before}`, `+${after}`]);
+  });
+
+  it('does not call a pure addition or removal too large to compare', () => {
+    const lines = Array.from({ length: 5000 }, (_, i) => `line ${i}\n`).join(
+      '',
+    );
+    expect(diffResult('', lines).whole).toBe(false);
+    expect(diffResult(lines, 'top\n').whole).toBe(false);
   });
 });
 

@@ -21,6 +21,7 @@ import ConfirmationModal from '../modals/ConfirmationModal';
 import { selectToken } from '../preferences/preferenceSlice';
 import { formatDateTime } from '../utils/dateTimeUtils';
 import { countDiffChanges, diffText } from '../utils/textDiff';
+import { Alert, AlertDescription } from './ui/alert';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { EmptyState } from './ui/empty-state';
@@ -306,13 +307,14 @@ export default function WikiHistoryPanel({
     revision.version === page.version &&
     (!page.id || revision.page_id === page.id);
 
-  const parts = useMemo(
+  const diff = useMemo(
     () =>
       mode === 'page' && version.state === 'ready'
         ? diffText(version.value, content)
-        : [],
+        : null,
     [mode, version, content],
   );
+  const parts = diff?.parts ?? [];
   const changes = countDiffChanges(parts);
 
   const pageLabel = page ? wikiPageLabel(page, homeLabel) : '';
@@ -506,6 +508,25 @@ export default function WikiHistoryPanel({
           <p className="text-muted-foreground text-sm">
             {titleChanged ? t(`${KEY}.sameText`) : t(`${KEY}.noChanges`)}
           </p>
+        </>
+      );
+    }
+    // Too many or too different lines to mark: the version's own text, not
+    // the whole page struck through and added back as "1 change".
+    if (diff?.whole) {
+      return (
+        <>
+          {chat}
+          {titleLine}
+          <Alert variant="info" role="note">
+            <AlertDescription>{t(`${KEY}.tooDifferent`)}</AlertDescription>
+          </Alert>
+          <section className="flex flex-col gap-2">
+            <SectionHeader as="h4" size="xs" title={t(`${KEY}.versionText`)} />
+            <div className={diffBox} data-testid="wiki-version-text">
+              {version.value}
+            </div>
+          </section>
         </>
       );
     }

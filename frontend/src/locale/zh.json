@@ -5290,7 +5290,9 @@
           "sameText": "正文与当前页面相同。恢复后将还原标题。",
           "title": "页面历史",
           "titleChange": "此版本的标题为“{{title}}”。页面当前的标题为“{{current}}”。",
+          "tooDifferent": "这两个版本差异过大，无法逐行比较，因此完整显示此版本的文字。",
           "versionLoadFailed": "无法加载此版本。",
+          "versionText": "此版本的文字",
           "versionTitle": "版本 {{version}}"
         },
         "home": "首页",

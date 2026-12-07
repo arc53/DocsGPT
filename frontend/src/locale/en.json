@@ -5359,7 +5359,9 @@
           "sameText": "The text matches the page as it is now. Restoring brings back the title.",
           "title": "Page history",
           "titleChange": "This version is titled “{{title}}”. The page is titled “{{current}}” now.",
+          "tooDifferent": "These versions differ too much to compare line by line, so this version’s text is shown whole.",
           "versionLoadFailed": "Could not load this version.",
+          "versionText": "This version’s text",
           "versionTitle": "Version {{version}}"
         },
         "home": "Home",

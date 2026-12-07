@@ -5293,7 +5293,9 @@
           "sameText": "內文與目前頁面相同。還原後會恢復標題。",
           "title": "頁面歷程",
           "titleChange": "此版本的標題為「{{title}}」。頁面目前的標題為「{{current}}」。",
+          "tooDifferent": "這兩個版本差異過大，無法逐行比較，因此完整顯示此版本的文字。",
           "versionLoadFailed": "無法載入此版本。",
+          "versionText": "此版本的文字",
           "versionTitle": "版本 {{version}}"
         },
         "home": "首頁",

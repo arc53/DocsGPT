@@ -5556,7 +5556,9 @@
           "sameText": "Le texte correspond à la page actuelle. La restauration rétablit le titre.",
           "title": "Historique de la page",
           "titleChange": "Cette version s’intitule « {{title}} ». La page s’intitule maintenant « {{current}} ».",
+          "tooDifferent": "Ces versions diffèrent trop pour être comparées ligne par ligne : le texte de cette version est donc affiché en entier.",
           "versionLoadFailed": "Impossible de charger cette version.",
+          "versionText": "Texte de cette version",
           "versionTitle": "Version {{version}}"
         },
         "home": "Accueil",

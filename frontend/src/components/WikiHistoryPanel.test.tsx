@@ -274,6 +274,26 @@ describe('WikiHistoryPanel', () => {
     expect(buttonByText('history.restore')).toBeTruthy();
   });
 
+  it('says a version too different to compare line by line is shown whole, and still restores it', async () => {
+    const lines = (word: string) =>
+      Array.from({ length: 3000 }, (_, i) => `${word} ${i}\n`).join('');
+    service.getWikiRevision.mockResolvedValue(
+      respond(200, { revision: { ...REVISIONS[1], content: lines('old') } }),
+    );
+    await render({ content: lines('new') });
+    await click(rows()[1]);
+    expect(document.body.textContent).toContain('history.tooDifferent');
+    expect(
+      document.body.querySelector('[data-testid="wiki-version-diff"]'),
+    ).toBeNull();
+    expect(
+      document.body.querySelector('[data-testid="wiki-version-text"]')
+        ?.textContent,
+    ).toBe(lines('old'));
+    expect(document.body.textContent).not.toContain('history.changesSince');
+    expect(buttonByText('history.restore')).toBeTruthy();
+  });
+
   it('links the reader to the chat their agent edited in', async () => {
     await render();
     await click(rows()[0]);
