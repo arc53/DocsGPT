@@ -780,8 +780,10 @@ class WebsiteLoader(BaseRemote):
         """The pages kept unchanged (D22) indexed in the folder the other naming gives them, by key.
 
         A page is named by its path while the source spans one host, under its
-        host's folder once it spans more (``url_to_virtual_path``). A path that
-        matches neither naming (an address spelled otherwise) is left where it is.
+        host's folder once it spans more (``url_to_virtual_path``). A path with
+        an empty segment (``a//b.md``, from before the naming dropped them) moves
+        too. A path that matches neither naming (an address spelled otherwise)
+        is left where it is.
 
         Args:
             include_host: Whether the pages are named under their host now.
@@ -792,7 +794,7 @@ class WebsiteLoader(BaseRemote):
             if not held:
                 continue
             folder = posixpath.dirname(held)
-            if (
+            if "" in held.split("/") or (
                 folder == posixpath.dirname(url_to_virtual_path(doc_key, not include_host))
                 and folder != posixpath.dirname(url_to_virtual_path(doc_key, include_host))
             ):

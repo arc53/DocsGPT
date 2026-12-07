@@ -86,7 +86,10 @@ def url_to_virtual_path(url: str, include_host: bool = False) -> str:
     exactly as before. Paths that still collide, such as ``/a`` and
     ``/a.html``, are told apart by ``dedupe_virtual_paths``. A folder never
     takes a leaf's name (see ``folder_segment``): ``/guide.md/details`` is
-    ``guide.md~/details.md``, beside ``/guide``'s ``guide.md``.
+    ``guide.md~/details.md``, beside ``/guide``'s ``guide.md``. An empty
+    segment is dropped (``/a//b`` is ``a/b.md``), as the source's file tree
+    drops it, so the tree, the chunks and the document's row name the page
+    alike; ``dedupe_virtual_paths`` tells it from ``/a/b``.
 
     Args:
         url: Page URL, e.g. ``"https://docs.docsgpt.cloud/guides/setup"``.
@@ -99,7 +102,7 @@ def url_to_virtual_path(url: str, include_host: bool = False) -> str:
         ``"docs.docsgpt.cloud/guides/setup.md"``.
     """
     parsed = urlparse(url)
-    path = parsed.path.strip("/")
+    path = "/".join(part for part in parsed.path.split("/") if part)
 
     if not path:
         path = "index.md"
