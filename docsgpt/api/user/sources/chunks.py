@@ -265,8 +265,11 @@ def write_manual_mark(doc: dict, entries: List[dict]) -> None:
 def remove_manual_chunks(doc: dict) -> int:
     """Delete every chunk added by hand to a source (D23: a re-ingest asked to), under its index lock.
 
-    Their graph links go with them and the source's totals drop; the
-    source's ``manual_chunks`` mark is cleared before the lock is released.
+    They go in one ``delete_chunks`` call; when it deletes fewer than
+    listed, the store is listed again to know which went. Their graph links
+    go with them and the source's totals drop; the source's
+    ``manual_chunks`` mark is written from what is left (dropped when
+    nothing is) before the lock is released.
 
     Args:
         doc: The source row.
@@ -282,22 +285,17 @@ def remove_manual_chunks(doc: dict) -> int:
         store = get_vector_store(str(doc["id"]))
         # A listing that fails raises: read as "no chunks", it would remove none and clear the mark.
         manual = incremental.manual_chunks(store)
-        removed = 0
-        for chunk in manual:
-            if store.delete_chunk(chunk["doc_id"]):
-                removed += 1
-                _adjust_counts(doc, text_removed=chunk.get("text") or "", chunks=-1)
-                _delete_graph_chunk(doc, str(chunk["doc_id"]))
+        # One call: a store that saves per write (FAISS) saves the index once, not once per chunk.
+        removed = store.delete_chunks([str(chunk["doc_id"]) for chunk in manual]) if manual else 0
+        left = incremental.manual_chunks(store) if removed != len(manual) else []
+        left_ids = {str(chunk["doc_id"]) for chunk in left}
+        gone = [chunk for chunk in manual if str(chunk["doc_id"]) not in left_ids]
+        for chunk in gone:
+            _adjust_counts(doc, text_removed=chunk.get("text") or "", chunks=-1)
+            _delete_graph_chunk(doc, str(chunk["doc_id"]))
         # Still under the lock: a chunk added right after it releases sets the mark again.
-        if removed == len(manual):
-            try:
-                with db_session() as conn:
-                    SourcesRepository(conn).remove_metadata_key(str(doc["id"]), doc.get("user_id"), "manual_chunks")
-            except Exception as err:  # noqa: BLE001 - the mark only makes the tree look; nothing is lost
-                current_app.logger.warning(
-                    f"Could not clear the manual-chunks mark of source {doc.get('id')}: {err}",
-                )
-    return removed
+        write_manual_mark(doc, manual_chunk_entries(left))
+    return len(gone)
 
 
 def _adjust_counts(doc: dict, text_added: str = "", text_removed: str = "", chunks: int = 0) -> None:

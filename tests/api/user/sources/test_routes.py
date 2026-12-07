@@ -1501,6 +1501,9 @@ class _ManualStore:
     def delete_chunk(self, chunk_id):
         return self.chunks.pop(chunk_id, None) is not None
 
+    def delete_chunks(self, chunk_ids):
+        return sum(1 for chunk_id in chunk_ids if self.delete_chunk(chunk_id))
+
 
 def _manual(cid, path="a.md"):
     return {"doc_id": cid, "text": f"hand {cid}", "metadata": {"source": path, "chunk_origin": "manual"}}

@@ -226,6 +226,42 @@ class TestRemovingTheHandAddedChunks:
         assert store.deleted == []
         assert _mark(pg_conn, src, user) == [{"source": "a.md"}]
 
+    def _remove(self, app, pg_conn, user, src, store):
+        from docsgpt.api.user.sources.chunks import remove_manual_chunks
+
+        with app.app_context(), patch(
+            "docsgpt.api.user.sources.chunks.get_vector_store", return_value=store,
+        ), patch("docsgpt.api.user.sources.chunks.db_session", _yield_conn(pg_conn)):
+            return remove_manual_chunks(SourcesRepository(pg_conn).get(str(src["id"]), user))
+
+    def test_they_go_in_one_delete_of_the_store(self, app, pg_conn):
+        """On FAISS each delete call saves the whole index: one call saves it once."""
+        user = "u-mark-remove-batch"
+        src = _source(pg_conn, user)
+        SourcesRepository(pg_conn).set_metadata_key(str(src["id"]), user, "manual_chunks", True)
+        store = _Store([_manual("m1", "a.md"), _manual("m2", "gone.md"), _manual("m3", "b.md"), _fetched("f1", "a.md")])
+        calls = []
+        store.delete_chunk = lambda cid: calls.append([cid]) or bool(store.chunks.pop(cid, None))
+        store.delete_chunks = lambda ids: calls.append(list(ids)) or sum(bool(store.chunks.pop(c, None)) for c in ids)
+
+        assert self._remove(app, pg_conn, user, src, store) == 3
+
+        assert calls == [["m1", "m2", "m3"]]
+        assert set(store.chunks) == {"f1"}
+        assert _mark(pg_conn, src, user) is None
+
+    def test_a_delete_that_falls_short_keeps_the_mark_of_the_chunks_left(self, app, pg_conn):
+        user = "u-mark-remove-short"
+        src = _source(pg_conn, user)
+        SourcesRepository(pg_conn).set_metadata_key(str(src["id"]), user, "manual_chunks", True)
+        store = _Store([_manual("m1", "a.md"), _manual("m2", "gone.md")])
+        store.delete_chunks = lambda ids: int(store.delete_chunk("m1"))
+
+        assert self._remove(app, pg_conn, user, src, store) == 1
+
+        assert set(store.chunks) == {"m2"}
+        assert _mark(pg_conn, src, user) == [{"source": "gone.md"}]
+
 
 class TestTheTreeReadsTheMark:
     def test_the_tree_counts_unattached_chunks_without_reading_the_index(self, app, pg_conn):

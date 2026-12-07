@@ -1023,7 +1023,7 @@ class TestAddChunk:
         repo.set_metadata_key(str(src["id"]), user, "manual_chunks", True)
         store = MagicMock()
         store.get_chunks.return_value = [{"doc_id": "m1", "text": "x", "metadata": {"chunk_origin": "manual"}}]
-        store.delete_chunk.return_value = True
+        store.delete_chunks.return_value = 1
         held = {"now": False, "at_clear": None}
 
         @contextmanager
