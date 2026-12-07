@@ -54,6 +54,15 @@ class AgentSettings(SettingsGroup):
         ge=0,
         description="Cap on one tool result entering the LLM context (0 disables); journal and DB keep it whole.",
     )
+    MAX_TOOL_ITERATIONS: int = Field(
+        default=25,
+        ge=1,
+        le=200,
+        description=(
+            "Tool-call rounds one turn may run before the model must answer without tools. A turn repeating the "
+            "same calls is warned once and then wrapped up early, whatever this cap."
+        ),
+    )
     TOOL_RESULT_REFS_ENABLED: bool = Field(
         default=True,
         description=(
