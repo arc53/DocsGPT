@@ -146,6 +146,15 @@ def _header_text(value: str) -> str:
         return value
 
 
+def _sendable(value: str) -> bool:
+    """Whether a header value can go back in a request: ``http.client`` sends header values as latin-1."""
+    try:
+        value.encode("latin-1")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 #: ``304 Not Modified``: a conditional request's answer that the page is the one the validators name.
 NOT_MODIFIED = 304
 
@@ -163,11 +172,12 @@ def conditional_headers(validators: Any) -> Optional[Dict[str, str]]:
     if not isinstance(validators, dict):
         validators = dict(validators or {}) if hasattr(validators, "items") else {}
     headers = {}
-    etag, modified = validators.get("http_etag"), validators.get("http_last_modified")
-    if isinstance(etag, str) and etag.strip():
-        headers["If-None-Match"] = _header_text(etag)
-    if isinstance(modified, str) and modified.strip():
-        headers["If-Modified-Since"] = _header_text(modified)
+    for name, value in (
+        ("If-None-Match", validators.get("http_etag")), ("If-Modified-Since", validators.get("http_last_modified")),
+    ):
+        # One that cannot be sent (kept before such were left out) is left out: the page is fetched whole.
+        if isinstance(value, str) and value.strip() and _sendable(_header_text(value)):
+            headers[name] = _header_text(value)
     return {**PAGE_HEADERS, **headers} if headers else None
 
 
@@ -1258,7 +1268,8 @@ def _page_facts(
     )
     for key, name in (("http_etag", "ETag"), ("http_last_modified", "Last-Modified")):
         value = header(name)
-        if value:
+        # Only one a conditional request can send back (``conditional_headers``).
+        if value and _sendable(value):
             facts[key] = value
     return facts
 
