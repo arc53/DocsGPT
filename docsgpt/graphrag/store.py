@@ -3137,7 +3137,7 @@ class GraphStore:
                 cursor.close()
 
         result = self._write_with_reconnect(_write)
-        self._refresh_embeddings(source_id, changed.get("nodes", []), changed.get("edges", []))
+        self.refresh_embeddings(source_id, changed.get("nodes", []), changed.get("edges", []))
         return result
 
     def reset_chunks(self, source_id: str, chunk_ids: List[str]) -> Dict[str, int]:
@@ -3189,7 +3189,7 @@ class GraphStore:
                 cursor.close()
 
         result = self._write_with_reconnect(_write)
-        self._refresh_embeddings(source_id, changed.get("nodes", []), changed.get("edges", []))
+        self.refresh_embeddings(source_id, changed.get("nodes", []), changed.get("edges", []))
         return result
 
     def refresh_embeddings(
@@ -3199,7 +3199,9 @@ class GraphStore:
 
         For a build's ``apply_chunk`` ``stale`` ids: one pass at the end of
         the build rather than one per chunk, so an entity many chunks
-        describe is embedded again once.
+        describe is embedded again once. Also for what ``delete_chunks`` and
+        ``reset_chunks`` changed, which on a large page is more than one
+        embedding request may carry.
 
         Args:
             source_id: The source.
