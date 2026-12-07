@@ -197,6 +197,8 @@ class TestTheRow:
     def test_a_store_that_fails_says_the_details_are_unavailable(self, app, pg_conn):
         """A failed lookup is not a legacy file: the panel must not say the file predates document details."""
         sid = _source(pg_conn)
+        # Another file's row: a source with none is never listed (``test_source_document_lookup.py``).
+        _catalog(pg_conn, sid)
         with patch(f"{MODULE}.get_vector_store", side_effect=RuntimeError("down")):
             response = _get(app, pg_conn, sid, "?path=old.pdf")
         assert response.status_code == 200 and response.json["document"] is None
@@ -212,6 +214,7 @@ class TestTheRow:
         store_class = getattr(__import__(module_name, fromlist=[class_name]), class_name)
         store = object.__new__(store_class)
         sid = _source(pg_conn)
+        _catalog(pg_conn, sid)
         with patch.object(store_class, "_scan_chunks", side_effect=RuntimeError("down")), \
                 patch(f"{MODULE}.get_vector_store", return_value=store):
             response = _get(app, pg_conn, sid, "?path=old.pdf")

@@ -15,8 +15,11 @@ from docsgpt.api.user.sources.access import denied_response, load_source
 from docsgpt.api.user.sources.chunks import _chunk_matches_path, _keyed_by_title
 from docsgpt.api.user.sources.routes import sources_ns
 from docsgpt.api.user.utils import error_response
+from docsgpt.parser import incremental
+from docsgpt.parser.document_stamp import UPLOAD_TYPES
 from docsgpt.parser.parse_record import describe_warnings
-from docsgpt.storage.db.document_identity import is_manual_chunk, is_stale
+from docsgpt.parser.upload_documents import upload_original_paths
+from docsgpt.storage.db.document_identity import is_manual_chunk, is_stale, upload_key
 from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
 from docsgpt.storage.db.session import db_readonly
 from docsgpt.storage.db.source_record import SourceOperationalState
@@ -123,14 +126,52 @@ def _match_rank(metadata: Dict[str, Any], path: str) -> Optional[int]:
     return 2
 
 
+def _upload_row(repo: SourceDocumentsRepository, source: Dict[str, Any], path: str) -> Optional[Dict[str, Any]]:
+    """The row of an upload's tree file stored under another name than the one it was uploaded under.
+
+    The tree names the stored file, the row the file as sent: the sent path is
+    recovered as the ingest recovers it (``upload_original_paths`` over the
+    tree's files, the source's ``sync_manifest`` and ``file_name_map``) and the
+    row is read by its key. That path is a guess for a file whose sent name
+    another file took since (the ingest keeps the earlier key), so a row whose
+    content hash is not the tree file's is not taken.
+
+    Args:
+        repo: The catalog.
+        source: The source row.
+        path: The file's path in the source's tree.
+
+    Returns:
+        The row, or None for another kind of source, a path the tree doesn't
+        hold, or a row that isn't this file's.
+    """
+    if str(source.get("type") or "").lower() not in UPLOAD_TYPES:
+        return None
+    files = incremental.structure_files(source.get("directory_structure"))
+    entry = files.get(path)
+    if entry is None:
+        return None
+    original = upload_original_paths(files, source.get("sync_manifest"), source.get("file_name_map")).get(path)
+    try:
+        row = repo.get_by_key(str(source["id"]), upload_key(original or path))
+    except ValueError:
+        return None
+    if row and row.get("content_hash") and entry.get("sha256") and row["content_hash"] != entry["sha256"]:
+        return None
+    return row
+
+
 def _document_id_from_chunks(source_id: str, path: str) -> Optional[str]:
     """The ``doc_id`` the chunks of the tree file at ``path`` carry, matched as the chunk listing matches them.
 
-    For a tree that names a file other than its row does: an upload's tree
-    holds the stored file name, its row the name it was uploaded under. The
-    closest match wins (:func:`_match_rank`); when the closest chunks carry
-    more than one document, none is taken: a nested file that only ends with
-    the path is not the file.
+    The last resort, for a tree that names a file other than its row does and
+    no rule recovers the row from (a page an old ingest keyed by its title, a
+    legacy prefixed path, an upload whose sent name another file took). It
+    lists every chunk of the source, so the route runs it only when the
+    source's catalog holds rows at all. The closest match wins
+    (:func:`_match_rank`); when the closest chunks carry more than one
+    document, none is taken: a nested file that only ends with the path is
+    not the file.
 
     Args:
         source_id: The source.
@@ -215,10 +256,12 @@ class SourceDocument(Resource):
                 doc, _ra = load_source(conn, source_id, user, "use")
                 resolved = str(doc["id"])
                 repo = SourceDocumentsRepository(conn)
-                row = repo.get_by_path(resolved, path)
+                row = repo.get_by_path(resolved, path) or _upload_row(repo, doc, path)
+                # With no row at all, no chunk's doc_id could name one: the index isn't listed.
+                catalogued = row is not None or repo.has_rows(resolved)
             # A lookup that failed is not a document indexed before the catalog: the panel says so apart.
             unavailable = False
-            if row is None:
+            if row is None and catalogued:
                 try:
                     doc_id = _document_id_from_chunks(resolved, path)
                 except Exception as err:  # noqa: BLE001 - the panel shows what the tree knows

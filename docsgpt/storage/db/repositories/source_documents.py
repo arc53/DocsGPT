@@ -484,3 +484,10 @@ class SourceDocumentsRepository:
             {"source_id": str(source_id), "path": path},
         ).fetchone()
         return row_to_dict(row) if row is not None else None
+
+    def has_rows(self, source_id: Any) -> bool:
+        """Whether the source's catalog holds any document (one index probe, not a count)."""
+        return bool(self._conn.execute(
+            text("SELECT EXISTS (SELECT 1 FROM source_documents WHERE source_id = CAST(:source_id AS uuid))"),
+            {"source_id": str(source_id)},
+        ).scalar())
