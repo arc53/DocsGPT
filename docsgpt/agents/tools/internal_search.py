@@ -1,6 +1,6 @@
 import json
 import logging
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from docsgpt.agents.citations import register_citation
 from docsgpt.agents.tools.action_contracts import contract, scalar
@@ -8,7 +8,7 @@ from docsgpt.agents.tools.base import Tool
 from docsgpt.core.settings import settings
 from docsgpt.retriever.base import SearchOutcome, named_sources, quote_source_name
 from docsgpt.retriever.dispatcher import Dispatcher, build_dispatcher
-from docsgpt.retriever.filters import MAX_DOC_IDS, DocumentFilter
+from docsgpt.retriever.filters import MAX_DOC_IDS, MAX_NAME_DOCUMENTS, DocumentFilter
 from docsgpt.retriever.labels import UNTITLED, prompt_fields
 from docsgpt.retriever.retriever_creator import RetrieverCreator
 
@@ -49,6 +49,83 @@ def _filter_note(document_filter: DocumentFilter, filtered_after) -> str:
     return "".join(f" {line}" for line in lines)
 
 
+def _filter_reports(retriever) -> Tuple[Dict[str, int], Tuple[str, ...]]:
+    """What the retriever reported about its last filter: ``(documents per source, sources too broad)``.
+
+    A retriever that keeps no reports (a stub, a mock) reports nothing, so
+    each is used only when it has the shape the retrievers set.
+
+    Args:
+        retriever: The retriever whose ``search()`` just returned.
+
+    Returns:
+        tuple: ``last_filter_documents`` (``{source_id: count}``, only the
+        sources whose count is known) and ``last_filter_too_broad``.
+    """
+    documents = getattr(retriever, "last_filter_documents", {})
+    too_broad = getattr(retriever, "last_filter_too_broad", ())
+    counts = {
+        str(source_id): count
+        for source_id, count in (documents.items() if isinstance(documents, dict) else ())
+        if isinstance(count, int) and not isinstance(count, bool)
+    }
+    return counts, tuple(too_broad) if isinstance(too_broad, (tuple, list)) else ()
+
+
+def _too_broad_message(document_filter: DocumentFilter) -> str:
+    """What a search says when its name matched too many documents of a source to search it (D46)."""
+    return (
+        f"More than {MAX_NAME_DOCUMENTS} documents have '{document_filter.name_contains}' in their title, "
+        "file name or path. Give more of the name."
+    )
+
+
+def _empty_name_result(
+    document_filter: DocumentFilter, query: str, outcome, documents: Dict[str, int], too_broad: Tuple[str, ...]
+) -> str:
+    """Why a search by name found nothing (D47), or ``""`` when that is not known.
+
+    A source's count is of the documents inside the whole filter, so with a
+    path, dates or ids beside the name, 0 does not say no document has the
+    name, and the message names the whole filter instead.
+
+    Args:
+        document_filter: The search's filter.
+        query: The search's query.
+        outcome: The retriever's ``last_outcome``; no source of it failed.
+        documents: ``{source_id: count}`` for the sources whose count is known.
+        too_broad: The sources not searched because the name is too broad.
+
+    Returns:
+        str: The message; ``""`` without a name, or when no source's count
+        is known and some source's count is not.
+    """
+    if not document_filter.name_contains:
+        return ""
+    if too_broad:
+        return _too_broad_message(document_filter)
+    name_only = document_filter == DocumentFilter(name_contains=document_filter.name_contains)
+    which = f"named '{document_filter.name_contains}'" if name_only else (
+        f"matching the filter ({document_filter.describe()})"
+    )
+    total = sum(documents.values())
+    if total:
+        searched = f"{total} document {which} was" if total == 1 else f"{total} documents {which} were"
+        return f"{searched} searched, but no passage matched '{query}'. Try a broader query."
+    searched_sources = outcome.answered if isinstance(outcome, SearchOutcome) else ()
+    if not searched_sources or any(source_id not in documents for source_id in searched_sources):
+        return ""
+    if name_only:
+        return (
+            f"No document's title, file name or path contains '{document_filter.name_contains}'. "
+            "Search again without name_contains and put the name in the query."
+        )
+    return (
+        f"No document matches the filter ({document_filter.describe()}). "
+        "Search again with fewer filters, or without name_contains and with the name in the query."
+    )
+
+
 def _hit_header(number: int, doc: Dict) -> str:
     """A search hit's first line: ``[n] "title" (knowledge: …, url: …, date: …, author: …, location: …, document: id)``.
 
@@ -85,11 +162,13 @@ class InternalSearchTool(Tool):
     when and what to search. Supports multiple searches per session.
 
     Search can be narrowed to documents (D28): ``doc_ids`` (the ids hits
-    show), ``date_from``/``date_to`` (origin date) and, when sources have a
-    ``directory_structure``, ``path_prefix`` (``path_filter`` is its old
-    name, still accepted) plus the ``list_files`` action to browse it. The
-    retriever applies the filter in the store where it can; where it can't,
-    the result says the filter ran after the search.
+    show), ``name_contains`` (words of the title, file name or path;
+    ``path_filter`` is its old name, still accepted, D43),
+    ``date_from``/``date_to`` (origin date) and, when sources have a
+    ``directory_structure``, ``path_prefix`` plus the ``list_files`` action
+    to browse it. The retriever applies the filter in the store where it
+    can; where it can't, the result says the filter ran after the search.
+    An empty search by name says why (D47).
     """
 
     internal = True
@@ -214,10 +293,12 @@ class InternalSearchTool(Tool):
         try:
             document_filter = DocumentFilter.parse(
                 doc_ids=kwargs.get("doc_ids"),
-                # ``path_filter`` is the parameter's old name: saved turns and older prompts still send it.
-                path_prefix=kwargs.get("path_prefix") or kwargs.get("path_filter"),
+                path_prefix=kwargs.get("path_prefix"),
                 date_from=kwargs.get("date_from"),
                 date_to=kwargs.get("date_to"),
+                # ``path_filter`` is the old name (D43): saved turns and older prompts still send it, and on
+                # ``main`` it matched the source, file name or title, so it means a name, never a prefix.
+                name_contains=kwargs.get("name_contains") or kwargs.get("path_filter"),
             )
         except ValueError as err:
             return f"Error: {err}."
@@ -255,7 +336,13 @@ class InternalSearchTool(Tool):
                 + _named("Searched with no match", outcome.answered, names)
                 + note
             )
+        documents, too_broad = _filter_reports(retriever)
         if not docs:
+            # A name says which of its three ends it met (D47); when that is
+            # not known, the messages below say what they always did.
+            by_name = _empty_name_result(document_filter, query, outcome, documents, too_broad)
+            if by_name:
+                return by_name + note
             if not candidates and document_filter.active:
                 return f"No documents found matching query '{query}' {document_filter.describe()}." + note
             if not candidates:
@@ -286,6 +373,8 @@ class InternalSearchTool(Tool):
         result = "\n\n---\n\n".join(formatted)
         if note:
             result += f"\n\n---\n\n{note.strip()}"
+        if document_filter.name_contains and too_broad:
+            result += f"\n\n---\n\n{_too_broad_message(document_filter)}"
         if failed:
             result += (
                 "\n\n---\n\nSome sources could not be searched; "
@@ -461,6 +550,9 @@ INTERNAL_TOOL_ID = "internal"
 def filter_parameters(has_directory_structure: bool) -> Dict[str, Dict]:
     """The search action's document filter parameters (D28); ``path_prefix`` only for sources with a file tree.
 
+    ``name_contains`` is offered for every source (D42): every document has a
+    title, file name or path in the catalog, a file tree or not.
+
     Args:
         has_directory_structure: Whether the sources have a file tree to browse.
 
@@ -468,6 +560,18 @@ def filter_parameters(has_directory_structure: bool) -> Dict[str, Dict]:
         dict: ``{name: parameter schema}``.
     """
     params: Dict[str, Dict] = {
+        "name_contains": {
+            "type": "string",
+            # D50: the model may keep the name in ``query`` too; it is told only where the name goes.
+            "description": (
+                "Optional: search only documents whose title, file name or path contains these words (every "
+                "word, in any order; case and separators such as - _ . are ignored). Use it when the question "
+                "names a product, a model number or a document, and write `query` about what you need from "
+                "that document."
+            ),
+            "filled_by_llm": True,
+            "required": False,
+        },
         "doc_ids": {
             "type": "array",
             "items": {"type": "string"},

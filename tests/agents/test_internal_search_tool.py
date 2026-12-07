@@ -103,7 +103,8 @@ class TestInternalSearchToolSearch:
         assert len(tool.retrieved_docs) == 1
 
     def test_search_hands_the_retriever_the_path_filter(self):
-        # D28: the retriever applies the filter (in the store where it can); ``path_filter`` is the old name.
+        # D28: the retriever applies the filter (in the store where it can). D43: ``path_filter`` is the
+        # old name of ``name_contains``, a match on the title, file name or path, never a path prefix.
         tool = self._make_tool()
         seen = []
         mock_retriever = Mock()
@@ -114,8 +115,11 @@ class TestInternalSearchToolSearch:
 
         result = tool.execute_action("search", query="code", path_filter="src/")
         assert "main.py" in result
-        assert seen[0].path_prefix == "src/"
+        assert (seen[0].name_contains, seen[0].path_prefix) == ("src/", "")
         assert mock_retriever.document_filter is None, "the filter is the search's, not the next one's"
+
+        tool.execute_action("search", query="code", path_filter="main", path_prefix="src/")
+        assert (seen[1].name_contains, seen[1].path_prefix) == ("main", "src/"), "both apply"
 
     def test_search_retriever_error(self):
         tool = self._make_tool()
@@ -187,9 +191,12 @@ class TestInternalSearchToolMetadata:
         assert "search" in action_names
         assert "list_files" not in action_names
 
-        # search should not have path_prefix
+        # search should not have path_prefix, but always has name_contains
         search = meta[0]
         assert "path_prefix" not in search["parameters"]["properties"]
+        assert "name_contains" in search["parameters"]["properties"]
+        entry = build_internal_tool_entry(has_directory_structure=False)
+        assert "name_contains" in entry["actions"][0]["parameters"]["properties"]
 
     def test_actions_with_directory_structure(self):
         tool = InternalSearchTool({"has_directory_structure": True})
@@ -555,8 +562,8 @@ class TestInternalSearchPathFilterNoMatch:
         result = tool.execute_action(
             "search", query="hello", path_filter="nonexistent"
         )
-        assert "No documents found" in result
-        assert "nonexistent" in result
+        # D43: the old name filters by name; a mock reports no counts, so whether a document has it is not known.
+        assert result == "No documents found matching query 'hello' named 'nonexistent'."
 
 
 @pytest.mark.unit
