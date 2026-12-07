@@ -30,6 +30,7 @@ import { ChunkInjection, ChunkType } from '../settings/types';
 import ChunkDetails from './ChunkDetails';
 import {
   abbreviateCount,
+  addedToFile,
   chunkLocation,
   chunkPreviewText,
   formatChunkTokens,
@@ -192,32 +193,6 @@ function InjectionBadge({ injection }: { injection?: ChunkInjection | null }) {
           : 'settings.sources.injection.suspected',
       )}
     </Badge>
-  );
-}
-
-/**
- * The file a hand-added chunk was added to, by name: its stamped `filename`,
- * else the last segment of its `path` or of the `source` it was added under.
- * An add outside any file sends the source's own name as `source`: that is
- * no file.
- *
- * @param metadata The chunk's metadata.
- * @param sourceName The source's name.
- * @returns The file name, or null.
- */
-function addedToFile(
-  metadata: ChunkType['metadata'] | undefined,
-  sourceName?: string,
-): string | null {
-  const name = (value: unknown) =>
-    typeof value === 'string' && value.trim()
-      ? value.trim().split('/').pop() || null
-      : null;
-  const source = metadata?.source;
-  return (
-    name(metadata?.filename) ??
-    name(metadata?.path) ??
-    (source !== sourceName ? name(source) : null)
   );
 }
 
@@ -1094,7 +1069,9 @@ const Chunks: React.FC<ChunksProps> = ({
         metadata={chunk.metadata}
         open={detailsOpen}
         onOpenChange={setDetailsOpen}
-        onOpenDocument={onOpenDocument}
+        // In Added by hand every chunk's file is gone: it is named, not opened.
+        onOpenDocument={manual === 'unattached' ? undefined : onOpenDocument}
+        sourceName={documentName}
       />
       <SourceMarkdown content={chunk.text || ''} />
     </ReaderPanel>

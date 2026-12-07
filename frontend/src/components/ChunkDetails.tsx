@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { ChunkType } from '../settings/types';
 import { formatDateOnly } from '../utils/dateTimeUtils';
 import {
+  addedOutsideFile,
   chunkAuthor,
   chunkDocument,
   chunkLink,
@@ -20,13 +21,15 @@ import { DescriptionItem, DescriptionList } from './ui/description-list';
  * its document, title, location, date, author and link, the allowlisted
  * metadata answers cite it with (M08). Read-only; a row with no value is
  * left out, and nothing is drawn when every row is empty (an unattached
- * chunk added by hand with no title).
+ * chunk added by hand with no title). A chunk added by hand outside any file
+ * names no document: the source's own name it was added under is no file.
  */
 export default function ChunkDetails({
   metadata,
   open,
   onOpenChange,
   onOpenDocument,
+  sourceName,
 }: {
   metadata: ChunkType['metadata'];
   /** Held by the reader, so the toggle stays as it was while stepping. */
@@ -37,13 +40,18 @@ export default function ChunkDetails({
    * one); without it the document is plain text.
    */
   onOpenDocument?: (document: { path: string; docId?: string }) => void;
+  /** The source's name, which a chunk added outside any file names as its `source`. */
+  sourceName?: string;
 }) {
   const { t } = useTranslation();
   const bodyId = useId();
   const newTabHintId = useId();
 
-  const documentPath = chunkDocument(metadata);
-  const title = chunkTitle(metadata);
+  const noFile = addedOutsideFile(metadata, sourceName);
+  const documentPath = noFile ? null : chunkDocument(metadata);
+  const title = chunkTitle(
+    noFile ? { ...metadata, source: undefined } : metadata,
+  );
   const location = chunkLocation(metadata, t);
   const modified = chunkModified(metadata);
   const author = chunkAuthor(metadata);

@@ -204,6 +204,50 @@ export function chunkDocument(metadata: ChunkType['metadata']): string | null {
 }
 
 /**
+ * The file a hand-added chunk was added to, by name: its stamped `filename`,
+ * else the last segment of its `path`, `file_path` or of the `source` it was
+ * added under. An add outside any file sends the source's own name as
+ * `source`: that is no file.
+ *
+ * @param metadata The chunk's metadata.
+ * @param sourceName The source's name.
+ * @returns The file name, or null.
+ */
+export function addedToFile(
+  metadata: ChunkType['metadata'] | undefined,
+  sourceName?: string,
+): string | null {
+  const name = (value: unknown) =>
+    typeof value === 'string' && value.trim()
+      ? value.trim().split('/').pop() || null
+      : null;
+  const source = metadata?.source;
+  return (
+    name(metadata?.filename) ??
+    name(metadata?.path) ??
+    name(metadata?.file_path) ??
+    (source !== sourceName ? name(source) : null)
+  );
+}
+
+/**
+ * Whether a chunk was added by hand outside any file (its tile says "No
+ * file"): it has no document to name or to open.
+ *
+ * @param metadata The chunk's metadata.
+ * @param sourceName The source's name.
+ */
+export function addedOutsideFile(
+  metadata: ChunkType['metadata'] | undefined,
+  sourceName?: string,
+): boolean {
+  return (
+    metadata?.chunk_origin === 'manual' &&
+    addedToFile(metadata, sourceName) === null
+  );
+}
+
+/**
  * The title answers cite the chunk by: its own, else its file's name, as the
  * model reads it (`retriever/labels.py` `display_title`).
  *
