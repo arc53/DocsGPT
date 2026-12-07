@@ -274,7 +274,8 @@ separate cluster keeps its own server's C library, so this upgrade doesn't affec
 now set `VECTOR_STORE=pgvector`, so a new install gets hybrid search, GraphRAG and the other features that
 need pgvector. The default when `VECTOR_STORE` is unset stays `faiss`, and none of the Compose files sets
 it, so an existing install keeps its store. Rerunning `setup.sh` or `setup.ps1` keeps the `VECTOR_STORE` of
-the `.env` it replaces, and leaves it unset when that `.env` had none.
+the `.env` it replaces, and leaves it unset when that `.env` had none. It also keeps the store's settings
+from that `.env` (`PGVECTOR_*`, `QDRANT_*`, `MILVUS_*`, `ELASTIC_*` and `MONGO_URI`) and `EXTRAS`.
 
 The setup scripts list pgvector, FAISS and Qdrant first, then Milvus, Elasticsearch and MongoDB as
 community-supported. Choosing one of those three with locally built images adds its extra to `EXTRAS`
