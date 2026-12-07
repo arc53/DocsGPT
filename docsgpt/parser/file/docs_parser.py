@@ -14,6 +14,9 @@ import requests
 class PDFParser(BaseParser):
     """PDF parser."""
 
+    #: Its metadata now has the engine and the page layout: the parse cache reads a PDF again.
+    parse_version = 2
+
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         # (path, metadata) of the most recent parse: engine, page count and page layout.

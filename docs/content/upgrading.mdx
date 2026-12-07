@@ -364,6 +364,11 @@ Markdown or reStructuredText file with heading sections smaller than `min_tokens
 a source using `classic_chunk` with a `chunk_overlap` (it is applied now), and a workbook read by the
 fallback Excel parser (every sheet is read now, not the first).
 
+The parse cache keeps nothing of a PDF's pages from before, so the first time each PDF is indexed after
+the upgrade it is parsed again rather than read from the cache. A scanned PDF is OCR'd again, which a
+hosted OCR engine bills. Only PDFs and workbooks read by the fallback Excel parser miss the cache this
+way; images, audio and other documents keep their stored parses.
+
 ### Upgrading to 1.2.0
 
 These apply to 1.2.0.

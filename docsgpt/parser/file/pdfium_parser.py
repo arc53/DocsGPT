@@ -80,6 +80,9 @@ class PdfiumTextParser(BaseParser):
             ``"pypdfium2"`` or the fallback parser's class name.
     """
 
+    #: Its metadata now has the engine and the page layout: the parse cache reads a PDF again.
+    parse_version = 2
+
     def __init__(
         self,
         fallback_parser: Optional[BaseParser] = None,
