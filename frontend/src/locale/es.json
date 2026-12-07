@@ -5368,6 +5368,7 @@
           "version": "v{{version}}",
           "you": "tú"
         },
+        "tooLarge": "Esta página es demasiado grande para guardarla. Una página admite hasta 1 MB de texto — divídela en páginas más pequeñas.",
         "view": "Ver wiki"
       }
     },

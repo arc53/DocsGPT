@@ -478,6 +478,23 @@ describe('WikiViewer', () => {
     expect(editor()?.value).toBe('My edit');
   });
 
+  it('says the page is too large, and keeps the draft, when the save is over the size cap', async () => {
+    service.updateWikiPage.mockResolvedValue({
+      ok: false,
+      status: 413,
+      json: async () => ({ success: false, message: 'Page too large' }),
+    });
+    await render(true);
+    await openEditor();
+    await typeDraft('My edit');
+    await save();
+    expect(sheet()).not.toBeNull();
+    const alert = sheet()!.querySelector('[data-slot="alert"]');
+    expect(alert?.getAttribute('data-variant')).toBe('destructive');
+    expect(alert?.textContent).toContain('settings.sources.wiki.tooLarge');
+    expect(editor()?.value).toBe('My edit');
+  });
+
   // PATTERNS.md › Source views: the navigator shows only when there is more
   // than one thing to open; a one-page wiki reads full width, like a
   // one-file source.

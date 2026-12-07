@@ -5168,6 +5168,7 @@
           "version": "v{{version}}",
           "you": "dir"
         },
+        "tooLarge": "Diese Seite ist zu groß zum Speichern. Eine Seite fasst bis zu 1 MB Text – teile sie in kleinere Seiten auf.",
         "view": "Wiki anzeigen"
       }
     },

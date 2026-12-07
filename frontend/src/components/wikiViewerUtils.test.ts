@@ -147,6 +147,28 @@ describe('saveWikiPage', () => {
     expect(outcome).toEqual({ status: 'forbidden' });
   });
 
+  it('reports a page over the size cap on 413 without reloading', async () => {
+    const updateWikiPage = vi
+      .fn()
+      .mockResolvedValue(
+        jsonResponse(413, { success: false, message: 'Page too large' }),
+      );
+    const getWikiPage = vi.fn();
+    const service = { updateWikiPage, getWikiPage };
+
+    const outcome = await saveWikiPage(
+      service,
+      'src-1',
+      '/a.md',
+      'x',
+      1,
+      'tok',
+    );
+
+    expect(getWikiPage).not.toHaveBeenCalled();
+    expect(outcome).toEqual({ status: 'tooLarge' });
+  });
+
   it('reports a generic error on other failures', async () => {
     const updateWikiPage = vi.fn().mockResolvedValue(jsonResponse(400, {}));
     const getWikiPage = vi.fn();

@@ -5189,6 +5189,7 @@
           "version": "v{{version}}",
           "you": "you"
         },
+        "tooLarge": "This page is too large to save. A page can hold up to 1 MB of text — split it into smaller pages.",
         "view": "View wiki"
       }
     },
