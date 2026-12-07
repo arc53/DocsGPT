@@ -9108,10 +9108,14 @@ def _add_wiki_page_chunks(store: Any, cfg: SourceConfig, path: str, page: Dict[s
     return len(texts)
 
 
-def _reembed_other_wiki_pages(store: Any, cfg: SourceConfig, source_id: str, done_path: str) -> List[str]:
+def _reembed_other_wiki_pages(
+    store: Any, cfg: SourceConfig, source_id: str, done_path: str,
+) -> Tuple[List[Dict[str, Any]], List[str]]:
     """Re-embed every page of a wiki but ``done_path``, each marked at the version it embedded.
 
-    A failed page is marked ``failed`` and the rest still run.
+    A failed page is marked ``failed`` and the rest still run. A page whose
+    old chunks were deleted before it failed holds no chunks; one that failed
+    while its old chunks were being deleted may still hold the old model's.
 
     Args:
         store: The wiki's vector store.
@@ -9120,27 +9124,59 @@ def _reembed_other_wiki_pages(store: Any, cfg: SourceConfig, source_id: str, don
         done_path: The page this run already embedded.
 
     Returns:
-        The paths of the pages that failed.
+        ``(the rows of the pages that failed, the paths of those whose old chunks may still be stored)``.
     """
     with db_readonly() as conn:
         pages = WikiPagesRepository(conn).list_for_source(source_id)
-    failed = []
+    failed: List[Dict[str, Any]] = []
+    stale: List[str] = []
     for page in pages:
         if page["path"] == done_path:
             continue
         status = "embedded"
+        purged = False
         try:
             _purge_wiki_page_chunks(store, page["path"])
+            purged = True
             _add_wiki_page_chunks(store, cfg, page["path"], page)
         except Exception:
             logging.exception("Re-embedding wiki page %s of %s failed", page["path"], source_id)
-            failed.append(page["path"])
+            failed.append(page)
+            if not purged:
+                stale.append(page["path"])
             status = "failed"
         with db_session() as conn:
             WikiPagesRepository(conn).set_embed_status(
                 source_id, page["path"], status, version=page.get("version"), page_id=page.get("id"),
             )
-    return failed
+    return failed, stale
+
+
+def _queue_failed_wiki_pages(source_id: str, user: str, pages: List[Dict[str, Any]]) -> None:
+    """Queue one re-embed per page that failed during a model rebuild, so a passing failure heals itself.
+
+    The key is the page's own re-embed key plus the model, so it is not
+    answered from the cached result of the page's earlier re-embed, and a
+    later rebuild for another model gets a key of its own. The task runs
+    after the model is stamped, so it re-embeds its page only: a page that
+    fails every time ends ``failed`` once the task's retries run out, and
+    queues nothing more.
+
+    Args:
+        source_id: The wiki source.
+        user: Its owner.
+        pages: The rows of the pages that failed.
+    """
+    from docsgpt.api.user.tasks import reembed_wiki_page
+
+    for page in pages:
+        reembed_wiki_page.delay(
+            source_id,
+            page["path"],
+            page.get("content_hash") or "",
+            user=user,
+            idempotency_key=f"{wiki_reembed_key(page)}:rebuild:{settings.EMBEDDINGS_NAME}",
+        )
 
 
 def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str, Any]:
@@ -9152,8 +9188,10 @@ def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str
 
     A wiki whose stored ``model`` is not the configured one re-embeds every
     page here (D8): the pages are the source of truth, so nothing needs
-    re-ingesting, and the source names the new model only once every page
-    embedded with it. Until then the task fails, so its retry rebuilds again.
+    re-ingesting, and the source names the new model once no page holds the
+    old model's chunks. A page that failed after its old chunks were deleted
+    stays ``failed`` and gets a re-embed task of its own; one whose old
+    chunks are still stored fails the task, so its retry rebuilds again.
 
     Args:
         source: The source row.
@@ -9161,11 +9199,12 @@ def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str
         user: The source owner.
 
     Returns:
-        The status dict ``reembed_wiki_page_worker`` returns.
+        The status dict ``reembed_wiki_page_worker`` returns, with
+        ``failed_pages`` when other pages of a rebuild failed and were queued.
 
     Raises:
-        RuntimeError: Another page of the wiki failed to re-embed with the
-            configured model, or a page's old chunks could not be deleted.
+        RuntimeError: A page's old chunks could not be deleted, this page's
+            or, in a rebuild, another's.
     """
     source_id = str(source["id"])
     cfg = SourceConfig.parse(source.get("config"))
@@ -9219,24 +9258,29 @@ def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str
     # are the legacy model's, as the boot mismatch check reads it. An alias
     # names the same model, so it needs no rebuild.
     rebuild = not same_model(stored_model or DEFAULT_LEGACY, settings.EMBEDDINGS_NAME)
-    failed = _reembed_other_wiki_pages(store, cfg, source_id, path) if rebuild else []
-    if not failed and (rebuild or stored_model is None):
-        # Every page now carries the configured model's vectors; stamping a
-        # NULL also heals it.
+    failed, stale = _reembed_other_wiki_pages(store, cfg, source_id, path) if rebuild else ([], [])
+    if not stale and (rebuild or stored_model is None):
+        # No chunk of the old model is left; stamping a NULL also heals it. A
+        # page that failed after its old chunks went holds none until its
+        # own re-embed, queued below, succeeds.
         with db_session() as conn:
             SourcesRepository(conn).update(source_id, user, {"model": settings.EMBEDDINGS_NAME})
 
     _record_index_totals(store, source_id, user)
-    if failed:
-        # A failed page lost its old chunks and isn't searchable. The source
-        # keeps its old model, so the task's retry rebuilds the wiki again.
+    if stale:
+        # The old model's chunks of these pages are still searchable, so the
+        # source keeps the old model and the task's retry rebuilds the wiki again.
         raise RuntimeError(
-            f"Wiki {source_id} keeps model {stored_model}: {len(failed)} page(s) failed to re-embed "
-            f"with {settings.EMBEDDINGS_NAME}"
+            f"Wiki {source_id} keeps model {stored_model}: {len(stale)} page(s) kept chunks of the old model "
+            f"and {len(failed)} failed to re-embed with {settings.EMBEDDINGS_NAME}"
         )
+    _queue_failed_wiki_pages(source_id, user, failed)
     # A converted wiki's agents move once its last page has embedded.
     _finish_wiki_agent_move(source_id, user)
-    return {"status": "embedded", "added": added, "deleted": deleted}
+    result: Dict[str, Any] = {"status": "embedded", "added": added, "deleted": deleted}
+    if failed:
+        result["failed_pages"] = [page["path"] for page in failed]
+    return result
 
 
 def _alias_fields(aliases: List[str]) -> Dict[str, Any]:
