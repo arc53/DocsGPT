@@ -419,11 +419,12 @@ stack_logs_table = Table(
 
 # Singleton key/value table for instance-wide state (e.g. anonymous
 # instance UUID, one-shot notice flags). Added in migration
-# ``0002_app_metadata``.
+# ``0002_app_metadata``. Keys compare bytes (``0072_source_record``): the libc
+# check reads its marker through the primary key before rebuilding any index.
 app_metadata_table = Table(
     "app_metadata",
     metadata,
-    Column("key", Text, primary_key=True),
+    Column("key", Text(collation="C"), primary_key=True),
     Column("value", Text, nullable=False),
 )
 
