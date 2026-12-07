@@ -3934,8 +3934,9 @@ def _sync_remote_changes(
     whose text changed, or that were added, get their chunks replaced;
     removed files lose theirs; files whose stable metadata alone changed
     (a title, a link, an upstream date) have their chunks' metadata rewritten
-    in place, which embeds nothing on a store with the ``metadata_rewrite``
-    capability; the rest are left alone, a change of a volatile field (a
+    in place on a store with the ``metadata_rewrite`` capability, which embeds
+    nothing (on another store only their rows and records take it, and their
+    chunks when they are next embedded); the rest are left alone, a change of a volatile field (a
     score, a fetch time) included. So a sync of a large repository or site
     where a few pages changed embeds only those. The source's file tree is
     written from this read either way.
@@ -4028,7 +4029,15 @@ def _sync_remote_changes(
     )
     plan.removed = [path for path in plan.removed if path not in kept]
     updates: Dict[str, dict] = {}
-    if plan.metadata_changed:
+    if plan.metadata_changed and not _stamp_rewrites_in_place():
+        # A store without ``metadata_rewrite`` would embed every chunk of these
+        # files again, one request each: the catalog and the manifest take the
+        # change, the chunks when the file's text next changes or the source is rebuilt.
+        logging.info(
+            f"Source {source_id}: {len(plan.metadata_changed)} file(s) changed only their metadata; "
+            "their chunks keep theirs until they are embedded again"
+        )
+    elif plan.metadata_changed:
         if store is None:
             store = VectorCreator.create_vectorstore(settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY)
         if held is None:
@@ -8680,9 +8689,17 @@ def _apply_connector_plan(
     relocations = {
         old_path: Relocation(source_id, entry, facts=holds_listed[entry.id]) for old_path, entry in moved_from.items()
     }
+    # New facts alone, on a store that would embed every chunk to write them:
+    # the manifest and the catalog take them, the chunks at the file's next embed.
+    facts_kept = set() if _stamp_rewrites_in_place() else {
+        record["path"] for record, entry in plan.moved if record.get("path") and incremental.facts_only(record, entry)
+    }
     moved_chunks = incremental.rewrite_chunk_paths(
         store,
-        {old_path: (ids[old_path], relocations[old_path]) for old_path in moved_from if old_path in ids},
+        {
+            old_path: (ids[old_path], relocations[old_path])
+            for old_path in moved_from if old_path in ids and old_path not in facts_kept
+        },
     )
     chunks = [
         (doc.text, dict(doc.extra_info or {}))

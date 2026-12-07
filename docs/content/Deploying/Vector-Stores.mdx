@@ -36,7 +36,7 @@ A wiki isn't reingested: each of its pages is embedded on the new store the next
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | List, add and delete single chunks | Wiki pages, **Refresh page**, file-by-file sync, the chunk editor, reopening a citation | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Edit a chunk and keep its id | The chunk editor, graph links | ✓ | ✓ | ✓ | slower: the chunk gets a new id | slower: the chunk gets a new id | slower: the chunk gets a new id |
-| Change chunk metadata without embedding again | Metadata-only sync | ✓ | ✓ | ✓ | slower: re-embeds | slower: re-embeds | slower: re-embeds |
+| Change chunk metadata without embedding again | Metadata-only sync | ✓ | ✓ | ✓ | – (the chunks take it when they are next embedded) | – (the chunks take it when they are next embedded) | – (the chunks take it when they are next embedded) |
 | Rebuild beside the live index, then swap | A sync or re-ingest that never shows a half-built source | ✓ | ✓ (for a moment a search finds both sets) | ✓ (a new index file) | – (rebuilds in place) | – (rebuilds in place) | – (rebuilds in place) |
 | Cosine scores and the similarity threshold | **Similarity threshold**, **Test retrieval** scores | ✓ | ✓ with `QDRANT_DISTANCE_FUNC=Cosine` (the default); other distances report Qdrant's own score | per index: cosine when its vectors are unit length, else L2 distance | ✓ | – (the store's own score) | – (the store's own score) |
 | Keyword search | The `hybrid` retriever | ✓ | – | – | – | – | – |
@@ -46,6 +46,8 @@ A wiki isn't reingested: each of its pages is embedded on the new store the next
 | Operations tooling | The [re-embed script](/Models/embeddings#a-matching-dimension-is-not-a-matching-model), the orphan sweep, the embedding-width check at startup | ✓ | ✓ (the re-embed script keeps the collection's width) | ✓ (re-embed script; each index's width is checked when it opens) | – | – | – |
 
 Rebuilding in place means a sync that rebuilds the whole index clears the source's chunks first, so searches return part of the source until it finishes.
+
+Without a metadata rewrite, a sync leaves the chunks of a file whose metadata alone changed (a title, a link, a date, a size) as they are, since rewriting them would embed each one again. The source's document list takes the change at once; the chunks, and so search results and citations, take it when the file's text next changes or the source is rebuilt in full (change a chunking setting, as above).
 
 Qdrant needs a Qdrant server 1.12 or later: `docsgpt ingest orphans` and the re-embed script without `--sources` count the chunks of every source with an API older servers don't have, and stop with an error that says so.
 
