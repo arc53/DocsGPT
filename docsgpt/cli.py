@@ -432,8 +432,13 @@ def _ingest(args: argparse.Namespace) -> int:
         print("usage: docsgpt ingest orphans", file=sys.stderr)
         return 2
     from docsgpt.api.user.ingest_orphans import orphan_report_now
+    from docsgpt.vectorstore.qdrant import QdrantServerTooOld
 
-    rows = orphan_report_now()
+    try:
+        rows = orphan_report_now()
+    except QdrantServerTooOld as exc:
+        print(f"docsgpt: {exc}", file=sys.stderr)
+        return 1
     if not rows:
         print("docsgpt: no orphaned vectors found", file=sys.stderr)
         return 0

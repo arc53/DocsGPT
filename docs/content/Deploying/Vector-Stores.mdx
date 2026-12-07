@@ -46,6 +46,8 @@ A wiki isn't reingested: each of its pages is embedded on the new store the next
 
 Rebuilding in place means a sync that rebuilds the whole index clears the source's chunks first, so searches return part of the source until it finishes.
 
+Qdrant needs a Qdrant server 1.12 or later: `docsgpt ingest orphans` and the re-embed script without `--sources` count the chunks of every source with an API older servers don't have, and stop with an error that says so.
+
 On Qdrant, a rebuild embeds beside the live points and then moves them in, so searches read the old chunks until it finishes; for the moment between moving the new points in and deleting the old ones, a search can find both. If deleting the old points keeps failing, the sync fails and both sets stay searchable until the source's next sync, which rebuilds it in full and replaces them. The re-embed script rewrites vectors in place, so it needs a model of the collection's width: for a model of another width, point `QDRANT_COLLECTION_NAME` at a new collection and fill it as for a new store (above). The new collection starts empty like one: a website, GitHub or connector source rebuilds in full on its next sync, since the embedding model changed, but a reingest of an unchanged uploaded source finds nothing to do.
 
 FAISS reports cosine similarity for an index whose vectors are all unit length, which the bundled local models and OpenAI's produce; it records that when the index is saved and checks an index saved before 1.3.0 once when it opens. An index of other vectors reports L2 distance (lower is better) and ignores the threshold.

@@ -665,3 +665,15 @@ class TestIngestOrphans:
 
         assert cli.main(["ingest", "orphans"]) == 0
         assert "no orphaned" in capsys.readouterr().err
+
+    def test_a_qdrant_server_too_old_to_count_exits_1_with_its_message(self, monkeypatch, capsys):
+        from docsgpt.vectorstore.qdrant import QdrantServerTooOld
+
+        def too_old():
+            raise QdrantServerTooOld("Qdrant 1.11.0 can't count chunks by source: it needs Qdrant 1.12 or later")
+
+        monkeypatch.setattr("docsgpt.api.user.ingest_orphans.orphan_report_now", too_old)
+
+        assert cli.main(["ingest", "orphans"]) == 1
+        captured = capsys.readouterr()
+        assert "1.12" in captured.err and captured.out == ""

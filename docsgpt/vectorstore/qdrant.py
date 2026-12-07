@@ -26,6 +26,73 @@ PROMOTE_DELETE_BACKOFF = 0.5
 #: Most source ids one count of chunks by source returns.
 _FACET_LIMIT = 1_000_000
 
+#: The first Qdrant server with the facet API, which counting chunks by source uses.
+FACET_MIN_VERSION = (1, 12)
+
+
+class QdrantServerTooOld(RuntimeError):
+    """The Qdrant server lacks an API an operation needs (facet counts need 1.12 or later)."""
+
+
+def _missing_endpoint(err: Exception) -> Optional[str]:
+    """How the server said it lacks an endpoint (REST 404, gRPC ``UNIMPLEMENTED``), or None for any other error."""
+    from qdrant_client.http.exceptions import UnexpectedResponse
+
+    if isinstance(err, UnexpectedResponse):
+        return "404" if err.status_code == 404 else None
+    code = getattr(err, "code", None)
+    if callable(code):  # grpc.RpcError
+        try:
+            name = getattr(code(), "name", None)
+        except Exception:
+            return None
+        return "UNIMPLEMENTED" if name == "UNIMPLEMENTED" else None
+    return None
+
+
+def _server_version(client: Any) -> Optional[str]:
+    """The Qdrant server's version string, or None when it can't be read."""
+    try:
+        return str(client.info().version)
+    except Exception:
+        return None
+
+
+def _version_tuple(version: str) -> Optional[Tuple[int, int]]:
+    """``(major, minor)`` of a version string such as ``1.11.2``, or None when it doesn't parse."""
+    parts = version.lstrip("v").split(".")
+    try:
+        return int(parts[0]), int(parts[1])
+    except (IndexError, ValueError):
+        return None
+
+
+def _facet_unsupported(client: Any, err: Exception) -> Optional[QdrantServerTooOld]:
+    """The error to raise when ``err`` means the server is older than the facet API, else None.
+
+    Only a missing endpoint counts (REST 404, gRPC ``UNIMPLEMENTED``), and only
+    when the server reports a version below 1.12: a 404 from a newer server (a
+    collection deleted meanwhile) stays as it is. When the version can't be
+    read the two can't be told apart, and the message says so.
+    """
+    answer = _missing_endpoint(err)
+    if answer is None:
+        return None
+    version = _server_version(client)
+    parsed = _version_tuple(version) if version else None
+    minimum = ".".join(map(str, FACET_MIN_VERSION))
+    if parsed is not None and parsed >= FACET_MIN_VERSION:
+        return None
+    if parsed is None:
+        return QdrantServerTooOld(
+            f"Qdrant answered the facet request with {answer} and its version could not be read; counting "
+            f"chunks by source needs Qdrant server {minimum} or later, so an older server is the likely cause"
+        )
+    return QdrantServerTooOld(
+        f"Qdrant server {version} has no facet API, which counting chunks by source needs: "
+        f"upgrade Qdrant to {minimum} or later"
+    )
+
 
 def _vector_size(client: Any, collection: str) -> Optional[int]:
     """The (single, unnamed) vector size of ``collection``, or None when it doesn't exist or has named vectors."""
@@ -86,13 +153,22 @@ class QdrantStore(BaseVectorStore):
 
         Returns:
             ``{source_id: point count}``; empty when the collection doesn't exist yet.
+
+        Raises:
+            QdrantServerTooOld: The server is older than 1.12 and has no facet API.
         """
         client = cls._new_client()
         try:
             collection = settings.QDRANT_COLLECTION_NAME
             if not client.collection_exists(collection):
                 return {}
-            hits = client.facet(collection, key="metadata.source_id", limit=_FACET_LIMIT, exact=True).hits
+            try:
+                hits = client.facet(collection, key="metadata.source_id", limit=_FACET_LIMIT, exact=True).hits
+            except Exception as err:
+                too_old = _facet_unsupported(client, err)
+                if too_old is None:
+                    raise
+                raise too_old from err
             return {str(hit.value): int(hit.count) for hit in hits}
         finally:
             client.close()

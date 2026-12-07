@@ -1,6 +1,6 @@
 """Re-embed script: CLI contract, orchestration, and the FAISS rebuild path."""
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
@@ -711,6 +711,20 @@ class TestQdrantReembed:
         with patch("docsgpt.vectorstore.qdrant.settings") as mock_settings:
             mock_settings.QDRANT_COLLECTION_NAME = "test_collection"
             assert reembed.list_source_ids("qdrant") == ["src-A"]
+
+    def test_a_server_too_old_to_list_sources_asks_for_them(self, qdrant, monkeypatch):
+        from docsgpt.vectorstore.qdrant import QdrantServerTooOld, QdrantStore
+
+        too_old = QdrantServerTooOld("Qdrant 1.11.0 can't count chunks by source: it needs Qdrant 1.12 or later")
+        monkeypatch.setattr(QdrantStore, "chunk_counts_by_source", classmethod(Mock(side_effect=too_old)))
+        with pytest.raises(reembed.ReembedError, match="--sources") as raised:
+            reembed.run("qdrant", None, 64, False)
+        assert "1.12" in str(raised.value)
+
+        with patch("docsgpt.storage.db.embeddings_pin.resolve_embeddings_pin"), patch.object(
+            reembed.settings, "VECTOR_STORE", "qdrant", create=True,
+        ):
+            assert reembed.main([]) == 2
 
     def test_dry_run_counts_and_writes_nothing(self, qdrant, monkeypatch):
         monkeypatch.setattr(reembed.settings, "QDRANT_COLLECTION_NAME", "test_collection")

@@ -560,6 +560,79 @@ class TestQdrantOperations:
             _settings(mock_settings)
             assert QdrantStore.chunk_counts_by_source() == {}
 
+    @staticmethod
+    def _count_with(client, facet_error, version="1.11.2"):
+        """``chunk_counts_by_source`` on ``client`` with ``facet`` raising ``facet_error``, the server at ``version``.
+
+        ``version`` None makes reading the server's version fail too.
+        """
+        from qdrant_client.http.models import VersionInfo
+
+        from docsgpt.vectorstore.qdrant import QdrantStore
+
+        info = Mock(side_effect=RuntimeError("no version")) if version is None else Mock(
+            return_value=VersionInfo(title="qdrant - vector search engine", version=version),
+        )
+        with patch("docsgpt.vectorstore.qdrant.settings") as mock_settings, patch.object(
+            QdrantStore, "_new_client", return_value=client,
+        ), patch.object(client, "facet", side_effect=facet_error), patch.object(client, "info", info):
+            _settings(mock_settings)
+            return QdrantStore.chunk_counts_by_source()
+
+    @staticmethod
+    def _not_found(body=b""):
+        from httpx import Headers
+        from qdrant_client.http.exceptions import UnexpectedResponse
+
+        return UnexpectedResponse(status_code=404, reason_phrase="Not Found", content=body, headers=Headers())
+
+    @staticmethod
+    def _grpc_error(code_name):
+        import grpc
+
+        class _RpcError(grpc.RpcError):
+            def code(self):
+                return getattr(grpc.StatusCode, code_name)
+
+        return _RpcError()
+
+    def test_a_server_without_facet_over_rest_names_the_minimum_version(self, populated):
+        from docsgpt.vectorstore.qdrant import QdrantServerTooOld
+
+        with pytest.raises(QdrantServerTooOld, match=r"1\.12") as raised:
+            self._count_with(populated._client, self._not_found())
+        assert "1.11.2" in str(raised.value)
+
+    def test_a_server_without_facet_over_grpc_names_the_minimum_version(self, populated):
+        from docsgpt.vectorstore.qdrant import QdrantServerTooOld
+
+        with pytest.raises(QdrantServerTooOld, match=r"1\.12"):
+            self._count_with(populated._client, self._grpc_error("UNIMPLEMENTED"), version="1.10.0")
+
+    def test_an_unreadable_version_still_names_the_minimum_but_says_it_is_a_guess(self, populated):
+        from docsgpt.vectorstore.qdrant import QdrantServerTooOld
+
+        with pytest.raises(QdrantServerTooOld, match=r"1\.12") as raised:
+            self._count_with(populated._client, self._not_found(), version=None)
+        assert "could not be read" in str(raised.value)
+
+    def test_a_404_from_a_new_enough_server_is_not_called_too_old(self, populated):
+        from qdrant_client.http.exceptions import UnexpectedResponse
+
+        missing = self._not_found(b'{"status":{"error":"Not found: Collection `x` doesn\'t exist!"}}')
+        with pytest.raises(UnexpectedResponse):
+            self._count_with(populated._client, missing, version="1.13.4")
+
+    @pytest.mark.parametrize("error", [RuntimeError("qdrant down"), "grpc NOT_FOUND"])
+    def test_other_errors_are_raised_as_they_are(self, populated, error):
+        from docsgpt.vectorstore.qdrant import QdrantServerTooOld
+
+        if error == "grpc NOT_FOUND":
+            error = self._grpc_error("NOT_FOUND")
+        with pytest.raises(type(error)) as raised:
+            self._count_with(populated._client, error)
+        assert not isinstance(raised.value, QdrantServerTooOld)
+
     def test_index_dimension_is_the_collections_vector_size(self, populated):
         from docsgpt.vectorstore.qdrant import QdrantStore
 
