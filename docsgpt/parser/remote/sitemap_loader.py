@@ -241,7 +241,8 @@ class SitemapLoader:
         # The pages that answered 404 or 410: gone, whatever else failed.
         self.gone: Set[str] = set()
         # Whether a sitemap of the last walk could not be fetched or read
-        # whole, so a page it doesn't list may still be on the site.
+        # whole, or the fetch budget ran out before every sitemap or page was
+        # fetched, so a page the load left out may still be on the site.
         self.listing_failed = False
         # page_key of every page URL the current walk collected, so
         # duplicates and variants (``/a``, ``/a/``, ``/a#x``) count once.
@@ -315,6 +316,8 @@ class SitemapLoader:
             if self.budget is not None and not self.budget.take():
                 logger.warning(f"Fetch budget spent; not fetching {url}")
                 self.limit_reached = True
+                # The pages not fetched are not gone (the page cap above is no failure).
+                self.listing_failed = True
                 break
             try:
                 response = fetch_page(url, timeout=30, budget=self.budget)
@@ -405,6 +408,7 @@ class SitemapLoader:
             return []
         if self.budget is not None and not self.budget.take():
             logger.warning(f"Fetch budget spent; not fetching sitemap {sitemap_url}")
+            self.listing_failed = True
             return []
         visited.add(key)
 

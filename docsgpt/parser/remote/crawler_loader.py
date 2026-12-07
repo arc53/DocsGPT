@@ -52,6 +52,10 @@ class CrawlerLoader(BaseRemote):
         self.budget = budget
         # Whether the last crawl stopped at the limit with pages left to visit.
         self.limit_reached = False
+        # Whether the last crawl stopped because the fetch budget or the load's
+        # deadline ran out (not the page limit): the pages it did not reach may
+        # still be on the site.
+        self.cut_short = False
         # ``{url: reason}`` of the pages that could not be fetched (not those
         # that answered 404 or 410): a sync keeps their indexed chunks.
         self.fetch_failed: Dict[str, str] = {}
@@ -71,6 +75,7 @@ class CrawlerLoader(BaseRemote):
             the links it was reached by (``note_requested_url``), a later one
             that redirects to it included.
         """
+        self.cut_short = False
         url = inputs
         if isinstance(url, list) and url:
             url = url[0]
@@ -123,6 +128,7 @@ class CrawlerLoader(BaseRemote):
             done.add(current_key)
             if self.budget is not None and not self.budget.take():
                 self.limit_reached = True
+                self.cut_short = True
                 break
             is_seed = current_key == seed_key
             if keep_seed or not is_seed:

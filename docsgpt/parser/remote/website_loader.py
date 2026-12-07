@@ -635,7 +635,8 @@ class WebsiteLoader(BaseRemote):
         # ``{url: reason}`` of the pages the last load could not fetch (not
         # those that answered 404 or 410), and ``accepts`` of each site entry
         # whose pages could not all be listed (discovery, a sitemap or a
-        # crawled page failed to fetch, or the site loaded nothing): a sync
+        # crawled page failed to fetch, the fetch budget or the deadline ran
+        # out, or the site loaded nothing): a sync
         # keeps the indexed chunks of those pages,
         # and of every page of those sites it did not load.
         self.fetch_failed: Dict[str, str] = {}
@@ -695,17 +696,26 @@ class WebsiteLoader(BaseRemote):
                     continue
                 if fetches.deadline is not None and time.monotonic() >= fetches.deadline:
                     pages_late += 1
+                    # Out of time is not gone: a sync keeps what the page has indexed.
+                    self.fetch_failed[entry["url"]] = "The load ran out of time"
                     continue
                 page_loader = WebLoader(keep_links=keep_links, budget=fetches)
                 docs = page_loader.load_data([entry["url"]])
                 self.fetch_failed.update(page_loader.fetch_failed)
                 self.gone.update(page_loader.gone)
             else:
-                pages_left = 0 if fetches.spent() else min(cap - len(documents), fetches.remaining)
+                out_of_fetches = fetches.spent()
+                pages_left = 0 if out_of_fetches else min(cap - len(documents), fetches.remaining)
                 if pages_left < 1:
                     site_reports.append({
                         "url": entry["url"], "found_with": None, "pages": 0, "limit_reached": True,
                     })
+                    if out_of_fetches:
+                        # Not read at all, so none of its pages is gone; the page cap is no failure.
+                        self.incomplete_scopes.append(SiteScope(
+                            entry["url"], entry.get("path_prefix", ""), entry.get("include_subdomains", False),
+                            config["skip"],
+                        ).accepts)
                     continue
                 docs, report = self._load_site(
                     entry, config["skip"], keep_links, pages_left, fetches, self.fetch_failed, self.incomplete_scopes,
@@ -768,9 +778,10 @@ class WebsiteLoader(BaseRemote):
                 robots.txt or a well-known sitemap, a sitemap failed to fetch
                 or was read only in part (a crawl that follows doesn't make
                 up for it: a page only the sitemap lists may be there), a
-                crawled page failed (its links were never followed), or
-                nothing loaded at all. A page of the site the load left out
-                may then still be there.
+                crawled page failed (its links were never followed), the
+                fetch budget or the load's deadline ran out (not the page
+                limit), or nothing loaded at all. A page of the site the load
+                left out may then still be there.
             gone: Collects the pages that answered 404 or 410.
 
         Returns:
@@ -818,8 +829,14 @@ class WebsiteLoader(BaseRemote):
             if gone is not None:
                 gone.update(loader.gone)
             # Pages the crawl reaches are updated, but it can't confirm a
-            # page gone that only a sitemap it could not read would list.
-            incomplete = incomplete or bool(loader.fetch_failed)
+            # page gone that only a sitemap it could not read would list, nor
+            # one it ran out of fetches or time before reaching.
+            incomplete = incomplete or bool(loader.fetch_failed) or loader.cut_short
+        if limit_reached and fetches.spent():
+            # Stopped at a limit with no fetches left: the limit came from the
+            # fetches left (``budget`` is at most ``fetches.remaining``), not
+            # only the page cap, so the pages past it are not known to be gone.
+            incomplete = True
         if not docs and not incomplete and not failed:
             # Nothing loaded and nothing reported why: no proof the site's pages are gone.
             logger.warning(f"Website site entry {url} loaded no page and reported no failure; keeping its pages")

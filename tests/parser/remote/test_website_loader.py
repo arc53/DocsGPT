@@ -1466,6 +1466,30 @@ class TestBoundedFetching:
             {"url": "https://y.io/", "found_with": None, "pages": 0, "limit_reached": True},
         ]
 
+    def test_what_the_load_deadline_left_out_is_kept_by_a_sync(self, web):
+        # Out of time is not gone: the late page entries are failed, the site unlisted.
+        sites = {f"https://x.io/{name}": page(name) for name in "abcd"}
+        _, stack = self._slow_web(web, sites, 10)
+        loader = WebsiteLoader()
+        with stack, patch.object(website_loader, "load_deadline_for", return_value=15):
+            loader.load_data({"entries": [
+                {"url": f"https://x.io/{name}", "mode": "page"} for name in "abcd"
+            ] + [{"url": "https://y.io/", "mode": "site"}]})
+
+        assert list(loader.fetch_failed) == ["https://x.io/c", "https://x.io/d"]
+        assert len(loader.incomplete_scopes) == 1 and loader.incomplete_scopes[0]("https://y.io/guide")
+
+    def test_a_crawl_cut_off_at_the_load_deadline_vouches_for_no_unreached_page(self, web):
+        links = [f"/p{i}" for i in range(5)]
+        sites = {"https://x.io/": page("Home", links=links)}
+        sites.update({f"https://x.io{link}": page(link) for link in links})
+        _, stack = self._slow_web(web, sites, 10)
+        loader = WebsiteLoader()
+        with stack, patch.object(website_loader, "load_deadline_for", return_value=25):
+            loader.load_data({"entries": [{"url": "https://x.io/", "mode": "site", "discovery": "links"}]})
+
+        assert len(loader.incomplete_scopes) == 1 and loader.incomplete_scopes[0]("https://x.io/p4")
+
     def test_the_load_deadline_grows_with_the_page_cap(self):
         assert load_deadline_for(1) < load_deadline_for(100) < load_deadline_for(1000)
         # A default source (100 pages) is cut off well before a tarpit's hours.
@@ -1783,6 +1807,77 @@ class TestFetchFailuresAreReported:
 
         assert sources(docs) == ["https://x.io/a"]
         assert len(loader.incomplete_scopes) == 1
+
+    def test_a_sitemap_whose_fetch_budget_ran_out_vouches_for_no_unfetched_page(self, web):
+        web({
+            "https://x.io/sitemap.xml": urlset("https://x.io/a", "https://x.io/b", "https://x.io/c"),
+            **{f"https://x.io/{name}": page(name) for name in "abc"},
+        })
+        loader = WebsiteLoader()
+        # The sitemap, a and b.
+        with patch.object(website_loader, "fetch_budget_for", return_value=3):
+            docs = loader.load_data({"entries": [{"url": "https://x.io/sitemap.xml", "mode": "site"}]})
+
+        assert sources(docs) == ["https://x.io/a", "https://x.io/b"]
+        assert len(loader.incomplete_scopes) == 1 and loader.incomplete_scopes[0]("https://x.io/c")
+
+    def test_a_crawl_whose_fetch_budget_ran_out_vouches_for_no_unreached_page(self, web):
+        web({
+            "https://x.io/": page("Home", links=["/a", "/b"]),
+            **{f"https://x.io/{name}": page(name) for name in "ab"},
+        })
+        loader = WebsiteLoader()
+        with patch.object(website_loader, "fetch_budget_for", return_value=2):
+            docs = loader.load_data({"entries": [{"url": "https://x.io/", "mode": "site", "discovery": "links"}]})
+
+        assert sources(docs) == ["https://x.io/", "https://x.io/a"]
+        assert loader.fetch_failed == {}
+        assert len(loader.incomplete_scopes) == 1 and loader.incomplete_scopes[0]("https://x.io/b")
+
+    def test_a_page_entry_left_without_fetch_budget_is_reported(self, web):
+        web({f"https://x.io/{name}": page(name) for name in "abc"})
+        loader = WebsiteLoader()
+        with patch.object(website_loader, "fetch_budget_for", return_value=2):
+            docs = loader.load_data({"entries": [{"url": f"https://x.io/{name}", "mode": "page"} for name in "abc"]})
+
+        assert sources(docs) == ["https://x.io/a", "https://x.io/b"]
+        assert list(loader.fetch_failed) == ["https://x.io/c"]
+
+    def test_a_site_reached_with_the_fetch_budget_spent_vouches_for_none_of_its_pages(self, web):
+        web({"https://x.io/a": page("A"), "https://y.io/": page("Y")})
+        loader = WebsiteLoader()
+        with patch.object(website_loader, "fetch_budget_for", return_value=1):
+            docs = loader.load_data({"entries": [
+                {"url": "https://x.io/a", "mode": "page"},
+                {"url": "https://y.io/", "mode": "site", "discovery": "links"},
+            ]})
+
+        assert sources(docs) == ["https://x.io/a"]
+        assert len(loader.incomplete_scopes) == 1
+        assert loader.incomplete_scopes[0]("https://y.io/guide") and not loader.incomplete_scopes[0]("https://x.io/b")
+
+    def test_pages_past_the_page_cap_are_not_kept(self, web):
+        # A lowered cap must still remove the pages past it: no failure, no incomplete site.
+        web({
+            **{f"https://x.io/{i}": page(f"P{i}") for i in range(3)},
+            "https://y.io/sitemap.xml": urlset(*[f"https://y.io/{i}" for i in range(3)]),
+            **{f"https://y.io/{i}": page(f"Y{i}") for i in range(3)},
+            "https://z.io/": page("Home", links=["/a", "/b"]),
+            **{f"https://z.io/{name}": page(name) for name in "ab"},
+        })
+        with patch("docsgpt.parser.remote.website_loader.settings") as fake_settings:
+            fake_settings.WEB_MAX_PAGES = 2
+            fake_settings.WEB_DEFAULT_PAGES = 2
+            pages = WebsiteLoader()
+            pages.load_data({"entries": [{"url": f"https://x.io/{i}", "mode": "page"} for i in range(3)]})
+            sitemap = WebsiteLoader()
+            sitemap.load_data({"entries": [{"url": "https://y.io/sitemap.xml", "mode": "site"}]})
+            crawl = WebsiteLoader()
+            crawl.load_data({"entries": [{"url": "https://z.io/", "mode": "site", "discovery": "links"}]})
+
+        for loader in (pages, sitemap, crawl):
+            assert loader.report["limit_reached"]
+            assert (loader.fetch_failed, loader.incomplete_scopes) == ({}, [])
 
     def test_a_crawl_after_a_failed_sitemap_still_vouches_for_no_unreached_page(self, web):
         # The crawl finds the linked pages; a page only the sitemap lists may still be there.

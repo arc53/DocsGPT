@@ -76,9 +76,12 @@ class WebLoader(BaseRemote):
         # The document of each page, by page_key: addresses that redirect to
         # one page are one document listing them all.
         by_key = {}
-        for url in valid_urls:
+        for position, url in enumerate(valid_urls):
             if self.budget is not None and not self.budget.take():
                 logging.warning(f"Fetch budget spent; not fetching {url}")
+                # Not fetched is not gone: a sync keeps what these pages have indexed.
+                for left in valid_urls[position:]:
+                    self.fetch_failed[left] = "The load's fetch budget ran out"
                 break
             try:
                 response = fetch_page(url, timeout=30, budget=self.budget)
