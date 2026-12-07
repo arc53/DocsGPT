@@ -442,6 +442,10 @@ export default function TestRetrievalModal({
   // one that lands after it is stale; one that lands after a later failed
   // one is what the server holds.
   const saves = useRef({ count: 0, applied: new Map<string, number>() });
+  // Numbers runs: only the latest one, started in this opening, shows its
+  // result, error and end. Closing or opening the modal makes every run in
+  // flight stale, so one started on another source never lands here.
+  const runs = useRef(0);
   // Comparing with retriever order and picking a strictness show what the
   // relevance model changes, so they are offered only where it is on.
   const relevanceAvailable = decision.relevance;
@@ -449,6 +453,7 @@ export default function TestRetrievalModal({
 
   useEffect(() => {
     shown.current = modalState === 'ACTIVE' ? document : null;
+    runs.current += 1;
     if (modalState === 'ACTIVE') {
       opening.current += 1;
       const initial = configToOptions(document?.config);
@@ -489,6 +494,8 @@ export default function TestRetrievalModal({
     if (!isPrescreenConfigValid(next)) return;
     const ran = optionsToConfig(next).retrieval ?? null;
     const documentFilter = documentFilterPayload(filter);
+    const thisRun = ++runs.current;
+    const latest = () => runs.current === thisRun;
     setRunning(true);
     setError(null);
     setSaveError(null);
@@ -506,6 +513,7 @@ export default function TestRetrievalModal({
         token,
       );
       const data = await response.json().catch(() => ({}));
+      if (!latest()) return;
       if (!response.ok || !data?.success) {
         setError(data?.message || tr('errors.failed'));
         setResult(null);
@@ -515,11 +523,12 @@ export default function TestRetrievalModal({
       setResult(data as RetrievalResult);
       setTested(ran);
     } catch {
+      if (!latest()) return;
       setError(tr('errors.failed'));
       setResult(null);
       setTested(null);
     } finally {
-      setRunning(false);
+      if (latest()) setRunning(false);
     }
   };
 

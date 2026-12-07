@@ -916,4 +916,98 @@ describe('TestRetrievalModal notices', () => {
       document.body.querySelector<HTMLInputElement>('#retrieval-chunks')!.value,
     ).toBe('8');
   });
+
+  // The modal stays mounted across openings, so a run that lands after the
+  // next opening belongs to the source it was started on.
+  const pendingRun = () => {
+    let finish: (value: unknown) => void = () => undefined;
+    testSourceRetrieval.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    return (text: string) =>
+      finish({
+        ok: true,
+        json: async () => ({
+          success: true,
+          chunks: [
+            {
+              rank: 1,
+              text,
+              title: 'a.pdf',
+              filename: 'a.pdf',
+              source: 'a.pdf',
+              tokens: 3,
+              score: 0.9,
+              score_kind: 'cosine_similarity',
+            },
+          ],
+          total: 1,
+          retriever: 'classic',
+          latency_ms: 5,
+        }),
+      });
+  };
+  const runButton = () =>
+    Array.from(
+      document.body.querySelectorAll<HTMLButtonElement>('[data-slot="button"]'),
+    ).find((b) => b.textContent === 'settings.sources.testRetrieval.run')!;
+  const closeModal = () =>
+    act(() => {
+      root.render(
+        <TestRetrievalModal
+          modalState="INACTIVE"
+          setModalState={() => undefined}
+          document={null}
+        />,
+      );
+    });
+
+  it("keeps an earlier opening's run out of the next source's modal", async () => {
+    const finishA = pendingRun();
+    renderWith(doc({ retrieval: { chunks: 4 } }));
+    typeQuery('insurance');
+    setChunks('8');
+    await run();
+    expect(testSourceRetrieval).toHaveBeenCalledTimes(1);
+
+    closeModal();
+    renderWith(doc({ retrieval: { chunks: 4 } }, { id: 'src-2' }));
+    setChunks('8');
+    await act(async () => finishA('A-only passage'));
+
+    // B shows no result, and Save waits for a run on B with this form.
+    expect(document.body.textContent).not.toContain('A-only passage');
+    expect(saveButton()?.disabled).toBe(true);
+    expect(footer()!.textContent).toContain(
+      'settings.sources.testRetrieval.runToSave',
+    );
+  });
+
+  it("keeps the next opening's own run going when an earlier run lands", async () => {
+    const finishA = pendingRun();
+    renderWith(doc({ retrieval: { chunks: 4 } }));
+    typeQuery('insurance');
+    await run();
+
+    closeModal();
+    renderWith(doc({ retrieval: { chunks: 4 } }, { id: 'src-2' }));
+    const finishB = pendingRun();
+    typeQuery('fuel');
+    setChunks('8');
+    await run();
+    expect(testSourceRetrieval).toHaveBeenCalledTimes(2);
+    expect(testSourceRetrieval.mock.calls[1][0]).toBe('src-2');
+
+    await act(async () => finishA('A-only passage'));
+    // B's run is still in flight: the Run button keeps loading.
+    expect(runButton().disabled).toBe(true);
+    expect(document.body.textContent).not.toContain('A-only passage');
+
+    await act(async () => finishB('B passage'));
+    expect(runButton().disabled).toBe(false);
+    expect(document.body.textContent).toContain('B passage');
+    expect(saveButton()?.disabled).toBe(false);
+  });
 });
