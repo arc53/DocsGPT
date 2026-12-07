@@ -480,9 +480,11 @@ def extract_graph_for_source(
         A summary ``{nodes, edges, chunks_processed, skipped_over_cap,
         failed_chunks}``, where ``nodes`` is how many distinct nodes the
         source's graph holds after the run — not how many upserts ran, which
-        counts the same entity once per chunk it appears in.
+        counts the same entity once per chunk it appears in. A source
+        deleted part-way stops the build at its next write, and the summary
+        then carries ``source_deleted: True``.
     """
-    kwargs = {"config": config, "request_id": request_id, "progress_cb": progress_cb, "chunk_ids": chunk_ids}
+    kwargs ={"config": config, "request_id": request_id, "progress_cb": progress_cb, "chunk_ids": chunk_ids}
     # Carried into the pool threads with the trace (``tracing.wrap``), so each thread's calls bill the payer too.
     limits = RunLimits.start(payer, bucket="direct")
     with billed_to(payer, request_id, kind="knowledge", team_id=team_of_principal(user), limits=limits):
@@ -529,6 +531,29 @@ def _reset_stale_chunks(
         logger.warning("Could not reset stale graph chunks of source %s: %s", source_id, exc)
         return set()
     return set(stale)
+
+
+def _source_gone(exc: BaseException) -> bool:
+    """Whether a graph write was refused because its source was deleted meanwhile.
+
+    Where the graph shares the app database, every graph table has a foreign
+    key to ``sources``; a write after the delete fails on it. Any other error
+    (another key, a lost connection) is not this.
+
+    Args:
+        exc: What the write raised.
+
+    Returns:
+        bool: True for a violation of a graph table's source key.
+    """
+    from psycopg import errors
+
+    from docsgpt.graphrag.schema import SOURCE_LINKED_TABLES, source_fk_name
+
+    if not isinstance(exc, errors.ForeignKeyViolation):
+        return False
+    constraint = getattr(getattr(exc, "diag", None), "constraint_name", None)
+    return constraint in {source_fk_name(table) for table in SOURCE_LINKED_TABLES}
 
 
 def _build_graph(
@@ -682,6 +707,8 @@ def _build_graph(
                 stale=stale,
             )
         except Exception as exc:
+            if _source_gone(exc):
+                raise
             logger.warning(
                 "Graph extraction embed/write failed for chunk %s: %s", chunk_id, exc
             )
@@ -741,9 +768,24 @@ def _build_graph(
                 ", ".join(str(chunk_id) for _, chunk_id in missed),
             )
             _report()
+    except Exception as exc:
+        if not _source_gone(exc):
+            raise
+        # Deleted mid-build: its graph went with it, and every chunk left would
+        # only call the model to fail on the same key.
+        logger.info("Source %s was deleted during its graph build; stopping.", source_id)
+        return {
+            "nodes": 0,
+            "edges": edges,
+            "chunks_processed": chunks_processed,
+            "skipped_over_cap": skipped_over_cap,
+            "failed_chunks": 0,
+            "source_deleted": True,
+        }
     finally:
         if pool is not None:
-            pool.shutdown(wait=True)
+            # Calls not started yet are dropped when the build stops early.
+            pool.shutdown(wait=True, cancel_futures=True)
 
     # Best effort: a failure is logged and leaves the vectors the chunks wrote.
     store.refresh_embeddings(

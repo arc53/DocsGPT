@@ -219,6 +219,103 @@ def test_a_delete_waits_for_a_chunk_delete_and_takes_the_graph(linked):
     assert _rows(dsn, sid) == {"sources": 0, "nodes": 0, "assertions": 0}
 
 
+class _Embedding:
+    dimension = 8
+
+    def embed_documents(self, texts):
+        return [[0.0] * 8 for _ in texts]
+
+
+def _build(monkeypatch, store, source_id, chunks, extract, workers=1):
+    """Run the graph build of ``chunks`` on ``store`` with ``extract`` as the model call."""
+    from docsgpt.graphrag import extraction
+    from docsgpt.storage.db.source_config import SourceConfig
+
+    monkeypatch.setattr(store_module, "GraphStore", lambda *a, **k: store)
+    monkeypatch.setattr(extraction, "get_embeddings", lambda: _Embedding())
+    monkeypatch.setattr(extraction, "_resolve_extraction_model", lambda config, user: "m")
+    monkeypatch.setattr(extraction, "_build_extraction_llm", lambda *a, **k: object())
+    monkeypatch.setattr(extraction, "_extract_chunk", extract)
+    monkeypatch.setattr(extraction.settings, "GRAPHRAG_EXTRACTION_WORKERS", workers)
+    return extraction._build_graph(source_id, OWNER, chunks, config=SourceConfig.parse({"kind": "graphrag"}))
+
+
+def _delete_source(dsn: str, source_id: str) -> None:
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        conn.execute("DELETE FROM sources WHERE id = %s;", (source_id,))
+
+
+def _answer(chunk_id: str) -> dict:
+    return {"entities": [{"name": f"E{chunk_id}", "type": "T", "description": "d"}], "relationships": []}
+
+
+@pytest.mark.integration
+@pytest.mark.fresh_db
+def test_a_build_whose_source_is_deleted_stops_at_the_next_write(linked, monkeypatch):
+    """No second model call per remaining chunk, and no error out of the build."""
+    dsn, _, sid, store = linked
+    calls = []
+
+    def extract(llm, text_, chunk_id):
+        calls.append(chunk_id)
+        if chunk_id == "c1":
+            _delete_source(dsn, sid)
+        return _answer(chunk_id)
+
+    chunks = [{"doc_id": f"c{i}", "text": f"text {i}"} for i in range(5)]
+    summary = _build(monkeypatch, store, sid, chunks, extract)
+
+    assert calls == ["c0", "c1"]
+    assert summary["source_deleted"] is True
+    assert summary["chunks_processed"] == 1
+    assert summary["failed_chunks"] == 0
+    assert _rows(dsn, sid) == {"sources": 0, "nodes": 0, "assertions": 0}
+
+
+@pytest.mark.integration
+@pytest.mark.fresh_db
+def test_a_build_whose_source_is_deleted_before_it_marks_a_failed_chunk_ends_cleanly(linked, monkeypatch):
+    dsn, _, sid, store = linked
+    calls = []
+
+    def extract(llm, text_, chunk_id):
+        calls.append(chunk_id)
+        if len(calls) == 2:
+            _delete_source(dsn, sid)
+        return None  # the model's answer did not parse, both times
+
+    summary = _build(monkeypatch, store, sid, [{"doc_id": "c0", "text": "text"}], extract)
+
+    assert calls == ["c0", "c0"]
+    assert summary["source_deleted"] is True
+    with psycopg.connect(dsn) as conn:
+        assert conn.execute(
+            "SELECT count(*) FROM graph_ingest_progress WHERE source_id = %s;", (sid,)
+        ).fetchone()[0] == 0
+
+
+@pytest.mark.integration
+@pytest.mark.fresh_db
+def test_a_parallel_build_whose_source_is_deleted_drops_the_calls_not_yet_started(linked, monkeypatch):
+    dsn, _, sid, store = linked
+    calls = []
+
+    def extract(llm, text_, chunk_id):
+        calls.append(chunk_id)
+        if chunk_id == "c1":
+            _delete_source(dsn, sid)
+        elif chunk_id != "c0":
+            time.sleep(0.3)  # still in flight when the build learns the source is gone
+        return _answer(chunk_id)
+
+    chunks = [{"doc_id": f"c{i}", "text": f"text {i}"} for i in range(5)]
+    summary = _build(monkeypatch, store, sid, chunks, extract, workers=2)
+
+    assert summary["source_deleted"] is True
+    assert "c4" not in calls
+    assert len(calls) == len(set(calls))
+
+
 @pytest.mark.integration
 def test_the_delete_lock_is_the_graph_writers_lock(pg_conn):
     """The delete holds the key ``_lock_source`` takes, until its transaction ends."""
