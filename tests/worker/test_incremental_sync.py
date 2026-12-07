@@ -3286,6 +3286,12 @@ class TestRemoteIncrementalSync:
 
         assert set(out) == {"guide/a.md", "guide/b.md"}
 
+    def test_a_rebuild_from_a_load_whose_one_chunk_names_no_file_is_no_load_of_nothing(self):
+        # Two documents: a.md, and one that names no file. b.md was not loaded, nor did its fetch fail.
+        out = worker._kept_on_rebuild(FakeRemoteLoader({}), self._two_file_tree(), ["guide/a.md"], documents=2)
+
+        assert out == {}
+
     def test_a_rebuild_from_a_complete_listing_of_nothing_keeps_no_file(self):
         # The full rebuild takes the same proof as a file-by-file sync: a listing read whole.
         loader = FakeRemoteLoader({})

@@ -3136,7 +3136,12 @@ def remote_worker(
                 source_id_for_events, user,
                 _kept_on_rebuild(
                     remote_loader, (before or {}).get("directory_structure"),
-                    content_files or {}, not_modified,
+                    # The files the chunks name, when one names none (no ``content_files``) too.
+                    content_files if content_files is not None else {
+                        legacy_path_key(doc.metadata) for doc in docs
+                        if isinstance(getattr(doc, "metadata", None), dict) and legacy_path_key(doc.metadata)
+                    },
+                    not_modified, documents=len(docs),
                 ),
                 lambda metadata: legacy_path_key(metadata) or "",
             )
@@ -3637,6 +3642,7 @@ def _open_index_to_carry(source_id: str) -> Optional[Any]:
 
 def _kept_on_rebuild(
     remote_loader: Any, tree: Any, loaded: Iterable[str], not_modified: Iterable[str] = (),
+    documents: Optional[int] = None,
 ) -> Dict[str, Optional[str]]:
     """The indexed files a remote rebuild keeps as they are, as a file-by-file sync would (D1).
 
@@ -3650,6 +3656,8 @@ def _kept_on_rebuild(
         tree: The source's ``directory_structure`` before the rebuild.
         loaded: The tree paths the load read.
         not_modified: Tree paths the load found unchanged and did not fetch.
+        documents: How many chunks the load gave, those naming no file
+            included; ``None`` counts ``loaded``. A load with any is no load of nothing.
 
     Returns:
         ``{path: reason or None}``.
@@ -3659,8 +3667,9 @@ def _kept_on_rebuild(
     refused = getattr(remote_loader, "ocr_refused", None)
     refused = set(refused) if isinstance(refused, dict) else set()
     unfetched = _fetch_failed_paths(remote_loader, indexed, tree)
+    nothing = not loaded if documents is None else not documents
     if (
-        not loaded and not unfetched and indexed and not getattr(remote_loader, "gone", None) and not not_modified
+        nothing and not unfetched and indexed and not getattr(remote_loader, "gone", None) and not not_modified
         and getattr(remote_loader, "listing_complete", False) is not True
     ):
         unfetched = {path: "The load returned nothing" for path in indexed if path not in refused}
