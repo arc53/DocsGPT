@@ -465,7 +465,8 @@ CATALOG: tuple[Action, ...] = (
         },
     ),
     Action("list_wiki_revisions", "GET", "/api/sources/<string:source_id>/wiki/revisions",
-           "List a wiki page's revisions, newest first: who changed it, how, and when (deleted pages too).",
+           "List a wiki page's revisions, newest first: who changed it, how, and when (deleted pages too, "
+           "with write access to the wiki).",
            {"source_id": _req(_SOURCE_ID), "path": _param("The page's path, e.g. /index.md."),
             "page_id": _param("The page's id, instead of its path.")}),
     Action("list_deleted_wiki_pages", "GET", "/api/sources/<string:source_id>/wiki/deleted",
@@ -475,7 +476,8 @@ CATALOG: tuple[Action, ...] = (
            {"source_id": _req(_SOURCE_ID), "limit": _int("Most to return, up to 200 (default 200)."),
             "after": _param("The id of the last deleted page returned: only the ones after it.")}),
     Action("get_wiki_revision", "GET", "/api/sources/<string:source_id>/wiki/revisions/<string:revision_id>",
-           "Read one revision of a wiki page, with its text.",
+           "Read one revision of a wiki page, with its text; a deleted page's revisions need write access to the "
+           "wiki.",
            {"source_id": _req(_SOURCE_ID), "revision_id": _req("The revision's id, from list_wiki_revisions.")}),
     Action("restore_wiki_revision", "POST",
            "/api/sources/<string:source_id>/wiki/revisions/<string:revision_id>/restore",

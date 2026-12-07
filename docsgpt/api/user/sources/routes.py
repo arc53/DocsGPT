@@ -2110,6 +2110,27 @@ def _wiki_revision_node(revision: dict, names: dict[str, Optional[str]]) -> dict
     return node
 
 
+def _wiki_readable_revisions(conn, source_id: str, revisions: list[dict], ra: ResourceAccess) -> list[dict]:
+    """The revisions the reader may read: every one for an editor, only those of pages that still exist otherwise.
+
+    A deleted page's history (its last text included) is for the people who can restore it, like the deleted pages
+    listing; a live page's whole history, from before a rename too, stays readable by a viewer.
+
+    Args:
+        conn: Open connection.
+        source_id: The wiki source.
+        revisions: Revision rows of this wiki (their ``page_id``).
+        ra: The reader's access to the wiki.
+
+    Returns:
+        The revisions, in their order.
+    """
+    if ra.can("edit") or not revisions:
+        return revisions
+    live = WikiPagesRepository(conn).existing_ids(source_id, (r.get("page_id") for r in revisions))
+    return [r for r in revisions if str(r.get("page_id")) in live]
+
+
 def _wiki_content_refusal(content: Any, field: str) -> Optional[Response]:
     """The 400 for page content that isn't text, or the 413 for content over the page size cap.
 
@@ -2441,9 +2462,10 @@ _PAGE_CHANGED = "Page changed since you loaded it. Reload and reapply your edit.
 @sources_ns.route("/sources/<string:source_id>/wiki/revisions")
 class WikiRevisions(Resource):
     @api.doc(
-        description="A wiki page's history, newest first, without the text (read access). Pass the page's "
-        "path (every page that was at it, deleted ones included) or its page_id. Each revision names "
-        "its action, version, actor, channel (human, agent, api_key, widget, conversion) and agent.",
+        description="A wiki page's history, newest first, without the text (read access; a deleted page's "
+        "history needs write access). Pass the page's path (every page that was at it, deleted ones included "
+        "for write access) or its page_id. Each revision names its action, version, actor, channel (human, "
+        "agent, api_key, widget, conversion) and agent.",
         params={"path": "Page path (e.g. /index.md)", "page_id": "Page id"},
     )
     def get(self, source_id):
@@ -2472,6 +2494,7 @@ class WikiRevisions(Resource):
                     ]
                 else:
                     revisions = revisions_repo.list_for_path(str(doc["id"]), path, content=False)
+                revisions = _wiki_readable_revisions(conn, str(doc["id"]), revisions, ra)
                 names = _wiki_actor_names(conn, revisions, user, doc, ra)
         except Exception as err:
             current_app.logger.error(f"Error listing wiki revisions for {source_id}: {err}", exc_info=True)
@@ -2534,7 +2557,10 @@ class WikiDeletedPages(Resource):
 
 @sources_ns.route("/sources/<string:source_id>/wiki/revisions/<string:revision_id>")
 class WikiRevision(Resource):
-    @api.doc(description="One revision of a wiki page, with its text (read access).")
+    @api.doc(
+        description="One revision of a wiki page, with its text (read access; a deleted page's revisions need "
+        "write access, 404 otherwise)."
+    )
     def get(self, source_id, revision_id):
         decoded_token = request.decoded_token
         if not decoded_token:
@@ -2547,7 +2573,9 @@ class WikiRevision(Resource):
                 except AccessDenied as err:
                     return denied_response(err)
                 revision = WikiPageRevisionsRepository(conn).get(str(doc["id"]), revision_id)
-                names = _wiki_actor_names(conn, [revision], user, doc, ra) if revision else {}
+                readable = _wiki_readable_revisions(conn, str(doc["id"]), [revision] if revision else [], ra)
+                revision = readable[0] if readable else None
+                names = _wiki_actor_names(conn, readable, user, doc, ra)
         except Exception as err:
             current_app.logger.error(f"Error reading wiki revision for {source_id}: {err}", exc_info=True)
             return make_response(jsonify({"success": False}), 400)

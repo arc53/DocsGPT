@@ -1400,6 +1400,87 @@ class TestWikiRevisionNamesToReaders:
         assert [(p["actor"], p["actor_name"]) for p in response.json["pages"]] == [("sam", "sam@example.com")]
 
 
+def _wiki_with_a_deleted_page(pg_conn):
+    """A wiki with /gone.md (two versions, then deleted), /x.md (deleted, then a new page there) and /live.md (renamed
+    from /old.md), read by a viewer and an editor: ``(source_id, gone_page_id)``."""
+    from docsgpt.storage.db.repositories.wiki_pages import WikiEdit, WikiPagesRepository
+
+    owner = "u-dh-owner"
+    sid, _ = _wiki_with_page(pg_conn, owner)
+    _grant_team_access(pg_conn, owner, "u-dh-viewer", sid, "viewer")
+    _grant_team_access(pg_conn, owner, "u-dh-editor", sid, "editor")
+    pages = WikiPagesRepository(pg_conn)
+    edit = WikiEdit(actor=owner, channel="human")
+    gone = pages.upsert(sid, "/gone.md", "secret one", edit=edit)
+    pages.upsert(sid, "/gone.md", "secret two", edit=edit)
+    pages.delete_by_path(sid, "/gone.md", edit=edit)
+    pages.upsert(sid, "/x.md", "old x", edit=edit)
+    pages.delete_by_path(sid, "/x.md", edit=edit)
+    pages.upsert(sid, "/x.md", "new x", edit=edit)
+    pages.upsert(sid, "/old.md", "moved", edit=edit)
+    pages.update_path(sid, "/old.md", "/live.md", edit=edit)
+    return sid, str(gone["id"])
+
+
+class TestWikiDeletedPageHistoryForEditors:
+    """A deleted page's history is for editors: a viewer reads only pages that still exist."""
+
+    def _revisions(self, app, pg_conn, user, sid, query):
+        response, _ = _call(app, pg_conn, user, f"/api/sources/{sid}/wiki/revisions?{query}")
+        assert response.status_code == 200, response.json
+        return response.json["revisions"]
+
+    def test_a_viewer_gets_no_revisions_of_a_deleted_page_by_path_or_page_id(self, app, pg_conn):
+        sid, gone = _wiki_with_a_deleted_page(pg_conn)
+        assert self._revisions(app, pg_conn, "u-dh-viewer", sid, "path=/gone.md") == []
+        assert self._revisions(app, pg_conn, "u-dh-viewer", sid, f"page_id={gone}") == []
+        x = self._revisions(app, pg_conn, "u-dh-viewer", sid, "path=/x.md")
+        assert [(r["action"], r["version"]) for r in x] == [("create", 1)]
+
+    def test_a_viewer_gets_404_on_a_deleted_pages_tombstone_and_older_revision(self, app, pg_conn):
+        sid, gone = _wiki_with_a_deleted_page(pg_conn)
+        history = self._revisions(app, pg_conn, "u-dh-editor", sid, f"page_id={gone}")
+        assert [r["action"] for r in history] == ["delete", "edit", "create"]
+        for revision in (history[0], history[-1]):
+            response, _ = _call(app, pg_conn, "u-dh-viewer", f"/api/sources/{sid}/wiki/revisions/{revision['id']}")
+            assert response.status_code == 404
+            assert response.json == {"success": False, "message": "Revision not found"}
+
+    def test_a_viewer_still_reads_a_live_pages_whole_history_from_before_a_rename(self, app, pg_conn):
+        sid, _ = _wiki_with_a_deleted_page(pg_conn)
+        live = self._revisions(app, pg_conn, "u-dh-viewer", sid, "path=/live.md")
+        assert [(r["action"], r["path"]) for r in live] == [("rename", "/live.md"), ("create", "/old.md")]
+        assert [r["id"] for r in self._revisions(app, pg_conn, "u-dh-viewer", sid, "path=/old.md")] == [
+            r["id"] for r in live
+        ]
+        response, _ = _call(app, pg_conn, "u-dh-viewer", f"/api/sources/{sid}/wiki/revisions/{live[-1]['id']}")
+        assert response.status_code == 200
+        assert response.json["revision"]["content"] == "moved"
+
+    def test_an_editor_still_reads_everything(self, app, pg_conn):
+        sid, gone = _wiki_with_a_deleted_page(pg_conn)
+        assert len(self._revisions(app, pg_conn, "u-dh-editor", sid, "path=/gone.md")) == 3
+        x = self._revisions(app, pg_conn, "u-dh-editor", sid, "path=/x.md")
+        assert sorted(r["action"] for r in x) == ["create", "create", "delete"]
+        tombstone = self._revisions(app, pg_conn, "u-dh-owner", sid, f"page_id={gone}")[0]
+        response, _ = _call(app, pg_conn, "u-dh-editor", f"/api/sources/{sid}/wiki/revisions/{tombstone['id']}")
+        assert response.status_code == 200
+        assert response.json["revision"]["content"] == "secret two"
+
+    def test_a_page_restored_after_its_deletion_is_readable_by_a_viewer_again(self, app, pg_conn):
+        sid, gone = _wiki_with_a_deleted_page(pg_conn)
+        tombstone = self._revisions(app, pg_conn, "u-dh-editor", sid, f"page_id={gone}")[0]
+        response, _ = _call(
+            app, pg_conn, "u-dh-editor", f"/api/sources/{sid}/wiki/revisions/{tombstone['id']}/restore", method="POST",
+            body={"expected_version": 0},
+        )
+        assert response.status_code == 200, response.json
+        history = self._revisions(app, pg_conn, "u-dh-viewer", sid, "path=/gone.md")
+        assert [r["action"] for r in history] == ["restore", "delete", "edit", "create"]
+        response, _ = _call(app, pg_conn, "u-dh-viewer", f"/api/sources/{sid}/wiki/revisions/{tombstone['id']}")
+        assert response.status_code == 200
+
+
 class TestWikiDeletedPages:
     def test_lists_deleted_pages_newest_first_but_not_live_or_restored_ones(self, app, pg_conn):
         from docsgpt.storage.db.repositories.users import UsersRepository

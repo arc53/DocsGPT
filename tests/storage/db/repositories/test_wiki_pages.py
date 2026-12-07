@@ -480,3 +480,16 @@ class TestSetEmbedStatus:
         assert repo.set_embed_status(sid, "/a.md", "embedded", version=first["version"], page_id=first["id"]) is False
         assert repo.get_by_path(sid, "/a.md")["embed_status"] == "pending"
         assert repo.set_embed_status(sid, "/a.md", "embedded", version=again["version"], page_id=again["id"]) is True
+
+
+class TestExistingIds:
+    def test_names_only_this_wikis_pages_that_still_exist(self, pg_conn):
+        repo = _repo(pg_conn)
+        sid = _make_source(pg_conn)
+        other = _make_source(pg_conn, name="other")
+        live = str(repo.upsert(sid, "/live.md", "live")["id"])
+        gone = str(repo.upsert(sid, "/gone.md", "gone")["id"])
+        foreign = str(repo.upsert(other, "/a.md", "a")["id"])
+        repo.delete_by_path(sid, "/gone.md")
+        assert repo.existing_ids(sid, [live, gone, foreign, live.upper(), None, "nope"]) == {live}
+        assert repo.existing_ids(sid, []) == set()

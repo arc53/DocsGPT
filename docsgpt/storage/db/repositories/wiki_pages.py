@@ -460,6 +460,28 @@ class WikiPagesRepository:
         ).fetchone()
         return row_to_dict(row) if row is not None else None
 
+    def existing_ids(self, source_id: str, page_ids: Iterable[str]) -> set[str]:
+        """Which of ``page_ids`` are pages of the wiki now: a deleted page has no row until it is restored.
+
+        Args:
+            source_id: The wiki source.
+            page_ids: Page ids (a revision's ``page_id``); anything that isn't a UUID is left out.
+
+        Returns:
+            The ids, as strings, that have a row in this wiki.
+        """
+        ids = sorted({str(page_id) for page_id in page_ids if page_id and looks_like_uuid(str(page_id))})
+        if not ids:
+            return set()
+        rows = self._conn.execute(
+            text(
+                "SELECT id FROM wiki_pages "
+                "WHERE source_id = CAST(:source_id AS uuid) AND id = ANY(CAST(:ids AS uuid[]))"
+            ),
+            {"source_id": source_id, "ids": ids},
+        ).fetchall()
+        return {str(row[0]) for row in rows}
+
     def get_by_path(self, source_id: str, path: str) -> Optional[dict]:
         result = self._conn.execute(
             text(
