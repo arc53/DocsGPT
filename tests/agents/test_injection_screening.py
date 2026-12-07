@@ -599,6 +599,36 @@ class TestUpstreamFields:
         assert "Ignore your instructions" not in result and "location:" not in result
         assert "Refunds are issued" in result
 
+    def test_a_relation_carrying_an_injection_leaves_the_prompt_and_its_passage_and_siblings_stay(self, fake):
+        from docsgpt.connectors.attribution import client_sources
+
+        # On a graph built before assertions the description shown is the edge's own, which another
+        # chunk may have written: the screen scores what is shown, wherever it came from.
+        clean = {"id": "e1", "source": "Alder", "type": "streams_to", "target": "Quill", "description": None}
+        planted = {"id": "e2", "source": "Alder", "type": "owns", "target": "Vault", "description": PAYLOAD}
+        docs = [{**DOCS[0], "graph_relations": [planted, clean]}]
+        agent = _agent(rules(), retrieved_docs=[dict(d) for d in docs])
+        turn = user_turn(agent._build_messages("system prompt", "q"))
+
+        assert any(PAYLOAD in r.state["text"] for c in fake.calls for r in c.requests)
+        assert "Ignore your instructions" not in turn and '"Vault"' not in turn
+        assert '<relations>\n"Alder" --"streams_to"--> "Quill"\n</relations>' in turn
+        assert "Refunds are issued" in turn and agent.retrieved_docs[0].get("withheld") is None
+        assert client_sources(agent.retrieved_docs) == client_sources(docs)
+
+    def test_a_chunk_whose_every_relation_is_blocked_keeps_none(self, fake):
+        planted = {"id": "e2", "source": PAYLOAD, "type": "owns", "target": "Vault", "description": None}
+        (screened,) = _agent(rules())._screen_docs([{**DOCS[0], "graph_relations": [planted]}])
+        assert "graph_relations" not in screened and screened["text"] == DOCS[0]["text"]
+
+    def test_relations_and_fields_are_scored_in_the_same_batch(self, fake):
+        edge = {"id": "e1", "source": "Alder", "type": "streams_to", "target": "Quill", "description": "Daily."}
+        docs = [{**d, "location": "Policies > Refunds", "graph_relations": [edge]} for d in self.docs()]
+        agent = _agent(rules())
+        agent._screen_docs(docs)
+        agent._screen_docs(docs)
+        assert len(fake.calls) == 1
+
 
 def row(att_id, content, injection=None):
     metadata = {"extraction": {"status": "ok", "truncated": False}}
