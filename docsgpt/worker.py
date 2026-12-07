@@ -2900,11 +2900,12 @@ def remote_worker(
 
         # A sync fetches only what changed upstream where it can (D22): nothing
         # at all when the source's fingerprint is the last complete sync's.
+        fetch_inputs = _fetch_inputs(loader, source_data, config)
         conditional = (
             _conditional_sync(
                 source_id_for_events, user,
                 incremental.settings_keys(config, _REMOTE_INGEST_VERSION, settings.EMBEDDINGS_NAME),
-                fetch_inputs=_fetch_inputs(loader, source_data),
+                fetch_inputs=fetch_inputs,
             )
             if operation_mode == "sync" and doc_id else None
         )
@@ -2918,7 +2919,9 @@ def remote_worker(
             """
             with _ocr_billed(user, actor_id, source_id_for_events, connection, config=config) as tally:
                 try:
-                    fingerprinted["value"] = _remote_fingerprint(remote_loader, loader_input, source_data)
+                    fingerprinted["value"] = _remote_fingerprint(
+                        remote_loader, loader_input, source_data, fetch_inputs,
+                    )
                     if conditional is not None:
                         conditional.current = fingerprinted["value"]
                         if conditional.unchanged():
@@ -3087,9 +3090,8 @@ def remote_worker(
             content_files[path]["partial"] = True
         if content_files is not None:
             # The settings this load extracted the files' text with, kept beside their validators.
-            inputs = _fetch_inputs(loader, source_data)
             for group in content_files.values():
-                group["fetch_inputs"] = inputs
+                group["fetch_inputs"] = fetch_inputs
         if operation_mode == "sync" and doc_id and content_files is not None:
             outcome = _sync_remote_changes(
                 self,
@@ -3658,20 +3660,25 @@ def _content_manifest(files: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, A
     return out
 
 
-def _fetch_inputs(loader: str, source_data: Any) -> Optional[Dict[str, Any]]:
+def _fetch_inputs(loader: str, source_data: Any, config: Any = None) -> Optional[Dict[str, Any]]:
     """The loader settings that change the text a fetched document gives, or ``None`` when none do.
 
     A Website source's ``keep_links`` keeps link URLs in page text, so a page
-    unchanged upstream reads differently once it is switched. A manifest
-    record keeps them beside its validators (``_with_fetch_inputs``), and a
-    sync sends those validators only while the settings are the same
-    (``_conditional_sync``): a switch fetches every page whole once, and the
-    text hash re-embeds only the pages whose text changed.
+    unchanged upstream reads differently once it is switched. An S3 object
+    that is not plain text goes through a file parser, so its text follows
+    the parse settings (``_parse_settings_key``). A manifest record keeps
+    them beside its validators (``_with_fetch_inputs``), and a sync sends
+    those validators only while the settings are the same
+    (``_conditional_sync``): a switch fetches every file whole once, and the
+    text hash re-embeds only the files whose text changed.
 
     Args:
         loader: The remote loader's name.
         source_data: The loader's input (a Website source's config, as a dict or JSON).
+        config: The source's config: with OCR turned off for it the parse settings are others.
     """
+    if loader == "s3":
+        return {"parse": _parse_settings_key(config)}
     if loader != "website":
         return None
     try:
@@ -3773,11 +3780,20 @@ def _conditional_sync(
     )
 
 
-def _remote_fingerprint(remote_loader: Any, loader_input: Any, source_data: Any) -> Optional[str]:
+def _remote_fingerprint(
+    remote_loader: Any, loader_input: Any, source_data: Any, fetch_inputs: Optional[Dict[str, Any]] = None,
+) -> Optional[str]:
     """A remote load's source fingerprint: the loader's, bound to its input and the release (M06b).
 
     ``None`` when the loader gives none or fails to (logged): the sync loads.
     Errors a load would stop on too (a rate limit, a rejected token) are raised.
+
+    Args:
+        remote_loader: The loader.
+        loader_input: What the loader reads (with a connection's credentials).
+        source_data: The source's stored input.
+        fetch_inputs: The settings the load extracts text with (``_fetch_inputs``):
+            once they change, the source is loaded even with the same listing.
     """
     from docsgpt.parser.remote.github_loader import GitHubRateLimited
 
@@ -3796,6 +3812,8 @@ def _remote_fingerprint(remote_loader: Any, loader_input: Any, source_data: Any)
     # skipping the whole source. Files whose validators still match (an ETag, a blob sha, a 304) are
     # not read again even then; a parser fix that changes their text bumps ``_REMOTE_INGEST_VERSION``.
     payload = {"loader": found, "input": source_data, "release": __version__}
+    if fetch_inputs is not None:
+        payload["inputs"] = fetch_inputs
     return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
 
