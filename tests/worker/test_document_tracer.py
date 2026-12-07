@@ -1356,10 +1356,11 @@ def _notes_page() -> tuple:
 
 
 def _hand_chunk(world: "RemoteWorld", text: str, doc_key: Optional[str], path: str) -> str:
-    """A chunk added by hand, as the chunk API stores it (D23)."""
+    """A chunk added by hand, as the chunk API stores it (D23), with the source's mark that it holds one."""
     meta = {"source": path, "title": "Mine", "chunk_origin": "manual", "source_id": SOURCE_ID}
     if doc_key:
         meta.update({"doc_id": str(document_id(SOURCE_ID, doc_key)), "doc_key": doc_key, "path": path})
+    SourcesRepository(world.pg).set_metadata_key(SOURCE_ID, OWNER, "manual_chunks", True)
     return world.store().add_chunk(text, meta)
 
 
@@ -1781,6 +1782,8 @@ class TestGoogleDriveTracer:
         meta = {"source": "Team/guide.md", "title": "Mine", "chunk_origin": "manual", "doc_key": "g1",
                 "doc_id": str(document_id(SOURCE_ID, "g1")), "path": "Team/guide.md"}
         world.store.add_chunk("A hand-written note on the guide.", meta)
+        # As the chunk API marks the source.
+        assert SourcesRepository(pg_conn).set_metadata_key(SOURCE_ID, OWNER, "manual_chunks", True)
 
         tree.items["g1"]["modifiedTime"] = "2"
         tree.contents["g1"] = GUIDE_EDITED

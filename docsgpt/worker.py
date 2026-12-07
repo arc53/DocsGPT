@@ -3516,7 +3516,8 @@ def _carry_into_rebuild(
     tree entry and record, as a file-by-file sync keeps it: the rebuild
     embeds those chunks again beside the loaded ones. Every chunk added by
     hand (D23) is carried the same way. A file with no chunks left is not
-    kept.
+    kept. With no file to keep and no ``manual_chunks`` mark on the source,
+    the index is not read at all.
 
     An index that is not there, or that can never be read (index files out
     of step with each other, or bytes that are no index), has nothing to
@@ -3555,6 +3556,11 @@ def _carry_into_rebuild(
         rows = SourceDocumentsRepository(conn).list_for_source(source_id) if keep else []
     if carried.row is None:
         return carried
+    left = (stored or {}) if (stored or {}).get("kind") == REBUILD_CARRY_KIND else {}
+    if not keep and not left and not _json_object(carried.row.get("metadata")).get("manual_chunks"):
+        # No file to keep, and no chunk added by hand: the chunk API marks the
+        # source when it adds one. Nothing to read the index for.
+        return carried
     store = _open_index_to_carry(source_id)
     if store is None:
         return carried
@@ -3565,7 +3571,6 @@ def _carry_into_rebuild(
         return carried
     by_path = {path: [_carried_chunk(c) for c in chunks] for path, chunks in found.items()}
     manual = [_carried_chunk(c) for c in found_manual]
-    left = (stored or {}) if (stored or {}).get("kind") == REBUILD_CARRY_KIND else {}
     if left:
         # What a rebuild in place that failed part way carried, which its delete took out of the index.
         left_paths = left.get("paths") if isinstance(left.get("paths"), dict) else {}

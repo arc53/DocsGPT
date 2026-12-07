@@ -161,3 +161,36 @@ def test_a_rebuild_of_an_index_holding_two_copies_of_each_chunk_carries_one(remo
     assert _manual(remote_world) == [HAND]
     kept = sorted(c["text"] for c in remote_world.store().get_chunks() if c["metadata"].get("url") == NOTES_URL)
     assert notes and kept == notes
+
+
+@pytest.mark.unit
+class TestWhenARebuildReadsTheIndex:
+    """It reads the index it replaces only for something to carry: a file to keep, or a chunk added by hand."""
+
+    @pytest.fixture
+    def unreadable(self, remote_world, fake_web, monkeypatch):  # noqa: F811
+        sites = {SETUP_URL: _setup_page(), NOTES_URL: _notes_page()}
+        fake_web(sites)
+        remote_world.ingest("website", _site(SETUP_URL, NOTES_URL))
+
+        def _down(source_id):
+            raise RuntimeError("storage down")
+
+        monkeypatch.setattr(worker, "_open_index_to_carry", _down)
+        remote_world.forget_manifest()
+        return remote_world
+
+    def test_with_nothing_to_carry_it_never_opens_the_index(self, unreadable):
+        result = unreadable.sync("website", _site(SETUP_URL, NOTES_URL))
+
+        assert "incremental" not in result
+        assert {c["metadata"].get("url") for c in unreadable.store().get_chunks()} == {SETUP_URL, NOTES_URL}
+
+    def test_with_chunks_added_by_hand_a_read_that_fails_stops_the_rebuild(self, unreadable):
+        _hand_chunk(unreadable, HAND, None, "tracer")
+        before = sorted(c["text"] for c in unreadable.store().get_chunks())
+
+        with pytest.raises(RuntimeError, match="storage down"):
+            unreadable.sync("website", _site(SETUP_URL, NOTES_URL))
+
+        assert sorted(c["text"] for c in unreadable.store().get_chunks()) == before
