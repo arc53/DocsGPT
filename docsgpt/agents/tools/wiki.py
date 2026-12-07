@@ -60,6 +60,11 @@ class WikiTool(Tool):
         # write is checked against them, so an edit made since the read, or a
         # page deleted and recreated at the path since, is a conflict.
         self._seen_versions: Dict[str, Tuple[Optional[str], int]] = {}
+        # The paths this run found with no page (a read, its own delete or
+        # rename, or a version from an earlier turn): a create there makes a
+        # new page whatever version is passed, and a page made there since is
+        # a conflict, not overwritten.
+        self._seen_missing: set = set()
 
     def execute_action(self, action_name: str, **kwargs: Any) -> str:
         action_name = action_name.removeprefix("wiki_")
@@ -458,7 +463,7 @@ class WikiTool(Tool):
             page = WikiPagesRepository(conn).get_by_path(self.source_id, path)
         if not page or page.get("content") is None:
             # Seen gone: a create here now writes a new page.
-            self._seen_versions.pop(path, None)
+            self._saw_missing(path)
             return f"Error: Page not found: {path}"
         content = str(page["content"])
         if view_range and len(view_range) == 2:
@@ -483,10 +488,16 @@ class WikiTool(Tool):
         """Remember the id and version of a page this run read or wrote."""
         if page and page.get("path") and page.get("version") is not None:
             page_id = page.get("id")
+            self._seen_missing.discard(page["path"])
             self._seen_versions[page["path"]] = (
                 str(page_id) if page_id is not None else None,
                 int(page["version"]),
             )
+
+    def _saw_missing(self, path: str) -> None:
+        """Remember that this run found no page at ``path``, so a create there makes a new page only."""
+        self._seen_versions.pop(path, None)
+        self._seen_missing.add(path)
 
     def _recreated(self, path: str, current: Optional[Dict[str, Any]]) -> bool:
         """Whether the page at ``path`` is another row than the one this run read: deleted and recreated since.
@@ -538,6 +549,13 @@ class WikiTool(Tool):
         return f"Error: Page {path} changed since it was read. Re-read it with wiki_view and retry."
 
     @staticmethod
+    def _deleted_since_read(path: str) -> str:
+        return (
+            f"Error: Page {path} was deleted since it was read. To recreate it, "
+            "call wiki_create again without version."
+        )
+
+    @staticmethod
     def _oversize_error(content: str) -> Optional[str]:
         size = len(content.encode("utf-8"))
         if size > MAX_WIKI_PAGE_BYTES:
@@ -560,21 +578,30 @@ class WikiTool(Tool):
             with db_session() as conn:
                 repo = WikiPagesRepository(conn)
                 existing = repo.get_by_path(self.source_id, validated_path)
-                if existing is None and (version is not None or validated_path in self._seen_versions):
-                    # Read at a version, then deleted by someone else (the
-                    # run's own deletes and renames forget the path): not a
-                    # new page to write.
+                if existing is None:
+                    if validated_path in self._seen_versions:
+                        # Read at a version, then deleted by someone else (the
+                        # run's own deletes and renames forget the path): not a
+                        # new page to write until a re-read finds it gone.
+                        return self._conflict(validated_path)
+                    if version is not None and version > 0 and validated_path not in self._seen_missing:
+                        # A version read in an earlier turn: the page has gone since.
+                        self._saw_missing(validated_path)
+                        return self._deleted_since_read(validated_path)
+                    # Create-only: a page made at the path meanwhile is a conflict.
+                    expected_version: Optional[int] = 0
+                elif validated_path in self._seen_missing or self._recreated(validated_path, existing):
+                    # Made, or deleted and recreated, since the read: a page this run never saw.
                     return self._conflict(validated_path)
-                if self._recreated(validated_path, existing):
-                    # Deleted and recreated since the read: a page this run never saw.
-                    return self._conflict(validated_path)
+                else:
+                    expected_version = self._base_version(validated_path, version, existing)
                 page = repo.upsert(
                     self.source_id,
                     validated_path,
                     content,
                     updated_by=self.updated_by,
                     updated_via=WIKI_UPDATED_VIA_AGENT,
-                    expected_version=self._base_version(validated_path, version, existing),
+                    expected_version=expected_version,
                     expected_id=self._row_id(existing),
                 )
         except WikiPageConflict:
@@ -680,7 +707,7 @@ class WikiTool(Tool):
             if deleted == 0:
                 return f"Error: Directory not found: {validated_path}"
             for page in pages:
-                self._seen_versions.pop(page["path"], None)
+                self._saw_missing(page["path"])
                 self._purge(page["path"])
             self._rebuild_directory_structure()
             return f"Deleted directory and {deleted} page(s)."
@@ -690,7 +717,7 @@ class WikiTool(Tool):
             if page is None:
                 return f"Error: Page not found: {validated_path}"
             repo.delete_by_path(self.source_id, validated_path)
-        self._seen_versions.pop(validated_path, None)
+        self._saw_missing(validated_path)
         self._purge(validated_path)
         self._rebuild_directory_structure()
         return f"Deleted: {validated_path}"
@@ -720,7 +747,7 @@ class WikiTool(Tool):
             )
             if moved is None:
                 return f"Error: Could not rename {validated_old}."
-        self._seen_versions.pop(validated_old, None)
+        self._saw_missing(validated_old)
         self._saw(moved)
         self._purge(validated_old)
         self._reembed(moved)
