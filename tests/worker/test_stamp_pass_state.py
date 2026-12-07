@@ -240,6 +240,32 @@ class TestCatalogWriteMark:
         assert "writing" not in _mark(pg_conn, source_id)
         assert repo.list_to_stamp("documents_stamped", STAMP_VERSION, 10) == []
 
+    def test_a_source_left_marked_goes_before_every_never_visited_one(self, pg_conn):
+        """Its filters read chunk metadata until the pass repairs its rows: the backlog of legacy sources waits."""
+        from sqlalchemy import text
+
+        repo = SourcesRepository(pg_conn)
+        never = [_upload_source(pg_conn) for _ in range(3)]
+        writing = _upload_source(pg_conn)
+        repo.set_metadata_key(
+            writing, "alice", "documents_stamped", {"version": STAMP_VERSION, "done": True, "legacy": 0, "at": "y"},
+        )
+        repo.mark_documents_writing(writing)
+        repair = _upload_source(pg_conn)
+        repo.request_documents_repair(repair)
+        # Both newer than every never-visited source, which a created_at order would put first.
+        for days, source_id in enumerate([*never, writing, repair]):
+            pg_conn.execute(
+                text(
+                    "UPDATE sources SET created_at = now() - make_interval(days => :ago) WHERE id = CAST(:sid AS uuid)"
+                ),
+                {"ago": 10 - days, "sid": source_id},
+            )
+
+        queue = repo.list_to_stamp("documents_stamped", STAMP_VERSION, 10)
+
+        assert queue == [repair, writing, *never]
+
     def test_a_basic_store_repairs_the_rows_of_a_source_left_marked(self, pg_conn, patch_worker_db, monkeypatch):
         source_id = _upload_source(pg_conn)
         store = _basic_store(monkeypatch, source_id)

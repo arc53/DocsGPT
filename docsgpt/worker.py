@@ -11164,10 +11164,13 @@ def website_pages_worker(
         )
         with source_index_lock(source_id):
             source = _website_to_change(source_id, user)
+            # Filters leave the catalog alone until the change ends cleanly: one that raises keeps the mark.
+            begin_catalog_write(source_id)
             if operation == "remove":
                 outcome = _remove_web_pages(source, user, task_id, pages, actor_id)
             else:
                 outcome = _run_website_pages(source, user, operation, urls, file_path, task_id, url, actor_id)
+            end_catalog_write(source_id)
     except Exception as e:
         # The UI waits on this task's id: every way out ends it.
         logging.error("website_pages_worker %s failed: %s", event_operation, e, exc_info=True)

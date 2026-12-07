@@ -920,12 +920,14 @@ class SourcesRepository:
     def list_to_stamp(self, key: str, version: int, limit: int, skip_types: Sequence[str] = ()) -> list[str]:
         """Ids of the sources a pass versioned in ``metadata[key]`` has not finished at ``version``.
 
-        ``metadata[key]`` is ``{"version", "done", "at"}``. Sources never
-        visited come first, then those whose last try failed, longest ago
-        first, so one that keeps failing never holds the others up. A source
-        still marked ``writing`` (:meth:`mark_documents_writing`) by a job that
-        failed is listed even when the pass finished it. Not scoped to an
-        owner: the pass acts for none.
+        ``metadata[key]`` is ``{"version", "done", "at"}``. A source whose
+        rows wait for a repair comes first: marked by
+        :meth:`request_documents_repair`, or still marked ``writing``
+        (:meth:`mark_documents_writing`) by a job that failed, which lists it
+        even when the pass finished it. Its document filters read chunk
+        metadata until then. Then sources never visited, then those whose
+        last try failed, longest ago first, so one that keeps failing never
+        holds the others up. Not scoped to an owner: the pass acts for none.
 
         Args:
             key: The pass's ``metadata`` key.
@@ -942,7 +944,9 @@ class SourcesRepository:
                 "WHERE COALESCE(type, '') <> ALL(CAST(:skip AS text[])) AND jsonb_typeof(metadata) = 'object' "
                 "AND (NOT COALESCE(metadata -> :key ->> 'version' = :version AND metadata -> :key ->> 'done' = 'true', false) "
                 "OR metadata -> :key ->> 'writing' = 'true') "
-                "ORDER BY metadata -> :key ->> 'at' NULLS FIRST, created_at, id LIMIT :limit"
+                "ORDER BY COALESCE(metadata -> :key ->> 'writing' = 'true' "
+                "OR metadata -> :key ->> 'repair' = 'true', false) DESC, "
+                "metadata -> :key ->> 'at' NULLS FIRST, created_at, id LIMIT :limit"
             ),
             {"skip": list(skip_types), "key": key, "version": str(version), "limit": int(limit)},
         )
