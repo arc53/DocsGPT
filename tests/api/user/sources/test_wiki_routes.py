@@ -1311,6 +1311,95 @@ class TestWikiRevisionNames:
         assert response.json["revisions"][0]["origin_documents"] == [origin]
 
 
+def _team_wiki_shared_with_dev(pg_conn):
+    """A team wiki of Ops (adam, eddie, vera) shared with Dev (dora, rita, eddie), edited by adam, eddie, the team
+    and rita (as a former Ops member): ``(source_id, ops_principal)``."""
+    from docsgpt.storage.db.repositories.sources import SourcesRepository
+    from docsgpt.storage.db.repositories.team_item_shares import TeamItemSharesRepository
+    from docsgpt.storage.db.repositories.wiki_pages import WikiEdit, WikiPagesRepository
+    from tests.workspaces.move_support import team
+
+    ops, ops_p = team(pg_conn)
+    dev, _ = team(pg_conn, owner="dora", name="Dev", members=(("rita", "team_viewer"), ("eddie", "team_member")))
+    sid = str(SourcesRepository(pg_conn).create("wiki", user_id=ops_p, type="wiki", config={"kind": "wiki"})["id"])
+    pages = WikiPagesRepository(pg_conn)
+    for actor, content in (("adam", "one"), ("eddie", "two"), (ops_p, "three"), ("rita", "four")):
+        pages.upsert(sid, "/a.md", content, title="A", edit=WikiEdit(actor=actor, channel="human"))
+    TeamItemSharesRepository(pg_conn).share(ops, dev, "source", sid, "adam")
+    return sid, ops_p
+
+
+def _personal_wiki_with_two_teams(pg_conn):
+    """olly's wiki: Acme (sam, viewer grant) and Builders (xena, editor grant) share it, and sam and xena share no
+    team. olly, sam and xena each edited /a.md; xena deleted /gone.md that sam wrote. Returns the source id."""
+    from docsgpt.storage.db.repositories.users import UsersRepository
+    from docsgpt.storage.db.repositories.wiki_pages import WikiEdit, WikiPagesRepository
+
+    users = UsersRepository(pg_conn)
+    for user in ("olly", "sam", "xena"):
+        users.upsert(user, email=f"{user}@example.com")
+    sid, _ = _wiki_with_page(pg_conn, "olly", "one")
+    _grant_team_access(pg_conn, "olly", "sam", sid, "viewer")
+    _grant_team_access(pg_conn, "olly", "xena", sid, "editor")
+    pages = WikiPagesRepository(pg_conn)
+    pages.upsert(sid, "/a.md", "two", edit=WikiEdit(actor="sam", channel="human"))
+    pages.upsert(sid, "/a.md", "three", edit=WikiEdit(actor="xena", channel="human"))
+    pages.upsert(sid, "/gone.md", "by sam", edit=WikiEdit(actor="sam", channel="human"))
+    pages.delete_by_path(sid, "/gone.md", edit=WikiEdit(actor="sam", channel="human"))
+    return sid
+
+
+class TestWikiRevisionNamesToReaders:
+    """A wiki's history names a person to its reader by the "Added by" rule (people_named_to)."""
+
+    def test_an_owning_team_member_sees_every_editor_named(self, app, pg_conn):
+        sid, ops_p = _team_wiki_shared_with_dev(pg_conn)
+        response, _ = _call(app, pg_conn, "vera", f"/api/sources/{sid}/wiki/revisions?path=/a.md")
+        assert response.status_code == 200
+        assert [(r["actor"], r["actor_name"]) for r in response.json["revisions"]] == [
+            ("rita", "rita@example.com"), (ops_p, "Team Ops"),
+            ("eddie", "eddie@example.com"), ("adam", "adam@example.com"),
+        ]
+
+    def test_a_receiving_team_member_sees_only_people_they_know(self, app, pg_conn):
+        sid, ops_p = _team_wiki_shared_with_dev(pg_conn)
+        response, _ = _call(app, pg_conn, "rita", f"/api/sources/{sid}/wiki/revisions?path=/a.md")
+        assert response.status_code == 200
+        revisions = response.json["revisions"]
+        assert [(r["actor"], r["actor_name"]) for r in revisions] == [
+            ("rita", "rita@example.com"), (ops_p, "Team Ops"),
+            ("eddie", "eddie@example.com"), (None, None),
+        ]
+
+        response, _ = _call(app, pg_conn, "rita", f"/api/sources/{sid}/wiki/revisions/{revisions[-1]['id']}")
+        assert response.status_code == 200
+        assert (response.json["revision"]["actor"], response.json["revision"]["actor_name"]) == (None, None)
+
+    def test_a_personal_sharee_sees_the_owner_and_themself_but_not_a_stranger(self, app, pg_conn):
+        sid = _personal_wiki_with_two_teams(pg_conn)
+        response, _ = _call(app, pg_conn, "sam", f"/api/sources/{sid}/wiki/revisions?path=/a.md")
+        assert response.status_code == 200
+        assert [(r["actor"], r["actor_name"]) for r in response.json["revisions"]] == [
+            (None, None), ("sam", "sam@example.com"), ("olly", "olly@example.com"),
+        ]
+
+        response, _ = _call(app, pg_conn, "olly", f"/api/sources/{sid}/wiki/revisions?path=/a.md")
+        assert [r["actor_name"] for r in response.json["revisions"]] == [
+            "xena@example.com", "sam@example.com", "olly@example.com",
+        ]
+
+    def test_the_deleted_listing_hides_a_stranger_too(self, app, pg_conn):
+        sid = _personal_wiki_with_two_teams(pg_conn)
+        response, _ = _call(app, pg_conn, "xena", f"/api/sources/{sid}/wiki/deleted")
+        assert response.status_code == 200
+        assert [(p["path"], p["actor"], p["actor_name"]) for p in response.json["pages"]] == [
+            ("/gone.md", None, None),
+        ]
+
+        response, _ = _call(app, pg_conn, "olly", f"/api/sources/{sid}/wiki/deleted")
+        assert [(p["actor"], p["actor_name"]) for p in response.json["pages"]] == [("sam", "sam@example.com")]
+
+
 class TestWikiDeletedPages:
     def test_lists_deleted_pages_newest_first_but_not_live_or_restored_ones(self, app, pg_conn):
         from docsgpt.storage.db.repositories.users import UsersRepository

@@ -28,6 +28,7 @@ from docsgpt.api.user.resource_access import (
     created_by_payload,
     creator_payloads,
     delete_settings,
+    people_named_to,
     ResourceAccess,
     payload_for,
     settings_many,
@@ -2030,30 +2031,60 @@ def _wiki_page_node(page, agents=None):
     }
 
 
-def _wiki_actor_names(conn, revisions: list[dict]) -> dict[str, str]:
-    """The names the app shows for the people behind ``revisions``: an email on file, a team's "Team <name>".
+def _wiki_owning_side(ra: ResourceAccess) -> bool:
+    """Whether the reader is on the wiki's owning side: its person-owner (or its team's principal), or a member of
+    the team that owns it, reached through that membership rather than a share with another team.
+
+    Args:
+        ra: The reader's access to the wiki.
+
+    Returns:
+        True for the owning side, False for a personal sharee or a member of a team the wiki was shared with.
+    """
+    return ra.access == "owner" or (ra.team_role is not None and ra.via_team_id is None)
+
+
+def _wiki_actor_names(
+    conn, revisions: list[dict], reader: str, doc: dict, ra: ResourceAccess
+) -> dict[str, Optional[str]]:
+    """The people behind ``revisions`` the reader may see, with the name the app shows for each.
+
+    The owning side (:func:`_wiki_owning_side`) sees everyone; anyone else only the people the "Added by" rule
+    names to them (:func:`people_named_to` with the wiki as the holder: themself, the wiki's owner and their
+    teammates). A team principal's "Team <name>" shows to every reader.
 
     Args:
         conn: Open connection.
         revisions: Revision rows (their ``actor``).
+        reader: The reader's user id.
+        doc: The wiki's source row (its ``user_id`` is the owner).
+        ra: The reader's access to the wiki.
 
     Returns:
-        ``{actor: name}`` for the actors with one; the rest are absent.
+        ``{actor: name}`` for each actor the reader may see, the name ``None`` when they have none (an email on
+        file, a team's "Team <name>"); an actor absent from it is one the reader may not see.
     """
     actors = {str(r["actor"]) for r in revisions if r.get("actor")}
     if not actors:
         return {}
     users = UsersRepository(conn)
-    return {**users.emails_for(actors), **users.principal_labels(actors)}
+    teams = users.principal_labels(actors)
+    shown = set(actors)
+    if not _wiki_owning_side(ra):
+        people = [(actor, None) for actor in sorted(actors - teams.keys())]
+        shown = {actor for actor, _ in people_named_to(conn, reader, doc, people)} | teams.keys()
+    emails = users.emails_for(shown - teams.keys())
+    return {actor: teams.get(actor) or emails.get(actor) for actor in shown}
 
 
-def _wiki_revision_node(revision: dict, names: dict | None = None) -> dict:
+def _wiki_revision_node(revision: dict, names: dict[str, Optional[str]]) -> dict:
     """A page revision as the API shows it: its text only when read on its own.
 
     Args:
         revision: The revision row.
-        names: ``_wiki_actor_names`` for the revisions shown; ``actor_name``
-            is ``None`` for an actor without one (the UI then says "Edited").
+        names: ``_wiki_actor_names`` for the revisions shown. ``actor_name``
+            is ``None`` for an actor without one (the UI then says "Edited");
+            an actor missing from it is shown as nobody, ``actor`` ``None`` too.
 
     Returns:
         The node.
@@ -2065,7 +2096,10 @@ def _wiki_revision_node(revision: dict, names: dict | None = None) -> dict:
             "conversation_id", "message_id", "restored_from",
         )
     }
-    node["actor_name"] = (names or {}).get(str(revision.get("actor"))) if revision.get("actor") else None
+    actor = str(node["actor"]) if node["actor"] else None
+    if actor is not None and actor not in names:
+        node["actor"] = None
+    node["actor_name"] = names.get(actor) if actor is not None else None
     node["agent"] = (
         {"id": revision["agent_id"], "name": revision.get("agent_name")} if revision.get("agent_id") else None
     )
@@ -2427,7 +2461,7 @@ class WikiRevisions(Resource):
         try:
             with db_readonly() as conn:
                 try:
-                    doc, _ra = load_source(conn, source_id, user, "use")
+                    doc, ra = load_source(conn, source_id, user, "use")
                 except AccessDenied as err:
                     return denied_response(err)
                 revisions_repo = WikiPageRevisionsRepository(conn)
@@ -2438,7 +2472,7 @@ class WikiRevisions(Resource):
                     ]
                 else:
                     revisions = revisions_repo.list_for_path(str(doc["id"]), path, content=False)
-                names = _wiki_actor_names(conn, revisions)
+                names = _wiki_actor_names(conn, revisions, user, doc, ra)
         except Exception as err:
             current_app.logger.error(f"Error listing wiki revisions for {source_id}: {err}", exc_info=True)
             return make_response(jsonify({"success": False}), 400)
@@ -2475,7 +2509,7 @@ class WikiDeletedPages(Resource):
         try:
             with db_readonly() as conn:
                 try:
-                    doc, _ra = load_source(conn, source_id, user, "use")
+                    doc, ra = load_source(conn, source_id, user, "use")
                 except AccessDenied as err:
                     return denied_response(err)
                 # One past the page says whether another follows.
@@ -2484,7 +2518,7 @@ class WikiDeletedPages(Resource):
                 )
                 has_more = len(tombstones) > limit
                 tombstones = tombstones[:limit]
-                names = _wiki_actor_names(conn, tombstones)
+                names = _wiki_actor_names(conn, tombstones, user, doc, ra)
         except Exception as err:
             current_app.logger.error(f"Error listing deleted wiki pages for {source_id}: {err}", exc_info=True)
             return make_response(jsonify({"success": False}), 400)
@@ -2509,11 +2543,11 @@ class WikiRevision(Resource):
         try:
             with db_readonly() as conn:
                 try:
-                    doc, _ra = load_source(conn, source_id, user, "use")
+                    doc, ra = load_source(conn, source_id, user, "use")
                 except AccessDenied as err:
                     return denied_response(err)
                 revision = WikiPageRevisionsRepository(conn).get(str(doc["id"]), revision_id)
-                names = _wiki_actor_names(conn, [revision]) if revision else {}
+                names = _wiki_actor_names(conn, [revision], user, doc, ra) if revision else {}
         except Exception as err:
             current_app.logger.error(f"Error reading wiki revision for {source_id}: {err}", exc_info=True)
             return make_response(jsonify({"success": False}), 400)

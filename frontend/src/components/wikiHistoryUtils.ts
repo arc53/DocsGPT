@@ -9,9 +9,12 @@ export interface WikiRevisionNode {
   version: number;
   action: 'create' | 'edit' | 'rename' | 'delete' | 'restore';
   title?: string | null;
-  /** The person (a user id); none for a widget or API-key edit. */
+  /**
+   * The person (a user id); none for a widget or API-key edit, and none for
+   * someone the reader doesn't know (a shared wiki's other editors).
+   */
   actor?: string | null;
-  /** The name the app shows for `actor` (their email), when it has one. */
+  /** The name the app shows for `actor` (their email), when it has one; none when `actor` is. */
   actor_name?: string | null;
   /** `human`, `agent`, `widget`, `api_key` or `conversion`; none on a revision the upgrade seeded. */
   channel?: string | null;

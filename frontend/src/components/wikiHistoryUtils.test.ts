@@ -73,6 +73,16 @@ describe('revisionLabel', () => {
     );
   });
 
+  it('names nobody for a person the reader is not shown', () => {
+    const hidden = { channel: 'human', actor: null, actor_name: null };
+    expect(revisionLabel(revision(hidden), [], 'u1', t)).toBe(
+      'history.action.edited',
+    );
+    expect(
+      revisionLabel(revision({ action: 'delete', ...hidden }), [], 'u1', t),
+    ).toBe('history.action.deleted');
+  });
+
   it('labels a conversion as one', () => {
     expect(
       revisionLabel(
