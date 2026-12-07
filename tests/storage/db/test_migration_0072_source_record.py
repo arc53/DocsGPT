@@ -9,6 +9,7 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import text
 
+from docsgpt.storage.db.models import metadata
 from docsgpt.storage.db.source_config import SourceConfig
 
 _OLD = "2020-01-01T00:00:00+00:00"
@@ -127,6 +128,27 @@ def test_upgrade_keeps_a_retriever_only_the_column_held(pg_conn):
         # Moving a value is no change anyone made.
         dates = pg_conn.execute(text("SELECT DISTINCT to_char(updated_at, 'YYYY') FROM sources")).scalars().all()
         assert dates == ["2020"]
+
+
+def _app_metadata_key_collation(conn) -> str:
+    return conn.execute(text(
+        "SELECT c.collname FROM pg_attribute a JOIN pg_collation c ON c.oid = a.attcollation "
+        "WHERE a.attrelid = 'app_metadata'::regclass AND a.attname = 'key'"
+    )).scalar()
+
+
+def test_app_metadata_keys_compare_bytes_so_the_libc_marker_is_found_on_any_libc(pg_conn):
+    """The libc marker is read through ``app_metadata_pkey`` before any index is rebuilt: its order is libc-free."""
+    assert _app_metadata_key_collation(pg_conn) == "C"
+    assert metadata.tables["app_metadata"].c.key.type.collation == "C"
+    with _migration(pg_conn) as migration:
+        migration.downgrade()
+        migration.downgrade()
+        assert _app_metadata_key_collation(pg_conn) == "default"
+
+        migration.upgrade()
+        migration.upgrade()
+        assert _app_metadata_key_collation(pg_conn) == "C"
 
 
 def test_operational_writes_keep_updated_at_and_real_changes_move_it(pg_conn):

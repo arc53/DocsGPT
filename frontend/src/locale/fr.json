@@ -5582,6 +5582,7 @@
           "widget": "{{name}} (widget)",
           "you": "vous"
         },
+        "tooLarge": "Cette page est trop volumineuse pour être enregistrée. Une page peut contenir jusqu’à 1 Mo de texte — scindez-la en pages plus petites.",
         "view": "Afficher le wiki"
       }
     },

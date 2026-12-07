@@ -388,6 +388,7 @@ function Configure-VectorStore {
         }
         "3" {
             Write-EnvValue VECTOR_STORE "qdrant"
+            Remove-EnvKeys @("QDRANT_URL", "QDRANT_API_KEY", "QDRANT_COLLECTION_NAME")
             $qdrant_url = Read-Host "Enter Qdrant URL (e.g. http://localhost:6333)"
             if ($qdrant_url) { Write-EnvValue QDRANT_URL "$qdrant_url" }
             $qdrant_key = Read-Host "Enter Qdrant API key (leave empty if none)"
@@ -399,6 +400,7 @@ function Configure-VectorStore {
         }
         "4" {
             Write-EnvValue VECTOR_STORE "milvus"
+            Remove-EnvKeys @("MILVUS_URI", "MILVUS_TOKEN", "MILVUS_COLLECTION_NAME")
             $milvus_uri = Read-Host "Enter Milvus URI (default: ./milvus_local.db)"
             if ([string]::IsNullOrEmpty($milvus_uri)) { $milvus_uri = "./milvus_local.db" }
             Write-EnvValue MILVUS_URI "$milvus_uri"
@@ -412,6 +414,7 @@ function Configure-VectorStore {
         }
         "5" {
             Write-EnvValue VECTOR_STORE "elasticsearch"
+            Remove-EnvKeys @("ELASTIC_URL", "ELASTIC_CLOUD_ID", "ELASTIC_USERNAME", "ELASTIC_PASSWORD", "ELASTIC_INDEX")
             $elastic_url = Read-Host "Enter Elasticsearch URL (e.g. http://localhost:9200)"
             if ($elastic_url) { Write-EnvValue ELASTIC_URL "$elastic_url" }
             $elastic_cloud_id = Read-Host "Enter Elasticsearch Cloud ID (leave empty if using URL)"
@@ -428,6 +431,7 @@ function Configure-VectorStore {
         }
         "6" {
             Write-EnvValue VECTOR_STORE "mongodb"
+            Remove-EnvKeys @("MONGO_URI")
             $mongo_uri = Read-Host "Enter MongoDB Atlas connection string (mongodb+srv://...)"
             if ($mongo_uri) { Write-EnvValue MONGO_URI "$mongo_uri" }
             Use-StoreExtra "mongodb"
@@ -460,10 +464,24 @@ function Use-StoreExtra {
     }
 }
 
+# The store's settings a rerun carries over from the .env it overwrites, as they were written there:
+# without its address and credentials the store would look empty, and without EXTRAS a locally
+# built image would lack its client. Only keys that .env held come back; the last one of a key wins.
+function Keep-StoreSettings {
+    foreach ($line in $script:PREVIOUS_STORE_SETTINGS) {
+        $key = $line.Substring(0, $line.IndexOf("="))
+        $content = if (Test-Path $ENV_FILE) { Get-Content $ENV_FILE -Raw } else { "" }
+        if ($content -cmatch "(?m)^$key=") { continue }
+        $last = $script:PREVIOUS_STORE_SETTINGS | Where-Object { $_.StartsWith("$key=") } | Select-Object -Last 1
+        Write-EnvRaw $key $last.Substring($key.Length + 1)
+    }
+}
+
 # The vector store. A rerun keeps the one in the .env it overwrites, since the sources are in it,
 # and an earlier .env without VECTOR_STORE keeps FAISS, the default when unset. A new install gets
 # pgvector, which the bundled Postgres image carries.
 function Ensure-VectorStore {
+    Keep-StoreSettings
     $content = if (Test-Path $ENV_FILE) { Get-Content $ENV_FILE -Raw } else { "" }
     if ($content -match "(?m)^VECTOR_STORE=") { return }
     if (-not [string]::IsNullOrEmpty($script:PREVIOUS_VECTOR_STORE)) {
@@ -1376,6 +1394,7 @@ $script:PREVIOUS_JWT_SECRET_KEY = ""
 $script:PREVIOUS_INTERNAL_KEY = ""
 $script:PREVIOUS_API_URL = ""
 $script:PREVIOUS_VECTOR_STORE = ""
+$script:PREVIOUS_STORE_SETTINGS = @()
 $script:HAD_ENV_FILE = $false
 if ((Test-Path $ENV_FILE) -and ((Get-Item $ENV_FILE).Length -gt 0)) {
     $script:HAD_ENV_FILE = $true
@@ -1389,6 +1408,9 @@ if ((Test-Path $ENV_FILE) -and ((Get-Item $ENV_FILE).Length -gt 0)) {
     $script:PREVIOUS_API_URL = ConvertFrom-EnvValue (Get-PreviousEnvValue "API_URL")
     # Kept: the sources are in that store.
     $script:PREVIOUS_VECTOR_STORE = Get-PreviousEnvValue "VECTOR_STORE"
+    $script:PREVIOUS_STORE_SETTINGS = @(Get-Content $ENV_FILE | Where-Object {
+        $_ -cmatch '^(QDRANT_[A-Z0-9_]+|PGVECTOR_[A-Z0-9_]+|MILVUS_[A-Z0-9_]+|ELASTIC_[A-Z0-9_]+|MONGO_URI|EXTRAS)='
+    })
     Write-Host ""
     Write-ColorText "Warning: An existing .env file was found with the following settings:" -ForegroundColor "Yellow" -Bold
     $envLines = Get-Content $ENV_FILE
@@ -1397,7 +1419,7 @@ if ((Test-Path $ENV_FILE) -and ((Get-Item $ENV_FILE).Length -gt 0)) {
         Write-Host "  ... and $($envLines.Count - 3) more lines"
     }
     Write-Host ""
-    Write-ColorText "Its INTERNAL_KEY, JWT_SECRET_KEY, ENCRYPTION_SECRET_KEY (with any ENCRYPTION_SECRET_KEY_PREVIOUS) and VECTOR_STORE are kept." -ForegroundColor "White"
+    Write-ColorText "Its INTERNAL_KEY, JWT_SECRET_KEY, ENCRYPTION_SECRET_KEY (with any ENCRYPTION_SECRET_KEY_PREVIOUS), VECTOR_STORE with its connection settings, and EXTRAS are kept." -ForegroundColor "White"
     $confirm_overwrite = Read-Host "Running setup will overwrite this file. Continue? (y/N)"
     if ($confirm_overwrite -ne "y" -and $confirm_overwrite -ne "Y") {
         Write-ColorText "Setup cancelled. Your .env file was not modified." -ForegroundColor "Green"

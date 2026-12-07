@@ -521,6 +521,33 @@ class TestConvertMoveAgents:
         assert resp.status_code == 200
         assert delay.call_args.kwargs["move_agents"] is False
 
+    def test_source_restricted_token_may_not_copy_a_source(self, app, pg_conn):
+        # The copy is a new source outside the token's allowlist, which POST /api/sources/wiki refuses too.
+        sid = _shared_source(pg_conn, directory_structure=self.TREE)
+        token = {"sub": OWNER, "auth_method": "pat", "scopes": ["sources:write"], "resource_filter": {"sources": [sid]}}
+        resp, delay = self._convert(app, pg_conn, sid, token, {})
+        assert resp.status_code == 403
+        assert resp.json["success"] is False and resp.json["message"]
+        delay.assert_not_called()
+
+    def test_source_restricted_token_may_enable_a_blank_source_in_place(self, app, pg_conn):
+        sid = _shared_source(pg_conn)
+        token = {"sub": OWNER, "auth_method": "pat", "scopes": ["sources:write"], "resource_filter": {"sources": [sid]}}
+        resp, delay = self._convert(app, pg_conn, sid, token, {})
+        assert resp.status_code == 200
+        assert resp.json["enabled"] is True
+        delay.assert_not_called()
+
+    def test_token_restricted_on_another_family_may_copy_a_source(self, app, pg_conn):
+        sid = _shared_source(pg_conn, directory_structure=self.TREE)
+        token = {
+            "sub": OWNER, "auth_method": "pat", "scopes": ["sources:write"],
+            "resource_filter": {"prompts": ["00000000-0000-0000-0000-000000000001"]},
+        }
+        resp, delay = self._convert(app, pg_conn, sid, token, {})
+        assert resp.status_code == 200
+        assert delay.called
+
 
 # ---------------------------------------------------------------------------
 # Chunks

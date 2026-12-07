@@ -587,34 +587,97 @@ class TestAWikiEmbeddedWithAnotherModel:
         assert {page["embed_status"] for page in repo.list_for_source(source_id)} == {"embedded"}
         assert self._model(pg_conn, source_id) == settings.EMBEDDINGS_NAME
 
-    def test_a_page_that_fails_leaves_the_old_model_stamped_and_fails_the_task(self, pg_conn, task_self, wiki):
-        """The failed page lost its old chunks: the task fails, so a retry rebuilds the wiki again."""
-        from docsgpt.core.settings import settings
+    @pytest.fixture
+    def queued(self, monkeypatch):
+        from docsgpt.api.user import tasks
 
-        source_id, repo, store = wiki
+        delay = MagicMock(name="reembed_wiki_page.delay")
+        monkeypatch.setattr(tasks.reembed_wiki_page, "delay", delay)
+        return delay
 
+    @staticmethod
+    def _fail_adding(store, page_source):
         def _add(texts, metadatas):
-            if metadatas[0]["source"] == "b.md":
+            if metadatas[0]["source"] == page_source:
                 raise RuntimeError("embed boom")
 
         store.add_chunks.side_effect = _add
 
+    def test_a_page_that_fails_stays_failed_is_queued_and_the_model_is_stamped(
+        self, pg_conn, task_self, wiki, queued,
+    ):
+        """B11a: the failed page lost its old chunks, so the wiki holds only the new model's vectors."""
+        from docsgpt.core.settings import settings
+        from docsgpt.storage.db.repositories.wiki_pages import wiki_reembed_key
+
+        source_id, repo, store = wiki
+        self._fail_adding(store, "b.md")
+
+        result = worker.reembed_wiki_page_worker(task_self, source_id, "/a.md", "h", "alice")
+
+        assert result["status"] == "embedded"
+        assert result["failed_pages"] == ["/b.md"]
+        statuses = {page["path"]: page["embed_status"] for page in repo.list_for_source(source_id)}
+        assert statuses == {"/a.md": "embedded", "/b.md": "failed", "/c.md": "embedded"}
+        assert self._model(pg_conn, source_id) == settings.EMBEDDINGS_NAME
+        page_b = repo.get_by_path(source_id, "/b.md")
+        queued.assert_called_once_with(
+            source_id, "/b.md", page_b["content_hash"], user="alice",
+            idempotency_key=f"{wiki_reembed_key(page_b)}:rebuild:{settings.EMBEDDINGS_NAME}",
+        )
+
+    def test_the_queued_page_re_embeds_alone(self, pg_conn, task_self, wiki, queued):
+        source_id, repo, store = wiki
+        self._fail_adding(store, "b.md")
+        worker.reembed_wiki_page_worker(task_self, source_id, "/a.md", "h", "alice")
+        store.add_chunks.reset_mock(side_effect=True)
+
+        worker.reembed_wiki_page_worker(task_self, source_id, "/b.md", "h", "alice")
+
+        assert [call.args[1][0]["source"] for call in store.add_chunks.call_args_list] == ["b.md"]
+        assert {page["embed_status"] for page in repo.list_for_source(source_id)} == {"embedded"}
+        assert queued.call_count == 1
+
+    def test_a_queued_page_that_fails_again_ends_failed_and_queues_nothing(self, pg_conn, task_self, wiki, queued):
+        """The page's task fails, so only its own retries run: the wiki is not rebuilt and nothing more is queued."""
+        source_id, repo, store = wiki
+        self._fail_adding(store, "b.md")
+        worker.reembed_wiki_page_worker(task_self, source_id, "/a.md", "h", "alice")
+        store.add_chunks.reset_mock()
+
+        with pytest.raises(RuntimeError, match="embed boom"):
+            worker.reembed_wiki_page_worker(task_self, source_id, "/b.md", "h", "alice")
+
+        assert store.add_chunks.call_count == 1
+        assert repo.get_by_path(source_id, "/b.md")["embed_status"] == "failed"
+        assert queued.call_count == 1
+
+    def test_a_page_whose_old_chunks_stay_keeps_the_old_model_and_fails_the_task(
+        self, pg_conn, task_self, wiki, queued,
+    ):
+        """The old model's chunks of that page are still searchable, so the wiki can't name the new model yet."""
+        from docsgpt.core.settings import settings
+
+        source_id, repo, store = wiki
+        store.chunk_ids_by_source_paths.side_effect = lambda paths: ["9"] if "b.md" in paths else []
+        store.delete_chunks.return_value = 0
+
         with pytest.raises(RuntimeError, match="1 page"):
             worker.reembed_wiki_page_worker(task_self, source_id, "/a.md", "h", "alice")
 
-        statuses = {page["path"]: page["embed_status"] for page in repo.list_for_source(source_id)}
-        assert statuses == {"/a.md": "embedded", "/b.md": "failed", "/c.md": "embedded"}
+        assert repo.get_by_path(source_id, "/b.md")["embed_status"] == "failed"
         assert self._model(pg_conn, source_id) == "old-model"
+        queued.assert_not_called()
 
         # The retry finds the old model still stamped and rebuilds every page.
-        store.add_chunks.side_effect = None
+        store.chunk_ids_by_source_paths.side_effect = None
         result = worker.reembed_wiki_page_worker(task_self, source_id, "/a.md", "h", "alice")
 
         assert result["status"] == "embedded"
         assert {page["embed_status"] for page in repo.list_for_source(source_id)} == {"embedded"}
         assert self._model(pg_conn, source_id) == settings.EMBEDDINGS_NAME
 
-    def test_a_page_that_fails_in_the_rebuild_loses_its_catalog_row(self, pg_conn, task_self, wiki):
+    def test_a_page_that_fails_in_the_rebuild_loses_its_catalog_row(self, pg_conn, task_self, wiki, queued):
         """Its old chunks were purged before its new ones failed: its row goes too; the others keep theirs."""
         from docsgpt.storage.db.document_identity import DocumentRecord, wiki_page_key
         from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
@@ -625,16 +688,13 @@ class TestAWikiEmbeddedWithAnotherModel:
             DocumentRecord(doc_key=wiki_page_key(pages[path]["id"]), path=path.lstrip("/"))
             for path in ("/b.md", "/c.md")
         ])
+        self._fail_adding(store, "b.md")
 
-        def _add(texts, metadatas):
-            if metadatas[0]["source"] == "b.md":
-                raise RuntimeError("embed boom")
+        # The page lost its old chunks, so it is queued on its own rather than failing the task.
+        result = worker.reembed_wiki_page_worker(task_self, source_id, "/a.md", "h", "alice")
 
-        store.add_chunks.side_effect = _add
-
-        with pytest.raises(RuntimeError, match="1 page"):
-            worker.reembed_wiki_page_worker(task_self, source_id, "/a.md", "h", "alice")
-
+        assert result["failed_pages"] == ["/b.md"]
+        assert queued.call_count == 1
         paths = {row["path"] for row in SourceDocumentsRepository(pg_conn).list_for_source(source_id)}
         assert paths == {"a.md", "c.md"}
 

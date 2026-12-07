@@ -971,6 +971,24 @@ class SourcesRepository:
         )
         return result.rowcount > 0
 
+    def wiki_copies_awaiting_agents(self, source_id: str) -> list[tuple[str, str]]:
+        """The wiki copies whose agent move (``agents_move_pending``) still waits on this source.
+
+        Args:
+            source_id: The original source's UUID.
+
+        Returns:
+            ``(copy id, copy owner)`` pairs, any owner's.
+        """
+        rows = self._conn.execute(
+            text(
+                "SELECT id::text, user_id FROM sources "
+                "WHERE metadata -> 'agents_move_pending' ->> 'from' = :sid ORDER BY id"
+            ),
+            {"sid": str(source_id)},
+        ).fetchall()
+        return [(row[0], row[1]) for row in rows]
+
     def set_wiki_outside_edits(self, source_id: str, user_id: str, allowed: bool) -> bool:
         """Record whether API-key and widget runs may edit this wiki.
 

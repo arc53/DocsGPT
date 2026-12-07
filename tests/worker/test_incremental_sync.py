@@ -2697,6 +2697,29 @@ class TestIncrementalSafety:
 
         assert harness.loader.full_downloads == 1
 
+    def test_no_recorded_model_reads_as_the_legacy_model(self, monkeypatch):
+        """A row without a model pre-dates the column, so the legacy model (mpnet) built it."""
+        monkeypatch.setattr(worker.settings, "EMBEDDINGS_NAME", "ibm-granite/granite-embedding-311m-multilingual-r2")
+        assert not worker._can_edit_index_in_place({"model": None})
+
+        monkeypatch.setattr(worker.settings, "EMBEDDINGS_NAME", "huggingface_sentence-transformers/all-mpnet-base-v2")
+        assert worker._can_edit_index_in_place({"model": None})
+
+    def test_an_alias_of_the_configured_model_edits_in_place(self, monkeypatch):
+        monkeypatch.setattr(worker.settings, "EMBEDDINGS_NAME", "huggingface_sentence-transformers/all-mpnet-base-v2")
+        assert worker._can_edit_index_in_place({"model": "all-mpnet-base-v2"})
+        assert not worker._can_edit_index_in_place({"model": "granite-311m"})
+
+    def test_a_connector_source_without_a_model_rebuilds_on_another_install_model(self, harness, monkeypatch):
+        harness.sync()
+        SourcesRepository(harness.pg).update(harness.source_id, "dave", {"model": None})
+        monkeypatch.setattr(worker.settings, "EMBEDDINGS_NAME", "new-model")
+        harness.reset()
+
+        harness.sync()
+
+        assert harness.loader.full_downloads == 1
+
     def test_a_permanent_failure_is_tried_again_once_the_parse_settings_change(self, harness, monkeypatch):
         harness.parser.broken["doc3.md"] = "permanent"
         harness.sync()
@@ -3239,6 +3262,43 @@ class TestRemoteIncrementalSync:
 
         assert remote.sync()["files_removed"] == 4
         assert remote.store.by_source() == {}
+
+    def test_a_complete_listing_of_nothing_removes_every_file(self, remote):
+        # GitHub and S3 report no file as gone: a listing they read whole is the proof.
+        remote.sync()
+        remote.sync()
+        remote.loader.listing_complete = True
+        remote.loader.pages.clear()
+
+        result = remote.sync()
+
+        assert (result["files_removed"], result.get("files_failed")) == (4, None)
+        assert remote.store.by_source() == {}
+
+    @staticmethod
+    def _two_file_tree() -> Dict[str, Any]:
+        return {"guide": {
+            "a.md": {"type": "md", "size_bytes": 1}, "b.md": {"type": "md", "size_bytes": 1},
+        }}
+
+    def test_a_rebuild_from_a_load_of_nothing_keeps_every_file(self):
+        out = worker._kept_on_rebuild(FakeRemoteLoader({}), self._two_file_tree(), [])
+
+        assert set(out) == {"guide/a.md", "guide/b.md"}
+
+    def test_a_rebuild_from_a_complete_listing_of_nothing_keeps_no_file(self):
+        # The full rebuild takes the same proof as a file-by-file sync: a listing read whole.
+        loader = FakeRemoteLoader({})
+        loader.listing_complete = True
+
+        assert worker._kept_on_rebuild(loader, self._two_file_tree(), []) == {}
+
+    def test_a_rebuild_from_a_complete_listing_still_keeps_a_file_whose_fetch_failed(self):
+        loader = FakeRemoteLoader({})
+        loader.listing_complete = True
+        loader.fetch_failed = {"guide/a.md": "503 Server Error"}
+
+        assert worker._kept_on_rebuild(loader, self._two_file_tree(), []) == {"guide/a.md": "503 Server Error"}
 
     def test_a_pending_page_whose_fetch_fails_keeps_its_chunks_and_no_hash(self, remote):
         remote.sync()

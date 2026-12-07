@@ -1,7 +1,20 @@
 import logging
 import time
 import uuid
-from typing import Any, Callable, Dict, FrozenSet, Iterable, Iterator, List, Optional, Sequence, Tuple
+from typing import (
+    Any,
+    Callable,
+    ClassVar,
+    Dict,
+    FrozenSet,
+    Iterable,
+    Iterator,
+    List,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+)
 
 from docsgpt.core.settings import settings
 from docsgpt.retriever.labels import chunk_key
@@ -28,6 +41,73 @@ PROMOTE_DELETE_BACKOFF = 0.5
 
 #: Most source ids one count of chunks by source returns.
 _FACET_LIMIT = 1_000_000
+
+#: The first Qdrant server with the facet API, which counting chunks by source uses.
+FACET_MIN_VERSION = (1, 12)
+
+
+class QdrantServerTooOld(RuntimeError):
+    """The Qdrant server lacks an API an operation needs (facet counts need 1.12 or later)."""
+
+
+def _missing_endpoint(err: Exception) -> Optional[str]:
+    """How the server said it lacks an endpoint (REST 404, gRPC ``UNIMPLEMENTED``), or None for any other error."""
+    from qdrant_client.http.exceptions import UnexpectedResponse
+
+    if isinstance(err, UnexpectedResponse):
+        return "404" if err.status_code == 404 else None
+    code = getattr(err, "code", None)
+    if callable(code):  # grpc.RpcError
+        try:
+            name = getattr(code(), "name", None)
+        except Exception:
+            return None
+        return "UNIMPLEMENTED" if name == "UNIMPLEMENTED" else None
+    return None
+
+
+def _server_version(client: Any) -> Optional[str]:
+    """The Qdrant server's version string, or None when it can't be read."""
+    try:
+        return str(client.info().version)
+    except Exception:
+        return None
+
+
+def _version_tuple(version: str) -> Optional[Tuple[int, int]]:
+    """``(major, minor)`` of a version string such as ``1.11.2``, or None when it doesn't parse."""
+    parts = version.lstrip("v").split(".")
+    try:
+        return int(parts[0]), int(parts[1])
+    except (IndexError, ValueError):
+        return None
+
+
+def _facet_unsupported(client: Any, err: Exception) -> Optional[QdrantServerTooOld]:
+    """The error to raise when ``err`` means the server is older than the facet API, else None.
+
+    Only a missing endpoint counts (REST 404, gRPC ``UNIMPLEMENTED``), and only
+    when the server reports a version below 1.12: a 404 from a newer server (a
+    collection deleted meanwhile) stays as it is. When the version can't be
+    read the two can't be told apart, and the message says so.
+    """
+    answer = _missing_endpoint(err)
+    if answer is None:
+        return None
+    version = _server_version(client)
+    parsed = _version_tuple(version) if version else None
+    minimum = ".".join(map(str, FACET_MIN_VERSION))
+    if parsed is not None and parsed >= FACET_MIN_VERSION:
+        return None
+    if parsed is None:
+        return QdrantServerTooOld(
+            f"Qdrant answered the facet request with {answer} and its version could not be read; counting "
+            f"chunks by source needs Qdrant server {minimum} or later, so an older server is the likely cause"
+        )
+    return QdrantServerTooOld(
+        f"Qdrant server {version} has no facet API, which counting chunks by source needs: "
+        f"upgrade Qdrant to {minimum} or later"
+    )
 
 
 def _vector_size(client: Any, collection: str) -> Optional[int]:
@@ -76,6 +156,21 @@ class QdrantStore(BaseVectorStore):
             return cls._capabilities | {"score_threshold"}
         return cls._capabilities
 
+    #: ``(server, collection)`` pairs whose payload indexes this process has
+    #: ensured (``_ensure_collection``); the server is what ``_target`` names.
+    _indexed: ClassVar[Set[Tuple[Any, ...]]] = set()
+
+    @classmethod
+    def forget_ensured_indexes(cls) -> None:
+        """Forget which collections have their payload indexes, so the next store ensures them again (tests)."""
+        cls._indexed.clear()
+
+    @staticmethod
+    def _target() -> Tuple[Any, ...]:
+        """The configured server: the ``QdrantClient`` arguments that say which Qdrant it talks to."""
+        kwargs = QdrantStore._client_kwargs()
+        return tuple(kwargs.get(key) for key in ("location", "url", "host", "port", "path", "prefix"))
+
     @classmethod
     def _new_client(cls) -> Any:
         """A client for the configured Qdrant (``_client_kwargs``)."""
@@ -89,13 +184,22 @@ class QdrantStore(BaseVectorStore):
 
         Returns:
             ``{source_id: point count}``; empty when the collection doesn't exist yet.
+
+        Raises:
+            QdrantServerTooOld: The server is older than 1.12 and has no facet API.
         """
         client = cls._new_client()
         try:
             collection = settings.QDRANT_COLLECTION_NAME
             if not client.collection_exists(collection):
                 return {}
-            hits = client.facet(collection, key="metadata.source_id", limit=_FACET_LIMIT, exact=True).hits
+            try:
+                hits = client.facet(collection, key="metadata.source_id", limit=_FACET_LIMIT, exact=True).hits
+            except Exception as err:
+                too_old = _facet_unsupported(client, err)
+                if too_old is None:
+                    raise
+                raise too_old from err
             return {str(hit.value): int(hit.count) for hit in hits}
         finally:
             client.close()
@@ -180,12 +284,18 @@ class QdrantStore(BaseVectorStore):
         return dimension
 
     def _ensure_collection(self) -> None:
-        """Create the collection and its payload indexes (source id, chunk key, document id) if missing.
+        """Create the collection if missing, and its payload indexes once per process.
 
-        Adding an index to a live collection is safe, but on a large one
-        Qdrant takes a while to build it; reads work meanwhile.
+        The payload indexes are on the source id, the chunk key and the
+        document id. A store is built per query and per source, so the indexes are asked
+        for once per server and collection (``_indexed``), and again right
+        after this store creates the collection. Each index is asked for on
+        its own, so one failing doesn't skip the other; a failure is retried
+        by the next store. Adding an index to a live collection is safe, but
+        on a large one Qdrant takes a while to build it; reads work meanwhile.
         """
         models = self._models
+        created = False
         try:
             if not self._client.collection_exists(self._collection):
                 self._client.create_collection(
@@ -195,16 +305,29 @@ class QdrantStore(BaseVectorStore):
                         distance=models.Distance[settings.QDRANT_DISTANCE_FUNC.upper()],
                     ),
                 )
-            for field in ("metadata.source_id", CHUNK_KEY_FIELD, DOC_ID_FIELD):
+                created = True
+        except Exception as e:
+            # A concurrent worker may have created it first.
+            if "already exists" not in str(e).lower():
+                logging.warning("Qdrant collection setup: %s", e)
+                return
+        key = (self._target(), self._collection)
+        if not created and key in QdrantStore._indexed:
+            return
+        ensured = True
+        for field in ("metadata.source_id", CHUNK_KEY_FIELD, DOC_ID_FIELD):
+            try:
                 self._client.create_payload_index(
                     collection_name=self._collection,
                     field_name=field,
                     field_schema=models.PayloadSchemaType.KEYWORD,
                 )
-        except Exception as e:
-            # A concurrent worker may have created either object first.
-            if "already exists" not in str(e).lower():
-                logging.warning("Qdrant collection setup: %s", e)
+            except Exception as e:
+                if "already exists" not in str(e).lower():
+                    ensured = False
+                    logging.warning("Qdrant payload index on %s: %s", field, e)
+        if ensured:
+            QdrantStore._indexed.add(key)
 
     def _payload(self, text: str, metadata: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         """A point's payload: the text, its chunk key, and the metadata stamped with this source's id."""
@@ -335,6 +458,14 @@ class QdrantStore(BaseVectorStore):
         beside the new ones until it succeeds. A promote that still fails
         leaves both sets; the next one deletes every point it didn't move in.
 
+        The delete waits for Qdrant to report the move completed and for every
+        staged point to be found under this source's id. A move it can't
+        confirm (``wait_timeout``, ``acknowledged``, fewer points moved) raises
+        before anything is deleted: the old points stay searchable, the
+        staged ones stay where the move left them, and the next promote
+        replaces both. That is not ``StagedIndexIncomplete``, whose caller
+        drops the staged points while a late move may still apply.
+
         Args:
             staging_id: The id the rebuild embedded under.
             expected: How many points the rebuild embedded; a staging id
@@ -348,6 +479,7 @@ class QdrantStore(BaseVectorStore):
         Raises:
             StagedIndexIncomplete: The staging id holds another number of points than ``expected``.
             ValueError: ``staging_id`` is this source's own id, or ``in_swap`` was given.
+            RuntimeError: Qdrant didn't confirm the move; nothing was deleted.
             Exception: The delete kept failing; both sets stay.
         """
         staging_id = str(staging_id)
@@ -358,14 +490,13 @@ class QdrantStore(BaseVectorStore):
             raise ValueError("Qdrant cannot run writes inside its swap")
         models = self._models
         staged = self._source_filter(staging_id)
-        if expected is not None:
-            held = int(self._client.count(self._collection, count_filter=staged, exact=True).count)
-            if held != int(expected):
-                raise StagedIndexIncomplete(
-                    f"staged index {staging_id} holds {held} of {expected} chunks; the live one is kept"
-                )
+        held = int(self._client.count(self._collection, count_filter=staged, exact=True).count)
+        if expected is not None and held != int(expected):
+            raise StagedIndexIncomplete(
+                f"staged index {staging_id} holds {held} of {expected} chunks; the live one is kept"
+            )
         token = uuid.uuid4().hex
-        self._client.batch_update_points(
+        results = self._client.batch_update_points(
             collection_name=self._collection,
             update_operations=[
                 models.SetPayloadOperation(set_payload=models.SetPayload(payload={REBUILD_FIELD: token}, filter=staged)),
@@ -377,7 +508,17 @@ class QdrantStore(BaseVectorStore):
                     )
                 ),
             ],
+            wait=True,
         )
+        unfinished = [
+            str(getattr(result, "status", None)) for result in results or []
+            if getattr(result, "status", None) != models.UpdateStatus.COMPLETED
+        ]
+        if unfinished or not results:
+            raise RuntimeError(
+                f"Qdrant reported moving the staged index {staging_id} in as {', '.join(unfinished) or 'nothing'}, "
+                f"not completed; source {self._source_id} keeps its old points"
+            )
         moved = int(
             self._client.count(
                 self._collection,
@@ -385,6 +526,11 @@ class QdrantStore(BaseVectorStore):
                 exact=True,
             ).count
         )
+        if moved != held:
+            raise RuntimeError(
+                f"Qdrant moved {moved} of {held} points of the staged index {staging_id} in; "
+                f"source {self._source_id} keeps its old points"
+            )
         replaced = models.FilterSelector(
             filter=self._source_filter(self._source_id, must_not=[self._field_is(REBUILD_FIELD, token)]),
         )

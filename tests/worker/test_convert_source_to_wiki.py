@@ -159,7 +159,7 @@ class TestConvertSourceToWikiWorker:
         assert after["sync_frequency"] == "weekly"
         assert after["directory_structure"] == before["directory_structure"]
 
-    def test_copy_is_a_wiki_beside_the_original(
+    def test_copy_is_a_wiki_filed_at_the_root(
         self, pg_conn, patch_worker_db, task_self, monkeypatch
     ):
         from docsgpt import worker
@@ -189,7 +189,9 @@ class TestConvertSourceToWikiWorker:
         # The tree keys a page by its path without the leading slash.
         assert set(copy["directory_structure"]) == {"guide.md"}
         assert copy["directory_structure"]["guide.md"]["type"] == "text/markdown"
-        assert FolderItemsRepository(pg_conn).filing("alice", "source", result["source_id"]) == str(folder["id"])
+        # Filed at the root: an agent fed by the original's folder would read the copy as soon as it commits.
+        assert FolderItemsRepository(pg_conn).filing("alice", "source", result["source_id"]) is None
+        assert FolderItemsRepository(pg_conn).filing("alice", "source", source_id) == str(folder["id"])
 
     def test_copy_of_a_graph_source_has_graph_off(
         self, pg_conn, patch_worker_db, task_self, monkeypatch
@@ -744,6 +746,76 @@ class TestConvertSourceToWikiWorker:
         by_path = _pages(pg_conn, result)
         assert by_path["/a.md"]["content"] == "head " + overlap + "\n\n tail"
 
+    def test_a_file_over_the_page_cap_is_split_into_pages_within_it(
+        self, pg_conn, patch_worker_db, task_self, monkeypatch
+    ):
+        # A page over the 1 MB save cap could never be saved again: it is split at chunk boundaries.
+        from docsgpt import worker
+        from docsgpt.agents.tools.wiki import MAX_WIKI_PAGE_BYTES
+
+        texts = [f"chunk {i:05d} " + "é" * 600 for i in range(1000)]
+        source_id = _seed_source(pg_conn)
+        _patch_store(
+            monkeypatch,
+            [_chunk(text, source="big.md", doc_id=f"b{i}", chunk_index=i) for i, text in enumerate(texts)]
+            + [_chunk("small.", source="small.md", doc_id="s1")],
+        )
+        reembed = _patch_reembed(monkeypatch)
+
+        result = worker.convert_source_to_wiki_worker(task_self, source_id, "alice")
+
+        by_path = _pages(pg_conn, result)
+        split = [by_path["/big.md"]] + [by_path[f"/big-{n}.md"] for n in range(2, 2 + len(by_path) - 2)]
+        assert len(split) >= 2
+        assert set(by_path) == {p["path"] for p in split} | {"/small.md"}
+        for page in split:
+            # Under the save cap, with room left to edit it.
+            assert len(page["content"].encode("utf-8")) <= worker.WIKI_COPY_PAGE_MAX_BYTES < MAX_WIKI_PAGE_BYTES
+        # Cut between chunks only: nothing lost, nothing repeated, in order.
+        assert "\n\n".join(page["content"] for page in split) == "\n\n".join(texts)
+        assert [page["title"] for page in split] == ["big.md"] + [f"big.md ({n})" for n in range(2, len(split) + 1)]
+        assert result["pages_created"] == len(split) + 1
+        assert reembed.call_count == len(split) + 1
+
+    def test_split_pages_take_paths_no_other_page_has(
+        self, pg_conn, patch_worker_db, task_self, monkeypatch
+    ):
+        # "guide.txt-2.md" sorts after "guide.txt": the split must not take its path and be overwritten.
+        from docsgpt import worker
+
+        monkeypatch.setattr(worker, "WIKI_COPY_PAGE_MAX_BYTES", 40)
+        source_id = _seed_source(pg_conn)
+        _patch_store(
+            monkeypatch,
+            [
+                _chunk("first part of the guide.", source="guide.txt", doc_id="g1", chunk_index=0),
+                _chunk("second part of the guide.", source="guide.txt", doc_id="g2", chunk_index=1),
+                _chunk("its own page.", source="guide.txt-2.md", doc_id="o1"),
+            ],
+        )
+        _patch_reembed(monkeypatch)
+
+        result = worker.convert_source_to_wiki_worker(task_self, source_id, "alice")
+
+        by_path = _pages(pg_conn, result)
+        assert {path: page["content"] for path, page in by_path.items()} == {
+            "/guide.txt": "first part of the guide.",
+            "/guide.txt-3.md": "second part of the guide.",
+            "/guide.txt-2.md": "its own page.",
+        }
+
+    def test_a_chunk_over_the_page_cap_is_cut_after_a_line_or_a_whole_character(self):
+        from docsgpt import worker
+
+        lines = "".join(f"line {i} ééé\n" for i in range(20))
+        unbroken = "ü" * 60
+        for text in (lines, unbroken):
+            pages = worker._wiki_copy_page_contents([text], 50)
+            assert len(pages) >= 2
+            assert "".join(pages) == text
+            assert all(len(page.encode("utf-8")) <= 50 for page in pages)
+        assert all(page.endswith("\n") for page in worker._wiki_copy_page_contents([lines], 50)[:-1])
+
     def test_no_chunks_leaves_kind_and_structure(
         self, pg_conn, patch_worker_db, task_self, monkeypatch
     ):
@@ -1123,3 +1195,32 @@ class TestConversionProvenance:
         assert pg_conn.execute(
             text("SELECT count(*) FROM auth_events WHERE event LIKE 'source.wiki_page_%'")
         ).scalar() == 0
+
+    def test_each_page_of_a_split_document_lists_its_origin_and_takes_a_free_path(
+        self, pg_conn, patch_worker_db, task_self, monkeypatch
+    ):
+        # Two documents at one path get a page each, and the one split over the cap takes a path neither has.
+        from docsgpt import worker
+
+        monkeypatch.setattr(worker, "WIKI_COPY_PAGE_MAX_BYTES", 40)
+        source_id = _seed_source(pg_conn)
+        _patch_store(monkeypatch, [
+            _chunk("first part of site a.", source="https://a.example/docs/setup", file_path="docs/setup.md",
+                   chunk_index=0),
+            _chunk("second part of site a.", source="https://a.example/docs/setup", file_path="docs/setup.md",
+                   chunk_index=1),
+            _chunk("site b.", source="https://b.example/docs/setup", file_path="docs/setup.md"),
+        ])
+        _patch_reembed(monkeypatch)
+
+        result = worker.convert_source_to_wiki_worker(task_self, source_id, "alice", actor_id="alice")
+
+        pages = _pages(pg_conn, result)
+        assert set(pages) == {"/docs/setup.md", "/docs/setup-2.md", "/docs/setup-3.md"}
+        site_a = sorted(
+            (page for page in pages.values() if page["origin_documents"][0]["url"] == "https://a.example/docs/setup"),
+            key=lambda page: page["title"],
+        )
+        assert [page["content"] for page in site_a] == ["first part of site a.", "second part of site a."]
+        assert [page["title"] for page in site_a] == ["setup.md", "setup.md (2)"]
+        assert all(page["updated_via"] == "conversion" for page in pages.values())

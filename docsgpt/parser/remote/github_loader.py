@@ -220,6 +220,10 @@ class GitHubLoader(BaseRemote):
         self._pinned: Optional[Tuple[str, str, str]] = None
         # The commit the current load reads at, when pinned; ``None`` reads the branch.
         self._ref: Optional[str] = None
+        # Whether the last load listed the whole repository: GitHub reports no
+        # file as gone, so only a listing read whole shows a file was removed,
+        # and a sync then removes every file even when the load is empty.
+        self.listing_complete = False
 
     def _use_token(self, token: Optional[str]) -> None:
         """Send ``token`` (or nothing) on every following request."""
@@ -476,6 +480,9 @@ class GitHubLoader(BaseRemote):
         payload = response.json()
         if isinstance(payload, dict) and "tree" not in payload and "message" in payload:
             raise Exception(f"GitHub API error: {payload.get('message')}")
+        if not isinstance(payload, dict) or not isinstance(payload.get("tree"), list):
+            # Not an empty repository: that would read as every file removed.
+            raise Exception("GitHub API error: the tree answer has no tree")
         self.blob_shas.update({
             item["path"]: item["sha"]
             for item in payload.get("tree", [])
@@ -762,6 +769,7 @@ class GitHubLoader(BaseRemote):
             GitHubTokenRejected: GitHub refused the connection's token.
         """
         self.fetch_failed = {}
+        self.listing_complete = False
         self.not_modified = set()
         self.license = None
         self.commit = None
@@ -773,6 +781,7 @@ class GitHubLoader(BaseRemote):
         documents = self._read_archive(repo_name, branch)
         if documents is not None:
             logger.info("Read %d file(s) from the %s@%s archive", len(documents), repo_name, branch)
+            self.listing_complete = True
             return documents
 
         files = self._list_candidate_files(repo_name, branch)
@@ -836,6 +845,8 @@ class GitHubLoader(BaseRemote):
             if not content:
                 continue
             documents.append(self._document(repo_name, branch, file_path, content, self._facts(branch, file_path)))
+        # Set last: a listing or fetch that raised above leaves it False.
+        self.listing_complete = True
         return documents
 
     def _facts(self, branch: str, file_path: str) -> Dict[str, Any]:

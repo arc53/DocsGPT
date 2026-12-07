@@ -79,6 +79,63 @@ class TestWrittenUnderAnotherLibc:
 
 
 @pytest.mark.unit
+class TestLibcCollatedIndexesQuery:
+    """Each server version gets the one privilege clause it knows (the real-server tests run the local one)."""
+
+    def test_postgres_17_and_later_ask_for_the_maintain_privilege(self):
+        query = bootstrap._libc_collated_indexes_query(170002)
+        assert "has_table_privilege(i.indrelid, 'MAINTAIN') AS may_rebuild" in query
+        assert "pg_has_role" not in query
+        assert "d.datlocprovider = 'c'" in query
+
+    @pytest.mark.parametrize("version_num", [160004, 150008, 140013])
+    def test_earlier_servers_ask_for_the_table_owners_privileges(self, version_num):
+        query = bootstrap._libc_collated_indexes_query(version_num)
+        assert "pg_has_role(t.relowner, 'USAGE') AS may_rebuild" in query
+        assert "MAINTAIN" not in query
+
+    def test_before_15_every_database_default_is_libc(self):
+        assert "datlocprovider" not in bootstrap._libc_collated_indexes_query(140013)
+
+
+@pytest.mark.unit
+class TestForgetGlibcCollationVersion:
+    """On musl, the glibc collation version a database carries is cleared, templates included."""
+
+    @staticmethod
+    def _statement(conn) -> str:
+        return " ".join(str(conn.execute.call_args_list[1].args[0]).split())
+
+    def test_clears_this_database_and_the_two_createdb_reads(self):
+        """``CREATE DATABASE`` copies ``template1`` and fails while it carries a version musl can't check."""
+        conn = _scalars(160016)
+
+        bootstrap._forget_glibc_collation_version(conn, LOG)
+
+        statement = self._statement(conn)
+        assert "datname IN (current_database(), 'template1', 'postgres')" in statement
+        assert "datcollversion IS NOT NULL" in statement
+        assert "pg_database_collation_actual_version(oid) IS NULL" in statement
+
+    def test_a_refusal_is_logged_with_the_statement_to_run(self, caplog):
+        conn = MagicMock()
+        conn.execute.side_effect = [MagicMock(scalar=MagicMock(return_value=160016)), Exception("permission denied")]
+
+        with caplog.at_level(logging.INFO):
+            bootstrap._forget_glibc_collation_version(conn, LOG)
+
+        message = " ".join(caplog.text.split())
+        assert "permission denied" in message
+        assert "UPDATE pg_database SET datcollversion = NULL" in message
+        assert "'template1', 'postgres'" in message
+
+    def test_a_server_before_15_has_nothing_to_clear(self):
+        conn = _scalars(140013)
+        bootstrap._forget_glibc_collation_version(conn, LOG)
+        assert conn.execute.call_count == 1
+
+
+@pytest.mark.unit
 class TestEnsureDatabaseReady:
     """The check runs with the migrations: before them, so they read sound indexes, and after on a new DB."""
 
@@ -174,7 +231,7 @@ def _filenodes(connect) -> dict[str, int]:
     with connect() as conn:
         rows = conn.execute(
             "SELECT relname, pg_relation_filenode(oid) FROM pg_class "
-            "WHERE relname IN ('words_word', 'words_n', 'words_word_c', 'app_metadata_pkey')"
+            "WHERE relname IN ('words_word', 'words_n', 'words_word_c', 'app_metadata_pkey', 'theirs_word')"
         ).fetchall()
     return dict(rows)
 
@@ -210,6 +267,34 @@ def server(monkeypatch):
     monkeypatch.setattr(bootstrap, "_server_version", lambda conn: reported["version"])
     monkeypatch.setattr(bootstrap, "_written_under_another_libc", lambda conn, libc: False)
     return reported
+
+
+@pytest.fixture
+def shared_db(scratch_db, postgresql_proc):
+    """The scratch database shared by two LOGIN roles, as a Supabase or shared database is.
+
+    DocsGPT's role owns ``app_metadata`` and ``words``; another role owns ``theirs``, a table with a text
+    index under the same libc collation. Yields DocsGPT's URI and the maintenance connection factory.
+    """
+    uri, connect = scratch_db
+    suffix = uuid.uuid4().hex[:8]
+    ours, theirs = f"docsgpt_libc_ours_{suffix}", f"docsgpt_libc_theirs_{suffix}"
+    with connect() as conn:
+        for role in (ours, theirs):
+            conn.execute(sql.SQL("CREATE ROLE {} LOGIN").format(sql.Identifier(role)))
+        conn.execute(sql.SQL("ALTER TABLE app_metadata OWNER TO {}").format(sql.Identifier(ours)))
+        conn.execute(sql.SQL("ALTER TABLE words OWNER TO {}").format(sql.Identifier(ours)))
+        conn.execute("CREATE TABLE theirs (LIKE words)")
+        conn.execute("CREATE INDEX theirs_word ON theirs (word)")
+        conn.execute(sql.SQL("ALTER TABLE theirs OWNER TO {}").format(sql.Identifier(theirs)))
+    try:
+        yield make_url(uri).set(username=ours, password=None).render_as_string(hide_password=False), connect
+    finally:
+        with connect() as conn:
+            roles = sql.SQL(", ").join(sql.Identifier(role) for role in (ours, theirs))
+            conn.execute(sql.SQL("REASSIGN OWNED BY {} TO CURRENT_USER").format(roles))
+            conn.execute(sql.SQL("DROP OWNED BY {}").format(roles))
+            conn.execute(sql.SQL("DROP ROLE {}").format(roles))
 
 
 class TestAgainstARealServer:
@@ -274,6 +359,23 @@ class TestAgainstARealServer:
         assert _recorded(connect) == bootstrap.LIBC_REBUILDING
         assert "words_unique" in caplog.text and "REINDEX" in caplog.text
         assert "postgres-init" in caplog.text, "the advice covers Kubernetes, where nothing restarts the Job"
+
+    def test_an_index_another_role_owns_is_skipped_not_failed(self, shared_db, server, caplog):
+        """One ``must be owner`` would leave the marker unfinished and fail every ``docsgpt migrate``."""
+        uri, connect = shared_db
+        _record(connect, "gnu")
+        before = _filenodes(connect)
+
+        with caplog.at_level(logging.INFO):
+            assert reindex_if_server_libc_changed(uri, LOG) is LibcCheck.DONE
+
+        after = _filenodes(connect)
+        assert after["words_word"] != before["words_word"]
+        assert after["theirs_word"] == before["theirs_word"]
+        assert _recorded(connect) == "musl"
+        skipped = [r for r in caplog.records if r.levelno == logging.WARNING and "theirs_word" in r.getMessage()]
+        assert len(skipped) == 1
+        assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
 
     @pytest.mark.parametrize("now", [MUSL, GNU])
     def test_an_unfinished_rebuild_is_redone_on_any_libc(self, scratch_db, server, now):

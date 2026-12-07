@@ -269,6 +269,7 @@ configure_vector_store() {
             ;;
         3)
             write_env VECTOR_STORE "qdrant"
+            remove_env_keys QDRANT_URL QDRANT_API_KEY QDRANT_COLLECTION_NAME
             read -rp "$(echo -e "${DEFAULT_FG}Enter Qdrant URL (e.g. http://localhost:6333): ${NC}")" qdrant_url
             [ -n "$qdrant_url" ] && write_env QDRANT_URL "$qdrant_url"
             read -rp "$(echo -e "${DEFAULT_FG}Enter Qdrant API key (leave empty if none): ${NC}")" qdrant_key
@@ -279,6 +280,7 @@ configure_vector_store() {
             ;;
         4)
             write_env VECTOR_STORE "milvus"
+            remove_env_keys MILVUS_URI MILVUS_TOKEN MILVUS_COLLECTION_NAME
             read -rp "$(echo -e "${DEFAULT_FG}Enter Milvus URI (default: ./milvus_local.db): ${NC}")" milvus_uri
             write_env MILVUS_URI "${milvus_uri:-./milvus_local.db}"
             read -rp "$(echo -e "${DEFAULT_FG}Enter Milvus token (leave empty if none): ${NC}")" milvus_token
@@ -290,6 +292,7 @@ configure_vector_store() {
             ;;
         5)
             write_env VECTOR_STORE "elasticsearch"
+            remove_env_keys ELASTIC_URL ELASTIC_CLOUD_ID ELASTIC_USERNAME ELASTIC_PASSWORD ELASTIC_INDEX
             read -rp "$(echo -e "${DEFAULT_FG}Enter Elasticsearch URL (e.g. http://localhost:9200): ${NC}")" elastic_url
             [ -n "$elastic_url" ] && write_env ELASTIC_URL "$elastic_url"
             read -rp "$(echo -e "${DEFAULT_FG}Enter Elasticsearch Cloud ID (leave empty if using URL): ${NC}")" elastic_cloud_id
@@ -305,6 +308,7 @@ configure_vector_store() {
             ;;
         6)
             write_env VECTOR_STORE "mongodb"
+            remove_env_keys MONGO_URI
             read -rp "$(echo -e "${DEFAULT_FG}Enter MongoDB Atlas connection string (mongodb+srv://...): ${NC}")" mongo_uri
             [ -n "$mongo_uri" ] && write_env MONGO_URI "$mongo_uri"
             use_store_extra mongodb
@@ -332,10 +336,24 @@ use_store_extra() {
     fi
 }
 
+# The store's settings a rerun carries over from the .env it overwrites, as they were written there:
+# without its address and credentials the store would look empty, and without EXTRAS a locally
+# built image would lack its client. Only keys that .env held come back; the last one of a key wins.
+keep_store_settings() {
+    local line key
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        key="${line%%=*}"
+        grep -q "^${key}=" "$ENV_FILE" 2>/dev/null && continue
+        write_env_raw "$key" "$(printf '%s\n' "$PREVIOUS_STORE_SETTINGS" | grep "^${key}=" | tail -n 1 | cut -d= -f2-)"
+    done <<< "$PREVIOUS_STORE_SETTINGS"
+}
+
 # The vector store. A rerun keeps the one in the .env it overwrites, since the sources are in it,
 # and an earlier .env without VECTOR_STORE keeps FAISS, the default when unset. A new install gets
 # pgvector, which the bundled Postgres image carries.
 ensure_vector_store() {
+    keep_store_settings
     if grep -q "^VECTOR_STORE=" "$ENV_FILE" 2>/dev/null; then
         return
     fi
@@ -1067,6 +1085,7 @@ PREVIOUS_JWT_SECRET_KEY=""
 PREVIOUS_INTERNAL_KEY=""
 PREVIOUS_API_URL=""
 PREVIOUS_VECTOR_STORE=""
+PREVIOUS_STORE_SETTINGS=""
 HAD_ENV_FILE=0
 if [ -f "$ENV_FILE" ] && [ -s "$ENV_FILE" ]; then
     HAD_ENV_FILE=1
@@ -1080,6 +1099,7 @@ if [ -f "$ENV_FILE" ] && [ -s "$ENV_FILE" ]; then
     PREVIOUS_API_URL=$(read_env_value API_URL)
     # Kept: the sources are in that store.
     PREVIOUS_VECTOR_STORE=$(read_env_value VECTOR_STORE)
+    PREVIOUS_STORE_SETTINGS=$(grep -E '^(QDRANT_[A-Z0-9_]+|PGVECTOR_[A-Z0-9_]+|MILVUS_[A-Z0-9_]+|ELASTIC_[A-Z0-9_]+|MONGO_URI|EXTRAS)=' "$ENV_FILE")
     echo -e "\n${YELLOW}${BOLD}Warning:${NC}${YELLOW} An existing .env file was found with the following settings:${NC}"
     head -3 "$ENV_FILE" | while IFS= read -r line; do echo -e "${DEFAULT_FG}  $line${NC}"; done
     total_lines=$(wc -l < "$ENV_FILE")
@@ -1087,7 +1107,7 @@ if [ -f "$ENV_FILE" ] && [ -s "$ENV_FILE" ]; then
         echo -e "${DEFAULT_FG}  ... and $((total_lines - 3)) more lines${NC}"
     fi
     echo
-    echo -e "${DEFAULT_FG}Its INTERNAL_KEY, JWT_SECRET_KEY, ENCRYPTION_SECRET_KEY (with any ENCRYPTION_SECRET_KEY_PREVIOUS) and VECTOR_STORE are kept.${NC}"
+    echo -e "${DEFAULT_FG}Its INTERNAL_KEY, JWT_SECRET_KEY, ENCRYPTION_SECRET_KEY (with any ENCRYPTION_SECRET_KEY_PREVIOUS), VECTOR_STORE with its connection settings, and EXTRAS are kept.${NC}"
     read -rp "$(echo -e "${YELLOW}Running setup will overwrite this file. Continue? (y/N): ${NC}")" confirm_overwrite
     if [[ ! "$confirm_overwrite" =~ ^[yY]$ ]]; then
         echo -e "${GREEN}Setup cancelled. Your .env file was not modified.${NC}"

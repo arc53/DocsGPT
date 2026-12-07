@@ -9,7 +9,7 @@ from docsgpt.core.url_validation import SSRFError, validate_url
 from docsgpt.parser.file.base_parser import OcrRefusedError
 from docsgpt.parser.file.constants import SUPPORTED_SOURCE_DOCUMENT_EXTENSIONS
 from docsgpt.parser.ingest_limits import check_file_count
-from docsgpt.parser.remote.base import BaseRemote
+from docsgpt.parser.remote.base import GONE_STATUSES, BaseRemote
 from docsgpt.parser.remote.remote_documents import remote_identity
 from docsgpt.parser.schema.base import Document
 from docsgpt.storage.db.document_identity import document_facts, s3_key, upstream_time
@@ -173,12 +173,18 @@ class S3Loader(BaseRemote):
         self.parse_records: Dict[str, Dict[str, Any]] = {}
         self.object_facts: Dict[str, Dict[str, Any]] = {}
         #: ``{key: reason}`` of the objects the last load listed but could not
-        #: read (not those S3 says are gone): a sync keeps their indexed chunks (D1).
+        #: download (throttled, a 5xx, refused; not one deleted since the
+        #: listing): a sync keeps their indexed chunks (D1).
         self.fetch_failed: Dict[str, str] = {}
         #: What the last listing said of each object, by key: ``ETag``, ``LastModified``, ``Size``.
         self.listed: Dict[str, Dict[str, Any]] = {}
         # ``(bucket, prefix, keys)`` of the last listing, reused by a load of the same objects.
         self._listing: Optional[tuple] = None
+        #: Whether the last load listed the whole prefix: S3 reports no object
+        #: as gone, so only a listing read whole shows an object was removed,
+        #: and a sync then removes every file even when the load is empty.
+        self.listing_complete = False
+        self._listing_cut_short = False
 
     def _normalize_endpoint_url(self, endpoint_url: str, bucket: str) -> tuple[str, str]:
         """
@@ -335,6 +341,9 @@ class S3Loader(BaseRemote):
         objects = []
         self.listed = {}
         paginator = self.s3_client.get_paginator("list_objects_v2")
+        # botocore stops without an error when a page says there is more but
+        # names no continuation token (some S3-compatible services).
+        self._listing_cut_short = False
 
         logger.info(f"Listing objects in bucket: '{bucket}' with prefix: '{prefix}'")
         logger.debug(f"S3 client endpoint: {self.s3_client.meta.endpoint_url}")
@@ -343,6 +352,7 @@ class S3Loader(BaseRemote):
             page_count = 0
             for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
                 page_count += 1
+                self._listing_cut_short = bool(page.get("IsTruncated"))
                 logger.debug(f"Processing page {page_count}, keys in response: {list(page.keys())}")
                 if "Contents" in page:
                     for obj in page["Contents"]:
@@ -358,6 +368,8 @@ class S3Loader(BaseRemote):
                     logger.info(f"Page {page_count} has no 'Contents' key - bucket may be empty or prefix not found")
 
             logger.info(f"Found {len(objects)} objects in bucket '{bucket}'")
+            if self._listing_cut_short:
+                logger.warning(f"The listing of bucket '{bucket}' ended on a page that says there is more")
 
         except ClientError as e:
             error_code = e.response.get("Error", {}).get("Code", "")
@@ -426,14 +438,17 @@ class S3Loader(BaseRemote):
 
         except ClientError as e:
             error_code = e.response.get("Error", {}).get("Code", "")
-            if error_code == "NoSuchKey":
+            status = e.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+            if error_code == "NoSuchKey" or status in GONE_STATUSES:
+                # Deleted since the listing: gone, so a sync removes it.
                 return None
-            # Listed but unreadable for now: kept by a sync, not read as removed (D1).
-            self.fetch_failed[key] = (str(e) or error_code or "unreadable")[:300]
+            # Throttled, a 5xx or refused: listed but unreadable for now, so a
+            # sync keeps what it has indexed, not read as removed (D1).
+            self.fetch_failed[key] = (str(e) or error_code or type(e).__name__)[:300]
             if error_code == "AccessDenied":
                 logger.warning(f"Access denied to object: {key}")
             else:
-                logger.warning(f"Error fetching object {key}: {e}")
+                logger.warning(f"Could not download object {key}: {e}")
             return None
 
         return None
@@ -498,6 +513,7 @@ class S3Loader(BaseRemote):
         Returns:
             List of Document objects
         """
+        self.listing_complete = False
         bucket, prefix = self._open(inputs)
         self.ocr_refused = {}
         self.parser_metadata = {}
@@ -541,6 +557,8 @@ class S3Loader(BaseRemote):
         logger.info(
             f"Loaded {len(documents)} documents from S3 bucket '{bucket}' ({len(self.not_modified)} unchanged)"
         )
+        # Set last: a listing or read that raised above leaves it False.
+        self.listing_complete = not self._listing_cut_short
         return documents
 
     def _open(self, inputs: Any) -> tuple:

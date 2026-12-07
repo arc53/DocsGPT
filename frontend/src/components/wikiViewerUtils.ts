@@ -90,6 +90,7 @@ export type SaveOutcome =
   | { status: 'conflict'; page: WikiPageNode | null }
   | { status: 'deleted' }
   | { status: 'forbidden' }
+  | { status: 'tooLarge' }
   | { status: 'error' };
 
 interface WikiSaveService {
@@ -123,6 +124,8 @@ export async function saveWikiPage(
     return { status: 'saved', page: data?.page ?? null };
   }
   if (response.status === 403) return { status: 'forbidden' };
+  // Over the page size cap: saving the same draft again can't succeed.
+  if (response.status === 413) return { status: 'tooLarge' };
   if (response.status === 409) {
     const refreshed = await service.getWikiPage(sourceId, path, token);
     // Deleted since it was opened: there is no newer page to reload.

@@ -163,6 +163,19 @@ class TestCollectUrls:
             assert loader.collect_urls([url])[0] == "https://e.io/a"
         assert loader.listing_failed is failed
 
+    def test_a_child_sitemap_left_without_fetch_budget_is_a_failed_listing(self):
+        from docsgpt.parser.remote.page_content import FetchBudget
+
+        sites = {
+            "https://e.io/index.xml": _sitemap_index("https://e.io/1.xml", "https://e.io/2.xml"),
+            "https://e.io/1.xml": _urlset("https://e.io/a"),
+            "https://e.io/2.xml": _urlset("https://e.io/b"),
+        }
+        loader = SitemapLoader(budget=FetchBudget(2))
+        with patch.object(sitemap_loader, "fetch_page", _serve(sites)):
+            assert loader.collect_urls(["https://e.io/index.xml"]) == ["https://e.io/a"]
+        assert loader.listing_failed is True
+
 
 @pytest.mark.unit
 class TestLoadPages:

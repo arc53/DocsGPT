@@ -160,6 +160,32 @@ class TestModelMismatch:
         assert response.status_code == 409 and response.json["code"] == "embedding_model_mismatch"
         store.update_chunk.assert_not_called()
 
+    def test_a_file_source_is_told_to_reingest(self, app, pg_conn):
+        from docsgpt.api.user.sources.chunks import AddChunk
+
+        src = self._old_source(pg_conn)
+        response = _call(
+            app, pg_conn, MagicMock(), "/api/add_chunk", "POST", lambda: AddChunk().post(),
+            json={"id": str(src["id"]), "text": "x"},
+        )
+        assert "Re-ingest it" in response.json["error"]
+
+    def test_a_wiki_without_a_model_is_told_to_edit_a_page_or_reembed(self, app, pg_conn):
+        """A wiki can't be re-ingested, and one without a recorded model was built by the legacy model."""
+        from docsgpt.api.user.sources.chunks import AddChunk
+
+        src = SourcesRepository(pg_conn).create("wiki", user_id=USER, type="wiki")
+        store = MagicMock()
+        response = _call(
+            app, pg_conn, store, "/api/add_chunk", "POST", lambda: AddChunk().post(),
+            json={"id": str(src["id"]), "text": "x"},
+        )
+        assert response.status_code == 409 and response.json["code"] == "embedding_model_mismatch"
+        assert response.json["source_model"] == "huggingface_sentence-transformers/all-mpnet-base-v2"
+        assert "Re-ingest" not in response.json["error"]
+        assert "edit one of its pages" in response.json["error"] and "docsgpt reembed" in response.json["error"]
+        store.add_chunk.assert_not_called()
+
     def test_delete_still_works(self, app, pg_conn):
         from docsgpt.api.user.sources.chunks import DeleteChunk
 

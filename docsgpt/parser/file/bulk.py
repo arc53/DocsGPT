@@ -432,6 +432,10 @@ class SimpleDirectoryReader(BaseReader):
             whose bytes and parser settings match one they already parsed is
             not parsed again. None, or ``PARSE_CACHE_ENABLED`` off, reads and
             writes no cache.
+        build_structure (bool): Whether ``load_data`` builds
+            ``directory_structure`` (which hashes every file under the
+            directory). False leaves it ``{}``, for a caller that reads only
+            the documents. True by default.
     """
 
     def __init__(
@@ -447,9 +451,11 @@ class SimpleDirectoryReader(BaseReader):
             file_metadata: Optional[Callable[[str], Dict]] = None,
             parse_cache_user: Optional[str] = None,
             base_dir: Optional[str] = None,
+            build_structure: bool = True,
     ) -> None:
         """Initialize with parameters."""
         super().__init__()
+        self.build_structure = build_structure
 
         if not input_dir and not input_files:
             raise ValueError("Must provide either `input_dir` or `input_files`.")
@@ -791,8 +797,8 @@ class SimpleDirectoryReader(BaseReader):
             # message, an ingest's error).
             raise first_refusal
 
-        # Build directory structure if input_dir is provided
-        if hasattr(self, 'input_dir'):
+        # Build directory structure if input_dir is provided and the caller reads it
+        if hasattr(self, 'input_dir') and self.build_structure:
             self.directory_structure = self.build_directory_structure(self.input_dir)
             logging.info("Directory structure built successfully")
         else:

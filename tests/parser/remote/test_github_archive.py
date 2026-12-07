@@ -96,8 +96,9 @@ class TestArchiveIngest:
         monkeypatch.setattr(loader, "_make_request", lambda url, *a, **k: branch)
         assert loader.sync_fingerprint("https://github.com/owner/repo") == f"owner/repo@main:{sha}"
 
+        # A fresh archive per request: both loads read the archive, neither falls back to the per-file path.
         with patch("docsgpt.parser.remote.github_loader.requests.get",
-                   return_value=_archive_response(_tarball({"README.md": b"# Repo"}))) as get:
+                   side_effect=lambda *a, **k: _archive_response(_tarball({"README.md": b"# Repo"}))) as get:
             loader.load_data("https://github.com/owner/repo")
             loader.load_data("https://github.com/owner/repo")
 
@@ -239,6 +240,35 @@ class TestArchiveIngest:
         with patch("docsgpt.parser.remote.github_loader.requests.get", return_value=response):
             docs = loader.load_data("owner/repo")
         assert [d.text for d in docs] == ["from the API"]
+
+    def test_an_archive_read_whole_is_a_complete_listing(self, monkeypatch):
+        loader = _loader(monkeypatch)
+        with patch("docsgpt.parser.remote.github_loader.requests.get",
+                   return_value=_archive_response(_tarball({"logo.png": b"\x89PNG"}))):
+            assert loader.load_data("owner/repo") == []
+        assert loader.listing_complete is True
+
+    def test_a_dropped_download_whose_fallback_listing_fails_is_not_complete(self, monkeypatch):
+        import urllib3
+
+        class Dropped(io.BytesIO):
+            def read(self, size=-1):
+                raise urllib3.exceptions.ProtocolError("Connection broken")
+
+        response = _archive_response(b"")
+        response.raw = Dropped()
+        loader = _loader(monkeypatch)
+        loader.listing_complete = True
+
+        def walk(repo, path=""):
+            raise RuntimeError("GitHub API error: Server Error")
+
+        monkeypatch.setattr(loader, "fetch_repo_tree", lambda repo, branch: ([], True))
+        monkeypatch.setattr(loader, "fetch_repo_entries", walk)
+        with patch("docsgpt.parser.remote.github_loader.requests.get", return_value=response):
+            with pytest.raises(RuntimeError):
+                loader.load_data("owner/repo")
+        assert loader.listing_complete is False
 
 
 @pytest.mark.unit
