@@ -4653,6 +4653,7 @@
         "addDescription": "Hinzufügen",
         "added": "Hinzugefügt",
         "addedBy": "von {{name}}",
+        "addedByYou": "von dir",
         "changed": "Geändert",
         "changedHint": "Name, Beschreibung, Einstellungen oder Chunks",
         "dates": "Daten",

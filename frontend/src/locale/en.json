@@ -4674,6 +4674,7 @@
         "addDescription": "Add one",
         "added": "Added",
         "addedBy": "by {{name}}",
+        "addedByYou": "by you",
         "changed": "Changed",
         "changedHint": "Name, description, settings or chunks",
         "dates": "Dates",

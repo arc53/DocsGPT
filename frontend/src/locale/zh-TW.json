@@ -4610,6 +4610,7 @@
         "addDescription": "新增",
         "added": "新增時間",
         "addedBy": "由 {{name}} 新增",
+        "addedByYou": "由你新增",
         "changed": "變更時間",
         "changedHint": "名稱、描述、設定或文本塊",
         "dates": "日期",

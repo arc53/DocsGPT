@@ -4607,6 +4607,7 @@
         "addDescription": "添加",
         "added": "添加时间",
         "addedBy": "由 {{name}} 添加",
+        "addedByYou": "由你添加",
         "changed": "更改时间",
         "changedHint": "名称、描述、设置或文本块",
         "dates": "日期",

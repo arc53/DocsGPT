@@ -4825,6 +4825,7 @@
         "addDescription": "Añadir una",
         "added": "Añadida",
         "addedBy": "por {{name}}",
+        "addedByYou": "por ti",
         "changed": "Modificada",
         "changedHint": "Nombre, descripción, configuración o fragmentos",
         "dates": "Fechas",

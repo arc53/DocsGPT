@@ -2,6 +2,7 @@ import type { TFunction } from 'i18next';
 
 import type { Doc } from '../models/misc';
 import {
+  addedByNote,
   indexedTextValue,
   shortModelName,
   sourceKindLine,
@@ -11,6 +12,17 @@ const t = ((key: string, opts?: Record<string, unknown>) =>
   opts && 'formatted' in opts
     ? `${opts.formatted} files`
     : key) as unknown as TFunction;
+
+const named = ((key: string, opts?: Record<string, unknown>) =>
+  opts && 'name' in opts ? `${key}(${String(opts.name)})` : key) as TFunction;
+
+const b64url = (value: object) =>
+  btoa(JSON.stringify(value))
+    .replace(/=+$/, '')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_');
+const tokenFor = (sub: string) =>
+  `${b64url({ alg: 'HS256' })}.${b64url({ sub })}.sig`;
 
 const doc = (fields: Partial<Doc>): Doc => ({
   name: 'S',
@@ -58,5 +70,41 @@ describe('SourceDetailsPanel helpers', () => {
     expect(shortModelName('text-embedding-3-small')).toBe(
       'text-embedding-3-small',
     );
+  });
+
+  it('says "by you" for the reader, signed in or on an install without auth', () => {
+    const me = { user_id: 'oidc|8f2c1d9e7a6b5c4d3e2f1a0b', label: 'x' };
+    expect(addedByNote(named, me, tokenFor(me.user_id))).toBe(
+      'settings.sources.details.addedByYou',
+    );
+    // No auth: every request is the user "local", and there is no token.
+    expect(addedByNote(named, { user_id: 'local', label: 'local' }, null)).toBe(
+      'settings.sources.details.addedByYou',
+    );
+  });
+
+  it('names anyone else as the app does, a bare user id cut short', () => {
+    expect(
+      addedByNote(
+        named,
+        { user_id: 'u2', label: 'dana@meridian.example' },
+        tokenFor('u1'),
+      ),
+    ).toBe('settings.sources.details.addedBy(dana@meridian.example)');
+    const sub = 'oidc|8f2c1d9e7a6b5c4d3e2f1a0b9c8d';
+    expect(
+      addedByNote(named, { user_id: sub, label: sub }, tokenFor('u1')),
+    ).toBe('settings.sources.details.addedBy(oidc|8f2c1d9…1a0b9c8d)');
+    // Signed in as someone else, "local" is just another id.
+    expect(
+      addedByNote(named, { user_id: 'local', label: 'local' }, tokenFor('u1')),
+    ).toBe('settings.sources.details.addedBy(local)');
+  });
+
+  it('adds no note for nobody or someone the reader may not see named', () => {
+    expect(addedByNote(named, null, null)).toBeNull();
+    expect(
+      addedByNote(named, { user_id: null, label: null }, tokenFor('u1')),
+    ).toBeNull();
   });
 });

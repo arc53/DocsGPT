@@ -18,12 +18,19 @@ import { PanelBody, PanelHeader, SidePanel } from '../components/ui/side-panel';
 import { selectWorkspaceConnections } from '../connectors/connectorsSlice';
 import type { Connection } from '../connectors/types';
 import type { Doc } from '../models/misc';
+import { selectToken } from '../preferences/preferenceSlice';
 import {
   EMPTY_VALUE,
   formatCount,
   formatDateTime,
   formatRelative,
 } from '../utils/dateTimeUtils';
+import {
+  isReader,
+  personLabel,
+  readerIdFromToken,
+  type PersonLike,
+} from '../utils/personLabel';
 import { formatBytes } from '../utils/stringUtils';
 import {
   connectionOf,
@@ -34,6 +41,35 @@ import {
 import { sourceKindOf } from './sourceKinds';
 
 const KEY = 'settings.sources.details';
+
+// The user every request is on an install without auth, which has no token
+// (`docsgpt/auth.py`).
+const NO_AUTH_READER = 'local';
+
+/**
+ * Who added a source, as the note under its date: "by you" for the reader,
+ * else the person as the app names them (`personLabel`).
+ *
+ * Args:
+ *   t: The translator.
+ *   creator: The source's `created_by`.
+ *   token: The reader's session token; null on an install without auth.
+ *
+ * Returns:
+ *   The note, or null for nobody or someone the reader may not see named.
+ */
+export function addedByNote(
+  t: TFunction,
+  creator: PersonLike | null | undefined,
+  token: string | null,
+): string | null {
+  const readerId = token ? readerIdFromToken(token) : NO_AUTH_READER;
+  if (isReader(creator, readerId)) return t(`${KEY}.addedByYou`);
+  const name = personLabel(creator);
+  return name
+    ? t(`${KEY}.addedBy`, { name, interpolation: { escapeValue: false } })
+    : null;
+}
 
 /**
  * The line under a source's name in its details: its kind, then where it
@@ -151,11 +187,12 @@ export default function SourceDetailsPanel({
 }: SourceDetailsPanelProps) {
   const { t } = useTranslation();
   const connections = useSelector(selectWorkspaceConnections);
+  const token = useSelector(selectToken);
   if (!doc) return null;
   const connection = connectionOf(doc, connections);
   const description = doc.description?.trim();
   const uncounted = doc.chunk_count == null || doc.byte_size == null;
-  const creator = doc.created_by?.label;
+  const creator = addedByNote(t, doc.created_by, token);
 
   return (
     <SidePanel open={open} onOpenChange={onOpenChange}>
@@ -204,14 +241,7 @@ export default function SourceDetailsPanel({
               <DateValue
                 value={doc.created_at}
                 relative={false}
-                note={
-                  creator
-                    ? t(`${KEY}.addedBy`, {
-                        name: creator,
-                        interpolation: { escapeValue: false },
-                      })
-                    : null
-                }
+                note={creator}
               />
             </DescriptionItem>
             <DescriptionItem label={t(`${KEY}.indexed`)}>

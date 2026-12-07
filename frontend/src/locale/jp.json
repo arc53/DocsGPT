@@ -4610,6 +4610,7 @@
         "addDescription": "追加する",
         "added": "追加日",
         "addedBy": "{{name}} が追加",
+        "addedByYou": "あなたが追加",
         "changed": "変更日",
         "changedHint": "名前、説明、設定、またはチャンク",
         "dates": "日付",
