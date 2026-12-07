@@ -1166,6 +1166,16 @@ def carried_chunks(
     return by_path, manual
 
 
+def chunk_identity(chunk: Any) -> str:
+    """What makes a stored chunk itself, whatever id the store gave it: its text and metadata, less ``source_id``.
+
+    Two chunks with the same identity are copies of one chunk (a rebuild that
+    stored it twice), never two chunks a reader could tell apart.
+    """
+    metadata = {k: v for k, v in (_metadata_of(chunk) or {}).items() if k != "source_id"}
+    return json.dumps([_chunk_text(chunk), metadata], sort_keys=True, default=str)
+
+
 def manual_chunks(store: Any) -> List[Any]:
     """The chunks someone added by hand (D23), from one listing of the store.
 

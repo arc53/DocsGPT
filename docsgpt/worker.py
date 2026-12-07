@@ -3147,7 +3147,8 @@ def remote_worker(
                 })
             # The index is rebuilt now: until it is stored again no manifest
             # vouches for it, so a sync that dies here leaves the next one full.
-            _save_source_sync_state(source_id_for_events, remote_files=None)
+            # A rebuild in place keeps what it carries there meanwhile.
+            _save_source_sync_state(source_id_for_events, remote_files=carried.record)
             # Under a staging id where the store can swap it in at once, so
             # searches read the old index until the new one is complete.
             staged = staged_index_id(source_id_for_events)
@@ -3159,6 +3160,9 @@ def remote_worker(
                 index_id=staged,
             )
             assert_index_complete(source_uuid)
+            if carried.record is not None:
+                # The index holds what it carried now.
+                _save_source_sync_state(source_id_for_events, remote_files=None)
         self.update_state(state="PROGRESS", meta={"current": 100})
 
         # Serialize remote_data as JSON if it's a dict (for S3, Reddit, etc.)
@@ -3441,6 +3445,9 @@ class _Carried:
         failed: ``{path: reason}`` of the kept files whose fetch failed.
         tokens: What the kept files hold.
         row: The source's row as the rebuild found it.
+        record: What a rebuild in place keeps in ``sources.remote_files``
+            until its index is stored (:data:`REBUILD_CARRY_KIND`); ``None``
+            when it carries nothing or keeps the live index until a swap.
     """
 
     docs: List[Any] = dataclasses.field(default_factory=list)
@@ -3450,6 +3457,32 @@ class _Carried:
     failed: Dict[str, str] = dataclasses.field(default_factory=dict)
     tokens: int = 0
     row: Optional[Dict[str, Any]] = None
+    record: Optional[Dict[str, Any]] = None
+
+
+#: ``sources.remote_files`` while a rebuild in place runs: the chunks it
+#: carries, which its delete takes out of the index. A rebuild that fails part
+#: way leaves it, so the next one (which it forces, being no manifest) reads
+#: them from here; the rebuild that stores its index clears it.
+REBUILD_CARRY_KIND = "rebuild_carry"
+
+
+def _carried_chunk(chunk: Any) -> Dict[str, Any]:
+    """A stored chunk as a rebuild carries it: its text and its metadata, less the store's source id."""
+    metadata = incremental._metadata_of(chunk)
+    return {
+        "text": str((chunk.get("text") if isinstance(chunk, dict) else getattr(chunk, "text", "")) or ""),
+        "metadata": {k: v for k, v in (metadata or {}).items() if k != "source_id"},
+    }
+
+
+def _rebuilds_in_place(source_id: str) -> bool:
+    """Whether a full rebuild of the source deletes its live chunks before it embeds: Milvus, Elasticsearch, MongoDB."""
+    from docsgpt.vectorstore.vector_creator import VectorCreator
+
+    if staged_index_id(source_id) is not None:
+        return False
+    return not VectorCreator.store_class(settings.VECTOR_STORE).builds_index_files()
 
 
 def _vector_doc(chunk: Any) -> Any:
@@ -3488,6 +3521,14 @@ def _carry_into_rebuild(
     to read raises, so the rebuild stops before it replaces an index whose
     hand-added chunks it could not read.
 
+    A rebuild in place (:func:`_rebuilds_in_place`) deletes the index before
+    it embeds what it carries, so what it carries is also returned as
+    ``record``, for the caller to keep in ``sources.remote_files`` until the
+    index is stored. When an earlier one failed part way and left that
+    record, the kept files and the hand-added chunks are read from it, not
+    from the half-built index (which adds only hand-added chunks it lacks),
+    so the rebuild embeds the same chunks in the same order and resumes it.
+
     Args:
         source_id: The source.
         user: Its owner.
@@ -3513,10 +3554,26 @@ def _carry_into_rebuild(
     if store is None:
         return carried
     try:
-        by_path, manual = incremental.carried_chunks(store, keep, key)
+        found, found_manual = incremental.carried_chunks(store, keep, key)
     except NotImplementedError as err:
         logging.warning(f"The rebuild of source {source_id} keeps nothing of its index: {err}")
         return carried
+    by_path = {path: [_carried_chunk(c) for c in chunks] for path, chunks in found.items()}
+    manual = [_carried_chunk(c) for c in found_manual]
+    left = (stored or {}) if (stored or {}).get("kind") == REBUILD_CARRY_KIND else {}
+    if left:
+        # What a rebuild in place that failed part way carried, which its delete took out of the index.
+        left_paths = left.get("paths") if isinstance(left.get("paths"), dict) else {}
+        by_path = {
+            **{
+                path: list(chunks) for path, chunks in left_paths.items()
+                if path in keep and isinstance(chunks, list)
+            },
+            **{path: chunks for path, chunks in by_path.items() if path not in left_paths},
+        }
+        left_manual = [c for c in left.get("manual") or [] if isinstance(c, dict)]
+        seen = {incremental.chunk_identity(c) for c in left_manual}
+        manual = [*left_manual, *(c for c in manual if incremental.chunk_identity(c) not in seen)]
     old_files = (stored or {}).get("files") if isinstance((stored or {}).get("files"), dict) else {}
     tree = incremental.structure_files(carried.row.get("directory_structure"))
     for path, chunks in by_path.items():
@@ -3536,6 +3593,8 @@ def _carry_into_rebuild(
             carried.failed[path] = str(keep[path])
     carried.records = [_record_of(row) for row in rows if row.get("path") in by_path]
     carried.docs.extend(_vector_doc(chunk) for chunk in manual)
+    if carried.docs and _rebuilds_in_place(source_id):
+        carried.record = {"kind": REBUILD_CARRY_KIND, "paths": by_path, "manual": manual}
     if carried.docs:
         logging.info(
             f"The rebuild of source {source_id} keeps {len(by_path)} file(s) it could not fetch or left alone "
@@ -9503,14 +9562,15 @@ def _ingest_connector(
             staged = staged_index_id(source_id_for_events) if operation_mode == "sync" else None
             # The chunks added by hand (D23) are carried into the rebuilt index.
             hand_added: List[Any] = []
+            carry_record: Optional[Dict[str, Any]] = None
             if operation_mode == "sync":
-                hand_added = _carry_into_rebuild(
-                    source_id_for_events, user, {}, incremental.source_path_key,
-                ).docs
+                carried = _carry_into_rebuild(source_id_for_events, user, {}, incremental.source_path_key)
+                hand_added, carry_record = carried.docs, carried.record
                 # The index is rebuilt now: until it is stored again, neither a
                 # manifest nor a fingerprint vouches for it, so a sync that dies
-                # here leaves the next one a full sync.
-                _save_source_sync_state(source_id_for_events, remote_files=None, fingerprint=None)
+                # here leaves the next one a full sync. A rebuild in place keeps
+                # what it carries there meanwhile.
+                _save_source_sync_state(source_id_for_events, remote_files=carry_record, fingerprint=None)
             self.update_state(
                 state="PROGRESS", meta={"current": 60, "status": "Storing documents"}
             )
@@ -9523,6 +9583,9 @@ def _ingest_connector(
                 index_id=staged,
             )
             assert_index_complete(source_uuid)
+            if carry_record is not None:
+                # The index holds what it carried now.
+                _save_source_sync_state(source_id_for_events, remote_files=None)
 
             # The fingerprint lets the next sync skip an unchanged selection,
             # and the manifest change only what changed. Both are kept when a
