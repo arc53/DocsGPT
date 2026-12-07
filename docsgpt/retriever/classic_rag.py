@@ -160,7 +160,10 @@ class ClassicRAG(BaseRetriever):
             "Given the following conversation history:\n"
             f"{self.chat_history}\n\n"
             "Rephrase the following user question to be a standalone search query "
-            "that captures all relevant context from the conversation:\n"
+            "that captures all relevant context from the conversation. "
+            "Keep every name, number, model or product code exactly as written, "
+            'and when the question refers to one from the conversation ("it", "this model"), '
+            "put that name or code in the query:\n"
         )
 
         messages = [

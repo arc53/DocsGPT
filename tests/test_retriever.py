@@ -202,6 +202,20 @@ class TestClassicRAGRephraseQuery:
         assert rag.question == "rephrased question"
         mock_llm.gen.assert_called_once()
 
+    def test_rephrase_prompt_keeps_names_and_codes(self, _patch_llm_creator, mock_llm):
+        mock_llm.gen = Mock(return_value="how do I reset the X1241241")
+        _make_rag(
+            source={"question": "and how do I reset it?", "active_docs": ["vs1"]},
+            chat_history=[{"prompt": "How do I set up X1241241?", "response": "Like this."}],
+        )
+        messages = mock_llm.gen.call_args.kwargs["messages"]
+        system = messages[0]["content"]
+        assert "exactly as written" in system
+        assert "product code" in system
+        assert "put that name or code in the query" in system
+        # The rule is an instruction, so it stays out of the user turn.
+        assert messages[1] == {"role": "user", "content": "and how do I reset it?"}
+
     def test_rephrase_llm_returns_empty_falls_back(self, _patch_llm_creator, mock_llm):
         mock_llm.gen = Mock(return_value="")
         rag = _make_rag(
