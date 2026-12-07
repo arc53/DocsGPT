@@ -169,6 +169,47 @@ class TestCreateWikiSource:
         assert page_response.status_code == 200
         assert page_response.json["page"]["content"] == "# Hello\nworld"
 
+    @staticmethod
+    def _create(app, pg_conn, user, body):
+        from docsgpt.api.user.sources.routes import CreateWikiSource
+
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.sources.routes.reembed_wiki_page.delay"
+        ) as mock_reembed, app.test_request_context("/api/sources/wiki", method="POST", json=body):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            return CreateWikiSource().post(), mock_reembed
+
+    @staticmethod
+    def _source_count(pg_conn, user):
+        from sqlalchemy import text
+
+        return pg_conn.execute(text("SELECT count(*) FROM sources WHERE user_id = :u"), {"u": user}).scalar()
+
+    def test_a_seed_over_the_page_size_cap_is_refused(self, app, pg_conn):
+        # The page PUT and the agent tool refuse a page over MAX_WIKI_PAGE_BYTES; the seed must too.
+        from docsgpt.agents.tools.wiki import MAX_WIKI_PAGE_BYTES
+
+        user = "u-wiki-seed-big"
+        response, mock_reembed = self._create(
+            app, pg_conn, user, {"name": "Big", "initial_content": "a" * (MAX_WIKI_PAGE_BYTES + 1)},
+        )
+
+        assert response.status_code == 413
+        assert str(MAX_WIKI_PAGE_BYTES) in response.json["message"]
+        assert self._source_count(pg_conn, user) == 0
+        mock_reembed.assert_not_called()
+
+    @pytest.mark.parametrize("initial_content", [5, ["# Hi"], {"text": "# Hi"}, True])
+    def test_a_seed_that_is_not_text_is_400(self, app, pg_conn, initial_content):
+        user = "u-wiki-seed-bad"
+        response, mock_reembed = self._create(app, pg_conn, user, {"name": "Bad", "initial_content": initial_content})
+
+        assert response.status_code == 400
+        assert response.json["message"] == "initial_content must be text"
+        assert self._source_count(pg_conn, user) == 0
+        mock_reembed.assert_not_called()
+
 
 class TestWikiPages:
     def test_returns_401_unauthenticated(self, app):

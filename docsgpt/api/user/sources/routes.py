@@ -1825,6 +1825,32 @@ def _wiki_page_node(page):
     }
 
 
+def _wiki_content_refusal(content: Any, field: str) -> Optional[Response]:
+    """The 400 for page content that isn't text, or the 413 for content over the page size cap.
+
+    The cap is the agent's wiki tool's (``MAX_WIKI_PAGE_BYTES``), in UTF-8 bytes.
+
+    Args:
+        content: The content the request sent.
+        field: The request field it came in, named in the 400.
+
+    Returns:
+        The refusal, or ``None`` for text within the cap.
+    """
+    if not isinstance(content, str):
+        return make_response(jsonify({"success": False, "message": f"{field} must be text"}), 400)
+    size = len(content.encode("utf-8"))
+    if size > MAX_WIKI_PAGE_BYTES:
+        return make_response(
+            jsonify({
+                "success": False,
+                "message": f"Page too large: {size} bytes exceeds the {MAX_WIKI_PAGE_BYTES} byte limit.",
+            }),
+            413,
+        )
+    return None
+
+
 _wiki_page_edit_model = sources_ns.model(
     "WikiPageEditModel",
     {
@@ -1857,7 +1883,8 @@ class CreateWikiSource(Resource):
     @api.doc(
         description="Create an LLM-editable wiki source. No ingestion task is "
         "enqueued; pages are authored via the WikiTool. An optional "
-        "initial_content seeds /index.md and triggers its per-page re-embed."
+        "initial_content seeds /index.md and triggers its per-page re-embed; "
+        "one over the page size cap (1,000,000 UTF-8 bytes) returns 413."
     )
     def post(self):
         decoded_token = request.decoded_token
@@ -1874,6 +1901,10 @@ class CreateWikiSource(Resource):
                 jsonify({"success": False, "message": "Name is required"}), 400
             )
         initial_content = data.get("initial_content")
+        if initial_content is not None:
+            content_refusal = _wiki_content_refusal(initial_content, "initial_content")
+            if content_refusal is not None:
+                return content_refusal
         # In a team the wiki is the team's, and names who created it.
         workspace, workspace_refusal = creation_workspace(user)
         if workspace_refusal is not None:
@@ -2047,18 +2078,9 @@ class WikiPage(Resource):
                 jsonify({"success": False, "message": "Invalid page path"}), 400
             )
         content = data["content"]
-        if not isinstance(content, str):
-            return make_response(jsonify({"success": False, "message": "content must be text"}), 400)
-        # The cap the agent's wiki tool enforces, in UTF-8 bytes.
-        size = len(content.encode("utf-8"))
-        if size > MAX_WIKI_PAGE_BYTES:
-            return make_response(
-                jsonify({
-                    "success": False,
-                    "message": f"Page too large: {size} bytes exceeds the {MAX_WIKI_PAGE_BYTES} byte limit.",
-                }),
-                413,
-            )
+        content_refusal = _wiki_content_refusal(content, "content")
+        if content_refusal is not None:
+            return content_refusal
         title = data.get("title")
         if title is not None and not isinstance(title, str):
             return make_response(jsonify({"success": False, "message": "title must be text"}), 400)
