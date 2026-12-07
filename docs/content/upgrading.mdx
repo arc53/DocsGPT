@@ -447,6 +447,28 @@ To search only the files under a folder, use the new `path_prefix`: the path fro
 source's file tree, which the tool's `list_files` action shows, with a trailing `/` for a folder. When
 `path_filter` and `path_prefix` are both sent, both apply.
 
+#### The name search gets an index, which needs `pg_trgm`
+
+Migration `0074_name_trigram_index` enables the `pg_trgm` extension and adds the index
+`source_documents_name_trgm_idx` on the document list, so a name filter or the automatic name lookup finds
+its documents in a few milliseconds instead of reading every document of the source (about 165 ms per word
+on a source of 100,000 documents). The build does not block writes and takes about a second per 100,000
+documents. `pg_trgm` ships with PostgreSQL's contrib package, which the official images, `arc53/docsgpt-postgres`
+and the managed services include, and since PostgreSQL 13 a role with `CREATE` on the database may enable it,
+as the first migration needed for `pgcrypto` and `citext`.
+
+Where the extension can't be enabled (the role may not, or the server lacks contrib), the upgrade still
+succeeds without the index and logs a warning naming it. Finding a document by name gives the same answers,
+only slower on a large source. To add the index later, connect to the DocsGPT database as a superuser and
+run these two statements, one at a time:
+
+```sql
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+CREATE INDEX CONCURRENTLY IF NOT EXISTS source_documents_name_trgm_idx ON source_documents USING gin ((translate(lower(coalesce(title, '') || chr(10) || coalesce(filename, '') || chr(10) || coalesce(path, '')), E' -_./\\', '')) gin_trgm_ops);
+```
+
+The index must be written exactly like this, or searches don't use it.
+
 ### Upgrading to 1.2.0
 
 These apply to 1.2.0.

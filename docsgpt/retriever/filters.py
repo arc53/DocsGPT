@@ -44,7 +44,9 @@ MAX_DOC_IDS = 200
 
 #: The characters a name match ignores on both sides (D41), so ``X-1241241``
 #: finds ``X1241241.pdf``. The one list for the Python match and the SQL
-#: clause, which gets it as a bind parameter.
+#: clause, which writes it as a constant (:func:`name_text_sql`). Migration
+#: 0074 indexes that expression with the list written out, so changing it
+#: needs a migration that rebuilds the index.
 NAME_SEPARATORS = " -_./\\"
 _DROP_SEPARATORS = str.maketrans("", "", NAME_SEPARATORS)
 
@@ -162,6 +164,39 @@ def name_has_words(words: Sequence[str], *fields: Any) -> bool:
     return bool(words) and all(word in text for word in words)
 
 
+def _sql_string(value: str) -> str:
+    """``value`` as an ``E''`` string constant, which reads the same whatever ``standard_conforming_strings`` is.
+
+    Only for trusted constants such as :data:`NAME_SEPARATORS`, never for input.
+    """
+    return "E'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+def name_text_sql(columns: Sequence[str] = NAME_COLUMNS) -> str:
+    """The SQL expression of a row's name text, as :func:`name_text` builds it in Python.
+
+    The fields joined by a line break, lowercased, with :data:`NAME_SEPARATORS`
+    removed. The separators are a constant, so with the default columns this is
+    the expression the catalog's trigram index (migration 0074,
+    ``source_documents_name_trgm_idx``) is built on, letter for letter.
+
+    Args:
+        columns: The text columns, as trusted SQL. Other columns than
+            :data:`NAME_COLUMNS` give a correct expression that no index has.
+
+    Returns:
+        str: The expression.
+    """
+    fields = " || chr(10) || ".join(f"coalesce({column}, '')" for column in columns)
+    return f"translate(lower({fields}), {_sql_string(NAME_SEPARATORS)}, '')"
+
+
+def _like_pattern(word: str) -> str:
+    """``%word%`` with ``\\``, ``%`` and ``_`` escaped, so ``LIKE`` finds ``word`` as it is written."""
+    escaped = word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
 def name_clause(
     words: Sequence[str],
     params: Dict[str, Any],
@@ -171,8 +206,12 @@ def name_clause(
 ) -> str:
     """The SQL condition "this row's name fields hold every word" (D41): the SQL side of :func:`name_has_words`.
 
-    ``strpos`` and not ``LIKE``, so ``%`` is the character itself. The
-    separators and the words are bind parameters.
+    One ``LIKE`` per word over :func:`name_text_sql`, so the catalog's
+    trigram index serves it (D44); without the index (pg_trgm missing) the
+    same condition is a scan. Each pattern is a bind parameter with ``\\``,
+    ``%`` and ``_`` escaped under ``LIKE``'s default escape character, so
+    ``%`` is the character itself. A word of one or two characters gives the
+    index no trigram to look up; it is still answered right, by a scan.
 
     Args:
         words: Normalised words (:func:`name_words`). No word matches no row.
@@ -182,19 +221,15 @@ def name_clause(
             may hold more than one clause.
 
     Returns:
-        str: The condition, one ``strpos`` per word joined with ``AND``.
+        str: The condition, one ``LIKE`` per word joined with ``AND``.
     """
     if not words:
         return "FALSE"
-    fields = " || chr(10) || ".join(f"coalesce({column}, '')" for column in columns)
-    params[f"{prefix}_separators"] = NAME_SEPARATORS
+    expression = name_text_sql(columns)
     clauses = []
     for index, word in enumerate(words):
-        params[f"{prefix}_word_{index}"] = word
-        clauses.append(
-            f"strpos(translate(lower({fields}), CAST(:{prefix}_separators AS text), ''), "
-            f"CAST(:{prefix}_word_{index} AS text)) > 0"
-        )
+        params[f"{prefix}_pattern_{index}"] = _like_pattern(word)
+        clauses.append(f"{expression} LIKE CAST(:{prefix}_pattern_{index} AS text)")
     return " AND ".join(clauses)
 
 

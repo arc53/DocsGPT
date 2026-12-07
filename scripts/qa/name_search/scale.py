@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Time the name lookup on a large source (D44 of the plan: is an index on the catalog needed?).
+"""Time the name lookup on a large source (D44 of the plan: the lookup adds at most 50 ms at p95).
 
 ``--build`` writes a throwaway source into a pgvector database by SQL:
 100,000 catalog rows and 300,000 chunks with random vectors, marked fully
@@ -28,10 +28,13 @@ question that names nothing, the code as ``filter.name_contains``, and
 on is the server's setting: run it once with ``RETRIEVAL_NAME_LOOKUP_ENABLED``
 on and once off, with ``--label``, and compare the first row.
 
-``--trigram`` times the same conditions written as ``LIKE`` over a trigram
-index it creates for the run and drops after it, to show what an index would
-buy. The product's condition (``strpos``, with the separators as a bind
-parameter) cannot use such an index as it is written.
+The catalog's trigram index (migration 0074, ``source_documents_name_trgm_idx``)
+serves these queries where the database has ``pg_trgm``; the report says
+whether the test database has the index and how large it is. Without it the
+same queries read every catalog row of the source.
+
+The script imports ``docsgpt`` from the checkout it is in, so it measures that
+code even when another checkout is installed in the environment.
 
 The database is named explicitly (``--dsn`` or ``NAME_SEARCH_DSN``) and is
 never one called ``docsgpt``. ``--clean`` removes the source.
@@ -47,7 +50,6 @@ Usage::
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import json
 import os
 import sys
@@ -78,13 +80,8 @@ ONE_TERM_QUESTION = f"How do I set up {UNIQUE_CODE}?"
 FIVE_TERM_QUESTION = f"Is the {UNIQUE_CODE} from 2023 on 230V the same as {SHARED_CODE} or the S1077777?"
 PLAIN_QUESTION = "How do I reset the unit after a power failure?"
 
-#: The catalog's name fields as one text, as ``docsgpt.retriever.filters.name_clause`` builds it, with
-#: the separators as a constant: an expression index needs one.
-_NAME_EXPRESSION = (
-    "translate(lower(coalesce(title, '') || chr(10) || coalesce(filename, '') || chr(10) || coalesce(path, '')), "
-    "' -_./\\', '')"
-)
-_TRIGRAM_INDEX = "name_search_scale_trgm_idx"
+#: The catalog's name index (migration 0074); a database without pg_trgm has none.
+NAME_INDEX = "source_documents_name_trgm_idx"
 
 
 def database_name(dsn: str) -> str:
@@ -199,7 +196,6 @@ def clean(conn: psycopg.Connection, quiet: bool = False) -> None:
         conn: The database.
         quiet: Print nothing.
     """
-    conn.execute(f"DROP INDEX IF EXISTS {_TRIGRAM_INDEX}")
     chunks = conn.execute("DELETE FROM documents WHERE source_id = %s", (SOURCE_ID,)).rowcount
     rows = conn.execute("DELETE FROM source_documents WHERE source_id = %s::uuid", (SOURCE_ID,)).rowcount
     conn.execute("DELETE FROM sources WHERE id = %s::uuid AND name = %s", (SOURCE_ID, SOURCE_NAME))
@@ -345,44 +341,20 @@ def time_api(api: str, token: Optional[str], runs: int) -> list[dict]:
     return out
 
 
-def time_trigram(conn: psycopg.Connection) -> list[dict]:
-    """Time the name conditions as ``LIKE`` over a trigram index made for the run, then drop it.
+def name_index(conn: psycopg.Connection) -> Optional[str]:
+    """The size of the catalog's name index in the test database; None when it has none.
 
     Args:
         conn: The database.
 
     Returns:
-        The measurements, the index's build time and size in the first note.
+        The size, such as ``5528 kB``, or None.
     """
-    conn.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm")
-    started = time.monotonic()
-    conn.execute(f"CREATE INDEX {_TRIGRAM_INDEX} ON source_documents USING gin (({_NAME_EXPRESSION}) gin_trgm_ops)")
-    built = time.monotonic() - started
-    size = conn.execute(f"SELECT pg_size_pretty(pg_relation_size('{_TRIGRAM_INDEX}'))").fetchone()[0]
-    out = []
-    try:
-        conn.execute("ANALYZE source_documents")
-        for name, word, limit in (
-            (f"trigram index: unique code ({UNIQUE_CODE})", UNIQUE_CODE, 201),
-            (f"trigram index: code of 5 documents ({SHARED_CODE})", SHARED_CODE, 201),
-            ("trigram index: manual (too broad)", "manual", 201),
-            (f"trigram index: absent code ({ABSENT_CODE})", ABSENT_CODE, 201),
-        ):
-            pattern = "%" + word.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-            query = (
-                f"SELECT id FROM source_documents WHERE source_id = %s::uuid AND {_NAME_EXPRESSION} LIKE %s "
-                f"LIMIT {limit}"
-            )
-
-            def fetch(query: str = query, pattern: str = pattern) -> list:
-                return conn.execute(query, (SOURCE_ID, pattern)).fetchall()
-
-            times, rows = timed(fetch)
-            out.append(row(name, times, f"{len(rows)} rows", LIMIT_MS))
-        out[0]["result"] += f"; index built in {built:.1f} s, {size}"
-    finally:
-        conn.execute(f"DROP INDEX IF EXISTS {_TRIGRAM_INDEX}")
-    return out
+    found = conn.execute(
+        "SELECT pg_size_pretty(pg_relation_size(to_regclass(%s))) WHERE to_regclass(%s) IS NOT NULL",
+        (NAME_INDEX, NAME_INDEX),
+    ).fetchone()
+    return found[0] if found else None
 
 
 def markdown_table(rows: list[dict]) -> str:
@@ -424,9 +396,6 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--api", help="also time whole retrieval-test calls against this API")
     parser.add_argument("--api-runs", type=int, default=RUNS, help="calls to count per kind (default: 50)")
     parser.add_argument("--token", default=os.environ.get("DOCSGPT_TOKEN"), help="bearer token, with auth on")
-    parser.add_argument(
-        "--trigram", action="store_true", help="also time the conditions over a temporary trigram index"
-    )
     parser.add_argument("--label", default="", help="a name for this run in the result, e.g. lookup-on")
     parser.add_argument("--out", help="write the result JSON here")
     args = parser.parse_args(argv)
@@ -446,8 +415,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     os.environ["PGVECTOR_CONNECTION_STRING"] = args.dsn
     os.environ.setdefault("AUTO_MIGRATE", "false")
     os.environ.setdefault("AUTO_CREATE_DB", "false")
-    if importlib.util.find_spec("docsgpt") is None:
-        sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+    # This checkout's code, not whatever checkout the environment installed.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
     import docsgpt
     from docsgpt.core.settings import settings
 
@@ -466,11 +435,10 @@ def main(argv: Optional[list[str]] = None) -> int:
             rows = time_catalog()
             if args.api:
                 rows += time_api(args.api, args.token, args.api_runs)
-            if args.trigram:
-                rows += time_trigram(conn)
         except (RuntimeError, ApiError) as err:
             print(f"Not run: {err}", file=sys.stderr)
             return 2
+        index = name_index(conn)
         sizes = conn.execute(
             "SELECT (SELECT count(*) FROM source_documents WHERE source_id = %s::uuid), "
             "(SELECT count(*) FROM documents WHERE source_id = %s)",
@@ -486,6 +454,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         "runs": RUNS,
         "limit_ms": LIMIT_MS,
         "code": str(Path(docsgpt.__file__).resolve().parent),
+        "name_index": index,
         "rows": rows,
     }
     if args.out:
@@ -494,10 +463,11 @@ def main(argv: Optional[list[str]] = None) -> int:
         out.write_text(json.dumps(result, indent=1) + "\n", encoding="utf-8")
     print(f"Scale{' (' + args.label + ')' if args.label else ''}: {sizes[0]:,} catalog rows, {sizes[1]:,} chunks, "
           f"database {name}, {RUNS} runs each. Code: {result['code']}")
+    print(f"Name index {NAME_INDEX}: {index or 'missing (no pg_trgm), so every lookup reads the whole catalog'}")
     print()
     print(markdown_table(rows))
     print()
-    failed = [item["name"] for item in rows if item["passed"] is False and not item["name"].startswith("trigram")]
+    failed = [item["name"] for item in rows if item["passed"] is False]
     print(f"Limit ({LIMIT_MS:.0f} ms at p95 for one term): {'FAIL: ' + '; '.join(failed) if failed else 'pass'}")
     if args.out:
         print(f"Result: {args.out}")

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import datetime
+import json
 import uuid
 from contextlib import contextmanager
 from unittest.mock import patch
 
 import pytest
+from sqlalchemy import text
 
 from docsgpt.retriever.filters import (
     MAX_NAME_DOCUMENTS,
@@ -17,7 +19,9 @@ from docsgpt.retriever.filters import (
     filter_scope,
     lookup_documents,
     name_clause,
+    name_candidates,
     name_has_words,
+    name_text_sql,
     name_words,
     normalize_name,
     resolve_document_ids,
@@ -111,14 +115,35 @@ class TestNameRule:
         assert not name_has_words((), "Installation Manual")
         assert name_clause((), {}) == "FALSE"
 
-    def test_the_clause_binds_the_separators_and_each_word(self):
+    def test_the_clause_is_like_over_the_indexed_expression(self):
+        """One ``LIKE`` per word over the expression the trigram index has (0074); each pattern is bound."""
         params = {}
         clause = name_clause(("x1241241", "100%"), params)
-        assert params == {"name_separators": NAME_SEPARATORS, "name_word_0": "x1241241", "name_word_1": "100%"}
-        assert clause.count("strpos(") == 2 and " AND " in clause and "LIKE" not in clause
+        # ``%`` in a word is escaped, so it is the character itself.
+        assert params == {"name_pattern_0": "%x1241241%", "name_pattern_1": "%100\\%%"}
+        assert clause == (
+            f"{name_text_sql()} LIKE CAST(:name_pattern_0 AS text) AND "
+            f"{name_text_sql()} LIKE CAST(:name_pattern_1 AS text)"
+        )
+        assert "strpos" not in clause
         other = {}
         name_clause(("a",), other, prefix="term3")
-        assert set(other) == {"term3_separators", "term3_word_0"}
+        assert set(other) == {"term3_pattern_0"}
+
+    def test_the_expression_writes_the_separators_as_a_constant(self):
+        """Constant separators let the expression match the index; an E'' string reads the same whatever
+        standard_conforming_strings says."""
+        assert name_text_sql() == (
+            "translate(lower(coalesce(title, '') || chr(10) || coalesce(filename, '') || chr(10) || "
+            "coalesce(path, '')), E' -_./\\\\', '')"
+        )
+        assert name_text_sql(("f.name",)) == "translate(lower(coalesce(f.name, '')), E' -_./\\\\', '')"
+
+    def test_a_word_that_still_holds_an_escape_character_is_escaped(self):
+        """``_`` and ``\\`` are separators, so a normalised word has none; a raw one is escaped anyway."""
+        params = {}
+        name_clause(("a_b\\c%",), params)
+        assert params == {"name_pattern_0": "%a\\_b\\\\c\\%%"}
 
 
 @pytest.mark.unit
@@ -303,6 +328,10 @@ NAMED = [
     ("Tabs\tand  spaces", "a b.md", "dir with space/a b.md"),
     ("Back\\slash and under_score", "b_s.txt", "b_s.txt"),
     (None, None, None),
+    # Non-ASCII in lower case only: Postgres lowers non-ASCII capitals by the database's locale and Python
+    # does not (the known gap of D41), so the table holds none.
+    ("Gerät Größe 5%", "größe.md", "geräte/größe.md"),
+    ("Rabatt 50%ab", "r.md", "r.md"),
 ]
 
 
@@ -370,11 +399,20 @@ class TestNameLookup:
         assert found(doc_ids=[b, c]) == {b, c}
         assert found(doc_ids=[b, c], path_prefix="manuals/", date_from="2026-01-01") == set()
 
-    @pytest.mark.parametrize("value", [
+    #: Values for the parity table: each is matched by the SQL clause and by chunk metadata, which must agree.
+    PARITY = [
         "X1241241", "x-1241241", "X_1241241.md", "X12412410", "manual x1241241", "x1241241 manual",
         "setup X1241241", "X1241241 reset", "kd4410b", "KD-4410-B pdf", "service/kd", "100%", "100", "wool care",
         "manualsetup", "tabsand", "andspaces", "a b", "dir space", "slashand", "under_score back", "untitled", "md",
-    ])
+        # ``%`` inside, at the start and at the end of a word, and twice.
+        "0%", "%ab", "5%", "100%%", "0%w",
+        # One and two characters: a trigram index can't serve them, the answer must still be right.
+        "w", "x", "wo", "5", "ab x",
+        # Non-ASCII, also of one and two characters.
+        "größe", "rätgr", "geräte/größe.md", "ä", "öß", "ß",
+    ]
+
+    @pytest.mark.parametrize("value", PARITY)
     def test_the_catalog_and_chunk_metadata_agree(self, pg_conn, value):
         """Parity: the SQL clause and :meth:`DocumentFilter.matches` give one answer for every pair."""
         source_id, ids = _named_source(pg_conn)
@@ -382,17 +420,112 @@ class TestNameLookup:
         by_metadata = [i for i, names in enumerate(NAMED) if flt.matches(_name_metadata(*names))]
         assert self._found(pg_conn, source_id, ids, name_contains=value) == by_metadata
 
+    @pytest.mark.usefixtures("requires_pg_trgm")
+    def test_the_trigram_index_gives_the_same_answers(self, pg_conn):
+        """The parity table again, answered through the index.
+
+        The table is too small for the planner to pick the index by itself, so the other ways are taken
+        away for this transaction: the plain scan and index scans off, and the source's btree index dropped
+        (the rollback brings it back). The plans are checked, so the test cannot pass on another path.
+        """
+        source_id, ids = _named_source(pg_conn)
+        pg_conn.execute(text("SET LOCAL enable_seqscan = off"))
+        pg_conn.execute(text("SET LOCAL enable_indexscan = off"))
+        pg_conn.execute(text("DROP INDEX source_documents_source_key_idx"))
+        for value in self.PARITY:
+            flt = DocumentFilter.parse(name_contains=value)
+            by_metadata = [i for i, names in enumerate(NAMED) if flt.matches(_name_metadata(*names))]
+            plans = []
+            with _explained(pg_conn, plans):
+                found = lookup_documents(source_id, flt)
+            assert sorted(ids.index(doc_id) for doc_id in found.ids) == by_metadata, value
+            assert NAME_INDEX in plans[0], value
+
     def test_the_parity_table_matches_something(self):
         hits = {
             value: [i for i, names in enumerate(NAMED) if DocumentFilter.parse(name_contains=value).matches(
                 _name_metadata(*names)
             )]
-            for value in ("X1241241", "tabsand", "andspaces", "slashand", "under_score back", "untitled", "dir space")
+            for value in (
+                "X1241241", "tabsand", "andspaces", "slashand", "under_score back", "untitled", "dir space",
+                "0%", "%ab", "100%%", "w", "rätgr", "öß",
+            )
         }
         assert hits == {
             "X1241241": [0, 1, 2, 3, 4], "tabsand": [], "andspaces": [9], "slashand": [10],
             "under_score back": [10], "untitled": [], "dir space": [9],
+            "0%": [6, 13], "%ab": [13], "100%%": [], "w": [6, 7, 9], "rätgr": [12], "öß": [12],
         }
+
+
+#: The trigram index of migration 0074.
+NAME_INDEX = "source_documents_name_trgm_idx"
+
+
+def _explained(conn, plans):
+    """``db_readonly`` over ``conn`` that records each statement's plan before running it."""
+
+    class _Explaining:
+        def execute(self, statement, params=None):
+            plan = conn.execute(text(f"EXPLAIN (FORMAT JSON) {statement.text}"), params).scalar()
+            plans.append(json.dumps(plan))
+            return conn.execute(statement, params)
+
+    @contextmanager
+    def _yield():
+        yield _Explaining()
+
+    return patch("docsgpt.storage.db.session.db_readonly", _yield)
+
+
+@pytest.mark.usefixtures("requires_pg_trgm")
+class TestNameIndexIsUsed:
+    """On a large source the planner reads the trigram index for a word of 3 characters or more."""
+
+    #: Large enough that a plain scan costs the planner more than the index, with nothing switched off.
+    DOCUMENTS = 10_000
+
+    def _big_source(self, conn):
+        """A source whose code is by turns only in the title, the file name or a folder, as ``scale.py`` builds it.
+
+        Names that differ as real ones do matter: when every row shares most trigrams (one title for all),
+        the index costs the planner more than a scan of a source this size.
+        """
+        source_id = _source(conn, [], legacy=0)
+        conn.execute(
+            text(
+                "INSERT INTO source_documents (id, source_id, doc_key, path, filename, title) "
+                "SELECT gen_random_uuid(), CAST(:sid AS uuid), 'k' || n, "
+                "CASE n % 3 WHEN 0 THEN 'library/doc-' || n || '.html' WHEN 1 THEN 'files/S' || (1000000 + n) "
+                "|| '.md' ELSE 'manuals/S' || (1000000 + n) || '/setup.md' END, "
+                "CASE n % 3 WHEN 0 THEN 'doc-' || n || '.html' WHEN 1 THEN 'S' || (1000000 + n) || '.md' "
+                "ELSE 'setup.md' END, "
+                "CASE n % 3 WHEN 0 THEN 'S' || (1000000 + n) || ' Installation Manual' END "
+                "FROM generate_series(1, :count) AS n"
+            ),
+            {"sid": source_id, "count": self.DOCUMENTS},
+        )
+        # Autovacuum moves new rows from the GIN index's pending list into the index; this test's transaction
+        # can't wait for it, and the planner prices an unmerged list as read in full.
+        conn.execute(text(f"SELECT gin_clean_pending_list('{NAME_INDEX}')"))
+        conn.execute(text("ANALYZE source_documents"))
+        return source_id
+
+    def test_the_filter_lookup_reads_the_index(self, pg_conn):
+        source_id = self._big_source(pg_conn)
+        plans = []
+        with _explained(pg_conn, plans):
+            found = lookup_documents(source_id, DocumentFilter.parse(name_contains="S1005001"))
+        assert len(found.ids) == 1
+        assert NAME_INDEX in plans[0], json.dumps(json.loads(plans[0]), indent=1)
+
+    def test_the_automatic_lookup_reads_the_index_for_every_term(self, pg_conn):
+        source_id = self._big_source(pg_conn)
+        plans = []
+        with _explained(pg_conn, plans):
+            found = name_candidates(source_id, ("s1005001", "s1007777", "x9999999"), 51)
+        assert [len(rows) for rows in found.values()] == [1, 1, 0]
+        assert plans[0].count(NAME_INDEX) == 3
 
 
 class TestTooBroadAName:

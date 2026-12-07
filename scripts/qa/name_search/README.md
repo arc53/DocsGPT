@@ -125,7 +125,6 @@ export NAME_SEARCH_DSN=postgresql://<user>:<password>@localhost:5432/docsgpt_nam
 python scripts/qa/name_search/scale.py --build      # about a minute, 1.4 GB
 python scripts/qa/name_search/scale.py --api http://127.0.0.1:7094 --label lookup-on \
   --out ~/name-search/results/scale-lookup-on.json
-python scripts/qa/name_search/scale.py --trigram    # the same conditions over a temporary trigram index
 python scripts/qa/name_search/scale.py --clean
 ```
 
@@ -137,15 +136,16 @@ more than 200 documents.
 Without `--build` or `--clean` it times, 50 runs each, the product's own functions on that source: the
 filter's catalog query for a unique code, the shared code, `manual` and an absent code, and the automatic
 lookup's catalog query for a question with one code-like term and with five. Run it with the same settings as
-the stack (`DOCSGPT_ENV_FILE`), since it imports `docsgpt`; the database it reads is always `--dsn`. The limit
-is 50 ms at p95 for one term, and the exit code is 1 when a one-term query is over it.
+the stack (`DOCSGPT_ENV_FILE`), since it imports `docsgpt`, from the checkout the script is in; the database it
+reads is always `--dsn`. The limit is 50 ms at p95 for one term, and the exit code is 1 when a one-term query is
+over it.
+
+The queries are served by the catalog's trigram index, `source_documents_name_trgm_idx`, which migration 0074
+creates where the database has the `pg_trgm` extension. The report names the index and its size, or says it is
+missing; without it every lookup reads the whole catalog of the source (about 165 ms per term at 100,000
+documents). Migrate the test database to this checkout's head before `--build`.
 
 With `--api` it also times whole retrieval-test calls. Whether the automatic lookup runs is the server's
 setting, so time once with `RETRIEVAL_NAME_LOOKUP_ENABLED` on and once off and compare the row "question
 naming the unique code". The source has no vector index and its vectors are random, so a search with no
 filter reads all 300,000 chunks: read the difference between the two runs, not the totals.
-
-`--trigram` creates a `pg_trgm` GIN index on the catalog's normalized names in the test database, times the
-conditions written as `LIKE` over it, and drops it. The product's condition (`strpos`, the separators as a
-bind parameter) cannot use such an index as written, so these rows show what an index and a changed
-condition would buy together.
