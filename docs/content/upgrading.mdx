@@ -288,8 +288,10 @@ all unit length, which the bundled local models and OpenAI's produce. Before, it
 ignored the threshold. A threshold saved on a FAISS source is left as it is, so it starts dropping results
 the first time the source's index reports cosine; that is checked once when an index saved before this release
 opens, and recorded at the next save. If **Test retrieval** shows a source returning fewer chunks than
-before, lower or clear its **Similarity threshold** through the API (the source settings don't show it on
-FAISS, as it depends on the index). An index of other vectors keeps reporting distance and ignoring the threshold.
+before, lower or clear its **Similarity threshold** in the source's settings. On FAISS that field shows only
+while a threshold is saved, since whether it applies depends on the index, and its note says it may do
+nothing and that clearing the field removes it. An index of other vectors keeps reporting distance and
+ignoring the threshold.
 
 The FAISS sidecar (`index.json`) now writes a metadata value JSON has no type for, a date for one, as a
 string (ISO 8601 for dates) instead of failing the save.
