@@ -3237,7 +3237,11 @@ def remote_worker(
                     source_id_for_events,
                     remote_files=incremental.build_manifest(
                         "content", content_key, {**_content_manifest(content_files), **carried.manifest},
-                        fingerprint=fingerprint if not carried.failed and not _refused_any(remote_loader) else None,
+                        fingerprint=(
+                            fingerprint
+                            if not carried.failed and not _refused_any(remote_loader)
+                            and not _failed_any(remote_loader) else None
+                        ),
                     ),
                 )
             except Exception as err:  # noqa: BLE001 - the index is stored; the next sync is only a full one
@@ -3370,6 +3374,16 @@ def _refused_any(remote_loader: Any) -> bool:
     """Whether the load left a file out because OCR was refused for it."""
     refused = getattr(remote_loader, "ocr_refused", None)
     return isinstance(refused, dict) and bool(refused)
+
+
+def _failed_any(remote_loader: Any) -> bool:
+    """Whether the load could not read a file it listed, one never indexed included (``fetch_failed``).
+
+    A run with one stores no source fingerprint, so the next sync of the same
+    listing loads and tries that file again instead of skipping the source.
+    """
+    failed = getattr(remote_loader, "fetch_failed", None)
+    return isinstance(failed, dict) and bool(failed)
 
 
 def _record_fetch_failures(row: Dict[str, Any], failed: Dict[str, str]) -> None:
@@ -4033,7 +4047,7 @@ def _sync_remote_changes(
     now = datetime.datetime.now(datetime.timezone.utc)
     new_manifest = incremental.build_manifest(
         "content", key, {**_content_manifest(content_files), **kept},
-        fingerprint=fingerprint if not fetch_failed and not refused else None,
+        fingerprint=fingerprint if not fetch_failed and not refused and not _failed_any(remote_loader) else None,
     )
     if kept:
         # Their chunks are still indexed: the source's total counts them as recorded.

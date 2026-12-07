@@ -491,7 +491,10 @@ class S3Loader(BaseRemote):
             self.ocr_refused[key] = refused.reason
             return None
         except Exception as e:
-            print(f"Error processing document {key}: {e}")
+            # A parser timeout or crash: the object is there, so a sync keeps
+            # what it has indexed of it and reads it again next time (D1).
+            logger.warning(f"Could not parse object {key}: {e}")
+            self.fetch_failed[key] = f"Could not parse the file: {str(e) or type(e).__name__}"[:300]
             return None
         finally:
             if os.path.exists(tmp_path):

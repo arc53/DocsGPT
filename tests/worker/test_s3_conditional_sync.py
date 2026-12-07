@@ -90,3 +90,79 @@ class TestParseSettingsChange:
         remote_world.sync("s3", S3_DATA)
 
         assert bucket.reads == ["notes.md"]
+
+
+@pytest.fixture
+def flaky_parser(monkeypatch):
+    """Parsed files read as their bytes, except while ``failing`` is set: then the parser raises."""
+    state = {"failing": False}
+
+    def _load(self, *args, **kwargs):
+        if state["failing"]:
+            raise RuntimeError("parser timeout")
+        with open(self.input_files[0], "rb") as handle:
+            return [Document(text=handle.read().decode("utf-8", "replace"))]
+
+    monkeypatch.setattr(bulk.SimpleDirectoryReader, "load_data", _load)
+    return state
+
+
+@pytest.mark.unit
+class TestParseFailure:
+    """A document whose parse fails is there upstream: a failed read, not a removal, and the run is not clean."""
+
+    def test_an_indexed_document_keeps_its_chunks_and_is_read_again_next_time(
+        self, remote_world, bucket, flaky_parser,
+    ):
+        bucket.objects.update({PDF_KEY: b"First quarter figures.", "notes.md": NOTES})
+        remote_world.ingest("s3", S3_DATA)
+        assert _pdf_texts(remote_world) == {"First quarter figures."}
+
+        bucket.objects[PDF_KEY] = b"First quarter figures, revised."
+        flaky_parser["failing"] = True
+        result = remote_world.sync("s3", S3_DATA)
+
+        assert result["files_failed"] == 1 and result["files_removed"] == 0
+        assert _pdf_texts(remote_world) == {"First quarter figures."}
+        assert remote_world.rows()[f"s3://tracer-bucket/{PDF_KEY}"]["fetch_failures"] == 1
+
+        # The same listing: the failed run stored no fingerprint, so the document is read again.
+        flaky_parser["failing"] = False
+        bucket.reads.clear()
+        result = remote_world.sync("s3", S3_DATA)
+
+        assert not result.get("no_changes")
+        assert bucket.reads == [PDF_KEY]
+        assert _pdf_texts(remote_world) == {"First quarter figures, revised."}
+        assert not remote_world.rows()[f"s3://tracer-bucket/{PDF_KEY}"]["fetch_failures"]
+
+    def test_a_new_document_whose_first_parse_fails_is_read_again_next_time(
+        self, remote_world, bucket, flaky_parser,
+    ):
+        bucket.objects.update({PDF_KEY: b"First quarter figures.", "notes.md": NOTES})
+        flaky_parser["failing"] = True
+        remote_world.ingest("s3", S3_DATA)
+        assert _pdf_texts(remote_world) == set()
+
+        flaky_parser["failing"] = False
+        bucket.reads.clear()
+        result = remote_world.sync("s3", S3_DATA)
+
+        assert not result.get("no_changes")
+        assert bucket.reads == [PDF_KEY]
+        assert _pdf_texts(remote_world) == {"First quarter figures."}
+
+    def test_a_document_that_fails_on_a_sync_is_read_again_next_time(self, remote_world, bucket, flaky_parser):
+        bucket.objects.update({"notes.md": NOTES})
+        remote_world.ingest("s3", S3_DATA)
+
+        bucket.objects[PDF_KEY] = b"First quarter figures."
+        flaky_parser["failing"] = True
+        remote_world.sync("s3", S3_DATA)
+        flaky_parser["failing"] = False
+        bucket.reads.clear()
+        result = remote_world.sync("s3", S3_DATA)
+
+        assert not result.get("no_changes")
+        assert bucket.reads == [PDF_KEY]
+        assert _pdf_texts(remote_world) == {"First quarter figures."}
