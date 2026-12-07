@@ -45,9 +45,9 @@
 The one migration of the document-identity work: later tables of that work
 are added to this revision rather than to a new one.
 
-Idempotent both ways; downgrade drops the catalog, ``graph_assertions``, the
-graph FKs (the graph tables themselves stay), the wiki history and the pages'
-new columns.
+Idempotent both ways; downgrade drops the catalog with the stamp pass's
+mark on each source, ``graph_assertions``, the graph FKs (the graph tables
+themselves stay), the wiki history and the pages' new columns.
 
 Revision ID: 0073_document_identity
 Revises: 0072_source_record
@@ -74,8 +74,20 @@ def _add_constraint(table: str, name: str, definition: str) -> None:
     )
 
 
+# The stamp pass's mark (``sources.metadata.documents_stamped``) vouches for the catalog's rows: it goes
+# with them, so a catalog made again reads as unfinished until the pass has visited each source.
+_CLEAR_STAMP_MARK = (
+    "UPDATE sources SET metadata = metadata - 'documents_stamped' "
+    "WHERE jsonb_typeof(metadata) = 'object' AND metadata ? 'documents_stamped'"
+)
+
+
 def _upgrade_source_documents() -> None:
     """Create ``source_documents`` with its checks, its source FK and the ``updated_at`` trigger."""
+    # A mark left by a downgrade that predates clearing it (see ``downgrade``).
+    op.execute(
+        f"DO $$ BEGIN IF to_regclass('source_documents') IS NULL THEN {_CLEAR_STAMP_MARK}; END IF; END $$"
+    )
     op.execute(
         """
         CREATE TABLE IF NOT EXISTS source_documents (
@@ -248,3 +260,4 @@ def downgrade() -> None:
     _downgrade_wiki_revisions()
     _downgrade_graph_evidence()
     op.execute("DROP TABLE IF EXISTS source_documents")
+    op.execute(_CLEAR_STAMP_MARK)

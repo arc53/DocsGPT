@@ -63,6 +63,37 @@ def test_round_trip_creates_then_drops_the_table(pg_conn):
         assert repo.list_for_source(source["id"]) == []
 
 
+def _stamp_mark(conn, source_id):
+    return conn.execute(
+        text("SELECT metadata -> 'documents_stamped' FROM sources WHERE id = CAST(:sid AS uuid)"), {"sid": source_id},
+    ).scalar()
+
+
+def test_the_stamp_mark_goes_with_the_catalog_it_vouches_for(pg_conn):
+    """A finished mark over a catalog the downgrade dropped would make the next partial catalog read complete."""
+    migration = importlib.import_module(MIGRATION)
+    sources = SourcesRepository(pg_conn)
+    source_id = str(sources.create("docs", user_id="u")["id"])
+    finished = {"version": 2, "done": True, "legacy": 0, "at": "x"}
+    sources.set_metadata_key(source_id, "u", "documents_stamped", finished)
+    sources.set_metadata_key(source_id, "u", "kept", 1)
+    with patch.object(migration, "op", Operations(MigrationContext.configure(pg_conn))):
+        migration.downgrade()
+        assert _stamp_mark(pg_conn, source_id) is None
+        assert sources.get(source_id, "u")["metadata"]["kept"] == 1
+
+        # A database downgraded before the downgrade cleared it: the upgrade that creates the table does.
+        sources.set_metadata_key(source_id, "u", "documents_stamped", finished)
+        migration.upgrade()
+        assert _stamp_mark(pg_conn, source_id) is None
+        assert source_id in sources.list_to_stamp("documents_stamped", 2, 100)
+
+        # An upgrade run again over the table it made leaves a mark written since alone.
+        sources.set_metadata_key(source_id, "u", "documents_stamped", finished)
+        migration.upgrade()
+        assert _stamp_mark(pg_conn, source_id) == finished
+
+
 def test_the_columns_match_the_model(pg_conn):
     """The Core table in ``models.py`` declares exactly what the migration creates."""
     columns = _columns(pg_conn)
