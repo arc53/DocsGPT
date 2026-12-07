@@ -148,6 +148,7 @@ from docsgpt.vectorstore.index_lock import (
     source_index_lock,
 )
 from docsgpt.vectorstore.staged_rebuild import (
+    CatalogRepairUnrecorded,
     begin_catalog_write,
     discard_staged_index,
     end_catalog_write,
@@ -10194,7 +10195,11 @@ def _write_wiki_page_document(source_id: str, page: Optional[Dict[str, Any]], pa
     """
     tree_path = wiki_tree_path(path)
     record = _wiki_page_record(page, tree_path) if page is not None and added else None
-    _write_page_documents(source_id, [record] if record is not None else [], [tree_path])
+    try:
+        _write_page_documents(source_id, [record] if record is not None else [], [tree_path])
+    except CatalogRepairUnrecorded as e:
+        # The page is embedded; its row waits for the next write of the page or the stamp pass.
+        logging.error(f"The catalog of wiki source {source_id} is stale at {tree_path}: {e}")
 
 
 def _replace_wiki_page_chunks(store: Any, cfg: SourceConfig, source_id: str, path: str, page: Dict[str, Any]) -> int:
@@ -10848,6 +10853,9 @@ def _manifest_with_pages(raw: Any, records: Dict[str, Optional[Dict[str, Any]]])
 def _write_page_documents(source_id: str, records: List[DocumentRecord], paths: Iterable[str]) -> None:
     """Record a Website or wiki page change in the catalog once its new chunks are stored and old ones deleted (D39).
 
+    A failure marks the source for a catalog repair (``request_catalog_repair``);
+    ``CatalogRepairUnrecorded`` when the mark fails too.
+
     Args:
         source_id: The source.
         records: The rows of the pages stored.
@@ -10867,7 +10875,9 @@ def _write_page_documents(source_id: str, records: List[DocumentRecord], paths: 
             if stale:
                 repo.delete_keys(source_id, stale)
     except Exception as e:
+        # The pages' chunks are stored: the stamp pass rebuilds the rows from them, embedding nothing.
         logging.error(f"Error recording the page changes of source {source_id}: {e}", exc_info=True)
+        request_catalog_repair(source_id)
 
 
 def _save_page_changes(
