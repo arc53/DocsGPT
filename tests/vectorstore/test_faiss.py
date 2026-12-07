@@ -1142,6 +1142,54 @@ class TestFaissScores:
         payload = json.loads((tmp_path / "indexes" / "src" / "index.json").read_text())
         assert payload["unit_vectors"] is False
 
+    @staticmethod
+    def _flat_index(rows):
+        import faiss as faiss_lib
+        import numpy as np
+
+        array = np.asarray(rows, dtype=np.float32)
+        index = faiss_lib.IndexFlatL2(array.shape[1])
+        index.add(array)
+        return index, array
+
+    @pytest.mark.parametrize("odd_row", [None, 0, 4, 9])
+    @pytest.mark.parametrize("length", [1.0 + 0.9e-3, 1.0 - 0.9e-3, 1.0 + 1.1e-3, 1.0 - 1.1e-3, 2.0, 0.0])
+    @pytest.mark.parametrize("budget", [1, 48, 64, 10_000])
+    def test_the_index_check_reads_slices_sized_by_bytes_with_the_same_answer(
+        self, monkeypatch, odd_row, length, budget,
+    ):
+        """A tiny byte budget gives the answer one whole-index norm gives, for any row across slice boundaries."""
+        import numpy as np
+
+        from docsgpt.vectorstore import faiss
+
+        rng = np.random.default_rng(7)
+        rows = rng.normal(size=(10, 4))
+        rows /= np.linalg.norm(rows, axis=1, keepdims=True)
+        if odd_row is not None:
+            rows[odd_row] *= length
+        index, array = self._flat_index(rows)
+        whole = bool(np.all(np.abs(np.linalg.norm(array, axis=1) - 1.0) <= faiss.UNIT_NORM_TOLERANCE))
+
+        monkeypatch.setattr(faiss, "_UNIT_CHECK_BYTES", budget)
+        reads = []
+        real_reconstruct = index.reconstruct_n
+        monkeypatch.setattr(index, "reconstruct_n", lambda start, n: reads.append(n) or real_reconstruct(start, n))
+
+        assert faiss._index_has_unit_vectors(index) is whole
+        assert whole is (odd_row is None or abs(length - 1.0) < 1e-3)
+        rows_per_slice = max(1, budget // (4 * 4))
+        assert reads and max(reads) == min(rows_per_slice, 10)
+
+    def test_the_vector_check_keeps_its_tolerance(self):
+        from docsgpt.vectorstore import faiss
+
+        assert faiss._vectors_are_unit([[1.0 + 0.9e-3, 0.0]]) is True
+        assert faiss._vectors_are_unit([[1.0 + 1.1e-3, 0.0]]) is False
+        assert faiss._vectors_are_unit([[0.6, 0.8], [0.0, 1.0]]) is True
+        assert faiss._vectors_are_unit([]) is True
+        assert faiss._vectors_are_unit([[0.0, 0.0]]) is False
+
 
 @pytest.mark.unit
 class TestFaissSidecarValues:

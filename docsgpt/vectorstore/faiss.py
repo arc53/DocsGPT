@@ -32,8 +32,9 @@ FAISS_INDEX = "index.faiss"
 # vectors (float32 rounding, a provider's own normalisation).
 UNIT_NORM_TOLERANCE = 1e-3
 
-# Rows read back at a time when checking an index's vector lengths.
-_UNIT_CHECK_ROWS = 65_536
+# Bytes of vectors read back at a time when checking an index's vector
+# lengths: 64 MB is about 5,400 rows at 3072 dimensions, 43,000 at 384.
+_UNIT_CHECK_BYTES = 64 * 1024 * 1024
 
 # Whether an index without a recorded answer holds unit vectors, by the
 # SHA-256 of its bytes, so a process checks each such index once (D24).
@@ -87,13 +88,17 @@ def _vectors_are_unit(vectors: Any) -> bool:
     array = np.asarray(vectors, dtype=np.float32)
     if array.size == 0:
         return True
-    return bool(np.all(np.abs(np.linalg.norm(array.reshape(len(array), -1), axis=1) - 1.0) <= UNIT_NORM_TOLERANCE))
+    rows = array.reshape(len(array), -1)
+    # The squared lengths without the squared copy of the array ``np.linalg.norm`` makes.
+    lengths = np.sqrt(np.einsum("ij,ij->i", rows, rows))
+    return bool(np.all(np.abs(lengths - 1.0) <= UNIT_NORM_TOLERANCE))
 
 
 def _index_has_unit_vectors(index: Any) -> bool:
-    """Whether every vector stored in a flat index has length 1, read back a slice at a time."""
-    for start in range(0, index.ntotal, _UNIT_CHECK_ROWS):
-        if not _vectors_are_unit(index.reconstruct_n(start, min(_UNIT_CHECK_ROWS, index.ntotal - start))):
+    """Whether every vector stored in a flat index has length 1, read back about ``_UNIT_CHECK_BYTES`` at a time."""
+    step = max(1, _UNIT_CHECK_BYTES // (max(1, int(index.d)) * 4))
+    for start in range(0, index.ntotal, step):
+        if not _vectors_are_unit(index.reconstruct_n(start, min(step, index.ntotal - start))):
             return False
     return True
 
