@@ -255,8 +255,18 @@ docker compose exec postgres psql -U docsgpt -d docsgpt -c 'REINDEX DATABASE doc
 kubectl exec deploy/postgres -- psql -U docsgpt -d docsgpt -c 'REINDEX DATABASE docsgpt'
 ```
 
-A database kept in a separate cluster through `PGVECTOR_CONNECTION_STRING` is not checked either; the
-same command applies to it.
+The check covers only the database `POSTGRES_URI` names. A second database on the same server is not
+checked: for example a vector database created on the bundled Postgres next to `docsgpt` and used through
+`PGVECTOR_CONNECTION_STRING`. Its text indexes keep the old sort order, and with GraphRAG on the graph can
+then store one entity twice. On Kubernetes, rebuild it once by hand after the Job has completed and before
+`kubectl apply -k` starts the pods again, with its name in place of `docsgpt_vectors` (twice):
+
+```bash
+kubectl exec deploy/postgres -- psql -U docsgpt -d docsgpt_vectors -c 'REINDEX DATABASE docsgpt_vectors'
+```
+
+Do the same after moving a data directory between Alpine and Debian yourself. A vector database in a
+separate cluster keeps its own server's C library, so this upgrade doesn't affect it.
 
 #### New installs store vectors in pgvector
 
