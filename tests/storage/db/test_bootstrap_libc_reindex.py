@@ -99,6 +99,43 @@ class TestLibcCollatedIndexesQuery:
 
 
 @pytest.mark.unit
+class TestForgetGlibcCollationVersion:
+    """On musl, the glibc collation version a database carries is cleared, templates included."""
+
+    @staticmethod
+    def _statement(conn) -> str:
+        return " ".join(str(conn.execute.call_args_list[1].args[0]).split())
+
+    def test_clears_this_database_and_the_two_createdb_reads(self):
+        """``CREATE DATABASE`` copies ``template1`` and fails while it carries a version musl can't check."""
+        conn = _scalars(160016)
+
+        bootstrap._forget_glibc_collation_version(conn, LOG)
+
+        statement = self._statement(conn)
+        assert "datname IN (current_database(), 'template1', 'postgres')" in statement
+        assert "datcollversion IS NOT NULL" in statement
+        assert "pg_database_collation_actual_version(oid) IS NULL" in statement
+
+    def test_a_refusal_is_logged_with_the_statement_to_run(self, caplog):
+        conn = MagicMock()
+        conn.execute.side_effect = [MagicMock(scalar=MagicMock(return_value=160016)), Exception("permission denied")]
+
+        with caplog.at_level(logging.INFO):
+            bootstrap._forget_glibc_collation_version(conn, LOG)
+
+        message = " ".join(caplog.text.split())
+        assert "permission denied" in message
+        assert "UPDATE pg_database SET datcollversion = NULL" in message
+        assert "'template1', 'postgres'" in message
+
+    def test_a_server_before_15_has_nothing_to_clear(self):
+        conn = _scalars(140013)
+        bootstrap._forget_glibc_collation_version(conn, LOG)
+        assert conn.execute.call_count == 1
+
+
+@pytest.mark.unit
 class TestEnsureDatabaseReady:
     """The check runs with the migrations: before them, so they read sound indexes, and after on a new DB."""
 

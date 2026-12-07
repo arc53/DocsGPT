@@ -296,31 +296,45 @@ def _reindex_libc_collated(conn, log: logging.Logger) -> list[str]:
     return failed
 
 
+#: Clears the glibc collation version musl can't check, on this database and on the
+#: two ``CREATE DATABASE`` reads (``template1`` is copied, ``postgres`` is where
+#: ``createdb`` connects). Other databases on the server keep theirs: they are not
+#: rebuilt here, and Postgres's warning is the only sign their indexes are stale.
+_FORGET_GLIBC_COLLATION_VERSION = (
+    "UPDATE pg_database SET datcollversion = NULL "
+    "WHERE datname IN (current_database(), 'template1', 'postgres') AND datcollversion IS NOT NULL "
+    "AND pg_database_collation_actual_version(oid) IS NULL"
+)
+
+
 def _forget_glibc_collation_version(conn, log: logging.Logger) -> None:
-    """Drop the glibc collation version a database created under glibc carries on musl.
+    """Drop the glibc collation version that databases created under glibc carry on musl.
 
     Postgres compares it with the server's at every connection, finds none on
-    musl, and logs a warning each time; ``ALTER DATABASE ... REFRESH COLLATION
-    VERSION`` refuses to clear it. Needs a superuser, which the bundled Postgres
-    role is; anything else keeps the warning, which is harmless.
+    musl, and logs a warning each time; on ``template1`` it also makes ``CREATE
+    DATABASE`` fail. ``ALTER DATABASE ... REFRESH COLLATION VERSION`` refuses to
+    clear it, so :data:`_FORGET_GLIBC_COLLATION_VERSION` clears it on this
+    database, ``template1`` and ``postgres``. Needs a superuser, which the bundled
+    Postgres role is; for any other role the statement is logged for a superuser
+    to run, and nothing fails.
+
+    Args:
+        conn: An autocommit SQLAlchemy connection to the database.
+        log: Logger for a refusal.
     """
     from sqlalchemy import text
 
     if int(conn.execute(text("SELECT current_setting('server_version_num')")).scalar()) < 150000:
         return
     try:
-        conn.execute(
-            text(
-                "UPDATE pg_database SET datcollversion = NULL "
-                "WHERE datname = current_database() AND datcollversion IS NOT NULL "
-                "AND pg_database_collation_actual_version(oid) IS NULL"
-            )
-        )
-    except Exception as exc:  # noqa: BLE001 — cosmetic; never block boot on it
+        conn.execute(text(_FORGET_GLIBC_COLLATION_VERSION))
+    except Exception as exc:  # noqa: BLE001 — never block boot on it
         log.info(
-            "ensure_database_ready: left the database's glibc collation version in place (%s); Postgres "
-            "warns about it at each connection until a superuser clears it.",
+            "ensure_database_ready: left the glibc collation version on this database, template1 and postgres "
+            "in place (%s); Postgres warns about it at each connection, and CREATE DATABASE fails while "
+            "template1 carries it, until a superuser runs: %s;",
             exc,
+            _FORGET_GLIBC_COLLATION_VERSION,
         )
 
 
