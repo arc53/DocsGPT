@@ -334,12 +334,32 @@ passage, the knowledge it came from, and a link to that passage in
 **Knowledge**. The passage's details list what is known about where it came
 from: its file, its place in the document (page, section), the document's
 date (when it was last modified, else when it was created or published) and who
-wrote it, as the answer was given them, and when the document was indexed,
-marked "after this answer" when it was re-indexed since. When the passage's
-text changed after the answer, the reader looks it up by its opening words: if
-it finds it, a warning says the answer may be out of date and the reader shows
-the current text; if the edit changed those words too, the reader shows the
-excerpt saved with the answer and says the passage is no longer in the source.
+wrote it, as the answer was given them. An answer saved before DocsGPT kept
+these facts with it, or one whose passage lacked one of them, gets them from
+the passage as it is stored today. The details also say when the document was
+indexed, when that is known, marked "after this answer" when it was indexed
+again since.
+
+The reader looks the passage up in the document the answer cited (anywhere in
+the knowledge for an answer saved before documents had ids). When its
+text is no longer stored as one passage, the reader looks for its opening
+words, in the cited document first:
+
+- If the whole cited text is still there word for word and only the passages
+  around it were cut differently (an edit earlier in the document, or a new
+  chunk size), a note says the text is unchanged and the reader shows the
+  passage it now starts in, keeping the answer's place in the document (an
+  answer saved without one shows none: that passage's place is not the cited
+  text's).
+- If only the opening words are found, the passage changed after the answer: a
+  warning says the answer may be out of date, and the reader shows the current
+  text with its current details.
+- If the cited document no longer has the passage but another document in the
+  same knowledge does, the reader says so and shows that document's copy with
+  only its file, since the other details would describe a different document.
+- If the edit changed the opening words too, the reader shows the excerpt saved
+  with the answer and says the passage is no longer in the source.
+
 Every source the answer received is listed under it either way; citations only
 decide whether the text points at them.
 
