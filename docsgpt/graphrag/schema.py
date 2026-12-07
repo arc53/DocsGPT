@@ -78,6 +78,23 @@ def source_fk_name(table: str) -> str:
     return f"{table}_source_fk"
 
 
+def source_lock_key(source_id: str) -> str:
+    """The advisory-lock key a source's graph writes take turns on.
+
+    Taken as ``pg_advisory_xact_lock(hashtext(key))`` by every graph write of
+    the source and by the source's delete, whose cascade must not meet a graph
+    write half done. Advisory locks are per database, so where the graph lives
+    in another database the delete's lock meets no writer and costs nothing.
+
+    Args:
+        source_id: The source.
+
+    Returns:
+        str: ``graphrag:source:<source_id>``.
+    """
+    return f"graphrag:source:{source_id}"
+
+
 def link_sources_statement(table: str) -> str:
     """Add ``table``'s cascading source FK, deleting the rows no source owns first.
 

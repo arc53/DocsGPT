@@ -26,6 +26,7 @@ from docsgpt.graphrag.schema import (
     ASSERTIONS_DDL,
     SOURCE_LINKED_TABLES,
     link_sources_statement,
+    source_lock_key,
     sources_linked_query,
 )
 from docsgpt.storage.db.base_repository import like_escape
@@ -193,10 +194,11 @@ def _lock_source(cursor, source_id: str) -> None:
     this, both could pass a chunk's "done" check before either commits and
     apply it twice. A transaction-scoped advisory lock keyed by the source
     makes them take turns chunk by chunk; the lock is released on commit or
-    rollback, and a hash collision only makes two sources take turns.
+    rollback, and a hash collision only makes two sources take turns. The
+    source's delete takes it too (``SourcesRepository.delete``).
     """
     cursor.execute(
-        "SELECT pg_advisory_xact_lock(hashtext(%s));", (f"graphrag:source:{source_id}",)
+        "SELECT pg_advisory_xact_lock(hashtext(%s));", (source_lock_key(source_id),)
     )
 
 
@@ -1114,6 +1116,8 @@ class GraphStore:
         conn = self._get_connection()
         cursor = conn.cursor()
         try:
+            # Its row locks would otherwise meet a source delete's cascade in the other order.
+            _lock_source(cursor, source_id)
             self._recount_doc_freq(cursor, source_id)
             conn.commit()
         except Exception as e:
@@ -2673,6 +2677,8 @@ class GraphStore:
         conn = self._get_connection()
         cursor = conn.cursor()
         try:
+            # Its row locks would otherwise meet a source delete's cascade in the other order.
+            _lock_source(cursor, source_id)
             cursor.execute(
                 """
                 UPDATE graph_nodes n
@@ -3293,6 +3299,8 @@ class GraphStore:
 
             def _write(conn):
                 with conn.cursor() as cursor:
+                    # Its row locks would otherwise meet a source delete's cascade in the other order.
+                    _lock_source(cursor, source_id)
                     for statement, rows, row_vectors in updates:
                         if not rows:
                             continue

@@ -9,6 +9,7 @@ from typing import Any, Optional, Sequence
 
 from sqlalchemy import and_, case, Connection, func, or_, select, text
 
+from docsgpt.graphrag.schema import source_lock_key
 from docsgpt.storage.db.base_repository import like_escape, looks_like_uuid, row_to_dict
 from docsgpt.storage.db.models import ingest_chunk_progress_table, sources_table
 from docsgpt.storage.db.source_config import SourceConfig
@@ -1165,6 +1166,25 @@ class SourcesRepository:
         return result.rowcount > 0
 
     def delete(self, source_id: str, user_id: str) -> bool:
+        """Delete a source row; where the graph shares this database, its graph goes with it.
+
+        The graph's per-source advisory lock is taken first and held to the
+        commit: a graph write locks graph rows before the key check that
+        reaches this row, and the cascade locks this row before the graph
+        rows, so without it the two deadlock. It waits for at most the one
+        graph write in flight, and meets nothing where the graph lives in
+        another database.
+
+        Args:
+            source_id: The source.
+            user_id: Its owner.
+
+        Returns:
+            bool: Whether a row was deleted.
+        """
+        self._conn.execute(
+            text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": source_lock_key(source_id)}
+        )
         result = self._conn.execute(
             text("DELETE FROM sources WHERE id = CAST(:id AS uuid) AND user_id = :user_id"),
             {"id": source_id, "user_id": user_id},
