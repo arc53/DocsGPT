@@ -2290,10 +2290,12 @@ class TestSourceConfigResource:
             pg_conn, user, name="cfg-manual", type="file", file_path="inputs/u-cfg-manual/x",
             directory_structure={"a.md": {"type": "text/markdown"}},
         )
-        SourcesRepository(pg_conn).set_metadata_key(str(src["id"]), user, "manual_chunks", True)
-        store = _ManualStore([_manual("m1", "a.md"), _manual("m2", "gone.md")])
+        # Counted from the source's mark, which lists them; the save never reads the index.
+        SourcesRepository(pg_conn).set_metadata_key(
+            str(src["id"]), user, "manual_chunks", [{"source": "a.md"}, {"source": "gone.md"}],
+        )
 
-        response = self._patch_config(app, pg_conn, user, src, {"chunking": {"max_tokens": 800}}, store)
+        response = self._patch_config(app, pg_conn, user, src, {"chunking": {"max_tokens": 800}}, store=None)
 
         assert response.status_code == 200
         assert response.json["requires_reingest"] is True

@@ -1612,6 +1612,30 @@ def _manual_chunk_counts(doc: dict, structure: Any) -> Optional[Dict[str, int]]:
     return manual_chunk_counts(entries, structure) if entries is not None else None
 
 
+def _stored_manual_chunk_counts(doc: dict) -> Optional[Dict[str, int]]:
+    """The source's hand-added chunk counts from its ``manual_chunks`` mark alone, never its index.
+
+    For a request whose answer must not wait on the index: a mark kept as a
+    plain ``true`` gives None (unknown, not none) and stays for
+    :func:`_upgrade_manual_mark`, which the file tree's open runs. A mark
+    that can't be counted gives None too, logged.
+
+    Args:
+        doc: The source row.
+
+    Returns:
+        ``{"total", "unattached", "unattached_tokens"}`` (:func:`manual_chunk_counts`), or None when unknown.
+    """
+    try:
+        state = SourceOperationalState.parse(doc.get("metadata"))
+        if isinstance(state.manual_chunks, list):
+            return manual_chunk_counts(state.manual_chunks, doc.get("directory_structure"))
+        return None if state.manual_chunks else manual_chunk_counts([], None)
+    except Exception as err:  # noqa: BLE001 - the counts are extra; callers leave them out
+        current_app.logger.warning(f"Could not count the hand-added chunks of source {doc.get('id')}: {err}")
+        return None
+
+
 def _tree_marks(doc: dict, structure: Any) -> Dict[str, Any]:
     """What the file tree marks beside the files: failing fetches (D1) and orphaned hand-added chunks (D23).
 
@@ -1771,8 +1795,9 @@ class SourceConfigResource(Resource):
         "turning it back to auto left files that only a reingest "
         "(POST /api/sources/reingest) will read. When either asks for a "
         "reingest, `manual_chunks` ({total, unattached}) counts the chunks "
-        "added by hand that its remove_manual would delete; it is left out "
-        "when they can't be counted."
+        "added by hand that its remove_manual would delete, from the source's "
+        "record (the index is not read); it is left out when they can't be "
+        "counted that way."
     )
     def patch(self, source_id):
         decoded_token = request.decoded_token
@@ -1856,11 +1881,11 @@ class SourceConfigResource(Resource):
             return make_response(jsonify({"success": False}), 400)
 
         # The re-ingest prompt offers to remove the chunks added by hand, with
-        # how many there are; unreadable counts are left out (unknown).
-        manual = (
-            _manual_chunk_counts(doc, doc.get("directory_structure"))
-            if requires_reingest or reingest_for_ocr else None
-        )
+        # how many there are; unreadable counts are left out (unknown). The
+        # config is saved by now, so they come from the source's mark alone:
+        # a read of its index could fail or time out a save that went through,
+        # and a retry would find nothing to save and no re-ingest to offer.
+        manual = _stored_manual_chunk_counts(doc) if requires_reingest or reingest_for_ocr else None
         return make_response(
             jsonify(
                 {
