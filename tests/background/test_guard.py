@@ -185,6 +185,25 @@ class TestJobResults:
         done = jobs.complete_from_tool(row["id"], tool=object(), action_name="read", parameters={}, value="raven")
         assert done["result"]["text"] == TOOL_RESULT_BLOCKED_NOTE
 
+    @pytest.mark.parametrize("tool_name, action_name, masked", [
+        ("graph_search", "search_entities", True),
+        ("internal_search", "search", True),
+        ("internal_search", "list_files", False),
+        ("read_webpage", "read", False),
+    ])
+    def test_a_search_tools_result_gets_the_retrieval_redaction(
+        self, bg_db, conversation, monkeypatch, no_delivery, tool_name, action_name, masked
+    ):
+        # A search call that outlives the yield window finishes as a job; its entities and headers are
+        # read out of retrieved documents, as in the foreground.
+        _floor(monkeypatch, {"check": "pii", "stage": "retrieval", "action": "redact",
+                             "settings": {"entities": ["EMAIL"]}})
+        row = _new_job(*conversation, tool_name=tool_name, action_name=action_name)
+        done = jobs.complete_from_tool(
+            row["id"], tool=object(), action_name=action_name, parameters={}, value="- ada@example.com (person)"
+        )
+        assert ("ada@example.com" not in done["result"]["text"]) is masked
+
     def test_no_active_guardrails_leave_the_result_alone(self, bg_db, conversation, no_delivery):
         row = _new_job(*conversation)
         done = jobs.complete_from_tool(row["id"], tool=object(), action_name="read", parameters={}, value="raven")

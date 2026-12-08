@@ -347,6 +347,68 @@ def _scan_text(result: Any) -> str:
     return "\n".join(lines)
 
 
+def _reads_retrieved_text(tool_name: str, action_name: str) -> bool:
+    """Whether the action's result is read out of retrieved documents: a search tool's, not a file listing."""
+    return tool_name in CITING_TOOLS and (tool_name, action_name) not in UNRETRIEVED_SEARCH_ACTIONS
+
+
+def search_redact_controls(config: Any, tool_name: str, action_name: str) -> List[Any]:
+    """The retrieval stage's redact controls that mask this action's result.
+
+    Args:
+        config: The run's ``GuardrailsConfig``.
+        tool_name: The tool.
+        action_name: Its action.
+
+    Returns:
+        The controls; none for a tool other than the two search tools, for a
+        file listing, or when no retrieval control redacts.
+    """
+    if not _reads_retrieved_text(tool_name, action_name):
+        return []
+    return [
+        control
+        for control in config.controls_for(GuardrailStage.RETRIEVAL)
+        if control.action is GuardrailAction.REDACT
+    ]
+
+
+def redact_search_result(engine: Any, result: Any, tool_name: str, action_name: str) -> Any:
+    """Mask a search tool's result with the retrieval stage's redact controls.
+
+    The hits in it were masked one by one already (the agent's
+    ``retrieval_screen``), but the result also carries text that is no hit: a
+    hit's header, and the graph's entity names, descriptions, aliases and
+    relationships, all read out of the same documents. A file listing
+    (``UNRETRIEVED_SEARCH_ACTIONS``) and every other tool are left to the
+    ``tool_result`` stage. Used for a foreground call
+    (``ToolExecutor._guardrail_tool_result``) and for a call that finished as
+    a background job (``docsgpt.background.guard.scan``).
+
+    Args:
+        engine: The run's guardrail engine.
+        result: The tool's result, already sanitized.
+        tool_name: The tool.
+        action_name: Its action.
+
+    Returns:
+        The result, the masked text when a control redacted it, or the
+        withheld note when a fail-closed control could not run.
+
+    Raises:
+        Whatever the engine raises.
+    """
+    if not _reads_retrieved_text(tool_name, action_name):
+        return result
+    redacting = search_redact_controls(engine.config, tool_name, action_name)
+    text = _scan_text(result)
+    if not redacting or not text:
+        return result
+    engine.context.tool_name = tool_name
+    engine.context.action_name = action_name
+    return resolve_tool_result(result, engine.evaluate(text, GuardrailStage.RETRIEVAL, controls=redacting))
+
+
 _JSON_HEX = re.compile(r"\\u([0-9a-f]{4})")
 
 
@@ -1544,45 +1606,14 @@ class ToolExecutor:
         return resolve_tool_result(result, decision)
 
     def _redact_search_result(self, engine: Any, result: Any, tool_name: str, action_name: str) -> Any:
-        """Mask a search tool's result with the retrieval stage's redact controls.
-
-        The hits in it were masked one by one already (the agent's
-        ``retrieval_screen``), but the result also carries text that is no
-        hit: a hit's header, and the graph's entity names, descriptions,
-        aliases and relationships, all read out of the same documents. A file
-        listing (``UNRETRIEVED_SEARCH_ACTIONS``) and every other tool are left
-        to the ``tool_result`` stage.
-
-        Args:
-            engine: The run's guardrail engine.
-            result: The tool's result, already sanitized.
-            tool_name: The tool.
-            action_name: Its action.
-
-        Returns:
-            The result, the masked text when a control redacted it, or the
-            withheld note when a fail-closed control could not run.
-        """
-        if tool_name not in CITING_TOOLS or (tool_name, action_name) in UNRETRIEVED_SEARCH_ACTIONS:
-            return result
-        redacting = [
-            control
-            for control in engine.config.controls_for(GuardrailStage.RETRIEVAL)
-            if control.action is GuardrailAction.REDACT
-        ]
-        text = _scan_text(result)
-        if not redacting or not text:
-            return result
+        """``redact_search_result``; a scan that fails lets the result through and logs, as the stage does."""
         try:
-            engine.context.tool_name = tool_name
-            engine.context.action_name = action_name
-            decision = engine.evaluate(text, GuardrailStage.RETRIEVAL, controls=redacting)
+            return redact_search_result(engine, result, tool_name, action_name)
         except Exception as exc:
             if is_budget_exhausted(exc):
                 raise
             logger.exception("Retrieval redaction of a tool result failed for %s.%s", tool_name, action_name)
             return result
-        return resolve_tool_result(result, decision)
 
     def _resolve_connection(self, tool_data: Dict):
         """The connection a connection-backed tool runs with this turn, or None."""

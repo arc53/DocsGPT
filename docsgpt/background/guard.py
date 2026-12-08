@@ -103,21 +103,29 @@ def conversation_agent(conversation_id: Optional[str]) -> Optional[str]:
     return str(row[0]) if row is not None and row[0] is not None else None
 
 
-def engine_for(*, user_id: Optional[str], agent_id: Optional[str]) -> Any:
-    """The guardrail engine a turn of this agent runs with, or None when no ``tool_result`` control is active.
+def engine_for(
+    *, user_id: Optional[str], agent_id: Optional[str], tool_name: str = "", action_name: str = ""
+) -> Any:
+    """The guardrail engine a turn of this agent runs with, or None when no control applies to the data.
 
     Args:
         user_id: Who the run belongs to.
         agent_id: The agent, or None for an agentless chat (the instance floor still applies).
+        tool_name: The tool the data came from, when it came from one.
+        action_name: Its action.
 
     Returns:
-        A ``GuardrailEngine`` with a ``tool_result`` stage, or None.
+        A ``GuardrailEngine`` with a ``tool_result`` stage or, for a search
+        tool's result, a retrieval control that redacts; else None.
     """
+    from docsgpt.agents.tool_executor import search_redact_controls
     from docsgpt.guardrails.runtime import build_engine, resolve_config
 
     row = _agent_row(agent_id)
     config = resolve_config((row or {}).get("config") or {})
-    if not config.enabled or not config.has_any(Stage.TOOL_RESULT):
+    if not config.enabled or not (
+        config.has_any(Stage.TOOL_RESULT) or search_redact_controls(config, tool_name, action_name)
+    ):
         return None
     owner = _EngineOwner(user_id=str(user_id or ""), agent_id=agent_id, agent_row=row, config=config)
     engine = build_engine(owner)
@@ -158,8 +166,10 @@ def scan(
 ) -> str:
     """Run the ``tool_result`` stage on ``value`` and return what the model may read.
 
-    Mirrors ``ToolExecutor._guardrail_tool_result``, then records the
-    decision against ``message_id`` (the turn that started the work).
+    Mirrors ``ToolExecutor._guardrail_tool_result``, a search tool's result
+    masked first by the retrieval stage's redact controls
+    (``redact_search_result``), then records the decision against
+    ``message_id`` (the turn that started the work).
 
     Args:
         engine: From :func:`engine_for`; None lets ``value`` through.
@@ -173,12 +183,15 @@ def scan(
     """
     if engine is None or not isinstance(value, str) or not value:
         return value
+    from docsgpt.agents.tool_executor import redact_search_result
+
     payer = getattr(engine, "judge_payer", None)
     billing = billed_to(payer) if isinstance(payer, str) and payer else nullcontext()
     try:
         engine.context.tool_name = tool_name
         engine.context.action_name = action_name
         with billing:
+            value = redact_search_result(engine, value, tool_name, action_name)
             decision = engine.evaluate(value, Stage.TOOL_RESULT)
     except Exception:
         logger.exception("Background tool-result guardrail failed for %s.%s", tool_name, action_name)
@@ -205,7 +218,12 @@ def guard_job_texts(job: Dict[str, Any], *values: Optional[str]) -> Tuple[Option
     if not any(isinstance(v, str) and v for v in values):
         return values
     try:
-        engine = engine_for(user_id=job.get("user_id"), agent_id=job.get("agent_id"))
+        engine = engine_for(
+            user_id=job.get("user_id"),
+            agent_id=job.get("agent_id"),
+            tool_name=str(job.get("tool_name") or ""),
+            action_name=str(job.get("action_name") or ""),
+        )
     except Exception:
         logger.exception("background job %s: building the guardrail engine failed", job.get("id"))
         return values
