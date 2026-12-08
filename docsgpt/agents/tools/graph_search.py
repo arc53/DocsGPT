@@ -68,10 +68,10 @@ def citation_doc(
     its ``source_id`` and the citation key the chunk lookup takes, ``doc_id``
     + ``chunk_key`` (D26)), so a chunk the graph cites and the same chunk
     retrieved by search are one document with one number, and a passage two
-    documents share reopens the one the graph cited. That includes its
-    ``source``: while the source hides links, a ``source`` that is the
-    chunk's address is replaced as the retrievers replace it
-    (``ConnectorLabelCache.hidden_link_source``).
+    documents share reopens the one the graph cited. Its source's labels are
+    merged as the retrievers merge them (``ConnectorLabelCache.for_source``):
+    while the source shows links the chunk's address is its ``url``, and
+    while it hides them a ``source`` that is the address is replaced.
 
     Args:
         source_id: The source the chunk belongs to.
@@ -82,11 +82,12 @@ def citation_doc(
         dict: The labels plus the chunk's full ``text``.
     """
     text = chunk.get("text") or ""
-    doc = {**labels_from_metadata(chunk.get("metadata"), text, source_id), "text": text}
-    hidden = (links or ConnectorLabelCache()).hidden_link_source(source_id, chunk.get("metadata"))
-    if hidden:
-        doc["source"] = hidden
-    return doc
+    metadata = chunk.get("metadata")
+    return {
+        **labels_from_metadata(metadata, text, source_id),
+        "text": text,
+        **(links or ConnectorLabelCache()).for_source(source_id, metadata),
+    }
 
 
 class GraphSearchTool(Tool):

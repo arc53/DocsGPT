@@ -622,3 +622,48 @@ class TestCitationDocKey:
         b = citation_doc("src-1", {"text": footer, "metadata": {"title": "b.md", "doc_id": doc_b}})
         assert (a["doc_id"], a["chunk_key"], a["source_id"]) == (doc_a, chunk_key(footer), "src-1")
         assert b["doc_id"] == doc_b and b["chunk_key"] == a["chunk_key"]
+
+
+@pytest.mark.unit
+class TestCitationDocLinks:
+    """A graph citation carries its source's link labels as a retrieved chunk does (``ConnectorLabelCache.for_source``)."""
+
+    ADDRESS = "https://docs.example.com/graph"
+    CHUNK = {"text": "Graph page text.", "metadata": {"source": ADDRESS, "title": "Graph Page"}}
+
+    @staticmethod
+    def _links(monkeypatch, show):
+        from docsgpt.connectors import attribution
+
+        monkeypatch.setattr(attribution, "connector_labels", lambda ids: {i: {"show_links": show} for i in ids})
+        monkeypatch.setattr(attribution, "source_names", lambda ids: {i: "Docs site" for i in ids})
+        return attribution.ConnectorLabelCache()
+
+    @staticmethod
+    def _retrieved(links, chunk):
+        from docsgpt.retriever.labels import labels_from_metadata
+
+        text = chunk["text"]
+        return {"text": text, **labels_from_metadata(chunk["metadata"], text, "src-1"),
+                **links.for_source("src-1", chunk["metadata"])}
+
+    def test_with_links_on_the_citation_carries_the_address(self, monkeypatch):
+        from docsgpt.agents.citations import citation_key
+        from docsgpt.agents.tools.graph_search import citation_doc
+
+        links = self._links(monkeypatch, True)
+        doc = citation_doc("src-1", self.CHUNK, links)
+
+        assert doc["url"] == self.ADDRESS
+        assert citation_key(doc) == citation_key(self._retrieved(links, self.CHUNK))
+
+    def test_with_links_off_no_address_is_left_on_the_citation(self, monkeypatch):
+        from docsgpt.agents.citations import citation_key
+        from docsgpt.agents.tools.graph_search import citation_doc
+
+        links = self._links(monkeypatch, False)
+        doc = citation_doc("src-1", self.CHUNK, links)
+
+        assert "url" not in doc and doc["source"] != self.ADDRESS
+        assert not any("docs.example.com" in str(value) for value in doc.values())
+        assert citation_key(doc) == citation_key(self._retrieved(links, self.CHUNK))

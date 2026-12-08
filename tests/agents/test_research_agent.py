@@ -92,6 +92,21 @@ class TestCitationManager:
         })
         assert cm.format_references() == '[1] "Example" (url: "http://example.com")'
 
+    @pytest.mark.parametrize("show", [True, False])
+    def test_a_graph_citation_shows_its_address_only_while_its_source_shows_links(self, monkeypatch, show):
+        from docsgpt.agents.tools.graph_search import citation_doc
+        from docsgpt.connectors import attribution
+
+        monkeypatch.setattr(attribution, "connector_labels", lambda ids: {i: {"show_links": show} for i in ids})
+        monkeypatch.setattr(attribution, "source_names", lambda ids: {})
+        chunk = {"text": "Graph page text.", "metadata": {"source": "https://ex.com/g", "title": "Graph Page"}}
+        cm = CitationManager()
+        cm.add(citation_doc("src-1", chunk, attribution.ConnectorLabelCache()))
+        refs = cm.format_references()
+        assert refs.startswith('[1] "Graph Page"')
+        assert ('url: "https://ex.com/g"' in refs) is show
+        assert show or "ex.com" not in refs
+
     @pytest.mark.parametrize("source", [
         "/tmp/tmpab12cd/report.pdf",
         "inputs/local/user-1/job/report.pdf",

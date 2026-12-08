@@ -263,7 +263,7 @@ class ConnectorLabelCache:
         """The ``source`` a chunk carries in place of its address while ``source_id`` hides links.
 
         For a caller that labels chunks without the rest of :meth:`for_source`
-        (the graph tool, ``/api/search``). The source is looked up only for a
+        (``/api/search``). The source is looked up only for a
         chunk whose ``source`` is an address.
 
         Args:
