@@ -149,6 +149,33 @@ def screen_hits(engine: Any, cache: MutableMapping, hits: List[Any], *, items: b
     return hits
 
 
+def shown_texts(hits: List[Any]) -> List[str]:
+    """What the hits show the model, as the hits' screen read it: each text, label and source name.
+
+    The search result's flag pass leaves these out (``screen_search_result``):
+    the hits' screen recorded them already, against each hit.
+
+    Args:
+        hits: The hits, as ``screen_hits`` returned them.
+
+    Returns:
+        The texts, unordered, without repeats.
+    """
+    from docsgpt.retriever.base import one_line
+    from docsgpt.retriever.labels import prompt_fields
+
+    shown = set()
+    for doc in hits:
+        if not isinstance(doc, dict):
+            continue
+        if isinstance(doc.get("text"), str):
+            shown.add(doc["text"])
+        shown.update(value for _name, value in prompt_fields(doc))
+        shown.add(one_line(doc.get("source_name")))
+    shown.discard("")
+    return list(shown)
+
+
 def screen_hits_items(engine: Any, cache: MutableMapping, hits: List[Any]) -> List[Any]:
     """Score each hit with the retrieval stage's item-level controls (the injection model), in one batch.
 
@@ -223,7 +250,7 @@ def screen_hits_items(engine: Any, cache: MutableMapping, hits: List[Any]) -> Li
 
 
 def screen_hits_locally(engine: Any, cache: MutableMapping, hits: List[Any]) -> List[Any]:
-    """Run the local retrieval controls on each hit on its own; each verdict is cached by text for the run.
+    """Run the local retrieval controls on each hit on its own; each verdict is cached for the run.
 
     A hit's text is read with every local control: a block withholds that hit
     alone (``withheld_copy``), a redaction masks it, a flag is recorded. Its
@@ -241,7 +268,10 @@ def screen_hits_locally(engine: Any, cache: MutableMapping, hits: List[Any]) -> 
     (``ToolExecutor._guardrail_tool_result``).
 
     Verdicts carry the hit's ref (``chunk_ref``; ``source:<id>`` for a
-    source's name), so each hit a control matched is a journal row of its own.
+    source's name). A text's verdict is cached by chunk and text, so each chunk
+    a control matched is a journal row of its own and a chunk several calls
+    return is read once; a label's by its value, so a title the chunks of one
+    document share is one row, with the first hit's ref.
 
     Args:
         engine: The run's ``GuardrailEngine``.
@@ -263,14 +293,16 @@ def screen_hits_locally(engine: Any, cache: MutableMapping, hits: List[Any]) -> 
     redacts = len(label_controls) < len(controls)
     field_keys = {name: key for key, name in PROMPT_FIELDS}
 
-    def verdict(text: str, ref: str, subset: List[Any], kind: str):
-        key = (Stage.RETRIEVAL, kind, text)
+    def verdict(text: str, ref: str, subset: List[Any], kind: str, *, per_chunk: bool = True):
+        # A hit's text by its chunk too, so each chunk a control matches is a row of its own; a label by its value
+        # alone, so a title the chunks of one document share is one row.
+        key = (Stage.RETRIEVAL, kind, ref, text) if per_chunk else (Stage.RETRIEVAL, kind, text)
         if key not in cache:
             cache[key] = engine.evaluate(text, Stage.RETRIEVAL, controls=subset, item_ref=ref)
         return cache[key]
 
     def blocks(text: str, ref: str) -> bool:
-        return bool(label_controls) and verdict(text, ref, label_controls, "local-label").blocked
+        return bool(label_controls) and verdict(text, ref, label_controls, "local-label", per_chunk=False).blocked
 
     screened = []
     for doc in hits:
@@ -319,7 +351,9 @@ def judge_hits(engine: Any, cache: MutableMapping, hits: List[Any]) -> List[Any]
     The hits not withheld already are formatted as prefetched documents are
     (``format_docs_for_prompt``), labels included, and read in one
     evaluation, cached by that text for the run, so a repeated call is not
-    judged twice. A block withholds each of those hits and the labels the
+    judged twice. Unlike on the prefetch path, where every control reads the
+    raw documents at once, the judge reads the hits after the local controls,
+    so a span they masked reads masked. A block withholds each of those hits and the labels the
     judge read with it (``prompt_withheld``, the source's name), since a
     remote check reports no span; a flag is recorded once for the call.
 

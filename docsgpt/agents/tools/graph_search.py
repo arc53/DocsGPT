@@ -32,6 +32,7 @@ from docsgpt.agents.citations import register_citation
 from docsgpt.agents.tools.action_contracts import contract, scalar
 from docsgpt.agents.tools.base import Tool
 from docsgpt.connectors.attribution import ConnectorLabelCache
+from docsgpt.core.run_budget import is_budget_exhausted
 from docsgpt.graphrag import graphrag_available
 from docsgpt.retriever.labels import labels_from_metadata, prompt_title
 
@@ -158,6 +159,8 @@ class GraphSearchTool(Tool):
             if action_name == "read_entity_pages":
                 return self._read_entity_pages(**kwargs)
         except Exception as e:  # noqa: BLE001
+            if is_budget_exhausted(e):
+                raise
             logger.error(f"Graph tool action {action_name} failed: {e}", exc_info=True)
             return "The graph lookup failed."
         finally:

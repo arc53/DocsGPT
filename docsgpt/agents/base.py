@@ -2339,7 +2339,11 @@ class BaseAgent(ABC):
         engine = self.guardrails
         if engine is None:
             return screened
-        return hits.screen_hits(engine, self._guardrail_cache, screened)
+        screened = hits.screen_hits(engine, self._guardrail_cache, screened)
+        executor = getattr(self, "tool_executor", None)
+        if executor is not None:
+            executor.screened_hit_texts.update(hits.shown_texts(screened))
+        return screened
 
     def _screen_retrieval_citations(self, docs: List[Dict]) -> List[Dict]:
         """Independently guard citation snippets before they can leave the server.

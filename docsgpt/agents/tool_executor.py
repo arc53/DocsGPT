@@ -4,7 +4,7 @@ import logging
 import re
 import uuid
 from collections import Counter, OrderedDict
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from sqlalchemy.exc import IntegrityError
 
@@ -31,7 +31,12 @@ from docsgpt.agents.tools.report_cannot_complete import REPORT_CANNOT_COMPLETE
 from docsgpt.agents.tools.tool_action_parser import ToolActionParser
 from docsgpt.agents.tools.tool_manager import ToolManager
 from docsgpt.agents.unattended_approvals import TOO_MANY_WAITING
-from docsgpt.guardrails.types import Action as GuardrailAction, Stage as GuardrailStage, resolve_tool_result
+from docsgpt.guardrails.types import (
+    TOOL_RESULT_BLOCKED_NOTE,
+    Action as GuardrailAction,
+    Stage as GuardrailStage,
+    resolve_tool_result,
+)
 from docsgpt.monitors import secret_refs
 from docsgpt.security.encryption import decrypt_tool_credentials
 from docsgpt.storage.db.base_repository import looks_like_uuid
@@ -353,7 +358,7 @@ def _reads_retrieved_text(tool_name: str, action_name: str) -> bool:
 
 
 def search_result_controls(config: Any, tool_name: str, action_name: str) -> List[Any]:
-    """The retrieval stage's controls that screen this action's result: the local ones that block or redact.
+    """The retrieval stage's controls that read this action's result: the local ones, whatever their action.
 
     Args:
         config: The run's ``GuardrailsConfig``.
@@ -362,31 +367,40 @@ def search_result_controls(config: Any, tool_name: str, action_name: str) -> Lis
 
     Returns:
         The controls; none for a tool other than the two search tools, for a
-        file listing, or when no local retrieval control blocks or redacts.
+        file listing, or when no local retrieval control applies.
     """
     if not _reads_retrieved_text(tool_name, action_name):
         return []
     from docsgpt.guardrails.hits import local_controls
 
-    return [
-        control
-        for control in local_controls(config)
-        if control.action in (GuardrailAction.BLOCK, GuardrailAction.REDACT)
-    ]
+    return local_controls(config)
 
 
-def screen_search_result(engine: Any, result: Any, tool_name: str, action_name: str) -> Any:
-    """Screen a search tool's result with the retrieval stage's local controls that block or redact.
+def _without(text: str, parts: Iterable[str]) -> str:
+    """``text`` with each occurrence of each of ``parts`` cut out, the longest first."""
+    for part in sorted({p for p in parts if isinstance(p, str) and p}, key=len, reverse=True):
+        text = text.replace(part, "")
+    return text
+
+
+def screen_search_result(
+    engine: Any, result: Any, tool_name: str, action_name: str, screened_texts: Iterable[str] = ()
+) -> Any:
+    """Screen a search tool's result with the retrieval stage's local controls.
 
     The hits in it were screened one by one already (the agent's
     ``retrieval_screen``), but the result also carries text that is no hit:
     the graph's entity names, descriptions, aliases and relationships, read
     out of the same documents, a hit's header, and the notes (a source's name,
-    the query). A redaction masks it; a block replaces the whole result with
-    the withheld note. A flag is left to the hits' screen, which records it per
-    hit, and the policy judge to its one read of the call's hits. A file
-    listing (``UNRETRIEVED_SEARCH_ACTIONS``) and every other tool are left to
-    the ``tool_result`` stage. Used for a foreground call
+    the query). A redaction masks it. A block replaces the whole result with
+    the withheld note; it does not read the withheld hits' placeholder
+    (``RETRIEVAL_WITHHELD_TEXT``), so a banned word in it does not withhold
+    the rest. A flag (and every control in ``monitor_only`` mode) is recorded
+    and changes nothing; it reads neither the placeholder nor the hits' own
+    texts (``screened_texts``), which the hits' screen recorded per hit. The
+    policy judge is left to its one read of the call's hits. A file listing
+    (``UNRETRIEVED_SEARCH_ACTIONS``) and every other tool are left to the
+    ``tool_result`` stage. Used for a foreground call
     (``ToolExecutor._guardrail_tool_result``) and for a call that finished as
     a background job (``docsgpt.background.guard.scan``).
 
@@ -395,6 +409,8 @@ def screen_search_result(engine: Any, result: Any, tool_name: str, action_name: 
         result: The tool's result, already sanitized.
         tool_name: The tool.
         action_name: Its action.
+        screened_texts: The hits' texts as the hits' screen returned them; a
+            background job, which has none, records a flag on a hit's text again.
 
     Returns:
         The result, the masked text when a control redacted it, or the
@@ -404,6 +420,8 @@ def screen_search_result(engine: Any, result: Any, tool_name: str, action_name: 
     Raises:
         Whatever the engine raises.
     """
+    from docsgpt.guardrails.hits import RETRIEVAL_WITHHELD_TEXT
+
     if not _reads_retrieved_text(tool_name, action_name):
         return result
     controls = search_result_controls(engine.config, tool_name, action_name)
@@ -412,7 +430,27 @@ def screen_search_result(engine: Any, result: Any, tool_name: str, action_name: 
         return result
     engine.context.tool_name = tool_name
     engine.context.action_name = action_name
-    return resolve_tool_result(result, engine.evaluate(text, GuardrailStage.RETRIEVAL, controls=controls))
+    by_action = {
+        action: [c for c in controls if c.action is action]
+        for action in (GuardrailAction.FLAG, GuardrailAction.BLOCK, GuardrailAction.REDACT)
+    }
+    scaffolding = (RETRIEVAL_WITHHELD_TEXT, TOOL_RESULT_BLOCKED_NOTE)
+    if by_action[GuardrailAction.FLAG]:
+        engine.evaluate(
+            _without(text, (*scaffolding, *screened_texts)), GuardrailStage.RETRIEVAL,
+            controls=by_action[GuardrailAction.FLAG],
+        )
+    if by_action[GuardrailAction.BLOCK]:
+        decision = engine.evaluate(
+            _without(text, scaffolding), GuardrailStage.RETRIEVAL, controls=by_action[GuardrailAction.BLOCK]
+        )
+        if decision.blocked:
+            return TOOL_RESULT_BLOCKED_NOTE
+    if not by_action[GuardrailAction.REDACT]:
+        return result
+    return resolve_tool_result(
+        result, engine.evaluate(text, GuardrailStage.RETRIEVAL, controls=by_action[GuardrailAction.REDACT])
+    )
 
 
 _JSON_HEX = re.compile(r"\\u([0-9a-f]{4})")
@@ -910,6 +948,10 @@ class ToolExecutor:
         # handed to the search tools so each hit is screened as a retrieved
         # document before it is formatted into their result.
         self.retrieval_screen: Optional[Callable[[List[Dict]], List[Dict]]] = None
+        # The hits' texts as ``retrieval_screen`` returned them this run: the
+        # search result's flag pass leaves them out, since the hits' screen
+        # recorded them per hit (``screen_search_result``).
+        self.screened_hit_texts: set = set()
         # The agent's per-name screen (``BaseAgent._screen_names_one_by_one``)
         # for the source names a search tool's result lists that are not hits
         # ("Could not be searched"); the tool-result stage skips its item-level
@@ -1614,7 +1656,7 @@ class ToolExecutor:
     def _screen_search_result(self, engine: Any, result: Any, tool_name: str, action_name: str) -> Any:
         """``screen_search_result``; a scan that fails lets the result through and logs, as the stage does."""
         try:
-            return screen_search_result(engine, result, tool_name, action_name)
+            return screen_search_result(engine, result, tool_name, action_name, self.screened_hit_texts)
         except Exception as exc:
             if is_budget_exhausted(exc):
                 raise

@@ -194,6 +194,22 @@ class TestLocalChecksPerHit:
         (source,) = run.sources()
         assert "AKIAIOSFODNN7EXAMPLE" not in repr(source) and "[REDACTED]" in source["text"]
 
+    def test_the_same_text_in_two_chunks_is_a_row_for_each(self):
+        run = _Run(_config(_control("denylist")))
+
+        run.search(_hit("A forbidden plan.", "ka"), {**_hit("A forbidden plan.", "kb"), "source_id": "src-2"})
+
+        assert [s.get("withheld") for s in run.sources()] == ["policy", "policy"]
+        assert run.rows() == [("denylist", "block", "chunk:src-1:ka"), ("denylist", "block", "chunk:src-2:kb")]
+
+    def test_a_title_shared_by_two_chunks_is_one_row(self):
+        run = _Run(_config(_control("denylist", "flag")))
+
+        run.search(_hit("Alpha facts.", "ka", title="The forbidden plan"),
+                   _hit("Beta facts.", "kb", title="The forbidden plan"))
+
+        assert run.rows() == [("denylist", "flag", "chunk:src-1:ka")]
+
     def test_the_same_hit_from_two_calls_is_scanned_once(self, monkeypatch):
         run = _Run(_config(_control("denylist", "flag"), _control("secrets", "redact")))
         scanned = []
@@ -342,6 +358,69 @@ class TestMonitorMode:
 
 
 class TestTheRestOfTheResult:
+    def _graph(self, run, monkeypatch, description, action="search_entities"):
+        from docsgpt.agents.tools.graph_search import GraphSearchTool
+
+        monkeypatch.setattr(settings, "GRAPHRAG_ENABLED", True)
+        monkeypatch.setattr(settings, "VECTOR_STORE", "pgvector")
+        tool = GraphSearchTool({"source": {"active_docs": ["src-1"]}, "citation_registry": [],
+                                "retrieval_screen": run.agent.tool_executor.retrieval_screen})
+        tool._store = Mock(
+            search_nodes_by_embedding=Mock(return_value=[
+                {"id": "n1", "name": "Acme", "type": "org", "distance": 0.1, "description": description}
+            ]),
+            entity_relationships=Mock(return_value=[
+                {"id": "e1", "source": "Acme", "type": "owns", "target": "Globex", "description": description}
+            ]),
+            evidence_for=Mock(return_value={}), node_aliases=Mock(return_value={}),
+        )
+        monkeypatch.setattr(tool, "_embed", lambda text: [0.0])
+        kwargs = {"query": "acme"} if action == "search_entities" else {"entity": "Acme"}
+        return run.agent.tool_executor._guardrail_tool_result(
+            tool.execute_action(action, **kwargs), "graph_search", action
+        )
+
+    @pytest.mark.parametrize("action", ["search_entities", "get_relationships"])
+    @pytest.mark.parametrize("mode, control", [
+        ("monitor_only", _control("denylist")), ("scan_all", _control("denylist", "flag")),
+    ], ids=["monitor", "flag"])
+    def test_a_flag_on_the_graphs_text_is_recorded_and_changes_nothing(self, monkeypatch, mode, control, action):
+        run = _Run(_config(control, mode=mode))
+
+        result = self._graph(run, monkeypatch, "The forbidden plan's owner", action)
+
+        assert "forbidden" in result
+        assert run.rows() == [("denylist", "flag", None)]
+
+    def test_a_flag_on_a_note_is_recorded(self, monkeypatch):
+        from docsgpt.retriever.base import SearchOutcome
+
+        run = _Run(_config(_control("denylist", "flag")))
+        run.tool._retriever = Mock(search=Mock(return_value=[]),
+                                   last_outcome=SearchOutcome.of(["src-1", "src-2"], ["src-2"]))
+        with patch("docsgpt.connectors.attribution.source_names", return_value={"src-2": "forbidden archive"}):
+            result = run.agent.tool_executor._guardrail_tool_result(
+                run.tool.execute_action("search", query="q"), "internal_search", "search"
+            )
+
+        assert "forbidden archive" in result
+        assert run.rows() == [("denylist", "flag", None)]
+
+    def test_monitor_mode_records_a_hits_match_once(self):
+        run = _Run(_config(_control("denylist"), _control("secrets", "redact"), mode="monitor_only"))
+
+        run.search(_hit("A forbidden plan. Key AKIAIOSFODNN7EXAMPLE.", "ka"))
+
+        assert sorted(run.rows()) == [("denylist", "flag", "chunk:src-1:ka"), ("secrets", "flag", "chunk:src-1:ka")]
+
+    def test_the_withheld_placeholder_is_not_read_as_the_results_text(self):
+        run = _Run(_config({**_control("denylist"), "settings": {"terms": ["policy"]}}, _control("secrets")))
+
+        result = run.search(_hit("Alpha facts.", "ka"), _hit("Key AKIAIOSFODNN7EXAMPLE.", "kb"))
+
+        assert result != TOOL_RESULT_BLOCKED_NOTE
+        assert "Alpha facts." in result and WITHHELD in result
+
     def test_a_graph_entity_a_block_control_matches_withholds_the_result(self, monkeypatch):
         from docsgpt.agents.tools.graph_search import GraphSearchTool
 
@@ -407,6 +486,37 @@ class TestGraphSearch:
         assert len(judge) == 1
         assert "Quill is a store." not in result and "forbidden" not in result
         assert [d.get("withheld") for d in tool.retrieved_docs] == ["policy", "policy"]
+
+    def test_the_judge_reads_the_chunks_cited_from_each_source_once(self, graph, judge):
+        def evidence(source_id, node_ids=None, edge_ids=None, per_item=2):
+            return {"n1": [{"chunk_id": f"{source_id}-1", "evidence": "x"}, {"chunk_id": f"{source_id}-2",
+                                                                            "evidence": "y"}]}
+
+        store = Mock(
+            search_nodes_by_embedding=Mock(return_value=[
+                {"id": "n1", "name": "Acme", "type": "org", "distance": 0.1, "description": "A buyer."}
+            ]),
+            evidence_for=Mock(side_effect=evidence),
+            get_chunk_texts=Mock(side_effect=lambda source_id, ids: {
+                cid: {"text": f"Chunk {cid}.", "metadata": {"title": f"{cid}.md"}} for cid in ids
+            }),
+            node_aliases=Mock(return_value={}),
+        )
+        run, tool = graph(_config(_control("policy", "flag")), store)
+        tool.config["source"] = {"active_docs": ["src-1", "src-2"]}
+
+        tool.execute_action("search_entities", query="acme")
+
+        assert len(judge) == 2
+        assert ["Chunk src-1-1." in read and "Chunk src-1-2." in read for read in judge] == [True, False]
+
+    def test_a_run_out_of_time_in_the_screen_stops_the_graph_tool(self, graph, monkeypatch):
+        pages = [{"metadata": {"title": "a.md"}, "text": "Quill is a store."}]
+        run, tool = graph(_config(_control("denylist")), Mock(entity_pages=Mock(return_value=pages)))
+        tool.config["retrieval_screen"] = Mock(side_effect=RunDeadlineExceeded("late"))
+
+        with pytest.raises(RunDeadlineExceeded):
+            tool.execute_action("read_entity_pages", entity="Quill")
 
     def test_an_entitys_cited_chunk_is_withheld_and_its_quote_dropped(self, graph):
         store = Mock(

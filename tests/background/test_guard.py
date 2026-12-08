@@ -204,6 +204,38 @@ class TestJobResults:
         )
         assert ("ada@example.com" not in done["result"]["text"]) is masked
 
+    @pytest.mark.parametrize("tool_name, action_name, withheld", [
+        ("graph_search", "search_entities", True),
+        ("internal_search", "search", True),
+        ("internal_search", "list_files", False),
+        ("read_webpage", "read", False),
+    ])
+    def test_a_search_tools_result_a_retrieval_block_matches_is_withheld(
+        self, bg_db, conversation, monkeypatch, no_delivery, tool_name, action_name, withheld
+    ):
+        _floor(monkeypatch, {"check": "denylist", "stage": "retrieval", "action": "block",
+                             "settings": {"terms": ["raven"]}})
+        row = _new_job(*conversation, tool_name=tool_name, action_name=action_name)
+        done = jobs.complete_from_tool(
+            row["id"], tool=object(), action_name=action_name, parameters={}, value="- raven (bird)"
+        )
+        assert (done["result"]["text"] == TOOL_RESULT_BLOCKED_NOTE) is withheld
+
+    def test_a_search_tools_result_a_retrieval_flag_matches_is_recorded_and_kept(
+        self, bg_db, conversation, monkeypatch, no_delivery
+    ):
+        _floor(monkeypatch, {"check": "denylist", "stage": "retrieval", "action": "flag",
+                             "settings": {"terms": ["raven"]}})
+        recorded = []
+        monkeypatch.setattr("docsgpt.guardrails.runtime.GuardrailRecorder.flush",
+                            lambda self, mid=None: recorded.extend((r["check_name"], r["action"]) for r in self._rows))
+        row = _new_job(*conversation, tool_name="graph_search", action_name="search_entities")
+        done = jobs.complete_from_tool(
+            row["id"], tool=object(), action_name="search_entities", parameters={}, value="- raven (bird)"
+        )
+        assert done["result"]["text"] == "- raven (bird)"
+        assert recorded == [("denylist", "flag")]
+
     def test_no_active_guardrails_leave_the_result_alone(self, bg_db, conversation, no_delivery):
         row = _new_job(*conversation)
         done = jobs.complete_from_tool(row["id"], tool=object(), action_name="read", parameters={}, value="raven")
