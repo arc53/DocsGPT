@@ -1426,3 +1426,171 @@ class TestPublishAfterCommit:
         assert [e[1] for e in captured] == ["source.ingest.failed"]
         with pg_engine.connect() as conn:
             assert _ingest_status(conn, sid) == "stalled"
+
+
+# ---------------------------------------------------------------------------
+# Wiki pages left pending: their re-embed was never queued, or was lost
+# ---------------------------------------------------------------------------
+
+
+class _FakeRedis:
+    """``SET NX EX`` and ``DELETE`` over a dict; expiry is left to the test."""
+
+    def __init__(self):
+        self.keys: dict = {}
+
+    def set(self, key, value, nx=False, ex=None):
+        if nx and key in self.keys:
+            return None
+        self.keys[key] = value
+        return True
+
+    def delete(self, *keys):
+        return sum(1 for key in keys if self.keys.pop(key, None) is not None)
+
+
+@pytest.fixture
+def fake_redis(monkeypatch):
+    redis = _FakeRedis()
+    monkeypatch.setattr("docsgpt.cache._redis_instance", redis)
+    monkeypatch.setattr("docsgpt.cache._redis_creation_failed", False)
+    return redis
+
+
+def _wiki_page(conn, *, path: str = "/guide.md", age_minutes: int = 16, status: str = "pending") -> dict:
+    """A wiki owned by ``u-wiki`` with one page, last written ``age_minutes`` ago, its embed ``status`` set."""
+    from docsgpt.storage.db.repositories.sources import SourcesRepository
+    from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+    source = SourcesRepository(conn).create("Handbook", user_id="u-wiki", type="wiki")
+    page = WikiPagesRepository(conn).upsert(str(source["id"]), path, "Install the agent.")
+    # The set_updated_at trigger would clobber the backdate.
+    conn.execute(text("ALTER TABLE wiki_pages DISABLE TRIGGER USER"))
+    try:
+        conn.execute(
+            text(
+                "UPDATE wiki_pages SET embed_status = :status, "
+                "updated_at = clock_timestamp() - make_interval(mins => :age) WHERE id = CAST(:id AS uuid)"
+            ),
+            {"status": status, "age": age_minutes, "id": str(page["id"])},
+        )
+    finally:
+        conn.execute(text("ALTER TABLE wiki_pages ENABLE TRIGGER USER"))
+    return {**page, "source_id": str(source["id"])}
+
+
+def _embed_status(conn, page: dict) -> str:
+    return conn.execute(
+        text("SELECT embed_status FROM wiki_pages WHERE id = CAST(:id AS uuid)"), {"id": str(page["id"])},
+    ).scalar()
+
+
+@contextmanager
+def _reembed_calls(side_effect=None):
+    with patch("docsgpt.api.user.tasks.reembed_wiki_page.delay", side_effect=side_effect) as delay:
+        yield delay
+
+
+class TestPendingWikiPages:
+    @pytest.mark.unit
+    def test_a_page_pending_for_15_minutes_is_queued_again_once(self, pg_conn, fake_redis):
+        from docsgpt.api.user.reconciliation import run_reconciliation
+        from docsgpt.storage.db.repositories.wiki_pages import wiki_reembed_key
+
+        page = _wiki_page(pg_conn)
+
+        with _route_engine_to(pg_conn), _reembed_calls() as delay:
+            first = run_reconciliation()
+            # The next sweep, once the tick throttle has run out: the page's own guard holds.
+            fake_redis.keys.pop("docsgpt:reconciler:wiki_pending_sweep")
+            second = run_reconciliation()
+
+        delay.assert_called_once_with(
+            page["source_id"], "/guide.md", page["content_hash"], user="u-wiki",
+            idempotency_key=wiki_reembed_key(page),
+        )
+        assert (first["wiki_pages_requeued"], second["wiki_pages_requeued"]) == (1, 0)
+        assert _embed_status(pg_conn, page) == "pending"
+
+    @pytest.mark.unit
+    def test_the_sweep_runs_once_in_its_window_not_every_tick(self, pg_conn, fake_redis):
+        from docsgpt.api.user.reconciliation import run_reconciliation
+
+        _wiki_page(pg_conn, path="/a.md")
+        with _route_engine_to(pg_conn), _reembed_calls() as delay:
+            run_reconciliation()
+            # A page stuck since: the next tick within the window does not look.
+            _wiki_page(pg_conn, path="/b.md")
+            run_reconciliation()
+
+        assert [c.args[1] for c in delay.call_args_list] == ["/a.md"]
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize("age, status", [(5, "pending"), (60, "embedded"), (60, "failed")])
+    def test_a_fresh_pending_page_and_a_settled_one_are_left_alone(self, pg_conn, fake_redis, age, status):
+        from docsgpt.api.user.reconciliation import run_reconciliation
+
+        _wiki_page(pg_conn, age_minutes=age, status=status)
+        with _route_engine_to(pg_conn), _reembed_calls() as delay:
+            r = run_reconciliation()
+
+        delay.assert_not_called()
+        assert r["wiki_pages_requeued"] == 0
+
+    @pytest.mark.unit
+    def test_a_page_whose_re_embed_a_worker_took_is_left_alone(self, pg_conn, fake_redis):
+        """Running, or waiting out its retry back-off: the task's own retries settle the page."""
+        from docsgpt.api.user.reconciliation import run_reconciliation
+        from docsgpt.storage.db.repositories.wiki_pages import wiki_reembed_key
+
+        page = _wiki_page(pg_conn)
+        _seed_stuck_idempotency_row(pg_conn, key=wiki_reembed_key(page), attempt_count=1, lease_secs_ago=30)
+
+        with _route_engine_to(pg_conn), _reembed_calls() as delay:
+            run_reconciliation()
+
+        delay.assert_not_called()
+        assert _embed_status(pg_conn, page) == "pending"
+
+    @pytest.mark.unit
+    def test_a_page_whose_re_embed_was_given_up_reads_failed(self, pg_conn, fake_redis):
+        """The poison guard ends the task without running it, so nothing marked the page."""
+        from docsgpt.api.user.reconciliation import run_reconciliation
+        from docsgpt.storage.db.repositories.wiki_pages import wiki_reembed_key
+
+        page = _wiki_page(pg_conn)
+        key = wiki_reembed_key(page)
+        _seed_stuck_idempotency_row(pg_conn, key=key, attempt_count=6, lease_secs_ago=600)
+        pg_conn.execute(text("UPDATE task_dedup SET status = 'failed' WHERE idempotency_key = :k"), {"k": key})
+
+        with _route_engine_to(pg_conn), _reembed_calls() as delay:
+            r = run_reconciliation()
+
+        delay.assert_not_called()
+        assert r["wiki_pages_requeued"] == 0
+        assert _embed_status(pg_conn, page) == "failed"
+
+    @pytest.mark.unit
+    def test_a_failed_queue_send_leaves_the_tick_whole(self, pg_conn, fake_redis):
+        from docsgpt.api.user.reconciliation import run_reconciliation
+
+        first = _wiki_page(pg_conn, path="/a.md", age_minutes=20)
+        _wiki_page(pg_conn, path="/b.md")
+        with _route_engine_to(pg_conn), _reembed_calls(side_effect=[RuntimeError("broker down"), None]) as delay:
+            r = run_reconciliation()
+
+        assert [c.args[1] for c in delay.call_args_list] == ["/a.md", "/b.md"]
+        assert r["wiki_pages_requeued"] == 1
+        assert _embed_status(pg_conn, first) == "pending"
+
+    @pytest.mark.unit
+    def test_without_redis_the_sweep_does_not_run(self, pg_conn):
+        """No guard against sending a backlog again every tick: nothing is sent."""
+        from docsgpt.api.user.reconciliation import run_reconciliation
+
+        _wiki_page(pg_conn)
+        with _route_engine_to(pg_conn), _reembed_calls() as delay:
+            r = run_reconciliation()
+
+        delay.assert_not_called()
+        assert r["wiki_pages_requeued"] == 0

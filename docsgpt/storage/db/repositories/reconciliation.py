@@ -255,6 +255,40 @@ class ReconciliationRepository:
         )
         return [row_to_dict(r) for r in result.fetchall()]
 
+    def find_stale_pending_wiki_pages(
+        self, *, age_minutes: int = 15, limit: int = 200,
+    ) -> list[dict]:
+        """Wiki pages left ``pending`` since their last write ``age_minutes`` ago, oldest first, with their owner.
+
+        A write or a rename marks a page pending and queues its re-embed,
+        which marks it ``embedded`` or ``failed``: one still pending this long
+        had its task never queued (the send failed) or lost. ``wiki_pages``
+        has no index on ``embed_status``: this reads the whole table, so the
+        reconciler runs it every few minutes, not every tick.
+
+        Args:
+            age_minutes: How long since the page's last write.
+            limit: At most this many pages.
+
+        Returns:
+            ``{id, source_id, path, version, content_hash, user_id}`` rows.
+        """
+        result = self._conn.execute(
+            text(
+                """
+                SELECT p.id, p.source_id, p.path, p.version, p.content_hash, s.user_id
+                FROM wiki_pages p
+                JOIN sources s ON s.id = p.source_id
+                WHERE p.embed_status = 'pending'
+                  AND p.updated_at < now() - make_interval(mins => :age)
+                ORDER BY p.updated_at ASC
+                LIMIT :limit
+                """
+            ),
+            {"age": int(age_minutes), "limit": int(limit)},
+        )
+        return [row_to_dict(r) for r in result.fetchall()]
+
     def mark_ingest_stalled(self, source_id: str) -> bool:
         """Escalate a stalled checkpoint to terminal ``status='stalled'``.
 
