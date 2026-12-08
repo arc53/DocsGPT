@@ -121,6 +121,34 @@ def entity_embedding_key(normalized_name: str, type_value: Optional[str]) -> Tup
     return normalized_name, graph_type_key(type_value)
 
 
+def entity_vector_and_seed(
+    entity: Dict[str, Any], name_embeddings: Dict[Any, List[float]], seed_by_key: Dict[Any, str]
+) -> Tuple[Optional[List[float]], Optional[str]]:
+    """The vector ``apply_chunk`` gives an entity's node, and the text that vector was embedded from.
+
+    The vector is the one under the entity's ``entity_embedding_key``, else under its name key. The text is that
+    key's seed, which is the first entity's of that key, not necessarily this entity's own.
+
+    Args:
+        entity: An entity of the chunk.
+        name_embeddings: The vectors by key (``_embed_names``).
+        seed_by_key: The text each key's vector was embedded from (``_seed_texts_by_key``).
+
+    Returns:
+        ``(vector, seed text)``; ``(None, None)`` when no vector is given for the entity. A key without a recorded
+        seed falls back to the entity's own.
+    """
+    from docsgpt.graphrag.extraction import _seed_text
+
+    normalized_name = entity["normalized_name"]
+    typed_key = entity_embedding_key(normalized_name, entity.get("type"))
+    key = typed_key if typed_key in name_embeddings else normalized_name
+    vector = name_embeddings.get(key)
+    if vector is None:
+        return None, None
+    return vector, seed_by_key.get(key) or _seed_text(entity)
+
+
 def chunk_labels(metadata: Any) -> Dict[str, Optional[str]]:
     """What the graph view names a chunk by: its document's title, where in it the chunk sits, its document id.
 
@@ -1235,16 +1263,18 @@ class GraphStore:
         re-embed once per build (``refresh_embeddings``).
         Returns ``(nodes_upserted, edges_added)``.
         """
-        from docsgpt.graphrag.extraction import _seed_text
+        from docsgpt.graphrag.extraction import _seed_text, _seed_texts_by_key
 
         self._ensure_tables_once()
+        seed_by_key = _seed_texts_by_key(entities)
 
         def _write(conn):
             cursor = conn.cursor()
             node_ids: Dict[str, str] = {}
             exact_ids: Dict[str, str] = {}
             # The text each node's vector was just embedded from (the last
-            # upsert that carried one wins, as in ``_upsert_node``).
+            # upsert that carried one wins, as in ``_upsert_node``): the seed
+            # of the key the vector came from, not the entity's own.
             embedded_text: Dict[str, str] = {}
             edges_added = 0
             try:
@@ -1274,10 +1304,7 @@ class GraphStore:
                 linked: List[str] = []
                 for entity in entities:
                     normalized_name = entity["normalized_name"]
-                    vector = name_embeddings.get(
-                        entity_embedding_key(normalized_name, entity.get("type")),
-                        name_embeddings.get(normalized_name),
-                    )
+                    vector, seed = entity_vector_and_seed(entity, name_embeddings, seed_by_key)
                     node_id = self._upsert_node(
                         cursor,
                         source_id,
@@ -1288,7 +1315,7 @@ class GraphStore:
                         vector,
                     )
                     if vector is not None:
-                        embedded_text[node_id] = _seed_text(entity)
+                        embedded_text[node_id] = seed
                     # A relationship names its endpoint without a type: the
                     # chunk's first entity spelled that way is the one it
                     # means, else its first entity of that name's key.

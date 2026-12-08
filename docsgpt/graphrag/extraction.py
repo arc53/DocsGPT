@@ -1067,6 +1067,29 @@ def _seed_text(entity: Dict[str, Any]) -> str:
     return text or name
 
 
+def _seed_texts_by_key(entities: List[Dict[str, Any]]) -> Dict[Any, str]:
+    """The text each entity key's vector is embedded from, as ``_embed_names`` passes it to ``apply_chunk``.
+
+    An entity's ``entity_embedding_key`` (name and type) and its name key each
+    take the seed of the first entity that has it, so a later entity of the
+    same key gets that first entity's vector.
+
+    Args:
+        entities: The chunk's built entities.
+
+    Returns:
+        ``{key: seed text}`` for every entity's typed key and name key.
+    """
+    from docsgpt.graphrag.store import entity_embedding_key
+
+    text_by_key: Dict[Any, str] = {}
+    for entity in entities:
+        seed = _seed_text(entity)
+        text_by_key.setdefault(entity_embedding_key(entity["normalized_name"], entity.get("type")), seed)
+        text_by_key.setdefault(entity["normalized_name"], seed)
+    return text_by_key
+
+
 def _embed_names(
     embedding,
     entities: List[Dict[str, Any]],
@@ -1088,13 +1111,7 @@ def _embed_names(
         key's vector, the first entity's of that name or the bare endpoint
         name's, for a relationship endpoint.
     """
-    from docsgpt.graphrag.store import entity_embedding_key
-
-    text_by_key: Dict[Any, str] = {}
-    for entity in entities:
-        seed = _seed_text(entity)
-        text_by_key.setdefault(entity_embedding_key(entity["normalized_name"], entity.get("type")), seed)
-        text_by_key.setdefault(entity["normalized_name"], seed)
+    text_by_key = _seed_texts_by_key(entities)
     for rel in relationships:
         for endpoint in (rel.get("source"), rel.get("target")):
             if endpoint is None:
