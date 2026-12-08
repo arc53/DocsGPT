@@ -1,6 +1,7 @@
 """Tests for docsgpt/api/user/sources/routes.py."""
 
 import json
+import threading
 from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
@@ -1739,25 +1740,37 @@ class TestReingestRemovesHandAddedChunks:
             is None
 
     @staticmethod
-    def _lock_handed_over(on_release):
-        """A stand-in for the source's edit lock that runs ``on_release`` once, when its first holder lets go.
+    def _repeat_waits_on_the_lock(repeat, on_release):
+        """A stand-in for the source's edit lock that ``repeat`` waits on while the first request holds it.
 
-        What ``on_release`` does happens between that release and the next
-        holder taking the lock: a request waiting on it runs there.
+        Once the first request takes the lock, ``repeat`` starts on a thread,
+        and the first request goes on only when the repeat waits on the lock:
+        the repeat looked the key up before the first request claimed it. When
+        the first request lets go, ``on_release`` runs, the repeat takes the
+        lock, and the first request waits for the repeat to finish, so the two
+        never use the database at once.
         """
-        state = {"held": False, "released": False}
+        gate = threading.Lock()
+        waiting = threading.Event()
+        state = {}
 
         @contextmanager
         def lock(source_id, **_kwargs):
-            assert not state["held"], "taken twice at once"
-            state["held"] = True
+            if "thread" in state:
+                waiting.set()
+                with gate:
+                    yield
+                return
+            state["thread"] = threading.Thread(target=repeat, daemon=True)
+            gate.acquire()
+            state["thread"].start()
+            assert waiting.wait(5), "the repeat never waited on the lock"
             try:
                 yield
             finally:
-                state["held"] = False
-                if not state["released"]:
-                    state["released"] = True
-                    on_release()
+                on_release()
+                gate.release()
+                state["thread"].join(5)
 
         return lock
 
@@ -1774,9 +1787,9 @@ class TestReingestRemovesHandAddedChunks:
     ):
         """The key is looked up, the chunks removed and the key claimed under one hold of the source's lock.
 
-        A repeat that waited on the lock while the first request removed the
-        chunks takes it once the key is claimed: a chunk added by hand in
-        between stays, and one task is queued.
+        A repeat that found no claim before the lock, and waited on it while
+        the first request removed the chunks, takes it once the key is
+        claimed: a chunk added by hand in between stays, and one task is queued.
         """
         user = f"u-reingest-drop-interleave-{kind}"
         src = self._site_or_files(pg_conn, user, kind)
@@ -1788,11 +1801,13 @@ class TestReingestRemovesHandAddedChunks:
         }
         replies = []
 
-        def _then_the_repeat():
-            store.chunks["m2"] = _manual("m2")  # added by hand once the first request lets go of the lock
+        def _repeat():
             replies.append(self._run(app, pg_conn, user, src, store, body=body, headers=headers, mocks=mocks)[0])
 
-        lock = self._lock_handed_over(_then_the_repeat)
+        def _add_by_hand():
+            store.chunks["m2"] = _manual("m2")  # added by hand once the first request lets go of the lock
+
+        lock = self._repeat_waits_on_the_lock(_repeat, _add_by_hand)
         with patch("docsgpt.api.user.sources.routes.edit_lock", lock), patch(
             "docsgpt.api.user.sources.chunks.edit_lock", lock,
         ):
@@ -1802,6 +1817,35 @@ class TestReingestRemovesHandAddedChunks:
         assert set(store.chunks) == {"f1", "m2"}
         assert (first.status_code, first.json["manual_chunks_removed"]) == (200, 1)
         assert (repeat.status_code, repeat.json) == (200, {"success": True, "task_id": first.json["task_id"]})
+        assert mocks["task_ids"] == [first.json["task_id"]]
+
+    @pytest.mark.parametrize("kind", ["files", "website"])
+    def test_a_repeat_while_the_reingest_holds_the_source_answers_with_its_task(self, app, pg_conn, kind):
+        """The worker holds the source's lock for its whole run: a repeat sent meanwhile is not refused as busy."""
+        from docsgpt.vectorstore.index_lock import SourceBusy
+
+        user = f"u-reingest-drop-repeat-running-{kind}"
+        src = self._site_or_files(pg_conn, user, kind)
+        store = _ManualStore([_manual("m1"), {"doc_id": "f1", "text": "fetched", "metadata": {"source": "a.md"}}])
+        headers = {"Idempotency-Key": "drop-running"}
+        body = {"remove_manual": True}
+
+        first, mocks = self._run(app, pg_conn, user, src, store, body=body, headers=headers)
+        store.chunks["m2"] = _manual("m2")
+
+        @contextmanager
+        def _held_by_the_run(source_id, **_kwargs):
+            raise SourceBusy(source_id)
+            yield
+
+        with patch("docsgpt.api.user.sources.routes.edit_lock", _held_by_the_run), patch(
+            "docsgpt.api.user.sources.chunks.edit_lock", _held_by_the_run,
+        ):
+            repeat, _ = self._run(app, pg_conn, user, src, store, body=body, headers=headers, mocks=mocks)
+
+        assert (first.status_code, first.json["manual_chunks_removed"]) == (200, 1)
+        assert (repeat.status_code, repeat.json) == (200, {"success": True, "task_id": first.json["task_id"]})
+        assert set(store.chunks) == {"f1", "m2"}
         assert mocks["task_ids"] == [first.json["task_id"]]
 
     @pytest.mark.parametrize("kind", ["files", "website"])

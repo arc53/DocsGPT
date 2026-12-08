@@ -1570,8 +1570,13 @@ class ReingestSource(Resource):
             # source then refuses would hand a repeat the id of a task never
             # queued. Looked up under the lock: a repeat that waited on it finds
             # the first request's claim and removes nothing, so chunks added
-            # since stay. The task is queued after the lock is released.
-            queued = None
+            # since stay. Looked up before the lock as well: the worker holds
+            # it for the whole run, and a repeat sent meanwhile is answered
+            # with the first request's task, not refused as busy. The task is
+            # queued after the lock is released.
+            queued = _queued_reingest(idempotency_key) if claim else None
+            if queued:
+                return make_response(jsonify({"success": True, "task_id": queued}), 200)
             try:
                 with edit_lock(resolved_source_id):
                     queued = _queued_reingest(idempotency_key) if claim else None
