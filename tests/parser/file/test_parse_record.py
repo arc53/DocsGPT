@@ -294,6 +294,37 @@ class TestRowsAreTheSheetsOwn:
             rows = self._rows(PandasCSVParser(header_period=0, pandas_config=config), path)
             assert rows["apple, 1"] == 1 and rows["pear, 2"] == 2, config
 
+    @pytest.mark.parametrize("content", [
+        "name,qty\r\napple,1\r\npear,2\r\n",
+        "name,qty\napple,1\npear,2\n\n\n",
+    ], ids=["crlf", "trailing-blank-lines"])
+    def test_a_csv_whose_records_are_its_lines_is_numbered_by_line(self, tmp_path, content):
+        from docsgpt.parser.file.tabular_parser import PandasCSVParser
+
+        path = tmp_path / "s.csv"
+        path.write_bytes(content.encode())
+
+        rows = self._rows(PandasCSVParser(header_period=0), path)
+
+        assert rows == {"HEADERS: name, qty": 1, "apple, 1": 2, "pear, 2": 3}
+
+    @pytest.mark.parametrize("content", [
+        "name,qty\napple,1\n\npear,2\n",
+        'name,qty\n"apple\nred",1\npear,2\n',
+    ], ids=["blank-line", "multi-line-record"])
+    def test_a_csv_whose_records_drift_from_its_lines_is_not_numbered(self, tmp_path, content):
+        """pandas skips a blank line and reads a quoted record across lines: a record's position is not its line."""
+        from docsgpt.parser.file.tabular_parser import PandasCSVParser
+
+        path = tmp_path / "s.csv"
+        path.write_text(content)
+        parser = PandasCSVParser(header_period=0)
+
+        text = parser.parse_file(path)
+
+        assert "pear, 2" in text
+        assert parser.get_file_metadata(path)["layout"]["rows"] == []
+
 
 @pytest.mark.unit
 class TestOcrAccountingLeavesTheChunks:

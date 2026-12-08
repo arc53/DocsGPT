@@ -236,6 +236,26 @@ def _source_rows(options: Mapping[str, Any], header_default: Any = 0) -> Tuple[O
     return skip + header + 1, skip + header + 2
 
 
+def _last_line(file: Path, encoding: Optional[str]) -> Optional[int]:
+    """The number of a text file's last line that is not empty (1-based); ``None`` when it can't be read.
+
+    A line ends at a line feed, a carriage return or the two together, as ``pandas.read_csv`` reads them.
+
+    Args:
+        file: The file.
+        encoding: Its encoding (UTF-8 when ``None``).
+    """
+    last = 0
+    try:
+        with open(file, "r", encoding=encoding or "utf-8", errors="replace") as fp:
+            for number, line in enumerate(fp, 1):
+                if line.strip("\r\n"):
+                    last = number
+    except (OSError, LookupError):
+        return None
+    return last
+
+
 def _table_lines(
     df: Any,
     col_joiner: str,
@@ -485,10 +505,17 @@ class PandasCSVParser(BaseParser):
                 lambda row: (self._col_joiner).join(_row_to_texts(row)), axis=1
             ).tolist()
 
-        lines = _table_lines(
-            df, self._col_joiner, self._header_period, self._header_prefix,
-            _source_rows(pandas_config, header_default="infer"),
-        )
+        rows = _source_rows(pandas_config, header_default="infer")
+        # A record's position is its line only when every record is one line and
+        # no line was skipped (pandas drops blank lines and reads a quoted record
+        # across lines). Each takes at least one line, so the file's last line is
+        # then exactly the last row's number; otherwise no row is numbered.
+        if rows[1] is not None and (
+            "lineterminator" in pandas_config
+            or _last_line(file, pandas_config.get("encoding")) != rows[1] + len(df) - 1
+        ):
+            rows = (None, None)
+        lines = _table_lines(df, self._col_joiner, self._header_period, self._header_prefix, rows)
         text, spans = _joined_with_rows([(None, lines)], self._row_joiner)
         self._last_layout = (Path(file), {"rows": spans})
         return text
