@@ -631,3 +631,36 @@ def test_loop_notes_are_statements(note):
     lowered = note.lower()
     for word in ("you ", "you'", "your", "must", "do not", "don't", "please", "warning", "never"):
         assert word not in lowered
+
+
+class TestLoopHelpers:
+    def test_a_refusal_deep_in_the_chain_is_not_followed_forever(self):
+        error = RuntimeError("top")
+        current = error
+        for n in range(6):
+            nxt = RuntimeError(f"cause {n}")
+            current.__cause__ = nxt
+            current = nxt
+        current.__cause__ = _Refused("refused")
+        assert handler_base._is_content_refusal(error) is False
+        assert handler_base._is_content_refusal(RuntimeError("plain")) is False
+
+    @pytest.mark.parametrize("arguments, expected", [
+        ("", {}), ("  ", {}), ('{"q": 1}', {"q": 1}), ("{not json", None), (None, {}), ({"a": 1}, {"a": 1}),
+    ])
+    def test_arguments_are_parsed_leniently(self, arguments, expected):
+        assert handler_base._parsed_arguments(arguments) == expected
+
+    def test_unreadable_arguments_have_no_repeat_key(self, monkeypatch):
+        monkeypatch.setattr(_ScriptHandler, "_tool_name_of", staticmethod(lambda agent, tools, call: "internal_search"))
+        call = ToolCall(id="c", name="internal_search_search", arguments="{broken", index=None)
+        assert _ScriptHandler._stable_result_key(None, {}, call) is None
+        circular = []
+        circular.append(circular)
+        call = ToolCall(id="c", name="internal_search_search", arguments={"q": circular}, index=None)
+        assert _ScriptHandler._stable_result_key(None, {}, call) is None
+
+    def test_a_refusal_of_a_round_without_tool_results_is_not_handled_here(self):
+        handler = _ScriptHandler()
+        handler._round_tool_call_ids = frozenset({"gone"})
+        assert handler._withhold_refused_round(_Refused("refused"), [{"role": "user", "content": "q"}]) is None

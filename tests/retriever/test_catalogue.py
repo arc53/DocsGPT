@@ -218,3 +218,144 @@ def test_row_properties():
     row = CatalogueRow(id="x", source_id=SOURCE, path="a/b/report.PDF", media_type="application/pdf")
     assert row.name == "report.PDF" and row.folder == "a/b" and row.kind == "pdf"
     assert CatalogueRow(id="y", source_id=SOURCE, title="T", media_type="text/markdown").kind == "markdown"
+
+
+# ---- The catalog itself (the user-data database) ---------------------------------------------------------
+
+
+def _db(conn):
+    from contextlib import contextmanager
+
+    @contextmanager
+    def _yield():
+        yield conn
+
+    return patch("docsgpt.storage.db.session.db_readonly", _yield)
+
+
+def _catalog_source(conn, count=24, *, legacy=0):
+    """A source whose catalog holds ``count`` reports; ``legacy`` as its finished stamp pass left it (None: not run)."""
+    import datetime
+    import uuid
+
+    from docsgpt.storage.db.document_identity import DocumentRecord
+    from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
+    from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+    source_id = str(uuid.uuid4())
+    sources = SourcesRepository(conn)
+    sources.create("Reports", source_id=source_id, user_id="u-cat", type="local")
+    records = [
+        DocumentRecord(
+            f"doc-{n}", path=f"{'MTBF' if n % 2 else 'IK10'}/Matrix_RIDR{n}0FL28CWP_{'MTBF' if n % 2 else 'IK10'}.pdf",
+            filename=f"Matrix_RIDR{n}0FL28CWP_{'MTBF' if n % 2 else 'IK10'}.pdf", title=f"Report {n}",
+            media_type="application/pdf",
+            origin_modified_at=datetime.datetime(2025, 1 + n % 12, 1, tzinfo=datetime.timezone.utc),
+        )
+        for n in range(count)
+    ]
+    SourceDocumentsRepository(conn).upsert(source_id, records)
+    if legacy is not None:
+        sources.set_metadata_key(
+            source_id, "u-cat", "documents_stamped", {"version": 2, "done": True, "legacy": legacy},
+        )
+    return source_id
+
+
+@pytest.fixture(autouse=False)
+def _fresh_cache():
+    catalogue._ROWS_CACHE.clear()
+    yield
+    catalogue._ROWS_CACHE.clear()
+
+
+@pytest.mark.usefixtures("_fresh_cache")
+class TestCatalogRows:
+    def test_a_complete_catalog_is_read_and_cached(self, pg_conn):
+        source_id = _catalog_source(pg_conn)
+        with _db(pg_conn):
+            rows, total = catalogue.load_rows(source_id)
+        assert total == 24 and len(rows) == 24
+        assert rows[0].date.startswith("2025-") and rows[0].media_type == "application/pdf"
+        with patch("docsgpt.storage.db.session.db_readonly", side_effect=AssertionError("cached")):
+            assert catalogue.load_rows(source_id)[1] == 24
+
+    def test_an_unfinished_catalog_answers_only_when_completeness_is_not_needed(self, pg_conn):
+        source_id = _catalog_source(pg_conn, 3, legacy=None)
+        with _db(pg_conn):
+            assert catalogue.load_rows(source_id) is None
+            rows, total = catalogue.load_rows(source_id, require_complete=False)
+        assert total == 3 and len(rows) == 3
+
+    def test_filters_are_applied_in_sql(self, pg_conn):
+        source_id = _catalog_source(pg_conn)
+        flt = DocumentFilter.parse(name_contains="ridr10fl28cwp", path_prefix="MTBF/", date_from="2025-01-01")
+        with _db(pg_conn):
+            rows, _ = catalogue.load_rows(source_id, flt, require_complete=False)
+            by_id, _ = catalogue.load_rows(source_id, DocumentFilter(doc_ids=frozenset({rows[0].id})),
+                                           require_complete=False)
+            before, _ = catalogue.load_rows(source_id, DocumentFilter.parse(date_to="2025-01-31"),
+                                            require_complete=False)
+        assert [row.filename for row in rows] == ["Matrix_RIDR10FL28CWP_MTBF.pdf"]
+        assert [row.id for row in by_id] == [rows[0].id]
+        assert {row.date for row in before} == {"2025-01-01"}
+
+    def test_a_large_catalog_is_narrowed_to_the_question_words(self, pg_conn, monkeypatch):
+        monkeypatch.setattr(catalogue, "PREFILTER_ABOVE", 5)
+        source_id = _catalog_source(pg_conn)
+        with _db(pg_conn):
+            rows, total = catalogue.load_rows(source_id, words=["ridr10fl28cwp", "ridr20fl28cwp"])
+        assert total == 24 and sorted(row.filename for row in rows) == [
+            "Matrix_RIDR10FL28CWP_MTBF.pdf", "Matrix_RIDR20FL28CWP_IK10.pdf",
+        ]
+        assert source_id not in catalogue._ROWS_CACHE
+
+    def test_bad_ids_and_failures_read_nothing(self, pg_conn):
+        assert catalogue.load_rows("not-a-source") is None
+        with patch("docsgpt.storage.db.session.db_readonly", side_effect=RuntimeError("down")):
+            assert catalogue.load_rows("11111111-1111-1111-1111-111111111111") is None
+
+    def test_the_list_of_a_list_question_end_to_end(self, pg_conn):
+        source_id = _catalog_source(pg_conn)
+        with _db(pg_conn):
+            text = catalogue_text(source_id, "Which models have an MTBF report?")
+        assert text.startswith("Files whose names match the question: 12 of the 24 documents")
+        assert "- MTBF (12 files)" in text
+
+    def test_the_cache_keeps_its_size(self, pg_conn, monkeypatch):
+        monkeypatch.setattr(catalogue, "ROWS_CACHED_SOURCES", 1)
+        first, second = _catalog_source(pg_conn, 2), _catalog_source(pg_conn, 2)
+        with _db(pg_conn):
+            catalogue.load_rows(first)
+            catalogue.load_rows(second)
+        assert list(catalogue._ROWS_CACHE) == [second]
+
+
+class TestEdges:
+    def test_no_rows_or_words_score_nothing(self):
+        assert score_rows([], _rows()[:2]) == [0.0, 0.0] and score_rows(["x"], []) == []
+
+    def test_a_month_field_stands_for_the_date_and_a_distinct_title_is_shown(self):
+        row = CatalogueRow(id="r", source_id=SOURCE, filename="a.pdf", title="Annual", date="2025-01-02",
+                           fields={"month": "2025-01"})
+        assert catalogue._row_line(row, None) == "a.pdf (title: Annual, month: 2025-01)"
+
+    def test_a_list_question_with_nothing_to_list_reads_nothing(self):
+        with patch.object(catalogue, "load_rows") as load:
+            assert catalogue_text(SOURCE, "list all") is None
+        load.assert_not_called()
+
+    def test_no_file_matching_gives_no_list(self):
+        with patch.object(catalogue, "load_rows", return_value=(_rows(), 26)):
+            assert catalogue_text(SOURCE, "Which zebras are listed?") is None
+
+    def test_an_invalid_pattern_is_ignored_by_list_documents(self):
+        with patch.object(catalogue, "load_rows", return_value=(_rows(), 26)):
+            found = list_documents([SOURCE], patterns={SOURCE: "(broken"})
+        assert found["total"] == 26
+
+    def test_a_name_that_parses_to_nothing_resolves_nothing(self):
+        assert resolve_document([SOURCE], "---") == []
+
+    def test_dates_without_a_datetime(self):
+        assert catalogue._date_of(None, None) == ""

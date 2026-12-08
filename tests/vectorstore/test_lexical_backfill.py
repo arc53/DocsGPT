@@ -126,3 +126,19 @@ class TestCli:
 
         args = cli.build_parser().parse_args(["lexical-index"])
         assert isinstance(args, argparse.Namespace) and args.source is None and args.limit is None
+
+
+def test_a_store_that_cannot_be_asked_has_no_index(monkeypatch):
+    with patch("docsgpt.vectorstore.vector_creator.VectorCreator.capabilities", side_effect=RuntimeError("x")):
+        assert not lexical_backfill.store_has_index()
+
+
+def test_a_spent_budget_stops_the_tick():
+    pending = {"a": 5, "b": 9}
+    with patch.object(lexical_backfill, "store_has_index", return_value=True), patch(
+        "docsgpt.vectorstore.pgvector.lexical_pending_sources", return_value=pending
+    ), patch.object(
+        lexical_backfill, "index_source", return_value={"source_id": "a", "indexed": 5, "done": True},
+    ) as index:
+        lexical_backfill.index_pending_sources(limit=None, chunk_budget=5)
+    assert index.call_count == 1

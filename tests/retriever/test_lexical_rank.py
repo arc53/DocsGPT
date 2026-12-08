@@ -142,3 +142,10 @@ class TestRankSource:
         _, report = rank_source(store, "impact clause MODEL2X")
         assert report.stage_scores
         assert all(isinstance(score, float) for score in report.stage_scores.values())
+
+
+def test_a_hit_without_a_row_id_is_known_by_its_text():
+    from docsgpt.retriever.lexical_rank import hit_id
+
+    doc = Document(page_content="text", metadata={"source": "a.md"})
+    assert hit_id((doc, 1.0)) == "a.md\x00text"

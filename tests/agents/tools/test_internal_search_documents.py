@@ -160,3 +160,61 @@ def test_both_new_actions_are_offered():
     assert names == ["search", "list_documents", "read_document"]
     names = [action["name"] for action in _tool().get_actions_metadata()]
     assert names[-2:] == ["list_documents", "read_document"]
+
+
+class TestEdgePaths:
+    def test_name_patterns_come_from_each_source_config(self):
+        from docsgpt.storage.db.source_config import RetrievalConfig
+
+        tool = _tool(sources=[
+            {"id": SOURCE, "retrieval": RetrievalConfig(name_pattern="(?P<p>[^_]+)_")},
+            {"id": DOC, "retrieval": {"name_pattern": "(?P<q>.+)"}},
+            {"id": "x", "retrieval": {"name_pattern": "  "}},
+            "not a dict",
+        ])
+        assert tool._name_patterns() == {SOURCE: "(?P<p>[^_]+)_", DOC: "(?P<q>.+)"}
+
+    def test_a_failed_listing_says_so(self):
+        with patch.object(catalogue, "list_documents", side_effect=RuntimeError("down")):
+            assert _tool().execute_action("list_documents") == "Listing failed: an internal error occurred."
+
+    def test_a_cut_listing_says_so(self):
+        found = {
+            "rows": _rows(1), "total": 1, "documents": 9000, "truncated": True, "offset": 0, "limit": 50,
+            "facets": {"types": [("pdf", 1)], "folders": [("Reports", 1)], "dates": ("", "")},
+            "unavailable": [],
+        }
+        with patch.object(catalogue, "list_documents", return_value=found):
+            result = _tool().execute_action("list_documents")
+        assert "narrow the filters" in result and "Dates:" not in result
+
+    def test_an_unknown_document_id(self):
+        with patch.object(catalogue, "load_rows", return_value=([], 0)):
+            result = _tool().execute_action("read_document", file=DOC)
+        assert result == f"No document of these sources has the id {DOC}."
+
+    def test_lookup_and_store_failures(self):
+        with patch.object(InternalSearchTool, "_read_target", side_effect=RuntimeError("down")):
+            assert _tool().execute_action("read_document", file="a") == "Reading failed: an internal error occurred."
+        with patch.object(catalogue, "load_rows", return_value=(_rows(1), 1)), patch(
+            "docsgpt.vectorstore.vector_creator.VectorCreator.create_vectorstore", side_effect=RuntimeError("down")
+        ):
+            result = _tool().execute_action("read_document", file="MODEL0X_IK10_Report.pdf")
+        assert result == "Reading failed: an internal error occurred."
+
+    def test_a_document_without_chunks(self):
+        empty = FakeLexicalStore([])
+        with patch.object(catalogue, "load_rows", return_value=(_rows(1), 1)), patch(
+            "docsgpt.vectorstore.vector_creator.VectorCreator.create_vectorstore", return_value=empty
+        ):
+            result = _tool().execute_action("read_document", file="MODEL0X_IK10_Report.pdf")
+        assert result.endswith("has no indexed text to read.")
+
+    def test_withheld_passages(self):
+        with patch.object(catalogue, "load_rows", return_value=(_rows(1), 1)), patch(
+            "docsgpt.vectorstore.vector_creator.VectorCreator.create_vectorstore", return_value=_store()
+        ):
+            result = _tool(retrieval_screen=lambda entries: []).execute_action(
+                "read_document", file="MODEL0X_IK10_Report.pdf", query="CPU",
+            )
+        assert result == "The passages found were withheld by a retrieval control."

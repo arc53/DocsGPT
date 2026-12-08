@@ -154,3 +154,21 @@ def test_document_start():
     text, first = document_start([_row(1, "a\nb"), _row(2, "c")], size=3)
     assert text == "a\nb" and first["doc_id"] == "1"
     assert document_start([]) == ("", None)
+
+
+class TestEdges:
+    def test_odd_row_ids_and_empty_inputs(self):
+        assert excerpts._location({"doc_id": "x1", "metadata": {}})[3] == 0
+        assert excerpts._document_names([]) == set()
+        assert excerpts._bm25([], [["a"]]) == [0.0]
+
+    def test_a_source_ranked_to_no_document_has_no_excerpt(self):
+        from types import SimpleNamespace
+
+        report = SimpleNamespace(ranked_documents=[])
+        assert excerpts_for_source(FakeLexicalStore([]), report, "anything") == []
+
+    def test_a_window_of_one_endless_line_is_still_cut(self):
+        text = "short\n" + "x" * 5000 + "\nend"
+        shown = excerpt_of(text, "nothing matches", size=200)
+        assert len(shown) <= 200 + excerpts.HIT_SLACK + 20

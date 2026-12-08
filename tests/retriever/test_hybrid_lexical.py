@@ -216,3 +216,34 @@ class TestSourceConfig:
         assert RetrievalConfig(name_pattern="  ").name_pattern is None
         with pytest.raises(ValueError):
             RetrievalConfig(name_pattern="no groups")
+
+
+class TestExtraEdges:
+    def test_a_failing_excerpt_or_file_list_leaves_the_chunks(self):
+        store = FakeLexicalStore(_corpus())
+        with patch.object(hybrid_rag, "excerpts_for_source", side_effect=RuntimeError("boom")):
+            docs = _search(_retriever(), store, "Which models have a manual?")
+        assert docs and not any("kind" in doc for doc in docs)
+        with patch.object(hybrid_rag, "catalogue_text", side_effect=RuntimeError("boom")), patch(
+            "docsgpt.retriever.classic_rag.VectorCreator.create_vectorstore", return_value=store
+        ), patch("docsgpt.retriever.hybrid_rag.VectorCreator.create_vectorstore", return_value=store):
+            docs = _retriever().search("Which models have a manual?")
+        assert docs and not any(doc.get("kind") == "catalogue" for doc in docs)
+
+    def test_an_excerpt_past_the_budget_is_left_out(self):
+        store = FakeLexicalStore(_corpus())
+        big = Excerpt("word " * 5000, store.rows[1], "d1", 1.0)
+        retriever = _retriever()
+        retriever.doc_token_limit = 3000
+        with patch.object(hybrid_rag, "excerpts_for_source", return_value=[big]):
+            docs = _search(retriever, store)
+        assert not any(doc.get("kind") == "excerpt" for doc in docs)
+
+    def test_extras_in_a_rerank_pool_count_as_the_usual_selection(self):
+        store = FakeLexicalStore(_corpus())
+        parent = store.rows[1]
+        retriever = _retriever(candidate_k=10, candidate_tokens=50000, include_scores=True)
+        with patch.object(hybrid_rag, "excerpts_for_source", return_value=[Excerpt("CPU row", parent, "d1", 1.0)]):
+            docs = _search(retriever, store)
+        excerpt = [doc for doc in docs if doc.get("kind") == "excerpt"][0]
+        assert excerpt["_base"] is True and excerpt["score"] is None and excerpt["score_kind"] == "rrf"
