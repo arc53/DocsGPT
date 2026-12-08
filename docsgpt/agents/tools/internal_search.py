@@ -28,8 +28,23 @@ _FILE_KEYS = ("type", "size_bytes", "token_count")
 
 
 def _is_file(value) -> bool:
-    """Whether a ``directory_structure`` entry is a file: a plain value, or a dict of file metadata."""
-    return not isinstance(value, dict) or any(key in value for key in _FILE_KEYS)
+    """Whether a ``directory_structure`` entry is a file: a plain value, or a dict of file metadata.
+
+    A dict is file metadata when it has at least one of ``_FILE_KEYS`` and
+    each one it has holds a plain value. A folder may be named ``type`` (or
+    the other keys); its value is then a dict, so the folder holding it stays
+    a folder.
+
+    Args:
+        value: The entry's value in the tree.
+
+    Returns:
+        bool: True for a file, False for a folder.
+    """
+    if not isinstance(value, dict):
+        return True
+    present = [value[key] for key in _FILE_KEYS if key in value]
+    return bool(present) and all(item is None or isinstance(item, (str, int, float)) for item in present)
 
 
 def _parse_offset(value) -> int:

@@ -706,6 +706,16 @@ class TestListFilesPaging:
         result = _tree_tool({"docs": {"readme.md": {"type": "md"}}}).execute_action("list_files", path="docs/readme.md")
         assert result == "'docs/readme.md' is a file, not a directory."
 
+    @pytest.mark.parametrize("folder", ["type", "size_bytes", "token_count"])
+    def test_a_folder_named_like_a_file_key_is_a_folder(self, folder):
+        # A file's metadata keys hold plain values; a dict under one of those names is a folder.
+        tool = _tree_tool({"docs": {folder: {"a.md": {"type": "md"}}, "b.md": {"type": "md"}}})
+        assert tool.execute_action("list_files") == "File structure at '/':\n\nFolders:\n  docs/ (2 items)"
+        assert tool.execute_action("list_files", path=f"docs/{folder}") == (
+            f"File structure at 'docs/{folder}':\n\nFiles:\n  a.md (md)"
+        )
+        assert _entries(tool.execute_action("list_files", name_contains="a")) == [f"docs/{folder}/a.md (md)"]
+
 
 @pytest.mark.unit
 class TestListFilesSchema:
