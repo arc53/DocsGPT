@@ -192,7 +192,7 @@ A long report is cut into chunks of about a thousand tokens. A question about on
 - A window from chunks already sent is left out, and so is one that matches none of those words.
 - Each window comes with a few lines before and after it, takes its chunk's citation, and is counted against the same token budget as the chunks; a window that doesn't fit is left out.
 
-The windows follow the chunks' order in their document, so the small chunks of `parent_child` chunking are read as the text they were cut from.
+The windows follow the chunks' order in their document, so the small chunks of `parent_child` chunking are read as the text they were cut from. The [Test retrieval API](#from-the-api) returns each window with `kind: "excerpt"`, and a file list (below) with `kind: "catalogue"`.
 
 #### File list for list questions
 

@@ -395,8 +395,9 @@ def _chunk(doc: dict, *, rank: Optional[int]) -> dict:
     its document; ``chunk_key``, what a citation finds it by; ``source_id``),
     the allowlisted ``metadata`` the model is shown with it (D27),
     ``parent_expanded``: whether a parent window replaced the chunk that
-    matched (``matched_text``), and ``name_match``: whether the automatic
-    name lookup found it (D48).
+    matched (``matched_text``), ``name_match``: whether the automatic
+    name lookup found it (D48), and ``kind`` for an entry the hybrid
+    retriever added after the chunks (``excerpt``, ``catalogue``).
 
     Args:
         doc: A retrieved doc.
@@ -428,6 +429,9 @@ def _chunk(doc: dict, *, rank: Optional[int]) -> dict:
     }
     if expanded:
         chunk["matched_text"] = matched
+    # What the hybrid retriever added after the chunks: an ``excerpt`` window or a ``catalogue`` file list.
+    if doc.get("kind"):
+        chunk["kind"] = doc["kind"]
     return chunk
 
 
