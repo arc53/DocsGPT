@@ -1159,6 +1159,32 @@ describe('WikiViewer', () => {
       expect(editor()?.value).toBe('Half-written');
     });
 
+    // A GET with a signal is never shared by the API client, so a reload of
+    // the page after a restore can't be answered by a poll sent before it.
+    it('sends each status poll with its own signal and aborts it when polling stops', async () => {
+      let pollSignal: AbortSignal | undefined;
+      service.getWikiPage
+        .mockResolvedValueOnce(pageAt('pending'))
+        .mockImplementation(
+          (
+            _id: string,
+            _path: string,
+            _token: unknown,
+            signal?: AbortSignal,
+          ) => {
+            pollSignal = signal;
+            return new Promise(() => {});
+          },
+        );
+      await render();
+      await tick(3000);
+      expect(pollSignal).toBeInstanceOf(AbortSignal);
+      expect(pollSignal!.aborted).toBe(false);
+      await act(async () => root.unmount());
+      root = createRoot(container);
+      expect(pollSignal!.aborted).toBe(true);
+    });
+
     it('stops polling when the page is closed', async () => {
       service.getWikiPage.mockResolvedValue(pageAt('pending'));
       await render();

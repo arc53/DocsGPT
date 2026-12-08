@@ -214,6 +214,10 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
     let cancelled = false;
     let polls = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    // The signal keeps a poll's GET to itself: the API client shares an
+    // identical GET still out only when it has none, and a reload after a
+    // restore or a refused write must not get the text from before it.
+    const controller = new AbortController();
     const poll = () => {
       timer = setTimeout(async () => {
         polls += 1;
@@ -222,6 +226,7 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
             docId,
             selectedPath,
             tokenRef.current,
+            controller.signal,
           );
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
           const data = await response.json();
@@ -238,6 +243,7 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
             return;
           }
         } catch (error) {
+          if (cancelled) return;
           console.error('Error refreshing wiki page status:', error);
         }
         if (!cancelled && polls < INDEX_POLL_LIMIT) poll();
@@ -247,6 +253,7 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      controller.abort();
     };
   }, [docId, selectedPath, indexingVersion]);
 

@@ -307,8 +307,14 @@ const userService = {
     sourceId: string,
     path: string,
     token: string | null,
+    signal?: AbortSignal,
   ): Promise<Response> =>
-    throttledApiClient.get(endpoints.USER.WIKI_PAGE(sourceId, path), token),
+    throttledApiClient.get(
+      endpoints.USER.WIKI_PAGE(sourceId, path),
+      token,
+      {},
+      signal,
+    ),
   updateWikiPage: (
     sourceId: string,
     data: { path: string; content: string; expected_version?: number },
