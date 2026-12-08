@@ -1589,6 +1589,21 @@ class TestReingestRemovesHandAddedChunks:
             {"source": "a.md"},
         ]
 
+    def test_a_removal_that_falls_short_is_reported_with_what_it_removed(self, app, pg_conn):
+        """A store that deletes fewer than asked: the reingest is queued, and the answer says some stay."""
+        user = "u-reingest-drop-short"
+        src = _seed_source(pg_conn, user, file_path="inputs/x")
+        store = _ManualStore([_manual("m1"), _manual("m2", "gone.md")])
+        store.delete_chunks = lambda ids: int(store.delete_chunk("m1"))
+
+        response, mocks = self._run(app, pg_conn, user, src, store, body={"remove_manual": True})
+
+        assert response.status_code == 200 and response.json["success"] is True
+        assert response.json["manual_chunks_removed"] == 1
+        assert response.json["manual_chunks_error"].startswith("1 chunk added by hand could not be removed")
+        assert set(store.chunks) == {"m2"}
+        mocks["reingest"].assert_called_once()
+
     def test_a_repeat_with_the_same_key_removes_nothing_again(self, app, pg_conn):
         """The first request's reingest holds its key: a repeat answers with its task and keeps chunks added since."""
         from docsgpt.api.user.sources.upload import reingest_idempotency_key

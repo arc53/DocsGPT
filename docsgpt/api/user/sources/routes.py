@@ -43,6 +43,7 @@ from docsgpt.api.user.sources.access import (
 )
 from docsgpt.api.user.base import get_vector_store
 from docsgpt.api.user.sources.chunks import (
+    ManualChunksLeft,
     allowlisted_chunk_metadata,
     manual_chunk_counts,
     manual_chunk_entries,
@@ -1457,6 +1458,19 @@ _MANUAL_NOT_REMOVED = (
 )
 
 
+def _manual_left(left: int) -> str:
+    """Why a reingest asked to remove the chunks added by hand left ``left`` of them (the store deleted fewer)."""
+    if left == 1:
+        return (
+            "1 chunk added by hand could not be removed. The reingest was queued anyway and keeps it; remove it "
+            "once it finishes."
+        )
+    return (
+        f"{left} chunks added by hand could not be removed. The reingest was queued anyway and keeps them; "
+        "remove them once it finishes."
+    )
+
+
 @sources_ns.route("/sources/reingest")
 class ReingestSource(Resource):
     reingest_source_model = api.model(
@@ -1469,7 +1483,8 @@ class ReingestSource(Resource):
                 "a sync or an edit holds the source. They go before the reingest is queued, so the answer "
                 "carries manual_chunks_removed, a failure to queue it included. When they can't be removed "
                 "(the index can't be opened or listed) the reingest is queued all the same and keeps the ones "
-                "still there; the answer then carries manual_chunks_error instead.",
+                "still there; the answer then carries manual_chunks_error instead. When the store deletes only some, "
+                "the answer carries both: how many went, and manual_chunks_error for the ones left.",
             ),
         },
     )
@@ -1560,6 +1575,9 @@ class ReingestSource(Resource):
                 removed_manual = remove_manual_chunks(doc)
             except SourceBusy:
                 return error_response(SOURCE_BUSY, 409, code="source_busy")
+            except ManualChunksLeft as short:
+                current_app.logger.error(f"Removing the hand-added chunks of source {source_id}: {short}")
+                removed_manual, manual_error = short.removed, _manual_left(short.left)
             except Exception as err:
                 # An index that can't be opened or listed is a reason to re-ingest: it is still queued.
                 current_app.logger.error(

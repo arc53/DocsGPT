@@ -323,6 +323,20 @@ def write_manual_mark(doc: dict, entries: List[dict]) -> None:
         current_app.logger.warning(f"Could not update the manual-chunks mark of source {doc.get('id')}: {err}")
 
 
+class ManualChunksLeft(Exception):
+    """A removal of the chunks added by hand that deleted fewer than it listed: the rest stay, in the mark.
+
+    Attributes:
+        removed: How many went, counted as :func:`remove_manual_chunks` counts them.
+        left: How many the index still holds.
+    """
+
+    def __init__(self, removed: int, left: int):
+        super().__init__(f"{left} chunk(s) added by hand could not be removed ({removed} were)")
+        self.removed = removed
+        self.left = left
+
+
 def remove_manual_chunks(doc: dict) -> int:
     """Delete every chunk added by hand to a source (D23: a re-ingest asked to), under its index lock.
 
@@ -343,6 +357,8 @@ def remove_manual_chunks(doc: dict) -> int:
 
     Raises:
         SourceBusy: A sync or another edit holds the source.
+        ManualChunksLeft: The store deleted fewer than listed; raised once
+            the counts, graph links and mark are written for those that went.
         Exception: Whatever listing, deleting or writing that record raised.
     """
     with edit_lock(str(doc["id"])):
@@ -362,6 +378,8 @@ def remove_manual_chunks(doc: dict) -> int:
             _delete_graph_chunk(doc, str(chunk["doc_id"]))
         # Still under the lock: a chunk added right after it releases sets the mark again.
         write_manual_mark(doc, manual_chunk_entries(left))
+    if left:
+        raise ManualChunksLeft(len(gone) + len(only_carried), len(left))
     return len(gone) + len(only_carried)
 
 
