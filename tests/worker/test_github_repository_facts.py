@@ -38,18 +38,21 @@ def _licence(monkeypatch, name):
 
 
 def _repository_lookup(monkeypatch, files, licence):
-    """Serve ``/repos/{name}`` with ``licence`` through the real branch lookup; it fails while ``down`` is set."""
+    """Serve ``/repos/{name}`` with ``licence`` (``state["licence"]`` after) through the real branch lookup.
+
+    It fails while ``down`` is set.
+    """
     from types import SimpleNamespace
 
     import requests
 
-    state = {"down": False}
+    state = {"down": False, "licence": licence}
 
     def get(url, *args, **kwargs):
         if url == "https://api.github.com/repos/Acme/Handbook":
             if state["down"]:
                 raise requests.ConnectionError("GitHub is unreachable")
-            record = {"default_branch": "main", "license": {"spdx_id": licence}}
+            record = {"default_branch": "main", "license": {"spdx_id": state["licence"]}}
             return SimpleNamespace(status_code=200, headers={}, json=lambda: record)
         return files.get(url, *args, **kwargs)
 
@@ -109,6 +112,31 @@ class TestRepositoryFactsOnHeldFiles:
             assert [url.rsplit("/contents/", 1)[1].split("?")[0] for url in github_repo.downloads()] == [
                 "docs/guide.md",
             ]
+
+    @pytest.mark.parametrize("archive", [False, True], ids=["per-file", "archive"])
+    def test_a_licence_changed_during_a_lookup_outage_arrives_once_github_is_back(
+        self, remote_world, github_repo, monkeypatch, archive,
+    ):
+        """A sync whose lookup failed stores no fingerprint, so the next one reads the repository again."""
+        if not archive:
+            monkeypatch.setattr(settings, "GITHUB_INGEST_MAX_ARCHIVE_BYTES", 0)
+        lookup = _repository_lookup(monkeypatch, github_repo, "MIT")
+        github_repo.update({"README.md": NOTES, "docs/guide.md": CHAPTER})
+        remote_world.ingest("github", GITHUB_REPO)
+
+        # One commit changes the licence and the guide while the repository lookup is down.
+        lookup["down"] = True
+        lookup["licence"] = "Apache-2.0"
+        github_repo["docs/guide.md"] = NOTES_EDITED
+        remote_world.sync("github", GITHUB_REPO)
+        assert all(origin.get("license") == "MIT" for origin in _origins(remote_world, "README.md"))
+
+        # GitHub is back, with no new commit.
+        lookup["down"] = False
+        remote_world.sync("github", GITHUB_REPO)
+
+        origins = _origins(remote_world, "README.md")
+        assert origins and all(origin.get("license") == "Apache-2.0" for origin in origins)
 
     def test_an_unchanged_licence_leaves_a_held_file_unfetched(self, remote_world, github_repo, monkeypatch):
         monkeypatch.setattr(settings, "GITHUB_INGEST_MAX_ARCHIVE_BYTES", 0)
