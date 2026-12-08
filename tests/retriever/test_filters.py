@@ -486,7 +486,7 @@ class TestNameIndexIsUsed:
     DOCUMENTS = 10_000
 
     def _big_source(self, conn):
-        """A source whose code is by turns only in the title, the file name or a folder, as ``scale.py`` builds it.
+        """A source whose code is by turns only in the title, the file name or a folder.
 
         Names that differ as real ones do matter: when every row shares most trigrams (one title for all),
         the index costs the planner more than a scan of a source this size.
