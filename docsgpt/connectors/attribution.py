@@ -2,7 +2,11 @@
 
 Only the connector's key and display name are attached, never the account
 behind the connection, so shared conversations show the same attribution
-without revealing whose Drive it was. A chunk also carries its document's link
+without revealing whose connection synced it. The document's own author is
+another matter: a Google Drive file's owner and a SharePoint file's creator
+are its author, and their display name stays on the chunk's labels, so a
+citation shows it to anyone who sees the answer, a shared conversation
+included. A chunk also carries its document's link
 (``url``: a synced file's in its service, a crawled page's address) while its
 source's ``retrieval.show_links`` is on, whether or not the source still has a
 connection: the link is read from the chunk, not the connection.
