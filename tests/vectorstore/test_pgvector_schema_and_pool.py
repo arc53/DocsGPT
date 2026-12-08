@@ -194,7 +194,9 @@ class TestCreateSchema:
         assert "REFERENCES documents(id) ON DELETE CASCADE" in statements
         assert "documents_lexical_terms_idx" in statements
         assert "documents_lexical_source_doc_idx" in statements
-        assert cursor.execute.call_count == 7
+        # The document-key index only on an empty table, which a mocked one isn't.
+        assert "documents_source_doc_key_idx" not in statements
+        assert cursor.execute.call_count == 8
         conn.commit.assert_not_called()
 
     def test_ensure_table_exists_locks_then_commits(self):

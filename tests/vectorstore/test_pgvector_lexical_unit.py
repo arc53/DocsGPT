@@ -1,5 +1,6 @@
 """pgvector's keyword index on a mocked connection: failures, the Redis cache and the empty answers."""
 
+import hashlib
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -242,3 +243,113 @@ class TestSecondReview:
         cursor.fetchall.return_value = []
         store.chunks_of_documents(["d"])
         assert "ORDER BY CASE WHEN jsonb_typeof(metadata->'ordinal') = 'number'" in cursor.execute.call_args.args[0]
+
+
+def _md5(key):
+    return hashlib.md5(key.encode("utf-8")).hexdigest()
+
+
+class TestDocumentKeyIndex:
+    """Reading a document's chunks through ``(source_id, md5(document key))``."""
+
+    def test_documents_are_read_by_the_key_hash_with_the_key_as_the_exact_check(self):
+        store, _, cursor, _ = _make_store(source_id="s")
+        cursor.fetchall.return_value = []
+        store.chunks_of_documents(["b.md", "café.md", "b.md", ""])
+        sql, params = cursor.execute.call_args.args
+        key = pgvector_module.document_key_sql("metadata")
+        assert f"WHERE source_id = %s AND md5({key}) = ANY(%s) AND {key} = ANY(%s) " in sql
+        assert params == ("s", sorted([_md5("b.md"), _md5("café.md")]), ["b.md", "café.md"], 5000)
+
+    def test_the_query_and_the_index_share_one_expression(self):
+        key = pgvector_module.document_key_sql("meta")
+        assert key == (
+            "CASE WHEN jsonb_typeof(meta->'doc_id') = 'string' AND btrim(meta->>'doc_id') <> '' "
+            "THEN meta->>'doc_id' ELSE meta->>'source' END"
+        )
+        assert pgvector_module.document_key_index_sql("chunks", "meta") == (
+            f"CREATE INDEX IF NOT EXISTS chunks_source_doc_key_idx ON chunks (source_id, md5({key}));"
+        )
+        assert pgvector_module.document_key_index_sql("chunks", "meta", concurrently=True).startswith(
+            "CREATE INDEX CONCURRENTLY IF NOT EXISTS chunks_source_doc_key_idx "
+        )
+
+    @pytest.mark.parametrize("empty", [True, False])
+    def test_create_schema_builds_it_on_an_empty_table_only(self, empty):
+        from docsgpt.vectorstore.pgvector import PGVectorStore
+
+        conn, cursor = MagicMock(), MagicMock()
+        conn.cursor.return_value = cursor
+        cursor.fetchone.return_value = (empty,)
+        PGVectorStore.create_schema(conn, dimension=8)
+        statements = [call.args[0] for call in cursor.execute.call_args_list]
+        assert "SELECT NOT EXISTS (SELECT 1 FROM documents);" in statements
+        built = [sql for sql in statements if "documents_source_doc_key_idx" in sql]
+        assert built == ([pgvector_module.document_key_index_sql("documents", "metadata")] if empty else [])
+        conn.commit.assert_not_called()
+
+
+def _build(fetches, fail_on=None):
+    """Run ``ensure_document_key_index`` on a mocked connection; ``(outcome, statements, psycopg)``."""
+    psycopg = MagicMock()
+    cursor = psycopg.connect.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+    cursor.fetchone.side_effect = fetches
+    statements = []
+
+    def execute(sql, params=None):
+        statements.append(sql)
+        if fail_on and fail_on in sql:
+            raise RuntimeError("build failed")
+
+    cursor.execute.side_effect = execute
+    with patch.dict("sys.modules", {"psycopg": psycopg}):
+        try:
+            outcome = pgvector_module.ensure_document_key_index(connection_string="postgresql://x/y")
+        except RuntimeError as exc:
+            outcome = exc
+    return outcome, statements, psycopg
+
+
+class TestConcurrentBuild:
+    UNLOCK = "SELECT pg_advisory_unlock(hashtext(%s));"
+
+    def test_runs_on_an_autocommit_connection_under_a_session_lock(self):
+        _, statements, psycopg = _build([(True,), ("documents",), (True,)])
+        assert psycopg.connect.call_args.args == ("postgresql://x/y",)
+        assert psycopg.connect.call_args.kwargs == {"autocommit": True}
+        assert statements[0] == "SELECT pg_try_advisory_lock(hashtext(%s));"
+        assert statements[-1] == self.UNLOCK
+
+    def test_a_valid_index_is_left_alone(self):
+        outcome, statements, _ = _build([(True,), ("documents",), (True,)])
+        assert outcome == "present"
+        assert not any("CREATE INDEX" in sql or "DROP INDEX" in sql for sql in statements)
+
+    def test_a_missing_index_is_built_concurrently(self):
+        outcome, statements, _ = _build([(True,), ("documents",), None])
+        assert outcome == "built"
+        assert pgvector_module.document_key_index_sql("documents", "metadata", concurrently=True) in statements
+        assert not any("DROP INDEX" in sql for sql in statements)
+        assert statements[-1] == self.UNLOCK
+
+    def test_an_invalid_index_is_dropped_concurrently_and_built_again(self):
+        outcome, statements, _ = _build([(True,), ("documents",), (False,)])
+        assert outcome == "rebuilt"
+        drop = statements.index("DROP INDEX CONCURRENTLY IF EXISTS documents_source_doc_key_idx;")
+        create = statements.index(pgvector_module.document_key_index_sql("documents", "metadata", concurrently=True))
+        assert drop < create
+
+    def test_a_held_lock_skips_the_build(self):
+        outcome, statements, _ = _build([(False,)])
+        assert outcome == "locked"
+        assert statements == ["SELECT pg_try_advisory_lock(hashtext(%s));"]
+
+    def test_no_table_builds_nothing(self):
+        outcome, statements, _ = _build([(True,), (None,)])
+        assert outcome == "no_table"
+        assert not any("CREATE INDEX" in sql for sql in statements) and statements[-1] == self.UNLOCK
+
+    def test_a_failed_build_raises_and_releases_the_lock(self):
+        outcome, statements, _ = _build([(True,), ("documents",), None], fail_on="CREATE INDEX CONCURRENTLY")
+        assert isinstance(outcome, RuntimeError)
+        assert statements[-1] == self.UNLOCK

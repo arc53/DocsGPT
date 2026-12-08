@@ -496,6 +496,11 @@ is unchanged.
   sources and 50,000 chunks every 15 minutes on the `ingest` queue, so beat and an ingest worker must run.
   To index a source at once, run `docsgpt lexical-index --source <id>`, or `docsgpt lexical-index` for
   every source. Until a source is fully indexed, `hybrid` ranks it as before and logs it once.
+- **An index on the vectors table is built after the upgrade.** The excerpt windows and `read_document`
+  read a document's chunks through `documents_source_doc_key_idx`. On an existing table the first run of
+  the `index-lexical` task, or of `docsgpt lexical-index`, builds it with `CREATE INDEX CONCURRENTLY`, so
+  chunk writes go on during the build; a new install creates it at startup. Until it exists those reads
+  return the same chunks, more slowly.
 - **Rankings of `hybrid` sources change** once they are indexed: a question no longer needs all its words
   in one chunk, names count, and one document gives at most half of a source's chunks. A `hybrid` source no
   longer uses the automatic name lookup: names are in the index.

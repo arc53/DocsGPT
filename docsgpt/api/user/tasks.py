@@ -1394,10 +1394,12 @@ def index_lexical(self):
 
     Bounded: ``SOURCES_PER_TICK`` sources and ``CHUNKS_PER_TICK`` chunks a
     tick, nothing at all on a store that keeps no such index. Routed to the
-    ingest queue with the other whole-source jobs.
+    ingest queue with the other whole-source jobs. First builds the index that
+    reads a document's chunks by key, concurrently, if it is missing.
     """
-    from docsgpt.vectorstore.lexical_backfill import index_pending_sources
+    from docsgpt.vectorstore.lexical_backfill import ensure_lookup_index, index_pending_sources
 
+    ensure_lookup_index()
     return index_pending_sources()
 
 

@@ -85,20 +85,63 @@ def test_the_beat_entry_and_its_queue():
     assert task_routes["docsgpt.api.user.tasks.index_lexical"] == {"queue": settings.INGEST_QUEUE}
 
 
-def test_the_task_runs_the_sweep():
+def test_the_task_builds_the_lookup_index_then_runs_the_sweep():
     from docsgpt.api.user import tasks
 
-    with patch("docsgpt.vectorstore.lexical_backfill.index_pending_sources", return_value={"sources": []}) as sweep:
+    calls = MagicMock()
+    with patch("docsgpt.vectorstore.lexical_backfill.index_pending_sources", return_value={"sources": []}) as sweep, \
+            patch("docsgpt.vectorstore.lexical_backfill.ensure_lookup_index", return_value="present") as lookup:
+        calls.attach_mock(lookup, "lookup")
+        calls.attach_mock(sweep, "sweep")
         assert tasks.index_lexical.run() == {"sources": []}
+    assert [name for name, _, _ in calls.mock_calls] == ["lookup", "sweep"]
     sweep.assert_called_once_with()
 
 
+class TestLookupIndex:
+    def test_nothing_on_a_store_without_the_keyword_index(self):
+        with patch.object(lexical_backfill, "store_has_index", return_value=False), patch(
+            "docsgpt.vectorstore.pgvector.ensure_document_key_index"
+        ) as build:
+            assert lexical_backfill.ensure_lookup_index() is None
+        build.assert_not_called()
+
+    def test_builds_it_on_pgvector(self):
+        with patch.object(lexical_backfill, "store_has_index", return_value=True), patch(
+            "docsgpt.vectorstore.pgvector.ensure_document_key_index", return_value="built"
+        ) as build:
+            assert lexical_backfill.ensure_lookup_index() == "built"
+        build.assert_called_once_with()
+
+    def test_a_failed_build_is_logged_not_raised(self, caplog):
+        with patch.object(lexical_backfill, "store_has_index", return_value=True), patch(
+            "docsgpt.vectorstore.pgvector.ensure_document_key_index", side_effect=RuntimeError("lock timeout")
+        ):
+            assert lexical_backfill.ensure_lookup_index() == "error"
+        assert "document-key index" in caplog.text
+
+
 class TestCli:
+    @pytest.fixture(autouse=True)
+    def _lookup(self):
+        with patch.object(lexical_backfill, "ensure_lookup_index", return_value="present") as lookup:
+            self.lookup = lookup
+            yield
+
     def _run(self, argv):
         from docsgpt import cli
 
         args = cli.build_parser().parse_args(argv)
         return args.func(args)
+
+    def test_the_lookup_index_is_built_first_and_reported(self, capsys):
+        self.lookup.return_value = "built"
+        with patch.object(lexical_backfill, "store_has_index", return_value=True), patch.object(
+            lexical_backfill, "index_source", return_value={"source_id": "x", "indexed": 0, "done": True}
+        ):
+            assert self._run(["lexical-index", "--source", "11111111-1111-1111-1111-111111111111"]) == 0
+        self.lookup.assert_called_once_with()
+        assert "document lookup index of the vectors table: built" in capsys.readouterr().err
 
     def test_one_source(self, capsys):
         with patch.object(lexical_backfill, "store_has_index", return_value=True), patch.object(
@@ -120,6 +163,7 @@ class TestCli:
         assert self._run(["lexical-index", "--source", "nope"]) == 2
         with patch.object(lexical_backfill, "store_has_index", return_value=False):
             assert self._run(["lexical-index"]) == 0
+        self.lookup.assert_not_called()
 
     def test_the_parser_knows_the_command(self):
         from docsgpt import cli

@@ -123,6 +123,11 @@ lexical-index`) can run; until then those report that the table is missing.
 When a role other than the runtime role creates it, grant the runtime role
 `SELECT, INSERT, UPDATE, DELETE` on `documents_lexical`, as on `documents`,
 unless default privileges or role membership already give it.
+The backfill also builds the index `documents_source_doc_key_idx` on
+`documents` with `CREATE INDEX CONCURRENTLY`, which only the table's owner
+may run. When the runtime role doesn't own `documents`, run `docsgpt
+lexical-index` once as the owner; until then the task logs a warning each
+run, and a document's chunks are read without the index, more slowly.
 
 The reasoning: the app's runtime role shouldn't carry DDL privileges,
 migrations should gate each rollout, and an explicit step is

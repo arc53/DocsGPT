@@ -69,6 +69,28 @@ def store_has_index() -> bool:
         return False
 
 
+def ensure_lookup_index() -> Optional[str]:
+    """Build the index that reads a document's chunks by key, when it is missing (pgvector only).
+
+    Run at the start of the ``index-lexical`` sweep and of ``docsgpt
+    lexical-index``; one catalog lookup when the index exists already. A
+    failure is logged, never raised: reads work without the index, slower.
+
+    Returns:
+        str | None: The outcome of ``pgvector.ensure_document_key_index``,
+        ``"error"`` when it failed, None on a store without the keyword index.
+    """
+    if not store_has_index():
+        return None
+    try:
+        from docsgpt.vectorstore.pgvector import ensure_document_key_index
+
+        return ensure_document_key_index()
+    except Exception:
+        logger.warning("Building the document-key index of the vectors table failed", exc_info=True)
+        return "error"
+
+
 def index_source(source_id: str, max_chunks: Optional[int] = None, batch_size: int = BATCH_SIZE) -> Dict[str, Any]:
     """Index the chunks of one source that have no current index row.
 

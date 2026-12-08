@@ -2,6 +2,7 @@ import json
 import logging
 import math
 import re
+import time
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from psycopg.types.json import Jsonb
@@ -26,6 +27,9 @@ _IVFFLAT_LISTS_CACHE: Dict[str, Optional[int]] = {}
 DEFAULT_EMBEDDING_DIM = 768
 # Advisory-lock key shared with the boot hook so concurrent workers serialize DDL.
 SCHEMA_LOCK_KEY = "docsgpt:vectors:ddl"
+#: Session advisory-lock key of the concurrent build of the document-key index
+#: (:func:`ensure_document_key_index`), so one process at a time builds it.
+DOC_KEY_INDEX_LOCK_KEY = "docsgpt:vectors:doc_key_index"
 
 # The connection pools moved to ``docsgpt.vectorstore.pgconn`` so the graph
 # store can share them without importing this module. Only the names something
@@ -103,6 +107,52 @@ def _md5_keys(doc_keys: Iterable[str]) -> List[str]:
     import hashlib
 
     return sorted({hashlib.md5(str(key).encode(), usedforsecurity=False).hexdigest() for key in doc_keys if key})
+
+
+def document_key_sql(metadata_column: str = "metadata") -> str:
+    """The SQL of a chunk's document key, by the rule of ``lexical.document_key``.
+
+    The ``doc_id`` when it is non-blank text, else the ``source``. The one
+    expression both :meth:`PGVectorStore.chunks_of_documents` and its index
+    (:func:`document_key_index_sql`) are written with, so the planner matches them.
+
+    Args:
+        metadata_column: The JSONB metadata column.
+
+    Returns:
+        str: The SQL expression.
+    """
+    meta = metadata_column
+    return (
+        f"CASE WHEN jsonb_typeof({meta}->'doc_id') = 'string' AND btrim({meta}->>'doc_id') <> '' "
+        f"THEN {meta}->>'doc_id' ELSE {meta}->>'source' END"
+    )
+
+
+def document_key_index_name(table_name: str = "documents") -> str:
+    """The name of the vectors table's ``(source_id, md5(document key))`` index."""
+    return f"{table_name}_source_doc_key_idx"
+
+
+def document_key_index_sql(
+    table_name: str = "documents", metadata_column: str = "metadata", concurrently: bool = False,
+) -> str:
+    """``CREATE INDEX`` of the index that reads a source's documents by key (``chunks_of_documents``).
+
+    A key can be a long path or URL, so its ``md5`` is indexed, as the keyword index table does.
+
+    Args:
+        table_name: The vectors table.
+        metadata_column: Its JSONB metadata column.
+        concurrently: Build it with ``CREATE INDEX CONCURRENTLY`` (outside a transaction).
+
+    Returns:
+        str: The statement.
+    """
+    return (
+        f"CREATE INDEX {'CONCURRENTLY ' if concurrently else ''}IF NOT EXISTS {document_key_index_name(table_name)} "
+        f"ON {table_name} (source_id, md5({document_key_sql(metadata_column)}));"
+    )
 
 
 class PGVectorStore(BaseVectorStore):
@@ -369,6 +419,14 @@ class PGVectorStore(BaseVectorStore):
             cursor.execute(
                 f"CREATE INDEX IF NOT EXISTS {lexical}_source_doc_idx ON {lexical} (source_id, md5(doc_key));"
             )
+            # The index that reads a document's chunks by key. Built here only on an empty
+            # table, where it is instant: on a filled one a plain build would hold chunk
+            # writes for its whole length, so ``ensure_document_key_index`` builds it
+            # concurrently from the ``index-lexical`` sweep or ``docsgpt lexical-index``.
+            cursor.execute(f"SELECT NOT EXISTS (SELECT 1 FROM {table_name});")  # nosec B608
+            row = cursor.fetchone()
+            if row and row[0] is True:
+                cursor.execute(document_key_index_sql(table_name, metadata_column))
         finally:
             cursor.close()
 
@@ -1021,8 +1079,10 @@ class PGVectorStore(BaseVectorStore):
 
         A chunk's document is its ``doc_id`` when that is non-blank text, else
         its ``source`` (``lexical.document_key``), matched in SQL by the same
-        rule, so a document is read whole whether or not the keyword index
-        holds it yet.
+        rule (:func:`document_key_sql`), so a document is read whole whether or
+        not the keyword index holds it yet. The ``md5`` of that key is read
+        through ``{table}_source_doc_key_idx`` when it exists, else through the
+        ``source_id`` index, slower.
 
         Args:
             doc_keys: The documents' keys (``lexical.document_key``).
@@ -1035,17 +1095,15 @@ class PGVectorStore(BaseVectorStore):
         if not keys:
             return []
         meta = self._metadata_column
-        document = (
-            f"CASE WHEN jsonb_typeof({meta}->'doc_id') = 'string' AND btrim({meta}->>'doc_id') <> '' "
-            f"THEN {meta}->>'doc_id' ELSE {meta}->>'source' END"
-        )
+        document = document_key_sql(meta)
         rows = self._run_statement(
             f"SELECT id, {self._text_column}, {meta} FROM {self._table_name} "  # nosec B608
-            f"WHERE source_id = %s AND {document} = ANY(%s) "
+            # The key's md5 is what ``{table}_source_doc_key_idx`` holds; the key itself is the exact check.
+            f"WHERE source_id = %s AND md5({document}) = ANY(%s) AND {document} = ANY(%s) "
             # Document order: the chunk's ordinal where it has one, else insertion order.
             f"ORDER BY CASE WHEN jsonb_typeof({meta}->'ordinal') = 'number' THEN ({meta}->>'ordinal')::numeric END "
             "NULLS LAST, id LIMIT %s;",
-            (self._source_id, keys, int(limit)),
+            (self._source_id, _md5_keys(keys), keys, int(limit)),
             fetch=True,
         )
         wanted = set(keys)
@@ -1732,6 +1790,26 @@ class PGVectorStore(BaseVectorStore):
             pass
 
 
+def _vectors_dsn(connection_string: Optional[str], purpose: str) -> str:
+    """The vectors database's DSN: ``connection_string``, else ``PGVECTOR_CONNECTION_STRING``, else ``POSTGRES_URI``.
+
+    Args:
+        connection_string: An explicit DSN, if any.
+        purpose: What it is for, said in the error when none is set.
+
+    Raises:
+        ValueError: No DSN is set.
+    """
+    dsn = connection_string or settings.PGVECTOR_CONNECTION_STRING
+    if not dsn and settings.POSTGRES_URI:
+        from docsgpt.core.db_uri import normalize_pgvector_connection_string
+
+        dsn = normalize_pgvector_connection_string(settings.POSTGRES_URI)
+    if not dsn:
+        raise ValueError(f"Set PGVECTOR_CONNECTION_STRING or POSTGRES_URI to {purpose}.")
+    return dsn
+
+
 def chunk_counts_by_source(*, connection_string: Optional[str] = None) -> Dict[str, int]:
     """Count the chunks of every source in the vectors table, without building a store.
 
@@ -1745,13 +1823,7 @@ def chunk_counts_by_source(*, connection_string: Optional[str] = None) -> Dict[s
     Returns:
         ``{source_id: chunk count}``.
     """
-    dsn = connection_string or settings.PGVECTOR_CONNECTION_STRING
-    if not dsn and settings.POSTGRES_URI:
-        from docsgpt.core.db_uri import normalize_pgvector_connection_string
-
-        dsn = normalize_pgvector_connection_string(settings.POSTGRES_URI)
-    if not dsn:
-        raise ValueError("Set PGVECTOR_CONNECTION_STRING or POSTGRES_URI to count pgvector chunks.")
+    dsn = _vectors_dsn(connection_string, "count pgvector chunks")
     import psycopg
 
     with psycopg.connect(dsn) as conn:
@@ -1776,13 +1848,7 @@ def lexical_pending_sources(*, connection_string: Optional[str] = None) -> Dict[
     Raises:
         RuntimeError: The index table does not exist (the schema was not created at startup).
     """
-    dsn = connection_string or settings.PGVECTOR_CONNECTION_STRING
-    if not dsn and settings.POSTGRES_URI:
-        from docsgpt.core.db_uri import normalize_pgvector_connection_string
-
-        dsn = normalize_pgvector_connection_string(settings.POSTGRES_URI)
-    if not dsn:
-        raise ValueError("Set PGVECTOR_CONNECTION_STRING or POSTGRES_URI to index pgvector chunks.")
+    dsn = _vectors_dsn(connection_string, "index pgvector chunks")
     import psycopg
 
     with psycopg.connect(dsn) as conn:
@@ -1807,3 +1873,62 @@ def lexical_pending_sources(*, connection_string: Optional[str] = None) -> Dict[
         for source_id, count in chunks.items()
         if count > indexed.get(source_id, 0)
     }
+
+
+def ensure_document_key_index(
+    *, connection_string: Optional[str] = None, table_name: str = "documents", metadata_column: str = "metadata",
+) -> str:
+    """Build the vectors table's document-key index concurrently, when it is missing or invalid.
+
+    ``create_schema`` creates the index only on an empty table: a plain build
+    on a filled one would hold every chunk write for its whole length. This
+    builds it with ``CREATE INDEX CONCURRENTLY`` on an autocommit connection,
+    so writes go on, under a session advisory lock so one process builds it
+    at a time. An invalid index (a concurrent build that failed) is dropped
+    concurrently and built again. Reads never depend on the index: without it
+    ``chunks_of_documents`` reads through the ``source_id`` index, slower.
+
+    Args:
+        connection_string: The vectors database; defaults like ``PGVectorStore``.
+        table_name: The vectors table.
+        metadata_column: Its JSONB metadata column.
+
+    Returns:
+        str: ``"present"`` (valid already), ``"built"``, ``"rebuilt"`` (an
+        invalid one replaced), ``"locked"`` (another process holds the build
+        lock) or ``"no_table"``.
+    """
+    dsn = _vectors_dsn(connection_string, "index pgvector chunks")
+    import psycopg
+
+    name = document_key_index_name(table_name)
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        with conn.cursor() as cursor:
+            cursor.execute("SELECT pg_try_advisory_lock(hashtext(%s));", (DOC_KEY_INDEX_LOCK_KEY,))
+            if not cursor.fetchone()[0]:
+                logging.info("%s: another process is building it; skipped", name)
+                return "locked"
+            try:
+                cursor.execute("SELECT to_regclass(%s);", (table_name,))
+                if cursor.fetchone()[0] is None:
+                    return "no_table"
+                cursor.execute("SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass(%s);", (name,))
+                row = cursor.fetchone()
+                if row is not None and row[0]:
+                    return "present"
+                outcome = "built"
+                if row is not None:
+                    logging.warning("%s is invalid (a failed concurrent build); dropping it to build it again", name)
+                    cursor.execute(f"DROP INDEX CONCURRENTLY IF EXISTS {name};")
+                    outcome = "rebuilt"
+                logging.info("%s: building it concurrently on %s", name, table_name)
+                started = time.monotonic()
+                cursor.execute(document_key_index_sql(table_name, metadata_column, concurrently=True))
+                logging.info("%s: built in %.1f s", name, time.monotonic() - started)
+                return outcome
+            finally:
+                try:
+                    cursor.execute("SELECT pg_advisory_unlock(hashtext(%s));", (DOC_KEY_INDEX_LOCK_KEY,))
+                except Exception:
+                    # The connection is gone, and its session lock with it.
+                    logging.debug("could not release the %s build lock", name, exc_info=True)

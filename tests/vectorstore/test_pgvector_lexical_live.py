@@ -302,3 +302,43 @@ def test_the_status_cache_follows_committed_writes(store, monkeypatch):
     assert s.lexical_df(["two"], 2) == {"two": 1}
     s.update_chunks_metadata({s.get_chunks()[1]["doc_id"]: {"source": "a", "title": "Renamed two"}})
     assert s.lexical_df(["renamed"], 2) == {"renamed": 1}
+
+
+def test_the_document_key_index_is_built_concurrently_and_reads_the_same_rows(store, postgresql, live_dsn):  # noqa: F811
+    index = "documents_source_doc_key_idx"
+    valid = f"SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass('{index}')"
+    # The boot hook built it on the empty table.
+    s = store()
+    assert _rows(postgresql, valid) == [(True,)]
+    s.add_texts(
+        ["one", "two", "three", "four", "other"],
+        [
+            {"doc_id": "d", "ordinal": 1}, {"doc_id": "d", "ordinal": 0}, {"doc_id": " ", "source": "x.md"},
+            {"source": "https://example.com/" + "long/" * 200 + "page"}, {"doc_id": "e"},
+        ],
+    )
+    keys = ["d", "x.md", "https://example.com/" + "long/" * 200 + "page"]
+    # A table filled before the index, as on an install from before it.
+    postgresql.rollback()
+    with postgresql.cursor() as cursor:
+        cursor.execute(f"DROP INDEX {index}")
+    postgresql.commit()
+    without = s.chunks_of_documents(keys)
+    assert [chunk["text"] for chunk in without] == ["two", "one", "three", "four"]
+
+    assert pgvector_module.ensure_document_key_index(connection_string=live_dsn) == "built"
+    assert _rows(postgresql, valid) == [(True,)]
+    assert s.chunks_of_documents(keys) == without
+    assert pgvector_module.ensure_document_key_index(connection_string=live_dsn) == "present"
+
+    key = pgvector_module.document_key_sql("metadata")
+    postgresql.rollback()
+    with postgresql.cursor() as cursor:
+        cursor.execute("SET enable_seqscan = off")
+        cursor.execute(
+            f"EXPLAIN SELECT id FROM documents WHERE source_id = %s AND md5({key}) = ANY(%s) AND {key} = ANY(%s)",
+            (s._source_id, pgvector_module._md5_keys(["d"]), ["d"]),
+        )
+        plan = "\n".join(row[0] for row in cursor.fetchall())
+    postgresql.rollback()
+    assert index in plan

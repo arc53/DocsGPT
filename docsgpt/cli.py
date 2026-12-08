@@ -510,7 +510,8 @@ def _lexical_index(args: argparse.Namespace) -> int:
     With ``--source`` it indexes that source whole; without, every source
     with chunks missing from the index, fewest missing first, at most
     ``--limit`` sources. Until a source's index holds every chunk, the hybrid
-    retriever searches it with the plain keyword search.
+    retriever searches it with the plain keyword search. First builds the
+    index that reads a document's chunks by key, concurrently, if it is missing.
     """
     if args.source:
         try:
@@ -523,6 +524,9 @@ def _lexical_index(args: argparse.Namespace) -> int:
     if not lexical_backfill.store_has_index():
         print("docsgpt: this vector store keeps no keyword index; nothing to do", file=sys.stderr)
         return 0
+    lookup = lexical_backfill.ensure_lookup_index()
+    if lookup not in (None, "present", "no_table"):
+        print(f"docsgpt: the document lookup index of the vectors table: {lookup}", file=sys.stderr)
     if args.source:
         reports = [lexical_backfill.index_source(args.source)]
     else:
