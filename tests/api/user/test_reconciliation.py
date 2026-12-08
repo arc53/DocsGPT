@@ -1673,6 +1673,45 @@ class TestPendingWikiPages:
         assert [c.args[1] for c in delay.call_args_list] == ["/p0.md", "/p1.md", "/p2.md", "/p3.md"]
 
     @pytest.mark.unit
+    def test_only_the_oldest_pending_pages_are_read(self, pg_conn, fake_redis, monkeypatch):
+        """A page behind a window of pages still queued waits until the queue has run that far."""
+        from docsgpt.api.user import reconciliation
+        from docsgpt.storage.db.repositories.wiki_pages import wiki_reembed_key
+
+        monkeypatch.setattr(reconciliation, "WIKI_PENDING_WINDOW", 2)
+        queued = [_wiki_page(pg_conn, path=f"/q{n}.md", age_minutes=60 - n) for n in range(2)]
+        for page in queued:
+            _purge_claim(pg_conn, "", "", key=wiki_reembed_key(page), age_minutes=30)
+        _wiki_page(pg_conn, path="/lost.md", age_minutes=20)
+
+        with _route_engine_to(pg_conn), _reembed_calls() as delay:
+            reconciliation.run_reconciliation()
+            # The cost of a sweep is bounded by the window, not by how many pages wait.
+            assert delay.call_count == 0
+            pg_conn.execute(
+                text("UPDATE wiki_pages SET embed_status = 'embedded' WHERE id = CAST(:id AS uuid)"),
+                {"id": str(queued[0]["id"])},
+            )
+            _next_window(fake_redis)
+            reconciliation.run_reconciliation()
+
+        assert [c.args[1] for c in delay.call_args_list] == ["/lost.md"]
+
+    @pytest.mark.unit
+    def test_a_chain_done_while_its_page_is_still_pending_counts_as_over(self, pg_conn, fake_redis):
+        """It marked nothing: sent again, so a page done but pending never holds a place for good."""
+        from docsgpt.api.user.reconciliation import run_reconciliation
+        from docsgpt.storage.db.repositories.wiki_pages import wiki_reembed_key
+
+        page = _wiki_page(pg_conn, age_minutes=60)
+        _purge_claim(pg_conn, "", "", key=wiki_reembed_key(page), age_minutes=60, status="completed")
+
+        with _route_engine_to(pg_conn), _reembed_calls() as delay:
+            assert run_reconciliation()["wiki_pages_requeued"] == 1
+
+        assert delay.call_args.kwargs["idempotency_key"] == f"{wiki_reembed_key(page)}:requeue:1"
+
+    @pytest.mark.unit
     def test_without_redis_the_sweep_does_not_run(self, pg_conn):
         """No window: the sweep would read the whole page table every tick."""
         from docsgpt.api.user.reconciliation import run_reconciliation

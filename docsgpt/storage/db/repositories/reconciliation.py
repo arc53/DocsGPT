@@ -279,7 +279,7 @@ class ReconciliationRepository:
         return [row_to_dict(r) for r in result.fetchall()]
 
     def find_stale_pending_wiki_pages(
-        self, *, age_minutes: int, idle_hours: int, runs: int, generations: int, limit: int,
+        self, *, age_minutes: int, idle_hours: int, runs: int, generations: int, window: int, limit: int,
     ) -> list[dict]:
         """Wiki pages left ``pending`` ``age_minutes`` after their last write whose re-embed chains are all over.
 
@@ -287,12 +287,19 @@ class ReconciliationRepository:
         which marks it ``embedded`` or ``failed``. The page's chains are its
         re-embed key and the keys the reconciler sent it again under
         (``wiki_reembed_requeue_key``, built here in SQL); a page is read only
-        when none of them may still run (:data:`WIKI_CHAIN_OVER`) or done,
-        so a page whose re-embed waits in a long queue holds no place. One
-        with no row at all was never started: never sent, or still queued by
-        a sender that claims nothing. ``wiki_pages`` has no index on
-        ``embed_status``: this reads the whole table, so the reconciler runs
-        it every few minutes, not every tick.
+        when none of them is pending and may still run
+        (:data:`WIKI_CHAIN_OVER`). A chain done while its page is still
+        pending marked nothing, so it counts as over too. One with no row at
+        all was never started: its send failed, or it is still queued by a
+        sender that claims nothing.
+
+        Only the ``window`` oldest pending pages are looked at: their chains
+        are read per page, and ``wiki_pages`` has no index on
+        ``embed_status``, so the rest of the table is only scanned and
+        sorted. A page holds a place there while a chain of it may still run,
+        that is while its message waits in the queue (at most
+        ``idle_hours``): a page behind them is looked at once the queue has
+        run that far, which its own resend would have waited for too.
 
         Args:
             age_minutes: How long since the page's last write, and how long a
@@ -300,42 +307,49 @@ class ReconciliationRepository:
             idle_hours: How long after its claim a chain with no lease counts as over.
             runs: How many runs a chain has (the task's first run and its retries).
             generations: How many times a page is sent again at most.
+            window: How many of the oldest pending pages are looked at.
             limit: At most this many pages.
 
         Returns:
             ``{id, source_id, path, version, content_hash, user_id, top_generation, top_unsent}`` rows, oldest
             write first: ``top_generation`` is the last chain's (``None`` without any), ``top_unsent`` whether
-            that chain's claim was never sent.
+            that chain's send failed.
         """
         from docsgpt.storage.db.repositories.idempotency import UNSENT_TASK_ID
 
         result = self._conn.execute(
             text(
                 f"""
-                SELECT p.id, p.source_id, p.path, p.version, p.content_hash, s.user_id,
+                WITH oldest AS (
+                    SELECT p.id, p.source_id, p.path, p.version, p.content_hash, p.updated_at
+                    FROM wiki_pages p
+                    WHERE p.embed_status = 'pending'
+                      AND p.updated_at < now() - make_interval(mins => :age)
+                    ORDER BY p.updated_at ASC
+                    LIMIT :window
+                )
+                SELECT o.id, o.source_id, o.path, o.version, o.content_hash, s.user_id,
                        c.top_generation, c.top_unsent
-                FROM wiki_pages p
-                JOIN sources s ON s.id = p.source_id
+                FROM oldest o
+                JOIN sources s ON s.id = o.source_id
                 LEFT JOIN LATERAL (
                     SELECT max(g.n) AS top_generation,
-                           bool_or(NOT {WIKI_CHAIN_OVER.format(d="d")}) AS any_live,
+                           bool_or(d.status = 'pending' AND NOT {WIKI_CHAIN_OVER.format(d="d")}) AS any_live,
                            (array_agg(d.status = 'pending' AND d.task_id = :unsent AND d.attempt_count = 0
                                       AND d.lease_expires_at IS NULL ORDER BY g.n DESC))[1] AS top_unsent
                     FROM generate_series(0, :generations) AS g(n)
                     -- wiki_reembed_requeue_key
-                    JOIN task_dedup d ON d.idempotency_key = 'reembed-wiki:' || p.id || ':' || p.version || ':'
-                        || p.path || CASE WHEN g.n = 0 THEN '' ELSE ':requeue:' || g.n END
+                    JOIN task_dedup d ON d.idempotency_key = 'reembed-wiki:' || o.id || ':' || o.version || ':'
+                        || o.path || CASE WHEN g.n = 0 THEN '' ELSE ':requeue:' || g.n END
                 ) c ON true
-                WHERE p.embed_status = 'pending'
-                  AND p.updated_at < now() - make_interval(mins => :age)
-                  AND NOT COALESCE(c.any_live, false)
-                ORDER BY p.updated_at ASC
+                WHERE NOT COALESCE(c.any_live, false)
+                ORDER BY o.updated_at ASC
                 LIMIT :limit
                 """
             ),
             {
                 "age": int(age_minutes), "idle": int(idle_hours), "runs": int(runs), "generations": int(generations),
-                "unsent": UNSENT_TASK_ID, "limit": int(limit),
+                "unsent": UNSENT_TASK_ID, "window": int(window), "limit": int(limit),
             },
         )
         return [row_to_dict(r) for r in result.fetchall()]

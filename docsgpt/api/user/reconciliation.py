@@ -43,6 +43,9 @@ WIKI_PENDING_AGE_MINUTES = 15
 WIKI_PENDING_SWEEP_EVERY_SECONDS = 300
 #: At most this many pages, and this many purges, are queued again per sweep.
 WIKI_REQUEUE_LIMIT = 50
+#: The page sweep reads the chains of this many of the oldest pending pages
+#: only, so its cost stays bounded however many pages wait.
+WIKI_PENDING_WINDOW = 500
 #: How many chains after the first a page's re-embed or a purge is sent again
 #: in, each with its own attempt budget, before it is given up.
 WIKI_REQUEUE_GENERATIONS = 5
@@ -587,7 +590,7 @@ def _requeue_pending_wiki_pages(engine: Engine, events: list[tuple], summary: Di
         pages = WikiPagesRepository(conn)
         for page in ReconciliationRepository(conn).find_stale_pending_wiki_pages(
             age_minutes=WIKI_PENDING_AGE_MINUTES, idle_hours=WIKI_CHAIN_IDLE_HOURS, runs=_wiki_task_runs(),
-            generations=WIKI_REQUEUE_GENERATIONS, limit=WIKI_REQUEUE_LIMIT,
+            generations=WIKI_REQUEUE_GENERATIONS, window=WIKI_PENDING_WINDOW, limit=WIKI_REQUEUE_LIMIT,
         ):
             top = page.get("top_generation")
             # The id the task is sent under, written with the claim, before the
