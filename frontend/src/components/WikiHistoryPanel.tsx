@@ -747,7 +747,9 @@ export default function WikiHistoryPanel({
             renderVersion(selected)
           ) : (
             <>
-              {deletedNotice ? (
+              {/* Said once the list is read again: while it loads that is not
+                  yet so, and beside a failed read it is not so at all. */}
+              {deletedNotice && list.state === 'ready' ? (
                 <Alert variant="warning">
                   <AlertDescription>
                     {t(`${KEY}.${deletedNotice}`)}

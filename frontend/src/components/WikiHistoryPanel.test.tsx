@@ -450,6 +450,52 @@ describe('WikiHistoryPanel', () => {
     }
   });
 
+  it('says why the deleted pages were read again only once they are, not beside a failed read', async () => {
+    let reach!: () => void;
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(cb: IntersectionObserverCallback) {
+          reach = () =>
+            cb(
+              [{ isIntersecting: true } as IntersectionObserverEntry],
+              this as unknown as IntersectionObserver,
+            );
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    let answerReload!: () => void;
+    const reloaded = new Promise<void>((resolve) => (answerReload = resolve));
+    service.getDeletedWikiPages
+      .mockResolvedValueOnce(
+        respond(200, { pages: tombstones(0, 50), has_more: true }),
+      )
+      .mockResolvedValueOnce(respond(409, { success: false }))
+      .mockImplementationOnce(async () => {
+        await reloaded;
+        return respond(500);
+      });
+    try {
+      await render({ mode: 'deleted', page: null, content: '' });
+      await act(async () => reach());
+      // Read again from the start, not yet back.
+      expect(
+        document.body.querySelector('[data-testid="wiki-history-loading"]'),
+      ).not.toBeNull();
+      expect(deletedNotice('history.deletedListChangedNotice')).toBeUndefined();
+
+      // The read from the start failed: the error alone, with Retry.
+      await act(async () => answerReload());
+      expect(document.body.textContent).toContain('history.loadFailed');
+      expect(buttonByText('retry')).toBeTruthy();
+      expect(deletedNotice('history.deletedListChangedNotice')).toBeUndefined();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('drops a next page refused after the panel closed, and reopens on the list with nothing selected', async () => {
     let reach!: () => void;
     vi.stubGlobal(
