@@ -16,7 +16,7 @@ from docsgpt.retriever.filters import (
     FILTERED_SEARCH, POST_FILTER_MAX, POST_FILTER_WIDEN, FilterScope, filter_scope, keep_hits, store_capabilities,
 )
 from docsgpt.retriever.labels import document_id_of, labels_from_metadata
-from docsgpt.retriever.name_lookup import code_terms, lead_with_name_hits, named_documents
+from docsgpt.retriever.name_lookup import lead_with_name_hits, search_named_documents
 from docsgpt.utils import num_tokens_from_string
 from docsgpt.vectorstore.vector_creator import VectorCreator
 
@@ -384,12 +384,9 @@ class ClassicRAG(BaseRetriever):
     def _name_hits(self, docsearch, plan: Dict[str, Any], query_vector: Optional[List[float]]) -> List[Any]:
         """The hits of the documents the question names by a code (D48, automatic name lookup).
 
-        Runs when ``RETRIEVAL_NAME_LOOKUP_ENABLED`` is on and the question has a
-        code-like term; the caller has checked that the search has no document
-        filter and that the store filters in its search. The source's catalog
-        must cover every chunk (``named_documents``). A question with no
-        code-like term reads no catalog. Any failure is logged and gives no
-        hits, so the search is what it would have been without the lookup.
+        The caller has checked that the search has no document filter and that
+        the store filters in its search; :func:`search_named_documents` decides
+        the rest, reading the source query, then the question as asked.
 
         Args:
             docsearch: The source's store.
@@ -400,25 +397,15 @@ class ClassicRAG(BaseRetriever):
             list: The named documents' hits, best first, as ``_fetch_candidates``
             returns them; empty when the lookup does not apply or names nothing.
         """
-        if not settings.RETRIEVAL_NAME_LOOKUP_ENABLED:
-            return []
-        terms = code_terms(plan["question"], self.original_question)
-        if not terms:
-            return []
-        try:
-            ids = named_documents(plan["id"], terms)
-            if not ids:
-                return []
+
+        def fetch(ids: frozenset) -> Any:
             scope = FilterScope(ids, True, lambda metadata: document_id_of(metadata) in ids, complete=True)
-            hits = self._fetch_candidates(
+            return self._fetch_candidates(
                 docsearch, plan["question"], plan["src_k"], plan["score_threshold"],
                 query_vector=query_vector, scope=scope,
             )
-        except Exception:
-            logger.warning("Name lookup failed for %s; searching without it", plan["id"], exc_info=True)
-            return []
-        logger.info("Name lookup for %s: %d documents named, %d hits", plan["id"], len(ids), len(hits))
-        return list(hits)
+
+        return search_named_documents(plan["id"], (plan["question"], self.original_question), fetch)
 
     def _fetch_all(
         self, plans: List[Dict[str, Any]]

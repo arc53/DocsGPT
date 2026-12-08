@@ -6,7 +6,8 @@ manual. Before a source is searched with no document filter, the retriever
 reads the code-like terms of the question (:func:`code_terms`), asks the
 source's catalog which documents carry one of them as a whole code
 (:func:`named_documents`), searches those documents too and puts their best
-passages first (:func:`lead_with_name_hits`).
+passages first (:func:`lead_with_name_hits`). :func:`search_named_documents`
+runs the lookup for one source, for the retrievers and the search API alike.
 
 A term is code-like when it has a digit and at least ``MIN_TERM_LENGTH``
 characters, so a year or a voltage is one too; the whole-code check and the
@@ -16,10 +17,14 @@ where it names many documents or none.
 
 from __future__ import annotations
 
+import logging
 import re
-from typing import Any, Dict, FrozenSet, Sequence, Tuple
+from typing import Any, Callable, Dict, FrozenSet, List, Sequence, Tuple
 
+from docsgpt.core.settings import settings
 from docsgpt.retriever.filters import NAME_SEPARATORS, hit_key, name_candidates, normalize_name
+
+logger = logging.getLogger(__name__)
 
 #: Shortest term read as a code, after its separators are removed.
 MIN_TERM_LENGTH = 3
@@ -139,6 +144,47 @@ def named_documents(source_id: str, terms: Sequence[str]) -> FrozenSet[str]:
         if len(ids) <= MAX_TERM_DOCUMENTS:
             named |= ids
     return frozenset(named)
+
+
+def search_named_documents(
+    source_id: str, texts: Sequence[Any], fetch: Callable[[FrozenSet[str]], Sequence[Any]],
+) -> List[Any]:
+    """The hits of the documents of ``source_id`` that ``texts`` name by a code: the lookup for one source search.
+
+    Runs when ``RETRIEVAL_NAME_LOOKUP_ENABLED`` is on and ``texts`` hold a
+    code-like term; the caller has checked that the search has no document
+    filter and that the store filters in its search (``filters.FILTERED_SEARCH``).
+    Only ``source_id``'s catalog is read and ``fetch`` searches only that
+    source, so the lookup never reaches a document outside a source the
+    caller already searches. Text without a code-like term reads no catalog.
+    Any failure is logged and gives no hits, so the search is what it would
+    have been without the lookup.
+
+    Args:
+        source_id: The source searched.
+        texts: What the terms are read from (:func:`code_terms`).
+        fetch: Searches the source's store for passages of the given
+            documents only, best first.
+
+    Returns:
+        list: The named documents' hits, best first, as ``fetch`` returns
+        them; empty when the lookup does not apply or names nothing.
+    """
+    if not settings.RETRIEVAL_NAME_LOOKUP_ENABLED:
+        return []
+    terms = code_terms(*texts)
+    if not terms:
+        return []
+    try:
+        ids = named_documents(source_id, terms)
+        if not ids:
+            return []
+        hits = fetch(ids)
+    except Exception:
+        logger.warning("Name lookup failed for %s; searching without it", source_id, exc_info=True)
+        return []
+    logger.info("Name lookup for %s: %d documents named, %d hits", source_id, len(ids), len(hits))
+    return list(hits)
 
 
 def name_hit_share(src_k: int) -> int:

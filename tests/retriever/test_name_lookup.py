@@ -310,7 +310,7 @@ def _rag(cls=ClassicRAG, question="How do I set up X1241241?", chunks=4):
 def _searching(store, named=frozenset({NAMED_ID})):
     with patch("docsgpt.retriever.classic_rag.VectorCreator.create_vectorstore", return_value=store), patch(
         "docsgpt.retriever.classic_rag.num_tokens_from_string", return_value=10,
-    ), patch("docsgpt.retriever.classic_rag.named_documents", return_value=named) as lookup:
+    ), patch("docsgpt.retriever.name_lookup.named_documents", return_value=named) as lookup:
         yield lookup
 
 
@@ -474,7 +474,7 @@ class TestInTheRetriever:
         )
         create = "docsgpt.retriever.classic_rag.VectorCreator.create_vectorstore"
         with patch(create, side_effect=lambda _t, sid, _k: stores[sid]), patch("docsgpt.retriever.classic_rag.num_tokens_from_string", return_value=10), patch(
-            "docsgpt.retriever.classic_rag.named_documents", return_value=frozenset({NAMED_ID}),
+            "docsgpt.retriever.name_lookup.named_documents", return_value=frozenset({NAMED_ID}),
         ) as lookup:
             docs = rag.search()
 

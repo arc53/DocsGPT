@@ -14,7 +14,9 @@ from docsgpt import tracing
 from docsgpt.api.owner_pause import AgentPausedError, refuse_if_owner_deactivated
 from docsgpt.core.settings import settings
 from docsgpt.retriever.fanout import fetch_per_source
+from docsgpt.retriever.filters import FILTERED_SEARCH, store_capabilities
 from docsgpt.retriever.labels import display_title
+from docsgpt.retriever.name_lookup import lead_with_name_hits, search_named_documents
 from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.session import db_readonly
 from docsgpt.tracing.retrieval import describe_documents, start_retrieval_span
@@ -110,6 +112,10 @@ def _search_one(
     Builds the vector store when not supplied, so each worker thread owns its
     own store instance (and therefore its own DB connection). Errors are logged
     and reported as ``None`` so one broken index cannot take the rest down.
+
+    The automatic name lookup runs as it does for an answer: passages of the
+    source's documents that the query names by a code lead its hits, at most
+    half of the source's share of the results (``k`` is twice that share).
     """
     try:
         if docsearch is None:
@@ -119,7 +125,13 @@ def _search_one(
         search_kwargs: Dict[str, Any] = {"k": k}
         if query_vector is not None:
             search_kwargs["query_vector"] = query_vector
-        return docsearch.search(query, **search_kwargs)
+        hits = docsearch.search(query, **search_kwargs)
+        if FILTERED_SEARCH not in store_capabilities(docsearch):
+            return hits
+        name_hits = search_named_documents(
+            source_id, (query,), lambda ids: docsearch.search(query, **search_kwargs, doc_ids=ids)
+        )
+        return lead_with_name_hits(name_hits, hits, k // 2)[0]
     except Exception as e:
         logger.error(
             f"Error searching vectorstore {source_id}: {e}",

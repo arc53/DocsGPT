@@ -463,7 +463,7 @@ S3 storage.
 
 ## Search API
 
-`POST /api/search` returns the chunks of an agent's sources that best match a query, without calling a model. The [search widget](/Extensions/search-widget) uses it.
+`POST /api/search` returns the chunks of an agent's sources that best match a query, without calling a model. The [search widget](/Extensions/search-widget) uses it. Within each source's results, passages of the documents the query names by a code, such as `X1241241`, come first ([automatic name lookup](/Sources/Per-source-configuration#the-automatic-name-lookup)).
 
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |

@@ -641,3 +641,103 @@ class TestSearchSourcesFanOut:
         ) as mock_create:
             assert search_service._search_sources("q", ["a"], 0) == []
         mock_create.assert_not_called()
+
+
+NAMED_ID = "11111111-1111-1111-1111-111111111111"
+CODE_QUERY = "How do I set up X1241241?"
+
+
+def _named_store(usual=6, named=4, capabilities=frozenset({"filtered_search"})):
+    """A store that filters in its search: the named document's passages when asked for ids, else the usual ones."""
+    store = _make_store(_make_embedder())
+    store.capabilities.return_value = set(capabilities)
+    usual_hits = [{"text": f"usual {i}", "metadata": {"title": "Guide", "source": "guide.md"}} for i in range(usual)]
+    named_hits = [
+        {"text": f"named {i}", "metadata": {"title": "X1241241 Manual", "source": "x.md", "doc_id": NAMED_ID}}
+        for i in range(named)
+    ]
+    store.search.side_effect = lambda q, **kw: list(named_hits if kw.get("doc_ids") else usual_hits)
+    return store
+
+
+@contextmanager
+def _named(named=frozenset({NAMED_ID})):
+    with patch("docsgpt.retriever.name_lookup.named_documents", return_value=named) as lookup:
+        yield lookup
+
+
+@pytest.mark.unit
+class TestNameLookup:
+    """The automatic name lookup runs for the search API too: a code in the query leads with the named document."""
+
+    def test_the_named_documents_passages_lead_each_source(self):
+        stores = {"a": _named_store()}
+        with _named() as lookup:
+            results = _run_search_sources(CODE_QUERY, ["a"], 5, stores)
+
+        lookup.assert_called_once_with("a", ("X1241241",))
+        # At most half of the source's share leads (5 // 2), then the usual hits without duplicates.
+        assert [r["text"] for r in results] == ["named 0", "named 1", "usual 0", "usual 1", "usual 2"]
+        assert results[0] == {"text": "named 0", "title": "X1241241 Manual", "source": "x.md"}
+        named_call = stores["a"].search.call_args_list[1]
+        assert named_call.kwargs["doc_ids"] == {NAMED_ID}
+        assert named_call.kwargs["query_vector"] == stores["a"].search.call_args_list[0].kwargs["query_vector"]
+
+    def test_the_lead_is_cut_to_each_sources_share(self):
+        stores = {"a": _named_store(), "b": _named_store()}
+        with _named():
+            results = _run_search_sources(CODE_QUERY, ["a", "b"], 4, stores)
+        # Two sources of 4 results: each source's share is 2, so one named passage leads it.
+        assert [r["text"] for r in results] == ["named 0", "usual 0", "usual 1", "usual 2"]
+
+    def _unchanged(self, stores, ids, query=CODE_QUERY, *, looked_up):
+        with _named() as lookup:
+            results = _run_search_sources(query, ids, 4, stores)
+        assert lookup.called is looked_up
+        assert [r["text"] for r in results] == [f"usual {i}" for i in range(4)]
+        for store in stores.values():
+            assert all("doc_ids" not in call.kwargs for call in store.search.call_args_list)
+
+    def test_the_switch_turns_it_off(self, monkeypatch):
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "RETRIEVAL_NAME_LOOKUP_ENABLED", False)
+        self._unchanged({"a": _named_store()}, ["a"], looked_up=False)
+
+    def test_a_store_without_filtered_search_is_left_alone(self):
+        self._unchanged({"a": _named_store(capabilities=frozenset())}, ["a"], looked_up=False)
+
+    def test_a_query_without_a_code_is_left_alone(self):
+        self._unchanged({"a": _named_store()}, ["a"], "How do I reset the pump?", looked_up=False)
+
+    def test_a_failed_name_search_keeps_the_usual_hits(self):
+        store = _named_store()
+        usual = store.search.side_effect
+
+        def search(q, **kw):
+            if kw.get("doc_ids"):
+                raise RuntimeError("store down")
+            return usual(q, **kw)
+
+        store.search.side_effect = search
+        with _named():
+            results = _run_search_sources(CODE_QUERY, ["a"], 4, {"a": store})
+        assert [r["text"] for r in results] == [f"usual {i}" for i in range(4)]
+
+    def test_the_lookup_reads_only_the_sources_the_key_may_search(self):
+        """The lookup runs per searched source, on its own catalog and store: it never widens what a key reads."""
+        agent = {"id": "agent-1", "user_id": "owner", "extra_source_ids": ["mine", "theirs"]}
+        stores = {"mine": _named_store(), "theirs": _named_store()}
+        with _fake_db_readonly(agent), patch(
+            "docsgpt.api.user.resource_access.ref_principal",
+            side_effect=lambda conn, h, agent, k, sid: "owner" if sid == "mine" else None,
+        ), patch(
+            "docsgpt.services.search_service.VectorCreator.create_vectorstore",
+            side_effect=lambda _t, source_id, _k: stores[source_id],
+        ), _named() as lookup:
+            results = search("k", CODE_QUERY, 4)
+
+        lookup.assert_called_once_with("mine", ("X1241241",))
+        stores["theirs"].search.assert_not_called()
+        assert [r["text"] for r in results][:2] == ["named 0", "named 1"]
+        assert [call.kwargs.get("doc_ids") for call in stores["mine"].search.call_args_list] == [None, {NAMED_ID}]
