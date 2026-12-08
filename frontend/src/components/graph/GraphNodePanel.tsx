@@ -265,6 +265,8 @@ function GraphChunkLevel({
       chunk={chunk}
       highlight={highlight}
       facts={loaded.status === 'ready' ? loaded.facts : undefined}
+      // A tile's chunk shows without its fetch; only its facts need a retry.
+      onRetryFacts={loaded.status === 'error' ? loaded.retry : undefined}
       nodeId={nodeId}
       onBack={onBack}
       onOpenInFiles={onOpenInFiles}

@@ -77,6 +77,7 @@ from docsgpt.graphrag import graphrag_available
 from docsgpt.parser import incremental
 from docsgpt.parser.remote.remote_creator import normalize_remote_data
 from docsgpt.parser.remote.website_tree import config_from_legacy, count_pages
+from docsgpt.storage.db.repositories.idempotency import IdempotencyRepository
 from docsgpt.storage.db.repositories.ingest_chunk_progress import (
     IngestChunkProgressRepository,
 )
@@ -1427,6 +1428,27 @@ def _remote_rebuild(doc: dict, owner: str, actor: str) -> Optional[_Rebuild] | R
     return _Rebuild("sync_source", lambda task_id, _key: sync_source.apply_async(kwargs=sync_kwargs, task_id=task_id))
 
 
+def _queued_reingest(key: str) -> Optional[str]:
+    """The task a reingest queued under ``key`` runs or ran as, once the worker took it.
+
+    Args:
+        key: The reingest's ``task_dedup`` key (``reingest_idempotency_key``).
+
+    Returns:
+        Its task id; None when no task took the key yet, its run failed (a
+        repeat runs it again), or the key can't be read.
+    """
+    try:
+        with db_readonly() as conn:
+            row = IdempotencyRepository(conn).get_task(key)
+    except Exception as err:  # noqa: BLE001 - the request goes on as a first one
+        current_app.logger.warning(f"Could not read the reingest key {key}: {err}")
+        return None
+    if row is None or row.get("status") == "failed":
+        return None
+    return row.get("task_id")
+
+
 #: Why a reingest asked to remove the chunks added by hand went ahead without removing them.
 _MANUAL_NOT_REMOVED = (
     "The chunks added by hand could not be removed (the index could not be opened or listed). The reingest "
@@ -1515,6 +1537,12 @@ class ReingestSource(Resource):
             rebuild_task_id, cached = _claim_task_or_get_cached(idempotency_key, rebuild.task_name)
             if cached is not None:
                 return make_response(jsonify({"success": True, "task_id": cached["task_id"]}), 200)
+        if rebuild is None and client_key and data.get("remove_manual") is True:
+            # A repeat of a request whose reingest a worker took runs nothing
+            # new, so it removes no hand-added chunks either: ones added since stay.
+            queued = _queued_reingest(idempotency_key)
+            if queued:
+                return make_response(jsonify({"success": True, "task_id": queued}), 200)
         # Drop the stale chunk-progress row so the sources list stops
         # deriving a 'failed' status; reingest never rewrites it itself. A
         # rebuild goes through the embed loop, so an unfinished checkpoint is

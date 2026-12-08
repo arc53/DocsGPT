@@ -428,3 +428,37 @@ class TestRestoreKeepsThePage:
         assert repo.get_by_id(sid, str(page["id"])) is None
         versions = [r["version"] for r in _history(pg_conn, page["id"])]
         assert len(versions) == len(set(versions)) and restored["version"] in versions
+
+    def test_a_restore_that_read_the_history_before_later_writes_is_a_conflict(self, pg_conn, monkeypatch):
+        """A restore that read the history before another restore, folded agent edits and a delete is a conflict.
+
+        The folded edits leave the version after the one read free, so without a second look the page
+        would be made at a version below its newest tombstone and its next edit would collide.
+        """
+        repo = WikiPagesRepository(pg_conn)
+        sid = _source(pg_conn)
+        page = repo.upsert(sid, "/a.md", "body", edit=HUMAN)
+        repo.delete_by_path(sid, "/a.md", edit=HUMAN)
+        tombstone = _history(pg_conn, page["id"])[0]
+        repo.restore(sid, tombstone["id"], HUMAN)
+        run = str(uuid.uuid4())
+        for n in range(2):
+            agent = WikiEdit(actor="alice", channel="agent", conversation_id=run, message_id=str(uuid.uuid4()))
+            repo.upsert(sid, "/a.md", f"agent {n}", edit=agent)
+        repo.delete_by_path(sid, "/a.md", edit=HUMAN)
+        real = WikiPageRevisionsRepository.last_version
+        reads = []
+
+        def stale_first_read(self, page_id):
+            reads.append(page_id)
+            return 3 if len(reads) == 1 else real(self, page_id)
+
+        monkeypatch.setattr(WikiPageRevisionsRepository, "last_version", stale_first_read)
+        with pytest.raises(WikiPageConflict):
+            repo.restore(sid, tombstone["id"], WikiEdit(actor="bob", channel="human"))
+        monkeypatch.undo()
+
+        assert repo.get_by_id(sid, str(page["id"])) is None
+        restored = repo.restore(sid, tombstone["id"], HUMAN)
+        assert restored["version"] == 7
+        assert repo.upsert(sid, "/a.md", "next", edit=HUMAN)["version"] == 8

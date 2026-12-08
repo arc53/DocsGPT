@@ -83,18 +83,22 @@ class HybridRetriever(ClassicRAG):
             vector_kwargs["query_vector"] = query_vector
         post_filter = self._apply_scope(scope, vector_kwargs)
         vector_hits = docsearch.search(question, **vector_kwargs)
+        usual_lists = None
         if scope is None:
             keyword_hits = docsearch.keyword_search(question, k=fetch_k)
         elif scope.in_store:
             keyword_hits = docsearch.keyword_search(question, k=fetch_k, doc_ids=scope.doc_ids)
         else:
+            keyword_hits = docsearch.keyword_search(question, k=min(fetch_k * POST_FILTER_WIDEN, POST_FILTER_MAX))
+            # The usual fetch filters its own wider fetch, so its lists are the
+            # first usual_k * POST_FILTER_WIDEN raw hits filtered, not a cut of these.
+            usual_wide = min(usual_k * POST_FILTER_WIDEN, POST_FILTER_MAX)
+            usual_lists = (keep_hits(vector_hits[:usual_wide], scope), keep_hits(keyword_hits[:usual_wide], scope))
             vector_hits = keep_hits(vector_hits, scope) if post_filter else vector_hits
-            keyword_hits = keep_hits(
-                docsearch.keyword_search(question, k=min(fetch_k * POST_FILTER_WIDEN, POST_FILTER_MAX)), scope,
-            )
+            keyword_hits = keep_hits(keyword_hits, scope)
         fused = fuse_with_scores(vector_hits, keyword_hits)
         if fetch_k > usual_k:
-            usual = fuse_with_scores(vector_hits[:usual_k], keyword_hits[:usual_k])
+            usual = fuse_with_scores(*(usual_lists or (vector_hits[:usual_k], keyword_hits[:usual_k])))
             seen = {_doc_key(doc) for doc, _ in usual}
             fused = usual + [(doc, score) for doc, score in fused if _doc_key(doc) not in seen]
         if self.include_scores:

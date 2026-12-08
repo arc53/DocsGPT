@@ -4767,6 +4767,7 @@
           "chunkCount_one": "{{formatted}} 個區塊",
           "chunkCount_other": "{{formatted}} 個區塊",
           "chunkFacts": "此區塊中的事實",
+          "chunkFactsLoadFailed": "無法載入此區塊中的事實。",
           "chunkLoadFailed": "無法載入此區塊。",
           "chunkMeta": "{{file}} · {{tokens}} Token",
           "chunkSaved": "區塊已儲存",

@@ -61,6 +61,25 @@ class TestUploadUnderAnotherName:
         assert response.json["document"] is None
         store.get_chunks.assert_called_once()
 
+    def test_a_row_at_the_path_whose_content_is_another_files_is_passed_over(self, app, pg_conn):
+        """A later upload sent as ``my_report.md`` but stored as ``my_report-2.md`` owns that path in the catalog."""
+        sid = _upload(
+            pg_conn,
+            directory_structure={
+                "my_report.md": {"type": "text/markdown", "size_bytes": 1, "token_count": 1, "sha256": SHA},
+                "my_report-2.md": {"type": "text/markdown", "size_bytes": 1, "token_count": 1, "sha256": "b" * 64},
+            },
+            file_name_map={"my_report.md": "my report.md", "my_report-2.md": "my_report.md"},
+        )
+        _row(pg_conn, sid, doc_key="my report.md", path="my report.md", filename="my report.md", title="First")
+        _row(pg_conn, sid, doc_key="my_report.md", path="my_report.md", filename="my_report.md", title="Second",
+             content_hash="b" * 64)
+        with _no_store():
+            first = _get(app, pg_conn, sid, "?path=my_report.md").json
+            second = _get(app, pg_conn, sid, "?path=my_report-2.md").json
+        assert (first["document"]["title"], first["shared_path"]) == ("First", False)
+        assert second["document"]["title"] == "Second"
+
     def test_a_connector_source_is_not_read_as_an_upload(self, app, pg_conn):
         sid = str(SourcesRepository(pg_conn).create(
             "drive", user_id=OWNER, type="connector:file",

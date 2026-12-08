@@ -83,3 +83,29 @@ def test_a_page_kept_unchanged_at_its_path_stays_unfetched(web):  # noqa: F811
 
     assert loader.load_data({"entries": [{"url": url, "mode": "page"}]}) == []
     assert len(loader.not_modified) == 1
+
+
+def test_a_page_whose_move_fetch_fails_stays_kept_unchanged(web, monkeypatch):  # noqa: F811
+    """The move's fetch failing is not the page gone: it stays as indexed, so a sync does not delete it."""
+    import requests
+
+    url = "https://x.io/a//b"
+    fake = web({url: page("B") + ({"ETag": '"v1"'},)})
+    asked = []
+
+    def first_then_timeout(address, **kwargs):
+        asked.append(address)
+        if len(asked) > 1:
+            raise requests.exceptions.Timeout("too slow")
+        return fake(address, **kwargs)
+
+    monkeypatch.setattr("docsgpt.parser.remote.page_content.pinned_fetch_bytes", first_then_timeout)
+    loader = WebsiteLoader()
+    loader.previous = {url_key(url): {"http_etag": '"v1"'}}
+    loader.held_paths = {url_key(url): "a//b.md"}
+
+    docs = loader.load_data({"entries": [{"url": url, "mode": "page"}]})
+
+    assert len(asked) == 2 and docs == []
+    assert loader.not_modified == {url_key(url)}
+    assert loader.fetch_failed and not loader.gone

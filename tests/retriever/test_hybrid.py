@@ -240,3 +240,23 @@ class TestHybridKeywordFilter:
 
         assert [hit.page_content for hit in hits] == ["in scope"]
         assert store.keyword_search.call_args.kwargs == {"k": 100}
+
+    def test_a_rerank_pool_under_a_filter_the_store_cannot_apply_leads_with_the_usual_fusion(self, _patch_llm_creator):
+        """The pool's head is what the plain fetch returns: the usual lists are filtered from their own wider fetch."""
+        from docsgpt.retriever.filters import FilterScope
+
+        wanted = frozenset({_RankedStore.WANTED})
+        vector = [_Hit(f"other {i}", _RankedStore.OTHER) for i in range(98)] + [
+            _Hit(text, _RankedStore.WANTED) for text in ("C", "B", "A")
+        ]
+        keyword = [_Hit(text, _RankedStore.WANTED) for text in ("A", "D", "B")]
+        store = MagicMock()
+        store.search.side_effect = lambda question, k, **kwargs: vector[:k]
+        store.keyword_search.side_effect = lambda question, k, **kwargs: keyword[:k]
+        scope = FilterScope(wanted, False, lambda metadata: metadata.get("doc_id") in wanted)
+        rag = _make_hybrid()
+
+        plain = rag._fetch_candidates(store, "q", 1, None, scope=scope)
+        pooled = rag._fetch_candidates(store, "q", 1, None, candidate_k=40, scope=scope)
+
+        assert [hit.page_content for hit in pooled][:len(plain)] == [hit.page_content for hit in plain]

@@ -597,6 +597,16 @@ class TestDownloadToDirectory:
         with _Site().patch():
             result = loader.download_to_directory(str(tmp_path), {"file_ids": ["gone"]})
         assert result["empty_result"] is True and result["files_downloaded"] == 0
+        assert not result.get("folders_failed")
+
+    @pytest.mark.unit
+    def test_a_selection_that_could_not_be_read_is_a_failure_not_an_empty_one(self, loader, tmp_path):
+        site = _Site()
+        site.routes[f"{_Site.API}/pages/1"] = _mock_response({}, 503)
+        with site.patch():
+            result = loader.download_to_directory(str(tmp_path), {"file_ids": ["1"]})
+        assert result["files_downloaded"] == 0
+        assert result["folders_failed"] == 1, "the worker reports a failure, not an empty source"
 
     @pytest.mark.unit
     def test_a_file_that_fails_is_reported_and_the_rest_arrive(self, loader, tmp_path):

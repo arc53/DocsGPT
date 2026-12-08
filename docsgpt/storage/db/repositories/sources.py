@@ -872,8 +872,10 @@ class SourcesRepository:
         catalog; a job that ends cleanly clears it
         (:meth:`clear_documents_writing`), and one that fails leaves it for
         the stamp pass, which repairs the rows from the chunks as it would a
-        :meth:`request_documents_repair`. Not scoped to an owner: the jobs act
-        for none.
+        :meth:`request_documents_repair`. A mark already set may be one a
+        failed job left, which the next job's clean end would clear with its
+        own, so it becomes a repair request too. Not scoped to an owner: the
+        jobs act for none.
 
         Args:
             source_id: The source's UUID.
@@ -887,7 +889,10 @@ class SourcesRepository:
             text(
                 "UPDATE sources SET metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{documents_stamped}', "
                 "CASE WHEN jsonb_typeof(metadata -> 'documents_stamped') = 'object' "
-                "THEN metadata -> 'documents_stamped' ELSE '{}'::jsonb END || '{\"writing\": true}'::jsonb) "
+                "THEN metadata -> 'documents_stamped' ELSE '{}'::jsonb END || CASE "
+                "WHEN metadata -> 'documents_stamped' ->> 'writing' = 'true' "
+                "THEN '{\"done\": false, \"repair\": true, \"writing\": true}'::jsonb "
+                "ELSE '{\"writing\": true}'::jsonb END) "
                 "WHERE id = CAST(:sid AS uuid)"
             ),
             {"sid": str(source_id)},
@@ -921,11 +926,14 @@ class SourcesRepository:
     def list_documents_repairs(
         self, limit: int, version: Optional[int] = None, max_attempts: Optional[int] = None,
     ) -> list[str]:
-        """Ids of the sources whose catalog waits for a repair, oldest first.
+        """Ids of the sources whose catalog waits for a repair, the ones not visited the longest first.
 
         Marked by :meth:`request_documents_repair`, or left marked by a job
         that failed while it changed the chunks (:meth:`mark_documents_writing`).
-        Not scoped to an owner: the pass acts for none.
+        Ordered as :meth:`list_to_stamp` orders them: never visited first,
+        then by the last visit's time, so one whose repair keeps failing
+        never holds the others up. Not scoped to an owner: the pass acts for
+        none.
 
         Args:
             limit: At most this many.
@@ -943,7 +951,7 @@ class SourcesRepository:
                 "AND (metadata -> 'documents_stamped' ->> 'repair' = 'true' "
                 "OR metadata -> 'documents_stamped' ->> 'writing' = 'true') "
                 + (f"AND NOT {_ATTEMPTS_USED_SQL} " if capped else "")
-                + "ORDER BY created_at, id LIMIT :limit"
+                + "ORDER BY metadata -> 'documents_stamped' ->> 'at' NULLS FIRST, created_at, id LIMIT :limit"
             ),
             {
                 "limit": int(limit),

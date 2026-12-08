@@ -15,6 +15,7 @@ import SourceMarkdown from '../SourceMarkdown';
 import SourceEditSheet from '../tree/SourceEditSheet';
 import { Alert, AlertDescription } from '../ui/alert';
 import { Button } from '../ui/button';
+import { EmptyState } from '../ui/empty-state';
 import { FormField } from '../ui/form-field';
 import { Input } from '../ui/input';
 import { SectionHeader } from '../ui/section-header';
@@ -41,6 +42,11 @@ interface GraphChunkReaderProps {
   highlight: string | readonly string[];
   /** The relationships the chunk supports; omitted shows no list. */
   facts?: GraphChunkFact[];
+  /**
+   * Set when the facts failed to load: an error with this Retry shows in
+   * place of their list.
+   */
+  onRetryFacts?: () => void;
   /** The entity the panel shows, so a fact reads from its side. */
   nodeId?: string;
   /** Back to the entity (the header's arrow, Open in Files, a saved edit). */
@@ -64,6 +70,7 @@ export default function GraphChunkReader({
   chunk,
   highlight,
   facts,
+  onRetryFacts,
   nodeId,
   onBack,
   onOpenInFiles,
@@ -203,7 +210,15 @@ export default function GraphChunkReader({
       />
       <PanelBody>
         <SourceMarkdown content={chunk.text ?? ''} highlight={highlight} />
-        {facts && facts.length > 0 ? (
+        {onRetryFacts ? (
+          <EmptyState
+            size="xs"
+            tone="destructive"
+            illustration="none"
+            title={t('settings.sources.graphrag.view.chunkFactsLoadFailed')}
+            onRetry={onRetryFacts}
+          />
+        ) : facts && facts.length > 0 ? (
           <section className="flex flex-col gap-2">
             <SectionHeader
               as="h4"

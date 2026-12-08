@@ -89,14 +89,25 @@ const SPACE = /\s/;
  * whitespace runs folded to one space, lowercased.
  */
 function matchText(term: string): string {
-  return term
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .split('')
-    .filter((char) => !MARKER.test(char))
-    .join('')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .toLowerCase();
+  return foldSigma(
+    term
+      .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .split('')
+      .filter((char) => !MARKER.test(char))
+      .join('')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase(),
+  );
+}
+
+/**
+ * Greek's final sigma as the plain one. A whole term lowercases a word's last
+ * Σ to ς, while the text is lowercased a letter at a time (Σ to σ), so both
+ * sides fold it the same way for an upper-case word to match.
+ */
+function foldSigma(text: string): string {
+  return text.replace(/ς/g, 'σ');
 }
 
 /**
@@ -128,7 +139,7 @@ function remarkHighlight(terms: string[]) {
             const char = value[i];
             if (SPACE.test(char)) space([leaf, i]);
             else if (!MARKER.test(char)) {
-              for (const unit of char.toLowerCase().split('')) {
+              for (const unit of foldSigma(char.toLowerCase()).split('')) {
                 units.push(unit);
                 origin.push([leaf, i]);
               }

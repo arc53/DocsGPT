@@ -270,7 +270,11 @@ def _as_date(value: Any) -> Optional[date]:
     else:
         return None
     if moment.tzinfo is not None:
-        moment = moment.astimezone(timezone.utc)
+        try:
+            moment = moment.astimezone(timezone.utc)
+        except OverflowError:
+            # A moment at the edge of the range (year 1 or 9999) whose UTC day isn't one.
+            return None
     return moment.date()
 
 

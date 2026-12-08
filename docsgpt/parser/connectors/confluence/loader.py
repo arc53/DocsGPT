@@ -204,7 +204,9 @@ class ConfluenceLoader(BaseConnectorLoader):
             ``files_downloaded``, ``files_failed``, ``failures``, ``file_ids``
             (path → id), ``file_urls`` (path → web link), ``files_skipped`` and
             ``skipped`` (what the listing filter left out), ``directory_path``,
-            ``empty_result``, ``source_type`` and ``config_used``.
+            ``empty_result``, ``source_type`` and ``config_used``, plus
+            ``folders_failed`` (the pages and spaces that could not be read)
+            when the listing is incomplete.
 
         Raises:
             ConnectorAuthError: Confluence rejects the connection's sign-in even after a refresh.
@@ -216,8 +218,13 @@ class ConfluenceLoader(BaseConnectorLoader):
         if listing is None:
             listing = self.list_selection(config)
         result = self.download_files(local_dir, [entry.id for entry in listing.entries])
+        # What the listing could not read is missing from the download: reported
+        # as failed, so a selection none of which could be read is an error, not
+        # an empty source.
+        unread = {} if listing.complete else {"folders_failed": max(1, listing.unread)}
         return {
             **result,
+            **unread,
             # Attachments the listing filter left out: an excluded type, or over the size cap.
             "files_skipped": sum(listing.skipped.values()),
             "skipped": dict(listing.skipped),

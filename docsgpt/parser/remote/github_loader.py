@@ -729,7 +729,8 @@ class GitHubLoader(BaseRemote):
         A sync whose stored fingerprint is this one downloads nothing: the
         files are the ones it indexed. The next :meth:`load_data` of the same
         branch reads this commit, not the branch's head then, so the
-        fingerprint describes what was read. ``None`` when the commit can't be read.
+        fingerprint describes what was read. ``None`` when the commit can't be
+        read, or when the repository lookup failed.
 
         Raises:
             GitHubRateLimited: GitHub rate-limited the account.
@@ -737,6 +738,11 @@ class GitHubLoader(BaseRemote):
         """
         repo_name = self._repository(inputs)
         branch = self.get_default_branch(repo_name)
+        if self._lookup_failed:
+            # The branch is a guess and the licence unknown: a fingerprint stored
+            # now would make the next sync, the lookup back, skip a licence changed meanwhile.
+            self._pinned = None
+            return None
         try:
             response = self._make_request(f"https://api.github.com/repos/{repo_name}/branches/{branch}")
             commit = (response.json().get("commit") or {}).get("sha")
@@ -806,7 +812,11 @@ class GitHubLoader(BaseRemote):
         repo_name = self._repository(inputs)
         branch = self.get_default_branch(repo_name)
         pinned, self._pinned = self._pinned, None
-        self._ref = pinned[2] if pinned is not None and pinned[:2] == (repo_name, branch) else None
+        self._ref = None
+        if pinned is not None and pinned[0] == repo_name:
+            # The branch and commit the fingerprint names, together: a default
+            # branch changed since then would otherwise be read at its own head.
+            branch, self._ref = pinned[1], pinned[2]
         documents = self._read_archive(repo_name, branch)
         if documents is not None:
             logger.info("Read %d file(s) from the %s@%s archive", len(documents), repo_name, branch)

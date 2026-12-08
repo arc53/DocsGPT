@@ -1135,12 +1135,25 @@ class BaseVectorStore(ABC):
 
         Returns:
             bool: ``True`` only when some run of the document's text starting
-            at the excerpt hashes to ``key``.
+            at the excerpt hashes to ``key`` and ``chunk``, from where the
+            excerpt starts in it, agrees with that text as far as both go: a
+            copy of the opening words elsewhere vouches for no other chunk.
 
         Raises:
             NotImplementedError: The store cannot list its chunks.
         """
-        return cited_text_in(key, excerpt, self._document_chunks(chunk))
+        cited = cited_text_in(key, excerpt, self._document_chunks(chunk))
+        if cited is None:
+            return False
+        text = chunk.get("text") or ""
+        found = re.compile(re.escape((excerpt or "").strip()), re.IGNORECASE).search(text)
+        if found is None:
+            return False
+        # The cited text may start with whitespace the excerpt trimmed; the chunk
+        # may end before it (the rest is in the next chunk) or run on past it.
+        shown, cited = text[found.start():], cited.lstrip()
+        common = min(len(shown), len(cited))
+        return shown[:common] == cited[:common]
 
     def _document_chunks(self, chunk: dict) -> List[dict]:
         """The chunks of ``chunk``'s document: those with its ``doc_id``, else its ``source``; else ``chunk`` alone.
@@ -1237,8 +1250,8 @@ def _document_runs(chunks: Iterable[dict]) -> List[str]:
     return runs
 
 
-def cited_text_in(key: str, excerpt: str, chunks: Iterable[dict]) -> bool:
-    """Whether a run of the document's text that starts at ``excerpt`` hashes to the citation's ``key``.
+def cited_text_in(key: str, excerpt: str, chunks: Iterable[dict]) -> Optional[str]:
+    """The run of the document's text that starts at ``excerpt`` and hashes to the citation's ``key``, if any.
 
     A citation saves only its chunk's key (the MD5 of the whole text) and the
     start of the text: finding the excerpt says the opening words are still
@@ -1255,29 +1268,29 @@ def cited_text_in(key: str, excerpt: str, chunks: Iterable[dict]) -> bool:
         chunks: The document's chunks.
 
     Returns:
-        bool: Whether the cited text is there unchanged.
+        str | None: The cited text when it is there unchanged, else ``None``.
     """
     excerpt = (excerpt or "").strip()
     try:
         target = bytes.fromhex(key)
     except ValueError:
-        return False
+        return None
     if not excerpt:
-        return False
+        return None
     pattern = re.compile(re.escape(excerpt), re.IGNORECASE)
     tried = 0
     for run in _document_runs(chunks):
         for found in pattern.finditer(run):
             if tried >= _CITED_TEXT_STARTS_MAX:
-                return False
+                return None
             tried += 1
             first = found.start()
             while first > 0 and found.start() - first < _CITED_TEXT_LEAD_MAX and run[first - 1].isspace():
                 first -= 1
             for begin in range(first, found.start() + 1):
                 digest = hashlib.md5(usedforsecurity=False)
-                for char in run[begin:begin + _CITED_TEXT_MAX_CHARS]:
+                for end, char in enumerate(run[begin:begin + _CITED_TEXT_MAX_CHARS], start=begin + 1):
                     digest.update(char.encode())
                     if digest.copy().digest() == target:
-                        return True
-    return False
+                        return run[begin:end]
+    return None

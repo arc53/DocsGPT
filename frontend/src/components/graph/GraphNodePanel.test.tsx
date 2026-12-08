@@ -115,7 +115,8 @@ describe('GraphNodePanel', () => {
   });
 
   beforeEach(() => {
-    // A tile's facts load behind it; by default the fetch fails quietly.
+    // A tile's facts load behind it; by default the fetch fails, which the
+    // reader says under the chunk.
     getSourceGraphChunk.mockResolvedValue({ ok: false, status: 404 });
   });
 
@@ -382,6 +383,49 @@ describe('GraphNodePanel', () => {
     expect(dialog.textContent).not.toContain('# Account brief');
     expect(dialog.querySelector('mark')?.textContent).toBe(
       'Nordhaven Logistics B.V.',
+    );
+  });
+
+  it("says a tile's facts could not load, with a Retry that lists them", async () => {
+    getSourceGraphChunk.mockRejectedValue(new Error('offline'));
+    await render({ detail: CHUNK_DETAIL });
+    await openTile();
+    const dialog = container.querySelector('[data-slot="side-panel"]')!;
+    // The tile's chunk still reads; only its facts are missing.
+    expect(dialog.querySelector('mark')?.textContent).toBe(
+      'Nordhaven Logistics B.V.',
+    );
+    const failed = dialog.querySelector(
+      '[data-slot="empty-state"][data-tone="destructive"]',
+    )!;
+    expect(failed.textContent).toContain(
+      'settings.sources.graphrag.view.chunkFactsLoadFailed',
+    );
+
+    getSourceGraphChunk.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        chunk: CHUNK_DETAIL.chunks![0],
+        facts: [
+          {
+            id: 'e2',
+            source: 'Meridian Freight Group',
+            target: 'Nordhaven Logistics B.V.',
+            type: 'primary_freight_provider',
+            weight: 9,
+            source_node_id: 'meridian',
+            target_node_id: 'nord',
+          },
+        ],
+      }),
+    });
+    const retry = [...failed.querySelectorAll('button')].find(
+      (b) => b.textContent === 'retry',
+    )!;
+    await act(async () => retry.click());
+    expect(dialog.querySelector('[data-slot="empty-state"]')).toBeNull();
+    expect(dialog.textContent).toContain(
+      'primary freight provider ← Meridian Freight Group',
     );
   });
 

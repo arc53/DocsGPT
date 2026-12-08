@@ -2206,6 +2206,30 @@ class TestChangeDetectionEdges:
         with pytest.raises(Exception, match="storage unreachable"):
             worker._open_index_to_carry(SOURCE_ID)
 
+    def test_a_faiss_index_whose_sidecars_could_not_be_read_for_now_stops_the_rebuild(self, monkeypatch, tmp_path):
+        """index.faiss reads fine but both sidecar reads fail: the next read may pass, so nothing is rebuilt over."""
+        from docsgpt.storage.local import LocalStorage
+        from docsgpt.vectorstore.faiss import FaissStore
+        from tests.vectorstore.test_faiss import _FakeEmbeddings, _seed_docs
+
+        storage = LocalStorage(base_dir=str(tmp_path))
+        monkeypatch.setattr(settings, "VECTOR_STORE", "faiss")
+        monkeypatch.setattr("docsgpt.vectorstore.faiss.StorageCreator.get_storage", lambda: storage)
+        monkeypatch.setattr(
+            "docsgpt.vectorstore.base.BaseVectorStore._get_embeddings", lambda self, *a, **k: _FakeEmbeddings(),
+        )
+        FaissStore(SOURCE_ID, "key", docs_init=_seed_docs()).save_local()
+        real_get = storage.get_file
+
+        def _sidecar_timeout(path):
+            if path.endswith("index.faiss"):
+                return real_get(path)
+            raise TimeoutError(f"read timed out: {path}")
+
+        monkeypatch.setattr(storage, "get_file", _sidecar_timeout)
+        with pytest.raises(Exception, match="read timed out"):
+            worker._open_index_to_carry(SOURCE_ID)
+
     def test_an_s3_pdf_parsed_without_some_pages_is_read_again_on_the_next_sync(
         self, remote_world, bucket, monkeypatch,
     ):

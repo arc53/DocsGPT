@@ -370,12 +370,15 @@ export default function WikiHistoryPanel({
     // Stale: read the page (and its history) again and close the confirm, so
     // the reader sees the version against the latest text before restoring
     // again. Nothing was written, and the next try sends the new version.
+    // The version is read again too: its text can change under the same id
+    // (folded into a later edit), and the retry restores what it holds then.
     if (outcome.status === 'conflict' && mode === 'page' && onStale) {
       const now = await onStale();
       if (now !== 'failed') {
         setChangedNotice(now === 'changed');
         keepSelection.current = true;
         setListRefresh((n) => n + 1);
+        setVersionAttempt((n) => n + 1);
         return;
       }
     }

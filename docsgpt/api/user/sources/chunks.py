@@ -1045,9 +1045,13 @@ class AddChunk(Resource):
         refusal = _model_refusal(doc)
         if refusal is not None:
             return refusal
-        metadata = {**_manual_chunk_metadata(str(doc["id"]), metadata), "token_count": num_tokens_from_string(text)}
         try:
             with edit_lock(str(doc["id"])):
+                # Read holding the lock: a sync that replaced the document while
+                # this waited for it would leave the chunk a pruned ``doc_id``.
+                metadata = {
+                    **_manual_chunk_metadata(str(doc["id"]), metadata), "token_count": num_tokens_from_string(text),
+                }
                 store = get_vector_store(str(doc["id"]))
                 _note_manual_chunks(doc, metadata)
                 try:

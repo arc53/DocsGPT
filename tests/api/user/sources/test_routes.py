@@ -1586,6 +1586,50 @@ class TestReingestRemovesHandAddedChunks:
             {"source": "a.md"},
         ]
 
+    def test_a_repeat_with_the_same_key_removes_nothing_again(self, app, pg_conn):
+        """The first request's reingest holds its key: a repeat answers with its task and keeps chunks added since."""
+        from docsgpt.api.user.sources.upload import reingest_idempotency_key
+        from docsgpt.storage.db.repositories.idempotency import IdempotencyRepository
+
+        user = "u-reingest-drop-repeat"
+        src = _seed_source(pg_conn, user, file_path="inputs/x")
+        store = _ManualStore([_manual("m1"), {"doc_id": "f1", "text": "fetched", "metadata": {"source": "a.md"}}])
+        headers = {"Idempotency-Key": "drop-once"}
+        body = {"remove_manual": True}
+
+        first, mocks = self._run(app, pg_conn, user, src, store, body=body, headers=headers)
+        # What the worker writes when it takes the queued task.
+        IdempotencyRepository(pg_conn).claim_task(
+            reingest_idempotency_key(user, str(src["id"]), "drop-once"), "reingest_source_task", "first-task",
+        )
+        store.chunks["m2"] = _manual("m2")
+        repeat, _ = self._run(app, pg_conn, user, src, store, body=body, headers=headers, mocks=mocks)
+
+        assert first.json["manual_chunks_removed"] == 1
+        assert (repeat.status_code, repeat.json["task_id"]) == (200, "first-task")
+        assert "manual_chunks_removed" not in repeat.json
+        assert set(store.chunks) == {"f1", "m2"}
+        mocks["reingest"].assert_called_once()
+
+    def test_a_repeat_of_a_reingest_that_failed_runs_again(self, app, pg_conn):
+        from docsgpt.api.user.sources.upload import reingest_idempotency_key
+        from docsgpt.storage.db.repositories.idempotency import IdempotencyRepository
+
+        user = "u-reingest-drop-retry"
+        src = _seed_source(pg_conn, user, file_path="inputs/x")
+        store = _ManualStore([_manual("m1")])
+        key = reingest_idempotency_key(user, str(src["id"]), "drop-retry")
+        dedup = IdempotencyRepository(pg_conn)
+        dedup.claim_task(key, "reingest_source_task", "failed-task")
+        dedup.finalize_task(key, result_json=None, status="failed")
+
+        response, mocks = self._run(
+            app, pg_conn, user, src, store, body={"remove_manual": True}, headers={"Idempotency-Key": "drop-retry"},
+        )
+
+        assert (response.status_code, response.json["manual_chunks_removed"]) == (200, 1)
+        mocks["reingest"].assert_called_once()
+
     def test_a_busy_source_is_refused_and_nothing_queued(self, app, pg_conn):
         from docsgpt.vectorstore.index_lock import SourceBusy
 

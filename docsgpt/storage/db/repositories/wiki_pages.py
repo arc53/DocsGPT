@@ -395,10 +395,13 @@ class WikiPagesRepository:
             The page row as written.
 
         Raises:
-            WikiPageConflict: Another page holds the revision's path.
+            WikiPageConflict: Another page holds the revision's path, or the history
+                gained a version since it was read.
             IntegrityError: The next version was taken since it was read.
         """
         content = revision["content"]
+        page_id = str(revision["page_id"])
+        version = self._revisions.last_version(page_id) + 1
         row = self._conn.execute(
             text(
                 """
@@ -414,14 +417,14 @@ class WikiPagesRepository:
                 """
             ),
             {
-                "page_id": str(revision["page_id"]),
+                "page_id": page_id,
                 "source_id": source_id,
                 "path": revision["path"],
                 "title": revision.get("title"),
                 "content": content,
                 "token_count": num_tokens_from_string(content),
                 "content_hash": _content_hash(content),
-                "version": self._revisions.last_version(str(revision["page_id"])) + 1,
+                "version": version,
                 "updated_by": edit.actor,
                 "updated_via": edit.channel,
                 # The page's own creator and origins, kept by its tombstone; the restorer is its last editor.
@@ -431,6 +434,12 @@ class WikiPagesRepository:
         ).fetchone()
         if row is None:
             raise WikiPageConflict(f"Page {revision['path']} is held by another page; it can't be restored there.")
+        # Locking a deleted page locks no row, so another restore, its edits and a
+        # delete can land between the history read and this insert. Folded edits
+        # leave versions free, so the insert alone would not notice; read the
+        # history again now that the row is held and give up if it moved past.
+        if self._revisions.last_version(page_id) >= version:
+            raise WikiPageConflict(f"Page {revision['path']} was restored or deleted meanwhile; read its history again.")
         page = row_to_dict(row)
         self._revisions.record(page, "restore", edit, restored_from=str(revision["id"]))
         return page

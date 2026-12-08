@@ -137,6 +137,10 @@ class TestDocumentLabels:
     def test_an_unreadable_date_is_left_out(self):
         assert "date" not in labels_from_metadata({"origin_modified_at": "last week"}, "t", "s")
 
+    @pytest.mark.parametrize("value", ["0001-01-01T00:00:00+01:00", "9999-12-31T23:59:59-01:00"])
+    def test_a_date_whose_utc_day_is_out_of_range_is_left_out_not_raised(self, value):
+        assert "date" not in labels_from_metadata({"origin_modified_at": value}, "t", "s")
+
     def test_author(self):
         assert labels_from_metadata({"author": "Jane Roe"}, "t", "s")["author"] == "Jane Roe"
         assert labels_from_metadata({"author": ["Jane", "Joe"]}, "t", "s")["author"] == "Jane, Joe"

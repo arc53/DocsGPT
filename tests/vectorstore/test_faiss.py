@@ -688,6 +688,40 @@ class TestFaissSaveIsNeverMisaligned:
         assert sorted(_ids_by_source(reloaded)) == ["db.txt", "queue.txt"]
         _assert_rows_match_documents(reloaded)
 
+    def test_a_sidecar_storage_could_not_read_for_now_falls_back_to_the_pickle(self, flaky_store, flaky, make_store):
+        real_get = flaky.get_file
+
+        def get_file(path):
+            if path.endswith("index.json"):
+                raise TimeoutError("read timed out")
+            return real_get(path)
+
+        flaky.get_file = get_file
+        reloaded = make_store(flaky)
+
+        assert reloaded._paired_sidecar == "index.pkl"
+        _assert_rows_match_documents(reloaded)
+
+    def test_sidecars_storage_could_not_read_are_no_index_out_of_step(self, flaky_store, flaky, make_store):
+        """A read that timed out may pass next time: it must not read as an index that can never be read."""
+        real_get = flaky.get_file
+
+        def get_file(path):
+            if not path.endswith("index.faiss"):
+                raise TimeoutError("read timed out")
+            return real_get(path)
+
+        flaky.get_file = get_file
+        with pytest.raises(Exception) as raised:
+            make_store(flaky)
+
+        chain, error = [], raised.value
+        while error is not None:
+            chain.append(error)
+            error = error.__cause__ or error.__context__
+        assert any(isinstance(e, TimeoutError) for e in chain)
+        assert not any(isinstance(e, (ValueError, FileNotFoundError)) for e in chain)
+
     def test_an_index_that_matches_no_sidecar_fails_loudly(self, flaky_store, flaky, make_store, tmp_path):
         folder = tmp_path / "indexes" / "src"
         old_pkl = (folder / "index.pkl").read_bytes()

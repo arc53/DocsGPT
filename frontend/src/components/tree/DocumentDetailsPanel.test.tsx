@@ -268,4 +268,44 @@ describe('DocumentDetailsPanel', () => {
     expect(panel().textContent).toContain(`${KEY}.loadError`);
     expect(labels()).toContain('settings.sources.tokens');
   });
+
+  it.each([
+    ['could not load', false, { success: false }, 'loadError'],
+    [
+      'were unavailable',
+      true,
+      { success: true, document: null, unavailable: true },
+      'unavailable',
+    ],
+  ])(
+    'offers a retry when the details %s, and shows them once it works',
+    async (_case, ok, body, key) => {
+      reply.ok = ok;
+      reply.body = body;
+      await render({ node: { type: 'pdf', token_count: 3 } });
+      const failed = panel().querySelector(
+        '[data-slot="empty-state"][data-tone="destructive"]',
+      )!;
+      expect(failed.textContent).toContain(`${KEY}.${key}`);
+      // The tree's facts stay under it.
+      expect(labels()).toContain('settings.sources.tokens');
+
+      reply.ok = true;
+      reply.body = {
+        success: true,
+        document: { title: 'Master Services Agreement' },
+        fetch_failure: null,
+      };
+      const calls = vi.mocked(userService.getSourceDocument).mock.calls.length;
+      const retry = Array.from(failed.querySelectorAll('button')).find(
+        (button) => button.textContent === 'retry',
+      )!;
+      await act(async () => retry.click());
+      expect(userService.getSourceDocument).toHaveBeenCalledTimes(calls + 1);
+      expect(panel().querySelector('[data-slot="empty-state"]')).toBeNull();
+      expect(panel().querySelector('h2')?.textContent).toBe(
+        'Master Services Agreement',
+      );
+    },
+  );
 });

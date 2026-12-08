@@ -122,6 +122,12 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
   // reset the page and close an open editor with its draft.
   const tokenRef = useRef(token);
   tokenRef.current = token;
+  // A path whose page a refresh already read in place: opening it must not
+  // load it again behind a loading state.
+  const refreshedPath = useRef<string | null>(null);
+  // The open page as of now, for answers that land after another was opened.
+  const selectedPathRef = useRef(selectedPath);
+  selectedPathRef.current = selectedPath;
 
   useEffect(() => {
     let cancelled = false;
@@ -160,6 +166,10 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
   }, [docId, pagesAttempt]);
 
   useEffect(() => {
+    if (selectedPath && selectedPath === refreshedPath.current) {
+      refreshedPath.current = null;
+      return;
+    }
     setEditorOpen(false);
     setEditError(null);
     setContentFailed(false);
@@ -204,6 +214,10 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
     let cancelled = false;
     let polls = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    // The signal keeps a poll's GET to itself: the API client shares an
+    // identical GET still out only when it has none, and a reload after a
+    // restore or a refused write must not get the text from before it.
+    const controller = new AbortController();
     const poll = () => {
       timer = setTimeout(async () => {
         polls += 1;
@@ -212,6 +226,7 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
             docId,
             selectedPath,
             tokenRef.current,
+            controller.signal,
           );
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
           const data = await response.json();
@@ -228,6 +243,7 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
             return;
           }
         } catch (error) {
+          if (cancelled) return;
           console.error('Error refreshing wiki page status:', error);
         }
         if (!cancelled && polls < INDEX_POLL_LIMIT) poll();
@@ -237,6 +253,7 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      controller.abort();
     };
   }, [docId, selectedPath, indexingVersion]);
 
@@ -327,16 +344,35 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
   // A restore refused as stale: read the open page again in place (no
   // loading state, so the history panel keeps the version it shows), so its
   // diff and the next restore go against the latest text and version. A page
-  // gone since reads as deleted (version 0), which a restore brings back.
+  // renamed since is found by its id and opened at its new path; one gone
+  // since reads as deleted (version 0), which a restore brings back.
   const refreshPage = async (): Promise<'changed' | 'deleted' | 'failed'> => {
     const path = selectedPath;
     if (!path) return 'failed';
+    const pageId = page?.id;
     try {
-      const response = await userService.getWikiPage(
+      let response = await userService.getWikiPage(
         docId,
         path,
         tokenRef.current,
       );
+      let moved: { list: WikiPageNode[]; path: string } | null = null;
+      if (response.status === 404 && pageId) {
+        const listed = await userService.getWikiPages(docId, tokenRef.current);
+        if (!listed.ok) throw new Error(`HTTP ${listed.status}`);
+        const list: WikiPageNode[] = (await listed.json())?.pages ?? [];
+        const renamed = list.find((p) => p.id === pageId);
+        if (renamed && renamed.path !== path) {
+          moved = { list, path: renamed.path };
+          response = await userService.getWikiPage(
+            docId,
+            renamed.path,
+            tokenRef.current,
+          );
+        }
+      }
+      // Another page was opened meanwhile: this answer is not about it.
+      if (selectedPathRef.current !== path) return 'failed';
       if (response.status === 404) {
         setPage((current) => (current ? { ...current, version: 0 } : current));
         return 'deleted';
@@ -344,7 +380,12 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const data = await response.json();
       const fresh: WikiPageNode | null = data?.page ?? null;
-      if (!fresh) return 'failed';
+      if (!fresh || selectedPathRef.current !== path) return 'failed';
+      if (moved) {
+        setPages(moved.list);
+        refreshedPath.current = moved.path;
+        setSelectedPath(moved.path);
+      }
       setPage(fresh);
       setContent(fresh.content ?? '');
       return 'changed';

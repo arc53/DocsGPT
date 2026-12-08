@@ -749,7 +749,15 @@ class WebsiteLoader(BaseRemote):
             # kept unchanged would stay where it is, so it is fetched whole to move too.
             page_loader = WebLoader(keep_links=keep_links, budget=fetches)
             docs = page_loader.load_data(moved)
-            self.not_modified.difference_update(moved)
+            # Only a page that came back, or answered gone, leaves the pages kept
+            # unchanged: one whose fetch failed stays as indexed, at its old path.
+            answered = set(page_loader.gone)
+            for doc in docs:
+                answered.update(
+                    document_key(address)
+                    for address in [doc.extra_info["source"], *doc.extra_info.get("requested_urls", [])]
+                )
+            self.not_modified.difference_update(key for key in moved if key in answered)
             self.fetch_failed.update(page_loader.fetch_failed)
             self.gone.update(page_loader.gone)
             for doc in docs:

@@ -307,6 +307,20 @@ class TestCatalogRepair:
         mark = _mark(pg_conn, source_id)
         assert (mark["done"], mark["legacy"], "repair" in mark) == (True, 0, False)
 
+    def test_the_repair_writes_the_hash_of_the_content_the_chunks_hold(self, faiss_store, pg_conn, patch_worker_db):
+        """A file uploaded again whose catalog write failed: its row takes the new file's hash from the tree."""
+        source_id = _upload_source(pg_conn)
+        faiss_store(source_id, UPLOAD_CHUNKS)
+        worker.stamp_source_documents(source_id)
+        catalog = SourceDocumentsRepository(pg_conn)
+        catalog.upsert(source_id, [DocumentRecord("Справка/guide.md", path="Справка/guide.md", content_hash="sha-old")])
+        SourcesRepository(pg_conn).request_documents_repair(source_id)
+
+        report = worker.stamp_source_documents(source_id)
+
+        assert report["status"] == "stamped", report
+        assert _rows(pg_conn, source_id)["Справка/guide.md"]["content_hash"] == "sha-guide"
+
     def test_a_repair_that_fails_stays_pending(self, faiss_store, pg_conn, patch_worker_db, monkeypatch):
         source_id = _upload_source(pg_conn)
         faiss_store(source_id, UPLOAD_CHUNKS)
@@ -348,6 +362,19 @@ class TestCatalogWriteMark:
         assert _mark(pg_conn, stamped) == {"version": STAMP_VERSION, "done": True}
         assert _mark(pg_conn, fresh) is None
         assert not repo.clear_documents_writing(stamped)
+
+    def test_a_mark_a_failed_job_left_outlives_the_next_jobs_clean_end(self, pg_conn):
+        """The next job's clean end clears its own mark only: the rows the failed job left still wait for a repair."""
+        repo = SourcesRepository(pg_conn)
+        source_id = _upload_source(pg_conn)
+        repo.mark_documents_writing(source_id)  # a job that fails and never clears it
+
+        repo.mark_documents_writing(source_id)
+        repo.clear_documents_writing(source_id)
+
+        assert _mark(pg_conn, source_id) == {"done": False, "repair": True}
+        assert repo.list_documents_repairs(10) == [source_id]
+        assert repo.list_to_stamp("documents_stamped", STAMP_VERSION, 10) == [source_id]
 
     def test_a_document_filter_reads_chunk_metadata_while_the_mark_is_set(self, pg_conn):
         repo = SourcesRepository(pg_conn)
@@ -484,3 +511,23 @@ class TestRowsOnlyRepair:
 
         assert [entry["source_id"] for entry in report["sources"]] == [marked]
         assert report["repaired"] == 1
+
+    def test_a_repair_whose_visit_failed_goes_behind_one_never_visited(self, pg_conn):
+        """A source whose repair keeps failing can't hold the newer ones out of each tick's few visits."""
+        from sqlalchemy import text
+
+        repo = SourcesRepository(pg_conn)
+        old = _upload_source(pg_conn)
+        new = _upload_source(pg_conn)
+        pg_conn.execute(
+            text("UPDATE sources SET created_at = now() - interval '1 day' WHERE id = CAST(:sid AS uuid)"), {"sid": old},
+        )
+        for source_id in (old, new):
+            repo.request_documents_repair(source_id)
+        # What a visit that failed writes: the repair stays pending, with the visit's time.
+        repo.set_metadata_key(
+            old, "alice", "documents_stamped",
+            {"version": STAMP_VERSION, "done": False, "at": "2026-12-08T00:00:00+00:00", "repair": True},
+        )
+
+        assert repo.list_documents_repairs(1, STAMP_VERSION, 3) == [new]

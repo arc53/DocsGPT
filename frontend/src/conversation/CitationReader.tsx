@@ -179,8 +179,13 @@ export default function CitationReader({
     };
   }, [sourceId, chunkKey, docId, excerpt, token, attempt]);
 
-  const href = sourceHref(source);
   const ready = state.status === 'ready' ? state : null;
+  // Another document's copy of the passage: none of its facts are the cited
+  // passage's, and the answer's describe text that is not shown.
+  const otherDocument = Boolean(ready?.otherDocument);
+  // The cited page's address would open a document other than the one shown,
+  // so another document's copy names its own file instead.
+  const href = otherDocument ? null : sourceHref(source);
   const listed = knowledge?.find((doc) => doc.id && doc.id === sourceId);
   const knowledgeName = ready?.source?.name || listed?.name;
   const kind =
@@ -188,16 +193,15 @@ export default function CitationReader({
     (listed?.type === 'wiki' ? 'wiki' : listed?.config?.kind);
   const metadata = ready?.chunk.metadata ?? {};
   // The document's path in its source, else the stored `source` older
-  // chunks carry.
+  // chunks carry. The answer's own names the cited document, not another's.
   const path =
     typeof metadata.path === 'string' && metadata.path
       ? metadata.path
       : typeof metadata.source === 'string'
         ? metadata.source
-        : source.source;
-  // Another document's copy of the passage: none of its facts are the cited
-  // passage's, and the answer's describe text that is not shown.
-  const otherDocument = Boolean(ready?.otherDocument);
+        : otherDocument
+          ? undefined
+          : source.source;
   // A passage found only by the answer's excerpt is today's text, not the
   // one the answer read: its facts come from today's chunk first.
   const changed = !otherDocument && ready?.matched === 'excerpt';

@@ -1547,9 +1547,10 @@ class TestProvenanceNamesTheModelThatAnswered:
         store.count_nodes.return_value = 1
         monkeypatch.setattr("docsgpt.graphrag.store.GraphStore", lambda *a, **k: store)
         monkeypatch.setattr(model_utils, "get_provider_from_model_id", lambda *a, **k: "openai")
-        _install_stub_llm(monkeypatch, _RescuedLLM(
-            _extraction_json(entities=[{"name": "Ada", "type": "person", "description": "d"}], relationships=[])
-        ))
+        payload = _extraction_json(entities=[{"name": "Ada", "type": "person", "description": "d"}], relationships=[])
+        # A new instance per build, as the real factory gives: each pool thread
+        # reads its own calls' responders, never another thread's.
+        monkeypatch.setattr(LLMCreator, "create_llm", staticmethod(lambda *args, **kwargs: _RescuedLLM(payload)))
 
         extract_graph_for_source(
             str(uuid.uuid4()), "owner-1",

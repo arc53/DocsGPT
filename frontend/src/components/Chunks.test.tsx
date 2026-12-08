@@ -809,6 +809,29 @@ describe('Chunks', () => {
     expect(sizes).toContain(12);
   });
 
+  it('adds a chunk to the open file, and one in Added by hand to no file', async () => {
+    service.addChunk.mockImplementation(async () => ({
+      ok: true,
+      json: async () => ({ chunk_id: 'new' }),
+    }));
+    const add = async (props: Partial<React.ComponentProps<typeof Chunks>>) => {
+      service.addChunk.mockClear();
+      await render({ embedded: true, ...props });
+      await act(async () => buttonByText('settings.sources.addChunk')!.click());
+      await act(async () =>
+        setFieldValue(drawer()!.querySelector('textarea')!, 'Fresh'),
+      );
+      await act(async () => buttonByText('modals.chunk.add')!.click());
+      return service.addChunk.mock.calls[0][0].metadata;
+    };
+    expect((await add({ path: 'legal/msa.pdf' })).source).toBe('legal/msa.pdf');
+    // A single-file upload is named after its file: sent as the chunk's file,
+    // the name would attach the chunk to it and take it out of the group.
+    const manual = await add({ documentName: 'msa.pdf', manual: 'unattached' });
+    expect(manual).not.toHaveProperty('source');
+    expect(manual.source_id).toBe('doc');
+  });
+
   describe('a reload while the edit drawer is open', () => {
     const titled = () =>
       service.getDocumentChunks.mockImplementation(async () =>

@@ -1239,6 +1239,39 @@ class TestAddChunk:
             {"tokens": num_tokens_from_string("by hand")},
         ]
 
+    def test_the_document_is_read_while_the_edit_lock_is_held(self, app, pg_conn):
+        """A sync that replaced the file while the add waited for the lock: the chunk takes the new document."""
+        from docsgpt.api.user.sources.chunks import AddChunk
+        from docsgpt.storage.db.document_identity import DocumentRecord, document_id
+        from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
+
+        user = "u-add-doc-lock"
+        src = _seed_source(pg_conn, user=user)
+        catalog = SourceDocumentsRepository(pg_conn)
+        catalog.upsert(src["id"], [DocumentRecord(doc_key="old", path="a.md")])
+
+        @contextmanager
+        def _sync_just_ran(source_id, **kwargs):
+            catalog.upsert(src["id"], [DocumentRecord(doc_key="new", path="a.md")])
+            catalog.prune(src["id"], {"new"})
+            yield
+
+        fake_store = MagicMock()
+        fake_store.add_chunk.return_value = "chunk-id-5"
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.sources.chunks.get_vector_store", return_value=fake_store,
+        ), patch("docsgpt.api.user.sources.chunks.db_session", _yield_conn(pg_conn)), patch(
+            "docsgpt.api.user.sources.chunks.edit_lock", _sync_just_ran,
+        ), app.test_request_context(
+            "/api/add_chunk", method="POST", json={"id": str(src["id"]), "text": "by hand", "metadata": {"source": "a.md"}},
+        ):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            response = AddChunk().post()
+
+        assert response.status_code == 201
+        assert fake_store.add_chunk.call_args.args[1]["doc_id"] == str(document_id(src["id"], "new"))
+
     def test_a_removal_clears_the_mark_while_it_holds_the_edit_lock(self, app, pg_conn):
         """Cleared after the lock, the mark could drop a chunk an add stored in between."""
         from docsgpt.api.user.sources.chunks import remove_manual_chunks

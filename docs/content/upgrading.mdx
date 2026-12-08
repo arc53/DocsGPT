@@ -429,8 +429,11 @@ with the overlap. A source with an overlap that was near that cap:
 
 The parse cache keeps nothing of a PDF's pages from before, so the first time each PDF is indexed after
 the upgrade it is parsed again rather than read from the cache. A scanned PDF is OCR'd again, which a
-hosted OCR engine bills. Only PDFs and workbooks read by the fallback Excel parser miss the cache this
-way; images, audio and other documents keep their stored parses.
+hosted OCR engine bills. The exception is a PDF that docling's own PDF parser reads (docling installed,
+with OCR off or docling doing the OCR): it keeps its stored parse. Every `.xlsx` workbook is parsed again
+once as well, under either parser engine, because the cache's key covers the parser and the parser it
+falls back to, and both Excel parsers are marked as changed. Images, audio and other documents keep their
+stored parses.
 
 #### The search tool's path filter is now a name filter
 
