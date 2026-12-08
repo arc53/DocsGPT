@@ -553,14 +553,17 @@ def _requeue_pending_wiki_pages(engine: Engine, events: list[tuple], summary: Di
     runs, waits out a retry, or waits in the queue after the reconciler sent
     it) is left alone, and so is one whose chain is done.
 
-    A page none of whose chains ever started (no row: never sent, or still
-    queued by a sender that claims nothing) is sent once under its first
-    requeue key, claimed here: if the first message was only waiting in the
-    queue, both run, each on its own budget, and the claim keeps the page
-    from being sent again while the new chain may run. Every resend is a new
-    generation (``wiki_reembed_requeue_key``); a claim whose send failed is
-    sent again under its own key. After ``WIKI_REQUEUE_GENERATIONS`` the page
-    is marked ``failed``.
+    A page with no row at all (its send failed, or its message still waits
+    in the queue: the routes, the wiki tool and a conversion claim nothing)
+    has no chain whose budget could be shared: it is sent under its own
+    re-embed key (``wiki_reembed_key``), claimed here with the id it is sent
+    under. If the first message was only waiting, the two meet on that row:
+    the first to run does the work and the other is answered from it (or,
+    while it runs, waits for it), and the claim keeps the page from being
+    sent again. A page whose chain is over is sent under the next
+    generation's key (``wiki_reembed_requeue_key``); a claim whose send
+    failed is sent again under its own key. After
+    ``WIKI_REQUEUE_GENERATIONS`` resends the page is marked ``failed``.
 
     Args:
         engine: The database engine.
@@ -581,20 +584,21 @@ def _requeue_pending_wiki_pages(engine: Engine, events: list[tuple], summary: Di
             # The id the task is sent under, written with the claim, before the
             # send: an overlapping run reads the claim as sent.
             task_id = str(uuid.uuid4())
-            if top is not None and top > 0 and page.get("top_unsent"):
+            if top is not None and page.get("top_unsent"):
                 # Its send failed: no chain holds the key.
                 key = wiki_reembed_requeue_key(page, top)
                 if dedup.take_unsent_task(key, task_id):
                     sends.append((page, key, task_id))
                 continue
-            generation = 1 if top is None else top + 1
+            # No row: the page's own key, which a first message still queued shares.
+            generation = 0 if top is None else top + 1
             if generation > WIKI_REQUEUE_GENERATIONS:
                 pages.set_embed_status(
                     str(page["source_id"]), page["path"], "failed", version=page["version"], page_id=page["id"],
                 )
                 logger.warning(
                     "reconciler: gave up the re-embed of wiki page %s of %s after %s chains; marked failed",
-                    page["path"], page["source_id"], (top or 0) + 1,
+                    page["path"], page["source_id"], top + 1,
                 )
                 continue
             key = wiki_reembed_requeue_key(page, generation)

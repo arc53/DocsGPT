@@ -427,3 +427,51 @@ class TestOverlappingReconcilerRuns:
         reconcile()
 
         assert len(sent) == 1
+
+
+def _age_pages(pg_conn, minutes: int = 20) -> None:
+    """Make every page as old as a page the reconciler looks for (the set_updated_at trigger is held off)."""
+    from sqlalchemy import text
+
+    pg_conn.execute(text("ALTER TABLE wiki_pages DISABLE TRIGGER USER"))
+    try:
+        pg_conn.execute(
+            text("UPDATE wiki_pages SET updated_at = clock_timestamp() - make_interval(mins => :m)"), {"m": minutes},
+        )
+    finally:
+        pg_conn.execute(text("ALTER TABLE wiki_pages ENABLE TRIGGER USER"))
+
+
+@pytest.mark.unit
+class TestAPageWaitingInALongQueue:
+    """The routes, the tool and a conversion claim no row: a page still queued after 15 minutes is sent again
+    under its own key, and the two messages embed it once between them."""
+
+    @pytest.mark.parametrize("order", ["first_message_first", "resend_first", "first_message_lost"])
+    def test_the_page_is_embedded_once(self, wiki, reconcile, pg_conn, monkeypatch, order):
+        from docsgpt.api.user import tasks
+
+        queued = []
+        monkeypatch.setattr(tasks.reembed_wiki_page, "delay", lambda *a, **kw: queued.append((a, kw)))
+        wiki.execute_action("wiki_create", path="/a.md", content="alpha")
+        _age_pages(pg_conn)
+
+        assert reconcile()["wiki_pages_requeued"] == 1
+        (_, first), (_, resend) = queued
+        assert resend["idempotency_key"] == first["idempotency_key"]
+        # The claim holds the page: the next window sends nothing more.
+        import docsgpt.cache as cache
+
+        cache._redis_instance.keys.clear()
+        assert reconcile()["wiki_pages_requeued"] == 0
+
+        adds = []
+        add = wiki.store.add_chunks
+        wiki.store.add_chunks = lambda texts, metadatas=None: adds.append(len(texts)) or add(texts, metadatas)
+        runs = {"first_message_first": queued, "resend_first": queued[::-1], "first_message_lost": queued[1:]}[order]
+        for args, kwargs in runs:
+            tasks.reembed_wiki_page(*args, **kwargs)
+
+        assert len(adds) == 1
+        assert wiki.store.indexed() == {("/a.md", "alpha")}
+        assert wiki.statuses() == {"embedded"}

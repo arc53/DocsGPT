@@ -1514,7 +1514,8 @@ class TestPendingWikiPages:
             _next_window(fake_redis)
             second = run_reconciliation()
 
-        key = f"{wiki_reembed_key(page)}:requeue:1"
+        # No row: the page's own key, which a first message still queued shares.
+        key = wiki_reembed_key(page)
         delay.assert_called_once_with(
             page["source_id"], "/guide.md", page["content_hash"], user="u-wiki", idempotency_key=key,
         )
