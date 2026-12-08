@@ -8,7 +8,9 @@ that returns a list (Markdown and RST sections), the items joined by
   which the index never stores, get none);
 * ``char_start`` / ``char_end``: the range of the parsed text it was cut from
   (a duplicated header or an overlap does not move it: the range is where the
-  chunk's own text starts and ends);
+  chunk's own text starts and ends). It is exactly the chunk's text unless it
+  is longer: recursive chunking leaves blank runs out of a chunk that crosses
+  them, and its range spans them;
 * ``parent_id``: for parent-child chunking, the parent window it belongs to;
 * ``loc``: what the format can say about that range, from the parse's
   :class:`Layout`: ``page_start``/``page_end`` (PDF pages, 1-based),

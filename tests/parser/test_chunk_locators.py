@@ -182,6 +182,21 @@ class TestPositions:
         assert len(set(chunk.text for chunk in chunks)) == 1
         assert ranges == [(start, start + 34) for start in range(0, len(text), 34)]
 
+    def test_a_recursive_chunk_that_leaves_a_blank_run_out_spans_it(self):
+        text = "alpha beta.\n\n\n\ngamma delta.\n\n" + "z" * 20
+        layout = Layout(spans=layout_from_metadata({"pages": [[0, 20, 1], [20, len(text), 2]]}))
+        chunker = _chars(RecursiveChunker(max_tokens=30, min_tokens=0))
+
+        chunks = chunker.chunk([Document(text=text, extra_info={"source": "x"}, layout=layout)])
+
+        # The blank "\n\n" between the paragraphs is left out of the first chunk's text, as before.
+        assert [chunk.text for chunk in chunks] == ["alpha beta.\n\ngamma delta.\n\n", "z" * 20]
+        first, second = (chunk.extra_info for chunk in chunks)
+        assert (first["char_start"], first["char_end"]) == (0, 29)
+        assert first["loc"] == {"page_start": 1, "page_end": 2}
+        assert (second["char_start"], second["char_end"]) == (29, 49)
+        assert text[29:49] == chunks[1].text
+
     def test_children_of_one_parent_window_share_its_id(self):
         chunker = _chars(ParentChildChunker(max_tokens=20, min_tokens=5))
         chunks = chunker.chunk([Document(text=_text(40), extra_info={"source": "x", "doc_id": "D"})])
@@ -456,17 +471,41 @@ class TestStrategyRanges:
         assert _digest(values) == _UNCHANGED[f"{name}:{counter_name}"]
 
     @pytest.mark.parametrize("counter_name", ["chars", "chars-no-space", "cl100k"])
-    @pytest.mark.parametrize("name", ["markdown/0", "markdown/10", "semantic/0", "semantic/10"])
-    def test_every_chunk_has_its_exact_range_and_a_location(self, name, counter_name):
+    @pytest.mark.parametrize(
+        "name", ["markdown/0", "markdown/10", "semantic/0", "semantic/10", "recursive/0", "recursive/10"]
+    )
+    def test_every_chunk_has_a_range_and_a_location(self, name, counter_name):
+        overlap = _CHUNKERS[name]().chunk_overlap
         for text, chunks in _chunk_all(name, counter_name):
-            if name.startswith("semantic") and len(SemanticChunker()._split_sentences(text)) < 2:
-                continue  # Cut by the recursive fallback (the stub embeddings never fail).
+            # The semantic chunker falls back to the recursive one on fewer than two sentences
+            # (the stub embeddings never fail).
+            recursive = name.startswith("recursive") or (
+                name.startswith("semantic") and len(SemanticChunker()._split_sentences(text)) < 2
+            )
             ranges = []
             for chunk in chunks:
                 meta = chunk.extra_info
-                assert text[meta["char_start"]:meta["char_end"]] == chunk.text
-                assert meta["loc"]["page_start"] == meta["char_start"] // 100 + 1
-                ranges.append((meta["char_start"], meta["char_end"]))
-            # These chunkers never overlap, whatever the overlap setting: each chunk starts at or
-            # after the end of the one before it.
-            assert all(previous[1] <= current[0] for previous, current in zip(ranges, ranges[1:]))
+                start, end = meta["char_start"], meta["char_end"]
+                assert meta["loc"]["page_start"] == start // 100 + 1
+                if recursive and end - start != len(chunk.text):
+                    # Blank runs between its fragments are left out of the chunk's text, never anything else.
+                    assert _without_blank_runs(text[start:end], chunk.text)
+                else:
+                    assert text[start:end] == chunk.text
+                ranges.append((start, end))
+            if not (recursive and overlap):
+                # Each chunk starts at or after the end of the one before it.
+                assert all(previous[1] <= current[0] for previous, current in zip(ranges, ranges[1:]))
+
+
+def _without_blank_runs(span: str, chunk: str) -> bool:
+    """Whether ``chunk`` is ``span`` with some whitespace left out, starting and ending where ``span`` does."""
+    if not chunk or span[0] != chunk[0] or span[-1] != chunk[-1]:
+        return False
+    position = 0
+    for char in span:
+        if position < len(chunk) and char == chunk[position]:
+            position += 1
+        elif not char.isspace():
+            return False
+    return position == len(chunk)
