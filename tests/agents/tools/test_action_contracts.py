@@ -44,6 +44,8 @@ READ_ONLY = {
     "graph_search.read_entity_pages",
     "internal_search.search",
     "internal_search.list_files",
+    "internal_search.list_documents",
+    "internal_search.read_document",
     "memory.memory_view",
     "monitor.monitor_list",
     "notes.note_view",
