@@ -23,6 +23,8 @@ _ANALYTICS_TASKS = "docsgpt.analytics.tasks."
 PERSON_REQUEST_SWEEP_SECONDS = 60
 #: How often the stamp pass takes its next few sources (``stamp-documents``).
 STAMP_TICK_SECONDS = 600
+#: How often the keyword index backfill takes its next few sources (``index-lexical``).
+LEXICAL_TICK_SECONDS = 900
 
 
 def _entry(task: str, every: timedelta, *args: Any, **options: Any) -> dict[str, Any]:
@@ -108,6 +110,11 @@ def beat_schedule() -> dict[str, dict[str, Any]]:
         # stamped (``docsgpt stamp-documents`` runs it at once). ``expires`` drops a backlog of stale ticks.
         "stamp-documents": _entry(
             _TASKS + "stamp_documents", timedelta(seconds=STAMP_TICK_SECONDS), expires=STAMP_TICK_SECONDS
+        ),
+        # The word-rarity keyword index of chunks written before it, a few sources a tick until every
+        # one is indexed (``docsgpt lexical-index`` runs it at once). Nothing on a store without one.
+        "index-lexical": _entry(
+            _TASKS + "index_lexical", timedelta(seconds=LEXICAL_TICK_SECONDS), expires=LEXICAL_TICK_SECONDS
         ),
         # Person requests past their deadline: expired, and their runs go on down No answer. A request's
         # shortest wait is an hour, so a minute late is fine; ``expires`` drops a backlog of stale ticks.

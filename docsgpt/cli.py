@@ -503,6 +503,39 @@ def _stamp_documents(args: argparse.Namespace) -> int:
     return 1 if "failed" in statuses else 0
 
 
+def _lexical_index(args: argparse.Namespace) -> int:
+    """``docsgpt lexical-index``: write the word-rarity keyword index of chunks written before it, now.
+
+    The pass the ``index-lexical`` beat task runs a few sources at a time.
+    With ``--source`` it indexes that source whole; without, every source
+    with chunks missing from the index, fewest missing first, at most
+    ``--limit`` sources. Until a source's index holds every chunk, the hybrid
+    retriever searches it with the plain keyword search.
+    """
+    if args.source:
+        try:
+            uuid.UUID(args.source)
+        except ValueError:
+            print("docsgpt: --source must be a source id", file=sys.stderr)
+            return 2
+    from docsgpt.vectorstore import lexical_backfill
+
+    if not lexical_backfill.store_has_index():
+        print("docsgpt: this vector store keeps no keyword index; nothing to do", file=sys.stderr)
+        return 0
+    if args.source:
+        reports = [lexical_backfill.index_source(args.source)]
+    else:
+        reports = lexical_backfill.index_pending_sources(limit=args.limit, chunk_budget=None)["sources"]
+    print(json.dumps(reports, indent=2, ensure_ascii=False))
+    print(
+        f"docsgpt: {sum(report['indexed'] for report in reports)} chunks indexed across {len(reports)} sources, "
+        f"{sum(1 for report in reports if report.get('error'))} failed",
+        file=sys.stderr,
+    )
+    return 1 if any(report.get("error") for report in reports) else 0
+
+
 def _decisions_status() -> int:
     """This machine's decision-model settings and files, without loading the model.
 
@@ -719,6 +752,14 @@ def build_parser() -> argparse.ArgumentParser:
     stamp.add_argument("--limit", type=int, help="at most this many sources (default: every unfinished one)")
     stamp.add_argument("--dry-run", action="store_true", help="report what would be written; write nothing")
     stamp.set_defaults(func=_stamp_documents)
+
+    lexical = commands.add_parser(
+        "lexical-index",
+        help="write the hybrid retriever's keyword index for chunks written before it (the index-lexical task)",
+    )
+    lexical.add_argument("--source", help="only this source (its id), all of it")
+    lexical.add_argument("--limit", type=int, help="at most this many sources (default: every one with chunks missing)")
+    lexical.set_defaults(func=_lexical_index)
 
     decisions = commands.add_parser("decisions", help="manage the decision model's files")
     decision_actions = decisions.add_subparsers(dest="decisions_action", metavar="<action>")

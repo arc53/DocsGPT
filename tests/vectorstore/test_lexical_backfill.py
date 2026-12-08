@@ -1,0 +1,128 @@
+"""The keyword index backfill: the sweep, its beat entry and routing, and ``docsgpt lexical-index``."""
+
+import argparse
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from docsgpt.vectorstore import lexical_backfill
+
+pytestmark = pytest.mark.unit
+
+
+class _Store:
+    def __init__(self, batches):
+        self.batches = list(batches)
+        self.calls = []
+        self.closed = False
+
+    def index_lexical_batch(self, after_id=0, limit=1000):
+        self.calls.append((after_id, limit))
+        return self.batches.pop(0)
+
+    def close(self):
+        self.closed = True
+
+
+def _creating(store):
+    return patch("docsgpt.vectorstore.vector_creator.VectorCreator.create_vectorstore", return_value=store)
+
+
+class TestIndexSource:
+    def test_batches_resume_after_the_last_id_until_none_is_left(self):
+        store = _Store([(2, 7), (1, None)])
+        with _creating(store):
+            report = lexical_backfill.index_source("s1", batch_size=2)
+        assert store.calls == [(0, 2), (7, 2)]
+        assert report["indexed"] == 3 and report["done"] and store.closed
+
+    def test_a_chunk_budget_stops_early(self):
+        store = _Store([(2, 5), (2, 9), (2, 12)])
+        with _creating(store):
+            report = lexical_backfill.index_source("s1", max_chunks=3, batch_size=2)
+        assert store.calls == [(0, 2), (5, 1)] and report["indexed"] == 4 and not report["done"]
+
+    def test_a_failed_batch_is_reported_and_the_store_closed(self):
+        store = _Store([])
+        with _creating(store):
+            report = lexical_backfill.index_source("s1")
+        assert report["error"] == "IndexError" and store.closed
+
+
+class TestPendingSources:
+    def test_a_store_without_the_index_does_nothing(self):
+        with patch.object(lexical_backfill, "store_has_index", return_value=False):
+            assert lexical_backfill.index_pending_sources()["skipped"] == "store has no lexical index"
+
+    def test_fewest_missing_first_within_the_limits(self):
+        pending = {"a": 500, "b": 3, "c": 40}
+        with patch.object(lexical_backfill, "store_has_index", return_value=True), patch(
+            "docsgpt.vectorstore.pgvector.lexical_pending_sources", return_value=pending
+        ), patch.object(
+            lexical_backfill, "index_source", side_effect=lambda source, max_chunks=None: {
+                "source_id": source, "indexed": min(pending[source], max_chunks), "done": True,
+            },
+        ) as index:
+            result = lexical_backfill.index_pending_sources(limit=5, chunk_budget=50)
+        assert [call.args[0] for call in index.call_args_list] == ["b", "c", "a"]
+        assert [call.kwargs["max_chunks"] for call in index.call_args_list] == [50, 47, 7]
+        assert result["pending"] == 3
+
+    def test_only_pgvector_declares_the_index(self, monkeypatch):
+        monkeypatch.setattr(lexical_backfill.settings, "VECTOR_STORE", "pgvector")
+        assert lexical_backfill.store_has_index()
+        monkeypatch.setattr(lexical_backfill.settings, "VECTOR_STORE", "faiss")
+        assert not lexical_backfill.store_has_index()
+
+
+def test_the_beat_entry_and_its_queue():
+    from docsgpt.celeryconfig import task_routes
+    from docsgpt.core.settings import settings
+    from docsgpt.periodic_tasks import beat_schedule
+
+    entry = beat_schedule()["index-lexical"]
+    assert entry["task"] == "docsgpt.api.user.tasks.index_lexical"
+    assert task_routes["docsgpt.api.user.tasks.index_lexical"] == {"queue": settings.INGEST_QUEUE}
+
+
+def test_the_task_runs_the_sweep():
+    from docsgpt.api.user import tasks
+
+    with patch("docsgpt.vectorstore.lexical_backfill.index_pending_sources", return_value={"sources": []}) as sweep:
+        assert tasks.index_lexical.run() == {"sources": []}
+    sweep.assert_called_once_with()
+
+
+class TestCli:
+    def _run(self, argv):
+        from docsgpt import cli
+
+        args = cli.build_parser().parse_args(argv)
+        return args.func(args)
+
+    def test_one_source(self, capsys):
+        with patch.object(lexical_backfill, "store_has_index", return_value=True), patch.object(
+            lexical_backfill, "index_source", return_value={"source_id": "x", "indexed": 4, "done": True}
+        ) as index:
+            code = self._run(["lexical-index", "--source", "11111111-1111-1111-1111-111111111111"])
+        assert code == 0 and index.call_args.args == ("11111111-1111-1111-1111-111111111111",)
+        assert "4 chunks indexed across 1 sources" in capsys.readouterr().err
+
+    def test_every_pending_source_and_a_failure(self):
+        sweep = MagicMock(return_value={"sources": [{"indexed": 1, "error": "OperationalError"}]})
+        with patch.object(lexical_backfill, "store_has_index", return_value=True), patch.object(
+            lexical_backfill, "index_pending_sources", sweep
+        ):
+            assert self._run(["lexical-index", "--limit", "2"]) == 1
+        sweep.assert_called_once_with(limit=2, chunk_budget=None)
+
+    def test_a_bad_source_id_and_a_store_without_the_index(self):
+        assert self._run(["lexical-index", "--source", "nope"]) == 2
+        with patch.object(lexical_backfill, "store_has_index", return_value=False):
+            assert self._run(["lexical-index"]) == 0
+
+    def test_the_parser_knows_the_command(self):
+        from docsgpt import cli
+
+        args = cli.build_parser().parse_args(["lexical-index"])
+        assert isinstance(args, argparse.Namespace) and args.source is None and args.limit is None

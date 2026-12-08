@@ -189,7 +189,12 @@ class TestCreateSchema:
         assert "vector(8)" in statements
         assert "documents_source_id_idx" in statements
         assert "documents_text_fts_idx" in statements
-        assert cursor.execute.call_count == 4
+        # The keyword index's table and its two indexes, created empty beside the vectors.
+        assert "CREATE TABLE IF NOT EXISTS documents_lexical" in statements
+        assert "REFERENCES documents(id) ON DELETE CASCADE" in statements
+        assert "documents_lexical_terms_idx" in statements
+        assert "documents_lexical_source_doc_idx" in statements
+        assert cursor.execute.call_count == 7
         conn.commit.assert_not_called()
 
     def test_ensure_table_exists_locks_then_commits(self):
