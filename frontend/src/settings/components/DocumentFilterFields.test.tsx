@@ -25,16 +25,29 @@ describe('documentFilterPayload', () => {
     expect(
       documentFilterPayload({ ...EMPTY_DOCUMENT_FILTER, path_prefix: '  ' }),
     ).toBeNull();
+    expect(
+      documentFilterPayload({ ...EMPTY_DOCUMENT_FILTER, name_contains: '  ' }),
+    ).toBeNull();
   });
 
   it('sends only the fields that are set, the path trimmed', () => {
     expect(
       documentFilterPayload({
+        name_contains: '',
         path_prefix: ' contracts/2026/ ',
         date_from: '2026-01-01',
         date_to: '',
       }),
     ).toEqual({ path_prefix: 'contracts/2026/', date_from: '2026-01-01' });
+  });
+
+  it('sends the name trimmed', () => {
+    expect(
+      documentFilterPayload({
+        ...EMPTY_DOCUMENT_FILTER,
+        name_contains: '  X-1241241 manual ',
+      }),
+    ).toEqual({ name_contains: 'X-1241241 manual' });
   });
 });
 
@@ -76,6 +89,32 @@ describe('DocumentFilterFields', () => {
     Array.from(
       container.querySelectorAll<HTMLButtonElement>('[role="combobox"]'),
     );
+
+  it('puts the name field first in the row and edits name_contains', () => {
+    const onChange = render(EMPTY_DOCUMENT_FILTER);
+    const inputs = Array.from(
+      container.querySelectorAll<HTMLInputElement>('input'),
+    );
+    const name = inputs[0];
+    expect(name.labels?.[0]?.textContent).toBe(
+      'settings.sources.testRetrieval.filter.name',
+    );
+    expect(inputs[1].labels?.[0]?.textContent).toBe(
+      'settings.sources.testRetrieval.filter.path',
+    );
+    const setValue = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )?.set;
+    act(() => {
+      setValue?.call(name, 'X1241241');
+      name.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(onChange).toHaveBeenLastCalledWith({
+      ...EMPTY_DOCUMENT_FILTER,
+      name_contains: 'X1241241',
+    });
+  });
 
   it('labels both date fields and shows "Any date" while unset', () => {
     render(EMPTY_DOCUMENT_FILTER);

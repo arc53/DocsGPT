@@ -68,6 +68,9 @@ export type RetrievedChunk = {
   // The decision model's p(relevant), when a relevance stage ordered the
   // result by it.
   relevance?: number | null;
+  // Found by the automatic name lookup: the question names the chunk's
+  // document by a code in its title, file name or path.
+  name_match?: boolean;
   // The allowlisted facts the model is shown with the chunk (D27): its
   // document's title, where in the document it sits, and so on.
   metadata?: {
@@ -106,10 +109,12 @@ type RetrievalResult = {
   chunks: RetrievedChunk[];
   relevance?: RelevanceRun | null;
   candidates?: RetrievalCandidate[];
-  // The document filter the test ran with, and whether the store applied it
-  // in the search or after a wider one; null without a filter.
+  // The document filter the test ran with, whether the store applied it in
+  // the search or after a wider one, and how many documents it resolved to
+  // (null when not known); null without a filter.
   filter?:
     | (DocumentFilterPayload & {
+        matched_documents?: number | null;
         applied: 'in_search' | 'after_search';
       })
     | null;
@@ -367,6 +372,11 @@ export function RetrievedChunkCard({ chunk }: { chunk: RetrievedChunk }) {
           >
             {name}
           </span>
+          {chunk.name_match ? (
+            <Badge variant="info">
+              {t('settings.sources.testRetrieval.matchedByName')}
+            </Badge>
+          ) : null}
         </div>
         <div className="flex shrink-0 flex-row items-center gap-3 pt-0.5">
           <ScoreBadge chunk={chunk} />
@@ -600,10 +610,15 @@ export default function TestRetrievalModal({
   // for an empty result, so say so instead of a bare "no chunks". Read the
   // threshold off the completed run, not the live form — editing the field
   // after a run must not rewrite that run's explanation.
+  // A name no document has explains the empty result before any threshold.
   const ranThreshold = result?.retrieval?.score_threshold ?? null;
-  const emptyMessage = ranThreshold
-    ? tr('emptyWithThreshold', { threshold: ranThreshold })
-    : tr('empty');
+  const ranName = result?.filter?.name_contains;
+  const emptyMessage =
+    ranName && result?.filter?.matched_documents === 0
+      ? tr('filter.noDocumentNamed', { name: ranName })
+      : ranThreshold
+        ? tr('emptyWithThreshold', { threshold: ranThreshold })
+        : tr('empty');
 
   const summary = result
     ? [

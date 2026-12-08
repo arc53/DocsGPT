@@ -345,6 +345,25 @@ def requires_pgvector(_cluster_has_pgvector) -> None:
         pytest.skip("pgvector extension unavailable on the test cluster")
 
 
+@pytest.fixture(scope="session")
+def _cluster_has_pg_trgm(postgresql_proc) -> bool:
+    """Whether the test cluster's Postgres ships the pg_trgm extension (contrib), which migration 0074 indexes with."""
+    with _connect(postgresql_proc, "postgres") as conn:
+        row = conn.execute("SELECT EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'pg_trgm')").fetchone()
+        return bool(row[0])
+
+
+@pytest.fixture()
+def requires_pg_trgm(_cluster_has_pg_trgm) -> None:
+    """Skip a test that needs pg_trgm (the catalog's name index) when the cluster has none.
+
+    Without it migration 0074 leaves the index out, as it does for a role that may not create the extension.
+    Use it as ``@pytest.mark.usefixtures("requires_pg_trgm")``.
+    """
+    if not _cluster_has_pg_trgm:
+        pytest.skip("pg_trgm extension unavailable on the test cluster")
+
+
 def _sqlalchemy_url(pg_conn_info) -> str:
     return (
         "postgresql+psycopg://"

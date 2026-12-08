@@ -206,6 +206,14 @@ class BaseRetriever(ABC):
     # store can't filter, or they have no document catalog yet), so a caller
     # can say matches ranked below the pool were not looked at.
     last_filter_after: Tuple[str, ...] = ()
+    # ``{source_id: count}``: how many documents the filter resolved to in each
+    # source whose catalog covers every chunk. A source that is missing is
+    # "not known" (no catalog, legacy chunks, a filter of ids only), not zero.
+    # Each search sets a new dict; this shared default is never written to.
+    last_filter_documents: Dict[str, int] = {}
+    # The sources not searched because the filter's name matches too many of
+    # their documents (D46, ``filters.MAX_NAME_DOCUMENTS``).
+    last_filter_too_broad: Tuple[str, ...] = ()
 
     @property
     def _connector_labels(self):

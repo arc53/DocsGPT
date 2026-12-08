@@ -13,9 +13,10 @@ from docsgpt.retriever.base import (
 )
 from docsgpt.retriever.fanout import fetch_per_source, max_parallel_sources
 from docsgpt.retriever.filters import (
-    POST_FILTER_MAX, POST_FILTER_WIDEN, FilterScope, filter_scope, keep_hits, store_capabilities,
+    FILTERED_SEARCH, POST_FILTER_MAX, POST_FILTER_WIDEN, FilterScope, filter_scope, keep_hits, store_capabilities,
 )
-from docsgpt.retriever.labels import labels_from_metadata
+from docsgpt.retriever.labels import document_id_of, labels_from_metadata
+from docsgpt.retriever.name_lookup import code_terms, lead_with_name_hits, named_documents
 from docsgpt.utils import num_tokens_from_string
 from docsgpt.vectorstore.vector_creator import VectorCreator
 
@@ -160,7 +161,10 @@ class ClassicRAG(BaseRetriever):
             "Given the following conversation history:\n"
             f"{self.chat_history}\n\n"
             "Rephrase the following user question to be a standalone search query "
-            "that captures all relevant context from the conversation:\n"
+            "that captures all relevant context from the conversation. "
+            "Keep every name, number, model or product code exactly as written, "
+            'and when the question refers to one from the conversation ("it", "this model"), '
+            "put that name or code in the query:\n"
         )
 
         messages = [
@@ -337,12 +341,18 @@ class ClassicRAG(BaseRetriever):
                     settings.VECTOR_STORE, plan["id"], settings.EMBEDDINGS_KEY
                 )
             pool = {"candidate_k": plan["candidate_k"]} if plan.get("candidate_k") else {}
-            scope = filter_scope(self.document_filter, plan["id"], store_capabilities(docsearch))
+            capabilities = store_capabilities(docsearch)
+            scope = filter_scope(self.document_filter, plan["id"], capabilities)
             if scope is not None:
                 pool["scope"] = scope
-                if not scope.in_store:
+                if scope.too_broad:
+                    self.__dict__.setdefault("_filter_too_broad", []).append(plan["id"])
+                elif not scope.in_store:
                     self.__dict__.setdefault("_filtered_after", []).append(plan["id"])
-            if scope is not None and scope.empty:
+                if scope.documents is not None:
+                    self.__dict__.setdefault("_filter_documents", {})[plan["id"]] = scope.documents
+            # A name that matches too many documents picks none (D46): the source is not searched.
+            if scope is not None and (scope.empty or scope.too_broad):
                 docs_temp = []
             else:
                 docs_temp = self._fetch_candidates(
@@ -353,6 +363,10 @@ class ClassicRAG(BaseRetriever):
                     query_vector=query_vector,
                     **pool,
                 )
+            # A search that a filter already narrows is left alone (D48).
+            if scope is None and FILTERED_SEARCH in capabilities:
+                name_hits = self._name_hits(docsearch, plan, query_vector)
+                docs_temp, plan["name_hits"] = lead_with_name_hits(name_hits, docs_temp, plan["src_k"])
             score_kind = self._score_kind(docsearch) if self.include_scores else None
             try:
                 candidates = len(docs_temp)
@@ -366,6 +380,45 @@ class ClassicRAG(BaseRetriever):
                 f"Error searching vectorstore {plan['id']}: {e}", exc_info=True
             )
             return None
+
+    def _name_hits(self, docsearch, plan: Dict[str, Any], query_vector: Optional[List[float]]) -> List[Any]:
+        """The hits of the documents the question names by a code (D48, automatic name lookup).
+
+        Runs when ``RETRIEVAL_NAME_LOOKUP_ENABLED`` is on and the question has a
+        code-like term; the caller has checked that the search has no document
+        filter and that the store filters in its search. The source's catalog
+        must cover every chunk (``named_documents``). A question with no
+        code-like term reads no catalog. Any failure is logged and gives no
+        hits, so the search is what it would have been without the lookup.
+
+        Args:
+            docsearch: The source's store.
+            plan: The source's plan (``_resolve_source``).
+            query_vector: The retrieval's query embedding, if any.
+
+        Returns:
+            list: The named documents' hits, best first, as ``_fetch_candidates``
+            returns them; empty when the lookup does not apply or names nothing.
+        """
+        if not settings.RETRIEVAL_NAME_LOOKUP_ENABLED:
+            return []
+        terms = code_terms(plan["question"], self.original_question)
+        if not terms:
+            return []
+        try:
+            ids = named_documents(plan["id"], terms)
+            if not ids:
+                return []
+            scope = FilterScope(ids, True, lambda metadata: document_id_of(metadata) in ids, complete=True)
+            hits = self._fetch_candidates(
+                docsearch, plan["question"], plan["src_k"], plan["score_threshold"],
+                query_vector=query_vector, scope=scope,
+            )
+        except Exception:
+            logger.warning("Name lookup failed for %s; searching without it", plan["id"], exc_info=True)
+            return []
+        logger.info("Name lookup for %s: %d documents named, %d hits", plan["id"], len(ids), len(hits))
+        return list(hits)
 
     def _fetch_all(
         self, plans: List[Dict[str, Any]]
@@ -390,6 +443,13 @@ class ClassicRAG(BaseRetriever):
         # Sources whose document filter runs after the search (``last_filter_after``).
         self._filtered_after: List[str] = []
         self.last_filter_after = ()
+        # How many documents the filter resolved to, per source whose catalog
+        # is complete (``last_filter_documents``), and the sources skipped
+        # because its name is too broad (``last_filter_too_broad``).
+        self._filter_documents: Dict[str, int] = {}
+        self.last_filter_documents = {}
+        self._filter_too_broad: List[str] = []
+        self.last_filter_too_broad = ()
         if self.chunks == 0 or not self.vectorstores:
             logger.info(
                 f"ClassicRAG._get_data: Skipping retrieval - chunks={self.chunks}, "
@@ -444,6 +504,8 @@ class ClassicRAG(BaseRetriever):
             src_k = plan["src_k"]
             pool_k = plan.get("candidate_k", 0)
             docs_temp, score_kind = result
+            # The leading hits of the documents the question names (D48), marked ``name_match`` below.
+            name_hits = plan.get("name_hits", 0)
             try:
                 # ``_fetch_candidates`` over-fetches (k >= 20) so a prescreen
                 # stage has candidates to filter; trim back to src_k so
@@ -453,7 +515,7 @@ class ClassicRAG(BaseRetriever):
                 kept = 0
                 pool_kept = 0
 
-                for doc in docs_temp:
+                for position, doc in enumerate(docs_temp):
                     in_selection = kept < src_k and cumulative_tokens < token_budget
                     in_pool = pooled and pool_kept < pool_k and pool_tokens < pool_budget
                     if not in_selection and not in_pool:
@@ -503,6 +565,8 @@ class ClassicRAG(BaseRetriever):
                         }
                         if effective_text != page_content:
                             entry["matched_text"] = page_content
+                        if position < name_hits:
+                            entry["name_match"] = True
                         if self.include_scores:
                             entry["score"] = score
                             entry["score_kind"] = score_kind
@@ -555,6 +619,8 @@ class ClassicRAG(BaseRetriever):
 
         self.last_outcome = SearchOutcome.of(self.vectorstores, failed)
         self.last_filter_after = tuple(dict.fromkeys(self._filtered_after))
+        self.last_filter_documents = dict(self._filter_documents)
+        self.last_filter_too_broad = tuple(dict.fromkeys(self._filter_too_broad))
         logger.info(
             f"ClassicRAG._get_data: Retrieval complete - retrieved {len(all_docs)} documents "
             f"(requested chunks={self.chunks}, chunks_per_source={chunks_per_source}, "

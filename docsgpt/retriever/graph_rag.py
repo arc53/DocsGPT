@@ -637,6 +637,12 @@ class GraphRAGRetriever(BaseRetriever):
             from docsgpt.vectorstore.vector_creator import VectorCreator
 
             scope = filter_scope(self.document_filter, source_id, VectorCreator.capabilities(settings.VECTOR_STORE))
+        if scope is not None and scope.documents is not None:
+            self.__dict__.setdefault("_filter_documents", {})[source_id] = scope.documents
+        if scope is not None and scope.too_broad:
+            # The filter's name matches too many documents to pick one (D46): not searched.
+            self.__dict__.setdefault("_filter_too_broad", []).append(source_id)
+            return []
         if scope is not None and scope.empty:
             return []
         if scope is not None and (scope.doc_ids is None or scope.legacy):
@@ -865,6 +871,8 @@ class GraphRAGRetriever(BaseRetriever):
             if self._classic.last_outcome is not None:
                 self._failed_sources.extend(self._classic.last_outcome.failed)
             self.__dict__.setdefault("_filter_after", []).extend(self._classic.last_filter_after)
+            self.__dict__.setdefault("_filter_documents", {}).update(self._classic.last_filter_documents)
+            self.__dict__.setdefault("_filter_too_broad", []).extend(self._classic.last_filter_too_broad)
             return docs
         finally:
             self._classic.vectorstores = original
@@ -983,10 +991,14 @@ class GraphRAGRetriever(BaseRetriever):
         sources = [source_id for source_id in self.vectorstores if source_id]
         self._failed_sources = []
         self._filter_after: List[str] = []
+        self._filter_documents: Dict[str, int] = {}
+        self._filter_too_broad: List[str] = []
         self.last_outcome = None
         docs = self._search_sources(sources) if sources else []
         self.last_outcome = SearchOutcome.of(sources, self._failed_sources)
         self.last_filter_after = tuple(dict.fromkeys(self._filter_after))
+        self.last_filter_documents = dict(self._filter_documents)
+        self.last_filter_too_broad = tuple(dict.fromkeys(self._filter_too_broad))
         return docs
 
     def _search_sources(self, sources: List[str]) -> List[Dict[str, Any]]:

@@ -5,7 +5,13 @@ import hashlib
 import pytest
 from sqlalchemy import text as sql_text
 
-from docsgpt.retriever.labels import chunk_key, labels_from_metadata
+from docsgpt.retriever.labels import (
+    SCREENED_FIELDS,
+    chunk_key,
+    labels_from_metadata,
+    prompt_fields,
+    screened_values,
+)
 
 
 @pytest.mark.unit
@@ -176,3 +182,104 @@ class TestDocumentLabels:
 
     def test_a_legacy_s3_chunk_shows_its_key_from_source(self):
         assert labels_from_metadata({"source": "s3://bucket/a/b.txt"}, "t", "s")["location"] == "a/b.txt"
+
+
+#: A product manual whose code is only in its folder (the name-search harness's folder-only family).
+FOLDER_ONLY = {"doc_id": "0c6f7d4e-6b1e-5b8e-9a51-6a3e0f1d2c3a", "doc_key": "manuals/TS-1653-D/setup.md",
+               "path": "manuals/TS-1653-D/setup.md", "filename": "setup.md", "title": "setup.md",
+               "source": "manuals/TS-1653-D/setup.md"}
+
+
+@pytest.mark.unit
+class TestDocumentPath:
+    """D54: the document's path in its source reaches the model; nothing that is not one does."""
+
+    @pytest.mark.parametrize("metadata, expected", [
+        # Upload, zip or folder: the original relative path.
+        (FOLDER_ONLY, "manuals/TS-1653-D/setup.md"),
+        # Website, crawler, sitemap: the page's virtual path.
+        ({"path": "guides/setup.md", "file_path": "guides/setup.md", "source": "https://docs.example.com/guides/setup",
+          "url": "https://docs.example.com/guides/setup"}, "guides/setup.md"),
+        # GitHub: the repository path.
+        ({"path": "docs/api/auth.md", "file_path": "docs/api/auth.md",
+          "source": "https://github.com/acme/app/blob/main/docs/api/auth.md"}, "docs/api/auth.md"),
+        # Google Drive, SharePoint, Confluence: where the listing puts it; ``source`` is the download directory.
+        ({"path": "Contracts/2026/q1.pdf", "source": "/tmp/tmpk2/Contracts/2026/q1.pdf"}, "Contracts/2026/q1.pdf"),
+        # Wiki: the page's tree path (an older page chunk's ``source`` keeps the leading slash).
+        ({"path": "guide/levy.md", "file_path": "guide/levy.md", "source": "guide/levy.md"}, "guide/levy.md"),
+        ({"path": "guide/levy.md", "source": "/guide/levy.md"}, "guide/levy.md"),
+        # Linear: the team folder.
+        ({"path": "ENG/Issues/ENG-12.md", "source": "https://linear.app/acme/issue/ENG-12"}, "ENG/Issues/ENG-12.md"),
+        # S3: the object key, never the bucket (left out of the prompt when the location already leads with it).
+        ({"path": "reports/q1.pdf", "key": "reports/q1.pdf", "bucket": "acme-private",
+          "source": "s3://acme-private/reports/q1.pdf"}, "reports/q1.pdf"),
+    ])
+    def test_each_ingest_routes_path(self, metadata, expected):
+        assert labels_from_metadata(metadata, "t", "s")["path"] == expected
+
+    @pytest.mark.parametrize("metadata", [
+        # A legacy chunk, before document identity: no path, and ``source`` or ``file_path`` is never read for one.
+        {"source": "manuals/TS-1653-D/setup.md"},
+        {"file_path": "guides/setup.md", "source": "https://docs.example.com/guides/setup"},
+        {"path": None, "source": "a.md"},
+        {"path": "   "},
+        # A web address is no path.
+        {"path": "https://user:secret@example.com/a.md"},
+        {"path": "s3://acme-private/reports/q1.pdf"},
+        # An upload stamped from its stored location (the worker's temp directory, the old upload folder).
+        {"path": "tmp/tmpab12cd/report.pdf", "source": "/tmp/tmpab12cd/report.pdf"},
+        {"path": "var/folders/x/T/tmpq/Notes.md", "source": "/var/folders/x/T/tmpq/notes.md"},
+        {"path": "C:/Users/worker/AppData/Local/Temp/tmp1/plan.docx",
+         "source": "C:\\Users\\worker\\AppData\\Local\\Temp\\tmp1\\plan.docx"},
+        {"path": "inputs/local/user-1/job/report.pdf", "source": "inputs/local/user-1/job/report.pdf"},
+        {"path": "app/inputs/user-1/job/report.pdf", "source": "/app/inputs/user-1/job/report.pdf"},
+        {"path": "tmp/tmpab12cd/Report Final.pdf", "source": "/tmp/tmpab12cd/report_final.pdf"},
+    ])
+    def test_no_path_unless_it_is_one_in_the_source(self, metadata):
+        assert "path" not in labels_from_metadata(metadata, "t", "s")
+
+    def test_a_path_is_written_with_slashes_and_no_dot_parts(self):
+        assert labels_from_metadata({"path": "/manuals\\TS-1653-D/./setup.md"}, "t", "s")["path"] == (
+            "manuals/TS-1653-D/setup.md"
+        )
+
+
+@pytest.mark.unit
+class TestPromptFieldsPath:
+    """D54: the path follows the title on every passage, unless it adds nothing or the title is withheld."""
+
+    @staticmethod
+    def doc(metadata=FOLDER_ONLY, **extra):
+        return {**labels_from_metadata(metadata, "Torque: 261.92 Nm", "s"), "text": "Torque: 261.92 Nm", **extra}
+
+    def test_the_folder_only_code_reaches_the_model(self):
+        assert prompt_fields(self.doc())[:2] == [("source", "setup.md"), ("path", "manuals/TS-1653-D/setup.md")]
+
+    @pytest.mark.parametrize("metadata", [
+        # A top-level file: the path is its file name.
+        {"path": "setup.md", "filename": "setup.md", "title": "Setup guide"},
+        # A title that is the path.
+        {"path": "guides/setup.md", "filename": "setup.md", "title": "guides/setup.md"},
+        # An S3 key the location already leads with.
+        {"path": "reports/q1.pdf", "key": "reports/q1.pdf", "source": "s3://b/reports/q1.pdf",
+         "loc": {"page_start": 2}},
+        # No path at all.
+        {"title": "Setup guide", "source": "setup.md"},
+    ])
+    def test_a_path_that_adds_nothing_is_left_out(self, metadata):
+        assert "path" not in dict(prompt_fields(self.doc(metadata)))
+
+    def test_a_withheld_title_takes_the_path_with_it(self):
+        assert dict(prompt_fields(self.doc(prompt_withheld=("title",)))).keys().isdisjoint({"source", "path"})
+
+    def test_a_withheld_path_leaves_the_title(self):
+        assert prompt_fields(self.doc(prompt_withheld=("path",)))[:1] == [("source", "setup.md")]
+        assert "path" not in dict(prompt_fields(self.doc(prompt_withheld=("path",))))
+
+    def test_the_path_is_screened_like_the_title(self):
+        assert "path" in SCREENED_FIELDS
+        assert ("path", "manuals/TS-1653-D/setup.md") in list(screened_values(self.doc()))
+
+    def test_a_path_the_prompt_leaves_out_is_not_scored(self):
+        top_level = self.doc({"path": "setup.md", "filename": "setup.md", "title": "Setup guide"})
+        assert "path" not in dict(screened_values(top_level))

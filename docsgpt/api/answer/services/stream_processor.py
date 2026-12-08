@@ -3564,6 +3564,7 @@ class StreamProcessor:
             else None
         )
 
+        search_outcome = getattr(self, "search_outcome", None)
         agent_kwargs = {
             "endpoint": "stream",
             "llm_name": provider or settings.LLM_PROVIDER,
@@ -3585,8 +3586,11 @@ class StreamProcessor:
             "prompt_cites_sources": (
                 False if override_used else prompt_requests_citations(raw_prompt)
             ),
-            "sources_were_searched": self._has_active_docs(),
-            "search_outcome": getattr(self, "search_outcome", None),
+            # Whether a pre-fetch searched a source, not whether sources are
+            # attached: an agent that searches on demand had no search yet, and
+            # "searched, nothing found" kept it from calling its search tool.
+            "sources_were_searched": bool(search_outcome and search_outcome.searched),
+            "search_outcome": search_outcome,
             "decoded_token": self.decoded_token,
             "attachments": self.attachments,
             "json_schema": self.agent_config.get("json_schema"),

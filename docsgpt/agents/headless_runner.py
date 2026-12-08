@@ -567,7 +567,9 @@ def _run_agent_headless(
         "prompt_template": raw_prompt,
         "prompt_embeds_documents": prompt_embeds_documents(raw_prompt),
         "prompt_cites_sources": prompt_requests_citations(raw_prompt),
-        "sources_were_searched": bool(source_active),
+        # Whether the pre-fetch searched a source, not whether sources are
+        # attached: an agent that searches on demand had no search yet.
+        "sources_were_searched": bool(search_outcome and search_outcome.searched),
         "search_outcome": search_outcome,
         "decoded_token": decoded_token,
         "attachments": [],

@@ -654,6 +654,14 @@ class TestAttribution:
             # A failed prefetch caches nothing, so the per-source lookup still runs.
             assert cache.for_source("s1") == {"source_name": "test-1"}
 
+    def test_client_sources_leave_out_the_path_the_model_sees(self):
+        # D54: the document's path is shown to the model; what leaves the server is unchanged.
+        from docsgpt.connectors.attribution import client_sources
+
+        docs = [{"text": "T", "title": "setup.md", "filename": "setup.md", "path": "manuals/TS-1653-D/setup.md"}]
+        assert client_sources(docs) == [{"text": "T", "title": "setup.md", "filename": "setup.md"}]
+        assert docs[0]["path"] == "manuals/TS-1653-D/setup.md"
+
     def test_client_sources_leave_out_the_knowledge_name(self):
         from docsgpt.connectors.attribution import client_sources
 

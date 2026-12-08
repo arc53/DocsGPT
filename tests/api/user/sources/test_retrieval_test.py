@@ -233,7 +233,8 @@ class TestSourceSearchRetrieval:
             {"text": "The whole parent window.", "matched_text": "The child.", "title": "API / Authentication",
              "filename": "auth.md", "source": "docs/auth.md", "source_id": str(src["id"]), "doc_id": doc_id,
              "chunk_key": "a" * 32, "url": "https://docs.example.com/auth", "date": "2026-03-04",
-             "author": "Jane Roe", "location": "p. 3", "source_name": "Docs", "prompt_withheld": ("author",)},
+             "author": "Jane Roe", "location": "p. 3", "source_name": "Docs", "prompt_withheld": ("author",),
+             "path": "docs/auth.md"},
             {"text": "Plain chunk.", "title": "Untitled", "filename": "Untitled", "chunk_key": "b" * 32},
         ]
         with _patch_db(pg_conn), patch("docsgpt.api.user.sources.retrieval_test.Dispatcher", return_value=fake):
@@ -248,6 +249,22 @@ class TestSourceSearchRetrieval:
         assert first["parent_expanded"] is True and first["matched_text"] == "The child."
         assert (second["doc_id"], second["parent_expanded"], second["metadata"]) == (None, False, {"title": "Untitled"})
         assert "prompt_withheld" not in first and "source_name" not in first
+        # The path the model sees (D54) is prompt-only: the test returns what it always did.
+        assert "path" not in first and "path" not in first["metadata"]
+
+    def test_a_chunk_of_a_document_the_question_names_says_so(self, app, pg_conn):
+        # D48: the automatic name lookup marks the hits of the documents a question names by a code.
+        user = "u-name-match"
+        src = _seed_source(pg_conn, user=user)
+        fake = MagicMock()
+        fake.search.return_value = [
+            {"text": "Mount the bracket.", "title": "X1241241 Manual", "name_match": True},
+            {"text": "Mount the panel.", "title": "X1241242 Manual"},
+        ]
+        with _patch_db(pg_conn), patch("docsgpt.api.user.sources.retrieval_test.Dispatcher", return_value=fake):
+            response = _post(app, str(src["id"]), {"query": "How do I set up X1241241?"}, user=user)
+
+        assert [chunk["name_match"] for chunk in response.json["chunks"]] == [True, False]
 
     def test_a_document_filter_is_tried_and_reported(self, app, pg_conn):
         user = "u-filter"
@@ -263,8 +280,95 @@ class TestSourceSearchRetrieval:
         assert response.status_code == 200
         assert (seen[0].path_prefix, str(seen[0].date_from)) == ("docs/", "2026-01-01")
         assert response.json["filter"] == {
-            "doc_ids": [], "path_prefix": "docs/", "date_from": "2026-01-01", "date_to": None, "applied": "after_search",
+            "doc_ids": [], "path_prefix": "docs/", "date_from": "2026-01-01", "date_to": None,
+            "name_contains": None, "matched_documents": None, "applied": "after_search",
         }
+
+    def test_a_name_filter_is_passed_on_and_reports_the_documents_it_matched(self, app, pg_conn):
+        user = "u-name-filter"
+        src = _seed_source(pg_conn, user=user)
+        fake = MagicMock()
+        seen = []
+        fake.search.side_effect = lambda q: seen.append(fake.document_filter) or []
+        fake.last_filter_after = ()
+        fake.last_filter_documents = {str(src["id"]): 3}
+        fake.last_filter_too_broad = ()
+        body = {"query": "how do I set it up", "filter": {"name_contains": "  X-1241241 "}}
+        with _patch_db(pg_conn), patch("docsgpt.api.user.sources.retrieval_test.Dispatcher", return_value=fake):
+            response = _post(app, str(src["id"]), body, user=user)
+
+        assert response.status_code == 200
+        assert seen[0].name_contains == "X-1241241"
+        assert response.json["filter"] == {
+            "doc_ids": [], "path_prefix": None, "date_from": None, "date_to": None,
+            "name_contains": "X-1241241", "matched_documents": 3, "applied": "in_search",
+        }
+
+    def test_a_name_no_document_has_reports_zero(self, app, pg_conn):
+        user = "u-name-none"
+        src = _seed_source(pg_conn, user=user)
+        fake = MagicMock()
+        fake.search.return_value = []
+        fake.last_filter_after = ()
+        fake.last_filter_documents = {str(src["id"]): 0}
+        fake.last_filter_too_broad = ()
+        body = {"query": "q", "filter": {"name_contains": "Z9999"}}
+        with _patch_db(pg_conn), patch("docsgpt.api.user.sources.retrieval_test.Dispatcher", return_value=fake):
+            response = _post(app, str(src["id"]), body, user=user)
+
+        assert response.status_code == 200
+        assert response.json["filter"]["matched_documents"] == 0
+
+    @pytest.mark.parametrize("documents", [{}, {"another-source": 4}, None, {"SRC": "3"}])
+    def test_matched_documents_is_null_when_not_known(self, app, pg_conn, documents):
+        user = "u-name-unknown"
+        src = _seed_source(pg_conn, user=user)
+        fake = MagicMock()
+        fake.search.return_value = []
+        fake.last_filter_after = (str(src["id"]),)
+        if documents is not None:
+            # A MagicMock attribute (``None`` here) stands for a retriever that reports nothing.
+            fake.last_filter_documents = {str(src["id"]) if k == "SRC" else k: v for k, v in documents.items()}
+        body = {"query": "q", "filter": {"name_contains": "X1241241"}}
+        with _patch_db(pg_conn), patch("docsgpt.api.user.sources.retrieval_test.Dispatcher", return_value=fake):
+            response = _post(app, str(src["id"]), body, user=user)
+
+        assert response.status_code == 200
+        assert response.json["filter"]["matched_documents"] is None
+        assert response.json["filter"]["applied"] == "after_search"
+
+    def test_a_name_that_matches_too_many_documents_is_400(self, app, pg_conn):
+        from docsgpt.retriever.filters import MAX_NAME_DOCUMENTS
+
+        user = "u-name-broad"
+        src = _seed_source(pg_conn, user=user)
+        fake = MagicMock()
+        fake.search.return_value = []
+        fake.last_filter_after = ()
+        fake.last_filter_documents = {}
+        fake.last_filter_too_broad = (str(src["id"]),)
+        body = {"query": "q", "filter": {"name_contains": "manual"}}
+        with _patch_db(pg_conn), patch("docsgpt.api.user.sources.retrieval_test.Dispatcher", return_value=fake):
+            response = _post(app, str(src["id"]), body, user=user)
+
+        assert response.status_code == 400
+        assert response.json == {
+            "success": False,
+            "message": (
+                f"More than {MAX_NAME_DOCUMENTS} documents have 'manual' in their title, file name or path. "
+                "Give more of the name."
+            ),
+        }
+
+    @pytest.mark.parametrize("name", ["- _ .", "x" * 201, "a b c d e f g h i", 1241241])
+    def test_an_invalid_name_is_400(self, app, pg_conn, name):
+        src = _seed_source(pg_conn, user="u-name-bad")
+        body = {"query": "q", "filter": {"name_contains": name}}
+        with _patch_db(pg_conn), patch("docsgpt.api.user.sources.retrieval_test.Dispatcher") as dispatcher:
+            response = _post(app, str(src["id"]), body, user="u-name-bad")
+        assert response.status_code == 400
+        assert response.json["message"].startswith("Invalid filter: name_contains")
+        dispatcher.assert_not_called()
 
     @pytest.mark.parametrize("filt", [{"doc_ids": ["x"]}, {"date_to": "soon"}, "docs/", {"path": "docs/"}])
     def test_a_malformed_filter_is_400(self, app, pg_conn, filt):

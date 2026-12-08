@@ -738,6 +738,9 @@ Index(
     func.md5(source_documents_table.c.doc_key),
     unique=True,
 )
+# Migration 0074 also adds source_documents_name_trgm_idx, a pg_trgm GIN index over the name text that the
+# name search matches (docsgpt.retriever.filters.name_text_sql). It is left out here: it exists only where
+# the database has pg_trgm.
 
 # Identity row, one per logical artifact. The stable ``id`` is the handle passed
 # around (chat/workflow state/message bodies carry only this reference, never

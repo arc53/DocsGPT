@@ -2,9 +2,10 @@
 
 A retrieved chunk reaches the model, the citation and the retrieval test
 through the labels made here, so every path shows the same title and the same
-allowlisted facts (D27): the document's title, its origin date, its author and
-where in it the chunk sits. Its link is added by the source's attribution
-(``connectors.attribution``), only while the source shows links.
+allowlisted facts (D27): the document's title, its path in its source (D54),
+its origin date, its author and where in it the chunk sits. Its link is added
+by the source's attribution (``connectors.attribution``), only while the
+source shows links.
 """
 
 from __future__ import annotations
@@ -12,9 +13,12 @@ from __future__ import annotations
 import email.utils
 import math
 import os
+import re
 import uuid
 from datetime import date, datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+from docsgpt.storage.db.document_identity import normalize_relative_path
 
 #: The title of a chunk whose document has neither a title nor a file name.
 UNTITLED = "Untitled"
@@ -61,9 +65,11 @@ def labels_from_metadata(
     stamped before document identity) and ``chunk_key`` (see :func:`chunk_key`).
     The allowlisted facts the model and the citation see (D27) follow when the
     chunk knows them: ``date`` (origin date, ``YYYY-MM-DD``), ``author`` and
-    ``location`` (``p. 3``, ``§ Setup › Install``, ``12:04–12:51``). Retrieval
-    drops the raw metadata after this point, so anything a citation needs has
-    to be handed on here.
+    ``location`` (``p. 3``, ``§ Setup › Install``, ``12:04–12:51``). So does
+    ``path``, the document's path in its source (:func:`document_path`), which
+    only the model sees (D54; ``connectors.attribution.PROMPT_ONLY_KEYS``).
+    Retrieval drops the raw metadata after this point, so anything a citation
+    or the prompt needs has to be handed on here.
 
     Args:
         metadata: The stored chunk's metadata.
@@ -72,7 +78,7 @@ def labels_from_metadata(
 
     Returns:
         dict: ``title``, ``source``, ``filename``, ``source_id``, ``chunk_key``,
-        and ``doc_id``, ``date``, ``author``, ``location`` when known.
+        and ``doc_id``, ``path``, ``date``, ``author``, ``location`` when known.
     """
     metadata = metadata if isinstance(metadata, dict) else {}
 
@@ -91,6 +97,7 @@ def labels_from_metadata(
     if doc_id:
         labels["doc_id"] = doc_id
     for key, value in (
+        ("path", document_path(metadata)),
         ("date", origin_date(metadata)),
         ("author", author_of(metadata)),
         ("location", location_of(metadata)),
@@ -119,6 +126,76 @@ def document_id_of(metadata: Dict[str, Any]) -> Optional[str]:
         return str(uuid.UUID(value.strip()))
     except ValueError:
         return None
+
+
+#: Where an upload's chunks used to say their file was stored: the upload
+#: folder (and the indexes beside it) of the oldest installs, relative to the app.
+_STORAGE_ROOTS = ("inputs", "indexes", "application")
+
+#: The first folder of an absolute path that is a machine's, not a source's: a
+#: worker's temp directory (``/tmp``, macOS ``/var/folders``) or an install's
+#: data directory. A wiki's older chunks name a page ``/guide/setup.md``, which
+#: is no machine path, so an absolute path alone is not enough.
+_SYSTEM_ROOTS = frozenset({
+    "app", "data", "home", "mnt", "opt", "private", "root", "srv", "temp", "tmp", "users", "usr", "var", "volumes",
+})
+
+#: A Windows path that starts with its drive (``C:`` and a slash or backslash).
+_DRIVE = re.compile(r"^[A-Za-z]:[\\/]")
+
+
+def _stored_folder(source: Any) -> str:
+    """The folder ``source`` names, when it is where a worker stored the file rather than a path in the source.
+
+    A path on a drive, under a machine's folder (:data:`_SYSTEM_ROOTS`), or
+    under the old upload folder (:data:`_STORAGE_ROOTS`) is a storage
+    location. Any other path is the file's place in its source, and an
+    address or ``s3://`` key is no folder.
+
+    Args:
+        source: A chunk's ``source``.
+
+    Returns:
+        str: The folder, normalised as :func:`normalize_relative_path` does; ``""`` otherwise.
+    """
+    if not isinstance(source, str) or "://" in source:
+        return ""
+    raw = source.strip()
+    stored = normalize_relative_path(raw)
+    first = stored.split("/", 1)[0]
+    absolute = raw.startswith(("/", "\\"))
+    if not (_DRIVE.match(raw) or (absolute and first.lower() in _SYSTEM_ROOTS) or first in _STORAGE_ROOTS):
+        return ""
+    return stored.rpartition("/")[0]
+
+
+def document_path(metadata: Dict[str, Any]) -> Optional[str]:
+    """The document's path in its source, for the prompt (D54); ``None`` when the chunk has no such path.
+
+    Read only from the identity the document contract stamps (``path``, the
+    path its catalog row holds): an upload's original relative path, a web
+    page's virtual path, a repository path, a connector's listing path, an S3
+    key (never with its bucket), a wiki page's tree path. A web address is no
+    path, and neither is a path stamped from where an old upload was stored (a
+    worker's temp directory, the upload folder with its user and job ids):
+    those are left out. A legacy chunk, stamped before identity, has none.
+
+    Args:
+        metadata: The chunk's metadata.
+
+    Returns:
+        str | None: The path on one line, with ``/`` separators and no ``.``/``..`` parts.
+    """
+    value = metadata.get("path") if isinstance(metadata, dict) else None
+    if not isinstance(value, str) or "://" in value:
+        return None
+    path = _clean(normalize_relative_path(value))
+    if not path:
+        return None
+    stored = _stored_folder(metadata.get("source"))
+    if stored and (path == stored or path.startswith(stored + "/")):
+        return None
+    return path
 
 
 def _clean(value: Any) -> str:
@@ -374,11 +451,13 @@ def normalize_source_id(source_id: Any) -> str:
 
 #: What the model is told about each retrieved chunk besides its text and
 #: knowledge (D27), in order: ``(document key, prompt name)``. ``title`` is
-#: rendered as ``<source>`` (the name a model cites by); ``url`` is on a
-#: document only while its source shows links. Nothing else of a chunk's
-#: metadata reaches a prompt.
+#: rendered as ``<source>`` (the name a model cites by); ``path`` is the
+#: document's path in its source (D54), shown when it says more than the title
+#: and file name; ``url`` is on a document only while its source shows links.
+#: Nothing else of a chunk's metadata reaches a prompt.
 PROMPT_FIELDS: Tuple[Tuple[str, str], ...] = (
     ("title", "source"),
+    ("path", "path"),
     ("url", "url"),
     ("date", "date"),
     ("author", "author"),
@@ -386,10 +465,10 @@ PROMPT_FIELDS: Tuple[Tuple[str, str], ...] = (
 )
 
 #: The upstream-written fields the injection screen scores, as it scores chunk
-#: text: a page's ``<meta>`` or a post's author sets them, not the owner, and a
-#: location's ancestor headings, sheet name or object key are not in the
-#: chunk's own text.
-SCREENED_FIELDS = ("title", "author", "location")
+#: text: a page's ``<meta>`` or a post's author sets them, not the owner, a
+#: folder or file name is the uploader's or upstream's, and a location's
+#: ancestor headings, sheet name or object key are not in the chunk's own text.
+SCREENED_FIELDS = ("title", "path", "author", "location")
 
 #: Prompt-only key listing the fields a retrieval control withheld from the
 #: prompt (the client keeps them; ``client_sources`` drops this key).
@@ -399,12 +478,33 @@ WITHHELD_FIELDS_KEY = "prompt_withheld"
 _PROMPT_FIELD_MAX = 300
 
 
+def _prompt_path(doc: Dict[str, Any]) -> str:
+    """The document's path as the prompt would show it, or ``""`` when it adds nothing to the other fields.
+
+    A path that is the title or the file name (a file at the top of its
+    source) says nothing new, and neither does an S3 key the location already
+    leads with. Whether a field is withheld plays no part, so the path the
+    screen scores (:func:`screened_values`) is the one the prompt can show.
+    """
+    path = _clean(doc.get("path"))
+    if not path or "://" in path:
+        return ""
+    location = _clean(doc.get("location"))
+    if path in (_clean(doc.get("title")), _clean(doc.get("filename"))) or (
+        location == path or location.startswith(path + ", ")
+    ):
+        return ""
+    return path
+
+
 def prompt_fields(doc: Dict[str, Any]) -> List[Tuple[str, str]]:
     """The allowlisted facts of a retrieved document the model sees, as ``(name, one-line value)`` pairs.
 
     The same list on the pre-fetch path (``format_docs_for_prompt``) and the
-    search tool (D27). The title falls back to the file name; a field a
-    retrieval control withheld (:data:`WITHHELD_FIELDS_KEY`) is left out, as
+    search tool (D27). The title falls back to the file name. The path (D54)
+    is shown when it adds something (:func:`_prompt_path`) and never without
+    the title: it names the file, so a withheld title takes it along. A field
+    a retrieval control withheld (:data:`WITHHELD_FIELDS_KEY`) is left out, as
     is anything not on :data:`PROMPT_FIELDS`. Values are not quoted here:
     each renderer escapes them for its format.
 
@@ -417,9 +517,14 @@ def prompt_fields(doc: Dict[str, Any]) -> List[Tuple[str, str]]:
     withheld = set(doc.get(WITHHELD_FIELDS_KEY) or ())
     fields: List[Tuple[str, str]] = []
     for key, name in PROMPT_FIELDS:
-        if key in withheld:
+        if key in withheld or (key == "path" and "title" in withheld):
             continue
-        value = (doc.get("title") or doc.get("filename")) if key == "title" else doc.get(key)
+        if key == "title":
+            value = doc.get("title") or doc.get("filename")
+        elif key == "path":
+            value = _prompt_path(doc)
+        else:
+            value = doc.get(key)
         value = _clean(value)[:_PROMPT_FIELD_MAX]
         if value:
             fields.append((name, value))
@@ -430,7 +535,8 @@ def title_withheld(doc: Dict[str, Any]) -> bool:
     """Whether a retrieval control withheld the document's title from the prompt (:data:`WITHHELD_FIELDS_KEY`).
 
     The ``filename`` label repeats the title when the chunk names no file, so
-    a renderer that falls back to it must check this first.
+    a renderer that falls back to it must check this first; the ``path``
+    names the file too, and :func:`prompt_fields` leaves it out with the title.
 
     Args:
         doc: A retrieved document.
@@ -460,6 +566,9 @@ def prompt_title(doc: Dict[str, Any]) -> str:
 def screened_values(doc: Dict[str, Any]) -> Iterable[Tuple[str, str]]:
     """``(field, one-line value)`` for each of :data:`SCREENED_FIELDS` the document carries.
 
+    The path is scored only when the prompt would show it (:func:`_prompt_path`):
+    one that is the title or the file name adds no text to score.
+
     Args:
         doc: A retrieved document.
 
@@ -467,6 +576,6 @@ def screened_values(doc: Dict[str, Any]) -> Iterable[Tuple[str, str]]:
         The fields to score.
     """
     for key in SCREENED_FIELDS:
-        value = _clean(doc.get(key))
+        value = _prompt_path(doc) if key == "path" else _clean(doc.get(key))
         if value:
             yield key, value

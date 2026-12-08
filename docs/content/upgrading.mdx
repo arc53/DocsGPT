@@ -435,13 +435,49 @@ once as well, under either parser engine, because the cache's key covers the par
 falls back to, and both Excel parsers are marked as changed. Images, audio and other documents keep their
 stored parses.
 
-#### The search tool's path filter matches from the start of the path
+#### The search tool's path filter is now a name filter
 
-The search tool's `path_filter` parameter is now `path_prefix`; the old name is still accepted. It used
-to keep a result whose address, file name or title contained the value anywhere. It now searches only
-the files whose path in the source starts with it, and a trailing `/` names a folder. A prompt that
-tells an agent to pass a file name, or the name of a folder below the top level, gets no results: give
-the path from the top of the source's file tree, which the tool's `list_files` action shows.
+The search tool's `path_filter` parameter is now `name_contains`; the old name is still accepted and
+means the same. It used to keep the results of a search whose address, file name or title contained the
+value. It now keeps the documents whose title, file name or path contains it, and searches inside those
+documents, so their best passages come back rather than whatever of a wider search they held. The
+value is read as words that must all be found, in any order, with case and the separators space, `-`,
+`_`, `.`, `/` and `\` ignored, so `X-1241241` finds `X1241241.pdf`. A name that more than 200 documents
+of a source match leaves that source unsearched, and the tool asks for more of the name. See
+[Finding a document by its name](/Sources/Per-source-configuration#finding-a-document-by-its-name).
+
+To search only the files under a folder, use the new `path_prefix`: the path from the top of the
+source's file tree, which the tool's `list_files` action shows, with a trailing `/` for a folder. When
+`path_filter` and `path_prefix` are both sent, both apply.
+
+#### The name search gets an index, which needs `pg_trgm`
+
+Migration `0074_name_trigram_index` enables the `pg_trgm` extension and adds the index
+`source_documents_name_trgm_idx` on the document list, so a name filter or the automatic name lookup finds
+its documents in a few milliseconds instead of reading every document of the source (about 165 ms per word
+on a source of 100,000 documents). The build does not block writes and takes about a second per 100,000
+documents. `pg_trgm` ships with PostgreSQL's contrib package, which the official images, `arc53/docsgpt-postgres`
+and the managed services include, and since PostgreSQL 13 a role with `CREATE` on the database may enable it,
+as the first migration needed for `pgcrypto` and `citext`.
+
+Where the extension can't be enabled (the role may not, or the server lacks contrib), the upgrade still
+succeeds without the index and logs a warning naming it. Finding a document by name gives the same answers,
+only slower on a large source. To add the index later, connect to the DocsGPT database as a superuser and
+run these two statements, one at a time:
+
+```sql
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+CREATE INDEX CONCURRENTLY IF NOT EXISTS source_documents_name_trgm_idx ON source_documents USING gin ((translate(lower(coalesce(title, '') || chr(10) || coalesce(filename, '') || chr(10) || coalesce(path, '')), E' -_./\\', '')) gin_trgm_ops);
+```
+
+The index must be written exactly like this, or searches don't use it.
+
+#### The model sees each passage's document path
+
+Retrieved passages now carry their document's path in its source (`<path>` in the documents sent with the
+question, `path:` in search-tool results), so a code that is only in a folder name reaches the model. It
+costs about 15 tokens per passage and is left out when it is only the title or the file name. Nothing the
+API or the chat returns changes.
 
 ### Upgrading to 1.2.0
 

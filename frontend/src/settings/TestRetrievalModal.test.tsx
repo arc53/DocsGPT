@@ -7,6 +7,7 @@ import en from '../locale/en.json';
 import {
   CandidateComparison,
   RelevanceScore,
+  RetrievedChunkCard,
   ScoreBadge,
   relevanceRunText,
   type RetrievalCandidate,
@@ -143,5 +144,19 @@ describe('relevance in the retrieval test', () => {
     expect(html).toContain('Not kept');
     expect(html).toContain('91%');
     expect(html).toContain('—');
+  });
+});
+
+describe('a chunk the name lookup found', () => {
+  it('says it was matched by name, and only then', () => {
+    expect(
+      inI18n(<RetrievedChunkCard chunk={chunk({ name_match: true })} />),
+    ).toContain('Matched by name');
+    expect(
+      inI18n(<RetrievedChunkCard chunk={chunk({ name_match: false })} />),
+    ).not.toContain('Matched by name');
+    expect(inI18n(<RetrievedChunkCard chunk={chunk({})} />)).not.toContain(
+      'Matched by name',
+    );
   });
 });

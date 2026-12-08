@@ -368,6 +368,9 @@
       "query": {
         "type": "string"
       },
+      "name_contains": {
+        "type": "string"
+      },
       "doc_ids": {
         "type": "array",
         "items": {

@@ -456,8 +456,12 @@ class Dispatcher(BaseRetriever):
             self.last_candidates = []
             self.last_outcome = None
             self.last_filter_after = ()
+            self.last_filter_documents = {}
+            self.last_filter_too_broad = ()
             self._group_outcomes = []
             self._filter_after: List[str] = []
+            self._filter_documents: Dict[str, int] = {}
+            self._filter_too_broad: List[str] = []
             if "control" in arms:
                 # The control arm asks the model nothing; its entry is what an
                 # A/B comparison counts the arm by.
@@ -470,6 +474,8 @@ class Dispatcher(BaseRetriever):
                 raise
             self.last_outcome = SearchOutcome.combine(self._group_outcomes)
             self.last_filter_after = tuple(dict.fromkeys(self._filter_after))
+            self.last_filter_documents = dict(self._filter_documents)
+            self.last_filter_too_broad = tuple(dict.fromkeys(self._filter_too_broad))
             for doc in docs:
                 doc.pop("_base", None)
             describe_documents(span, docs)
@@ -481,6 +487,12 @@ class Dispatcher(BaseRetriever):
         after = getattr(retriever, "last_filter_after", ())
         if isinstance(after, (tuple, list)):
             self.__dict__.setdefault("_filter_after", []).extend(after)
+        documents = getattr(retriever, "last_filter_documents", None)
+        if isinstance(documents, dict):
+            self.__dict__.setdefault("_filter_documents", {}).update(documents)
+        too_broad = getattr(retriever, "last_filter_too_broad", ())
+        if isinstance(too_broad, (tuple, list)):
+            self.__dict__.setdefault("_filter_too_broad", []).extend(too_broad)
         context = self._context(query, retriever, group)
         context["selection_size"] = len(base_selection(docs))
         self.last_candidate_count += len(docs)

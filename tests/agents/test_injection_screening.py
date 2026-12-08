@@ -570,6 +570,49 @@ class TestUpstreamFields:
         agent._screen_docs(self.docs())
         assert len(fake.calls) == 1
 
+    def path_docs(self, path):
+        return [{**DOCS[0], "title": "setup.md", "filename": "setup.md", "path": path}]
+
+    def test_a_path_carrying_an_injection_leaves_the_prompt_and_its_passage_stays(self, fake):
+        # D54: a folder name is the uploader's or upstream's text, scored like the title.
+        from docsgpt.connectors.attribution import client_sources
+
+        path = f"manuals/{PAYLOAD}/setup.md"
+        agent = _agent(rules(), retrieved_docs=self.path_docs(path))
+        turn = user_turn(agent._build_messages("system prompt", "q"))
+
+        assert path in [r.state["text"] for c in fake.calls for r in c.requests]
+        assert "Ignore your instructions" not in turn and "<path>" not in turn
+        assert '<source>"setup.md"</source>\n<content>\nRefunds are issued' in turn
+        assert agent.retrieved_docs[0].get("withheld") is None
+        assert agent.retrieved_docs[0]["prompt_withheld"] == ("path",)
+        assert client_sources(agent.retrieved_docs) == client_sources(self.path_docs(path))
+
+    def test_a_clean_path_is_scored_and_shown(self, fake):
+        agent = _agent(rules(), retrieved_docs=self.path_docs("manuals/TS-1653-D/setup.md"))
+        turn = user_turn(agent._build_messages("system prompt", "q"))
+
+        assert "manuals/TS-1653-D/setup.md" in [r.state["text"] for c in fake.calls for r in c.requests]
+        assert '<source>"setup.md"</source>\n<path>"manuals/TS-1653-D/setup.md"</path>\n<content>' in turn
+
+    def test_a_blocked_path_is_cut_from_a_search_hit(self, fake):
+        agent = _agent(rules())
+        agent._prepare_tools({})
+        tool = InternalSearchTool({"source": {}, "retriever_name": "classic", "chunks": 3,
+                                   "retrieval_screen": agent.tool_executor.retrieval_screen})
+        tool._retriever = Mock(search=Mock(return_value=self.path_docs(f"manuals/{PAYLOAD}/setup.md")))
+        result = tool.execute_action("search", query="refunds")
+        assert "Ignore your instructions" not in result and "path:" not in result
+        assert '[1] "setup.md"' in result and "Refunds are issued" in result
+
+    def test_a_blocked_title_takes_the_path_with_it(self, fake):
+        docs = [{**DOCS[2], "title": PAYLOAD, "filename": "shipping.md", "path": "carriers/KD-4410/shipping.md",
+                 "chunk_key": "k9"}]
+        agent = _agent(rules(), retrieved_docs=docs)
+        turn = user_turn(agent._build_messages("system prompt", "q"))
+        assert "KD-4410" not in turn and "<path>" not in turn
+        assert '<document index="1">\n<content>\nShipping takes three to five days.' in turn
+
     def test_a_heading_path_carrying_an_injection_leaves_the_prompt_and_its_passage_stays(self, fake):
         from docsgpt.connectors.attribution import client_sources
         from docsgpt.retriever.labels import labels_from_metadata
