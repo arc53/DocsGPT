@@ -538,7 +538,22 @@ class SemanticChunker(_BaseStrategyChunker):
             vectors.extend(batch_vectors)
         return vectors
 
-    def _chunk_text(self, text: str) -> List[str]:
+    def _chunk_text(self, text: str) -> List[Tuple[Optional[Tuple[int, int]], str]]:
+        """Cut ``text`` at its topic shifts.
+
+        Sentences, their groups and the token pieces of a group are all cuts
+        of the text, so each chunk's range is where the one before it ended.
+
+        Args:
+            text: The document's text.
+
+        Returns:
+            ``(range, text)`` per chunk that is not blank; no range when the
+            chunks do not join back into ``text`` (never expected).
+
+        Raises:
+            ValueError: Too few sentences, or embeddings unfit to compare.
+        """
         sentences = self._split_sentences(text)
         if len(sentences) < 2:
             raise ValueError("too few sentences for semantic chunking")
@@ -547,14 +562,22 @@ class SemanticChunker(_BaseStrategyChunker):
         sentences = self._embedding_inputs(sentences)
         embeddings = self._embed_in_batches(get_embeddings(), sentences)
         breakpoints = self._breakpoints(embeddings)
-        groups = self._group(sentences, breakpoints)
-        return [g for g in self._enforce_tokens(groups) if g.strip()]
+        groups = self._enforce_tokens(self._group(sentences, breakpoints))
+        exact = "".join(groups) == text
+        chunks: List[Tuple[Optional[Tuple[int, int]], str]] = []
+        start = 0
+        for group in groups:
+            end = start + len(group)
+            if group.strip():
+                chunks.append(((start, end) if exact else None, group))
+            start = end
+        return chunks
 
     def _split(self, documents: List[Document]) -> List[Document]:
         processed: List[Document] = []
         for doc in documents:
             try:
-                texts = self._chunk_text(doc.text)
+                chunks = self._chunk_text(doc.text)
             except Exception as exc:
                 logger.warning(
                     "Semantic chunking failed (%s); falling back to recursive.",
@@ -562,8 +585,8 @@ class SemanticChunker(_BaseStrategyChunker):
                 )
                 processed.extend(self._fallback([doc]))
                 continue
-            for idx, text in enumerate(texts):
-                processed.append(self._emit(doc, idx, text))
+            for idx, (span, text) in enumerate(chunks):
+                processed.append(self._emit(doc, idx, text, span))
         return processed
 
 

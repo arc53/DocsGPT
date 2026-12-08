@@ -171,6 +171,17 @@ class TestPositions:
             assert len(set(chunk.text for chunk in chunks)) == 1
             assert ranges == [(start, start + 30) for start in range(0, len(text), 30)]
 
+    def test_semantic_chunks_of_a_repeated_passage_keep_their_own_ranges_with_an_overlap_set(self):
+        # The semantic chunker never overlaps its chunks, whatever ``chunk_overlap`` says.
+        text = "Same words here. " * 8
+        chunker = _chars(SemanticChunker(max_tokens=34, min_tokens=0, chunk_overlap=5))
+        with patch("docsgpt.vectorstore.base.get_embeddings", return_value=_SentenceEmbeddings()):
+            chunks = chunker.chunk([Document(text=text, extra_info={"source": "x"})])
+
+        ranges = [(chunk.extra_info["char_start"], chunk.extra_info["char_end"]) for chunk in chunks]
+        assert len(set(chunk.text for chunk in chunks)) == 1
+        assert ranges == [(start, start + 34) for start in range(0, len(text), 34)]
+
     def test_children_of_one_parent_window_share_its_id(self):
         chunker = _chars(ParentChildChunker(max_tokens=20, min_tokens=5))
         chunks = chunker.chunk([Document(text=_text(40), extra_info={"source": "x", "doc_id": "D"})])
@@ -445,14 +456,17 @@ class TestStrategyRanges:
         assert _digest(values) == _UNCHANGED[f"{name}:{counter_name}"]
 
     @pytest.mark.parametrize("counter_name", ["chars", "chars-no-space", "cl100k"])
-    @pytest.mark.parametrize("name", ["markdown/0", "markdown/10"])
+    @pytest.mark.parametrize("name", ["markdown/0", "markdown/10", "semantic/0", "semantic/10"])
     def test_every_chunk_has_its_exact_range_and_a_location(self, name, counter_name):
         for text, chunks in _chunk_all(name, counter_name):
+            if name.startswith("semantic") and len(SemanticChunker()._split_sentences(text)) < 2:
+                continue  # Cut by the recursive fallback (the stub embeddings never fail).
             ranges = []
             for chunk in chunks:
                 meta = chunk.extra_info
                 assert text[meta["char_start"]:meta["char_end"]] == chunk.text
                 assert meta["loc"]["page_start"] == meta["char_start"] // 100 + 1
                 ranges.append((meta["char_start"], meta["char_end"]))
-            # These chunkers never overlap: each chunk starts at or after the end of the one before it.
+            # These chunkers never overlap, whatever the overlap setting: each chunk starts at or
+            # after the end of the one before it.
             assert all(previous[1] <= current[0] for previous, current in zip(ranges, ranges[1:]))
