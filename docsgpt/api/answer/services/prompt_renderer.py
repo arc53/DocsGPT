@@ -1,5 +1,5 @@
 import logging
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from docsgpt.retriever.base import quote_source_name
 from docsgpt.retriever.graph_relations import GRAPH_RELATIONS_KEY, format_graph_relations
@@ -84,21 +84,69 @@ def format_docs_for_prompt(docs: Optional[list]) -> Optional[str]:
     """
     if not docs:
         return None
-    parts = []
-    for i, doc in enumerate(docs, start=1):
-        lines = [f'<document index="{i}">']
-        knowledge = quote_source_name(doc.get("source_name"))
-        if knowledge:
-            lines.append(f"<knowledge>{knowledge}</knowledge>")
-        for name, value in prompt_fields(doc):
-            lines.append(f"<{name}>{quote_source_name(value)}</{name}>")
-        lines.append(f"<content>\n{doc.get('text', '')}\n</content>")
-        relations = format_graph_relations(doc.get(GRAPH_RELATIONS_KEY))
-        if relations:
-            lines.append(f"<relations>\n{relations}\n</relations>")
-        lines.append("</document>")
-        parts.append("\n".join(lines))
-    return "\n\n".join(parts)
+    return _DOCUMENT_SEPARATOR.join(
+        "\n".join(_document_parts(i, doc)) for i, doc in enumerate(docs, start=1)
+    )
+
+
+_DOCUMENT_SEPARATOR = "\n\n"
+
+
+def _document_parts(index: int, doc: Dict[str, Any]) -> Tuple[str, str]:
+    """One document's block in ``format_docs_for_prompt``, split before ``<content>``, without the line break there.
+
+    Args:
+        index: The document's 1-based position.
+        doc: The retrieved document.
+
+    Returns:
+        tuple: ``(head, body)``: the ``<document>`` tag and the labels, then
+        the content, the relations and the closing tag.
+    """
+    head = [f'<document index="{index}">']
+    knowledge = quote_source_name(doc.get("source_name"))
+    if knowledge:
+        head.append(f"<knowledge>{knowledge}</knowledge>")
+    for name, value in prompt_fields(doc):
+        head.append(f"<{name}>{quote_source_name(value)}</{name}>")
+    body = [f"<content>\n{doc.get('text', '')}\n</content>"]
+    relations = format_graph_relations(doc.get(GRAPH_RELATIONS_KEY))
+    if relations:
+        body.append(f"<relations>\n{relations}\n</relations>")
+    body.append("</document>")
+    return "\n".join(head), "\n".join(body)
+
+
+def relabeled_heads(scanned: Optional[list], docs: Optional[list]) -> Optional[List[Tuple[int, int, str]]]:
+    """Where ``docs`` label their documents otherwise than ``scanned`` did, in ``format_docs_for_prompt(scanned)``.
+
+    For the documents a retrieval verdict was given on (``scanned``) and the
+    same documents once their labels were masked (``docs``): each document's
+    head (its ``<document>`` tag and labels) as ``docs`` render it, at the
+    offsets the head of ``scanned`` holds in their prompt text. Only the heads
+    are compared; the content, relations and closing tag are left to the text
+    the verdict masked.
+
+    Args:
+        scanned: The documents as they were rendered for the scan.
+        docs: The same documents, in the same order, after the verdict.
+
+    Returns:
+        list: ``(start, end, head)`` per document whose head changed, in
+        order; ``None`` when the two are not the same number of documents.
+    """
+    scanned, docs = list(scanned or ()), list(docs or ())
+    if len(scanned) != len(docs):
+        return None
+    swaps: List[Tuple[int, int, str]] = []
+    offset = 0
+    for i, (before, after) in enumerate(zip(scanned, docs), start=1):
+        head, body = _document_parts(i, before)
+        new_head = _document_parts(i, after)[0] if after is not before else head
+        if new_head != head:
+            swaps.append((offset, offset + len(head), new_head))
+        offset += len(head) + 1 + len(body) + len(_DOCUMENT_SEPARATOR)
+    return swaps
 
 
 def resolve_prompt_skeleton(

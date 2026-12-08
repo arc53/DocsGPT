@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 
 class Stage(str, Enum):
@@ -268,30 +268,61 @@ def apply_spans(text: str, spans: List[Span]) -> str:
     return out
 
 
-def reapply_redactions(text: str, decision: StageDecision) -> str:
-    """Mask in ``text`` every value ``decision``'s redaction masked in the text it scanned.
+def splice_redactions(decision: StageDecision, swaps: List[Tuple[int, int, str]]) -> str:
+    """``decision``'s text with each swapped region of the text it scanned written anew, every mask kept.
 
-    For a text rendered again from what was scanned (the retrieved documents
-    after their labels were masked): a value masked once stays masked wherever
-    the new text holds it, with no second scan. Longer values go first, so one
-    that holds another is masked whole.
+    For a text part of which was rendered again after the scan (the retrieved
+    documents' labels, once masked on the documents): each swap replaces its
+    region of ``decision.scanned_text`` and the rest reads as the redaction
+    left it, so a match that ran across the regions (a private key split over
+    two documents) stays masked whole. A mask inside a swap is put into the
+    swap's text by value, as the new text renders mostly the same values;
+    longer values go first, so one that holds another is masked whole. A mask
+    reaching out of a swap wins over it: the region they cover together
+    becomes that mask, so nothing it covered is written back.
 
     Args:
-        text: The new text.
-        decision: A verdict on the text it was rendered from.
+        decision: A verdict on the scanned text; not blocked.
+        swaps: ``(start, end, text)`` regions of the scanned text, in order and not overlapping.
 
     Returns:
-        ``text`` with each masked value replaced as the decision replaced it.
+        The text to use.
     """
+    if not swaps:
+        return decision.text
     scanned = decision.scanned_text
-    spans = [
-        span
-        for verdict in decision.verdicts
-        if verdict.action is Action.REDACT and verdict.outcome.evaluated and verdict.outcome.triggered
-        for span in verdict.outcome.spans
-    ]
-    masks = {scanned[span.start:span.end]: span.masked_with() for span in merge_spans(scanned, spans)}
-    for value in sorted(masks, key=len, reverse=True):
-        if value:
-            text = text.replace(value, masks[value])
-    return text
+    masks: List[Span] = []
+    if decision.redacted:
+        masks = merge_spans(scanned, [
+            span
+            for verdict in decision.verdicts
+            if verdict.action is Action.REDACT and verdict.outcome.evaluated and verdict.outcome.triggered
+            for span in verdict.outcome.spans
+        ])
+    regions = sorted(
+        [(span.start, span.end, span) for span in masks] + [(start, end, text) for start, end, text in swaps],
+        key=lambda region: (region[0], -region[1]),
+    )
+    groups: List[List[Tuple[int, int, Any]]] = []
+    for region in regions:
+        if groups and region[0] < max(end for _start, end, _part in groups[-1]):
+            groups[-1].append(region)
+        else:
+            groups.append([region])
+    out, cursor = [], 0
+    for group in groups:
+        start, end = group[0][0], max(region[1] for region in group)
+        swapped = [region for region in group if isinstance(region[2], str)]
+        spans = [part for _start, _end, part in group if isinstance(part, Span)]
+        if len(swapped) == 1 and swapped[0][:2] == (start, end):
+            replacement = swapped[0][2]
+            for span in sorted(spans, key=lambda s: s.end - s.start, reverse=True):
+                replacement = replacement.replace(scanned[span.start:span.end], span.masked_with())
+        else:
+            # Only masks, or a mask reaching out of a swap (and so always one here).
+            replacement = spans[0].masked_with()
+        out.append(scanned[cursor:start])
+        out.append(replacement)
+        cursor = end
+    out.append(scanned[cursor:])
+    return "".join(out)

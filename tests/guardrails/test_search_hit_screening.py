@@ -774,6 +774,35 @@ class TestRedactedLabels:
         assert '<source>"*** plan"</source>' in sent and "<location>\"Inbox of [EMAIL]\"</location>" in sent
         assert '<document index="1">' in sent and "Write to [EMAIL]." in sent
 
+    KEY_HEAD = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj"
+    KEY_TAIL = "MIIEpAIBAAKCAQEA4f5wg5l2hKsTeNem/V41fGnJm6gOdrj8ym3rFkEU/wT8RDtn"
+
+    @pytest.mark.parametrize("embed", [False, True], ids=["document-block", "embedding-prompt"])
+    @pytest.mark.parametrize("quoted", [False, True], ids=["plain-titles", "masked-titles"])
+    def test_a_private_key_split_across_two_documents_stays_masked(self, embed, quoted):
+        # The whole-text scan matches the key across the documents' framing; each document alone holds only a half.
+        from docsgpt.api.answer.services.prompt_renderer import format_docs_for_prompt
+
+        titles = {"title": self.QUOTED_TITLE} if quoted else {}
+        docs = [_hit(f"Deploy notes.\n-----BEGIN PRIVATE KEY-----\n{self.KEY_HEAD}", "k1", **titles),
+                _hit(f"{self.KEY_TAIL}\n-----END PRIVATE KEY-----\nRestart the service.", "k2", **titles)]
+        controls = [_control("secrets", "redact")]
+        if quoted:
+            controls.append({"check": "denylist", "stage": "retrieval", "action": "redact",
+                             "settings": {"terms": [self.QUOTED_TERM]}})
+        prompt = f"Answer from these:\n{format_docs_for_prompt(docs)}\nBe brief." if embed else "system prompt"
+        agent = _agent(_config(*controls), retrieved_docs=docs, prompt_embeds_documents=embed)
+
+        messages = agent._build_messages(prompt, "q")
+
+        sent = messages[0]["content"] if embed else messages[-1]["content"]
+        assert self.KEY_HEAD not in sent and self.KEY_TAIL not in sent
+        assert "Deploy notes." in sent and "Restart the service." in sent
+        if quoted:
+            assert "Orion" not in sent and '<source>"*** plan"</source>' in sent
+        if embed:
+            assert sent.endswith("Be brief.")
+
     def test_a_block_control_still_reads_the_title_before_it_is_masked(self):
         # The redact term covers the address the block control matches: masked first, the title would pass.
         redact = {"check": "denylist", "stage": "retrieval", "action": "redact", "settings": {"terms": [EMAIL]}}

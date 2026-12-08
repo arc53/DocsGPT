@@ -59,7 +59,7 @@ from docsgpt.guardrails.runtime import (
     resolve_config as resolve_guardrails_config,
 )
 from docsgpt.guardrails.stream import StreamingOutputGuard
-from docsgpt.guardrails.types import Action, Stage, reapply_redactions, resolve_tool_result
+from docsgpt.guardrails.types import Action, Stage, resolve_tool_result, splice_redactions
 from docsgpt.llm.handlers.handler_creator import LLMHandlerCreator
 from docsgpt.llm.llm_creator import LLMCreator
 from docsgpt.retriever.base import SearchOutcome
@@ -1831,7 +1831,8 @@ class BaseAgent(ABC):
             format_docs_for_prompt,
         )
 
-        formatted = format_docs_for_prompt(getattr(self, "retrieved_docs", None))
+        scanned_docs = getattr(self, "retrieved_docs", None)
+        formatted = format_docs_for_prompt(scanned_docs)
         if not formatted:
             # Say so when a search actually ran and found nothing. Silence here
             # let the model treat an empty retrieval as "no sources exist" and
@@ -1856,7 +1857,7 @@ class BaseAgent(ABC):
             self._apply_retrieval_decision(decision)
             if decision.blocked:
                 return self.RETRIEVAL_BLOCKED_NOTE
-            formatted = self._render_guarded_documents(decision)
+            formatted = self._render_guarded_documents(decision, scanned_docs)
         guard = (
             self.DOCUMENT_GUARD_CITED
             if getattr(self, "prompt_cites_sources", False)
@@ -2010,7 +2011,8 @@ class BaseAgent(ABC):
             format_docs_for_prompt,
         )
 
-        formatted = format_docs_for_prompt(getattr(self, "retrieved_docs", None))
+        scanned_docs = getattr(self, "retrieved_docs", None)
+        formatted = format_docs_for_prompt(scanned_docs)
         if not formatted:
             return system_prompt
         decision = self._guardrail_stage(formatted, Stage.RETRIEVAL)
@@ -2019,7 +2021,7 @@ class BaseAgent(ABC):
         self._apply_retrieval_decision(decision)
         # A clean verdict can still leave a label masked (``_render_guarded_documents``).
         replacement = (
-            self.RETRIEVAL_BLOCKED_NOTE if decision.blocked else self._render_guarded_documents(decision)
+            self.RETRIEVAL_BLOCKED_NOTE if decision.blocked else self._render_guarded_documents(decision, scanned_docs)
         )
         if replacement == formatted:
             return system_prompt
@@ -2035,30 +2037,34 @@ class BaseAgent(ABC):
         )
         return system_prompt
 
-    def _render_guarded_documents(self, decision) -> str:
+    def _render_guarded_documents(self, decision, scanned_docs: Optional[List[Dict]]) -> str:
         """The documents' prompt text after a retrieval verdict that did not block them.
 
-        The whole-text scan reads the labels as the prompt quotes them
-        (``quote_source_name`` escapes ``"``, ``\\``, ``<`` and ``>``), so a
-        redact term holding one of those matches the label on the document
-        (``_redact_retrieval_labels``) but not in the scanned text. The text is
-        therefore rendered again from ``retrieved_docs`` once
-        ``_apply_retrieval_decision`` has masked them, so the prompt reads the
-        labels the answer's sources and the stored turn carry; nothing is
-        scanned again. Each value the whole-text redaction masked is masked in
-        the new text too (``reapply_redactions``), which keeps a masked URL,
-        location or source name masked, as the documents keep those as stored.
+        The text the verdict masked, with each document's labels as
+        ``_apply_retrieval_decision`` left them on the document
+        (``relabeled_heads``, ``splice_redactions``). The whole-text scan reads
+        the labels as the prompt quotes them (``quote_source_name`` escapes
+        ``"``, ``\\``, ``<`` and ``>``), so a redact term holding one of those
+        matches the label on the document (``_redact_retrieval_labels``) but
+        not in the scanned text; the prompt then reads the labels the answer's
+        sources and the stored turn carry. Nothing is scanned again, and every
+        region the whole-text redaction masked stays masked, a match that ran
+        from one document into the next included: the text is not rendered
+        again from the documents, whose own redaction reads each one alone.
 
         Args:
             decision: The retrieval verdict on the documents' raw prompt text; not blocked.
+            scanned_docs: The documents that text was rendered from.
 
         Returns:
             str: The text to put inside ``<documents>``.
         """
-        from docsgpt.api.answer.services.prompt_renderer import format_docs_for_prompt
+        from docsgpt.api.answer.services.prompt_renderer import format_docs_for_prompt, relabeled_heads
 
-        rendered = format_docs_for_prompt(getattr(self, "retrieved_docs", None)) or decision.text
-        return reapply_redactions(rendered, decision) if decision.redacted else rendered
+        swaps = relabeled_heads(scanned_docs, getattr(self, "retrieved_docs", None))
+        if swaps is None or format_docs_for_prompt(scanned_docs) != decision.scanned_text:
+            return decision.text
+        return splice_redactions(decision, swaps)
 
     def _apply_retrieval_decision(self, decision) -> None:
         """Mirror a retrieval verdict onto the documents the client will see.
