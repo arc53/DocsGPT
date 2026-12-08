@@ -5348,6 +5348,7 @@
           "deletedConflictNotice": "That page wasn't restored: another page is at its path now, or it was restored meanwhile. The list is up to date.",
           "deletedDescription": "Restore a page to bring it back at its old path.",
           "deletedEmpty": "No pages were deleted from this wiki.",
+          "deletedListChangedNotice": "The deleted pages changed since the list was loaded, so it was read again from the start.",
           "deletedMenu": "Deleted pages",
           "deletedTitle": "Deleted pages",
           "empty": "No versions of this page were kept.",

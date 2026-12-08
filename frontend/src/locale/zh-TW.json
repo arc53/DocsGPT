@@ -5282,6 +5282,7 @@
           "deletedConflictNotice": "此頁面未還原：其路徑上現在有另一個頁面，或它已在此期間被還原。清單已是最新。",
           "deletedDescription": "還原頁面後，它會回到原本的路徑。",
           "deletedEmpty": "此 Wiki 沒有刪除過頁面。",
+          "deletedListChangedNotice": "清單載入後已刪除的頁面有所變動，因此已從頭重新讀取清單。",
           "deletedMenu": "已刪除的頁面",
           "deletedTitle": "已刪除的頁面",
           "empty": "此頁面沒有保留任何版本。",

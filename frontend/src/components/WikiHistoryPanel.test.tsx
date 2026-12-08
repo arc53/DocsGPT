@@ -357,6 +357,99 @@ describe('WikiHistoryPanel', () => {
     }
   });
 
+  const tombstones = (from: number, count: number) =>
+    Array.from({ length: count }, (_, i) => ({
+      id: `t${from + i}`,
+      page_id: `p${from + i}`,
+      path: `/old/${from + i}.md`,
+      title: `Old ${from + i}`,
+      version: 2,
+      action: 'delete',
+    }));
+
+  const deletedNotice = (key: string) =>
+    Array.from(document.body.querySelectorAll('[data-slot="alert"]')).find(
+      (el) => el.textContent?.includes(key),
+    );
+
+  it('reads the deleted pages again from the start when the next page is refused, and says why above the list', async () => {
+    let reach!: () => void;
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(cb: IntersectionObserverCallback) {
+          reach = () =>
+            cb(
+              [{ isIntersecting: true } as IntersectionObserverEntry],
+              this as unknown as IntersectionObserver,
+            );
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    service.getDeletedWikiPages
+      .mockResolvedValueOnce(
+        respond(200, { pages: tombstones(0, 50), has_more: true }),
+      )
+      // The cursor's tombstone was pruned meanwhile.
+      .mockResolvedValueOnce(respond(409, { success: false }))
+      .mockResolvedValueOnce(
+        respond(200, { pages: tombstones(100, 2), has_more: false }),
+      );
+    try {
+      await render({ mode: 'deleted', page: null, content: '' });
+      await act(async () => reach());
+      expect(service.getDeletedWikiPages.mock.calls.map((c) => c[1])).toEqual([
+        { limit: 50 },
+        { limit: 50, after: 't49' },
+        { limit: 50 },
+      ]);
+      expect(rows().map((row) => row.textContent)).toEqual([
+        expect.stringContaining('Old 100'),
+        expect.stringContaining('Old 101'),
+      ]);
+      expect(deletedNotice('history.deletedListChangedNotice')).toBeDefined();
+      expect(document.body.textContent).not.toContain('pagination.olderFailed');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('stops reading the deleted pages again when the next page is refused twice in a row', async () => {
+    // A sentinel always in view: each list end asks for the next page at once.
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(private cb: IntersectionObserverCallback) {}
+        observe() {
+          this.cb(
+            [{ isIntersecting: true } as IntersectionObserverEntry],
+            this as unknown as IntersectionObserver,
+          );
+        }
+        disconnect() {}
+      },
+    );
+    service.getDeletedWikiPages.mockImplementation(
+      async (_doc: string, page: { after?: string }) =>
+        page.after
+          ? respond(409, { success: false })
+          : respond(200, { pages: tombstones(0, 50), has_more: true }),
+    );
+    try {
+      await render({ mode: 'deleted', page: null, content: '' });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(service.getDeletedWikiPages).toHaveBeenCalledTimes(4);
+      expect(document.body.textContent).toContain('pagination.olderFailed');
+      expect(deletedNotice('history.deletedListChangedNotice')).toBeDefined();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('lists deleted pages and restores one only while it is still deleted', async () => {
     service.getDeletedWikiPages.mockResolvedValue(
       respond(200, {

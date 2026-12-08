@@ -5545,6 +5545,7 @@
           "deletedConflictNotice": "Cette page n’a pas été restaurée : une autre page occupe désormais son chemin, ou elle a été restaurée entre-temps. La liste est à jour.",
           "deletedDescription": "Restaurez une page pour la retrouver à son ancien chemin.",
           "deletedEmpty": "Aucune page n’a été supprimée de ce wiki.",
+          "deletedListChangedNotice": "Les pages supprimées ont changé depuis le chargement de la liste : elle a été relue depuis le début.",
           "deletedMenu": "Pages supprimées",
           "deletedTitle": "Pages supprimées",
           "empty": "Aucune version de cette page n’a été conservée.",

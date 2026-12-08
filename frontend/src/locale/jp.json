@@ -5282,6 +5282,7 @@
           "deletedConflictNotice": "このページは復元されませんでした。現在そのパスには別のページがあるか、その間に復元されています。リストは最新の状態です。",
           "deletedDescription": "ページを復元すると、元のパスに戻ります。",
           "deletedEmpty": "このWikiから削除されたページはありません。",
+          "deletedListChangedNotice": "リストの読み込み後に削除済みページが変わったため、最初から読み込み直しました。",
           "deletedMenu": "削除されたページ",
           "deletedTitle": "削除されたページ",
           "empty": "このページのバージョンは保持されていません。",

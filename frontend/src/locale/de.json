@@ -5327,6 +5327,7 @@
           "deletedConflictNotice": "Die Seite wurde nicht wiederhergestellt: Unter ihrem Pfad liegt jetzt eine andere Seite, oder sie wurde inzwischen wiederhergestellt. Die Liste ist aktuell.",
           "deletedDescription": "Stelle eine Seite wieder her, um sie unter ihrem alten Pfad zurückzuholen.",
           "deletedEmpty": "Aus diesem Wiki wurden keine Seiten gelöscht.",
+          "deletedListChangedNotice": "Die gelöschten Seiten haben sich seit dem Laden der Liste geändert, daher wurde sie von Anfang an neu gelesen.",
           "deletedMenu": "Gelöschte Seiten",
           "deletedTitle": "Gelöschte Seiten",
           "empty": "Von dieser Seite wurden keine Versionen aufbewahrt.",

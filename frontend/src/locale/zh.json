@@ -5279,6 +5279,7 @@
           "deletedConflictNotice": "该页面未恢复：其路径上现在有另一个页面，或它已在此期间被恢复。列表已是最新。",
           "deletedDescription": "恢复页面后，它会回到原来的路径。",
           "deletedEmpty": "此 Wiki 没有删除过页面。",
+          "deletedListChangedNotice": "列表加载后已删除的页面发生了变化，因此已从头重新读取列表。",
           "deletedMenu": "已删除的页面",
           "deletedTitle": "已删除的页面",
           "empty": "此页面没有保留任何版本。",
