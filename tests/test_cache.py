@@ -1145,3 +1145,44 @@ def test_stream_cache_hit_forgets_the_previous_calls_finish_reason(mock_make_red
 
     assert list(mock_function(llm, "m", [{"role": "user", "content": "q"}], stream=True, tools=None)) == ["cached"]
     assert llm._last_finish_reason is None
+
+
+def _openai_stream_ending(finish_reason):
+    """An OpenAI LLM whose chat stream carries ``finish_reason`` on its last text frame."""
+    import types
+
+    from docsgpt.llm.openai import OpenAILLM
+
+    def line(content, finish=None):
+        delta = types.SimpleNamespace(content=content, tool_calls=None)
+        return types.SimpleNamespace(usage=None, choices=[types.SimpleNamespace(delta=delta, finish_reason=finish)])
+
+    llm = OpenAILLM(api_key="sk-test", user_api_key=None)
+    llm.client = types.SimpleNamespace(
+        chat=types.SimpleNamespace(
+            completions=types.SimpleNamespace(
+                create=lambda **kwargs: iter([line("half an "), line("answer", finish_reason)])
+            )
+        )
+    )
+    return llm
+
+
+@pytest.mark.unit
+@patch("docsgpt.cache.time.sleep", lambda s: None)
+@patch("docsgpt.cache.get_redis_instance")
+def test_stream_cache_never_stores_an_openai_stream_cut_off_on_its_last_text_frame(mock_make_redis):
+    mock_redis_instance = MagicMock()
+    mock_make_redis.return_value = mock_redis_instance
+    mock_redis_instance.get.return_value = None
+    messages = [{"role": "user", "content": "q"}]
+
+    llm = _openai_stream_ending("length")
+    cached = stream_cache(llm._raw_gen_stream)
+    assert "".join(cached(llm, "gpt-4o", messages, True, None)) == "half an answer"
+    mock_redis_instance.set.assert_not_called()
+
+    llm = _openai_stream_ending("stop")
+    cached = stream_cache(llm._raw_gen_stream)
+    assert "".join(cached(llm, "gpt-4o", messages, True, None)) == "half an answer"
+    mock_redis_instance.set.assert_called_once()

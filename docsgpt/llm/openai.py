@@ -1244,6 +1244,20 @@ class OpenAILLM(BaseLLM):
                     yield {"type": "thought", "thought": reasoning_text}
 
                 content = getattr(delta, "content", None)
+                finish_reason = getattr(choice, "finish_reason", None)
+                if finish_reason:
+                    # Recorded before the text branch below can ``continue``,
+                    # since a text chunk can carry the reason too. The answer
+                    # is complete; only trailing frames (usage chunk, [DONE])
+                    # remain. ``_stream_with_fallback`` reads
+                    # this to refuse restreaming a delivered answer when a
+                    # trailing frame fails.
+                    self._stream_reached_finish = True
+                    # Capture the reason itself (not just the bool) so the save
+                    # path can classify an empty answer: a ``stop`` with no
+                    # content is a genuine dead-end, ``tool_calls`` is a tool
+                    # request, and the cache does not store a ``length`` stop.
+                    self._last_finish_reason = finish_reason
                 if isinstance(content, list):
                     thought, text = self._split_content_parts(content)
                     if thought:
@@ -1259,18 +1273,6 @@ class OpenAILLM(BaseLLM):
                     continue
 
                 has_tool_calls = bool(getattr(delta, "tool_calls", None))
-                finish_reason = getattr(choice, "finish_reason", None)
-                if finish_reason:
-                    # The answer is complete; only trailing frames (usage
-                    # chunk, [DONE]) remain. ``_stream_with_fallback`` reads
-                    # this to refuse restreaming a delivered answer when a
-                    # trailing frame fails.
-                    self._stream_reached_finish = True
-                    # Capture the reason itself (not just the bool) so the save
-                    # path can classify an empty answer: a ``stop`` with no
-                    # content is a genuine dead-end, ``tool_calls`` is a tool
-                    # request. Previously the chat path discarded this.
-                    self._last_finish_reason = finish_reason
 
                 # Yield non-content chunks only when needed for tool-call handling.
                 if has_tool_calls or finish_reason == "tool_calls":
