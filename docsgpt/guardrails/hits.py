@@ -176,6 +176,54 @@ def shown_texts(hits: List[Any]) -> List[str]:
     return list(shown)
 
 
+def redact_labels(
+    engine: Any, cache: MutableMapping, docs: List[Any], controls: Optional[List[Any]] = None
+) -> List[Any]:
+    """Mask each document's names (``REDACTED_FIELDS``: title, author, file name) with the redact controls.
+
+    The same mask the controls put in a document's text, on the document
+    itself, so the prompt, the tool result, the answer's sources and the
+    stored turn all read one masked value. Its location is left as stored. A
+    value is read once for the run (one journal row per distinct value, with
+    the first document's ref). A value a fail-closed control could not read
+    becomes ``RETRIEVAL_WITHHELD_TEXT``. Citation identity is untouched: it
+    keys on ``chunk_key``, the original text's.
+
+    Args:
+        engine: The run's ``GuardrailEngine``.
+        cache: Verdicts for the run.
+        docs: Retrieved documents or hits.
+        controls: The redact controls; the stage's local ones that redact by
+            default (none in ``monitor_only`` mode, which masks nothing).
+
+    Returns:
+        The documents, each one with a masked name replaced by a copy.
+    """
+    from docsgpt.retriever.labels import REDACTED_FIELDS
+
+    if controls is None:
+        controls = [c for c in local_controls(engine.config) if c.action is Action.REDACT]
+    if not controls:
+        return docs
+    masked = []
+    for doc in docs:
+        changed: Dict[str, str] = {}
+        for field in REDACTED_FIELDS if isinstance(doc, dict) else ():
+            value = doc.get(field)
+            if not isinstance(value, str) or not value:
+                continue
+            key = (Stage.RETRIEVAL, "redact-label", value)
+            if key not in cache:
+                cache[key] = engine.evaluate(value, Stage.RETRIEVAL, controls=controls, item_ref=chunk_ref(doc))
+            decision = cache[key]
+            if decision.blocked:
+                changed[field] = RETRIEVAL_WITHHELD_TEXT
+            elif decision.redacted:
+                changed[field] = decision.text
+        masked.append({**doc, **changed} if changed else doc)
+    return masked
+
+
 def screen_hits_items(engine: Any, cache: MutableMapping, hits: List[Any]) -> List[Any]:
     """Score each hit with the retrieval stage's item-level controls (the injection model), in one batch.
 
@@ -264,7 +312,9 @@ def screen_hits_locally(engine: Any, cache: MutableMapping, hits: List[Any]) -> 
     relationships are read with the controls that block or flag. A blocked
     label is listed under ``prompt_withheld`` and left out of the prompt (the
     client keeps it), a blocked name or relationship is dropped. A redact
-    control masks those where the model reads them, in the search's result
+    control then masks the hit's title, author and file name on the hit, for
+    every reader (``redact_labels``); the rest of its header, its location
+    included, is masked where the model reads it, in the search's result
     (``ToolExecutor._guardrail_tool_result``).
 
     Verdicts carry the hit's ref (``chunk_ref``; ``source:<id>`` for a
@@ -342,7 +392,7 @@ def screen_hits_locally(engine: Any, cache: MutableMapping, hits: List[Any]) -> 
                     k: v for k, v in doc.items() if k != GRAPH_RELATIONS_KEY
                 }
         screened.append(doc)
-    return screened
+    return redact_labels(engine, cache, screened, [c for c in controls if c.action is Action.REDACT])
 
 
 def judge_hits(engine: Any, cache: MutableMapping, hits: List[Any]) -> List[Any]:

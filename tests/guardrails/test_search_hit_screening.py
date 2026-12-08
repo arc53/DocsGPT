@@ -567,3 +567,122 @@ class TestFailure:
 
         with pytest.raises(RunDeadlineExceeded):
             run.agent.tool_executor.retrieval_screen([_hit()])
+
+
+EMAIL = "ada@example.com"
+LABELS = {"title": f"Termination - {EMAIL}", "filename": f"Termination - {EMAIL} (signed).pdf", "author": EMAIL,
+          "source": f"letters/Termination - {EMAIL}.pdf", "location": "p. 2"}
+PII = _control("pii", "redact")
+
+
+def _masked(doc):
+    """The labels a redaction masks, masked, and the location left as stored."""
+    return (doc["title"], doc["filename"], doc["author"], doc["source"], doc["location"]) == (
+        "Termination - [EMAIL]", "Termination - [EMAIL] (signed).pdf", "[EMAIL]", LABELS["source"], "p. 2",
+    )
+
+
+class TestRedactedLabels:
+    """A redact control masks a document's title and author (and file name) for every reader; its location stays."""
+
+    @pytest.mark.parametrize("text", ["Clean facts.", f"Write to {EMAIL}."], ids=["clean-text", "masked-text"])
+    def test_a_prefetched_documents_labels_are_masked_for_the_model_and_the_client(self, text):
+        agent = _agent(_config(PII), retrieved_docs=[_hit(text, **LABELS)])
+
+        messages = agent._build_messages("system prompt", "q")
+
+        turn = messages[-1]["content"]
+        assert "Termination - [EMAIL]" in turn and f"Termination - {EMAIL}" not in turn
+        (source,) = client_sources(agent.retrieved_docs)
+        assert _masked(source) and EMAIL not in source["text"]
+        assert source["chunk_key"] == "k1"
+
+    def test_a_blocked_prefetched_documents_labels_are_masked_too(self):
+        agent = _agent(_config(PII, _control("secrets")), retrieved_docs=[_hit("Key AKIAIOSFODNN7EXAMPLE.", **LABELS)])
+
+        agent._build_messages("system prompt", "q")
+
+        (source,) = client_sources(agent.retrieved_docs)
+        assert source["text"] == WITHHELD and _masked(source)
+
+    def test_a_prompt_that_embeds_documents_gets_the_masked_labels(self):
+        from docsgpt.api.answer.services.prompt_renderer import format_docs_for_prompt
+
+        docs = [_hit(f"Write to {EMAIL}.", **LABELS)]
+        prompt = f"Answer from these:\n{format_docs_for_prompt(docs)}\nBe brief."
+        agent = _agent(_config(PII), retrieved_docs=docs, prompt_embeds_documents=True)
+
+        system = agent._build_messages(prompt, "q")[0]["content"]
+
+        assert f"Termination - {EMAIL}" not in system and "Termination - [EMAIL]" in system
+        assert system.endswith("Be brief.")
+        (source,) = client_sources(agent.retrieved_docs)
+        assert _masked(source)
+
+    def test_a_search_hits_labels_are_masked_for_the_model_and_the_client(self):
+        run = _Run(_config(PII))
+
+        result = run.search(_hit("Clean facts.", **LABELS))
+
+        assert f"Termination - {EMAIL}" not in result and "Termination - [EMAIL]" in result
+        assert f"author: \"{EMAIL}\"" not in result
+        (source,) = run.sources()
+        assert _masked(source)
+        (doc,) = run.agent._search_tool_docs()
+        assert _masked(doc) and doc["chunk_key"] == "k1"
+
+    def test_a_graph_pages_labels_are_masked(self, monkeypatch):
+        from docsgpt.agents.tools.graph_search import GraphSearchTool
+
+        monkeypatch.setattr(settings, "GRAPHRAG_ENABLED", True)
+        monkeypatch.setattr(settings, "VECTOR_STORE", "pgvector")
+        run = _Run(_config(PII))
+        tool = GraphSearchTool({"source": {"active_docs": ["src-1"]}, "citation_registry": [],
+                                "retrieval_screen": run.agent.tool_executor.retrieval_screen})
+        tool._store = Mock(entity_pages=Mock(return_value=[
+            {"metadata": {"title": LABELS["title"], "author": EMAIL}, "text": "Quill is a store."}
+        ]))
+
+        result = tool.execute_action("read_entity_pages", entity="Quill")
+
+        assert EMAIL not in result and "Termination - [EMAIL]" in result
+        (doc,) = tool.retrieved_docs
+        assert doc["title"] == "Termination - [EMAIL]" and doc["author"] == "[EMAIL]"
+
+    def test_monitor_mode_masks_nothing_and_records_a_label_once(self):
+        run = _Run(_config(PII, mode="monitor_only"))
+
+        result = run.search(_hit("Alpha facts.", "ka", **LABELS), _hit("Beta facts.", "kb", **LABELS))
+
+        assert f"Termination - {EMAIL}" in result
+        assert [s["title"] for s in run.sources()] == [LABELS["title"]] * 2
+        assert run.rows() == [("pii", "flag", "chunk:src-1:ka")]
+
+    def test_two_titles_that_mask_alike_stay_two_sources(self):
+        run = _Run(_config(PII))
+
+        result = run.search(_hit("Alpha facts.", "ka", title=f"Termination - {EMAIL}"),
+                            _hit("Beta facts.", "kb", title="Termination - bob@example.com"))
+
+        assert result.startswith('[1] "Termination - [EMAIL]"') and '[2] "Termination - [EMAIL]"' in result
+        assert [(s["chunk_key"], s["title"]) for s in run.sources()] == [
+            ("ka", "Termination - [EMAIL]"), ("kb", "Termination - [EMAIL]")
+        ]
+
+    def test_a_title_is_masked_whole_past_what_the_prompt_shows(self):
+        title = "x" * 350 + f" {EMAIL}"
+        prefetched = _agent(_config(PII), retrieved_docs=[_hit("Clean facts.", title=title)])
+        prefetched._build_messages("system prompt", "q")
+        run = _Run(_config(PII))
+        run.search(_hit("Clean facts.", title=title))
+
+        for source in (*client_sources(prefetched.retrieved_docs), *run.sources()):
+            assert source["title"] == "x" * 350 + " [EMAIL]"
+
+    def test_without_a_redact_control_the_labels_stay_as_stored(self):
+        run = _Run(_config(_control("secrets"), _control("denylist", "flag")))
+
+        run.search(_hit("Clean facts.", **LABELS))
+
+        (source,) = run.sources()
+        assert {k: source[k] for k in LABELS} == LABELS

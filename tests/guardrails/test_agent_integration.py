@@ -582,8 +582,8 @@ class TestRetrievalRedactionOnSearchTools:
 
         agent._build_messages("system prompt", "q")
 
-        # The whole-text pass, then the document's own redaction: once each.
-        assert calls == [Stage.RETRIEVAL, Stage.RETRIEVAL]
+        # The whole-text pass, then the document's own redaction and its title's: once each.
+        assert calls == [Stage.RETRIEVAL, Stage.RETRIEVAL, Stage.RETRIEVAL]
         assert self.TOKEN not in agent.retrieved_docs[0]["text"]
 
 

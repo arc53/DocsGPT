@@ -1848,12 +1848,13 @@ class BaseAgent(ABC):
         # influenceable and reaches the model with the user's authority. The
         # prompt guard below frames it; this scans it.
         decision = self._guardrail_stage(formatted, Stage.RETRIEVAL)
-        if decision is not None and (decision.blocked or decision.redacted):
+        if decision is not None:
             # The prompt is only one of two consumers. The same documents are
             # yielded as ``sources``, rendered by the client and persisted to
             # the conversation, so scrubbing only the prompt would leave the
             # raw text on screen and in the database.
             self._apply_retrieval_decision(decision)
+        if decision is not None and (decision.blocked or decision.redacted):
             if decision.blocked:
                 return self.RETRIEVAL_BLOCKED_NOTE
             formatted = decision.text
@@ -2014,9 +2015,11 @@ class BaseAgent(ABC):
         if not formatted:
             return system_prompt
         decision = self._guardrail_stage(formatted, Stage.RETRIEVAL)
-        if decision is None or not (decision.blocked or decision.redacted):
+        if decision is None:
             return system_prompt
         self._apply_retrieval_decision(decision)
+        if not (decision.blocked or decision.redacted):
+            return system_prompt
         if formatted in system_prompt:
             replacement = (
                 self.RETRIEVAL_BLOCKED_NOTE if decision.blocked else decision.text
@@ -2033,20 +2036,40 @@ class BaseAgent(ABC):
         return system_prompt
 
     def _apply_retrieval_decision(self, decision) -> None:
-        """Mirror a retrieval verdict onto the documents the client will see."""
+        """Mirror a retrieval verdict onto the documents the client will see.
+
+        A clean verdict still masks the documents' names (``_redact_retrieval_labels``):
+        a file name the prompt does not show can hold what a redact control masks.
+        """
         docs = getattr(self, "retrieved_docs", None) or []
         if decision.blocked:
-            self.retrieved_docs = [
+            self.retrieved_docs = self._redact_retrieval_labels([
                 self._retrieval_doc_with_guarded_text(doc, self.RETRIEVAL_WITHHELD_TEXT)
                 if isinstance(doc, dict)
                 else doc
                 for doc in docs
-            ]
+            ])
+            return
+        if not decision.redacted:
+            self.retrieved_docs = self._redact_retrieval_labels(docs)
             return
         self.retrieved_docs = self._redact_retrieval_docs(docs)
 
+    def _redact_retrieval_labels(self, docs: List[Dict]) -> List[Dict]:
+        """Mask each document's title, author and file name with the retrieval redact controls (``hits.redact_labels``).
+
+        Masked on the document, whole, so the answer's sources and the stored
+        turn carry what the prompt read; its location stays as stored.
+        """
+        from docsgpt.guardrails import hits
+
+        engine = self.guardrails
+        if engine is None:
+            return docs
+        return hits.redact_labels(engine, self._guardrail_cache, docs)
+
     def _redact_retrieval_docs(self, docs: List[Dict]) -> List[Dict]:
-        """Mask each document's text with the retrieval stage's redact controls, on its own.
+        """Mask each document's text, title, author and file name with the retrieval stage's redact controls.
 
         Only a redacting control can change a document, and a remote judge
         cannot redact at all — it reports no spans. Narrowing the per-document
@@ -2091,7 +2114,7 @@ class BaseAgent(ABC):
                 else doc
             )
             scrubbed.append(guarded)
-        return scrubbed
+        return self._redact_retrieval_labels(scrubbed)
 
     @staticmethod
     def _retrieval_doc_with_guarded_text(

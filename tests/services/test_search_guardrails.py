@@ -290,3 +290,20 @@ class TestEntryPoints:
             results = await search_docs(query="q")
 
         assert _texts(results) == ["Alpha facts.", "Gamma facts."]
+
+
+class TestRedactedLabels:
+    EMAIL = "ada@example.com"
+
+    def test_a_redaction_masks_a_hits_title_and_leaves_its_source(self, monkeypatch):
+        hit = {"text": "Clean.", "title": f"Termination - {self.EMAIL}", "source": f"letters/{self.EMAIL}.pdf"}
+        run = _Search(monkeypatch, _guardrails({"check": "pii", "stage": "retrieval", "action": "redact",
+                                                "settings": {"entities": ["EMAIL"]}}), hits=[("src-1", hit)])
+
+        assert run() == [{"text": "Clean.", "title": "Termination - [EMAIL]", "source": f"letters/{self.EMAIL}.pdf"}]
+
+    def test_without_a_redaction_the_title_comes_back_as_stored(self, monkeypatch):
+        hit = {"text": "Clean.", "title": f"Termination - {self.EMAIL}", "source": "letters/t.pdf"}
+        run = _Search(monkeypatch, _guardrails(_control("secrets")), hits=[("src-1", hit)])
+
+        assert run() == [hit]

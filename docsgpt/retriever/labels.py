@@ -556,6 +556,13 @@ PROMPT_FIELDS: Tuple[Tuple[str, str], ...] = (
 #: ancestor headings, sheet name or object key are not in the chunk's own text.
 SCREENED_FIELDS = ("title", "path", "author", "location")
 
+#: The labels a retrieval ``redact`` control masks for every reader, the client
+#: included: the document's names, the screened ones that are no location, and
+#: ``filename``, which repeats the title when the chunk names no file. Its
+#: location (``source``, ``url``, ``location``, ``loc``) is how a reader opens
+#: it and stays; ``path`` is prompt-only.
+REDACTED_FIELDS = (*(f for f in SCREENED_FIELDS if f not in ("path", "location")), "filename")
+
 #: Prompt-only key listing the fields a retrieval control withheld from the
 #: prompt (the client keeps them; ``client_sources`` drops this key).
 WITHHELD_FIELDS_KEY = "prompt_withheld"

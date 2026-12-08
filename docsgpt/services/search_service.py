@@ -257,8 +257,9 @@ def _guard_hits(agent: Dict[str, Any], results: List[Dict[str, Any]], origins: L
     text and title, and the policy judge reads the response once
     (``hits.screen_hits``). The caller reads every hit, so a hit a control
     withholds, or whose title or ``source`` a control blocks, is left out; a
-    judge block leaves none. A redaction masks a hit's text; its labels are
-    returned as stored. ``monitor_only`` records and changes nothing. The
+    judge block leaves none. A redaction masks a hit's text and its title
+    (``REDACTED_FIELDS``); its ``source`` is returned as stored, as the link the
+    caller follows. ``monitor_only`` records and changes nothing. The
     decisions are recorded against the agent with no message, and a scan that
     fails lets the hits through, as the stage does.
 
@@ -281,7 +282,7 @@ def _guard_hits(agent: Dict[str, Any], results: List[Dict[str, Any]], origins: L
 
     from docsgpt.background.guard import engine_for_row, judge_billing
     from docsgpt.guardrails import hits
-    from docsgpt.retriever.labels import WITHHELD_FIELDS_KEY
+    from docsgpt.retriever.labels import REDACTED_FIELDS, WITHHELD_FIELDS_KEY
 
     agent_id = str(agent["id"]) if agent.get("id") else None
     try:
@@ -304,7 +305,11 @@ def _guard_hits(agent: Dict[str, Any], results: List[Dict[str, Any]], origins: L
     for result, doc in zip(results, screened):
         if doc.get("withheld") or doc.get(WITHHELD_FIELDS_KEY):
             continue
-        kept.append(result if doc.get("text") == result.get("text") else {**result, "text": doc["text"]})
+        masked = {
+            key: doc[key] for key in ("text", *REDACTED_FIELDS)
+            if key in result and key in doc and doc[key] != result[key]
+        }
+        kept.append({**result, **masked} if masked else result)
     return kept
 
 
