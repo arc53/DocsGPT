@@ -387,6 +387,16 @@ class TestPGVectorStoreChunksBySourcePaths:
         assert "metadata->>'source' = ANY(%s)" in sql
         assert params == ("src1", ["/a", "/b"])
 
+    def test_chunks_added_by_hand_can_be_left_out(self):
+        store, _, mock_cursor, _ = _make_store(source_id="src1")
+        mock_cursor.fetchall.return_value = [(4,)]
+
+        assert store.chunk_ids_by_source_paths(["/a"], manual=False) == ["4"]
+        sql, params = mock_cursor.execute.call_args[0]
+        assert "metadata->>'source' = ANY(%s)" in sql
+        assert "COALESCE(metadata->>'chunk_origin', '') <> %s" in sql
+        assert params == ("src1", ["/a"], "manual")
+
     def test_no_paths_runs_no_query(self):
         store, _, mock_cursor, _ = _make_store()
         assert store.chunk_ids_by_source_paths([]) == []

@@ -10715,7 +10715,8 @@ def _replace_web_page(store: Any, chunker: Any, doc: Document, path: str, old_ur
     # Its identity, now that its tree path is final.
     content_hashes = stamp_remote_documents([doc], source_id)
     # A copy stored under an asked-for address (before it redirected) is this page too.
-    old_ids = store.chunk_ids_by_source_paths([u for u in dict.fromkeys([old_url, url, *aliases]) if u])
+    # A chunk added by hand under one of them stays (D23).
+    old_ids = store.chunk_ids_by_source_paths([u for u in dict.fromkeys([old_url, url, *aliases]) if u], manual=False)
     texts: List[str] = []
     metadatas: List[Dict[str, Any]] = []
     token_count = 0
@@ -10921,7 +10922,7 @@ def _take_stale_copies(store: Any, change: Dict[str, Any], added: set) -> bool:
     if not urls:
         return True
     try:
-        found = store.chunk_ids_by_source_paths(urls)
+        found = store.chunk_ids_by_source_paths(urls, manual=False)
     except Exception:  # noqa: BLE001 - the tree is settled; those chunks stay stored
         logging.error("Could not list the chunks of %s's previous entries: %s", change["leaf"]["url"], urls,
                       exc_info=True)

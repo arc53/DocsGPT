@@ -86,9 +86,12 @@ class FakeStore:
         self.log.append(("batch", len(texts)))
         return BaseVectorStore.add_chunks(self, texts, metadatas)
 
-    def chunk_ids_by_source_paths(self, paths):
+    def chunk_ids_by_source_paths(self, paths, manual=True):
         wanted = set(paths)
-        return [cid for cid, c in self.chunks.items() if c["metadata"].get("source") in wanted]
+        return [
+            cid for cid, c in self.chunks.items()
+            if c["metadata"].get("source") in wanted and (manual or c["metadata"].get("chunk_origin") != "manual")
+        ]
 
     def chunk_ids_by_file_paths(self, paths):
         wanted = set(paths)
@@ -436,6 +439,19 @@ class TestRefreshPage:
         leaf = _tree(pg_conn, source)["a.md"]
         assert leaf["title"] == "Title a"
         assert leaf["fetched_at"] != OLD
+
+    def test_a_chunk_added_by_hand_under_the_pages_address_stays(
+        self, pg_conn, patch_worker_db, task_self, source, pipeline,
+    ):
+        # Refreshing a page replaces what was fetched, never a chunk someone added (D23).
+        store = pipeline["store"]
+        manual = store.seed("Added by hand", "https://docs.x.io/a", "a.md")
+        store.chunks[manual]["metadata"]["chunk_origin"] = "manual"
+        pipeline["pages"]["https://docs.x.io/a"] = "New A"
+
+        run(task_self, source, "refresh", file_path="a.md", url="https://docs.x.io/a")
+
+        assert sorted(store.texts_for("https://docs.x.io/a")) == ["Added by hand", "New A"]
 
     def test_a_failed_fetch_keeps_the_old_content(self, pg_conn, patch_worker_db, task_self, source, pipeline):
         with pytest.raises(ValueError):
@@ -1651,12 +1667,12 @@ class TestAGraphSource:
             real_delete(list(chunk_ids)[:1])
             return 1
 
-        def list_until_the_delete(paths):
+        def list_until_the_delete(paths, **kwargs):
             # The listing before the change works; every one after the delete fails.
             listings.append(paths)
             if len(listings) > 1:
                 raise ConnectionError("vector store unavailable")
-            return real_list(paths)
+            return real_list(paths, **kwargs)
 
         store.delete_chunks = delete_one
         store.chunk_ids_by_source_paths = list_until_the_delete

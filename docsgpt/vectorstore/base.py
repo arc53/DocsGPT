@@ -8,6 +8,7 @@ from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Tup
 import requests
 
 from docsgpt.core.settings import settings
+from docsgpt.storage.db.document_identity import is_manual_chunk
 from docsgpt.vectorstore.embeddings_openai import OpenAIEmbeddings
 from docsgpt.vectorstore.model_registry import (
     dimension_for,
@@ -953,9 +954,18 @@ class BaseVectorStore(ABC):
             return []
         return [str(chunk.get("doc_id")) for chunk in self._scan_chunks() if key(chunk.get("metadata") or {}) in wanted]
 
-    def chunk_ids_by_source_paths(self, paths: Iterable[str]) -> List[str]:
-        """Ids of the chunks whose ``metadata.source`` is one of ``paths``."""
-        return self._chunk_ids_where(lambda metadata: metadata.get("source"), paths)
+    def chunk_ids_by_source_paths(self, paths: Iterable[str], manual: bool = True) -> List[str]:
+        """Ids of the chunks whose ``metadata.source`` is one of ``paths``.
+
+        Args:
+            paths: The ``source`` values to match.
+            manual: False leaves out the chunks added by hand (D23).
+        """
+        if manual:
+            return self._chunk_ids_where(lambda metadata: metadata.get("source"), paths)
+        return self._chunk_ids_where(
+            lambda metadata: None if is_manual_chunk(metadata) else metadata.get("source"), paths,
+        )
 
     def rows_for(self, texts: List[str]) -> int:
         """How many ids :meth:`add_texts` returns for ``texts``: one per row it writes.
