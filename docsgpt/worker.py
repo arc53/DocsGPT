@@ -10864,6 +10864,9 @@ def _record_index_totals(store: Any, source_id: str, user: str) -> None:
 def _delete_change_chunks(store: Any, change: Dict[str, Any], which: str) -> bool:
     """Delete a page change's old or new chunks, logging rather than raising.
 
+    On a failure, ``change[which]`` keeps only the ids no longer stored (none
+    when the store can't be listed), so a graph drops only the chunks that went.
+
     Args:
         store: The source's vector store.
         change: A ``_replace_web_page`` result.
@@ -10878,13 +10881,22 @@ def _delete_change_chunks(store: Any, change: Dict[str, Any], which: str) -> boo
     urls = [change["leaf"]["url"]] + [
         u for u in (change.get("old_url"), *change.get("requested_urls", ()), *change.get("stale_urls", ())) if u
     ]
+
+    def _listed() -> List[str]:
+        return store.chunk_ids_by_source_paths(urls)
+
     try:
-        _delete_chunks_checked(store, ids, lambda: store.chunk_ids_by_source_paths(urls))
+        _delete_chunks_checked(store, ids, _listed)
     except Exception:  # noqa: BLE001 - the tree is settled; the caller reports the rest
         logging.error(
             "Could not delete the %s chunks of %s; they stay stored: %s",
             "previous" if which == "old_ids" else "new", change["leaf"]["url"], ids, exc_info=True,
         )
+        try:
+            still = {str(chunk_id) for chunk_id in _listed()}
+        except Exception:  # noqa: BLE001 - can't tell which went; the next full build settles the graph
+            still = None
+        change[which] = [] if still is None else [chunk_id for chunk_id in ids if str(chunk_id) not in still]
         return False
     return True
 
@@ -11626,7 +11638,7 @@ def _run_website_pages(
 
     kept, paths = _save_page_changes(store, source_id, user, changes) if changes else ([], [])
     if changes:
-        # Every replaced copy's chunks were deleted, kept or not; only kept pages add any.
+        # Every replaced copy's deleted chunks leave the graph, kept or not; only kept pages add any.
         old_ids = [chunk_id for change in changes for chunk_id in change["old_ids"]]
         new_ids = [chunk_id for change in kept for chunk_id in change["new_ids"]]
         _update_page_graph(cfg, source_id, user, task_id, old_ids, new_ids, actor_id=actor_id)

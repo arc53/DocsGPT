@@ -1620,6 +1620,51 @@ class TestAGraphSource:
         assert graph["store"].deleted == [(str(source["id"]), ["old-1"])]
         assert "a.md" in _tree(pg_conn, source)
 
+    def test_a_refresh_whose_old_copy_stays_in_part_drops_only_the_deleted_chunks_from_the_graph(
+        self, pg_conn, patch_worker_db, task_self, source, pipeline, graph,
+    ):
+        _make_graph(pg_conn, source)
+        store = pipeline["store"]
+        real_delete = store.delete_chunks
+
+        def delete_one(chunk_ids):
+            real_delete(list(chunk_ids)[:1])
+            return 1
+
+        store.delete_chunks = delete_one
+        pipeline["pages"]["https://docs.x.io/a"] = "New A"
+        _refresh_a(task_self, source)
+
+        assert "old-2" in store.chunks
+        assert graph["store"].deleted == [(str(source["id"]), ["old-1"])]
+
+    def test_a_refresh_whose_store_cannot_be_listed_after_a_failed_delete_keeps_the_graph(
+        self, pg_conn, patch_worker_db, task_self, source, pipeline, graph,
+    ):
+        _make_graph(pg_conn, source)
+        store = pipeline["store"]
+        real_delete = store.delete_chunks
+        real_list = store.chunk_ids_by_source_paths
+        listings = []
+
+        def delete_one(chunk_ids):
+            real_delete(list(chunk_ids)[:1])
+            return 1
+
+        def list_until_the_delete(paths):
+            # The listing before the change works; every one after the delete fails.
+            listings.append(paths)
+            if len(listings) > 1:
+                raise ConnectionError("vector store unavailable")
+            return real_list(paths)
+
+        store.delete_chunks = delete_one
+        store.chunk_ids_by_source_paths = list_until_the_delete
+        pipeline["pages"]["https://docs.x.io/a"] = "New A"
+        _refresh_a(task_self, source)
+
+        assert graph["store"].deleted == []
+
     def test_a_faiss_removal_whose_save_fails_keeps_the_graph(
         self, pg_conn, patch_worker_db, task_self, source, pipeline, graph, monkeypatch,
     ):
