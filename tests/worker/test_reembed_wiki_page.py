@@ -328,7 +328,7 @@ class TestReembedWikiPageTask:
 
         calls: list[str] = []
 
-        def _fake_worker(self, source_id, path, content_hash, user):
+        def _fake_worker(self, source_id, path, content_hash, user, idempotency_key=None):
             calls.append(content_hash)
             return {"status": "embedded", "added": 1, "deleted": 0}
 
@@ -395,6 +395,105 @@ class TestReembedTakesTurns:
             worker.reembed_wiki_page_worker(task_self, source_id, "p.md", "h", "alice")
 
         repo.set_embed_status.assert_called_once_with(source_id, "p.md", "failed")
+
+
+@pytest.mark.unit
+class TestAFailureMarksOnlyItsOwnPage:
+    """A task that fails before it reads the page at its path never marks another page there."""
+
+    @pytest.mark.parametrize("content_hash, key, marked", [
+        ("h", "reembed-wiki:3f1c:4:p.md", {"page_id": "3f1c", "version": 4}),
+        ("h", "reembed-wiki:3f1c:4:p.md:requeue:2", {"page_id": "3f1c", "version": 4}),
+        ("h", "reembed-wiki:3f1c:4:p.md:rebuild:model-b", {"page_id": "3f1c", "version": 4}),
+        ("", "purge-wiki:src-1:p.md:0f3c", None),
+        ("", "purge-wiki:src-1:p.md:0f3c.1", None),
+        ("", None, None),
+        ("h", None, {}),
+    ], ids=["re_embed", "re_embed_sent_again", "rebuild", "purge", "purge_sent_again", "keyless_purge",
+            "keyless_re_embed"])
+    def test_which_page_a_failure_marks(self, content_hash, key, marked):
+        assert worker._wiki_failure_mark(content_hash, key) == marked
+
+    def test_a_purge_busy_past_the_retries_marks_no_page(
+        self, pg_conn, patch_worker_db, task_self, monkeypatch, busy_lock,
+    ):
+        source_id = _seed_source(pg_conn)
+        _patch_store(monkeypatch, MagicMock(name="vector_store"))
+        repo = _patch_repo(monkeypatch, {"content": "page body", "title": "T"})
+        busy_lock()
+
+        def exhausted(exc=None, **kwargs):
+            raise exc
+
+        task_self.retry.side_effect = exhausted
+
+        with pytest.raises(SourceBusy):
+            worker.reembed_wiki_page_worker(
+                task_self, source_id, "p.md", "", "alice", idempotency_key=f"purge-wiki:{source_id}:p.md:0f3c",
+            )
+
+        repo.set_embed_status.assert_not_called()
+
+    def test_a_re_embed_busy_past_the_retries_marks_only_its_page(
+        self, pg_conn, patch_worker_db, task_self, monkeypatch, busy_lock,
+    ):
+        source_id = _seed_source(pg_conn)
+        _patch_store(monkeypatch, MagicMock(name="vector_store"))
+        repo = _patch_repo(monkeypatch, {"content": "page body", "title": "T"})
+        busy_lock()
+
+        def exhausted(exc=None, **kwargs):
+            raise exc
+
+        task_self.retry.side_effect = exhausted
+
+        with pytest.raises(SourceBusy):
+            worker.reembed_wiki_page_worker(
+                task_self, source_id, "p.md", "h", "alice", idempotency_key="reembed-wiki:3f1c:4:p.md",
+            )
+
+        repo.set_embed_status.assert_called_once_with(source_id, "p.md", "failed", page_id="3f1c", version=4)
+
+    @pytest.mark.parametrize("content_hash, key, marked", [
+        ("", "purge-wiki:src:p.md:0f3c", None),
+        ("h", "reembed-wiki:3f1c:4:p.md", {"page_id": "3f1c", "version": 4}),
+    ], ids=["purge", "re_embed"])
+    def test_a_failure_before_the_page_is_read_marks_only_the_page_sent_for(
+        self, pg_conn, patch_worker_db, task_self, monkeypatch, content_hash, key, marked,
+    ):
+        source_id = _seed_source(pg_conn)
+        store = MagicMock(name="vector_store")
+        store.chunk_ids_by_source_paths.side_effect = RuntimeError("store unreachable")
+        _patch_store(monkeypatch, store)
+        repo = _patch_repo(monkeypatch, {"content": "page body", "title": "T"})
+
+        with pytest.raises(RuntimeError, match="store unreachable"):
+            worker.reembed_wiki_page_worker(task_self, source_id, "p.md", content_hash, "alice", idempotency_key=key)
+
+        if marked is None:
+            repo.set_embed_status.assert_not_called()
+        else:
+            repo.set_embed_status.assert_called_once_with(source_id, "p.md", "failed", **marked)
+
+    def test_the_task_hands_the_worker_its_key(self, monkeypatch):
+        from docsgpt.api.user import tasks
+
+        seen = {}
+
+        def _fake_worker(self, source_id, path, content_hash, user, idempotency_key=None):
+            seen["key"] = idempotency_key
+            return {"status": "embedded"}
+
+        monkeypatch.setattr(tasks, "reembed_wiki_page_worker", _fake_worker)
+        monkeypatch.setattr("docsgpt.api.user.idempotency._lookup_completed", lambda key: None)
+        monkeypatch.setattr("docsgpt.api.user.idempotency._try_claim_lease", lambda *a, **k: 1)
+        monkeypatch.setattr("docsgpt.api.user.idempotency._finalize", lambda *a, **k: None)
+        monkeypatch.setattr("docsgpt.api.user.idempotency._start_lease_heartbeat", lambda *a, **k: (None, None))
+        monkeypatch.setattr("docsgpt.api.user.idempotency._stop_lease_heartbeat", lambda *a, **k: None)
+
+        tasks.reembed_wiki_page("src", "p.md", "h", "alice", idempotency_key="reembed-wiki:3f1c:4:p.md")
+
+        assert seen["key"] == "reembed-wiki:3f1c:4:p.md"
 
 
 class _ThreeDimEmbeddings:

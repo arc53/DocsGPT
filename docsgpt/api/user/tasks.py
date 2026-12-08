@@ -239,7 +239,7 @@ def reingest_source_task(self, source_id, user, idempotency_key=None, actor_id=N
 def reembed_wiki_page(
     self, source_id, path, content_hash, user, idempotency_key=None,
 ):
-    resp = reembed_wiki_page_worker(self, source_id, path, content_hash, user)
+    resp = reembed_wiki_page_worker(self, source_id, path, content_hash, user, idempotency_key=idempotency_key)
     return resp
 
 

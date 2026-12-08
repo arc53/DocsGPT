@@ -113,7 +113,9 @@ from docsgpt.storage.db.repositories.wiki_pages import (
     WikiEdit,
     WikiPagesRepository,
     rebuild_wiki_directory_structure,
+    wiki_purge_target,
     wiki_reembed_key,
+    wiki_reembed_target,
     wiki_tree_path,
 )
 from docsgpt.quotas.payer import (
@@ -10081,7 +10083,7 @@ def mcp_oauth(
         return {"success": False, "error": error_msg}
 
 
-def reembed_wiki_page_worker(self, source_id, path, content_hash, user):
+def reembed_wiki_page_worker(self, source_id, path, content_hash, user, idempotency_key=None):
     """Re-embed one wiki page after an edit, or purge its chunks on delete.
 
     Targeted delete of the page's existing chunks runs first, so a deleted
@@ -10102,8 +10104,11 @@ def reembed_wiki_page_worker(self, source_id, path, content_hash, user):
         self: Celery task instance.
         source_id: Source the page belongs to.
         path: Page path; doubles as the chunk ``source`` metadata key.
-        content_hash: The edit's content hash (idempotency anchor).
+        content_hash: The edit's content hash (idempotency anchor); empty for a purge.
         user: Owner identifier used to load the source row.
+        idempotency_key: The task's key: the page id and version a re-embed
+            was sent for (``wiki_reembed_key``), the only page a failure before
+            the page is read marks ``failed``.
 
     Returns:
         A status dict: ``{"status", "added", "deleted"}`` on re-embed, or
@@ -10120,15 +10125,43 @@ def reembed_wiki_page_worker(self, source_id, path, content_hash, user):
     if not source:
         raise ValueError(f"Source {source_id} not found or access denied")
     source_id = str(source["id"])
+    sent_for = _wiki_failure_mark(content_hash, idempotency_key)
 
     def _out_of_retries(_busy: SourceBusy) -> None:
-        # The page is not embedded, and says so.
-        with db_session() as conn:
-            WikiPagesRepository(conn).set_embed_status(source_id, path, "failed")
+        # The page it was sent for is not embedded, and says so.
+        if sent_for is not None:
+            with db_session() as conn:
+                WikiPagesRepository(conn).set_embed_status(source_id, path, "failed", **sent_for)
 
     return _locked_or_retry(
-        self, source_index_lock, source_id, lambda: _reembed_wiki_page(source, path, user), _out_of_retries,
+        self, source_index_lock, source_id, lambda: _reembed_wiki_page(source, path, user, sent_for),
+        _out_of_retries,
     )
+
+
+def _wiki_failure_mark(content_hash: Any, idempotency_key: Optional[str]) -> Optional[Dict[str, Any]]:
+    """Which page a wiki task that fails before it reads the page at its path marks ``failed``.
+
+    A re-embed marks the page id and version its key names, never another
+    page at the path. A purge (its key, or no key and no content hash) has no
+    page of its own: a page made at the path since keeps its status. A
+    re-embed sent with no key (before keys named the page) marks the page at
+    the path.
+
+    Args:
+        content_hash: The hash the task was sent with; empty for a purge.
+        idempotency_key: The task's key.
+
+    Returns:
+        ``set_embed_status``'s ``version``/``page_id`` arguments (empty for
+        whatever page is at the path), or ``None`` to mark nothing.
+    """
+    target = wiki_reembed_target(idempotency_key)
+    if target is not None:
+        return {"page_id": target[0], "version": target[1]}
+    if (idempotency_key and wiki_purge_target(idempotency_key)) or not content_hash:
+        return None
+    return {}
 
 
 def _locked_or_retry(
@@ -10443,7 +10476,9 @@ def _queue_failed_wiki_pages(source_id: str, user: str, pages: List[Dict[str, An
         )
 
 
-def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str, Any]:
+def _reembed_wiki_page(
+    source: Dict[str, Any], path: str, user: str, sent_for: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
     """The body of ``reembed_wiki_page_worker``, run holding the source's index lock.
 
     Everything from opening the store on runs inside the ``try``, so any
@@ -10461,6 +10496,9 @@ def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str
         source: The source row.
         path: The page path.
         user: The source owner.
+        sent_for: What a failure before the page is read marks
+            (``_wiki_failure_mark``); a failure after marks the page read,
+            whose chunks were purged.
 
     Returns:
         The status dict ``reembed_wiki_page_worker`` returns, with
@@ -10477,6 +10515,8 @@ def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str
     # for its own re-embed, and a page made again at the path is left alone.
     version = None
     page_id = None
+    page: Optional[Dict[str, Any]] = None
+    read = False
 
     try:
         store = _open_wiki_store(source_id)
@@ -10484,6 +10524,7 @@ def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str
 
         with db_readonly() as conn:
             page = WikiPagesRepository(conn).get_by_path(source_id, path)
+        read = True
 
         if page is None:
             # The page's chunks are gone: so is its row (and any other row at the path).
@@ -10504,8 +10545,11 @@ def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str
                         "Wiki page %s of %s changed while it embedded; its own re-embed follows", path, source_id,
                     )
     except Exception:
-        with db_session() as conn:
-            WikiPagesRepository(conn).set_embed_status(source_id, path, "failed", version=version, page_id=page_id)
+        # Before the read, only the page the task was sent for; after it, the page read (none for a purge).
+        mark = ({"version": version, "page_id": page_id} if page is not None else None) if read else sent_for
+        if mark is not None:
+            with db_session() as conn:
+                WikiPagesRepository(conn).set_embed_status(source_id, path, "failed", **mark)
         raise
 
     if page is None:

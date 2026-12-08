@@ -120,6 +120,21 @@ def wiki_reembed_key(page: dict) -> str:
     return f"reembed-wiki:{page['id']}:{page['version']}:{page['path']}"
 
 
+def wiki_reembed_target(key: Optional[str]) -> Optional[Tuple[str, int]]:
+    """The page id and version a re-embed key names (:func:`wiki_reembed_key` and the keys built on it).
+
+    Args:
+        key: An idempotency key, or ``None``.
+
+    Returns:
+        ``(page_id, version)``, or ``None`` for any other key.
+    """
+    parts = (key or "").split(":", 3)
+    if len(parts) < 4 or parts[0] != "reembed-wiki" or not parts[1] or not parts[2].isdigit():
+        return None
+    return parts[1], int(parts[2])
+
+
 def wiki_reembed_requeue_key(page: dict, generation: int) -> str:
     """The key of a page's re-embed sent again by the reconciler: its own chain, never the budget of the one before.
 

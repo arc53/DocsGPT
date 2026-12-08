@@ -362,3 +362,34 @@ class TestAPurgeInALongQueue:
         monkeypatch.setattr(tasks.reembed_wiki_page, "delay", run_now)
         assert reconcile()["wiki_purges_requeued"] == 1
         assert wiki.store.indexed() == set()
+
+
+@pytest.mark.unit
+class TestAFailingLatePurge:
+    def test_a_purge_that_fails_before_it_reads_the_page_leaves_the_page_now_at_its_path_alone(
+        self, wiki, reconcile, pg_conn, monkeypatch,
+    ):
+        """The page made at the path since is embedded and keeps its chunks: it must not read failed."""
+        from docsgpt.api.user import tasks
+
+        wiki.execute_action("wiki_create", path="/a.md", content="alpha")
+        run_now = tasks.reembed_wiki_page.delay
+
+        def purge_lost(*args, **kwargs):
+            if str(kwargs.get("idempotency_key", "")).startswith("purge-wiki:"):
+                raise ConnectionError("broker unavailable")
+            return run_now(*args, **kwargs)
+
+        monkeypatch.setattr(tasks.reembed_wiki_page, "delay", purge_lost)
+        wiki.execute_action("wiki_delete", path="/a.md")
+        monkeypatch.setattr(tasks.reembed_wiki_page, "delay", run_now)
+        wiki.execute_action("wiki_create", path="/a.md", content="beta")
+        assert wiki.statuses() == {"embedded"}
+
+        # The resent purge's delete fails (the task runs here as the sweep sends it).
+        wiki.store.delete_chunks = lambda chunk_ids: 0
+        _age_purge_claims(pg_conn)
+        reconcile()
+
+        assert wiki.store.indexed() == {("/a.md", "beta")}
+        assert wiki.statuses() == {"embedded"}
