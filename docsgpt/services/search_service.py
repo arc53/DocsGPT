@@ -8,10 +8,11 @@ MCP error responses, etc.).
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from docsgpt import tracing
 from docsgpt.api.owner_pause import AgentPausedError, refuse_if_owner_deactivated
+from docsgpt.connectors.attribution import ConnectorLabelCache, linkless_source
 from docsgpt.core.settings import settings
 from docsgpt.retriever.fanout import fetch_per_source
 from docsgpt.retriever.filters import FILTERED_SEARCH, store_capabilities
@@ -168,11 +169,15 @@ def _search_sources(
 
     Per-source errors are logged and skipped so one broken index doesn't
     take down the whole search. Results are de-duplicated by content hash.
+    A hit's ``source`` follows its source's "Link to the original files" as
+    a chat citation does (:func:`_hide_links`).
     """
     if chunks <= 0 or not source_ids:
         return []
 
     results: List[Dict[str, Any]] = []
+    # ``(result, source_id, metadata)`` of each hit whose ``source`` is its address.
+    addressed: List[Tuple[Dict[str, Any], str, Dict[str, Any]]] = []
     # Blank ids build no store but still count here, so the per-source budget
     # matches what the serial implementation handed each real source.
     chunks_per_source = max(1, chunks // len(source_ids))
@@ -211,13 +216,14 @@ def _search_sources(
                 title = display_title(metadata)
                 source = (metadata or {}).get("source", source_id)
 
-                results.append(
-                    {
-                        "text": page_content,
-                        "title": title,
-                        "source": source,
-                    }
-                )
+                result = {
+                    "text": page_content,
+                    "title": title,
+                    "source": source,
+                }
+                results.append(result)
+                if linkless_source(metadata) is not None:
+                    addressed.append((result, source_id, metadata))
 
             if len(results) >= chunks:
                 break
@@ -229,7 +235,29 @@ def _search_sources(
             )
             continue
 
+    _hide_links(addressed)
     return results[:chunks]
+
+
+def _hide_links(addressed: List[Tuple[Dict[str, Any], str, Dict[str, Any]]]) -> None:
+    """Replace the address in each hit's ``source`` by its path while its source hides links, in place.
+
+    The same rule as a chat citation's (``ConnectorLabelCache.for_source``):
+    with "Link to the original files" off, or a source that could not be
+    looked up, the hit carries its document's path, else its title. One
+    lookup covers every source with such a hit; none is made without one.
+
+    Args:
+        addressed: ``(hit, source_id, chunk metadata)`` of the hits whose ``source`` is an address.
+    """
+    if not addressed:
+        return
+    links = ConnectorLabelCache()
+    links.prefetch([source_id for _, source_id, _ in addressed])
+    for result, source_id, metadata in addressed:
+        hidden = links.hidden_link_source(source_id, metadata)
+        if hidden:
+            result["source"] = hidden
 
 
 def search(

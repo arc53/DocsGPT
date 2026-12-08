@@ -741,3 +741,77 @@ class TestNameLookup:
         stores["theirs"].search.assert_not_called()
         assert [r["text"] for r in results][:2] == ["named 0", "named 1"]
         assert [call.kwargs.get("doc_ids") for call in stores["mine"].search.call_args_list] == [None, {NAMED_ID}]
+
+
+#: A hit of each source type whose ``source`` is its address: ``(type, metadata)``.
+LINKED_HITS = [
+    (source_type, {
+        "source": "https://docs.example.com/guide/install", "url": "https://docs.example.com/guide/install",
+        "path": "guide/install.md", "title": "Install guide",
+    })
+    for source_type in ("website", "url", "crawler", "sitemap")
+] + [
+    ("github", {
+        "source": "https://github.com/acme/app/blob/main/docs/setup.md",
+        "url": "https://github.com/acme/app/blob/main/docs/setup.md", "path": "docs/setup.md", "title": "setup.md",
+    }),
+    ("reddit", {
+        "source": "https://www.reddit.com/r/acme/comments/abc123/how_to/",
+        "url": "https://www.reddit.com/r/acme/comments/abc123/how_to/", "path": "How to (abc123).md", "title": "How to",
+    }),
+    ("linear", {
+        "source": "https://linear.app/acme/issue/ENG-1/login-fails",
+        "url": "https://linear.app/acme/issue/ENG-1/login-fails", "path": "ENG/ENG-1.md", "title": "ENG-1 Login fails",
+    }),
+]
+
+
+@contextmanager
+def _links(found):
+    """Patch the sources' link switch lookup to answer ``found`` (``{source_id: {"show_links": ...}}``)."""
+    with patch("docsgpt.connectors.attribution.connector_labels", return_value=found) as lookup, patch(
+        "docsgpt.connectors.attribution.source_names", return_value={}
+    ):
+        yield lookup
+
+
+@pytest.mark.unit
+class TestSearchHonoursTheLinkSwitch:
+    """``/api/search`` (the search widget, MCP ``search_docs``) follows a source's "Link to the original files"."""
+
+    @pytest.mark.parametrize("source_type, metadata", LINKED_HITS, ids=[case[0] for case in LINKED_HITS])
+    @pytest.mark.parametrize("show_links", [True, False])
+    def test_off_means_the_path_in_place_of_the_address(self, source_type, metadata, show_links):
+        stores = {"a": _make_store(_make_embedder(), [{"text": "The passage.", "metadata": dict(metadata)}])}
+        with _links({"a": {"show_links": show_links}}):
+            [hit] = _run_search_sources("q", ["a"], 5, stores)
+        expected = metadata["source"] if show_links else metadata["path"]
+        assert hit == {"text": "The passage.", "title": metadata["title"], "source": expected}
+
+    def test_a_page_without_a_path_is_named_by_its_title(self):
+        page = {"source": "https://docs.example.com/install", "title": "Install guide"}
+        stores = {"a": _make_store(_make_embedder(), [{"text": "The passage.", "metadata": page}])}
+        with _links({"a": {"show_links": False}}):
+            [hit] = _run_search_sources("q", ["a"], 5, stores)
+        assert hit["source"] == "Install guide"
+
+    def test_each_source_keeps_its_own_switch(self):
+        page = {"source": "https://docs.example.com/install", "path": "install.md", "title": "Install"}
+        stores = {
+            "on": _make_store(_make_embedder(), [{"text": "on", "metadata": page}]),
+            "off": _make_store(_make_embedder(), [{"text": "off", "metadata": page}]),
+        }
+        with _links({"on": {"show_links": True}, "off": {"show_links": False}}) as lookup:
+            results = _run_search_sources("q", ["on", "off"], 4, stores)
+        assert [(r["text"], r["source"]) for r in results] == [
+            ("on", "https://docs.example.com/install"), ("off", "install.md"),
+        ]
+        # One lookup for the whole search.
+        assert lookup.call_count == 1
+
+    def test_hits_without_an_address_need_no_lookup(self):
+        stores = {"a": _make_store(_make_embedder(), [{"text": "t", "metadata": {"source": "/docs/a.md"}}])}
+        with _links({}) as lookup:
+            [hit] = _run_search_sources("q", ["a"], 5, stores)
+        assert hit["source"] == "/docs/a.md"
+        lookup.assert_not_called()

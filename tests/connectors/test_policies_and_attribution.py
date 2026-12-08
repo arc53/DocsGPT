@@ -468,6 +468,33 @@ class TestSharedWrites:
             assert _pause(_executor("alice"), self._tool(cid), "postgres_execute_sql") is None
 
 
+#: A chunk of each source type whose ``source`` is its address, as its loader and the document contract stamp it:
+#: ``(sources.type, metadata)``. The url, crawler and sitemap types are older Website sources.
+LINKED_CHUNKS = [
+    (source_type, {
+        "source": "https://docs.example.com/guide/install", "url": "https://docs.example.com/guide/install",
+        "path": "guide/install.md", "title": "Install guide", "doc_id": "1b4e28ba-2fa1-51d2-883f-0016d3cca427",
+    })
+    for source_type in ("website", "url", "crawler", "sitemap")
+] + [
+    ("github", {
+        "source": "https://github.com/acme/app/blob/main/docs/setup.md",
+        "url": "https://github.com/acme/app/blob/main/docs/setup.md",
+        "path": "docs/setup.md", "title": "setup.md", "doc_id": "6fa459ea-ee8a-5ca4-894e-db77e160355e",
+    }),
+    ("reddit", {
+        "source": "https://www.reddit.com/r/acme/comments/abc123/how_to/",
+        "url": "https://www.reddit.com/r/acme/comments/abc123/how_to/",
+        "path": "How to (abc123).md", "title": "How to", "doc_id": "886313e1-3b8a-5372-9b90-0c9aee199e5d",
+    }),
+    ("linear", {
+        "source": "https://linear.app/acme/issue/ENG-1/login-fails",
+        "url": "https://linear.app/acme/issue/ENG-1/login-fails",
+        "path": "ENG/ENG-1.md", "title": "ENG-1 Login fails", "doc_id": "a8098c1a-f86e-51a0-81bd-a8fcd0e9a1e1",
+    }),
+]
+
+
 class TestAttribution:
     def test_tool_call_events_name_the_connector_not_the_account(self, pg_conn):
         cid = _connection(pg_conn, provider="mcp:https://mcp.notion.com", auth_kind="mcp_oauth",
@@ -582,6 +609,111 @@ class TestAttribution:
         prompt = format_docs_for_prompt(docs)
         assert '<source>"Install guide"</source>' in prompt
         assert ('<url>"https://docs.example.com/install"</url>' in prompt) is show_links
+
+    @pytest.mark.parametrize("source_type, metadata", LINKED_CHUNKS, ids=[case[0] for case in LINKED_CHUNKS])
+    @pytest.mark.parametrize("show_links", [True, False])
+    def test_off_means_no_link_in_the_chat_sources(self, pg_conn, source_type, metadata, show_links):
+        """With the switch off, a chunk whose ``source`` is its address carries its path there instead."""
+        from docsgpt.api.answer.services.prompt_renderer import format_docs_for_prompt
+        from docsgpt.connectors.attribution import client_sources
+        from docsgpt.retriever.classic_rag import ClassicRAG
+        from docsgpt.vectorstore.document_class import Document
+
+        source = str(pg_conn.execute(text(
+            "INSERT INTO sources (user_id, name, type, config) VALUES ('alice', 'Docs', :t, CAST(:cfg AS jsonb)) "
+            "RETURNING id"
+        ), {"t": source_type, "cfg": json.dumps({"retrieval": {"show_links": show_links}})}).scalar())
+        store = MagicMock()
+        store.search.return_value = [Document(page_content="The passage.", metadata=dict(metadata))]
+        with _db(pg_conn), patch("docsgpt.retriever.classic_rag.VectorCreator") as vc, patch(
+            "docsgpt.retriever.classic_rag.LLMCreator.create_llm", return_value=MagicMock(),
+        ):
+            vc.create_vectorstore.return_value = store
+            docs = ClassicRAG(source={"question": "q", "active_docs": [source]}, chunks=2).search()
+
+        [sent] = client_sources(docs)
+        address = metadata["url"]
+        if show_links:
+            assert sent["source"] == metadata["source"]
+            assert sent["url"] == address
+        else:
+            assert sent["source"] == metadata["path"]
+            assert "url" not in sent
+            assert "://" not in json.dumps(sent)
+            assert "://" not in format_docs_for_prompt(docs)
+        # The rest of the citation is what it was.
+        assert (sent["title"], sent["doc_id"], sent["source_id"]) == (metadata["title"], metadata["doc_id"], source)
+
+    @pytest.mark.parametrize("show_links", [True, False])
+    def test_a_synced_files_source_is_its_path_either_way(self, pg_conn, show_links):
+        """A connector chunk's ``source`` is never its link: off only drops ``url``, as before."""
+        from docsgpt.connectors.attribution import client_sources
+        from docsgpt.retriever.classic_rag import ClassicRAG
+        from docsgpt.vectorstore.document_class import Document
+
+        cid = _connection(pg_conn, provider="google_drive", auth_kind="oauth")
+        source = str(pg_conn.execute(text(
+            "INSERT INTO sources (user_id, name, type, connection_id, config) VALUES ('alice', 'Handbook', "
+            "'connector:file', CAST(:c AS uuid), CAST(:cfg AS jsonb)) RETURNING id"
+        ), {"c": cid, "cfg": json.dumps({"retrieval": {"show_links": show_links}})}).scalar())
+        metadata = {
+            "source": "Team/Handbook.docx", "path": "Team/Handbook.docx", "title": "Handbook",
+            "url": "https://drive.google.com/file/d/1/view", "doc_id": "0c6f7d4e-6b1e-5b8e-9a51-6a3e0f1d2c3a",
+        }
+        store = MagicMock()
+        store.search.return_value = [Document(page_content="The passage.", metadata=metadata)]
+        with _db(pg_conn), patch("docsgpt.retriever.classic_rag.VectorCreator") as vc, patch(
+            "docsgpt.retriever.classic_rag.LLMCreator.create_llm", return_value=MagicMock(),
+        ):
+            vc.create_vectorstore.return_value = store
+            docs = ClassicRAG(source={"question": "q", "active_docs": [source]}, chunks=2).search()
+
+        [sent] = client_sources(docs)
+        assert sent["source"] == "Team/Handbook.docx"
+        assert sent.get("url") == ("https://drive.google.com/file/d/1/view" if show_links else None)
+        assert sent["connector_key"] == "google_drive"
+
+    @pytest.mark.parametrize("metadata, expected", [
+        # A page crawled before chunks carried a path: its title stands in.
+        ({"source": "https://docs.example.com/install", "title": "Install guide"}, "Install guide"),
+        # Nor a title: the last part of its address, as the title already shows it.
+        ({"source": "https://docs.example.com/install/"}, "install"),
+        ({"source": "https://docs.example.com/a", "path": "docs.example.com/a.md", "title": "A"},
+         "docs.example.com/a.md"),
+        # Not an address: nothing to hide.
+        ({"source": "manuals/setup.md", "url": "https://drive.google.com/x"}, None),
+        ({"source": "s3://bucket/key.txt"}, None),
+        ({}, None),
+    ])
+    def test_a_hidden_links_source_is_its_path_else_its_title(self, metadata, expected):
+        from docsgpt.connectors.attribution import ConnectorLabelCache, linkless_source
+
+        assert linkless_source(metadata) == expected
+        with patch("docsgpt.connectors.attribution.connector_labels", return_value={"s1": {"show_links": False}}), \
+                patch("docsgpt.connectors.attribution.source_names", return_value={}):
+            labels = ConnectorLabelCache().for_source("s1", metadata)
+        assert labels.get("source") == expected
+        assert "url" not in labels
+
+    def test_a_source_that_cannot_be_looked_up_shows_no_link(self):
+        # As for ``url``: no answer about the switch is read as off.
+        from docsgpt.connectors.attribution import ConnectorLabelCache
+
+        metadata = {"source": "https://docs.example.com/a", "path": "a.md", "url": "https://docs.example.com/a"}
+        with patch("docsgpt.connectors.attribution.connector_labels", return_value={}), \
+                patch("docsgpt.connectors.attribution.source_names", return_value={}):
+            assert ConnectorLabelCache().for_source("s1", metadata) == {"source": "a.md"}
+
+    def test_a_chunk_without_an_address_needs_no_lookup(self):
+        from docsgpt.connectors.attribution import ConnectorLabelCache
+
+        with patch("docsgpt.connectors.attribution.connector_labels") as labels, \
+                patch("docsgpt.connectors.attribution.source_names") as names:
+            cache = ConnectorLabelCache()
+            assert cache.hidden_link_source("s1", {"source": "a.md"}) is None
+            assert cache.hidden_link_source(None, {"source": "https://x.example/a"}) is None
+        labels.assert_not_called()
+        names.assert_not_called()
 
     @pytest.mark.parametrize("metadata, expected", [
         ({"url": "https://docs.example.com/a"}, "https://docs.example.com/a"),

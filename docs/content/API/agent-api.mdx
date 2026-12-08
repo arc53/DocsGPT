@@ -192,7 +192,7 @@ Each `data:` frame is JSON with `type`:
 | `message_id` | `message_id`, `conversation_id`, `request_id` | First event of the stream. `message_id` identifies the answer being written; use it to [reconnect](#reconnecting-to-an-interrupted-stream). `conversation_id` is `null` for a new conversation until the `id` event. |
 | `answer` | `answer` | Incremental answer chunk. |
 | `thought` | `thought` | Reasoning chunk (model and agent dependent). |
-| `source` | `source` | The retrieved sources and chunks. |
+| `source` | `source` | The retrieved sources and chunks. A chunk from a source whose **Link to the original files** is off carries no `url`, and its `source` is the document's path in the source, not its web address (see [Retrieval configuration](/Sources/Per-source-configuration#retrieval-configuration)). |
 | `tool_call` | `data` | One tool call's progress or outcome: `tool_name`, `action_name`, `call_id`, `arguments`, `status` (`pending`, `completed`, `error`, `denied`, `skipped`, `awaiting_approval`, `awaiting_answer` or `requires_client_execution`) and `result` or `error`. A call that made files also has `artifacts` (see [Artifacts](#artifacts)). |
 | `tool_calls` | `tool_calls` | The completed tool calls of the turn. |
 | `tool_calls_pending` | `data.pending_tool_calls` | The turn paused on tools that need approval or client-side execution. See [Tools that need approval](#tools-that-need-approval). |
@@ -484,6 +484,8 @@ The response is a JSON list, empty when the agent has no sources:
   {"text": "To reset your password, open Settings...", "title": "account.md", "source": "..."}
 ]
 ```
+
+`source` is the web address of a page from a Website source, a GitHub file, a Reddit post or a Linear issue, and the document's path for a file. When the source's **Link to the original files** is off, it is the document's path for those too (its title for a page stored without one), so no address is returned.
 
 Errors: `400` when `question` or `api_key` is missing, `401` for an unknown key, `500` if the search fails.
 

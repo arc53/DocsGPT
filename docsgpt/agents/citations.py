@@ -57,7 +57,12 @@ def same_citation(key: Tuple[Any, ...], other: Tuple[Any, ...]) -> bool:
     Equal keys do. So do two that differ only in that one has a ``doc_id``
     and the other none: a source stored before documents had ids (a turn
     paused before the upgrade and resumed after it) is the passage a search
-    now finds with its id, and keeps its number.
+    now finds with its id, and keeps its number. And two of one document
+    (the same ``doc_id``) that differ only in ``source``: a page's
+    ``source`` is its address while its source shows links and its path
+    while it hides them (``connectors.attribution.linkless_source``), so a
+    turn paused on one side of the switch and resumed on the other keeps
+    the page's number.
 
     Args:
         key: A citation key.
@@ -68,6 +73,8 @@ def same_citation(key: Tuple[Any, ...], other: Tuple[Any, ...]) -> bool:
     """
     if key == other:
         return True
+    if key[1] is not None and key[1] == other[1]:
+        return key[:2] + key[3:] == other[:2] + other[3:]
     return (key[1] is None) != (other[1] is None) and key[:1] + key[2:] == other[:1] + other[2:]
 
 

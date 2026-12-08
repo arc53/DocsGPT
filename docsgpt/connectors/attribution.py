@@ -9,7 +9,10 @@ citation shows it to anyone who sees the answer, a shared conversation
 included. A chunk also carries its document's link
 (``url``: a synced file's in its service, a crawled page's address) while its
 source's ``retrieval.show_links`` is on, whether or not the source still has a
-connection: the link is read from the chunk, not the connection.
+connection: the link is read from the chunk, not the connection. While it is
+off the chunk carries no address at all: a chunk whose ``source`` is its
+address (a web page, a GitHub file, a Reddit post, a Linear issue) carries its
+document's path there instead (:func:`linkless_source`).
 """
 
 from __future__ import annotations
@@ -19,7 +22,7 @@ from typing import Any, Optional
 
 from sqlalchemy import text
 
-from docsgpt.retriever.labels import WITHHELD_FIELDS_KEY
+from docsgpt.retriever.labels import WITHHELD_FIELDS_KEY, display_title, document_path
 from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.session import db_readonly
 from docsgpt.storage.db.source_config import SourceConfig
@@ -157,11 +160,46 @@ def chunk_link(metadata: Optional[dict]) -> Optional[str]:
     return _web_link(metadata.get("url")) or _web_link(metadata.get("source"))
 
 
+def linkless_source(metadata: Optional[dict]) -> Optional[str]:
+    """What a chunk's ``source`` becomes while its source hides links, or ``None`` when it needs no change.
+
+    A web page's, GitHub file's, Reddit post's or Linear issue's ``source`` is
+    its address. In its place goes its document's path in the source
+    (:func:`~docsgpt.retriever.labels.document_path`), the name the knowledge
+    tree and the citation reader give it; a page stored before chunks carried
+    a path gets its title, which both clients already show and which is never
+    empty. Any other ``source`` (a file path, an ``s3://`` key, a source id) is
+    no link and is kept.
+
+    The swap is made where a retriever labels the chunk, so every copy of it
+    (the prompt, the search tools' hits, the stream, the stored and the paused
+    turn) carries the same ``source`` and its citation number holds
+    (``agents.citations``).
+
+    Args:
+        metadata: The chunk's metadata.
+
+    Returns:
+        str | None: The path or title, or ``None`` when ``source`` is not an address.
+    """
+    metadata = metadata if isinstance(metadata, dict) else {}
+    if not _web_link(metadata.get("source")):
+        return None
+    return document_path(metadata) or display_title(metadata)
+
+
 class ConnectorLabelCache:
     """Per-search memo so each source is looked up once."""
 
     def __init__(self) -> None:
         self._labels: dict[str, dict] = {}
+
+    def _found(self, source_id: Any) -> dict:
+        """The cached lookup of ``source_id``, made now when it is missing."""
+        key = str(source_id)
+        if key not in self._labels:
+            self._look_up([key])
+        return self._labels[key]
 
     def _look_up(self, keys: list[str]) -> None:
         """Fetch the labels and names of ``keys`` with one query each and cache them."""
@@ -195,16 +233,40 @@ class ConnectorLabelCache:
         """The labels of a chunk from ``source_id``: its source's name, the connector, and its link when shown.
 
         The link is the chunk's own (:func:`chunk_link`), shown while the
-        source's ``show_links`` is on, for any source.
+        source's ``show_links`` is on, for any source. While it is off (or the
+        source could not be looked up) there is no ``url``, and a ``source``
+        that is the chunk's address is replaced (:func:`linkless_source`): a
+        retriever merges these labels over the chunk's own.
         """
         if not source_id:
             return {}
-        key = str(source_id)
-        if key not in self._labels:
-            self._look_up([key])
-        found = self._labels[key]
+        found = self._found(source_id)
         labels = {k: v for k, v in found.items() if k != "show_links"}
-        url = chunk_link(metadata) if found.get("show_links") else None
-        if url:
-            labels["url"] = url
+        if found.get("show_links"):
+            url = chunk_link(metadata)
+            if url:
+                labels["url"] = url
+        else:
+            source = linkless_source(metadata)
+            if source:
+                labels["source"] = source
         return labels
+
+    def hidden_link_source(self, source_id: Optional[str], metadata: Optional[dict]) -> Optional[str]:
+        """The ``source`` a chunk carries in place of its address while ``source_id`` hides links.
+
+        For a caller that labels chunks without the rest of :meth:`for_source`
+        (the graph tool, ``/api/search``). The source is looked up only for a
+        chunk whose ``source`` is an address.
+
+        Args:
+            source_id: The source the chunk was retrieved from.
+            metadata: The chunk's metadata.
+
+        Returns:
+            str | None: :func:`linkless_source`'s value, or ``None`` to keep ``source``.
+        """
+        source = linkless_source(metadata)
+        if source is None or not source_id or self._found(source_id).get("show_links"):
+            return None
+        return source
