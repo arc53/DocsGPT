@@ -1849,6 +1849,66 @@ class TestReingestRemovesHandAddedChunks:
         assert mocks["task_ids"] == [first.json["task_id"]]
 
     @pytest.mark.parametrize("kind", ["files", "website"])
+    def test_a_repeat_whose_key_cannot_be_read_removes_nothing_and_can_be_retried(self, app, pg_conn, kind):
+        """A failed key lookup is not a key no task holds: the chunks added since the first request stay."""
+        from docsgpt.storage.db.repositories.idempotency import IdempotencyRepository
+
+        user = f"u-reingest-drop-unread-repeat-{kind}"
+        src = self._site_or_files(pg_conn, user, kind)
+        store = _ManualStore([_manual("m1"), {"doc_id": "f1", "text": "fetched", "metadata": {"source": "a.md"}}])
+        headers = {"Idempotency-Key": "drop-unread"}
+        body = {"remove_manual": True}
+
+        first, mocks = self._run(app, pg_conn, user, src, store, body=body, headers=headers)
+        store.chunks["m2"] = _manual("m2")
+        with patch.object(IdempotencyRepository, "get_task", side_effect=RuntimeError("connection reset")):
+            repeat, _ = self._run(app, pg_conn, user, src, store, body=body, headers=headers, mocks=mocks)
+        retried, _ = self._run(app, pg_conn, user, src, store, body=body, headers=headers, mocks=mocks)
+
+        assert (repeat.status_code, repeat.json["code"]) == (503, "idempotency_unavailable")
+        assert "manual_chunks_removed" not in repeat.json
+        assert set(store.chunks) == {"f1", "m2"}
+        assert (retried.status_code, retried.json) == (200, {"success": True, "task_id": first.json["task_id"]})
+        assert mocks["task_ids"] == [first.json["task_id"]]
+
+    @pytest.mark.parametrize("kind", ["files", "website"])
+    def test_a_key_that_cannot_be_read_under_the_lock_removes_nothing_and_queues_nothing(self, app, pg_conn, kind):
+        from docsgpt.api.user.sources.upload import reingest_idempotency_key
+        from docsgpt.storage.db.repositories.idempotency import IdempotencyRepository
+
+        user = f"u-reingest-drop-unread-locked-{kind}"
+        src = self._site_or_files(pg_conn, user, kind)
+        store = _ManualStore([_manual("m1")])
+        held = []
+        read = IdempotencyRepository.get_task
+
+        @contextmanager
+        def _lock(source_id, **_kwargs):
+            held.append(source_id)
+            try:
+                yield
+            finally:
+                held.pop()
+
+        def _get_task(repo, key):
+            if held:
+                raise RuntimeError("connection reset")
+            return read(repo, key)
+
+        with patch("docsgpt.api.user.sources.routes.edit_lock", _lock), patch(
+            "docsgpt.api.user.sources.chunks.edit_lock", _lock,
+        ), patch.object(IdempotencyRepository, "get_task", _get_task):
+            response, mocks = self._run(app, pg_conn, user, src, store, body={"remove_manual": True},
+                                        headers={"Idempotency-Key": "drop-unread-locked"})
+
+        assert (response.status_code, response.json["code"]) == (503, "idempotency_unavailable")
+        assert set(store.chunks) == {"m1"}
+        assert mocks["task_ids"] == [] and not mocks["reingest"].called and not mocks["sync"].called
+        assert IdempotencyRepository(pg_conn).get_task(
+            reingest_idempotency_key(user, str(src["id"]), "drop-unread-locked"),
+        ) is None
+
+    @pytest.mark.parametrize("kind", ["files", "website"])
     def test_a_busy_source_leaves_the_key_unclaimed_and_the_chunks_in_place(self, app, pg_conn, kind):
         from docsgpt.api.user.sources.upload import reingest_idempotency_key
         from docsgpt.storage.db.repositories.idempotency import IdempotencyRepository

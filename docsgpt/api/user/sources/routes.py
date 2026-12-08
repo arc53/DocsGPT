@@ -1430,22 +1430,35 @@ def _remote_rebuild(doc: dict, owner: str, actor: str) -> Optional[_Rebuild] | R
     return _Rebuild("sync_source", lambda task_id, _key: sync_source.apply_async(kwargs=sync_kwargs, task_id=task_id))
 
 
+class _KeyUnreadable(RuntimeError):
+    """A reingest's key could not be read: whether a request with it already ran is not known."""
+
+
+#: The ``idempotency_unavailable`` wording: a reingest's Idempotency-Key could not be looked up.
+_KEY_UNREADABLE = "Could not check whether this request was already made; try again"
+
+
 def _queued_reingest(key: str) -> Optional[str]:
-    """The task a reingest queued under ``key`` runs or ran as, once the worker took it.
+    """The task a reingest queued under ``key`` runs or ran as, once the route claimed it or a worker took it.
 
     Args:
         key: The reingest's ``task_dedup`` key (``reingest_idempotency_key``).
 
     Returns:
-        Its task id; None when no task took the key yet, its run failed (a
-        repeat runs it again), or the key can't be read.
+        Its task id; None when no task took the key yet, or its run failed (a
+        repeat runs it again).
+
+    Raises:
+        _KeyUnreadable: The key could not be read. Not the same as no task: a
+            repeat that went on as a first request would remove the chunks
+            added by hand since the first one.
     """
     try:
         with db_readonly() as conn:
             row = IdempotencyRepository(conn).get_task(key)
-    except Exception as err:  # noqa: BLE001 - the request goes on as a first one
+    except Exception as err:
         current_app.logger.warning(f"Could not read the reingest key {key}: {err}")
-        return None
+        raise _KeyUnreadable(key) from err
     if row is None or row.get("status") == "failed":
         return None
     return row.get("task_id")
@@ -1484,7 +1497,9 @@ class ReingestSource(Resource):
                 "carries manual_chunks_removed, a failure to queue it included. When they can't be removed "
                 "(the index can't be opened or listed) the reingest is queued all the same and keeps the ones "
                 "still there; the answer then carries manual_chunks_error instead. When the store deletes only some, "
-                "the answer carries both: how many went, and manual_chunks_error for the ones left.",
+                "the answer carries both: how many went, and manual_chunks_error for the ones left. With an "
+                "Idempotency-Key that can't be looked up, 503 idempotency_unavailable: nothing is removed or "
+                "queued, and a retry with the same key is safe.",
             ),
         },
     )
@@ -1573,8 +1588,12 @@ class ReingestSource(Resource):
             # since stay. Looked up before the lock as well: the worker holds
             # it for the whole run, and a repeat sent meanwhile is answered
             # with the first request's task, not refused as busy. The task is
-            # queued after the lock is released.
-            queued = _queued_reingest(idempotency_key) if claim else None
+            # queued after the lock is released. A key that can't be read
+            # answers 503 and removes nothing: a retry looks it up again.
+            try:
+                queued = _queued_reingest(idempotency_key) if claim else None
+            except _KeyUnreadable:
+                return error_response(_KEY_UNREADABLE, 503, code="idempotency_unavailable")
             if queued:
                 return make_response(jsonify({"success": True, "task_id": queued}), 200)
             try:
@@ -1596,6 +1615,8 @@ class ReingestSource(Resource):
                             claimed_task_id, cached = _claim_task_or_get_cached(idempotency_key, task_name)
             except SourceBusy:
                 return error_response(SOURCE_BUSY, 409, code="source_busy")
+            except _KeyUnreadable:
+                return error_response(_KEY_UNREADABLE, 503, code="idempotency_unavailable")
             if queued:
                 return make_response(jsonify({"success": True, "task_id": queued}), 200)
             if cached is not None:
