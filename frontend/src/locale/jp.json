@@ -2764,7 +2764,8 @@
       "dropzoneText": "クリックしてアップロード、またはファイルやフォルダをここにドラッグ",
       "fields": {
         "initialContent": "初期コンテンツ",
-        "initialContentHint": "Markdown。作成後にページを追加・編集できます。"
+        "initialContentHint": "Markdown。作成後にページを追加・編集できます。",
+        "initialContentTooLarge": "最初のページには長すぎます。Wikiのページに入るテキストは1 MBまでです。短くして、Wikiの作成後に残りをページとして追加してください。"
       },
       "file": "デバイスからアップロード",
       "filesRejected": "追加されませんでした（25 MB を超えているか、未対応の形式です）: {{files}}",

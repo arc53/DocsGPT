@@ -2903,7 +2903,8 @@
       "dropzoneText": "Cliquez pour importer, ou glissez ici des fichiers ou un dossier",
       "fields": {
         "initialContent": "Contenu initial",
-        "initialContentHint": "Markdown. Vous pourrez ajouter et modifier des pages une fois le wiki créé."
+        "initialContentHint": "Markdown. Vous pourrez ajouter et modifier des pages une fois le wiki créé.",
+        "initialContentTooLarge": "Trop long pour la première page : une page de wiki contient jusqu’à 1 Mo de texte. Raccourcissez-le et ajoutez le reste sous forme de pages une fois le wiki créé."
       },
       "file": "Importer depuis l’appareil",
       "filesRejected": "Non ajoutés (plus de 25 Mo ou type non pris en charge) : {{files}}",

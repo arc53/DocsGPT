@@ -2764,7 +2764,8 @@
       "dropzoneText": "點擊上傳，或將檔案或資料夾拖曳到此處",
       "fields": {
         "initialContent": "初始內容",
-        "initialContentHint": "Markdown。建立後可以新增和編輯頁面。"
+        "initialContentHint": "Markdown。建立後可以新增和編輯頁面。",
+        "initialContentTooLarge": "首頁內容過長：一個 Wiki 頁面最多可容納 1 MB 文字。請縮短內容，並在 Wiki 建立後將其餘部分新增為頁面。"
       },
       "file": "從檔案",
       "filesRejected": "未新增（超過 25 MB 或不支援的類型）：{{files}}",

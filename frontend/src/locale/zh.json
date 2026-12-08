@@ -2763,7 +2763,8 @@
       "dropzoneText": "点击上传，或将文件或文件夹拖到此处",
       "fields": {
         "initialContent": "初始内容",
-        "initialContentHint": "Markdown。创建后可以添加和编辑页面。"
+        "initialContentHint": "Markdown。创建后可以添加和编辑页面。",
+        "initialContentTooLarge": "首页内容过长：一个 Wiki 页面最多容纳 1 MB 文本。请缩短内容，并在 Wiki 创建后将其余部分添加为页面。"
       },
       "file": "从设备上传",
       "filesRejected": "未添加（超过 25 MB 或不支持的类型）：{{files}}",

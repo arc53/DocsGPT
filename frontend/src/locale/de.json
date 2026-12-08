@@ -2797,7 +2797,8 @@
       "dropzoneText": "Zum Hochladen klicken oder Dateien bzw. einen Ordner hierher ziehen",
       "fields": {
         "initialContent": "Anfangsinhalt",
-        "initialContentHint": "Markdown. Seiten kannst du nach dem Erstellen hinzufügen und bearbeiten."
+        "initialContentHint": "Markdown. Seiten kannst du nach dem Erstellen hinzufügen und bearbeiten.",
+        "initialContentTooLarge": "Zu lang für die erste Seite: Eine Wiki-Seite fasst bis zu 1 MB Text. Kürze ihn und füge den Rest als Seiten hinzu, sobald das Wiki erstellt ist."
       },
       "file": "Vom Gerät hochladen",
       "filesRejected": "Nicht hinzugefügt (größer als 25 MB oder kein unterstützter Dateityp): {{files}}",

@@ -2818,7 +2818,8 @@
       "dropzoneText": "Click to upload, or drag files or a folder here",
       "fields": {
         "initialContent": "Initial content",
-        "initialContentHint": "Markdown. You can add and edit pages after it’s created."
+        "initialContentHint": "Markdown. You can add and edit pages after it’s created.",
+        "initialContentTooLarge": "Too long for the first page: a wiki page holds up to 1 MB of text. Shorten it and add the rest as pages once the wiki is created."
       },
       "file": "Upload from device",
       "filesRejected": "Not added (over 25 MB or not a supported type): {{files}}",

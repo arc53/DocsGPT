@@ -2903,7 +2903,8 @@
       "dropzoneText": "Haz clic para subir, o arrastra aquí archivos o una carpeta",
       "fields": {
         "initialContent": "Contenido inicial",
-        "initialContentHint": "Markdown. Puedes añadir y editar páginas una vez creado."
+        "initialContentHint": "Markdown. Puedes añadir y editar páginas una vez creado.",
+        "initialContentTooLarge": "Demasiado largo para la primera página: una página de la wiki admite hasta 1 MB de texto. Acórtalo y añade el resto como páginas cuando la wiki esté creada."
       },
       "file": "Subir desde el dispositivo",
       "filesRejected": "No se añadieron (más de 25 MB o tipo no admitido): {{files}}",

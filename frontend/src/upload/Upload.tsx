@@ -102,6 +102,22 @@ import {
 const MAX_UPLOAD_BYTES = 25000000;
 /** Service tiles on the first step: two rows of three. */
 const SERVICE_TILE_LIMIT = 6;
+/**
+ * The most a wiki page holds, in UTF-8 bytes: a copy of the server's
+ * `MAX_WIKI_PAGE_BYTES` (agents/tools/wiki.py), which refuses a longer first
+ * page with 413.
+ */
+const MAX_WIKI_PAGE_BYTES = 1_000_000;
+
+/** Whether a wiki's first page is longer than a wiki page can be. */
+function wikiPageTooLarge(content: unknown): boolean {
+  // A UTF-16 unit is at most 3 UTF-8 bytes: most text needs no encoding.
+  return (
+    typeof content === 'string' &&
+    content.length * 3 > MAX_WIKI_PAGE_BYTES &&
+    new TextEncoder().encode(content).length > MAX_WIKI_PAGE_BYTES
+  );
+}
 
 /** The source a refused add already is (409 `duplicate_source`), from the response body. */
 function duplicateSourceIn(responseText: string): DuplicateSource | null {
@@ -346,6 +362,11 @@ function Upload({
             label={fieldLabel}
             required={isRequired}
             hint={fieldHint}
+            error={
+              initialContentTooLarge && field.name === 'initial_content'
+                ? t('modals.uploadDoc.fields.initialContentTooLarge')
+                : undefined
+            }
           >
             <Textarea
               name={field.name}
@@ -457,6 +478,11 @@ function Upload({
     config: {},
   }));
   const [nameTouched, setNameTouched] = useState(false);
+  // A first page the server would refuse is the field's error, and Create
+  // waits until it is shorter.
+  const initialContentTooLarge =
+    ingestor.type === 'wiki' &&
+    wikiPageTooLarge(ingestor.config.initial_content);
 
   const { t } = useTranslation();
   const dispatch = useDispatch<AppDispatch>();
@@ -965,8 +991,16 @@ function Upload({
         },
         token,
       )
-      .then((response) => response.json())
-      .then((data) => {
+      .then(async (response) => {
+        // A proxy's 413 may not be JSON; the server's is in English.
+        if (response.status === 413) {
+          handleTaskFailure(
+            clientTaskId,
+            t('modals.uploadDoc.fields.initialContentTooLarge'),
+          );
+          return;
+        }
+        const data = await response.json();
         if (!data?.success) {
           handleTaskFailure(clientTaskId, data?.message);
           return;
@@ -1043,6 +1077,7 @@ function Upload({
     if (!ingestor.type) return true;
     if (ingestor.type === 'website')
       return !isWebsiteDraftValid(websiteDraft, webLimits.maxPages);
+    if (initialContentTooLarge) return true;
     const schema = getIngestorSchema(ingestor.type);
     if (!schema) return true;
     return schema.fields.some((field: FormField) => {
