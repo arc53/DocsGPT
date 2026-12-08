@@ -488,6 +488,8 @@ def internal_search_config(
         workflow agent, whatever its sources' exposure) or a classic agent
         with no source exposed to the tool.
     """
+    # Agent types are matched as ``AgentCreator`` matches them: trimmed and lowercased.
+    agent_type = agent_type.strip().lower() if isinstance(agent_type, str) else agent_type
     if agent_type not in SEARCH_TOOL_AGENT_TYPES:
         return None
     if agent_type not in SEARCHING_AGENT_TYPES and not agentic_sources:

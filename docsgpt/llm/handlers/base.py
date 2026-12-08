@@ -182,7 +182,7 @@ _FAILED_RESULT_PREFIXES = (
     "The search did not finish",
 )
 # The same, anywhere in the text: a search where only some sources answered.
-_FAILED_RESULT_MARKERS = ("not every source could be searched",)
+_FAILED_RESULT_MARKERS = ("not every source could be searched", "Some sources could not be searched")
 
 
 def _is_failed_result(result: Any) -> bool:
@@ -2659,9 +2659,17 @@ class LLMHandler(ABC):
         declare(tool_call_obj)
         result = earlier.get("result")
         raw = earlier.get("raw")
+        executor = getattr(agent, "tool_executor", None)
+        limit = getattr(executor, "search_call_limit", 0)
+        searches_spent = (
+            getattr(executor, "search_limit_hit", False) is True
+            or (isinstance(limit, int) and limit > 0 and getattr(executor, "search_calls", 0) >= limit)
+        )
         final = (
             getattr(self, "_final_tool_round", False) is True
             or getattr(agent, "context_limit_reached", False) is True
+            # No search can run after this round either, so a stored ref could not be read.
+            or searches_spent
         )
         if final and raw is not None:
             # The first result went over the cap and may be a stored ref; no tool

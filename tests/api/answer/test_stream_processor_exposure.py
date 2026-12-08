@@ -211,8 +211,9 @@ class TestPrefetchAndToolExposure:
         use = plan_source_use("workflow", per_source_list(sources, "agentic_tool"))
         assert use.agentic_sources
         assert internal_search_config("workflow", use.agentic_sources, sources, {"active_docs": ["a"]}) is None
+        assert internal_search_config(" Workflow", use.agentic_sources, sources, {"active_docs": ["a"]}) is None
 
-    @pytest.mark.parametrize("agent_type", ["classic", "react", "agentic", "research"])
+    @pytest.mark.parametrize("agent_type", ["classic", "react", "agentic", "research", " Classic", "AGENTIC"])
     def test_agent_types_that_take_the_tool_get_it(self, agent_type):
         sources = [{"id": "a", "retrieval": RetrievalConfig(exposure="agentic_tool")}]
         assert internal_search_config(agent_type, per_source_list(sources, "agentic_tool"), sources, {}) is not None

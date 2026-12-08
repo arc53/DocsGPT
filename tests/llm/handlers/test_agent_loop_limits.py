@@ -678,6 +678,7 @@ class TestRepeatedCallReview:
             "Listing failed: an internal error occurred.",
             "The search did not finish within 60 seconds, so it returned nothing.",
             "No documents found matching your query, but not every source could be searched.",
+            "[1] Doc\ntext\n\n---\n\nSome sources could not be searched; these results come only from the others.",
         ],
     )
     def test_a_failure_reported_in_the_text_runs_again(self, streaming, failure):
@@ -715,6 +716,19 @@ class TestRepeatedCallReview:
         assert contents["a2"].startswith(_DUPLICATE_CALL_NOTE)
         assert "REF:" not in contents["a2"]
         assert "tool result truncated" in contents["a2"]
+
+    def test_an_offloaded_result_is_cut_once_no_search_can_follow(self, monkeypatch, streaming):
+        result_of = self._offloading(monkeypatch)
+        monkeypatch.setattr(settings, "MAX_TOOL_ITERATIONS", 25)
+        monkeypatch.setattr(settings, "INTERNAL_SEARCH_MAX_CALLS", 1)
+        rounds = [_round(("search", {"q": "x"}, "a1")), _round(("search", {"q": "x"}, "a2"))]
+        llm = _SeqLLM(_script(rounds[1:], streaming))
+        agent, _ = _agent(llm, tools_dict=INTERNAL, result_of=result_of)
+
+        _run(llm, agent, rounds[0], streaming, tools_dict=INTERNAL)
+
+        contents = {m["tool_call_id"]: m["content"] for m in llm.messages_seen[-1] if m.get("role") == "tool"}
+        assert contents["a2"].startswith(_DUPLICATE_CALL_NOTE) and "REF:" not in contents["a2"]
 
     def test_an_offloaded_result_is_replayed_while_tools_remain(self, monkeypatch, streaming):
         result_of = self._offloading(monkeypatch)

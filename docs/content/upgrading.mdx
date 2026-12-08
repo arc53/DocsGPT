@@ -490,7 +490,8 @@ is unchanged.
 - **The index fills after the upgrade.** At startup the app creates the empty table `documents_lexical`
   beside the vectors table, with no migration step, so `AUTO_MIGRATE=false` doesn't matter. With
   `AUTO_VECTOR_SCHEMA=false` and a runtime role without DDL rights, create it as the
-  [hardened setup](/Deploying/Postgres-Migration) describes, by starting the app once with a privileged role. Chunks written
+  [hardened setup](/Deploying/Postgres-Migration) describes: start the app once with a privileged role and
+  `AUTO_VECTOR_SCHEMA=true`, then set it back to `false`. Chunks written
   from then on are indexed with them. Older chunks are indexed by the `index-lexical` task, up to five
   sources and 50,000 chunks every 15 minutes on the `ingest` queue, so beat and an ingest worker must run.
   To index a source at once, run `docsgpt lexical-index --source <id>`, or `docsgpt lexical-index` for
