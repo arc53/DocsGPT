@@ -46,6 +46,14 @@ WIKI_REQUEUE_LIMIT = 50
 #: How many chains after the first a page's re-embed or a purge is sent again
 #: in, each with its own attempt budget, before it is given up.
 WIKI_REQUEUE_GENERATIONS = 5
+#: A wiki chain with no lease this long after its claim is over: its message,
+#: queued or a retry, is taken as lost by the broker. Longer than a large
+#: wiki conversion's backlog; short enough that the newest row of a page or a
+#: purge is always resent long before the dedup cleanup (24 hours after a
+#: claim) could delete it while the sweep runs. Wrong only for a backlog
+#: longer than this: the old message then finds its row ended, or embeds once
+#: more beside the new chain.
+WIKI_CHAIN_IDLE_HOURS = 6
 _WIKI_SWEEP_KEY = "docsgpt:reconciler:wiki_pending_sweep"
 
 
@@ -549,9 +557,10 @@ def _requeue_pending_wiki_pages(engine: Engine, events: list[tuple], summary: Di
     a send that fails is only logged: the page stays ``pending``, its index
     holding its old text or none. So does a page whose task ran out of runs
     on an error that left it unmarked, or whose worker died and nothing ran
-    it again (``WIKI_CHAIN_OVER``). A page whose chain may still run (it
-    runs, waits out a retry, or waits in the queue after the reconciler sent
-    it) is left alone, and so is one whose chain is done.
+    it again, or whose message the broker lost (no lease
+    ``WIKI_CHAIN_IDLE_HOURS`` after its claim; ``WIKI_CHAIN_OVER``). A page
+    whose chain may still run (it runs, waits out a retry, or waits in the
+    queue after the reconciler sent it) is left alone until then.
 
     A page with no row at all (its send failed, or its message still waits
     in the queue: the routes, the wiki tool and a conversion claim nothing)
@@ -577,7 +586,7 @@ def _requeue_pending_wiki_pages(engine: Engine, events: list[tuple], summary: Di
         dedup = IdempotencyRepository(conn)
         pages = WikiPagesRepository(conn)
         for page in ReconciliationRepository(conn).find_stale_pending_wiki_pages(
-            age_minutes=WIKI_PENDING_AGE_MINUTES, runs=_wiki_task_runs(),
+            age_minutes=WIKI_PENDING_AGE_MINUTES, idle_hours=WIKI_CHAIN_IDLE_HOURS, runs=_wiki_task_runs(),
             generations=WIKI_REQUEUE_GENERATIONS, limit=WIKI_REQUEUE_LIMIT,
         ):
             top = page.get("top_generation")
@@ -666,10 +675,11 @@ def _requeue_lost_wiki_purges(engine: Engine, events: list[tuple], summary: Dict
     The wiki tool claims a purge's ``task_dedup`` row in the transaction
     that deletes or moves the page (``WikiTool._claim_purge``), with the id
     its task is sent under. A chain is over when its send failed, its task
-    ran out of runs, its worker died and nothing ran it again, or its row
-    failed (``WIKI_CHAIN_OVER``); the page's old chunks are then still
-    searchable. A purge sent and still waiting in the queue is left to its
-    chain.
+    ran out of runs, its worker died and nothing ran it again, its row
+    failed, or it has had no lease ``WIKI_CHAIN_IDLE_HOURS`` after its claim
+    (its message lost; ``WIKI_CHAIN_OVER``); the page's old chunks are then
+    still searchable. A purge sent and still waiting in the queue is left to
+    its chain until then.
 
     A claim whose send failed is sent again under its own key: no chain
     holds it. Every send is written to its claim (the task id) in the
@@ -701,7 +711,8 @@ def _requeue_lost_wiki_purges(engine: Engine, events: list[tuple], summary: Dict
         repo = ReconciliationRepository(conn)
         dedup = IdempotencyRepository(conn)
         rows = repo.find_lost_wiki_purges(
-            age_minutes=WIKI_PENDING_AGE_MINUTES, runs=_wiki_task_runs(), limit=WIKI_REQUEUE_LIMIT,
+            age_minutes=WIKI_PENDING_AGE_MINUTES, idle_hours=WIKI_CHAIN_IDLE_HOURS, runs=_wiki_task_runs(),
+            limit=WIKI_REQUEUE_LIMIT,
         )
         targets = [wiki_purge_target(row["idempotency_key"]) for row in rows]
         owners = repo.source_owners({target[0] for target in targets if target})

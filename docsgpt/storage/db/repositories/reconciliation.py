@@ -12,9 +12,12 @@ from docsgpt.storage.db.base_repository import looks_like_uuid, row_to_dict
 # A wiki task chain (``task_dedup`` row ``{d}``) that is over without its work
 # done: failed; or pending with a lease that lapsed :age minutes ago (the
 # worker died and nothing ran it again); or pending, its lease released, after
-# its last run (:runs); or claimed and never sent (still unsent :age minutes
-# after the claim). A row sent and not yet started, or waiting out a retry, is
-# not: its message is still in the queue, however long the queue. Never NULL.
+# its last run (:runs); or its send failed (unsent :age minutes after the
+# claim); or idle: no lease :idle hours after its claim, its message (queued,
+# or a retry) presumed lost by the broker, as no backlog runs that long. A row
+# sent and not yet started, or waiting out a retry, is not over before that.
+# The table keeps no time of a row's last run: the claim's is the clock.
+# Never NULL.
 WIKI_CHAIN_OVER = """(
     {d}.status = 'failed'
     OR ({d}.status = 'pending' AND (
@@ -22,6 +25,7 @@ WIKI_CHAIN_OVER = """(
         OR ({d}.lease_expires_at IS NULL AND {d}.attempt_count >= :runs)
         OR ({d}.lease_expires_at IS NULL AND {d}.attempt_count = 0 AND {d}.task_id = :unsent
             AND {d}.created_at < now() - make_interval(mins => :age))
+        OR ({d}.lease_expires_at IS NULL AND {d}.created_at < now() - make_interval(hours => :idle))
     ))
 )"""
 
@@ -275,7 +279,7 @@ class ReconciliationRepository:
         return [row_to_dict(r) for r in result.fetchall()]
 
     def find_stale_pending_wiki_pages(
-        self, *, age_minutes: int, runs: int, generations: int, limit: int,
+        self, *, age_minutes: int, idle_hours: int, runs: int, generations: int, limit: int,
     ) -> list[dict]:
         """Wiki pages left ``pending`` ``age_minutes`` after their last write whose re-embed chains are all over.
 
@@ -293,6 +297,7 @@ class ReconciliationRepository:
         Args:
             age_minutes: How long since the page's last write, and how long a
                 lapsed lease or an unsent claim waits before its chain is over.
+            idle_hours: How long after its claim a chain with no lease counts as over.
             runs: How many runs a chain has (the task's first run and its retries).
             generations: How many times a page is sent again at most.
             limit: At most this many pages.
@@ -329,13 +334,13 @@ class ReconciliationRepository:
                 """
             ),
             {
-                "age": int(age_minutes), "runs": int(runs), "generations": int(generations),
+                "age": int(age_minutes), "idle": int(idle_hours), "runs": int(runs), "generations": int(generations),
                 "unsent": UNSENT_TASK_ID, "limit": int(limit),
             },
         )
         return [row_to_dict(r) for r in result.fetchall()]
 
-    def find_lost_wiki_purges(self, *, age_minutes: int, runs: int, limit: int) -> list[dict]:
+    def find_lost_wiki_purges(self, *, age_minutes: int, idle_hours: int, runs: int, limit: int) -> list[dict]:
         """Lock the claims of wiki page purges whose chain is over without the purge done, oldest first.
 
         The wiki tool claims a purge's ``task_dedup`` row with the delete or
@@ -347,6 +352,7 @@ class ReconciliationRepository:
 
         Args:
             age_minutes: How long a lease lapsed, or a claim stayed unsent, before the chain counts as over.
+            idle_hours: How long after its claim a chain with no lease counts as over.
             runs: How many runs a chain has (the task's first run and its retries).
             limit: At most this many claims.
 
@@ -371,7 +377,8 @@ class ReconciliationRepository:
                 """
             ),
             {
-                "age": int(age_minutes), "runs": int(runs), "unsent": UNSENT_TASK_ID, "limit": int(limit),
+                "age": int(age_minutes), "idle": int(idle_hours), "runs": int(runs), "unsent": UNSENT_TASK_ID,
+                "limit": int(limit),
                 "ttl": DEDUP_TTL_INTERVAL,
             },
         )

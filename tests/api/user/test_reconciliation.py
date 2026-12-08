@@ -1586,6 +1586,24 @@ class TestPendingWikiPages:
         assert delay.call_args.kwargs["idempotency_key"] == f"{wiki_reembed_key(page)}:requeue:1"
 
     @pytest.mark.unit
+    @pytest.mark.parametrize("attempts", [0, 2], ids=["queued_message_lost", "retry_message_lost"])
+    def test_a_page_whose_chain_has_been_idle_too_long_is_sent_in_a_chain_of_its_own(
+        self, pg_conn, fake_redis, attempts,
+    ):
+        """The broker lost its message: sent, no lease, and nothing has run it for hours."""
+        from docsgpt.api.user.reconciliation import WIKI_CHAIN_IDLE_HOURS, run_reconciliation
+        from docsgpt.storage.db.repositories.wiki_pages import wiki_reembed_key
+
+        page = _wiki_page(pg_conn, age_minutes=WIKI_CHAIN_IDLE_HOURS * 60 + 60)
+        _purge_claim(pg_conn, "", "", key=wiki_reembed_key(page), age_minutes=WIKI_CHAIN_IDLE_HOURS * 60 + 5,
+                     attempts=attempts)
+
+        with _route_engine_to(pg_conn), _reembed_calls() as delay:
+            assert run_reconciliation()["wiki_pages_requeued"] == 1
+
+        assert delay.call_args.kwargs["idempotency_key"] == f"{wiki_reembed_key(page)}:requeue:1"
+
+    @pytest.mark.unit
     def test_a_page_is_marked_failed_after_its_last_chain(self, pg_conn, fake_redis):
         from docsgpt.api.user.reconciliation import WIKI_REQUEUE_GENERATIONS, run_reconciliation
         from docsgpt.storage.db.repositories.wiki_pages import wiki_reembed_requeue_key
@@ -1740,6 +1758,23 @@ class TestLostWikiPurges:
         new = _claim(pg_conn, f"{key}.1")
         assert (new["status"], new["attempt_count"]) == ("pending", 0)
         assert new["task_id"] == delay.task_ids[-1]
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize("attempts", [0, 1], ids=["queued_message_lost", "retry_message_lost"])
+    def test_a_purge_whose_chain_has_been_idle_too_long_is_sent_in_a_chain_of_its_own(
+        self, pg_conn, fake_redis, attempts,
+    ):
+        from docsgpt.api.user.reconciliation import WIKI_CHAIN_IDLE_HOURS, run_reconciliation
+
+        page = _wiki_page(pg_conn, status="embedded")
+        key = _purge_claim(pg_conn, page["source_id"], "/old.md", age_minutes=WIKI_CHAIN_IDLE_HOURS * 60 + 5,
+                           attempts=attempts)
+
+        with _route_engine_to(pg_conn), _reembed_calls() as delay:
+            assert run_reconciliation()["wiki_purges_requeued"] == 1
+
+        assert delay.call_args.kwargs["idempotency_key"] == f"{key}.1"
+        assert _claim(pg_conn, key)["status"] == "completed"
 
     @pytest.mark.unit
     def test_a_purge_never_sent_is_sent_under_its_own_key(self, pg_conn, fake_redis):

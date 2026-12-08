@@ -475,3 +475,37 @@ class TestAPageWaitingInALongQueue:
         assert len(adds) == 1
         assert wiki.store.indexed() == {("/a.md", "alpha")}
         assert wiki.statuses() == {"embedded"}
+
+
+@pytest.mark.unit
+class TestAPurgeTheBrokerLost:
+    def test_a_purge_whose_retry_message_was_lost_is_sent_again_once_idle_too_long(
+        self, wiki, reconcile, pg_conn, monkeypatch,
+    ):
+        """Sent, one run failed, its lease released, and its retry message lost: nothing would ever run it."""
+        import docsgpt.cache as cache
+        from sqlalchemy import text
+
+        from docsgpt.api.user import tasks
+        from docsgpt.api.user.reconciliation import WIKI_CHAIN_IDLE_HOURS
+
+        wiki.execute_action("wiki_create", path="/a.md", content="alpha")
+        run_now = tasks.reembed_wiki_page.delay
+        monkeypatch.setattr(tasks.reembed_wiki_page, "delay", lambda *a, **kw: None)
+        wiki.execute_action("wiki_delete", path="/a.md")
+        pg_conn.execute(text("UPDATE task_dedup SET attempt_count = 1 WHERE idempotency_key LIKE 'purge-wiki:%'"))
+        monkeypatch.setattr(tasks.reembed_wiki_page, "delay", run_now)
+
+        sent = []
+        for hours in (2, WIKI_CHAIN_IDLE_HOURS + 1):
+            pg_conn.execute(
+                text("UPDATE task_dedup SET created_at = clock_timestamp() - make_interval(hours => :h) "
+                     "WHERE idempotency_key LIKE 'purge-wiki:%' AND status = 'pending'"),
+                {"h": hours},
+            )
+            cache._redis_instance.keys.clear()
+            sent.append(reconcile()["wiki_purges_requeued"])
+
+        # Still possibly queued at two hours; over once idle past the limit.
+        assert sent == [0, 1]
+        assert wiki.store.indexed() == set()
