@@ -971,6 +971,120 @@ class TestTheTreeAndTheChunksAgree:
         assert [c["text"] for c in pipeline["store"].chunks.values()] == [f"text of {final}"]
 
 
+class SyncableStore(SwallowingStore):
+    """A ``SwallowingStore`` the incremental sync can delete from one chunk at a time."""
+
+    def delete_chunk(self, chunk_id):
+        if chunk_id in self.fail_ids or self.chunks.pop(chunk_id, None) is None:
+            raise RuntimeError(f"could not delete {chunk_id}")
+
+
+@pytest.mark.unit
+class TestARedirectMergeWhoseOldCopyStays:
+    """``a`` now redirects to ``b``, stored at a path its address doesn't give it (``b-2.md``).
+
+    The merge puts the page on a.md and drops b-2.md's entry; when b-2.md's old
+    chunks can't be found or deleted, the next sync must still take them out.
+    """
+
+    B_URL = "https://docs.x.io/b"
+
+    @pytest.fixture
+    def merged(self, pg_conn, pipeline, monkeypatch):
+        store = SyncableStore()
+        monkeypatch.setattr(vector_creator.VectorCreator, "create_vectorstore", lambda *a, **k: store)
+        monkeypatch.setattr(worker.ChunkerCreator, "create_chunker", lambda *a, **k: ParagraphChunker())
+        store.seed("old A", "https://docs.x.io/a", "a.md")
+        old_b = store.seed("old B", self.B_URL, "b-2.md")
+        src = _website(
+            pg_conn, {"a.md": _leaf("https://docs.x.io/a", 4), "b-2.md": _leaf(self.B_URL, 4)},
+            _listing("https://docs.x.io/a", self.B_URL), tokens="8",
+        )
+        record = {"text_sha": "old-text", "meta_sha": "old-meta", "tokens": 4}
+        SourcesRepository(pg_conn).update(str(src["id"]), USER, {
+            "remote_files": incremental.build_manifest("content", "k", {"a.md": record, "b-2.md": record}),
+        })
+        return {"source": src, "store": store, "old_b": old_b}
+
+    def _manifest(self, pg_conn, source):
+        return SourcesRepository(pg_conn).get_remote_files(str(source["id"]))["files"]
+
+    def _next_sync(self, pg_conn, source, final):
+        """The next scheduled sync's incremental pass: it loads the page at the path its address gives it."""
+        from types import SimpleNamespace
+
+        from docsgpt.parser.remote.base import url_to_virtual_path
+
+        path = url_to_virtual_path(final)
+        docs = [SimpleNamespace(page_content="B now", metadata={"source": final, "file_path": path, "title": "T"})]
+        return worker._sync_remote_changes(
+            MagicMock(), user=USER, actor_id=None, name_job="Docs", loader="website", source_id=str(source["id"]),
+            docs=docs, content_files=worker._content_files(docs), key="k", cfg=MagicMock(), tokens=2,
+            directory_structure={path: _leaf(final, 2)}, connection_id=None,
+            remote_loader=SimpleNamespace(report={}, fetch_failed={}, gone=set()), fetched_at=OLD,
+        )
+
+    def test_a_failed_delete_leaves_the_old_copys_path_pending_and_the_next_sync_takes_it_out(
+        self, pg_conn, patch_worker_db, task_self, merged, pipeline, monkeypatch,
+    ):
+        store, src = merged["store"], merged["source"]
+        store.fail_ids = {merged["old_b"]}
+        _redirecting_loader(monkeypatch, pipeline, {"https://docs.x.io/a": self.B_URL})
+
+        run(task_self, src, "refresh", file_path="a.md", url="https://docs.x.io/a")
+
+        assert list(_tree(pg_conn, src)) == ["a.md"]
+        assert "old B" in [c["text"] for c in store.chunks.values()]
+        pending = self._manifest(pg_conn, src)
+
+        store.fail_ids = set()
+        self._next_sync(pg_conn, src, self.B_URL)
+
+        assert sorted(c["text"] for c in store.chunks.values()) == ["B now"]
+        assert "b-2.md" not in self._manifest(pg_conn, src)
+        assert pending["b-2.md"]["text_sha"] is None and pending["a.md"]["text_sha"] is None
+
+    def test_a_failed_listing_of_the_old_entry_leaves_its_path_pending_and_the_next_sync_takes_it_out(
+        self, pg_conn, patch_worker_db, task_self, merged, pipeline, monkeypatch,
+    ):
+        # ``a`` leads to an address variant of ``b``: b-2.md's chunks are found
+        # only by its own address, and that listing fails.
+        store, src = merged["store"], merged["source"]
+        final = self.B_URL + "/"
+        real_list = store.chunk_ids_by_source_paths
+
+        def listing_down_for_the_old_entry(paths, manual=True):
+            if list(paths) == [self.B_URL]:
+                raise RuntimeError("store unavailable")
+            return real_list(paths, manual)
+
+        store.chunk_ids_by_source_paths = listing_down_for_the_old_entry
+        _redirecting_loader(monkeypatch, pipeline, {"https://docs.x.io/a": final})
+
+        run(task_self, src, "refresh", file_path="a.md", url="https://docs.x.io/a")
+
+        assert "old B" in [c["text"] for c in store.chunks.values()]
+        pending = self._manifest(pg_conn, src)
+
+        store.chunk_ids_by_source_paths = real_list
+        self._next_sync(pg_conn, src, final)
+
+        assert sorted(c["text"] for c in store.chunks.values()) == ["B now"]
+        assert pending["b-2.md"]["text_sha"] is None
+
+    def test_a_merge_whose_old_copy_goes_marks_nothing_pending(
+        self, pg_conn, patch_worker_db, task_self, merged, pipeline, monkeypatch,
+    ):
+        store, src = merged["store"], merged["source"]
+        _redirecting_loader(monkeypatch, pipeline, {"https://docs.x.io/a": self.B_URL})
+
+        run(task_self, src, "refresh", file_path="a.md", url="https://docs.x.io/a")
+
+        assert [c["text"] for c in store.chunks.values()] == [f"text of {self.B_URL}"]
+        files = self._manifest(pg_conn, src)
+        assert list(files) == ["a.md"] and files["a.md"]["text_sha"] not in (None, "old-text")
+
+
 @pytest.mark.unit
 class TestRedirectedPages:
     """A redirected page's leaf keeps the addresses it was asked for (``requested_urls``)."""

@@ -10921,7 +10921,8 @@ def _apply_page_changes(structure: Dict[str, Any], changes: List[Dict[str, Any]]
     two entries redirect to, added one entry at a time, keeps both. Each
     change gets ``stale_urls``, the addresses of the entries it removed that
     ``_replace_web_page`` did not list, whose chunks go with its old copy
-    (``_save_page_changes``).
+    (``_save_page_changes``), and ``stale_paths``, the paths of the entries it
+    removed other than its own, where those chunks are stored.
 
     Args:
         structure: ``directory_structure``.
@@ -10949,6 +10950,7 @@ def _apply_page_changes(structure: Dict[str, Any], changes: List[Dict[str, Any]]
         stale_paths = [path for path, _leaf in stale]
         listed = {url, change.get("old_url"), *change.get("requested_urls", ())}
         change["stale_urls"] = [leaf["url"] for _path, leaf in stale if leaf["url"] not in listed]
+        change["stale_paths"] = [path for path in stale_paths if path != change["path"]]
         remove_pages(structure, stale_paths)
         set_page(structure, change["path"], {**leaf, **_alias_fields(aliases)})
         touched += [*stale_paths, change["path"]]
@@ -11164,7 +11166,9 @@ def _save_page_changes(
     tree entry lists. A failed tree write deletes the new chunks and raises,
     leaving every page its old copy; a failed delete of an old copy leaves it
     beside the new one under the same address (logged), and the page's
-    manifest record pending, so the next sync redoes the page.
+    manifest record pending, so the next sync redoes the page; so is the
+    record of each entry the change removed at another path, so that sync
+    deletes the chunks stored there too.
 
     The row is re-read under a row lock, so a change made while the pages
     were fetched is kept. A replaced page that has left the tree meanwhile
@@ -11188,6 +11192,7 @@ def _save_page_changes(
 
     kept: List[Dict[str, Any]] = []
     paths: List[str] = []
+    written: Dict[str, Optional[Dict[str, Any]]] = {}
     try:
         with db_session() as conn:
             repo = SourcesRepository(conn)
@@ -11224,6 +11229,11 @@ def _save_page_changes(
         deleted = _delete_change_chunks(store, change, "old_ids")
         if change in kept and not (listed and deleted):
             undeleted[change["path"]] = change.get("record")
+            # An entry it removed may still hold chunks at its own path, which
+            # the next sync deletes by: a pending record there makes that sync
+            # find the path removed (or changed, when another page took it).
+            for path in change.get("stale_paths", ()):
+                undeleted.setdefault(path, written.get(path))
         if change not in kept:
             _delete_change_chunks(store, change, "new_ids")
     if gone:
