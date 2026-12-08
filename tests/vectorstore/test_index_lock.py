@@ -261,9 +261,12 @@ class TestDocumentKeyIndexLock:
     def test_released_on_error(self, fake_redis):
         from docsgpt.vectorstore.index_lock import document_key_index_lock, document_key_index_lock_key
 
-        with pytest.raises(RuntimeError):
+        def failed_build():
             with document_key_index_lock("documents"):
                 raise RuntimeError("build failed")
+
+        with pytest.raises(RuntimeError):
+            failed_build()
         assert fake_redis.get(document_key_index_lock_key("documents")) is None
 
     def test_only_its_own_token_is_released(self, fake_redis, no_renewal):

@@ -327,11 +327,21 @@ _DROP = "DROP INDEX CONCURRENTLY IF EXISTS documents_source_doc_key_idx;"
 _PROGRESS = "pg_stat_progress_create_index"
 
 
-def _state(index, building=False):
-    """The ``fetchone`` answers of one ``_document_key_index_state``: index None (missing), True or False (invalid)."""
+def _row(index):
+    return None if index is None else (index,)
+
+
+def _state(index, building=False, then=...):
+    """The ``fetchone`` answers of one ``_document_key_index_state``.
+
+    ``index`` is None (missing), True (valid) or False (invalid); ``then`` is
+    what the second read of it, after the progress check, finds (``index`` by default).
+    """
     if index is True:
         return [_TABLE, (True,)]
-    return [_TABLE, None if index is None else (False,), (building,)]
+    if building:
+        return [_TABLE, _row(index), (True,)]
+    return [_TABLE, _row(index), (False,), _row(index if then is ... else then)]
 
 
 def _build(fetches, redis="fake", fail_on=None):
@@ -420,6 +430,17 @@ class TestConcurrentBuild:
 
     def test_an_index_built_while_the_lock_was_taken_is_left_alone(self):
         outcome, statements, _, _ = _build(_state(None) + _state(True))
+        assert outcome == "present"
+        assert not _ddl(statements)
+
+    def test_an_index_a_build_finished_between_the_reads_is_left_alone(self):
+        # Invalid at the first read, the build ended before the progress check: the valid index stays.
+        outcome, statements, _, redis = _build(_state(False, then=True))
+        assert outcome == "present"
+        assert not _ddl(statements) and redis.sets == []
+
+    def test_the_same_holds_under_the_lock(self):
+        outcome, statements, _, _ = _build(_state(False) + _state(False, then=True))
         assert outcome == "present"
         assert not _ddl(statements)
 

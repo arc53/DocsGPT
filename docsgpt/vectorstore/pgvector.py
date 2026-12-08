@@ -1885,7 +1885,7 @@ def _document_key_index_state(cursor: Any, table_name: str, name: str) -> str:
 
     A concurrent build's index is invalid until the build ends, so an invalid
     index is taken for a failed build only while no other backend is building
-    an index on the table (``pg_stat_progress_create_index``, which shows a
+    an index on the table, read again once no build is seen (``pg_stat_progress_create_index``, which shows a
     build's table to its own role and to ``pg_read_all_stats``). Dropping it
     then would throw away a build in progress; and a build started then would
     only wait behind the other.
@@ -1903,7 +1903,8 @@ def _document_key_index_state(cursor: Any, table_name: str, name: str) -> str:
     cursor.execute("SELECT to_regclass(%s);", (table_name,))
     if cursor.fetchone()[0] is None:
         return "no_table"
-    cursor.execute("SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass(%s);", (name,))
+    validity = "SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass(%s);"
+    cursor.execute(validity, (name,))
     row = cursor.fetchone()
     if row is not None and row[0]:
         return "present"
@@ -1914,7 +1915,13 @@ def _document_key_index_state(cursor: Any, table_name: str, name: str) -> str:
     )
     if cursor.fetchone()[0]:
         return "building"
-    return "missing" if row is None else "invalid"
+    # Read again: a build that ended between the two reads above is valid now. A
+    # build's progress row goes only after it has committed the index valid.
+    cursor.execute(validity, (name,))
+    row = cursor.fetchone()
+    if row is None:
+        return "missing"
+    return "present" if row[0] else "invalid"
 
 
 def ensure_document_key_index(
