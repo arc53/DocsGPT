@@ -493,7 +493,9 @@ export function useSourceActions({
         decision={decision}
         sourceOcr={sourceOcr}
         onEnableGraphRAG={setToGraph}
-        onSaved={(patch) => toConfigure?.id && onPatched(toConfigure.id, patch)}
+        // The source saved is passed back: another may be open by the time
+        // the save lands.
+        onSaved={(patch, saved) => saved.id && onPatched(saved.id, patch)}
         onSyncNow={() => toConfigure && void syncNow(toConfigure)}
         syncing={!!toConfigure?.id && toConfigure.id === syncingId}
       />

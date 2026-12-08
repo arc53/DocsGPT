@@ -34,7 +34,10 @@ const {
   configModal: {
     props: null as null | {
       modalState: string;
-      onSaved: (patch: Record<string, unknown>) => void;
+      onSaved: (
+        patch: Record<string, unknown>,
+        source: { id?: string },
+      ) => void;
       syncing?: boolean;
       document?: { id?: string } | null;
     },
@@ -920,7 +923,10 @@ describe('Sources access', () => {
     vi.mocked(getDocsWithPagination).mockClear();
     dispatch.mockClear();
     await act(async () =>
-      configModal.props!.onSaved({ syncFrequency: 'weekly' }),
+      configModal.props!.onSaved(
+        { syncFrequency: 'weekly' },
+        configModal.props!.document!,
+      ),
     );
     expect(getDocsWithPagination).not.toHaveBeenCalled();
     const patched = dispatch.mock.calls
@@ -1157,7 +1163,10 @@ describe('Sources access', () => {
     await viewMenu();
     await clickItem('settings.sources.editConfig');
     await act(async () =>
-      configModal.props!.onSaved({ syncFrequency: 'weekly' }),
+      configModal.props!.onSaved(
+        { syncFrequency: 'weekly' },
+        configModal.props!.document!,
+      ),
     );
     expect(viewProps['website-tree'].settingsVersion).toBe(before + 1);
   });

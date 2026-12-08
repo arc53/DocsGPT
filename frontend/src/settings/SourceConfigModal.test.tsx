@@ -398,6 +398,141 @@ describe('SourceConfigModal: read scanned pages and images', () => {
   });
 });
 
+// The modal stays mounted from one source to the next, so a save can land
+// after it was closed (Escape is not blocked while saving) and reopened on
+// another source.
+describe('SourceConfigModal: a save that lands after another source opened', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  const onReingest = vi.fn();
+  const setModalState = vi.fn();
+  const onEnableGraphRAG = vi.fn();
+  const onSaved = vi.fn();
+
+  beforeEach(() => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+    document.body.innerHTML = '';
+    vi.clearAllMocks();
+  });
+
+  const draw = (state: 'ACTIVE' | 'INACTIVE', document: Doc | null) =>
+    act(async () => {
+      root.render(
+        <SourceConfigModal
+          modalState={state}
+          setModalState={setModalState}
+          document={document}
+          onReingest={onReingest}
+          onEnableGraphRAG={onEnableGraphRAG}
+          onSaved={onSaved}
+          sourceOcr="paid"
+        />,
+      );
+    });
+  const button = (label: string) =>
+    Array.from(document.body.querySelectorAll('button')).find(
+      (b) => b.textContent === label,
+    );
+
+  const a = doc({ id: 'A', name: 'A', type: 'local', config: {} });
+  const b = doc({ id: 'B', name: 'B', type: 'local' });
+
+  /** Saves A's OCR switch, then opens B before the answer comes back. */
+  const saveAThenOpenB = async (answer: {
+    ok: boolean;
+    status?: number;
+    body: Record<string, unknown>;
+  }) => {
+    let resolve: (value: unknown) => void = () => undefined;
+    updateSourceConfig.mockReturnValue(
+      new Promise((r) => {
+        resolve = r;
+      }),
+    );
+    await draw('ACTIVE', a);
+    await act(async () =>
+      document.body.querySelector<HTMLButtonElement>('#parsing-ocr')!.click(),
+    );
+    await act(async () => button('settings.sources.configModal.save')!.click());
+    await draw('INACTIVE', null);
+    await draw('ACTIVE', b);
+    setModalState.mockClear();
+    await act(async () =>
+      resolve({
+        ok: answer.ok,
+        status: answer.status ?? 200,
+        json: async () => answer.body,
+      }),
+    );
+  };
+
+  it("leaves B's form alone when A's save asks for a re-ingest, and reports the save as A's", async () => {
+    await saveAThenOpenB({
+      ok: true,
+      body: { success: true, requires_reingest: true },
+    });
+    expect(document.body.textContent).not.toContain(
+      'settings.sources.configModal.reingestRequired',
+    );
+    expect(button('settings.sources.reingest')).toBeUndefined();
+    expect(onReingest).not.toHaveBeenCalled();
+    expect(setModalState).not.toHaveBeenCalled();
+    // B's form is still B's to edit and save.
+    expect(button('settings.sources.configModal.save')).toBeDefined();
+    expect(onSaved).toHaveBeenCalledTimes(1);
+    expect(onSaved.mock.calls[0][0].config.parsing).toEqual({ ocr: 'off' });
+    expect(onSaved.mock.calls[0][1]).toBe(a);
+  });
+
+  it("does not close B's modal when A's save needs no re-ingest", async () => {
+    await saveAThenOpenB({ ok: true, body: { success: true } });
+    expect(setModalState).not.toHaveBeenCalled();
+    expect(onSaved.mock.calls[0][1]).toBe(a);
+  });
+
+  it('reports nothing from an earlier save of a source that lands after a later one', async () => {
+    const answers: ((value: unknown) => void)[] = [];
+    updateSourceConfig.mockImplementation(
+      () => new Promise((r) => answers.push(r)),
+    );
+    const saveOcr = async () => {
+      await draw('ACTIVE', a);
+      await act(async () =>
+        document.body.querySelector<HTMLButtonElement>('#parsing-ocr')!.click(),
+      );
+      await act(async () =>
+        button('settings.sources.configModal.save')!.click(),
+      );
+      await draw('INACTIVE', null);
+    };
+    await saveOcr();
+    await saveOcr();
+    const ok = { ok: true, status: 200, json: async () => ({ success: true }) };
+    await act(async () => answers[1](ok));
+    await act(async () => answers[0](ok));
+    expect(onSaved).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows A's refused save nowhere in B's form", async () => {
+    await saveAThenOpenB({
+      ok: false,
+      status: 500,
+      body: { success: false, message: 'A failed' },
+    });
+    expect(document.body.textContent).not.toContain('A failed');
+    expect(
+      document.body.querySelector('[role="alert"][data-slot="alert"]'),
+    ).toBeNull();
+  });
+});
+
 describe('SourceConfigModal first section, by kind', () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -527,7 +662,10 @@ describe('SourceConfigModal first section, by kind', () => {
     );
     // Only the schedule changed: the config isn't written.
     expect(updateSourceConfig).not.toHaveBeenCalled();
-    expect(onSaved).toHaveBeenCalledWith({ syncFrequency: 'weekly' });
+    expect(onSaved).toHaveBeenCalledWith(
+      { syncFrequency: 'weekly' },
+      expect.objectContaining({ id: 'src-1' }),
+    );
     expect(setModalState).toHaveBeenCalledWith('INACTIVE');
   });
 
@@ -736,7 +874,10 @@ describe('SourceConfigModal first section, by kind', () => {
     );
     expect(service.manageSync).not.toHaveBeenCalled();
     expect(updateSourceConfig).not.toHaveBeenCalled();
-    expect(onSaved).toHaveBeenCalledWith({ syncFrequency: 'weekly' });
+    expect(onSaved).toHaveBeenCalledWith(
+      { syncFrequency: 'weekly' },
+      expect.objectContaining({ id: 'src-1' }),
+    );
     expect(setModalState).toHaveBeenCalledWith('INACTIVE');
   });
 
@@ -924,10 +1065,13 @@ describe('SourceConfigModal name and description', () => {
       null,
     );
     expect(updateSourceConfig).not.toHaveBeenCalled();
-    expect(onSaved).toHaveBeenCalledWith({
-      name: 'Signed contracts',
-      description: 'Every signed customer contract.',
-    });
+    expect(onSaved).toHaveBeenCalledWith(
+      {
+        name: 'Signed contracts',
+        description: 'Every signed customer contract.',
+      },
+      expect.objectContaining({ id: 'src-1' }),
+    );
   });
 
   it('an empty name cannot be saved', async () => {
@@ -978,10 +1122,13 @@ describe('SourceConfigModal name and description', () => {
       'settings.sources.configModal.errors.saveFailed',
     );
     expect(onSaved).toHaveBeenCalledTimes(1);
-    expect(onSaved).toHaveBeenCalledWith({
-      name: 'Signed contracts',
-      description: '',
-    });
+    expect(onSaved).toHaveBeenCalledWith(
+      {
+        name: 'Signed contracts',
+        description: '',
+      },
+      expect.objectContaining({ id: 'src-1' }),
+    );
   });
 
   it('compares a retry with the name it saved, not the one it opened with', async () => {
