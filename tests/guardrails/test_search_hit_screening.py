@@ -720,6 +720,57 @@ class TestRedactedLabels:
 
         assert EMAIL not in raw and 'path: "people/[EMAIL]/notes.md"' in raw
 
+    QUOTED_TERM = 'Finance "Orion"'
+    QUOTED_TITLE = 'Finance "Orion" plan'
+
+    def _quoted_agent(self, *controls, embed=False, **labels):
+        from docsgpt.api.answer.services.prompt_renderer import format_docs_for_prompt
+
+        docs = [_hit(labels.pop("text", "Quarterly numbers."), title=self.QUOTED_TITLE, **labels)]
+        redact = {"check": "denylist", "stage": "retrieval", "action": "redact",
+                  "settings": {"terms": [self.QUOTED_TERM]}}
+        prompt = f"Answer from these:\n{format_docs_for_prompt(docs)}\nBe brief." if embed else "system prompt"
+        agent = _agent(_config(redact, *controls), retrieved_docs=docs, prompt_embeds_documents=embed)
+        return agent, prompt
+
+    @pytest.mark.parametrize("embed", [False, True], ids=["document-block", "embedding-prompt"])
+    def test_a_title_the_prompt_quotes_reaches_the_model_masked(self, embed):
+        agent, prompt = self._quoted_agent(embed=embed)
+
+        messages = agent._build_messages(prompt, "q")
+
+        sent = messages[0]["content"] if embed else messages[-1]["content"]
+        assert "Orion" not in sent and '<source>"*** plan"</source>' in sent
+        (source,) = client_sources(agent.retrieved_docs)
+        assert source["title"] == "*** plan"
+        if embed:
+            assert sent.endswith("Be brief.")
+
+    @pytest.mark.parametrize("embed", [False, True], ids=["document-block", "embedding-prompt"])
+    def test_a_masked_title_keeps_what_the_whole_text_redaction_masked(self, embed):
+        agent, prompt = self._quoted_agent(
+            PII, embed=embed, text=f"Write to {EMAIL}.", source_name=f"Mail of {EMAIL}",
+            location=f"Inbox of {EMAIL}",
+        )
+
+        messages = agent._build_messages(prompt, "q")
+
+        sent = messages[0]["content"] if embed else messages[-1]["content"]
+        assert EMAIL not in sent and "Orion" not in sent
+        assert '<source>"*** plan"</source>' in sent and "<location>\"Inbox of [EMAIL]\"</location>" in sent
+        assert '<document index="1">' in sent and "Write to [EMAIL]." in sent
+
+    def test_a_block_control_still_reads_the_title_before_it_is_masked(self):
+        # The redact term covers the address the block control matches: masked first, the title would pass.
+        redact = {"check": "denylist", "stage": "retrieval", "action": "redact", "settings": {"terms": [EMAIL]}}
+        agent = _agent(_config(redact, _control("pii")), retrieved_docs=[_hit("Quarterly numbers.", title=f"To {EMAIL}")])
+
+        turn = agent._build_messages("system prompt", "q")[-1]["content"]
+
+        assert BaseAgent.RETRIEVAL_BLOCKED_NOTE in turn and EMAIL not in turn
+        (source,) = client_sources(agent.retrieved_docs)
+        assert source["text"] == WITHHELD
+
     def test_without_a_redact_control_the_labels_stay_as_stored(self):
         run = _Run(_config(_control("secrets"), _control("denylist", "flag")))
 

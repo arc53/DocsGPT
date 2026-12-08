@@ -59,7 +59,7 @@ from docsgpt.guardrails.runtime import (
     resolve_config as resolve_guardrails_config,
 )
 from docsgpt.guardrails.stream import StreamingOutputGuard
-from docsgpt.guardrails.types import Action, Stage, resolve_tool_result
+from docsgpt.guardrails.types import Action, Stage, reapply_redactions, resolve_tool_result
 from docsgpt.llm.handlers.handler_creator import LLMHandlerCreator
 from docsgpt.llm.llm_creator import LLMCreator
 from docsgpt.retriever.base import SearchOutcome
@@ -1854,10 +1854,9 @@ class BaseAgent(ABC):
             # the conversation, so scrubbing only the prompt would leave the
             # raw text on screen and in the database.
             self._apply_retrieval_decision(decision)
-        if decision is not None and (decision.blocked or decision.redacted):
             if decision.blocked:
                 return self.RETRIEVAL_BLOCKED_NOTE
-            formatted = decision.text
+            formatted = self._render_guarded_documents(decision)
         guard = (
             self.DOCUMENT_GUARD_CITED
             if getattr(self, "prompt_cites_sources", False)
@@ -2018,12 +2017,13 @@ class BaseAgent(ABC):
         if decision is None:
             return system_prompt
         self._apply_retrieval_decision(decision)
-        if not (decision.blocked or decision.redacted):
+        # A clean verdict can still leave a label masked (``_render_guarded_documents``).
+        replacement = (
+            self.RETRIEVAL_BLOCKED_NOTE if decision.blocked else self._render_guarded_documents(decision)
+        )
+        if replacement == formatted:
             return system_prompt
         if formatted in system_prompt:
-            replacement = (
-                self.RETRIEVAL_BLOCKED_NOTE if decision.blocked else decision.text
-            )
             return system_prompt.replace(formatted, replacement)
         # The template placed the documents somewhere this cannot reach. Fail
         # the turn rather than send the model text a control just rejected.
@@ -2034,6 +2034,31 @@ class BaseAgent(ABC):
             "the sources shown to the user were scrubbed but the prompt was not"
         )
         return system_prompt
+
+    def _render_guarded_documents(self, decision) -> str:
+        """The documents' prompt text after a retrieval verdict that did not block them.
+
+        The whole-text scan reads the labels as the prompt quotes them
+        (``quote_source_name`` escapes ``"``, ``\\``, ``<`` and ``>``), so a
+        redact term holding one of those matches the label on the document
+        (``_redact_retrieval_labels``) but not in the scanned text. The text is
+        therefore rendered again from ``retrieved_docs`` once
+        ``_apply_retrieval_decision`` has masked them, so the prompt reads the
+        labels the answer's sources and the stored turn carry; nothing is
+        scanned again. Each value the whole-text redaction masked is masked in
+        the new text too (``reapply_redactions``), which keeps a masked URL,
+        location or source name masked, as the documents keep those as stored.
+
+        Args:
+            decision: The retrieval verdict on the documents' raw prompt text; not blocked.
+
+        Returns:
+            str: The text to put inside ``<documents>``.
+        """
+        from docsgpt.api.answer.services.prompt_renderer import format_docs_for_prompt
+
+        rendered = format_docs_for_prompt(getattr(self, "retrieved_docs", None)) or decision.text
+        return reapply_redactions(rendered, decision) if decision.redacted else rendered
 
     def _apply_retrieval_decision(self, decision) -> None:
         """Mirror a retrieval verdict onto the documents the client will see.

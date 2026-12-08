@@ -219,16 +219,21 @@ def resolve_tool_result(result: Any, decision: Optional[StageDecision]) -> Any:
     return decision.text if decision.redacted else result
 
 
-def apply_spans(text: str, spans: List[Span]) -> str:
-    """Replace ``spans`` in ``text``, right-to-left so offsets stay valid.
+def merge_spans(text: str, spans: List[Span]) -> List[Span]:
+    """``spans`` clamped to ``text`` and unioned where they overlap, in order.
 
     Overlapping spans are unioned, not deduplicated: two checks that both match
     the same region must not leave the un-overlapped remainder in the clear.
     Dropping the later span used to mean a 4-char ``BIN`` hit beat a 16-char
     ``CREDIT_CARD`` hit at the same offset and twelve digits survived.
+
+    Args:
+        text: The text the spans index.
+        spans: The matched regions.
+
+    Returns:
+        The regions to mask, each keeping the first span's label and replacement.
     """
-    if not spans:
-        return text
     clamped: List[Span] = []
     for span in spans:
         start = max(0, span.start)
@@ -239,9 +244,6 @@ def apply_spans(text: str, spans: List[Span]) -> str:
             span if (start, end) == (span.start, span.end)
             else Span(start, end, span.label, span.replacement)
         )
-    if not clamped:
-        return text
-
     merged: List[Span] = []
     for span in sorted(clamped, key=lambda s: (s.start, -s.end)):
         if merged and span.start < merged[-1].end:
@@ -252,8 +254,43 @@ def apply_spans(text: str, spans: List[Span]) -> str:
                 )
             continue
         merged.append(span)
+    return merged
 
+
+def apply_spans(text: str, spans: List[Span]) -> str:
+    """Replace ``spans`` in ``text``, right-to-left so offsets stay valid (``merge_spans`` unions overlaps)."""
+    if not spans:
+        return text
     out = text
-    for span in reversed(merged):
+    for span in reversed(merge_spans(text, spans)):
         out = out[: span.start] + span.masked_with() + out[span.end :]
     return out
+
+
+def reapply_redactions(text: str, decision: StageDecision) -> str:
+    """Mask in ``text`` every value ``decision``'s redaction masked in the text it scanned.
+
+    For a text rendered again from what was scanned (the retrieved documents
+    after their labels were masked): a value masked once stays masked wherever
+    the new text holds it, with no second scan. Longer values go first, so one
+    that holds another is masked whole.
+
+    Args:
+        text: The new text.
+        decision: A verdict on the text it was rendered from.
+
+    Returns:
+        ``text`` with each masked value replaced as the decision replaced it.
+    """
+    scanned = decision.scanned_text
+    spans = [
+        span
+        for verdict in decision.verdicts
+        if verdict.action is Action.REDACT and verdict.outcome.evaluated and verdict.outcome.triggered
+        for span in verdict.outcome.spans
+    ]
+    masks = {scanned[span.start:span.end]: span.masked_with() for span in merge_spans(scanned, spans)}
+    for value in sorted(masks, key=len, reverse=True):
+        if value:
+            text = text.replace(value, masks[value])
+    return text
