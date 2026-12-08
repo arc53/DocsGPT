@@ -8,9 +8,10 @@ answers rather than as an error.
 
 This script rebuilds the vectors from the chunk text already held in the store,
 so it never re-downloads, re-parses or re-chunks anything: no source files, no
-crawl, no docling. It works against pgvector and FAISS. With ``GRAPHRAG_ENABLED``
-it also rewrites ``graph_nodes.name_embedding``, which seeds graph traversal and
-would otherwise be left behind in the previous model's space.
+crawl, no docling. It works against pgvector, FAISS and Qdrant. With ``GRAPHRAG_ENABLED``
+it also rewrites ``graph_nodes.name_embedding``, which seeds graph traversal,
+and ``graph_edges.fact_embedding``, which relationship seeding matches against;
+both would otherwise be left behind in the previous model's space.
 
 Usage::
 
@@ -26,7 +27,7 @@ import logging
 import sys
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from psycopg import sql
 
@@ -37,9 +38,6 @@ from docsgpt.vectorstore.model_registry import resolve
 from docsgpt.vectorstore.vector_creator import VectorCreator
 
 logger = logging.getLogger("reembed")
-
-#: Stores this script knows how to rewrite in place.
-SUPPORTED_STORES = ("pgvector", "faiss")
 
 #: Chunks embedded (and, for pgvector, written) per transaction.
 DEFAULT_BATCH_SIZE = 64
@@ -102,18 +100,57 @@ def _log_clipped_chunks(source_id: str, clipped: int) -> None:
         )
 
 
+def _routines(store_type: str) -> Tuple[Callable[[], List[str]], Callable[..., Tuple[int, int]]]:
+    """This script's two routines for a store: list its source ids, and re-embed one source.
+
+    Args:
+        store_type: A ``VECTOR_STORE`` with the ``ops_tooling`` capability.
+
+    Returns:
+        ``(list source ids, re-embed one source)``.
+
+    Raises:
+        ReembedError: The script has no routine for the store.
+    """
+    routines = {
+        "pgvector": (_pgvector_source_ids, reembed_pgvector),
+        "faiss": (_faiss_source_ids, reembed_faiss),
+        "qdrant": (_qdrant_source_ids, reembed_qdrant),
+    }.get(store_type)
+    if routines is None:
+        raise ReembedError(f"This script can't re-embed the {store_type} vector store yet.")
+    return routines
+
+
+def reembed_source(store_type: str, source_id: str, batch_size: int = DEFAULT_BATCH_SIZE) -> Tuple[int, int]:
+    """Re-embed one source's stored chunks with the configured model, as a run of this script does.
+
+    It leaves ``sources.model`` alone: the caller records it.
+
+    Args:
+        store_type: A ``VECTOR_STORE`` with the ``ops_tooling`` capability.
+        source_id: The source whose chunks to re-embed.
+        batch_size: Chunks per embed call.
+
+    Returns:
+        ``(chunks_seen, chunks_written)``.
+
+    Raises:
+        ReembedError: The store has no routine here, or can't hold the model's width.
+    """
+    return _routines(store_type)[1](source_id, batch_size, False)
+
+
 def list_source_ids(store_type: str) -> List[str]:
     """Every source id that has vectors in the configured store.
 
     Args:
-        store_type: ``"pgvector"`` or ``"faiss"``.
+        store_type: A store this script re-embeds (``_routines``).
 
     Returns:
         Source ids, sorted for a stable and resumable ordering.
     """
-    if store_type == "pgvector":
-        return _pgvector_source_ids()
-    return _faiss_source_ids()
+    return _routines(store_type)[0]()
 
 
 def _pgvector_source_ids() -> List[str]:
@@ -161,6 +198,21 @@ def _faiss_source_ids() -> List[str]:
     return sorted(set(ids))
 
 
+def _qdrant_source_ids() -> List[str]:
+    """Every source id with points in the Qdrant collection (staging ids included, as on pgvector).
+
+    Raises:
+        ReembedError: The server is too old to list them (no facet API before 1.12).
+    """
+    from docsgpt.vectorstore.qdrant import QdrantServerTooOld
+
+    try:
+        counts = VectorCreator.store_class("qdrant").chunk_counts_by_source() or {}
+    except QdrantServerTooOld as exc:
+        raise ReembedError(f"{exc}. Or pass --sources with the source ids to re-embed.") from exc
+    return sorted(counts)
+
+
 def _graph_nodes_exist(conn) -> bool:
     """True when the GraphRAG node table is present in this database."""
     cursor = conn.cursor()
@@ -172,57 +224,47 @@ def _graph_nodes_exist(conn) -> bool:
         cursor.close()
 
 
-def reembed_graph_nodes(store, conn, source_id: str, batch_size: int, dry_run: bool) -> int:
-    """Rewrite one source's GraphRAG node name vectors.
+def _require_one_vector_each(vectors: Sequence[Any], count: int, noun: str) -> None:
+    """Refuse an embedding response that does not hold one vector per input.
 
-    ``graph_nodes.name_embedding`` is what every graph traversal starts from:
-    the retriever embeds the query and takes the nearest node names as seeds.
-    It is written once at extraction time and never revisited, so re-embedding
-    only the chunk table leaves the graph seeding against the previous model.
-    Nothing errors -- mpnet and granite-311m are both 768-dimensional, so the
-    column accepts the mismatch -- the graph just walks from the wrong nodes.
-
-    The embedded text is ``graph_nodes.name``, which is already stored, so this
-    needs no LLM re-extraction.
+    The writers zip vectors with rows, so a short response would silently
+    skip the tail of a batch, commit the rest, and let ``run`` stamp the
+    source with the new model.
 
     Args:
-        store: The pgvector store, for its embeddings client.
-        conn: Open connection to the same database.
-        source_id: Source whose nodes to re-embed.
-        batch_size: Names per embed call and per transaction.
-        dry_run: When true, count the work and change nothing.
+        vectors: The embedding response.
+        count: How many texts were sent.
+        noun: What the texts are, for the message.
+
+    Raises:
+        RuntimeError: The response holds another number of vectors.
+    """
+    if len(vectors) != count:
+        raise RuntimeError(f"Got {len(vectors)} embeddings for {count} {noun}")
+
+
+def _rewrite_vectors(
+    store, conn, rows: List[Tuple[Any, str]], statement: str, batch_size: int,
+) -> int:
+    """Embed ``(id, text)`` rows in batches and write each vector with ``statement``.
+
+    Each batch commits on its own, so an interrupted run keeps what it wrote.
+    Texts are clipped for embedding as chunks are: a merged node's description
+    grows with every chunk it was merged from, past what a provider accepts.
 
     Returns:
-        Number of node rows seen (dry run) or rewritten.
+        Number of rows rewritten.
     """
-    if not _graph_nodes_exist(conn):
-        return 0
-
-    cursor = conn.cursor()
-    try:
-        cursor.execute(
-            "SELECT id, name FROM graph_nodes "
-            "WHERE source_id = %s AND name_embedding IS NOT NULL ORDER BY id",
-            (source_id,),
-        )
-        rows = cursor.fetchall()
-    finally:
-        cursor.close()
-
-    if dry_run or not rows:
-        return len(rows)
-
     written = 0
     for batch in _batched(rows, batch_size):
-        vectors = store._embedding.embed_documents([row[1] or "" for row in batch])
+        texts, _clipped = _bounded_embedding_texts([text for _, text in batch])
+        vectors = store._embedding.embed_documents(texts)
+        _require_one_vector_each(vectors, len(batch), "rows")
         cursor = conn.cursor()
         try:
             cursor.executemany(
-                "UPDATE graph_nodes SET name_embedding = %s::vector WHERE id = %s",
-                [
-                    (str(list(vector)), row[0])
-                    for vector, row in zip(vectors, batch)
-                ],
+                statement,
+                [(str(list(vector)), row_id) for vector, (row_id, _) in zip(vectors, batch)],
             )
             conn.commit()
         except Exception:
@@ -232,6 +274,105 @@ def reembed_graph_nodes(store, conn, source_id: str, batch_size: int, dry_run: b
             cursor.close()
         written += len(batch)
     return written
+
+
+def reembed_graph_nodes(store, conn, source_id: str, batch_size: int, dry_run: bool) -> int:
+    """Rewrite one source's GraphRAG node vectors.
+
+    ``graph_nodes.name_embedding`` is what every graph traversal starts from:
+    the retriever embeds the query and takes the nearest nodes as seeds.
+    It is written once at extraction time and never revisited, so re-embedding
+    only the chunk table leaves the graph seeding against the previous model.
+    Nothing errors -- mpnet and granite-311m are both 768-dimensional, so the
+    column accepts the mismatch -- the graph just walks from the wrong nodes.
+
+    The embedded text is the one extraction embeds, ``name (type):
+    description`` (``extraction._seed_text``), built from the stored row, so
+    this needs no LLM re-extraction. A merged node's description holds every
+    chunk's text it was merged from, where extraction embedded the first.
+
+    Args:
+        store: The pgvector store, for its embeddings client.
+        conn: Open connection to the same database.
+        source_id: Source whose nodes to re-embed.
+        batch_size: Nodes per embed call and per transaction.
+        dry_run: When true, count the work and change nothing.
+
+    Returns:
+        Number of node rows seen (dry run) or rewritten.
+    """
+    if not _graph_nodes_exist(conn):
+        return 0
+    from docsgpt.graphrag.extraction import _seed_text
+
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            "SELECT id, name, type, description FROM graph_nodes "
+            "WHERE source_id = %s AND name_embedding IS NOT NULL ORDER BY id",
+            (source_id,),
+        )
+        rows = cursor.fetchall()
+    finally:
+        cursor.close()
+
+    if dry_run or not rows:
+        return len(rows)
+    texts = [
+        (row[0], _seed_text({"name": row[1], "type": row[2], "description": row[3]}) or "")
+        for row in rows
+    ]
+    return _rewrite_vectors(
+        store, conn, texts, "UPDATE graph_nodes SET name_embedding = %s::vector WHERE id = %s", batch_size,
+    )
+
+
+def reembed_graph_facts(store, conn, source_id: str, batch_size: int, dry_run: bool) -> int:
+    """Rewrite one source's GraphRAG relationship (fact) vectors.
+
+    ``graph_edges.fact_embedding`` is what relationship seeding matches a
+    question against, so it goes stale with a model change exactly as node
+    vectors do. The embedded text is the sentence extraction embeds,
+    ``source relation target: description`` (``extraction._fact_text``),
+    with the endpoint nodes' names.
+
+    Args:
+        store: The pgvector store, for its embeddings client.
+        conn: Open connection to the same database.
+        source_id: Source whose facts to re-embed.
+        batch_size: Facts per embed call and per transaction.
+        dry_run: When true, count the work and change nothing.
+
+    Returns:
+        Number of edge rows seen (dry run) or rewritten.
+    """
+    if not _graph_nodes_exist(conn):
+        return 0
+    from docsgpt.graphrag.extraction import _fact_text
+
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            "SELECT e.id, s.name, d.name, e.type, e.description FROM graph_edges e "
+            "JOIN graph_nodes s ON s.id = e.src_node_id "
+            "JOIN graph_nodes d ON d.id = e.dst_node_id "
+            "WHERE e.source_id = %s AND e.fact_embedding IS NOT NULL ORDER BY e.id",
+            (source_id,),
+        )
+        rows = cursor.fetchall()
+    finally:
+        cursor.close()
+
+    texts = [
+        (row[0], _fact_text({"source": row[1], "target": row[2], "type": row[3], "description": row[4]}))
+        for row in rows
+    ]
+    texts = [(row_id, text) for row_id, text in texts if text]
+    if dry_run or not texts:
+        return len(texts)
+    return _rewrite_vectors(
+        store, conn, texts, "UPDATE graph_edges SET fact_embedding = %s::vector WHERE id = %s", batch_size,
+    )
 
 
 def _count_source_chunks(conn, table: str, source_id: str) -> int:
@@ -285,6 +426,7 @@ def _write_chunk_page(conn, table: str, vector_column: str, store, page) -> int:
     """Embed one bounded page, commit its vectors, and return clips made."""
     texts, clipped = _bounded_embedding_texts([row[1] for row in page])
     vectors = store._embedding.embed_documents(texts)
+    _require_one_vector_each(vectors, len(page), "chunks")
     cursor = conn.cursor()
     try:
         cursor.executemany(
@@ -356,11 +498,13 @@ def reembed_pgvector(source_id: str, batch_size: int, dry_run: bool) -> Tuple[in
         # exists to remove -- and at equal widths nothing would report it.
         if settings.GRAPHRAG_ENABLED:
             nodes = reembed_graph_nodes(store, conn, source_id, batch_size, dry_run)
-            if nodes:
+            facts = reembed_graph_facts(store, conn, source_id, batch_size, dry_run)
+            if nodes or facts:
                 logger.info(
-                    "  %s: %d graph node name(s)%s",
+                    "  %s: %d graph node(s), %d fact(s)%s",
                     source_id,
                     nodes,
+                    facts,
                     "" if dry_run else " re-embedded",
                 )
     finally:
@@ -427,6 +571,78 @@ def reembed_faiss(source_id: str, batch_size: int, dry_run: bool) -> Tuple[int, 
     return len(chunks), len(docs)
 
 
+def _count_qdrant_points(source_id: str) -> int:
+    """How many points one source holds, read through a bare client (the dry run).
+
+    ``QdrantStore`` creates a missing collection when it is built and loads the
+    embedding model, and a dry run -- one given a mistyped ``--sources`` id
+    above all -- must do neither.
+
+    Args:
+        source_id: Source whose points to count.
+
+    Returns:
+        The exact count; 0 when the collection does not exist.
+    """
+    from qdrant_client import models
+
+    client = VectorCreator.store_class("qdrant")._new_client()
+    try:
+        collection = settings.QDRANT_COLLECTION_NAME
+        if not client.collection_exists(collection):
+            return 0
+        source_filter = models.Filter(
+            must=[models.FieldCondition(key="metadata.source_id", match=models.MatchValue(value=source_id))]
+        )
+        return int(client.count(collection, count_filter=source_filter, exact=True).count)
+    finally:
+        client.close()
+
+
+def reembed_qdrant(source_id: str, batch_size: int, dry_run: bool) -> Tuple[int, int]:
+    """Rewrite one source's Qdrant vectors in place from the text in each point's payload.
+
+    Points are updated, never deleted and re-added, so their ids, payloads
+    and chunk keys stay, and an interrupted run leaves every chunk present.
+    The collection holds every source at one width, so a model of another
+    width can't be written into it: that is refused before anything changes.
+
+    Args:
+        source_id: Source whose points to re-embed.
+        batch_size: Points per page and per embed call.
+        dry_run: When true, count the work and change nothing.
+
+    Returns:
+        ``(chunks_seen, chunks_written)``.
+
+    Raises:
+        ReembedError: The model's width differs from the collection's.
+    """
+    if dry_run:
+        return _count_qdrant_points(source_id), 0
+    store = VectorCreator.create_vectorstore("qdrant", source_id=source_id, embeddings_key=settings.EMBEDDINGS_KEY)
+    width = store.collection_dimension()
+    seen = written = clipped = 0
+    for page in store.chunk_text_pages(batch_size):
+        texts, page_clipped = _bounded_embedding_texts([text for _, text in page])
+        vectors = store._embeddings.embed_documents(texts)
+        if len(vectors) != len(page):
+            raise RuntimeError(f"Got {len(vectors)} embeddings for {len(page)} chunks")
+        if width and vectors and len(vectors[0]) != width:
+            raise ReembedError(
+                f"The Qdrant collection holds {width}-dim vectors and {settings.EMBEDDINGS_NAME} makes "
+                f"{len(vectors[0])}-dim ones, so they can't be rewritten in place. Point "
+                "QDRANT_COLLECTION_NAME at a new collection and re-ingest the sources, or set "
+                "EMBEDDINGS_NAME back to the model the collection was built with."
+            )
+        store.replace_vectors([(point_id, vector) for (point_id, _), vector in zip(page, vectors)])
+        clipped += page_clipped
+        seen += len(page)
+        written += len(page)
+    _log_clipped_chunks(source_id, clipped)
+    return seen, written
+
+
 def record_source_model(source_id: str) -> None:
     """Stamp ``sources.model`` with the model these vectors were just built by.
 
@@ -478,7 +694,7 @@ def run(
         return 0
     logger.info("%d source(s) to process", len(ids))
 
-    handler = reembed_pgvector if store_type == "pgvector" else reembed_faiss
+    handler = _routines(store_type)[1]
     total_seen = total_written = 0
     failures: List[str] = []
     started = time.monotonic()
@@ -567,12 +783,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         settings.EMBEDDINGS_DELEGATE_TO_WORKER = False
 
     store_type = (settings.VECTOR_STORE or "").lower()
-    if store_type not in SUPPORTED_STORES:
+    if "ops_tooling" not in VectorCreator.capabilities(store_type):
         logger.error(
-            "VECTOR_STORE is %r; this script supports %s. For other stores, "
+            "VECTOR_STORE is %r, which this script can't re-embed. For this store, "
             "delete and re-ingest the affected sources.",
             settings.VECTOR_STORE,
-            " and ".join(SUPPORTED_STORES),
         )
         return 2
 

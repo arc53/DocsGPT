@@ -48,6 +48,7 @@ from docsgpt.retriever.dispatcher import build_dispatcher
 from docsgpt.retriever.retriever_creator import RetrieverCreator
 from docsgpt.storage.db.session import db_readonly
 from docsgpt.storage.db.source_config import SourceConfig
+from docsgpt.storage.db.source_record import configured_retriever
 from docsgpt.workspaces.principal import is_principal_id, team_of_principal
 
 logger = logging.getLogger(__name__)
@@ -415,7 +416,8 @@ def _run_agent_headless(
                     outside_caller=external_caller or public_link_caller or endpoint == "webhook",
                 )
     if primary:
-        retriever_kind = primary.get("retriever") or retriever_kind
+        # The retriever the primary's config names (GraphRAG enable writes only that), else the agent's.
+        retriever_kind = configured_retriever(primary.get("config")) or retriever_kind
     per_source = [
         {"id": str(doc["id"]), "retrieval": SourceConfig.parse(doc.get("config")).retrieval}
         for doc in source_docs
@@ -565,7 +567,9 @@ def _run_agent_headless(
         "prompt_template": raw_prompt,
         "prompt_embeds_documents": prompt_embeds_documents(raw_prompt),
         "prompt_cites_sources": prompt_requests_citations(raw_prompt),
-        "sources_were_searched": bool(source_active),
+        # Whether the pre-fetch searched a source, not whether sources are
+        # attached: an agent that searches on demand had no search yet.
+        "sources_were_searched": bool(search_outcome and search_outcome.searched),
         "search_outcome": search_outcome,
         "decoded_token": decoded_token,
         "attachments": [],

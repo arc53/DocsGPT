@@ -7,6 +7,7 @@ import en from '../locale/en.json';
 import {
   CandidateComparison,
   RelevanceScore,
+  RetrievedChunkCard,
   ScoreBadge,
   relevanceRunText,
   type RetrievalCandidate,
@@ -67,6 +68,14 @@ describe('ScoreBadge', () => {
     const html = render(chunk({ score: 0.0167, score_kind: 'rrf' }));
     expect(html).toContain('RRF');
     expect(html).toContain('0.017');
+  });
+
+  it("labels a store's own scale (Elasticsearch, MongoDB) as a plain score", () => {
+    const html = render(chunk({ score: 7.25, score_kind: 'native' }));
+    expect(html).toContain('score');
+    expect(html).toContain('7.250');
+    expect(html).not.toContain('similarity');
+    expect(html).not.toContain('RRF');
   });
 
   it('says "no score" rather than inventing one', () => {
@@ -135,5 +144,19 @@ describe('relevance in the retrieval test', () => {
     expect(html).toContain('Not kept');
     expect(html).toContain('91%');
     expect(html).toContain('—');
+  });
+});
+
+describe('a chunk the name lookup found', () => {
+  it('says it was matched by name, and only then', () => {
+    expect(
+      inI18n(<RetrievedChunkCard chunk={chunk({ name_match: true })} />),
+    ).toContain('Matched by name');
+    expect(
+      inI18n(<RetrievedChunkCard chunk={chunk({ name_match: false })} />),
+    ).not.toContain('Matched by name');
+    expect(inI18n(<RetrievedChunkCard chunk={chunk({})} />)).not.toContain(
+      'Matched by name',
+    );
   });
 });

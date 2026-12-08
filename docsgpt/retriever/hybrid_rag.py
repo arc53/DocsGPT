@@ -11,20 +11,14 @@ behaviour.
 from typing import Any, List, Optional
 
 from docsgpt.retriever.classic_rag import ClassicRAG
+from docsgpt.retriever.filters import POST_FILTER_MAX, POST_FILTER_WIDEN, FilterScope, hit_key, keep_hits
 
 RRF_K = 60
 
 
 def _doc_key(doc):
-    """Stable identity for a hit so the same chunk fuses across both lists."""
-    if hasattr(doc, "page_content") and hasattr(doc, "metadata"):
-        content = doc.page_content
-        metadata = doc.metadata or {}
-    else:
-        content = doc.get("text", doc.get("page_content", ""))
-        metadata = doc.get("metadata") or {}
-    source = metadata.get("source", "")
-    return (source, content)
+    """Stable identity for a hit so the same chunk fuses across both lists (``filters.hit_key``)."""
+    return hit_key(doc)
 
 
 def fuse_with_scores(vector_hits, keyword_hits, k=RRF_K):
@@ -65,6 +59,7 @@ class HybridRetriever(ClassicRAG):
         score_threshold: Optional[float],
         query_vector: Optional[List[float]] = None,
         candidate_k: Optional[int] = None,
+        scope: Optional[FilterScope] = None,
     ) -> List[Any]:
         """Return RRF-fused vector+keyword hits for one vector store.
 
@@ -77,17 +72,33 @@ class HybridRetriever(ClassicRAG):
         A rerank pool larger than the usual fetch (``candidate_k``) fetches
         more of both lists, but a longer list changes every fused score, so the
         usual fetch's fusion comes first, unchanged, and the extra hits follow.
+
+        A document filter (``scope``, D28) narrows both halves in the store
+        where it can; elsewhere each half is fetched wider and filtered after.
         """
         usual_k = min(max(src_k * 2, 20), 500)
         fetch_k = min(max(usual_k, candidate_k or 0), 500)
         vector_kwargs = {"k": fetch_k}
         if query_vector is not None:
             vector_kwargs["query_vector"] = query_vector
+        post_filter = self._apply_scope(scope, vector_kwargs)
         vector_hits = docsearch.search(question, **vector_kwargs)
-        keyword_hits = docsearch.keyword_search(question, k=fetch_k)
+        usual_lists = None
+        if scope is None:
+            keyword_hits = docsearch.keyword_search(question, k=fetch_k)
+        elif scope.in_store:
+            keyword_hits = docsearch.keyword_search(question, k=fetch_k, doc_ids=scope.doc_ids)
+        else:
+            keyword_hits = docsearch.keyword_search(question, k=min(fetch_k * POST_FILTER_WIDEN, POST_FILTER_MAX))
+            # The usual fetch filters its own wider fetch, so its lists are the
+            # first usual_k * POST_FILTER_WIDEN raw hits filtered, not a cut of these.
+            usual_wide = min(usual_k * POST_FILTER_WIDEN, POST_FILTER_MAX)
+            usual_lists = (keep_hits(vector_hits[:usual_wide], scope), keep_hits(keyword_hits[:usual_wide], scope))
+            vector_hits = keep_hits(vector_hits, scope) if post_filter else vector_hits
+            keyword_hits = keep_hits(keyword_hits, scope)
         fused = fuse_with_scores(vector_hits, keyword_hits)
         if fetch_k > usual_k:
-            usual = fuse_with_scores(vector_hits[:usual_k], keyword_hits[:usual_k])
+            usual = fuse_with_scores(*(usual_lists or (vector_hits[:usual_k], keyword_hits[:usual_k])))
             seen = {_doc_key(doc) for doc, _ in usual}
             fused = usual + [(doc, score) for doc, score in fused if _doc_key(doc) not in seen]
         if self.include_scores:

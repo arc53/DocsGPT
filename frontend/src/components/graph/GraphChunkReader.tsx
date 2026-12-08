@@ -8,24 +8,47 @@ import { showActionToast } from '../../notifications/actionToastSlice';
 import { selectToken } from '../../preferences/preferenceSlice';
 import {
   UNKNOWN_TOKEN_COUNT,
+  chunkSaveError,
   formatChunkTokens,
-  isSourceBusy,
 } from '../chunkUtils';
 import SourceMarkdown from '../SourceMarkdown';
 import SourceEditSheet from '../tree/SourceEditSheet';
 import { Alert, AlertDescription } from '../ui/alert';
 import { Button } from '../ui/button';
+import { EmptyState } from '../ui/empty-state';
 import { FormField } from '../ui/form-field';
 import { Input } from '../ui/input';
+import { SectionHeader } from '../ui/section-header';
 import { PanelBody, PanelFooter, PanelHeader } from '../ui/side-panel';
-import type { GraphNodeChunk } from '../graphViewUtils';
-import { chunkFileName, chunkFilePath, chunkHeading } from './graphCanvasUtils';
+import {
+  formatEdgeWeight,
+  type GraphChunkFact,
+  type GraphNodeChunk,
+} from '../graphViewUtils';
+import {
+  chunkFactText,
+  chunkFileName,
+  chunkFilePath,
+  chunkHeading,
+} from './graphCanvasUtils';
 
 interface GraphChunkReaderProps {
   docId: string;
   chunk: GraphNodeChunk;
-  /** The entity's name, marked in the rendered chunk. */
-  highlight: string;
+  /**
+   * Marked in the rendered chunk: the entity's name, or a citation's quote
+   * then the name, the first found (`SourceMarkdown`).
+   */
+  highlight: string | readonly string[];
+  /** The relationships the chunk supports; omitted shows no list. */
+  facts?: GraphChunkFact[];
+  /**
+   * Set when the facts failed to load: an error with this Retry shows in
+   * place of their list.
+   */
+  onRetryFacts?: () => void;
+  /** The entity the panel shows, so a fact reads from its side. */
+  nodeId?: string;
   /** Back to the entity (the header's arrow, Open in Files, a saved edit). */
   onBack: () => void;
   /** Show the chunk's file on the Files tab; omitted hides the button. */
@@ -46,6 +69,9 @@ export default function GraphChunkReader({
   docId,
   chunk,
   highlight,
+  facts,
+  onRetryFacts,
+  nodeId,
   onBack,
   onOpenInFiles,
   onSaved,
@@ -59,7 +85,9 @@ export default function GraphChunkReader({
   const [draftTitle, setDraftTitle] = useState('');
   const [saving, setSaving] = useState(false);
   // Why the last save failed: the source was busy, or else.
-  const [saveError, setSaveError] = useState<'busy' | 'failed' | null>(null);
+  const [saveError, setSaveError] = useState<
+    'busy' | 'reingest' | 'failed' | null
+  >(null);
 
   // Every newly opened chunk starts in the reader.
   useEffect(() => {
@@ -75,25 +103,38 @@ export default function GraphChunkReader({
   );
   const hasTokens = tokens !== UNKNOWN_TOKEN_COUNT;
   const heading = chunkHeading(chunk.text);
-  const title = heading || file || t('settings.sources.graphrag.view.chunk');
-  const meta =
-    file && hasTokens
-      ? t('settings.sources.graphrag.view.chunkMeta', {
-          file,
-          tokens,
-          interpolation: { escapeValue: false },
-        })
-      : hasTokens
-        ? t('settings.sources.graphrag.view.chunkTokens', { tokens })
-        : file;
+  // The API names the chunk by its document (and where in it the chunk sits);
+  // an older one leaves the heading and file name to do it.
+  const documentTitle = (chunk.document_title ?? '').trim();
+  const tokenText = hasTokens
+    ? t('settings.sources.graphrag.view.chunkTokens', { tokens })
+    : '';
+  const location = (chunk.location ?? '').trim();
+  const located = [location, tokenText].filter(Boolean).join(' · ');
+  const title =
+    documentTitle ||
+    heading ||
+    file ||
+    t('settings.sources.graphrag.view.chunk');
+  // A chunk that names no document still says where it sits; an older one
+  // without a location keeps the file and token line.
+  const meta = documentTitle
+    ? located
+    : location
+      ? [file, located].filter(Boolean).join(' · ')
+      : file && hasTokens
+        ? t('settings.sources.graphrag.view.chunkMeta', {
+            file,
+            tokens,
+            interpolation: { escapeValue: false },
+          })
+        : hasTokens
+          ? t('settings.sources.graphrag.view.chunkTokens', { tokens })
+          : file;
   // When the file name is already the title, the read header shows only the
-  // token count; the edit drawer keeps the full line.
-  const readMeta =
-    heading || !file
-      ? meta
-      : hasTokens
-        ? t('settings.sources.graphrag.view.chunkTokens', { tokens })
-        : '';
+  // location and token count; the edit drawer keeps the full line.
+  const readMeta = documentTitle || heading || !file ? meta : located;
+  const relatedTo = t('settings.sources.graphrag.view.relatedTo');
 
   const showOpenInFiles = !!onOpenInFiles && !!path;
 
@@ -137,7 +178,7 @@ export default function GraphChunkReader({
         token,
       );
       if (!response.ok) {
-        setSaveError((await isSourceBusy(response)) ? 'busy' : 'failed');
+        setSaveError(await chunkSaveError(response));
         return;
       }
       close();
@@ -169,6 +210,44 @@ export default function GraphChunkReader({
       />
       <PanelBody>
         <SourceMarkdown content={chunk.text ?? ''} highlight={highlight} />
+        {onRetryFacts ? (
+          <EmptyState
+            size="xs"
+            tone="destructive"
+            illustration="none"
+            title={t('settings.sources.graphrag.view.chunkFactsLoadFailed')}
+            onRetry={onRetryFacts}
+          />
+        ) : facts && facts.length > 0 ? (
+          <section className="flex flex-col gap-2">
+            <SectionHeader
+              as="h4"
+              size="xs"
+              title={t('settings.sources.graphrag.view.chunkFacts')}
+              count={facts.length}
+            />
+            <ul className="text-sm">
+              {facts.map((fact) => {
+                const weight = formatEdgeWeight(fact.weight);
+                return (
+                  <li
+                    key={fact.id}
+                    className="flex items-baseline justify-between gap-3 py-1"
+                  >
+                    <span className="min-w-0 wrap-break-word">
+                      {chunkFactText(fact, nodeId, relatedTo)}
+                    </span>
+                    {weight ? (
+                      <span className="text-muted-foreground shrink-0 text-xs tabular-nums">
+                        {t('settings.sources.graphrag.view.weight', { weight })}
+                      </span>
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        ) : null}
       </PanelBody>
       {/* A reader with nothing to open or edit gets no action row. */}
       {showOpenInFiles || canEdit ? (
@@ -225,7 +304,9 @@ export default function GraphChunkReader({
               <AlertDescription>
                 {saveError === 'busy'
                   ? t('settings.sources.chunkErrors.busy')
-                  : t('settings.sources.chunkErrors.save')}
+                  : saveError === 'reingest'
+                    ? t('settings.sources.chunkErrors.reingest')
+                    : t('settings.sources.chunkErrors.save')}
               </AlertDescription>
             </Alert>
           ) : null

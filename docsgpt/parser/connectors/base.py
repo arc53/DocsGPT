@@ -5,6 +5,8 @@ This module provides minimal abstract base classes that define the essential
 interface for external knowledge base connectors.
 """
 
+import hashlib
+import json
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
@@ -35,6 +37,23 @@ class FileEntry:
             page, or a native Google Doc, Sheet or Slides file (Drive lists
             its storage size, not the size of the export that is downloaded).
         mime_type: The MIME type the provider lists, or ``None``.
+        key: The file's document key (D11, ``docsgpt.storage.db.document_identity``)
+            when it is not the provider id itself: a Confluence page's
+            ``cloud:space:page``. ``None`` keys the file by ``id``
+            (``docsgpt.parser.connector_documents.connector_key``).
+        title: The file's title as the provider shows it, when that is not its
+            file name: a Confluence page's title, a native Google Doc's name.
+            ``None`` titles it by the parser's title, else its file name.
+        created_at: When the provider says the file was created, as it spells it (D17).
+        modified_at: When the provider says it last changed.
+        author: Its owner's or creator's name, as the listing gives it.
+        origin: Provider-specific facts the listing gives (parents, drive,
+            item, page and space ids, cTag/eTag, version number), for the
+            document's ``origin`` (``connector_documents.connector_facts``).
+            Every one of these comes from the listing a sync already makes,
+            never from a request of its own. ``size`` and ``mime_type`` above
+            describe the original as the provider stores it; the downloaded
+            copy (an exported Google Doc) is described by the local tree.
     """
 
     id: str
@@ -43,6 +62,12 @@ class FileEntry:
     url: Optional[str] = None
     size: Optional[int] = None
     mime_type: Optional[str] = None
+    key: Optional[str] = None
+    title: Optional[str] = None
+    created_at: Optional[str] = None
+    modified_at: Optional[str] = None
+    author: Optional[str] = None
+    origin: Optional[Dict[str, Any]] = field(default=None, hash=False)
 
 
 @dataclass
@@ -339,6 +364,20 @@ class BaseConnectorLoader(ABC):
             A string that changes whenever the selected content changes, or ``None``.
         """
         return None
+
+    @staticmethod
+    def listing_fingerprint(listing: Optional[SelectionListing]) -> Optional[str]:
+        """A stable hash of every listed file's path, id, version and link (M06b), or ``None``.
+
+        ``None`` when the listing is missing or incomplete: it would not
+        describe the whole selection. For a loader whose :meth:`sync_fingerprint`
+        is its listing (SharePoint, Confluence: neither offers a change token
+        a selection of files and folders can use without broader access).
+        """
+        if listing is None or not listing.complete:
+            return None
+        rows = sorted([entry.path, entry.id, entry.version, entry.url] for entry in listing.entries)
+        return hashlib.sha256(json.dumps(rows, default=str).encode("utf-8")).hexdigest()
 
     def list_selection(self, source_config: Dict[str, Any]) -> Optional[SelectionListing]:
         """List the selected files from metadata alone, without downloading them.

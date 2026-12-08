@@ -37,3 +37,12 @@ class TestDocument:
         assert doc.upper() == "HELLO WORLD"
         assert doc.split() == ["hello", "world"]
         assert "world" in doc
+
+
+@pytest.mark.unit
+class TestDocumentId:
+    def test_has_no_id_unless_given(self):
+        assert Document(page_content="t", metadata={}).doc_id is None
+
+    def test_keeps_the_store_id_it_was_given(self):
+        assert Document(page_content="t", metadata={}, doc_id="42").doc_id == "42"

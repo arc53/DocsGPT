@@ -10,6 +10,7 @@ from docsgpt import worker
 from docsgpt.core.settings import settings
 from docsgpt.parser.ingest_limits import IngestTooLarge
 from docsgpt.parser.schema.base import Document
+from tests.worker.conftest import stub_catalog_repair
 
 
 def _docs(count: int, text: str = "body") -> list:
@@ -108,6 +109,7 @@ def upload_reader(monkeypatch):
     monkeypatch.setattr(worker, "SimpleDirectoryReader", lambda *a, **k: reader)
     monkeypatch.setattr(worker, "assert_index_complete", lambda *a, **k: None)
     monkeypatch.setattr(worker, "upload_index", lambda *a, **k: None)
+    stub_catalog_repair(monkeypatch)
     return reader
 
 

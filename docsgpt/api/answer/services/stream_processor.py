@@ -66,6 +66,7 @@ from docsgpt.api.owner_pause import AgentPausedError, refuse_if_owner_deactivate
 from docsgpt.storage.db.repositories.users import UsersRepository
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.storage.db.source_config import SourceConfig
+from docsgpt.storage.db.source_record import configured_retriever
 from docsgpt.retriever.base import SearchOutcome, search_outcome_of
 from docsgpt.retriever.dispatcher import build_dispatcher
 from docsgpt.retriever.retriever_creator import RetrieverCreator
@@ -477,6 +478,7 @@ def wiki_tool_config(
     *,
     outside_caller: bool = False,
     approval_required: bool = False,
+    channel: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """The WikiTool config for the first wiki source the caller may edit, or None.
 
@@ -493,6 +495,9 @@ def wiki_tool_config(
             (API key, widget, webhook); it edits only when the wiki's owner
             allows outside edits, otherwise it gets only ``wiki_view``.
         approval_required: Every write waits for the caller's approval.
+        channel: What the run's writes are labelled as (D30): ``widget`` or
+            ``api_key`` for an outside caller, ``agent`` otherwise; ``None``
+            picks ``api_key`` for an outside caller and ``agent`` for the rest.
     """
     caller = (decoded_token or {}).get("sub")
     if not caller:
@@ -516,6 +521,7 @@ def wiki_tool_config(
             "outside_caller": outside_caller,
             "writes_allowed": not outside_caller or outside_edits_allowed(source_doc),
             "approval_required": approval_required,
+            "channel": channel or ("api_key" if outside_caller else "agent"),
         }
     return None
 
@@ -1786,19 +1792,19 @@ class StreamProcessor:
         # so the primary must appear in the union too — not only in
         # the legacy ``data["source"]`` slot.
         primary, source_docs = authorized_agent_sources(conn, agent)
-        # ``sources`` row may have NULL ``retriever``/``chunks`` — fall back to
-        # the agent's value (``dict.get`` returns None even when the key
-        # exists with value None). The primary's own values win for the agent.
+        # The primary's own values win for the agent: the retriever its
+        # config names (GraphRAG enable writes only that), else the agent's;
+        # a row without ``chunks`` falls back to the agent's value
+        # (``dict.get`` returns None even when the key exists with value None).
         data["source"] = str(primary["id"]) if primary else None
         if primary:
-            if primary.get("retriever"):
-                data["retriever"] = primary["retriever"]
+            data["retriever"] = configured_retriever(primary.get("config")) or data.get("retriever")
             if primary.get("chunks") is not None:
                 data["chunks"] = primary["chunks"]
         sources_list: list = [
             {
                 "id": str(source_doc["id"]),
-                "retriever": source_doc.get("retriever") or "classic",
+                "retriever": SourceConfig.parse(source_doc.get("config")).retrieval.retriever,
                 "chunks": (
                     source_doc["chunks"] if source_doc.get("chunks") is not None
                     else data.get("chunks", "6")
@@ -2493,6 +2499,11 @@ class StreamProcessor:
         outside_caller = bool(
             run_config.get("external_api_caller") or getattr(self, "external_caller", False)
         )
+        # The embeddable widget streams with the agent's key; ``/api/answer``
+        # and ``/v1`` are API clients. The label only, never a permission.
+        channel = None
+        if outside_caller:
+            channel = "widget" if getattr(self, "trace_source", None) == "stream" else "api_key"
         try:
             with db_readonly() as conn:
                 return wiki_tool_config(
@@ -2501,6 +2512,7 @@ class StreamProcessor:
                     self.decoded_token,
                     outside_caller=outside_caller,
                     approval_required=bool(run_config.get("public_link_caller")),
+                    channel=channel,
                 )
         except Exception:
             logger.exception("Failed to resolve wiki tool config")
@@ -3552,6 +3564,7 @@ class StreamProcessor:
             else None
         )
 
+        search_outcome = getattr(self, "search_outcome", None)
         agent_kwargs = {
             "endpoint": "stream",
             "llm_name": provider or settings.LLM_PROVIDER,
@@ -3573,8 +3586,11 @@ class StreamProcessor:
             "prompt_cites_sources": (
                 False if override_used else prompt_requests_citations(raw_prompt)
             ),
-            "sources_were_searched": self._has_active_docs(),
-            "search_outcome": getattr(self, "search_outcome", None),
+            # Whether a pre-fetch searched a source, not whether sources are
+            # attached: an agent that searches on demand had no search yet, and
+            # "searched, nothing found" kept it from calling its search tool.
+            "sources_were_searched": bool(search_outcome and search_outcome.searched),
+            "search_outcome": search_outcome,
             "decoded_token": self.decoded_token,
             "attachments": self.attachments,
             "json_schema": self.agent_config.get("json_schema"),

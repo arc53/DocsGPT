@@ -1,8 +1,9 @@
 import hashlib
 import logging
+import re
 import threading
 from abc import ABC, abstractmethod
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Tuple
 
 import requests
 
@@ -514,12 +515,46 @@ class StagedIndexIncomplete(RuntimeError):
     """A staged rebuild holds fewer chunks than were embedded, so it doesn't replace the live index."""
 
 
+#: Store tiers (M00), most promised first. ``full`` has every feature;
+#: ``standard`` all but keyword search and GraphRAG; ``basic`` the basic contract
+#: (ingest, vector search, delete a source, list/add/delete single chunks), with
+#: the rest through the base class's fallbacks or off.
+STORE_TIERS = ("full", "standard", "basic")
+
+#: What a store can promise beyond the basic contract. App code asks these
+#: (``BaseVectorStore.capabilities``), never the store's name.
+CAPABILITIES: FrozenSet[str] = frozenset({
+    # ``update_chunks_metadata`` rewrites metadata without embedding again.
+    "metadata_rewrite",
+    # An edited chunk keeps its id (``update_chunk`` in place).
+    "stable_chunk_ids",
+    # A full rebuild never shows an empty or half-built source: it is built
+    # beside the live index and swapped in when done.
+    "staged_rebuild",
+    # ``search_with_scores`` reports cosine similarity, which a source's
+    # ``score_threshold`` applies to.
+    "score_threshold",
+    # ``keyword_search`` answers, for the hybrid retriever.
+    "keyword_search",
+    # ``get_chunk_by_key`` finds a citation's chunk without scanning the source.
+    "keyed_lookup",
+    # ``search``/``search_with_scores`` take ``doc_ids=`` (a set of document
+    # ids, M03) and return only those documents' chunks, the best k of them:
+    # in the query, or exactly in process. Without it a document filter (D28)
+    # runs after the search on a wider pool.
+    "filtered_search",
+    # Graph sources and the graph tool.
+    "graphrag",
+    # The re-embed script, the orphan sweep and the boot dimension check.
+    "ops_tooling",
+})
+
+
 class BaseVectorStore(ABC):
     def __init__(self):
         pass
 
-    @abstractmethod
-    def search(self, *args, **kwargs):
+    def search(self, question, k=2, *args, **kwargs):
         """Search for similar documents/chunks in the vectorstore.
 
         Implementations accept an optional ``query_vector`` kwarg: the query
@@ -527,16 +562,131 @@ class BaseVectorStore(ABC):
         instead of once per store. A store that cannot use it must still swallow
         the kwarg (every signature here ends in ``**kwargs``) and embed the
         question itself.
-        """
-        pass
 
-    def keyword_search(self, question, k=10):
+        The default returns the documents of :meth:`search_with_scores`, so a
+        store implements one of the two.
+
+        Raises:
+            NotImplementedError: The store implements neither.
+        """
+        if type(self).search_with_scores is BaseVectorStore.search_with_scores:
+            raise NotImplementedError(f"{type(self).__name__} implements neither search nor search_with_scores")
+        return [doc for doc, _ in self.search_with_scores(question, k, *args, **kwargs)]
+
+    def keyword_search(self, question, k=10, doc_ids=None):
         """Keyword/full-text search.
 
         Default returns no results so hybrid retrieval degrades to vector-only
-        on stores without keyword support. Override in stores that support it.
+        on stores without keyword support. Override in stores that support it;
+        a store that declares ``filtered_search`` applies ``doc_ids`` (D28)
+        before its limit, as its vector search does.
         """
         return []
+
+    # The store's tier, one of ``STORE_TIERS``; a store that declares none is basic.
+    tier = "basic"
+
+    # What the store promises beyond the basic contract (``CAPABILITIES``),
+    # declared per store rather than inferred from its overrides.
+    _capabilities: FrozenSet[str] = frozenset()
+
+    @classmethod
+    def capabilities(cls, config: Any = None) -> FrozenSet[str]:
+        """What this store can do beyond the basic contract, as names from ``CAPABILITIES``.
+
+        Args:
+            config: The settings to judge by, for a store whose capabilities
+                depend on its configuration; the app's settings when None.
+
+        Returns:
+            The store's capabilities.
+        """
+        return cls._capabilities
+
+    # Form fields of the files a build leaves in its scratch directory, for a
+    # store that builds a source's index as local files the API stores whole
+    # when the build ends (FAISS). Such a build writes nothing anyone else
+    # reads until then, so it can't resume after its task dies and a refused
+    # upload leaves nothing behind. Empty for a store that writes to its index
+    # as it embeds.
+    index_file_fields: Tuple[str, ...] = ()
+
+    # Whether the app creates this store's schema at boot and checks its
+    # dimension there (``storage.db.bootstrap.ensure_vector_schema``).
+    creates_schema_at_boot = False
+
+    @classmethod
+    def builds_index_files(cls) -> bool:
+        """Whether a build of this store is local files that the API stores whole (see ``index_file_fields``)."""
+        return bool(cls.index_file_fields)
+
+    @classmethod
+    def index_files(cls, directory: str) -> Dict[str, str]:
+        """The files of an index built in ``directory``, by upload field; none for a store that writes in place.
+
+        Args:
+            directory: The build's scratch directory.
+
+        Returns:
+            ``{field: local path}``, with a key per ``index_file_fields``.
+
+        Raises:
+            FileNotFoundError: One of the files is missing.
+        """
+        return {}
+
+    @classmethod
+    def store_index_files(cls, storage: Any, source_id: str, payloads: Dict[str, bytes]) -> None:
+        """Store the index files a worker uploaded for ``source_id``; nothing to do for a store that writes in place.
+
+        Args:
+            storage: The storage backend.
+            source_id: The source the index belongs to.
+            payloads: The uploaded files' bytes, by ``index_file_fields`` field.
+
+        Raises:
+            ValueError: The files are not an index of this store; nothing was stored.
+        """
+
+    @classmethod
+    def delete_index_files(cls, storage: Any, source_id: str) -> None:
+        """Delete the index files stored for ``source_id``; nothing for a store that keeps none.
+
+        Args:
+            storage: The storage backend.
+            source_id: The source.
+        """
+
+    @classmethod
+    def chunk_counts_by_source(cls) -> Optional[Dict[str, int]]:
+        """Every source id in the store with its chunk count, or None when the store can't count cheaply.
+
+        Returns:
+            ``{source_id: chunk count}``, or None.
+        """
+        return None
+
+    @classmethod
+    def index_dimension(cls) -> Optional[int]:
+        """The vector width of the store's shared index, for the boot dimension check; None when unknown.
+
+        For a store that keeps every source in one collection of a fixed
+        width that the app doesn't create at boot (Qdrant). pgvector's table
+        is checked where it is created (``creates_schema_at_boot``), FAISS's
+        per-source index when it is opened.
+
+        Returns:
+            The width, or None (no such index, or none yet).
+
+        Raises:
+            Exception: The store can't be reached.
+        """
+        return None
+
+    # Whether ``score_threshold`` holds for some of the store's indexes and
+    # not others (FAISS: an index of unit vectors reports cosine), so the
+    # store can't declare the capability but applies it where it can.
+    score_threshold_per_index = False
 
     # What ``search_with_scores`` reports, so a caller can label the number.
     # ``cosine_similarity`` is higher-is-better in [0, 1]; ``l2_distance`` is
@@ -584,16 +734,33 @@ class BaseVectorStore(ABC):
         pass
 
     def get_chunks(self, *args, **kwargs):
-        """Get all chunks from the vectorstore"""
-        pass
+        """Every chunk of this source, ``[]`` when the store fails (logged).
+
+        The default reads :meth:`_scan_chunks` when the store overrides it,
+        so a store implements the unguarded listing once; it returns ``None``
+        for a store that can list neither way.
+        """
+        if type(self)._scan_chunks is BaseVectorStore._scan_chunks:
+            return None
+        try:
+            return self._scan_chunks()
+        except Exception as e:
+            logging.error("Error getting chunks: %s", e, exc_info=True)
+            return []
 
     def add_chunk(self, text, metadata=None, *args, **kwargs):
         """Add a single chunk to the vectorstore"""
         pass
 
     def delete_chunk(self, chunk_id, *args, **kwargs):
-        """Delete a specific chunk from the vectorstore"""
-        pass
+        """Delete one of this source's chunks, True when it went.
+
+        The default goes through :meth:`delete_chunks` when the store
+        overrides it, and does nothing otherwise.
+        """
+        if type(self).delete_chunks is BaseVectorStore.delete_chunks:
+            return None
+        return self.delete_chunks([chunk_id]) == 1
 
     def update_chunk(self, chunk_id: str, text: str, metadata: dict) -> str:
         """Replace a chunk's text and metadata, returning the id it is now under.
@@ -638,9 +805,12 @@ class BaseVectorStore(ABC):
     def clear_parent_text(self, chunk_ids: Iterable[str]) -> List[Tuple[str, str]]:
         """Remove stored parent windows from chunks without changing their text.
 
-        Backends should override this to update metadata without recomputing
-        embeddings. This compatibility fallback preserves support for custom
-        stores by using their existing chunk update operation.
+        Every shipped store overrides this to rewrite the metadata alone. This
+        fallback, kept for custom stores, goes through :meth:`update_chunk`:
+        it embeds each chunk again with the current model under a new id, so
+        on a source indexed by another model it writes vectors of the wrong
+        space. A chunk delete calls it, and a delete isn't refused on a model
+        mismatch, so a custom store should override it too.
 
         Args:
             chunk_ids: IDs of chunks whose parent window should be removed.
@@ -703,39 +873,57 @@ class BaseVectorStore(ABC):
     def supports_staged_rebuild(cls) -> bool:
         """Whether a full rebuild can embed under another id and then replace this source's chunks at once.
 
-        True for stores that override :meth:`promote_staged`. The others are
-        rebuilt in place: their old chunks are deleted when the rebuild starts.
+        True for stores with the ``staged_rebuild`` capability that stage it
+        under another id (they override :meth:`promote_staged`). FAISS has the
+        capability without a staging id: its rebuild is a new index file,
+        stored whole when it is done. The others are rebuilt in place: their
+        old chunks are deleted when the rebuild starts.
         """
-        return cls.promote_staged is not BaseVectorStore.promote_staged
+        return (
+            "staged_rebuild" in cls.capabilities()
+            and cls.promote_staged is not BaseVectorStore.promote_staged
+        )
 
-    def promote_staged(self, staging_id: str, expected: Optional[int] = None) -> int:
+    def shares_catalog_transaction(self) -> bool:
+        """Whether :meth:`promote_staged` can run the document catalog's writes inside its own swap.
+
+        True only for a store whose chunks live in the database that holds
+        ``source_documents`` (pgvector on the app's own database): a rebuild's
+        document rows then become current in the transaction that swaps its
+        index in (decision D39). Other stores swap first and the catalog is
+        written right after.
+        """
+        return False
+
+    def promote_staged(
+        self, staging_id: str, expected: Optional[int] = None, in_swap: Optional[Callable[[Any], None]] = None,
+    ) -> int:
         """Replace this source's chunks with the ones a rebuild embedded under ``staging_id``.
 
-        Stores that can do it in one transaction override this (see
-        :meth:`supports_staged_rebuild`); a reader sees either the old chunks
-        or the new ones, never a half-built index.
+        Stores that can swap a staged index in override this (see
+        :meth:`supports_staged_rebuild`); a reader never sees a half-built
+        index. In one transaction (pgvector) a reader sees either the old
+        chunks or the new ones, and a promote that fails keeps the old ones.
+        Qdrant needs two calls: between them a search finds both sets, and
+        when the second fails both stay until the source's next promote.
 
         Args:
             staging_id: The id the rebuild embedded under; its chunks move to this source.
             expected: How many chunks the rebuild embedded; when the staging id
                 holds another number, nothing is changed.
+            in_swap: Run with the store's database cursor inside the swap,
+                before it commits; a failure rolls the swap back. Only for a
+                store whose :meth:`shares_catalog_transaction` is true.
 
         Returns:
             The number of chunks moved in.
 
         Raises:
-            StagedIndexIncomplete: The staging id holds another number of chunks than ``expected``.
+            StagedIndexIncomplete: The staging id holds another number of chunks than ``expected``;
+                nothing has changed.
             NotImplementedError: The store cannot swap a staged index in.
         """
         raise NotImplementedError(f"{type(self).__name__} cannot swap in a staged index")
-
-    @classmethod
-    def supports_chunk_edits(cls) -> bool:
-        """Whether the store overrides ``add_chunk``, ``get_chunks`` and ``delete_chunk`` (the base ones do nothing)."""
-        return all(
-            getattr(cls, name) is not getattr(BaseVectorStore, name)
-            for name in ("add_chunk", "get_chunks", "delete_chunk")
-        )
 
     def delete_chunks_by_source_path(self, path: str) -> int:
         """Delete every chunk whose ``metadata.source`` equals ``path``; returns how many were deleted.
@@ -768,6 +956,21 @@ class BaseVectorStore(ABC):
     def chunk_ids_by_source_paths(self, paths: Iterable[str]) -> List[str]:
         """Ids of the chunks whose ``metadata.source`` is one of ``paths``."""
         return self._chunk_ids_where(lambda metadata: metadata.get("source"), paths)
+
+    def rows_for(self, texts: List[str]) -> int:
+        """How many ids :meth:`add_texts` returns for ``texts``: one per row it writes.
+
+        One per text here; a store that writes a long text as several rows
+        (Milvus) overrides this, so a caller can tell a complete write from a
+        short one.
+
+        Args:
+            texts: The texts about to be added.
+
+        Returns:
+            The number of rows, and so of ids, a complete write gives back.
+        """
+        return len(texts)
 
     def add_chunks(self, texts: List[str], metadatas: Optional[List[Dict[str, Any]]] = None) -> List[str]:
         """Add several chunks, all or none; stores that save per write override this to save once.
@@ -849,20 +1052,41 @@ class BaseVectorStore(ABC):
             raise NotImplementedError(f"{type(self).__name__} cannot list its chunks")
         return chunks
 
-    def get_chunk_by_key(self, key: str, excerpt: Optional[str] = None) -> Optional[dict]:
-        """Return the chunk whose text hashes to ``key``, or ``None``.
+    def index_totals(self) -> Tuple[int, int]:
+        """How many chunks this source holds and the UTF-8 bytes of their text, raising when it can't list them.
+
+        The default reads every chunk once through :meth:`_scan_chunks`; a store
+        that can count where the chunks live overrides it.
+
+        Returns:
+            ``(chunk_count, byte_size)``.
+        """
+        chunks = self._scan_chunks()
+        return len(chunks), sum(len((chunk.get("text") or "").encode("utf-8")) for chunk in chunks)
+
+    def get_chunk_by_key(
+        self, key: str, excerpt: Optional[str] = None, doc_id: Optional[str] = None,
+    ) -> Optional[dict]:
+        """Return the chunk whose text hashes to ``key``, in document ``doc_id`` when one has it, or ``None``.
 
         ``key`` is a citation's ``chunk_key`` (the MD5 of the chunk text, see
-        ``docsgpt.retriever.labels.chunk_key``). Default implementation hashes
-        every chunk in one pass of :meth:`_scan_chunks`; override with a query
-        where the store can hash server-side. Duplicate texts share a key, and
-        the first copy wins. A re-chunked source no longer has the key, so the
-        same pass also notes the first chunk containing ``excerpt``, the start
-        of the passage the answer saved.
+        ``docsgpt.retriever.labels.chunk_key``) and ``doc_id`` its document
+        (D26), so text two documents share (a footer, a licence) reopens the
+        document the answer cited. A re-chunked source no longer has the key,
+        so the same pass also looks for ``excerpt``, the start of the passage
+        the answer saved. The cited document comes first: its copy of the key,
+        then the chunk of it where the excerpt sits earliest (the one holding
+        most of the passage, not the overlapping chunk before it), and only
+        then the key in another document and the excerpt in another document.
+        A citation saved before documents had ids matches the key anywhere,
+        then the excerpt anywhere; among equals the first copy wins. Default
+        implementation hashes every chunk in one pass of :meth:`_scan_chunks`;
+        override with a query where the store can hash server-side.
 
         Args:
             key: The chunk key, 32 lowercase hex characters.
             excerpt: Text to fall back on, matched case-insensitively.
+            doc_id: The citation's document id, when it has one.
 
         Returns:
             dict | None: ``{"doc_id", "text", "metadata"}`` for the chunk.
@@ -873,14 +1097,80 @@ class BaseVectorStore(ABC):
         from docsgpt.retriever.labels import chunk_key
 
         needle = (excerpt or "").strip().lower()
-        by_excerpt = None
+        other_key = None
+        # (where the excerpt starts, chunk): the cited document's (or, without one, any), and another document's.
+        own_excerpt: Optional[Tuple[int, dict]] = None
+        other_excerpt: Optional[Tuple[int, dict]] = None
         for chunk in self._scan_chunks():
             text = chunk.get("text") or ""
+            own = not doc_id or (chunk.get("metadata") or {}).get("doc_id") == doc_id
             if chunk_key(text) == key:
-                return _chunk_row(chunk)
-            if needle and by_excerpt is None and needle in text.lower():
-                by_excerpt = chunk
-        return _chunk_row(by_excerpt) if by_excerpt else None
+                if own:
+                    return _chunk_row(chunk)
+                other_key = other_key or chunk
+            at = text.lower().find(needle) if needle else -1
+            if at < 0:
+                continue
+            if own and (own_excerpt is None or at < own_excerpt[0]):
+                own_excerpt = (at, chunk)
+            elif not own and (other_excerpt is None or at < other_excerpt[0]):
+                other_excerpt = (at, chunk)
+        found = own_excerpt[1] if own_excerpt else other_key or (other_excerpt[1] if other_excerpt else None)
+        return _chunk_row(found) if found else None
+
+    def cited_text_intact(self, key: str, excerpt: str, chunk: dict) -> bool:
+        """Whether the text a citation hashed to ``key`` is still in ``chunk``'s document, word for word.
+
+        For a chunk :meth:`get_chunk_by_key` found by the excerpt: the source
+        was cut into chunks again (an edit earlier in the document, a new
+        chunk size, another parser), so no chunk hashes to the key, but the
+        cited text may be unchanged and only split differently. See
+        :func:`cited_text_in`. The default reads the document's chunks through
+        :meth:`_document_chunks`.
+
+        Args:
+            key: The citation's chunk key.
+            excerpt: The start of the cited text, as the answer saved it.
+            chunk: The chunk the excerpt was found in.
+
+        Returns:
+            bool: ``True`` only when some run of the document's text starting
+            at the excerpt hashes to ``key`` and ``chunk``, from where the
+            excerpt starts in it, agrees with that text as far as both go: a
+            copy of the opening words elsewhere vouches for no other chunk.
+
+        Raises:
+            NotImplementedError: The store cannot list its chunks.
+        """
+        cited = cited_text_in(key, excerpt, self._document_chunks(chunk))
+        if cited is None:
+            return False
+        text = chunk.get("text") or ""
+        found = re.compile(re.escape((excerpt or "").strip()), re.IGNORECASE).search(text)
+        if found is None:
+            return False
+        # The cited text may start with whitespace the excerpt trimmed; the chunk
+        # may end before it (the rest is in the next chunk) or run on past it.
+        shown, cited = text[found.start():], cited.lstrip()
+        common = min(len(shown), len(cited))
+        return shown[:common] == cited[:common]
+
+    def _document_chunks(self, chunk: dict) -> List[dict]:
+        """The chunks of ``chunk``'s document: those with its ``doc_id``, else its ``source``; else ``chunk`` alone.
+
+        The default filters :meth:`_scan_chunks`; a store that can filter by
+        metadata where the chunks live overrides it.
+
+        Args:
+            chunk: A ``{"doc_id", "text", "metadata"}`` row.
+
+        Returns:
+            list[dict]: The document's chunks, in any order.
+        """
+        field, value = document_field_of(chunk)
+        if not field:
+            return [chunk]
+        return [c for c in self._scan_chunks() if (c.get("metadata") or {}).get(field) == value]
 
     def is_azure_configured(self):
         """Kept for compatibility; delegates to the module-level check."""
@@ -898,3 +1188,109 @@ def _chunk_row(chunk: dict) -> dict:
         "text": chunk.get("text", ""),
         "metadata": chunk.get("metadata") or {},
     }
+
+
+# The longest cited text :func:`cited_text_in` tries: a 4,096-token chunk (the
+# cap) at over twelve characters a token.
+_CITED_TEXT_MAX_CHARS = 50_000
+# How many places the excerpt starts at, and how much whitespace before each
+# (a chunk can start with the space or line break the saved excerpt trims), it tries.
+_CITED_TEXT_STARTS_MAX = 5
+_CITED_TEXT_LEAD_MAX = 8
+
+
+def document_field_of(chunk: dict) -> Tuple[Optional[str], Any]:
+    """The metadata field and value that name ``chunk``'s document: ``doc_id``, else ``source``; ``(None, None)``."""
+    metadata = chunk.get("metadata") or {}
+    for field in ("doc_id", "source"):
+        value = metadata.get(field)
+        if isinstance(value, str) and value:
+            return field, value
+    return None, None
+
+
+def _document_runs(chunks: Iterable[dict]) -> List[str]:
+    """A document's text as its chunks join it: one string per unbroken stretch.
+
+    A chunk whose ``char_start``/``char_end`` is its own text's range in the
+    document is laid at that range, in ``ordinal`` order; the next one extends
+    the stretch when it starts inside or right at its end and agrees with the
+    text they overlap on (a chunk overlap). Anything else starts a new stretch:
+    a gap, a range that disagrees, and every chunk without a range, which is
+    a stretch of its own.
+
+    Args:
+        chunks: The document's ``{"text", "metadata"}`` rows.
+
+    Returns:
+        list[str]: The stretches.
+    """
+    placed: List[Tuple[int, int, str]] = []
+    runs: List[str] = []
+    for chunk in chunks:
+        text = chunk.get("text") or ""
+        metadata = chunk.get("metadata") or {}
+        start, end, ordinal = metadata.get("char_start"), metadata.get("char_end"), metadata.get("ordinal")
+        if all(isinstance(n, int) and not isinstance(n, bool) for n in (start, end)) and end - start == len(text):
+            placed.append((ordinal if isinstance(ordinal, int) else -1, start, text))
+        elif text:
+            runs.append(text)
+    run_start, run = 0, None
+    for _, start, text in sorted(placed, key=lambda item: item[:2]):
+        if run is not None and run_start <= start <= run_start + len(run):
+            seam = run_start + len(run) - start
+            if run[start - run_start:start - run_start + len(text)] == text[:seam]:
+                run += text[seam:]
+                continue
+        if run:
+            runs.append(run)
+        run_start, run = start, text
+    if run:
+        runs.append(run)
+    return runs
+
+
+def cited_text_in(key: str, excerpt: str, chunks: Iterable[dict]) -> Optional[str]:
+    """The run of the document's text that starts at ``excerpt`` and hashes to the citation's ``key``, if any.
+
+    A citation saves only its chunk's key (the MD5 of the whole text) and the
+    start of the text: finding the excerpt says the opening words are still
+    there, not the rest. This checks the rest: from each place the excerpt
+    starts in the stretches :func:`_document_runs` joins (and from the
+    whitespace just before it), it hashes every longer run, so a match is the
+    cited text, word for word, now cut into chunks differently. Text the
+    chunker did not cut from one range of the document (a header repeated on
+    each chunk, a chunk added by hand) can't be confirmed this way.
+
+    Args:
+        key: The citation's chunk key, 32 lowercase hex characters.
+        excerpt: The start of the cited text, matched case-insensitively.
+        chunks: The document's chunks.
+
+    Returns:
+        str | None: The cited text when it is there unchanged, else ``None``.
+    """
+    excerpt = (excerpt or "").strip()
+    try:
+        target = bytes.fromhex(key)
+    except ValueError:
+        return None
+    if not excerpt:
+        return None
+    pattern = re.compile(re.escape(excerpt), re.IGNORECASE)
+    tried = 0
+    for run in _document_runs(chunks):
+        for found in pattern.finditer(run):
+            if tried >= _CITED_TEXT_STARTS_MAX:
+                return None
+            tried += 1
+            first = found.start()
+            while first > 0 and found.start() - first < _CITED_TEXT_LEAD_MAX and run[first - 1].isspace():
+                first -= 1
+            for begin in range(first, found.start() + 1):
+                digest = hashlib.md5(usedforsecurity=False)
+                for end, char in enumerate(run[begin:begin + _CITED_TEXT_MAX_CHARS], start=begin + 1):
+                    digest.update(char.encode())
+                    if digest.copy().digest() == target:
+                        return run[begin:end]
+    return None

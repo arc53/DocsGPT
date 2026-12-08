@@ -432,6 +432,65 @@ class TestGraphRAGHappyPath:
 
 
 @pytest.mark.unit
+class TestDocumentFilterBeforeTheCandidateCut:
+    """Six chunks asked for; only graph ranks 1 and 13-17 are in the filtered document."""
+
+    IN, OUT = "11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222"
+    MATCHING = {1, 13, 14, 15, 16, 17}
+
+    def _store(self):
+        nodes = [{"id": f"n{i}", "doc_freq": 1} for i in range(1, 21)]
+        store = MagicMock()
+        store.get_subgraph.return_value = {"nodes": nodes, "edges": []}
+        store.get_chunk_ids_for_nodes.return_value = {f"n{i}": [f"c{i}"] for i in range(1, 21)}
+        store.search_nodes_by_embedding.return_value = [{"id": "n1", "distance": 0.0}]
+        store.chunk_similarities.side_effect = lambda source_id, ids, emb: {c: 0.5 for c in ids}
+        metadata = {
+            f"c{i}": {"doc_id": self.IN if i in self.MATCHING else self.OUT} for i in range(1, 21)
+        }
+        store.get_chunk_texts.side_effect = lambda source_id, ids: {
+            c: {"text": f"text {c}", "metadata": metadata[c]} for c in ids
+        }
+        return store
+
+    def _retriever(self, monkeypatch, passage_nodes):
+        from docsgpt.retriever.filters import DocumentFilter
+        from docsgpt.storage.db.source_config import GraphRetrievalConfig
+
+        monkeypatch.setattr(
+            GraphRAGRetriever, "_graph_options",
+            lambda self, source_id: GraphRetrievalConfig(passage_nodes=passage_nodes, blend_vector=False),
+        )
+        rag = _make_retriever(chunks=6)
+        rag.document_filter = DocumentFilter(doc_ids=frozenset({self.IN}))
+        return rag
+
+    def _texts(self, docs):
+        return sorted(doc["text"] for doc in docs)
+
+    def test_the_entity_walk_fills_the_request_from_matches_ranked_below_the_cut(self, monkeypatch):
+        rag = self._retriever(monkeypatch, passage_nodes=False)
+        monkeypatch.setattr(
+            GraphRAGRetriever, "_ppr_scores", lambda self, subgraph, seeds: {f"n{i}": 1.0 / i for i in range(1, 21)}
+        )
+
+        docs = rag._graph_docs_for_source(self._store(), "src1", [0.1, 0.2, 0.3])
+
+        assert self._texts(docs) == sorted(f"text c{i}" for i in self.MATCHING)
+
+    def test_the_passage_walk_fills_the_request_from_matches_ranked_below_the_cut(self, monkeypatch):
+        rag = self._retriever(monkeypatch, passage_nodes=True)
+        monkeypatch.setattr(
+            "docsgpt.retriever.graph_rag._personalized_pagerank",
+            lambda graph, **kwargs: {f"chunk::c{i}": 1.0 / i for i in range(1, 21)},
+        )
+
+        docs = rag._graph_docs_for_source(self._store(), "src1", [0.1, 0.2, 0.3])
+
+        assert self._texts(docs) == sorted(f"text c{i}" for i in self.MATCHING)
+
+
+@pytest.mark.unit
 class TestGraphRAGIdf:
     @patch("docsgpt.retriever.graph_rag.num_tokens_from_string", return_value=10)
     @patch("docsgpt.retriever.graph_rag.GraphStore")

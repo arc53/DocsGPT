@@ -223,21 +223,31 @@ def _beat(args: argparse.Namespace) -> int:
 
 
 def _migrate(args: argparse.Namespace) -> int:
-    """Create the Postgres database if asked and migrate it to head."""
+    """Create the Postgres database if asked and migrate it to head.
+
+    Exits 1 without migrating when the text indexes a new server C library needs
+    rebuilt could not be rebuilt, so a migration Job fails (and retries) rather
+    than letting the pods waiting on the schema start on indexes that miss rows.
+    """
     from docsgpt.core.settings import settings
-    from docsgpt.storage.db.bootstrap import ensure_database_ready
+    from docsgpt.storage.db.bootstrap import TextIndexRebuildError, ensure_database_ready
 
     _announce_home()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     if not settings.POSTGRES_URI:
         print("POSTGRES_URI is not set; nothing to migrate.", file=sys.stderr)
         return 2
-    ensure_database_ready(
-        settings.POSTGRES_URI,
-        create_db=args.create_db,
-        migrate=True,
-        logger=logging.getLogger("docsgpt.migrate"),
-    )
+    try:
+        ensure_database_ready(
+            settings.POSTGRES_URI,
+            create_db=args.create_db,
+            migrate=True,
+            logger=logging.getLogger("docsgpt.migrate"),
+            require_sound_indexes=True,
+        )
+    except TextIndexRebuildError as exc:
+        print(f"Not migrated: {exc}", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -422,8 +432,13 @@ def _ingest(args: argparse.Namespace) -> int:
         print("usage: docsgpt ingest orphans", file=sys.stderr)
         return 2
     from docsgpt.api.user.ingest_orphans import orphan_report_now
+    from docsgpt.vectorstore.qdrant import QdrantServerTooOld
 
-    rows = orphan_report_now()
+    try:
+        rows = orphan_report_now()
+    except QdrantServerTooOld as exc:
+        print(f"docsgpt: {exc}", file=sys.stderr)
+        return 1
     if not rows:
         print("docsgpt: no orphaned vectors found", file=sys.stderr)
         return 0
@@ -440,6 +455,52 @@ def _ingest(args: argparse.Namespace) -> int:
         file=sys.stderr,
     )
     return 0
+
+
+def _stamp_documents(args: argparse.Namespace) -> int:
+    """``docsgpt stamp-documents``: write document identity onto chunks indexed before it, now.
+
+    The pass the ``stamp-documents`` beat task runs a few sources at a time:
+    each legacy chunk gets the ``doc_id`` its origin's key recovers from what
+    the source stores, and each document a catalog row, without embedding
+    anything. With ``--source`` it runs on that source, finished or not, and
+    waits for a sync holding it; without, on every source the pass has not
+    finished, skipping busy ones and those whose visits kept being killed
+    before they finished (``worker.STAMP_MAX_ATTEMPTS``). On a store that would embed again to rewrite
+    metadata (Milvus, Elasticsearch, MongoDB) it only rebuilds, from the
+    chunks, the rows of a source a failed catalog write marked for a repair.
+    ``--dry-run`` reports what it would write.
+    """
+    if args.source:
+        try:
+            uuid.UUID(args.source)
+        except ValueError:
+            print("docsgpt: --source must be a source id", file=sys.stderr)
+            return 2
+    from docsgpt import worker
+
+    if args.source:
+        reports = [worker.stamp_source_documents(args.source, dry_run=args.dry_run)]
+        reembeds = reports[0].get("reason") == "store_reembeds"
+    else:
+        result = worker.stamp_pending_sources(limit=args.limit, dry_run=args.dry_run)
+        reports, reembeds = result["sources"], result.get("skipped") == "store_reembeds"
+    if reembeds:
+        print(
+            "docsgpt: this vector store embeds again to rewrite chunk metadata, so nothing is stamped; "
+            "its sources gain identity as they sync or are re-ingested",
+            file=sys.stderr,
+        )
+        return 0
+    print(json.dumps(reports, indent=2, ensure_ascii=False))
+    statuses = [report.get("status") for report in reports]
+    print(
+        f"docsgpt: {statuses.count('stamped')} stamped, {statuses.count('repaired')} repaired, "
+        f"{statuses.count('dry_run')} checked, "
+        f"{statuses.count('skipped')} skipped, {statuses.count('failed')} failed",
+        file=sys.stderr,
+    )
+    return 1 if "failed" in statuses else 0
 
 
 def _decisions_status() -> int:
@@ -647,6 +708,17 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     ingest.set_defaults(func=_ingest)
+
+    stamp = commands.add_parser(
+        "stamp-documents",
+        help="write document identity onto chunks indexed before it, without embedding (the stamp-documents task)",
+    )
+    stamp.add_argument(
+        "--source", help="only this source (its id), even if it was stamped before or its visits kept being killed",
+    )
+    stamp.add_argument("--limit", type=int, help="at most this many sources (default: every unfinished one)")
+    stamp.add_argument("--dry-run", action="store_true", help="report what would be written; write nothing")
+    stamp.set_defaults(func=_stamp_documents)
 
     decisions = commands.add_parser("decisions", help="manage the decision model's files")
     decision_actions = decisions.add_subparsers(dest="decisions_action", metavar="<action>")

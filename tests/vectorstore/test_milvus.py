@@ -6,7 +6,7 @@ rather than asserting against mocks.
 """
 
 import os
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -79,19 +79,19 @@ def other(populated, tmp_path):
 
 @pytest.mark.unit
 class TestMilvusStore:
-    def test_clears_parent_metadata_without_embedding(self, store):
+    def test_clears_parent_metadata_in_place(self, store):
         ids = store.add_texts(
             ["first child", "second child"],
             [{"parent_text": "parent"}, {"parent_text": "parent"}],
         )
-        embed = Mock(wraps=store._embeddings.embed_documents)
-        store._embeddings.embed_documents = embed
 
-        updated = store.clear_parent_text(ids)
+        with patch.object(store._embeddings, "embed_documents", side_effect=AssertionError("embedded")):
+            updated = store.clear_parent_text(ids)
 
+        # The stored vectors and ids stay: nothing is embedded again.
         assert updated == [(chunk_id, chunk_id) for chunk_id in ids]
+        assert {chunk["doc_id"] for chunk in store.get_chunks()} == set(ids)
         assert all("parent_text" not in chunk["metadata"] for chunk in store.get_chunks())
-        embed.assert_not_called()
 
     def test_source_id_stored(self, store):
         assert store._source_id == "src-A"

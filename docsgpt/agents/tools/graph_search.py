@@ -25,18 +25,56 @@ infrastructure inventories.
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any, Dict, List, Optional
 
 from docsgpt.agents.citations import register_citation
 from docsgpt.agents.tools.action_contracts import contract, scalar
 from docsgpt.agents.tools.base import Tool
 from docsgpt.graphrag import graphrag_available
-from docsgpt.retriever.labels import labels_from_metadata
+from docsgpt.retriever.labels import labels_from_metadata, prompt_title
 
 logger = logging.getLogger(__name__)
 
 GRAPH_TOOL_ID = "graph_search"
 MAX_PAGE_CHARS = 1500
+# Chunks cited behind each entity or relationship.
+CITATIONS_PER_FACT = 2
+
+_WHITESPACE = re.compile(r"\s+")
+
+
+def _folded(text: Any) -> str:
+    """``text`` with case and runs of whitespace folded, for finding a quote in a chunk."""
+    return _WHITESPACE.sub(" ", str(text or "")).strip().casefold()
+
+
+def _distance(row: Dict[str, Any]) -> float:
+    """A matched node's distance to the query; an unknown one ranks last."""
+    try:
+        return float(row.get("distance"))
+    except (TypeError, ValueError):
+        return float("inf")
+
+
+def citation_doc(source_id: str, chunk: Dict[str, Any]) -> Dict[str, Any]:
+    """A graph chunk as the citation an answer can number and open.
+
+    Labelled exactly as the retrievers label a chunk (``labels_from_metadata``:
+    its ``source_id`` and the citation key the chunk lookup takes, ``doc_id``
+    + ``chunk_key`` (D26)), so a chunk the graph cites and the same chunk
+    retrieved by search are one document with one number, and a passage two
+    documents share reopens the one the graph cited.
+
+    Args:
+        source_id: The source the chunk belongs to.
+        chunk: ``{"text", "metadata"}`` as the store reads it.
+
+    Returns:
+        dict: The labels plus the chunk's full ``text``.
+    """
+    text = chunk.get("text") or ""
+    return {**labels_from_metadata(chunk.get("metadata"), text, source_id), "text": text}
 
 
 class GraphSearchTool(Tool):
@@ -124,16 +162,44 @@ class GraphSearchTool(Tool):
             return "Entity search is unavailable."
 
         store = self._get_store()
-        lines: List[str] = []
-        for source_id in self._sources():
-            for row in store.search_nodes_by_embedding(source_id, embedding, k=limit):
-                similarity = 1.0 - float(row.get("distance") or 0.0)
-                description = (row.get("description") or "").strip()
-                suffix = f" — {description[:160]}" if description else ""
-                lines.append(f"- {row['name']} (match {similarity:.2f}){suffix}")
-        if not lines:
+        # Each source returns its own nearest; ranked together before the cut, so a
+        # close match in a later source is not crowded out by weak ones in the first.
+        found = sorted(
+            (
+                (source_id, row)
+                for source_id in self._sources()
+                for row in store.search_nodes_by_embedding(source_id, embedding, k=limit)
+            ),
+            key=lambda match: _distance(match[1]),
+        )[:limit]
+        if not found:
             return f"No entities found for {query!r}."
-        return "Entities:\n" + "\n".join(lines[:limit])
+        citations: Dict[str, Dict[str, List[str]]] = {}
+        aliases: Dict[str, Dict[str, List[str]]] = {}
+        for source_id in dict.fromkeys(source_id for source_id, _ in found):
+            node_ids = [row["id"] for sid, row in found if sid == source_id and row.get("id")]
+            if node_ids:
+                citations[source_id] = self._cite(
+                    source_id, store.evidence_for(source_id, node_ids=node_ids, per_item=CITATIONS_PER_FACT)
+                )
+                aliases[source_id] = store.node_aliases(source_id, node_ids)
+        lines: List[str] = []
+        for source_id, row in found:
+            similarity = 1.0 - float(row.get("distance") or 0.0)
+            kind = f"{row['type']}, " if row.get("type") else ""
+            description = (row.get("description") or "").strip()
+            suffix = f" — {description[:160]}" if description else ""
+            lines.append(f"- {row['name']} ({kind}match {similarity:.2f}){suffix}")
+            node_id = row.get("id")
+            if node_id:
+                lines.append(f"  ids: source={source_id} node={node_id}")
+                other_names = aliases.get(source_id, {}).get(node_id)
+                if other_names:
+                    lines.append(f"  also: {', '.join(other_names)}")
+                cited = citations.get(source_id, {}).get(node_id)
+                if cited:
+                    lines.append(f"  evidence: {'; '.join(cited)}")
+        return "Entities:\n" + "\n".join(lines)
 
     def _get_relationships(self, **kwargs) -> str:
         entity = str(kwargs.get("entity") or "").strip()
@@ -143,9 +209,24 @@ class GraphSearchTool(Tool):
         store = self._get_store()
         lines: List[str] = []
         for source_id in self._sources():
-            for edge in store.entity_relationships(source_id, entity):
+            edges = store.entity_relationships(source_id, entity)
+            edge_ids = [edge["id"] for edge in edges if edge.get("id")]
+            cited = (
+                self._cite(source_id, store.evidence_for(source_id, edge_ids=edge_ids, per_item=CITATIONS_PER_FACT))
+                if edge_ids else {}
+            )
+            for edge in edges:
                 relation = edge.get("type") or "related to"
-                lines.append(f"- {edge['source']} --{relation}--> {edge['target']}")
+                description = (edge.get("description") or "").strip()
+                suffix = f" — {description[:160]}" if description else ""
+                lines.append(f"- {edge['source']} --{relation}--> {edge['target']}{suffix}")
+                if edge.get("id"):
+                    lines.append(
+                        f"  ids: source={source_id} edge={edge['id']} "
+                        f"from={edge.get('source_node_id')} to={edge.get('target_node_id')}"
+                    )
+                if cited.get(edge.get("id")):
+                    lines.append(f"  evidence: {'; '.join(cited[edge['id']])}")
         if not lines:
             return (
                 f"No relationships found for {entity!r}. Try search_entities first "
@@ -162,13 +243,11 @@ class GraphSearchTool(Tool):
         docs: List[Dict[str, Any]] = []
         for source_id in self._sources():
             for page in store.entity_pages(source_id, entity):
-                text = page.get("text") or ""
                 # The retrievers' own labelling: a page read here and the same
                 # chunk retrieved by internal_search are one document, and
                 # citations key on (source, title). Labelling it differently
                 # gives that document two citation numbers.
-                labels = labels_from_metadata(page.get("metadata"), text, source_id)
-                docs.append({**labels, "text": text})
+                docs.append(citation_doc(source_id, page))
         # Inside an agent each page is screened as a retrieved document first,
         # so a page a retrieval control withholds is replaced on its own.
         screen = self.config.get("retrieval_screen")
@@ -178,7 +257,7 @@ class GraphSearchTool(Tool):
         for doc in docs:
             if doc not in self.retrieved_docs:
                 self.retrieved_docs.append(doc)
-            header = doc["filename"] or doc["title"]
+            header = prompt_title(doc)
             # Numbered from the answer's registry so a ``[n]`` the model
             # writes for this page opens it.
             number = register_citation(self.config.get("citation_registry"), doc)
@@ -188,14 +267,69 @@ class GraphSearchTool(Tool):
             return f"No documents mention {entity!r}."
         return "\n\n".join(parts)
 
+    def _cite(self, source_id: str, evidence: Dict[str, List[Dict[str, Any]]]) -> Dict[str, List[str]]:
+        """Turn the chunks behind entities or relationships into numbered citations (D38).
+
+        Each chunk becomes a citation document (``citation_doc``), screened
+        like a page this tool reads, numbered from the answer's registry so a
+        ``[n]`` the model writes opens it, and kept as a retrieved document.
+        A fact's quote is shown only while the screened chunk still contains
+        it: a withheld chunk shows its label alone. The label names the
+        document by its screened title (``prompt_title``).
+
+        Args:
+            source_id: The source.
+            evidence: ``{node or edge id: [{chunk_id, evidence}]}`` from
+                ``GraphStore.evidence_for``.
+
+        Returns:
+            ``{node or edge id: ['[n] title: "quote"' or '[n] title']}``; without
+            a registry the label is the title alone.
+        """
+        chunk_ids = list(dict.fromkeys(row["chunk_id"] for rows in evidence.values() for row in rows))
+        if not chunk_ids:
+            return {}
+        chunks = self._get_store().get_chunk_texts(source_id, chunk_ids)
+        found = [chunk_id for chunk_id in chunk_ids if chunk_id in chunks]
+        docs = [citation_doc(source_id, chunks[chunk_id]) for chunk_id in found]
+        screen = self.config.get("retrieval_screen")
+        if callable(screen) and docs:
+            docs = screen(docs)
+        labels: Dict[str, tuple] = {}
+        for chunk_id, doc in zip(found, docs):
+            if doc not in self.retrieved_docs:
+                self.retrieved_docs.append(doc)
+            header = prompt_title(doc)
+            number = register_citation(self.config.get("citation_registry"), doc)
+            labels[chunk_id] = (f"[{number}] {header}" if number else header, doc)
+        cited: Dict[str, List[str]] = {}
+        for item, rows in evidence.items():
+            for row in rows:
+                if row["chunk_id"] not in labels:
+                    continue
+                label, doc = labels[row["chunk_id"]]
+                quote = row.get("evidence")
+                if quote and not doc.get("withheld") and _folded(quote) in _folded(doc.get("text")):
+                    label = f'{label}: "{quote}"'
+                cited.setdefault(item, []).append(label)
+        return cited
+
     # -- metadata ------------------------------------------------------------
     action_contracts = {
         "search_entities": contract(
-            scalar("string", "Matching entities, one per line, or why none were found."),
+            scalar(
+                "string",
+                "Matching entities, one per line, each with its source and node ids and the [n] citations "
+                "behind it, or why none were found.",
+            ),
             read_only=True,
         ),
         "get_relationships": contract(
-            scalar("string", "The entity's relationships, one per line, or why none were found."),
+            scalar(
+                "string",
+                "The entity's relationships, one per line, each with its source, edge and endpoint ids and "
+                "the [n] citations behind it, or why none were found.",
+            ),
             read_only=True,
         ),
         "read_entity_pages": contract(
@@ -300,6 +434,31 @@ def sources_have_graph(source: Dict) -> bool:
         return False
 
 
+def _graph_source_scope(retriever_config: Dict) -> Dict:
+    """The run's search ``source`` narrowed to the sources set to graph retrieval.
+
+    ``retriever_config["sources"]`` carries each source's retrieval config;
+    one whose retriever is not ``graphrag`` (a wiki copied from a graph
+    source, a source switched back to classic) is left out even if graph rows
+    of it remain. A source the list does not describe is kept, so a run
+    without per-source detail is scoped as before.
+    """
+    source = retriever_config.get("source") or {}
+    active = source.get("active_docs") or []
+    if isinstance(active, str):
+        active = [active]
+    retrievers = {}
+    for entry in retriever_config.get("sources") or []:
+        retrieval = entry.get("retrieval") if isinstance(entry, dict) else None
+        name = retrieval.get("retriever") if isinstance(retrieval, dict) else getattr(retrieval, "retriever", None)
+        if entry.get("id"):
+            retrievers[str(entry["id"])] = name
+    if not retrievers:
+        return source
+    kept = [a for a in active if retrievers.get(str(a), "graphrag") == "graphrag"]
+    return {**source, "active_docs": kept}
+
+
 def add_graph_search_tool(tools_dict: Dict, retriever_config: Dict) -> None:
     """Add the graph tool when the agent's search-tool sources include a graph.
 
@@ -307,11 +466,13 @@ def add_graph_search_tool(tools_dict: Dict, retriever_config: Dict) -> None:
     sources the agent may *search* — the ones a source owner exposed as a
     search tool, or every source for an agentic/research agent — so the graph
     tool follows that same per-source exposure choice. A graph source left at
-    ``prefetch`` in a classic agent is used for ranking only.
+    ``prefetch`` in a classic agent is used for ranking only. Only sources set
+    to graph retrieval count (``_graph_source_scope``), and of those only
+    ones with nodes.
     """
     if not graphrag_available():
         return
-    source = retriever_config.get("source") or {}
+    source = _graph_source_scope(retriever_config)
     if not source.get("active_docs") or not sources_have_graph(source):
         return
 

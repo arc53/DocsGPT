@@ -272,12 +272,51 @@ class TestRelevanceOrPrescreen:
 
 
 @pytest.mark.unit
+class TestRetrieverName:
+    """A source names a registered retriever; a blank name is no name."""
+
+    @pytest.mark.parametrize("blank", ["", "   ", None])
+    def test_a_blank_name_is_the_default(self, blank):
+        assert RetrievalConfig.model_validate({"retriever": blank}).retriever == "classic"
+
+    def test_a_name_is_stripped(self):
+        assert RetrievalConfig.model_validate({"retriever": " hybrid "}).retriever == "hybrid"
+
+    def test_an_unknown_name_is_refused_on_write_with_a_message_a_user_can_act_on(self):
+        with pytest.raises(ValidationError) as caught:
+            SourceConfig.model_validate({"retrieval": {"retriever": "bogus"}})
+        assert validation_message(caught.value, "static") == "Unknown retriever 'bogus'."
+
+    def test_every_registered_name_is_accepted(self):
+        from docsgpt.retriever.retriever_creator import RetrieverCreator
+
+        for name in RetrieverCreator.retrievers:
+            assert RetrievalConfig(retriever=name).retriever == name
+
+    def test_a_name_in_any_case_is_accepted_and_lowercased_as_the_dispatcher_reads_it(self):
+        assert RetrievalConfig.model_validate({"retriever": " Hybrid "}).retriever == "hybrid"
+
+    def test_a_stored_row_with_a_mixed_case_name_keeps_its_retriever(self):
+        cfg = SourceConfig.parse({"retrieval": {"retriever": "GraphRAG", "chunks": 9}})
+        assert cfg.retrieval.retriever == "graphrag"
+        assert cfg.retrieval.chunks == 9
+
+    def test_an_unknown_name_in_another_case_is_still_refused(self):
+        with pytest.raises(ValidationError):
+            RetrievalConfig.model_validate({"retriever": "Bogus"})
+
+    def test_a_stored_row_with_an_unknown_name_reads_as_classic_and_keeps_the_rest(self):
+        cfg = SourceConfig.parse({"chunking": {"max_tokens": 900}, "retrieval": {"retriever": "bogus", "chunks": 9}})
+        assert (cfg.retrieval.retriever, cfg.retrieval.chunks, cfg.chunking.max_tokens) == ("classic", 9, 900)
+
+
+@pytest.mark.unit
 class TestGraphConfig:
     def test_defaults(self):
         g = GraphConfig()
         assert g.extraction_model is None
         assert g.max_chunks is None
-        assert g.gleanings == 0
+        assert not hasattr(g, "gleanings")
 
     def test_parse_graph_block_round_trips(self):
         raw = {
@@ -285,21 +324,28 @@ class TestGraphConfig:
             "graph": {
                 "extraction_model": "gpt-4o-mini",
                 "max_chunks": 500,
-                "gleanings": 1,
             },
         }
         cfg = SourceConfig.parse(raw)
         assert cfg.kind == "graphrag"
         assert cfg.graph.extraction_model == "gpt-4o-mini"
         assert cfg.graph.max_chunks == 500
-        assert cfg.graph.gleanings == 1
         dumped = cfg.model_dump()
         assert SourceConfig.model_validate(dumped) == cfg
         assert dumped["graph"] == {
             "extraction_model": "gpt-4o-mini",
             "max_chunks": 500,
-            "gleanings": 1,
         }
+
+    def test_a_saved_gleanings_key_still_loads_and_is_dropped(self):
+        # ``gleanings`` was in the schema and never used (D35). A stored config
+        # or an older client still carrying it keeps every other setting.
+        raw = {"kind": "graphrag", "graph": {"extraction_model": "m", "max_chunks": 9, "gleanings": 1}}
+
+        for cfg in (SourceConfig.parse(raw), SourceConfig.model_validate(raw)):
+            assert cfg.kind == "graphrag"
+            assert cfg.graph.extraction_model == "m" and cfg.graph.max_chunks == 9
+            assert "gleanings" not in cfg.model_dump()["graph"]
 
     def test_forbid_unknown_graph_key(self):
         with pytest.raises(ValidationError):
@@ -309,14 +355,12 @@ class TestGraphConfig:
 
     def test_negative_values_rejected(self):
         with pytest.raises(ValidationError):
-            GraphConfig(gleanings=-1)
-        with pytest.raises(ValidationError):
             GraphConfig(max_chunks=0)
 
     def test_parse_lenient_on_garbage_graph(self):
         # A non-dict / invalid graph blob falls back to all-defaults on read.
         assert SourceConfig.parse({"graph": "nope"}) == SourceConfig()
-        assert SourceConfig.parse({"graph": {"gleanings": "lots"}}) == SourceConfig()
+        assert SourceConfig.parse({"graph": {"max_chunks": "lots"}}) == SourceConfig()
         # Missing graph block still yields the default GraphConfig.
         cfg = SourceConfig.parse({"kind": "graphrag"})
         assert cfg.graph == GraphConfig()

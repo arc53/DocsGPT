@@ -31,8 +31,10 @@ from docsgpt.parser.file.html_parser import (
     soup_to_markdown,
 )
 from docsgpt.parser.remote.base import normalize_page_url, url_to_virtual_path
+from docsgpt.parser.remote.remote_documents import remote_identity
 from docsgpt.parser.schema.base import Document
 from docsgpt.security.safe_url import pinned_fetch_bytes
+from docsgpt.storage.db.document_identity import document_facts, url_key
 
 logger = logging.getLogger(__name__)
 
@@ -144,6 +146,57 @@ def _header_text(value: str) -> str:
         return value
 
 
+def _sendable(value: str) -> bool:
+    """Whether a header value can go back in a request: ``http.client`` sends header values as latin-1."""
+    try:
+        value.encode("latin-1")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+#: ``304 Not Modified``: a conditional request's answer that the page is the one the validators name.
+NOT_MODIFIED = 304
+
+
+def conditional_headers(validators: Any) -> Optional[Dict[str, str]]:
+    """The request headers that ask for a page only when it changed since its last fetch (D22), or ``None``.
+
+    Built from the ``ETag`` and ``Last-Modified`` the page's last response
+    sent (``http_etag``, ``http_last_modified``); ``None`` when it sent
+    neither, so the page is fetched as usual.
+
+    Args:
+        validators: What the index holds of the page (``BaseRemote.previous``).
+    """
+    if not isinstance(validators, dict):
+        validators = dict(validators or {}) if hasattr(validators, "items") else {}
+    headers = {}
+    for name, value in (
+        ("If-None-Match", validators.get("http_etag")), ("If-Modified-Since", validators.get("http_last_modified")),
+    ):
+        # One that cannot be sent (kept before such were left out) is left out: the page is fetched whole.
+        if isinstance(value, str) and value.strip() and _sendable(_header_text(value)):
+            headers[name] = _header_text(value)
+    return {**PAGE_HEADERS, **headers} if headers else None
+
+
+_CONDITIONAL_HEADERS = ("If-None-Match", "If-Modified-Since")
+
+
+def _is_conditional(headers: Optional[Dict[str, str]]) -> bool:
+    """Whether request headers ask for the page only if it changed: a 304 is an answer only then."""
+    return bool(headers) and any(name in headers for name in _CONDITIONAL_HEADERS)
+
+
+def document_key(url: str) -> Optional[str]:
+    """A page address's ``doc_key`` (``url_key``), or ``None`` when it has none."""
+    try:
+        return url_key(url)
+    except ValueError:
+        return None
+
+
 def fetch_page(
     url: str,
     max_bytes: Optional[int] = None,
@@ -167,7 +220,10 @@ def fetch_page(
     Args:
         url: The address to fetch.
         max_bytes: The byte ceiling; ``None`` for a page's (``page_fetch_bytes``).
-        headers: Request headers; ``None`` for ``PAGE_HEADERS``.
+            A ``304 Not Modified`` to a conditional request
+            (``conditional_headers``) is returned as it is, with no body.
+        headers: Request headers; ``None`` for ``PAGE_HEADERS``. Its validators
+            go with the first request only: a redirect target is fetched whole.
         timeout: Seconds per connect and read.
         truncate: Keep the first ``max_bytes`` of a larger body; ``False``
             raises ``ResponseTooLargeError`` instead.
@@ -192,15 +248,25 @@ def fetch_page(
         raise CredentialsInUrlError(f"{without_userinfo(url)} has credentials in its address; not fetching it")
     current = url
     seen = {url}
+    sent = PAGE_HEADERS if headers is None else headers
     for hop in range(MAX_REDIRECTS + 1):
+        if hop:
+            # The validators name the page asked for, never where it now leads:
+            # another page must not answer 304 to them.
+            sent = {name: value for name, value in sent.items() if name not in _CONDITIONAL_HEADERS}
         body, response = pinned_fetch_bytes(
             current,
             max_bytes=page_fetch_bytes() if max_bytes is None else max_bytes,
-            headers=PAGE_HEADERS if headers is None else headers,
+            headers=sent,
             timeout=timeout,
             truncate=truncate,
         )
         status = response.status_code
+        if status == NOT_MODIFIED and _is_conditional(sent):
+            # The answer to a conditional request (``conditional_headers``): no body, nothing to follow.
+            response._content = b""
+            response.url = current
+            return response
         if 300 <= status < 400:
             location = _header_text(response.headers.get("Location") or "").strip()
             if status not in _REDIRECT_STATUSES or not location:
@@ -616,11 +682,76 @@ _ASIDE_LINK_SHARE = 0.6
 
 @dataclass
 class PageContent:
-    """A page's main content and what the citation needs about it."""
+    """A page's main content and what the citation needs about it.
+
+    ``author``, ``published``, ``modified`` and ``canonical`` are what the
+    page's own ``<meta>`` and ``<link rel=canonical>`` say, as written (best
+    effort; ``None`` when it says nothing).
+    """
 
     text: str
     title: Optional[str]
     language: Optional[str]
+    author: Optional[str] = None
+    published: Optional[str] = None
+    modified: Optional[str] = None
+    canonical: Optional[str] = None
+
+
+# ``<meta>`` names (``name``, ``property`` or ``itemprop``, lower-case) that
+# give a page's author and dates, most specific first.
+_AUTHOR_META = ("author", "article:author", "dc.creator", "dcterms.creator", "citation_author")
+_PUBLISHED_META = (
+    "article:published_time", "datepublished", "dcterms.created", "dc.date", "date", "citation_publication_date",
+)
+_MODIFIED_META = ("article:modified_time", "og:updated_time", "datemodified", "dcterms.modified", "last-modified")
+
+
+def _page_meta(soup: BeautifulSoup, base_url: str) -> Dict[str, Optional[str]]:
+    """The author, dates and canonical address a page states about itself.
+
+    Reads ``<meta name|property|itemprop=... content=...>`` (first of each
+    name wins) and the first ``<link rel=canonical>``, resolved against the
+    page's address and kept only when it is an ``http(s)`` address. An author
+    given as an address (``article:author`` may name a profile page) is no name
+    and is skipped. Nothing is fetched.
+    """
+    named: Dict[str, str] = {}
+    for tag in soup.find_all("meta"):
+        content = tag.get("content")
+        if not isinstance(content, str) or not content.strip():
+            continue
+        for attribute in ("name", "property", "itemprop"):
+            name = tag.get(attribute)
+            if isinstance(name, str) and name.strip():
+                named.setdefault(name.strip().lower(), _without_nul(content).strip())
+
+    def first(names: Sequence[str], skip_addresses: bool = False) -> Optional[str]:
+        for name in names:
+            value = named.get(name)
+            if value and not (skip_addresses and value.lower().startswith(("http://", "https://"))):
+                return value
+        return None
+
+    canonical = None
+    for link in soup.find_all("link", href=True):
+        rel = link.get("rel")
+        rels = rel if isinstance(rel, list) else str(rel or "").split()
+        if "canonical" not in (r.lower() for r in rels):
+            continue
+        try:
+            address = urljoin(base_url, str(link["href"]).strip())
+        except ValueError:
+            break
+        if urlsplit(address).scheme in ("http", "https"):
+            canonical = _without_nul(address)
+        break
+    return {
+        "author": first(_AUTHOR_META, skip_addresses=True),
+        "published": first(_PUBLISHED_META),
+        "modified": first(_MODIFIED_META),
+        "canonical": canonical,
+    }
 
 
 class _LinkConverter(WhitespacePreservingConverter):
@@ -953,6 +1084,7 @@ def _extract(soup: BeautifulSoup, url: str, keep_links: bool, plain_when_too_dee
     title = _page_title(soup)
     language = (soup.html.get("lang") if soup.html else None) or None
     base_url = link_base(soup, url)
+    stated = _page_meta(soup, url)
     root = _pick_root(soup)
     title = title or _first_heading(root)
     # Measured once the chrome is gone: a long menu beside a short article
@@ -970,7 +1102,7 @@ def _extract(soup: BeautifulSoup, url: str, keep_links: bool, plain_when_too_dee
     if len(markdown) < _MIN_EXTRACT_SHARE * len(plain):
         logger.info(f"Page extract of {url} is near-empty ({len(markdown)} of {len(plain)} chars); keeping plain text")
         markdown = re.sub(r"\n{3,}", "\n\n", plain)
-    return PageContent(text=markdown, title=title or None, language=language)
+    return PageContent(text=markdown, title=title or None, language=language, **stated)
 
 
 # Text a page address may serve instead of HTML (llms.txt, a raw README), kept
@@ -1109,6 +1241,39 @@ def _without_nul(text: str) -> str:
     return text.replace("\x00", "")
 
 
+def _page_facts(
+    content_type: Optional[str], headers: Optional[Any], page: Optional[PageContent] = None,
+) -> Dict[str, Any]:
+    """What the response and the page say about the page (M04), from the one fetch.
+
+    The stable facts (``document_facts``) are what the page says of itself:
+    its ``<meta>`` author and published and modified times, its canonical
+    address and language, and its media type. The response's ``ETag`` and
+    ``Last-Modified`` are kept as ``http_etag`` / ``http_last_modified``,
+    which are volatile: a deploy changes them for every page whose text did
+    not change, and that must not rewrite them. The fetch time is not an
+    origin date.
+    """
+    def header(name: str) -> Optional[str]:
+        value = headers.get(name) if headers is not None else None
+        return _without_nul(_header_text(value)).strip() or None if isinstance(value, str) else None
+
+    language = _without_nul(page.language or "").strip() if page is not None else ""
+    facts = document_facts(
+        media_type=_media_type(content_type) or None,
+        origin_created_at=page.published if page is not None else None,
+        origin_modified_at=page.modified if page is not None else None,
+        author=page.author if page is not None else None,
+        origin={"canonical_url": page.canonical if page is not None else None, "language": language},
+    )
+    for key, name in (("http_etag", "ETag"), ("http_last_modified", "Last-Modified")):
+        value = header(name)
+        # Only one a conditional request can send back (``conditional_headers``).
+        if value and _sendable(value):
+            facts[key] = value
+    return facts
+
+
 def page_document(
     body: Union[str, bytes],
     content_type: Optional[str],
@@ -1116,6 +1281,7 @@ def page_document(
     include_host: bool = False,
     keep_links: bool = False,
     explicit: bool = False,
+    headers: Optional[Any] = None,
 ) -> Optional[Document]:
     """Build the ingest ``Document`` for a fetched page.
 
@@ -1127,6 +1293,8 @@ def page_document(
         keep_links: Keep the URL of links inside sentences.
         explicit: The page was added by its address, not found by a crawl or
             sitemap; JSON is then kept as text too.
+        headers: The response's headers, for its ``ETag`` and ``Last-Modified``
+            (``_page_facts``, volatile); nothing else is fetched for them.
 
     Returns:
         The document, or ``None`` for a binary response (a PDF or image a
@@ -1148,6 +1316,8 @@ def page_document(
         if title:
             metadata["title"] = title
         metadata["file_path"] = url_to_virtual_path(url, include_host)
+        metadata.update(remote_identity(url_key, url, url=url))
+        metadata.update(_page_facts(content_type, headers))
         return Document(text, extra_info=metadata)
     page = extract_page(body, url, keep_links=keep_links, encoding=header_charset(content_type))
     text = _without_nul(page.text)
@@ -1163,4 +1333,7 @@ def page_document(
         metadata["language"] = language
     # The worker keys the file tree by file_path; the chunks view filters by it.
     metadata["file_path"] = url_to_virtual_path(url, include_host)
+    # The page's identity is its normalised address: two hosts serving one path are two documents.
+    metadata.update(remote_identity(url_key, url, url=url))
+    metadata.update(_page_facts(content_type, headers, page))
     return Document(text, extra_info=metadata)

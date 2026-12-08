@@ -228,7 +228,7 @@ class TestWikiInATeam:
     def _create(self, app, conn, user, team_id):
         from docsgpt.api.user.sources.routes import CreateWikiSource
 
-        with _patch_db(conn), patch("docsgpt.api.user.sources.routes._wiki_store_refusal", return_value=None), \
+        with _patch_db(conn), \
                 app.test_request_context(
                     "/api/sources/wiki", method="POST", json={"name": "Runbook"}, headers=_headers(team_id),
                 ):

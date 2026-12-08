@@ -1054,3 +1054,50 @@ def test_the_llm_cache_defaults_keep_the_previous_behaviour():
     fields = LLMSettings.model_fields
     assert fields["LLM_CACHE_ENABLED"].default is True
     assert fields["LLM_CACHE_TTL"].default == 1800
+
+
+class _Answerer:
+    """An LLM-like instance whose raw call records how its reply finished, as a provider's ``_raw_gen`` does."""
+
+    def __init__(self, finish_reason):
+        self.finish_reason = finish_reason
+        self._last_finish_reason = None
+
+
+@pytest.mark.unit
+@patch("docsgpt.cache.get_redis_instance")
+def test_gen_cache_never_stores_a_reply_cut_off_at_its_output_limit(mock_make_redis):
+    mock_redis_instance = MagicMock()
+    mock_make_redis.return_value = mock_redis_instance
+    mock_redis_instance.get.return_value = None
+
+    @gen_cache
+    def mock_function(self, model, messages, stream, tools):
+        self._last_finish_reason = self.finish_reason
+        return "half an answer"
+
+    llm = _Answerer("length")
+    assert mock_function(llm, "m", [{"role": "user", "content": "q"}], stream=False, tools=None) == "half an answer"
+    mock_redis_instance.set.assert_not_called()
+
+    llm.finish_reason = "stop"
+    mock_function(llm, "m", [{"role": "user", "content": "q"}], stream=False, tools=None)
+    mock_redis_instance.set.assert_called_once()
+
+
+@pytest.mark.unit
+@patch("docsgpt.cache.get_redis_instance")
+def test_gen_cache_hit_forgets_the_previous_calls_finish_reason(mock_make_redis):
+    mock_redis_instance = MagicMock()
+    mock_make_redis.return_value = mock_redis_instance
+    mock_redis_instance.get.return_value = b"cached_result"
+
+    @gen_cache
+    def mock_function(self, model, messages, stream, tools):
+        raise AssertionError("a cache hit never calls the provider")
+
+    llm = _Answerer("stop")
+    llm._last_finish_reason = "length"  # how the previous call on this instance ended
+
+    assert mock_function(llm, "m", [{"role": "user", "content": "q"}], stream=False, tools=None) == "cached_result"
+    assert llm._last_finish_reason is None

@@ -1,16 +1,20 @@
 """Page entries: each address fetched as one page."""
 
 import logging
-from typing import List, Optional, Union
+from typing import Dict, List, Optional, Set, Union
 
 from docsgpt.core.url_validation import SSRFError, validate_url
 from docsgpt.parser.remote.base import (
     BaseRemote,
     dedupe_virtual_paths,
+    fetch_failure,
     spans_multiple_hosts,
 )
 from docsgpt.parser.remote.page_content import (
+    NOT_MODIFIED,
     FetchBudget,
+    conditional_headers,
+    document_key,
     fetch_page,
     final_url,
     merge_requested_urls,
@@ -33,6 +37,12 @@ class WebLoader(BaseRemote):
         """
         self.keep_links = keep_links
         self.budget = budget
+        # ``{url: reason}`` of the addresses that could not be fetched (not
+        # those that answered 404 or 410): a sync keeps their indexed chunks.
+        self.fetch_failed: Dict[str, str] = {}
+        # The addresses that answered 404 or 410: gone, whatever else failed.
+        self.gone: Set[str] = set()
+        self.not_modified: Set[str] = set()
 
     def load_data(self, inputs: Union[str, List[str]]) -> List[Document]:
         """Fetch each address as one page.
@@ -45,8 +55,11 @@ class WebLoader(BaseRemote):
             redirect led to and ``requested_urls`` the other addresses asked
             for that led to it (``note_requested_url``); addresses that land
             on one page are one document. A blocked address, a failed fetch
-            or a response with no text is skipped.
+            or a response with no text is skipped. A page that answers
+            ``304 Not Modified`` to its validators (``previous``) is left out
+            and named in ``not_modified``.
         """
+        self.not_modified = set()
         urls = inputs
         if isinstance(urls, str):
             urls = [urls]
@@ -63,17 +76,28 @@ class WebLoader(BaseRemote):
                 logging.warning(
                     f"Skipping URL due to SSRF validation failure: {url} - {e}"
                 )
+                # A host that doesn't resolve now may resolve on the next sync.
+                self.fetch_failed[url] = fetch_failure(e) or "unreachable"
         include_host = spans_multiple_hosts(valid_urls)
         documents = []
         # The document of each page, by page_key: addresses that redirect to
         # one page are one document listing them all.
         by_key = {}
-        for url in valid_urls:
+        for position, url in enumerate(valid_urls):
             if self.budget is not None and not self.budget.take():
                 logging.warning(f"Fetch budget spent; not fetching {url}")
+                # Not fetched is not gone: a sync keeps what these pages have indexed.
+                for left in valid_urls[position:]:
+                    self.fetch_failed[left] = "The load's fetch budget ran out"
                 break
             try:
-                response = fetch_page(url, timeout=30, budget=self.budget)
+                # Asked for only if it changed since its last fetch, when that sent a validator (D22).
+                held = document_key(url)
+                headers = conditional_headers(self.previous_validators(held))
+                response = fetch_page(url, timeout=30, budget=self.budget, **({"headers": headers} if headers else {}))
+                if response.status_code == NOT_MODIFIED and headers is not None and held:
+                    self.not_modified.add(held)
+                    continue
                 response.raise_for_status()
                 page_url = final_url(response, url)
                 if not within_url_limits(page_url):
@@ -88,6 +112,7 @@ class WebLoader(BaseRemote):
                     keep_links=self.keep_links,
                     # Each address was asked for: JSON there is wanted text.
                     explicit=True,
+                    headers=response.headers,
                 )
                 if document is not None:
                     # The worker matches the tree entry by any address that led to it.
@@ -103,5 +128,10 @@ class WebLoader(BaseRemote):
                     documents.append(document)
             except Exception as e:
                 logging.error(f"Error processing URL {url}: {e}", exc_info=True)
+                reason = fetch_failure(e)
+                if reason:
+                    self.fetch_failed[url] = reason
+                else:
+                    self.gone.add(url)
                 continue
         return dedupe_virtual_paths(documents)

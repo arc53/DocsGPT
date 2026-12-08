@@ -463,6 +463,7 @@ export default function ConversationMessages({
               type="ANSWER"
               thought={query.thought}
               sources={query.sources}
+              answeredAt={query.timestamp}
               toolCalls={query.tool_calls}
               jobArtifacts={query.job_artifacts}
               segments={query.segments}
@@ -538,6 +539,7 @@ export default function ConversationMessages({
             type={'ANSWER'}
             thought={query.thought}
             sources={query.sources}
+            answeredAt={query.timestamp}
             toolCalls={query.tool_calls}
             jobArtifacts={query.job_artifacts}
             segments={query.segments}

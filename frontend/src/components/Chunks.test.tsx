@@ -332,6 +332,198 @@ describe('Chunks', () => {
     expect(onOpenChunkChange).toHaveBeenLastCalledWith(null);
   });
 
+  describe('the chunk inspector', () => {
+    const PDF_CHUNK = {
+      doc_id: 'c1',
+      text: '## 7.2 Limitation of liability',
+      metadata: {
+        token_count: 286,
+        doc_id: '0c6f7d4e-6b1e-5b8e-9a51-6a3e0f1d2c3a',
+        path: 'contracts/Halvorsen MSA.pdf',
+        title: 'Halvorsen MSA.pdf',
+        loc: {
+          page_start: 14,
+          heading_path: ['§ 7 Liability', '7.2 Limitation of liability'],
+        },
+        origin_modified_at: '2026-03-18T00:00:00+00:00',
+        author: 'Halvorsen Logistik AS',
+        url: 'https://example.com/msa.pdf',
+      },
+    };
+    // The page word is a key (the mock t prints it); the heading stays.
+    const LOCATION =
+      'settings.sources.chunkLocation.page {"value":"14"} · § § 7 Liability › 7.2 Limitation of liability';
+
+    const serve = (...chunks: Record<string, unknown>[]) =>
+      service.getDocumentChunks.mockImplementation(
+        async (_id: string, page: number, perPage: number) =>
+          chunksResponse(
+            perPage === 1
+              ? {
+                  page,
+                  per_page: 1,
+                  total: chunks.length,
+                  chunks: [chunks[page - 1]],
+                }
+              : { total: chunks.length, chunks },
+          ),
+      );
+
+    const details = () =>
+      container.querySelector<HTMLElement>('[data-testid="chunk-details"]');
+    const detailsToggle = () =>
+      buttonByText('settings.sources.chunkDetails.details')!;
+    const rows = () =>
+      Array.from(details()?.querySelectorAll('dt') ?? []).map((dt) => [
+        dt.textContent,
+        dt.nextElementSibling?.textContent,
+      ]);
+
+    it('shows the location under the position and the facts behind a closed Details', async () => {
+      serve(PDF_CHUNK);
+      await render({ embedded: true });
+      await act(async () => tile()!.click());
+
+      expect(
+        container.querySelector('[data-testid="chunk-location"]')?.textContent,
+      ).toBe(LOCATION);
+      expect(detailsToggle().getAttribute('aria-expanded')).toBe('false');
+      await act(async () => detailsToggle().click());
+      expect(detailsToggle().getAttribute('aria-expanded')).toBe('true');
+      expect(rows()).toEqual([
+        [
+          'settings.sources.chunkDetails.document',
+          'contracts/Halvorsen MSA.pdf',
+        ],
+        ['settings.sources.chunkDetails.title', 'Halvorsen MSA.pdf'],
+        ['settings.sources.chunkDetails.location', LOCATION],
+        ['settings.sources.chunkDetails.modified', '18/03/2026'],
+        ['settings.sources.chunkDetails.author', 'Halvorsen Logistik AS'],
+        [
+          'settings.sources.chunkDetails.link',
+          'https://example.com/msa.pdfconversation.opensInNewTab',
+        ],
+      ]);
+      const link = details()!.querySelector('a')!;
+      expect(link.getAttribute('href')).toBe('https://example.com/msa.pdf');
+      expect(link.getAttribute('target')).toBe('_blank');
+      expect(details()!.textContent).toContain(
+        'settings.sources.chunkDetails.hint',
+      );
+      // Read-only: the document is no control without a host to open it.
+      expect(buttonByText('contracts/Halvorsen MSA.pdf')).toBeUndefined();
+    });
+
+    it('hides the empty rows of a legacy chunk and draws no location', async () => {
+      serve({
+        doc_id: 'c1',
+        text: 'Schedule B.',
+        metadata: { token_count: 9, source: 'Nordic Freight Schedule B.pdf' },
+      });
+      await render({ embedded: true });
+      await act(async () => tile()!.click());
+
+      expect(
+        container.querySelector('[data-testid="chunk-location"]'),
+      ).toBeNull();
+      await act(async () => detailsToggle().click());
+      expect(rows()).toEqual([
+        [
+          'settings.sources.chunkDetails.document',
+          'Nordic Freight Schedule B.pdf',
+        ],
+        [
+          'settings.sources.chunkDetails.title',
+          'Nordic Freight Schedule B.pdf',
+        ],
+      ]);
+    });
+
+    it('draws no Details for a chunk with nothing to show', async () => {
+      serve({ doc_id: 'c1', text: 'Note', metadata: { token_count: 1 } });
+      await render({ embedded: true });
+      await act(async () => tile()!.click());
+      expect(details()).toBeNull();
+    });
+
+    it('marks a chunk added by hand in the meta line', async () => {
+      serve({
+        doc_id: 'c1',
+        text: 'Note',
+        metadata: { token_count: 1, title: 'Note', chunk_origin: 'manual' },
+      });
+      await render({ embedded: true });
+      await act(async () => tile()!.click());
+      const meta = container.querySelector('[data-testid="chunk-location"]');
+      expect(meta).toBeNull();
+      expect(
+        Array.from(container.querySelectorAll('[data-slot="badge"]')).map(
+          (badge) => badge.textContent,
+        ),
+      ).toContain('settings.sources.addedByHand');
+    });
+
+    it('keeps Details open while stepping', async () => {
+      serve(PDF_CHUNK, {
+        ...PDF_CHUNK,
+        doc_id: 'c2',
+        metadata: { ...PDF_CHUNK.metadata, loc: { page_start: 15 } },
+      });
+      await render({ embedded: true });
+      await act(async () => tile()!.click());
+      await act(async () => detailsToggle().click());
+      await act(async () =>
+        buttonByLabel('settings.sources.nextChunk')!.click(),
+      );
+      expect(detailsToggle().getAttribute('aria-expanded')).toBe('true');
+      expect(rows()).toContainEqual([
+        'settings.sources.chunkDetails.location',
+        'settings.sources.chunkLocation.page {"value":"15"}',
+      ]);
+    });
+
+    it('opens the document through the host', async () => {
+      serve(PDF_CHUNK);
+      const onOpenDocument = vi.fn();
+      await render({ embedded: true, onOpenDocument });
+      await act(async () => tile()!.click());
+      await act(async () => detailsToggle().click());
+      await act(async () =>
+        buttonByText('contracts/Halvorsen MSA.pdf')!.click(),
+      );
+      expect(onOpenDocument).toHaveBeenCalledWith({
+        path: 'contracts/Halvorsen MSA.pdf',
+        docId: '0c6f7d4e-6b1e-5b8e-9a51-6a3e0f1d2c3a',
+      });
+    });
+
+    it('names the location in the edit drawer, and a new text drops it', async () => {
+      serve(PDF_CHUNK);
+      service.updateChunk.mockImplementation(async () => ({
+        ok: true,
+        json: async () => ({ chunk_id: 'c1' }),
+      }));
+      await render({ embedded: true, path: 'contracts/Halvorsen MSA.pdf' });
+      await act(async () => tile()!.click());
+      await act(async () => buttonByText('modals.chunk.edit')!.click());
+      expect(drawer()!.textContent).toContain(
+        `settings.sources.editChunkDescriptionLoc {"file":"contracts/Halvorsen MSA.pdf","n":1,"location":${JSON.stringify(LOCATION)}`,
+      );
+
+      // The saved copy is fetched again; until it lands the edit shows no
+      // place in the old text.
+      service.getDocumentChunks.mockImplementation(
+        () => new Promise(() => undefined),
+      );
+      const field = drawer()!.querySelector('textarea')!;
+      await act(async () => setFieldValue(field, 'New text'));
+      await act(async () => buttonByText('modals.chunk.save')!.click());
+      expect(
+        container.querySelector('[data-testid="chunk-location"]'),
+      ).toBeNull();
+    });
+  });
+
   describe('a linked chunk (a citation opened in Knowledge)', () => {
     const twoHits = () =>
       chunksResponse({
@@ -486,6 +678,7 @@ describe('Chunks', () => {
       'a/b.md',
       '',
       undefined,
+      undefined,
     );
     expect(container.querySelector('h1')?.textContent).toBe('Second');
     expect(container.textContent).toContain(
@@ -505,6 +698,7 @@ describe('Chunks', () => {
       null,
       'a/b.md',
       '',
+      undefined,
       undefined,
     );
     expect(container.querySelector('h1')?.textContent).toBe('Second');
@@ -613,6 +807,29 @@ describe('Chunks', () => {
     const sizes = service.getDocumentChunks.mock.calls.map((call) => call[2]);
     expect(sizes).toContain(1);
     expect(sizes).toContain(12);
+  });
+
+  it('adds a chunk to the open file, and one in Added by hand to no file', async () => {
+    service.addChunk.mockImplementation(async () => ({
+      ok: true,
+      json: async () => ({ chunk_id: 'new' }),
+    }));
+    const add = async (props: Partial<React.ComponentProps<typeof Chunks>>) => {
+      service.addChunk.mockClear();
+      await render({ embedded: true, ...props });
+      await act(async () => buttonByText('settings.sources.addChunk')!.click());
+      await act(async () =>
+        setFieldValue(drawer()!.querySelector('textarea')!, 'Fresh'),
+      );
+      await act(async () => buttonByText('modals.chunk.add')!.click());
+      return service.addChunk.mock.calls[0][0].metadata;
+    };
+    expect((await add({ path: 'legal/msa.pdf' })).source).toBe('legal/msa.pdf');
+    // A single-file upload is named after its file: sent as the chunk's file,
+    // the name would attach the chunk to it and take it out of the group.
+    const manual = await add({ documentName: 'msa.pdf', manual: 'unattached' });
+    expect(manual).not.toHaveProperty('source');
+    expect(manual.source_id).toBe('doc');
   });
 
   describe('a reload while the edit drawer is open', () => {
@@ -891,6 +1108,27 @@ describe('Chunks', () => {
     );
   });
 
+  it('an add refused for another embedding model says to re-ingest', async () => {
+    const mismatch = async () => ({
+      ok: false,
+      status: 409,
+      json: async () => ({
+        error: 'Re-ingest it to edit its chunks.',
+        code: 'embedding_model_mismatch',
+      }),
+    });
+    service.addChunk.mockImplementation(mismatch);
+    await render({ embedded: true, path: 'a.md' });
+    await act(async () => buttonByText('settings.sources.addChunk')!.click());
+    await act(async () =>
+      setFieldValue(drawer()!.querySelector('textarea')!, 'Fresh'),
+    );
+    await act(async () => buttonByText('modals.chunk.add')!.click());
+    expect(drawer()!.querySelector('[data-slot="alert"]')!.textContent).toBe(
+      'settings.sources.chunkErrors.reingest',
+    );
+  });
+
   it('a delete refused while the source is busy says so in the dialog', async () => {
     service.deleteChunk.mockImplementation(busy);
     await render({ embedded: true });
@@ -1040,7 +1278,8 @@ describe('Chunks', () => {
 
   /**
    * A 3-chunk store the tests reorder: an update adds the new copy where
-   * `placeAt` says (the end by default) and drops the old one.
+   * `placeAt` says (the end by default) and drops the old one. A `locate`
+   * id is answered as the route does: the page holding it, and its position.
    */
   const serveStore = (placeAt?: number) => {
     const store = [
@@ -1049,12 +1288,21 @@ describe('Chunks', () => {
       { doc_id: 'c3', text: '# Third', metadata: {} },
     ];
     service.getDocumentChunks.mockImplementation(
-      async (_id: string, page: number, perPage: number) => {
+      async (
+        _id: string,
+        asked: number,
+        perPage: number,
+        ...rest: unknown[]
+      ) => {
+        const locate = rest[5] as string | undefined;
+        const at = locate ? store.findIndex((c) => c.doc_id === locate) : -1;
+        const page = at >= 0 ? Math.floor(at / perPage) + 1 : asked;
         const start = (page - 1) * perPage;
         return chunksResponse({
           page,
           per_page: perPage,
           total: store.length,
+          position: at >= 0 ? at + 1 : null,
           chunks: store.slice(start, start + perPage),
         });
       },
@@ -1103,7 +1351,9 @@ describe('Chunks', () => {
     expect(container.querySelector('h1')?.textContent).toBe('Second');
   });
 
-  it('an edited chunk the store moved off the probed positions keeps its text but not its place', async () => {
+  it('an edited chunk the store moved to neither its place nor the end is followed by its new id', async () => {
+    // Milvus re-adds an edit under a new id: a chunk added by hand to a
+    // document that isn't last lands at the end of that document's chunks.
     serveStore(1);
     await render({ embedded: true });
     const tiles = container.querySelectorAll<HTMLButtonElement>(
@@ -1113,21 +1363,23 @@ describe('Chunks', () => {
     service.getDocumentChunks.mockClear();
     await editOpenChunk('# First edited');
     expect(container.querySelector('h1')?.textContent).toBe('First edited');
-    // Its position is unknown: no number is claimed and paging is off, so
-    // previous / next can't step from a place the chunk no longer holds.
-    expect(container.textContent).not.toMatch(/chunkPosition \{/);
-    expect(container.textContent).toContain('chunkPositionUnplaced');
+    expect(position()).toEqual([2, 3]);
     expect(buttonByLabel('settings.sources.previousChunk')!.disabled).toBe(
-      true,
+      false,
     );
-    expect(buttonByLabel('settings.sources.nextChunk')!.disabled).toBe(true);
-    // Only the open and last positions are probed: the whole filtered list
-    // (one page of `total`) is never fetched.
+    expect(buttonByLabel('settings.sources.nextChunk')!.disabled).toBe(false);
+    // The list is asked where the new id is: the whole filtered list (one
+    // page of `total`) is never fetched.
+    const located = service.getDocumentChunks.mock.calls.filter(
+      (call: unknown[]) => call[8] === 'c1-new',
+    );
+    expect(located.map((call: unknown[]) => call[2])).toEqual([1]);
     const sizes = service.getDocumentChunks.mock.calls.map(
       (call: unknown[]) => call[2],
     );
-    expect(sizes).toContain(1);
     expect(sizes).not.toContain(3);
+    await act(async () => buttonByLabel('settings.sources.nextChunk')!.click());
+    expect(container.querySelector('h1')?.textContent).toBe('Third');
   });
 
   it('an edited chunk that keeps its place stays put', async () => {

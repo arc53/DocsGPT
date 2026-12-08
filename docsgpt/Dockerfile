@@ -3,7 +3,8 @@
 # Build args:
 #   EXTRAS              comma-separated optional extras to bake in, matching the
 #                       pyproject extras / requirements-<extra>.txt files:
-#                       docling (layout-model parser + OCR backend), milvus.
+#                       docling (layout-model parser + OCR backend), milvus,
+#                       elasticsearch, mongodb.
 #   INSTALL_DOCLING     legacy alias for EXTRAS=docling (setup.sh writes it).
 #   INSTALL_TESSERACT   bake the tesseract binary for OCR_ENGINE=tesseract.
 #   EMBEDDINGS_PREFETCH registry names of the embedding models to bake; empty
@@ -40,7 +41,8 @@ RUN apt-get update && \
 
 # Build context is the repository root (see .dockerignore there):
 #   docker build -f docsgpt/Dockerfile .
-COPY docsgpt/requirements.txt docsgpt/requirements-docling.txt docsgpt/requirements-milvus.txt ./
+COPY docsgpt/requirements.txt docsgpt/requirements-docling.txt docsgpt/requirements-milvus.txt \
+     docsgpt/requirements-elasticsearch.txt docsgpt/requirements-mongodb.txt ./
 
 RUN python3.12 -m venv /venv
 ENV PATH="/venv/bin:$PATH"

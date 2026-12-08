@@ -38,12 +38,14 @@ type Chunk = {
   metadata: Record<string, unknown>;
 };
 
+/** The provenance labels a chunk carries (`retriever/labels.py`). */
+type ChunkLabels = { location?: string; date?: string; author?: string };
+
 /** What `/api/sources/<id>/chunk` says about the chunk's source. */
 type ChunkSource = {
   id: string;
   name?: string;
   kind?: string;
-  date?: string;
 };
 
 // Why only the answer's excerpt is shown: the message predates chunk keys,
@@ -58,6 +60,22 @@ type ReaderState =
       source: ChunkSource | null;
       /** A wiki chunk's page, which Knowledge opens. */
       pagePath?: string | null;
+      /**
+       * How the chunk was found: by its key (the passage is the one the
+       * answer read), by the answer's excerpt with the whole cited text still
+       * in its document word for word (`recut`: only the chunks were cut
+       * differently), or by the excerpt alone (its text changed since).
+       */
+      matched?: 'key' | 'recut' | 'excerpt';
+      /**
+       * The chunk is another document's: the cited one holds neither the
+       * passage nor its opening words. Its facts are not the cited passage's.
+       */
+      otherDocument?: boolean;
+      /** When the chunk's document's current revision was indexed. */
+      indexedAt?: string | null;
+      /** The current chunk's location, origin date and author. */
+      labels?: ChunkLabels;
     }
   | { status: 'excerpt'; reason: ExcerptReason }
   | { status: 'error' };
@@ -66,20 +84,31 @@ type ReaderState =
  * One cited source, the second level of an answer's sources panel: a Back
  * arrow to the list, the full passage rendered, and what is known about the
  * chunk and its knowledge. The passage is fetched by the chunk key retrieval
- * labelled it with; for a re-chunked source the server searches the answer's
- * excerpt in the same call, and when neither finds it the excerpt is shown
- * with a note saying why.
- * Render it inside the panel, keyed on the source.
+ * labelled it with, in its own document when the citation names one; for a
+ * re-chunked source the server searches the answer's excerpt in the same
+ * call, and when neither finds it the excerpt is shown with a note saying why.
+ * Its facts say where the passage came from (D37): its location, its
+ * document's origin date and author as the answer was told them (today's
+ * chunk fills in what the answer lacks), and when the document was indexed.
+ * A passage found by its excerpt whose whole text is still there was only cut
+ * into chunks differently: a note says so, and the answer's location stays.
+ * One found only by its opening words changed after the answer: a warning says
+ * so, and its facts are the current text's. A copy found in another document
+ * than the one cited says so and shows only its file. Render it inside the
+ * panel, keyed on the source.
  */
 export default function CitationReader({
   source,
   number,
   onBack,
+  answeredAt,
 }: {
   source: AnswerSource;
   /** 1-based, the `[n]` the answer cites it by. */
   number: number;
   onBack: () => void;
+  /** When the server saved the turn; unset when the server sent none. */
+  answeredAt?: string;
 }) {
   const { t } = useTranslation();
   const token = useSelector(selectToken);
@@ -89,6 +118,7 @@ export default function CitationReader({
 
   const sourceId = source.source_id;
   const chunkKey = source.chunk_key;
+  const docId = source.doc_id;
   // A withheld source's text is a placeholder: nothing to search or show.
   const withheld = Boolean(source.withheld);
   const excerpt = withheld ? '' : sourceExcerpt(source);
@@ -110,6 +140,7 @@ export default function CitationReader({
         chunkKey,
         token,
         excerpt.slice(0, SEARCH_LENGTH).trim() || undefined,
+        docId,
       )
       .then(async (response) => {
         if (response.ok) {
@@ -119,6 +150,10 @@ export default function CitationReader({
             chunk: body.chunk,
             source: body.source,
             pagePath: body.page_path,
+            matched: body.matched,
+            otherDocument: body.other_document === true,
+            indexedAt: body.indexed_at,
+            labels: body.labels,
           });
         }
         const body = await response.json().catch(() => ({}));
@@ -142,18 +177,56 @@ export default function CitationReader({
     return () => {
       cancelled = true;
     };
-  }, [sourceId, chunkKey, excerpt, token, attempt]);
+  }, [sourceId, chunkKey, docId, excerpt, token, attempt]);
 
-  const href = sourceHref(source);
   const ready = state.status === 'ready' ? state : null;
+  // Another document's copy of the passage: none of its facts are the cited
+  // passage's, and the answer's describe text that is not shown.
+  const otherDocument = Boolean(ready?.otherDocument);
+  // The cited page's address would open a document other than the one shown,
+  // so another document's copy names its own file instead.
+  const href = otherDocument ? null : sourceHref(source);
   const listed = knowledge?.find((doc) => doc.id && doc.id === sourceId);
   const knowledgeName = ready?.source?.name || listed?.name;
   const kind =
     ready?.source?.kind ??
     (listed?.type === 'wiki' ? 'wiki' : listed?.config?.kind);
   const metadata = ready?.chunk.metadata ?? {};
+  // The document's path in its source, else the stored `source` older
+  // chunks carry. The answer's own names the cited document, not another's.
   const path =
-    typeof metadata.source === 'string' ? metadata.source : source.source;
+    typeof metadata.path === 'string' && metadata.path
+      ? metadata.path
+      : typeof metadata.source === 'string'
+        ? metadata.source
+        : otherDocument
+          ? undefined
+          : source.source;
+  // A passage found only by the answer's excerpt is today's text, not the
+  // one the answer read: its facts come from today's chunk first.
+  const changed = !otherDocument && ready?.matched === 'excerpt';
+  // The cited text is unchanged, only the chunk around it was cut again.
+  const recut = !otherDocument && ready?.matched === 'recut';
+  const told: ChunkLabels = otherDocument
+    ? {}
+    : { location: source.location, date: source.date, author: source.author };
+  const current = otherDocument ? {} : (ready?.labels ?? {});
+  const [first, second] = changed ? [current, told] : [told, current];
+  // A location is the passage's place in its document. A text edit drops it,
+  // so the answer's would describe text that is no longer there; after a
+  // re-cut the found chunk's covers other text, so only the answer's holds.
+  const location = changed
+    ? current.location
+    : recut
+      ? told.location
+      : first.location || second.location;
+  // The document's origin date: modified, else created or published.
+  const dated = first.date || second.date;
+  const author = first.author || second.author;
+  const indexedAt = (!otherDocument && ready?.indexedAt) || undefined;
+  const indexedAfter = Boolean(
+    indexedAt && answeredAt && Date.parse(indexedAt) > Date.parse(answeredAt),
+  );
   const tokens = formatChunkTokens(
     metadata as Parameters<typeof formatChunkTokens>[0],
   );
@@ -220,6 +293,31 @@ export default function CitationReader({
             </AlertDescription>
           </Alert>
         ) : null}
+        {changed ? (
+          <Alert variant="warning">
+            <AlertDescription>
+              {t('conversation.sources.reader.changed')}
+            </AlertDescription>
+          </Alert>
+        ) : null}
+        {otherDocument ? (
+          <Alert variant="warning">
+            <AlertDescription>
+              {t(
+                ready?.matched === 'key'
+                  ? 'conversation.sources.reader.otherDocument'
+                  : 'conversation.sources.reader.otherDocumentChanged',
+              )}
+            </AlertDescription>
+          </Alert>
+        ) : null}
+        {recut ? (
+          <Alert variant="info" role="note">
+            <AlertDescription>
+              {t('conversation.sources.reader.recut')}
+            </AlertDescription>
+          </Alert>
+        ) : null}
         {state.status === 'excerpt' ? (
           <Alert variant="info" role="note">
             <AlertDescription>
@@ -264,9 +362,29 @@ export default function CitationReader({
               <span className="wrap-anywhere">{path}</span>
             </DescriptionItem>
           ) : null}
-          {ready?.source?.date ? (
-            <DescriptionItem label={t('conversation.sources.reader.added')}>
-              {formatDateOnly(ready.source.date)}
+          {location ? (
+            <DescriptionItem label={t('conversation.sources.reader.location')}>
+              <span className="wrap-break-word">{location}</span>
+            </DescriptionItem>
+          ) : null}
+          {dated ? (
+            <DescriptionItem label={t('conversation.sources.reader.date')}>
+              {formatDateOnly(dated)}
+            </DescriptionItem>
+          ) : null}
+          {author ? (
+            <DescriptionItem label={t('conversation.sources.reader.author')}>
+              <span className="wrap-break-word">{author}</span>
+            </DescriptionItem>
+          ) : null}
+          {indexedAt ? (
+            <DescriptionItem label={t('conversation.sources.reader.indexed')}>
+              {indexedAfter
+                ? t('conversation.sources.reader.indexedAfter', {
+                    date: formatDateOnly(indexedAt),
+                    interpolation: { escapeValue: false },
+                  })
+                : formatDateOnly(indexedAt)}
             </DescriptionItem>
           ) : null}
           {ready && tokens !== UNKNOWN_TOKEN_COUNT ? (
