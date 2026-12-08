@@ -872,8 +872,10 @@ class SourcesRepository:
         catalog; a job that ends cleanly clears it
         (:meth:`clear_documents_writing`), and one that fails leaves it for
         the stamp pass, which repairs the rows from the chunks as it would a
-        :meth:`request_documents_repair`. Not scoped to an owner: the jobs act
-        for none.
+        :meth:`request_documents_repair`. A mark already set may be one a
+        failed job left, which the next job's clean end would clear with its
+        own, so it becomes a repair request too. Not scoped to an owner: the
+        jobs act for none.
 
         Args:
             source_id: The source's UUID.
@@ -887,7 +889,10 @@ class SourcesRepository:
             text(
                 "UPDATE sources SET metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{documents_stamped}', "
                 "CASE WHEN jsonb_typeof(metadata -> 'documents_stamped') = 'object' "
-                "THEN metadata -> 'documents_stamped' ELSE '{}'::jsonb END || '{\"writing\": true}'::jsonb) "
+                "THEN metadata -> 'documents_stamped' ELSE '{}'::jsonb END || CASE "
+                "WHEN metadata -> 'documents_stamped' ->> 'writing' = 'true' "
+                "THEN '{\"done\": false, \"repair\": true, \"writing\": true}'::jsonb "
+                "ELSE '{\"writing\": true}'::jsonb END) "
                 "WHERE id = CAST(:sid AS uuid)"
             ),
             {"sid": str(source_id)},

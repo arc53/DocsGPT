@@ -349,6 +349,19 @@ class TestCatalogWriteMark:
         assert _mark(pg_conn, fresh) is None
         assert not repo.clear_documents_writing(stamped)
 
+    def test_a_mark_a_failed_job_left_outlives_the_next_jobs_clean_end(self, pg_conn):
+        """The next job's clean end clears its own mark only: the rows the failed job left still wait for a repair."""
+        repo = SourcesRepository(pg_conn)
+        source_id = _upload_source(pg_conn)
+        repo.mark_documents_writing(source_id)  # a job that fails and never clears it
+
+        repo.mark_documents_writing(source_id)
+        repo.clear_documents_writing(source_id)
+
+        assert _mark(pg_conn, source_id) == {"done": False, "repair": True}
+        assert repo.list_documents_repairs(10) == [source_id]
+        assert repo.list_to_stamp("documents_stamped", STAMP_VERSION, 10) == [source_id]
+
     def test_a_document_filter_reads_chunk_metadata_while_the_mark_is_set(self, pg_conn):
         repo = SourcesRepository(pg_conn)
         source_id = _upload_source(pg_conn)
