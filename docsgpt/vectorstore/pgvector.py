@@ -743,11 +743,14 @@ class PGVectorStore(BaseVectorStore):
     def _lexical_statement(self, cursor, sql: str, params: Any, many: bool = False) -> bool:
         """Run one index statement inside the caller's transaction, under a savepoint.
 
-        The index is derived data: a failure to write it (a table an older
-        boot never created, a malformed row) must not fail the chunk write it
-        rides on. It is logged, rolled back to the savepoint, and the chunks
-        are left for the ``index-lexical`` sweep; until then the source counts
-        as not indexed and searches without the index.
+        The index is derived data: a statement that fails once its savepoint
+        is open (a table an older boot never created, a malformed row) does
+        not fail the chunk write it rides on. It is logged, rolled back to the
+        savepoint, and the chunks are left for the ``index-lexical`` sweep;
+        until then the source counts as not indexed and searches without the
+        index. A savepoint that can't be opened, or returned to, leaves the
+        transaction aborted, and its commit would drop the chunk write too:
+        that error is raised, and the chunk write fails.
 
         Args:
             cursor: The open cursor of the chunk write.
@@ -757,12 +760,13 @@ class PGVectorStore(BaseVectorStore):
 
         Returns:
             bool: Whether it ran.
+
+        Raises:
+            Exception: The savepoint could not be opened or rolled back to.
         """
-        try:
-            cursor.execute("SAVEPOINT docsgpt_lexical;")
-        except Exception:
-            logging.warning("Could not open a savepoint for the lexical index of %s", self._source_id, exc_info=True)
-            return False
+        # A savepoint that can't be opened leaves the transaction aborted: its COMMIT would roll the chunk
+        # write back, so the error is raised and the write fails.
+        cursor.execute("SAVEPOINT docsgpt_lexical;")
         self._lexical_written = True
         try:
             if many:

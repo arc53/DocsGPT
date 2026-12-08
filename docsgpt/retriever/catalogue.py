@@ -254,7 +254,8 @@ def load_rows(
     where = ["source_id = CAST(:sid AS uuid)"]
     if exact_name is not None:
         separators = _sql_string(NAME_SEPARATORS)
-        stem = "translate(lower(regexp_replace(coalesce({0}, ''), '\\.[^./\\\\]*$', '')), {1}, '')"
+        # The extension as ``posixpath.splitext`` reads it: a name's leading dots (``.gitignore``) are none.
+        stem = "translate(lower(regexp_replace(coalesce({0}, ''), '([^/.])\\.[^./\\\\]*$', '\\1')), {1}, '')"
         where.append(
             "(" + " OR ".join(f"{stem.format(column, separators)} = :exact" for column in ("filename", "title", "path"))
             + ")"
@@ -635,7 +636,14 @@ def resolve_document(source_ids: Sequence[str], file: str, limit: int = 30) -> L
             if loaded:
                 exact += loaded[0]
         if exact:
-            return exact[:limit]
+            # Names that differ only in separators (``.gitignore``, ``gitignore.md``) are one name to the
+            # match; the one written exactly as asked, case aside, comes alone when there is one.
+            asked = wanted.casefold()
+            verbatim = [
+                row for row in exact
+                if asked in {value.casefold() for value in (row.filename, row.title, row.path) if value}
+            ]
+            return (verbatim or exact)[:limit]
     # Else every word of the name, at most a name filter's number of them.
     try:
         flt = DocumentFilter.parse(name_contains=" ".join(wanted[:200].split()[:MAX_NAME_WORDS]))

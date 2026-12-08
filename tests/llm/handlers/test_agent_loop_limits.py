@@ -730,6 +730,25 @@ class TestRepeatedCallReview:
         contents = {m["tool_call_id"]: m["content"] for m in llm.messages_seen[-1] if m.get("role") == "tool"}
         assert contents["a2"].startswith(_DUPLICATE_CALL_NOTE) and "REF:" not in contents["a2"]
 
+    def test_a_ref_replayed_before_a_later_call_closes_the_tools_is_cut(self, monkeypatch, streaming):
+        result_of = self._offloading(monkeypatch)
+        monkeypatch.setattr(settings, "MAX_TOOL_ITERATIONS", 25)
+        monkeypatch.setattr(settings, "INTERNAL_SEARCH_MAX_CALLS", 2)
+        rounds = [
+            _round(("search", {"q": "x"}, "a1")),
+            _round(("search", {"q": "x"}, "a2"), ("search", {"q": "y"}, "b"), ("search", {"q": "z"}, "c")),
+        ]
+        llm = _SeqLLM(_script(rounds[1:], streaming))
+        agent, executed = _agent(llm, tools_dict=INTERNAL, result_of=result_of)
+
+        _run(llm, agent, rounds[0], streaming, tools_dict=INTERNAL)
+
+        assert len(executed) == 2
+        assert llm.tools_seen[-1] is None
+        contents = {m["tool_call_id"]: m["content"] for m in llm.messages_seen[-1] if m.get("role") == "tool"}
+        assert contents["a2"].startswith(_DUPLICATE_CALL_NOTE) and "REF:" not in contents["a2"]
+        assert "tool result truncated" in contents["a2"]
+
     def test_an_offloaded_result_is_replayed_while_tools_remain(self, monkeypatch, streaming):
         result_of = self._offloading(monkeypatch)
         monkeypatch.setattr(settings, "MAX_TOOL_ITERATIONS", 25)

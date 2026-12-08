@@ -120,6 +120,9 @@ then going back to `false`. Do the same after an upgrade
 that adds a vector table, such as the keyword index table `documents_lexical`
 of the `hybrid` retriever, before its backfill (`index-lexical`, `docsgpt
 lexical-index`) can run; until then those report that the table is missing.
+When a role other than the runtime role creates it, grant the runtime role
+`SELECT, INSERT, UPDATE, DELETE` on `documents_lexical`, as on `documents`,
+unless default privileges or role membership already give it.
 
 The reasoning: the app's runtime role shouldn't carry DDL privileges,
 migrations should gate each rollout, and an explicit step is

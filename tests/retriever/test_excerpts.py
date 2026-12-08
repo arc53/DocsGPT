@@ -248,3 +248,12 @@ class TestSecondReview:
         ]
         found = best_excerpts("CPU", [("d1", chunks)], sent_check([first]))
         assert found and "SSC339G" in found[0].text and found[0].chunk["doc_id"] == "1"
+
+
+
+def test_a_word_at_a_hard_cut_stays_whole_in_one_piece():
+    line = "x-" * 599 + "CPU" + "-y" * 700
+    lines = document_lines([_row(1, line)])
+    assert any("CPU" in piece for piece, _ in lines)
+    found = best_excerpts("CPU", [("d1", [_row(1, line)])], keep_codes=True)
+    assert found and "CPU" in found[0].text

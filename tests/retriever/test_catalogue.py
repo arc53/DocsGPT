@@ -418,3 +418,25 @@ class TestExactNames:
             assert [row.filename for row in resolve_document([source_id], "manual.pdf", limit=5)] == ["manual.pdf"]
             assert [row.filename for row in resolve_document([source_id], long_name)] == [long_name]
             assert len(resolve_document([source_id], "backup", limit=5)) == 5
+
+
+
+@pytest.mark.usefixtures("_fresh_cache")
+def test_a_leading_dot_name_is_its_own_stem(pg_conn):
+    import uuid
+
+    from docsgpt.storage.db.document_identity import DocumentRecord
+    from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
+    from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+    source_id = str(uuid.uuid4())
+    SourcesRepository(pg_conn).create("Repo", source_id=source_id, user_id="u-cat", type="local")
+    SourceDocumentsRepository(pg_conn).upsert(source_id, [
+        DocumentRecord(".gitignore", path=".gitignore", filename=".gitignore"),
+        DocumentRecord("gitignore.md", path="gitignore.md", filename="gitignore.md"),
+        DocumentRecord("..notes.txt", path="..notes.txt", filename="..notes.txt"),
+    ])
+    with _db(pg_conn):
+        assert [row.filename for row in resolve_document([source_id], ".gitignore")] == [".gitignore"]
+        assert [row.filename for row in resolve_document([source_id], "gitignore.md")] == ["gitignore.md"]
+        assert [row.filename for row in resolve_document([source_id], "..notes.txt")] == ["..notes.txt"]

@@ -119,12 +119,23 @@ class TestWrites:
         with pytest.raises(RuntimeError, match="aborted"):
             store._write_lexical(cursor, [(1, "text", {})])
 
-    def test_no_savepoint_no_write(self, redis):
+    def test_a_savepoint_that_cannot_open_fails_the_write(self, redis):
         store, _, _, _ = _make_store(source_id="s")
         cursor = MagicMock()
-        cursor.execute.side_effect = RuntimeError("aborted")
-        assert store._lexical_statement(cursor, "UPDATE x", ()) is False
+        cursor.execute.side_effect = RuntimeError("canceling statement due to statement timeout")
+        with pytest.raises(RuntimeError, match="statement timeout"):
+            store._lexical_statement(cursor, "UPDATE x", ())
         cursor.executemany.assert_not_called()
+
+    def test_a_chunk_write_whose_savepoint_cannot_open_is_rolled_back(self, redis):
+        store, conn, cursor, emb = _make_store(source_id="s")
+        cursor.fetchone.return_value = (1,)
+        cursor.execute.side_effect = lambda sql, *a: (_ for _ in ()).throw(RuntimeError("cancel")) \
+            if sql.startswith("SAVEPOINT") else None
+        with pytest.raises(RuntimeError, match="cancel"):
+            store.add_texts(["text"], [{}])
+        conn.commit.assert_not_called()
+        conn.rollback.assert_called_once()
 
     def test_nothing_to_write_or_reindex(self, redis):
         store, _, _, _ = _make_store(source_id="s")

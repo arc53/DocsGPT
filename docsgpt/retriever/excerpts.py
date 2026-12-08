@@ -42,9 +42,11 @@ from docsgpt.vectorstore.lexical import chunk_names, document_key, is_identifier
 WINDOW_CHARS = 600
 WINDOW_STEP = 300
 
-#: Lines of context shown before and after a window, and the longest line shown.
+#: Lines of context shown before and after a window, and the longest line shown. A line cut with no break
+#: between words in reach is cut twice over this many characters, so a word at the cut is whole in one piece.
 CONTEXT_BEFORE, CONTEXT_AFTER = 4, 8
 LINE_MAX_CHARS = 1200
+HARD_CUT_OVERLAP = 64
 
 #: Documents of the ranking looked at, and read.
 CANDIDATE_FILES = 8
@@ -173,17 +175,22 @@ def _document_lines(
         begin = position + len(raw) - len(raw.lstrip())
         offset = 0
         while offset < len(line):
-            # A line past ``line_max`` is split at a space where it can be, so nothing of it is dropped.
+            # A line past ``line_max`` is split between words where it can be, so nothing of it is dropped;
+            # with no break in reach, the next piece starts a little before the cut, so no word is lost.
             cut = len(line) if not line_max or len(line) - offset <= line_max else offset + line_max
+            following = cut
             if cut < len(line):
-                space = line.rfind(" ", offset + line_max // 2, cut)
-                cut = space + 1 if space > offset else cut
+                gap = max((line.rfind(char, offset + line_max // 2, cut) for char in " ,;|\t"), default=-1)
+                if gap > offset:
+                    cut = following = gap + 1
+                else:
+                    following = max(offset + 1, cut - HARD_CUT_OVERLAP)
             piece = line[offset:cut].strip()
             first = max(bisect_right(starts, begin + offset) - 1, 0)
             last = max(bisect_right(starts, begin + cut - 1) - 1, first)
             if piece:
                 lines.append((piece, first, tuple(range(first, last + 1))))
-            offset = cut
+            offset = following
         position += len(raw) + 1
     return lines
 

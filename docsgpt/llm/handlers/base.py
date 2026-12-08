@@ -700,6 +700,9 @@ class LLMHandler(ABC):
         # Set once the turn's answer is forced (round cap, deadline, context
         # limit, loop, content filter): every later call of the turn has no tools.
         self._tools_closed = False
+        # Repeats answered with a stored result's ref while tools remained ({call id: the whole result}),
+        # cut when the tools close (``_cut_replayed_refs``): no call could read the ref then.
+        self._replayed_refs: Dict[str, Any] = {}
         # Results of stable tools (``_STABLE_RESULT_TOOLS``) by call, as the model saw them.
         self._stable_results: Dict[str, Dict[str, Any]] = {}
         # Ids of the tool messages the last round added (withheld on a content refusal).
@@ -2675,6 +2678,9 @@ class LLMHandler(ABC):
             # The first result went over the cap and may be a stored ref; no tool
             # can read one after this round, so the repeat gets it cut instead.
             result = _bound_tool_response_for_llm(raw)
+        elif raw is not None:
+            # A later call of this round may still close the tools; the ref is cut then.
+            self.__dict__.setdefault("_replayed_refs", {})[call_id] = raw
         text = result if isinstance(result, str) else json.dumps(result, default=str)
         messages.append(
             self.create_tool_message(
@@ -2694,6 +2700,21 @@ class LLMHandler(ABC):
         trace_unexecuted_tool_call(call, {**data, "status": "repeated"})
         logger.info("Repeated %s call answered from call %s of this turn", call.name, earlier.get("call_id"))
         yield {"type": "tool_call", "data": data}
+
+    def _cut_replayed_refs(self, messages: List[Dict]) -> None:
+        """Replace the stored-result refs repeats were answered with by the results cut, as the tools close.
+
+        Args:
+            messages: The messages the next, tool-less call sends; changed in place.
+        """
+        replayed = self.__dict__.pop("_replayed_refs", None) or {}
+        if not replayed:
+            return
+        for message in messages:
+            if isinstance(message, dict) and message.get("role") == "tool" and message.get("tool_call_id") in replayed:
+                cut = _bound_tool_response_for_llm(replayed[message["tool_call_id"]])
+                text = cut if isinstance(cut, str) else json.dumps(cut, default=str)
+                message["content"] = f"{_DUPLICATE_CALL_NOTE}\n\n{text}"
 
     @staticmethod
     def _take_questions_block(agent: Any) -> Optional[Dict]:
@@ -2855,6 +2876,7 @@ class LLMHandler(ABC):
                 if note:
                     messages.append({"role": "user", "content": note})
                 self._tools_closed = True
+                self._cut_replayed_refs(messages)
                 response, _ = generate(messages, None)
                 parsed = self._parse_for_response(agent, response)
                 self.llm_calls.append(build_stack_data(agent.llm))
@@ -3160,6 +3182,8 @@ class LLMHandler(ABC):
             messages.append({"role": "user", "content": _LOOP_WARNING})
         if cap_reached or limit_reached or deadline_reached or search_limited:
             self._tools_closed = True
+        if self._tools_closed:
+            self._cut_replayed_refs(messages)
 
         # Hard pre-send gate: tool results appended this round may have
         # pushed the payload past the model's window — shrink or refuse
