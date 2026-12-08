@@ -16,7 +16,10 @@ const {
   changeModals,
   folderState,
   mounts,
+  translate,
 } = vi.hoisted(() => ({
+  // Every t() call with its options (the mocked t returns the key alone).
+  translate: vi.fn(),
   // Counts view mounts: each view instance carries its number.
   mounts: { count: 0 },
   // The workspace's folder tree (`folders.tree`); undefined is unloaded.
@@ -37,6 +40,10 @@ const {
       onSaved: (
         patch: Record<string, unknown>,
         source: { id?: string },
+      ) => void;
+      onReingest: (
+        source: { id?: string },
+        options?: { removeManual?: boolean },
       ) => void;
       syncing?: boolean;
       document?: { id?: string } | null;
@@ -125,7 +132,12 @@ vi.mock('../conversation/followWorkspace', async (importOriginal) => ({
 }));
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({
+    t: (key: string, options?: unknown) => {
+      translate(key, options);
+      return key;
+    },
+  }),
 }));
 
 vi.mock('react-redux', () => ({
@@ -973,6 +985,90 @@ describe('Sources access', () => {
         .map(([action]) => action)
         .find((action) => action?.payload?.updates?.status === 'failed');
       expect(failed?.payload.updates.errorMessage).toBe(rowError);
+    },
+  );
+
+  // A reingest asked to remove the chunks added by hand can answer that some
+  // are left: a warning in the app's words, with how many went when known,
+  // whether the reingest was queued or not.
+  it.each([
+    [200, { success: true, task_id: 't1', manual_chunks_removed: 3 }, null],
+    [
+      200,
+      {
+        success: true,
+        task_id: 't1',
+        manual_chunks_removed: 3,
+        manual_chunks_error: 'English',
+      },
+      'settings.sources.manualChunksSomeRemoved',
+    ],
+    [
+      200,
+      { success: true, task_id: 't1', manual_chunks_error: 'English' },
+      'settings.sources.manualChunksNotAllRemoved',
+    ],
+    [
+      200,
+      {
+        success: true,
+        task_id: 't1',
+        manual_chunks_removed: 0,
+        manual_chunks_error: 'English',
+      },
+      'settings.sources.manualChunksNotAllRemoved',
+    ],
+    [
+      400,
+      {
+        success: false,
+        manual_chunks_removed: 3,
+        manual_chunks_error: 'English',
+      },
+      'settings.sources.manualChunksSomeRemoved',
+    ],
+  ])(
+    'a reingest that removes the chunks added by hand answering %i (%o) warns with %s',
+    async (status, body, warning) => {
+      service.reingestSource.mockResolvedValue({
+        ok: status === 200,
+        status,
+        json: async () => body,
+      });
+      const listed = doc({ type: 's3' });
+      await render(listed);
+      await menuItems();
+      await clickItem('settings.sources.editConfig');
+      translate.mockClear();
+      await act(async () =>
+        configModal.props!.onReingest(configModal.props!.document!, {
+          removeManual: true,
+        }),
+      );
+      expect(service.reingestSource).toHaveBeenCalledWith(
+        { source_id: 'src-1', remove_manual: true },
+        null,
+      );
+      const warnings = toasts().filter(
+        (action) => action.payload.variant === 'warning',
+      );
+      expect(warnings.map((action) => action.payload.message)).toEqual(
+        warning ? [warning] : [],
+      );
+      expect(JSON.stringify(toasts())).not.toContain('English');
+      if (warning === 'settings.sources.manualChunksSomeRemoved') {
+        expect(translate).toHaveBeenCalledWith(
+          warning,
+          expect.objectContaining({ count: 3, formatted: '3' }),
+        );
+      }
+      // A reingest that was not queued still fails its upload row.
+      const failed = dispatch.mock.calls
+        .map(([action]) => action)
+        .find((action) => action?.payload?.updates?.status === 'failed');
+      expect(failed?.payload.updates.errorMessage).toBe(
+        status === 200 ? undefined : 'settings.sources.errors.reingest',
+      );
     },
   );
 

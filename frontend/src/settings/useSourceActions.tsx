@@ -32,6 +32,7 @@ import {
   updateUploadTask,
 } from '../upload/uploadSlice';
 import { can, canOpenShare } from '../utils/accessUtils';
+import { formatCount } from '../utils/dateTimeUtils';
 import { agentUseCount } from '../utils/resourceUsage';
 import { useMoveToWorkspace } from '../workspace/move/useMoveToWorkspace';
 import useRetrievalAvailability from './components/useRetrievalAvailability';
@@ -220,6 +221,25 @@ export function useSourceActions({
         token,
       );
       const data = await response.json().catch(() => ({}));
+      // Some chunks added by hand could not be removed (the store deleted
+      // fewer, or the index could not be read): said whether the reingest was
+      // queued or not, in the app's words rather than the server's.
+      const warnManualLeft = () => {
+        if (!data?.manual_chunks_error) return;
+        const removed = data.manual_chunks_removed;
+        dispatch(
+          showActionToast({
+            variant: 'warning',
+            message:
+              typeof removed === 'number' && removed > 0
+                ? t('settings.sources.manualChunksSomeRemoved', {
+                    count: removed,
+                    formatted: formatCount(removed),
+                  })
+                : t('settings.sources.manualChunksNotAllRemoved'),
+          }),
+        );
+      };
       if (!response.ok || !data?.success) {
         // A remote source's reingest is a sync: its refusals share the codes.
         const refusal = syncRefusal(t, data, {
@@ -228,8 +248,12 @@ export function useSourceActions({
         });
         fail(refusal);
         showActionError(refusal, response.status);
+        // The upload row says the reingest failed; the toast, which shows one
+        // result at a time, is left to the chunks that were not removed.
+        warnManualLeft();
         return;
       }
+      warnManualLeft();
       onChanged();
     } catch {
       showActionError(t('settings.sources.errors.reingest'));
