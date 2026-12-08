@@ -392,6 +392,24 @@ class TestJudgeLimits:
         assert payer == "owner" and kwargs["bucket"] == "agent" and kwargs["outside"] is True
         assert (seen[0].payer, seen[0].kind, seen[0].limits) == ("owner", "published", limits)
 
+    def test_the_deployments_budget_is_asked_about_a_published_run(self, monkeypatch, judge):
+        from docsgpt.quotas import providers, run_limits
+
+        asked = []
+
+        class Provider(providers.QuotaDefaultsProvider):
+            def run_budget_exceeded(self, payer, kind):
+                asked.append((payer, kind))
+                return None
+
+        monkeypatch.setattr(providers, "_provider", Provider())
+        # Stored limits that cannot be read leave none to check: only the deployment's budget is asked.
+        monkeypatch.setattr(run_limits, "db_readonly", Mock(side_effect=RuntimeError("no stored limits")))
+        run = _Search(monkeypatch, _guardrails(_control("policy", "flag")))
+
+        assert run() == [hit for _, hit in HITS]
+        assert asked == [("owner", "published")] and len(judge) == 1
+
     def test_a_used_up_limit_refuses_the_search_before_the_judge(self, monkeypatch, limits, judge):
         from docsgpt.quotas.run_limits import RunLimitReached
 

@@ -365,9 +365,10 @@ def _judge_run(agent: Dict[str, Any], config: Any) -> ContextManager[Any]:
     if not payer:
         raise AgentNoPayerError()
     try:
+        # The check below runs before the billing context opens, so the run's kind is given here.
         limits = RunLimits.start(
             payer, bucket="agent", agent=agent, agent_id=str(agent["id"]) if agent.get("id") else None,
-            api_key=agent.get("key"), outside=True,
+            api_key=agent.get("key"), outside=True, kind="published",
         )
     except NoPayerError as e:
         raise AgentNoPayerError() from e
