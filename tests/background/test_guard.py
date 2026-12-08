@@ -260,13 +260,41 @@ class TestJobResults:
         assert jobs.finalize(row["id"], status="completed", result={"text": "raven", "status": "completed"}) is None
         assert scanned == []
 
-    def test_an_unreadable_job_keeps_its_result(self, bg_db, conversation, monkeypatch, block_floor):
+    def test_an_unreadable_job_withholds_its_result(self, bg_db, conversation, monkeypatch, block_floor):
+        # Without the job row there is no telling which agent's controls apply.
         def broken():
             raise RuntimeError("db down")
 
         monkeypatch.setattr(jobs, "db_readonly", broken)
-        result, tail = jobs._guard_final("00000000-0000-0000-0000-000000000000", {"text": "raven"}, None)
-        assert result == {"text": "raven"} and tail is None
+        result, tail = jobs._guard_final(
+            "00000000-0000-0000-0000-000000000000",
+            {"text": "raven", "status": "failed", "script_error": "raven"},
+            "the raven",
+        )
+        assert result == {"text": TOOL_RESULT_BLOCKED_NOTE, "status": "failed"}
+        assert tail == TOOL_RESULT_BLOCKED_NOTE
+
+    def test_an_unreadable_job_with_nothing_to_scan_keeps_its_result(self, monkeypatch):
+        monkeypatch.setattr(jobs, "db_readonly", lambda: pytest.fail("read the job"))
+        assert jobs._guard_final("j", {"text": "", "status": "completed"}, None) == (
+            {"text": "", "status": "completed"},
+            None,
+        )
+
+    def test_a_failing_engine_build_stores_the_withheld_note(self, bg_db, conversation, monkeypatch, no_delivery):
+        def broken(**kw):
+            raise RuntimeError("no config")
+
+        monkeypatch.setattr(guard, "engine_for", broken)
+        row = _new_job(*conversation, tool_name="graph_search", action_name="search_entities")
+        done = jobs.finalize(
+            row["id"], status="completed", result={"text": "- raven (bird)", "status": "completed"},
+            output_tail="the raven",
+        )
+        assert done["status"] == "completed"
+        assert done["result"]["text"] == TOOL_RESULT_BLOCKED_NOTE
+        assert done["output_tail"] == TOOL_RESULT_BLOCKED_NOTE
+        assert "raven" not in json.dumps(wake.job_event(done))
 
 
 class TestWakePayloads:
@@ -385,12 +413,22 @@ class TestGuardHelpers:
     def test_an_empty_payload_is_not_scanned(self):
         assert guard.guard_payload(user_id="u1", conversation_id="c", source="monitor", payload=None) is None
 
-    def test_a_failing_engine_build_lets_job_texts_through(self, monkeypatch):
+    def test_a_failing_engine_build_withholds_job_texts(self, monkeypatch, caplog):
+        # A failed build cannot tell whether the agent has controls at all, so nothing is kept raw.
         def broken(**kw):
             raise RuntimeError("no config")
 
         monkeypatch.setattr(guard, "engine_for", broken)
-        assert guard.guard_job_texts({"id": "j"}, "raven", None) == ("raven", None)
+        assert guard.guard_job_texts({"id": "j"}, "raven", None, "") == (TOOL_RESULT_BLOCKED_NOTE, None, "")
+        assert "building the guardrail engine failed" in caplog.text
+
+    def test_no_engine_lets_job_texts_through(self, monkeypatch):
+        monkeypatch.setattr(guard, "engine_for", lambda **kw: None)
+        assert guard.guard_job_texts({"id": "j"}, "raven", "the raven") == ("raven", "the raven")
+
+    def test_an_agent_with_no_controls_builds_no_engine_without_raising(self):
+        assert guard.engine_for(user_id="u1", agent_id=None, tool_name="graph_search",
+                                action_name="search_entities") is None
 
     def test_nothing_to_scan_builds_no_engine(self, monkeypatch):
         monkeypatch.setattr(guard, "engine_for", lambda **kw: pytest.fail("built an engine"))

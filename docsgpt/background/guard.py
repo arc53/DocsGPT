@@ -14,7 +14,10 @@ verdict the same way: a block replaces the text with the shared
 The engine is rebuilt here from the agent row (its ``config.guardrails``
 merged with the instance floor), the way a turn of that agent builds it, and
 its decisions are recorded against the message the data belongs to. As in
-the foreground, a guardrail that raises lets the text through and logs.
+the foreground, a control that raises during the scan lets the text through
+and logs. An engine that cannot be built for a job's texts withholds them
+(each becomes the "withheld" note) and logs: a failed build cannot tell
+whether the agent has controls at all, and a foreground turn fails there.
 
 A judge check calls a model. It bills the payer of the run the data belongs
 to: the run in progress when it set one, else the person the data belongs to,
@@ -31,7 +34,7 @@ from typing import Any, ContextManager, Dict, Optional, Tuple
 
 from sqlalchemy import text as sql_text
 
-from docsgpt.guardrails.types import Stage, resolve_tool_result
+from docsgpt.guardrails.types import TOOL_RESULT_BLOCKED_NOTE, Stage, resolve_tool_result
 from docsgpt.quotas.payer import billed_to, current_run_billing, published_access_payer
 from docsgpt.workspaces.principal import is_principal_id
 
@@ -270,7 +273,8 @@ def guard_job_texts(job: Dict[str, Any], *values: Optional[str]) -> Tuple[Option
         *values: The texts; None and empty ones pass through.
 
     Returns:
-        The texts after the agent's ``tool_result`` guardrails, in order.
+        The texts after the agent's ``tool_result`` guardrails, in order;
+        each non-empty one becomes the withheld note when the engine cannot be built.
     """
     if not any(isinstance(v, str) and v for v in values):
         return values
@@ -283,7 +287,7 @@ def guard_job_texts(job: Dict[str, Any], *values: Optional[str]) -> Tuple[Option
         )
     except Exception:
         logger.exception("background job %s: building the guardrail engine failed", job.get("id"))
-        return values
+        return withheld(*values)
     message_id = str(job["origin_message_id"]) if job.get("origin_message_id") else None
     return tuple(
         scan(
@@ -297,6 +301,18 @@ def guard_job_texts(job: Dict[str, Any], *values: Optional[str]) -> Tuple[Option
         else value
         for value in values
     )
+
+
+def withheld(*values: Optional[str]) -> Tuple[Optional[str], ...]:
+    """``values`` with each non-empty text replaced by the withheld note, for texts no scan could screen.
+
+    Args:
+        *values: The texts; None and empty ones are kept.
+
+    Returns:
+        The texts, in order.
+    """
+    return tuple(TOOL_RESULT_BLOCKED_NOTE if isinstance(v, str) and v else v for v in values)
 
 
 def guard_payload(
@@ -335,8 +351,6 @@ def guard_payload(
     guarded = scan(engine, rendered, tool_name="background_event", action_name=source)
     if guarded == rendered:
         return payload
-    from docsgpt.guardrails.types import TOOL_RESULT_BLOCKED_NOTE
-
     if guarded == TOOL_RESULT_BLOCKED_NOTE:
         return {"withheld": guarded}
     try:
