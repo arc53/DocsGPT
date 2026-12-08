@@ -3,6 +3,7 @@
 import math
 import re
 import uuid
+from contextlib import nullcontext
 from typing import Any, Dict, List, Mapping, Optional
 
 from flask import current_app, jsonify, make_response, request
@@ -371,7 +372,7 @@ class ManualChunksLeft(Exception):
         self.left = left
 
 
-def remove_manual_chunks(doc: dict) -> int:
+def remove_manual_chunks(doc: dict, lock_held: bool = False) -> int:
     """Delete every chunk added by hand to a source (D23: a re-ingest asked to), under its index lock.
 
     They go in one ``delete_chunks`` call; when it deletes fewer than
@@ -384,18 +385,20 @@ def remove_manual_chunks(doc: dict) -> int:
 
     Args:
         doc: The source row.
+        lock_held: The caller holds the source's edit lock already (the
+            reingest route, which looks up and claims its key under the same hold).
 
     Returns:
         How many chunks were deleted: those of the index, and those only
         such a rebuild carried, each counted once.
 
     Raises:
-        SourceBusy: A sync or another edit holds the source.
+        SourceBusy: A sync or another edit holds the source (not raised with ``lock_held``).
         ManualChunksLeft: The store deleted fewer than listed; raised once
             the counts, graph links and mark are written for those that went.
         Exception: Whatever listing, deleting or writing that record raised.
     """
-    with edit_lock(str(doc["id"])):
+    with nullcontext() if lock_held else edit_lock(str(doc["id"])):
         store = get_vector_store(str(doc["id"]))
         # A listing that fails raises: read as "no chunks", it would remove none and clear the mark.
         manual = incremental.manual_chunks(store)

@@ -1555,15 +1555,8 @@ class ReingestSource(Resource):
         claim = bool(client_key) and (rebuild is not None or remove_manual)
         task_name = rebuild.task_name if rebuild is not None else "reingest_source_task"
         claimed_task_id = None
-        if claim and remove_manual:
-            # Looked up first, claimed only once the chunks are gone: a key
-            # claimed before a removal that a busy source then refuses would
-            # hand a repeat the id of a task never queued. A repeat removes
-            # nothing again, so chunks added since stay.
-            queued = _queued_reingest(idempotency_key)
-            if queued:
-                return make_response(jsonify({"success": True, "task_id": queued}), 200)
-        elif claim:
+        cached = None
+        if claim and not remove_manual:
             claimed_task_id, cached = _claim_task_or_get_cached(idempotency_key, task_name)
             if cached is not None:
                 return make_response(jsonify({"success": True, "task_id": cached["task_id"]}), 200)
@@ -1571,28 +1564,43 @@ class ReingestSource(Resource):
         manual_error = None
         if remove_manual:
             # D23: asked for, the chunks added by hand go first; by default a re-ingest keeps them.
+            # With a client key, the key is looked up, the chunks removed and the
+            # key claimed under one hold of the source's lock. Claimed only once
+            # the chunks are gone: a key claimed before a removal that a busy
+            # source then refuses would hand a repeat the id of a task never
+            # queued. Looked up under the lock: a repeat that waited on it finds
+            # the first request's claim and removes nothing, so chunks added
+            # since stay. The task is queued after the lock is released.
+            queued = None
             try:
-                removed_manual = remove_manual_chunks(doc)
+                with edit_lock(resolved_source_id):
+                    queued = _queued_reingest(idempotency_key) if claim else None
+                    if not queued:
+                        try:
+                            removed_manual = remove_manual_chunks(doc, lock_held=True)
+                        except ManualChunksLeft as short:
+                            current_app.logger.error(f"Removing the hand-added chunks of source {source_id}: {short}")
+                            removed_manual, manual_error = short.removed, _manual_left(short.left)
+                        except Exception as err:
+                            # An index that can't be opened or listed is a reason to re-ingest: it is still queued.
+                            current_app.logger.error(
+                                f"Could not remove the hand-added chunks of source {source_id}: {err}", exc_info=True,
+                            )
+                            manual_error = _MANUAL_NOT_REMOVED
+                        if claim:
+                            claimed_task_id, cached = _claim_task_or_get_cached(idempotency_key, task_name)
             except SourceBusy:
                 return error_response(SOURCE_BUSY, 409, code="source_busy")
-            except ManualChunksLeft as short:
-                current_app.logger.error(f"Removing the hand-added chunks of source {source_id}: {short}")
-                removed_manual, manual_error = short.removed, _manual_left(short.left)
-            except Exception as err:
-                # An index that can't be opened or listed is a reason to re-ingest: it is still queued.
-                current_app.logger.error(
-                    f"Could not remove the hand-added chunks of source {source_id}: {err}", exc_info=True,
-                )
-                manual_error = _MANUAL_NOT_REMOVED
-            if claim:
-                claimed_task_id, cached = _claim_task_or_get_cached(idempotency_key, task_name)
-                if cached is not None:
-                    # A repeat claimed the key meanwhile: its task runs.
-                    return make_response(jsonify({
-                        "success": True, "task_id": cached["task_id"],
-                        **({"manual_chunks_removed": removed_manual} if removed_manual is not None else {}),
-                        **({"manual_chunks_error": manual_error} if manual_error else {}),
-                    }), 200)
+            if queued:
+                return make_response(jsonify({"success": True, "task_id": queued}), 200)
+            if cached is not None:
+                # A request with the same key that removes nothing (it takes no lock) claimed it meanwhile: its
+                # task runs.
+                return make_response(jsonify({
+                    "success": True, "task_id": cached["task_id"],
+                    **({"manual_chunks_removed": removed_manual} if removed_manual is not None else {}),
+                    **({"manual_chunks_error": manual_error} if manual_error else {}),
+                }), 200)
         # Drop the stale chunk-progress row so the sources list stops
         # deriving a 'failed' status; reingest never rewrites it itself. A
         # rebuild goes through the embed loop, so an unfinished checkpoint is
