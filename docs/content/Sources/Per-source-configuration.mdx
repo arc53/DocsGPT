@@ -205,7 +205,7 @@ It does not run, and the search is exactly what it is without it, when:
 
 It works in the `classic` and `hybrid` retrievers, and in `graphrag` only for a source that falls back to classic search; the graph ranking does not use it. Known limits: a code written with a space (`X 1241241`) is two terms and finds nothing; a code joined to other letters in the name (`X1241241v2`) is not a whole code; and a name with no digit never triggers it, so pass such a name with `name_contains`. [Pre-screening](#pre-screening-llm-screening) and [relevance](#relevance), both off by default, judge the passage text only, so they can still drop or move down a passage found by name when its text does not mention the code.
 
-`RETRIEVAL_NAME_LOOKUP_ENABLED` (default `true`) in `.env` turns the lookup off for the instance.
+Set `RETRIEVAL_NAME_LOOKUP_ENABLED=false` in `.env` to turn the lookup off for the instance (default `true`).
 
 ### Pre-screening (LLM screening)
 
