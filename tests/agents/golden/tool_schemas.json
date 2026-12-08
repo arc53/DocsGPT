@@ -359,6 +359,47 @@
       }
     }
   },
+  "internal_search.list_documents": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "query": {
+        "type": "string"
+      },
+      "name_contains": {
+        "type": "string"
+      },
+      "doc_type": {
+        "type": "string"
+      },
+      "path_prefix": {
+        "type": "string"
+      },
+      "date_from": {
+        "type": "string"
+      },
+      "date_to": {
+        "type": "string"
+      },
+      "offset": {
+        "type": "integer"
+      }
+    }
+  },
+  "internal_search.read_document": {
+    "type": "object",
+    "required": [
+      "file"
+    ],
+    "properties": {
+      "file": {
+        "type": "string"
+      },
+      "query": {
+        "type": "string"
+      }
+    }
+  },
   "internal_search.search": {
     "type": "object",
     "required": [
