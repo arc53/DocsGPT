@@ -519,27 +519,113 @@ describe('SourceConfigModal: a save that lands after another source opened', () 
     expect(onSaved.mock.calls[0][1]).toBe(a);
   });
 
-  it('reports nothing from an earlier save of a source that lands after a later one', async () => {
-    const answers: ((value: unknown) => void)[] = [];
+  /** Each config write: what it sent, and how to answer it. */
+  const configWrites = () => {
+    const writes: { body: unknown; answer: (value: unknown) => void }[] = [];
     updateSourceConfig.mockImplementation(
-      () => new Promise((r) => answers.push(r)),
+      (_id: string, body: unknown) =>
+        new Promise((answer) => writes.push({ body, answer })),
     );
-    const saveOcr = async () => {
-      await draw('ACTIVE', a);
-      await act(async () =>
-        document.body.querySelector<HTMLButtonElement>('#parsing-ocr')!.click(),
-      );
-      await act(async () =>
-        button('settings.sources.configModal.save')!.click(),
-      );
-      await draw('INACTIVE', null);
-    };
-    await saveOcr();
-    await saveOcr();
-    const ok = { ok: true, status: 200, json: async () => ({ success: true }) };
-    await act(async () => answers[1](ok));
-    await act(async () => answers[0](ok));
-    expect(onSaved).toHaveBeenCalledTimes(1);
+    return writes;
+  };
+  const ok = { ok: true, status: 200, json: async () => ({ success: true }) };
+  const toggle = (id: string) =>
+    act(async () =>
+      document.body.querySelector<HTMLButtonElement>(id)!.click(),
+    );
+  const save = () =>
+    act(async () => button('settings.sources.configModal.save')!.click());
+  const setValue = (field: HTMLInputElement, value: string) => {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!.call(field, value);
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  const savedConfigs = () =>
+    onSaved.mock.calls.map((call) => call[0].config).filter(Boolean);
+
+  it("sends a later save's config only once an earlier save of the source has answered", async () => {
+    const writes = configWrites();
+    // The first save turns OCR off; its config write is still out.
+    await draw('ACTIVE', a);
+    await toggle('#parsing-ocr');
+    await save();
+    // Closed and opened again, A is saved with rephrasing turned on instead.
+    await draw('INACTIVE', null);
+    await draw('ACTIVE', a);
+    await toggle('#retrieval-rephrase');
+    await save();
+    expect(writes).toHaveLength(1);
+    expect(
+      button('settings.sources.configModal.save')!.hasAttribute('disabled'),
+    ).toBe(true);
+
+    await act(async () => writes[0].answer(ok));
+    expect(writes).toHaveLength(2);
+    await act(async () => writes[1].answer(ok));
+    // Written in the order saved, the server ends on the later config, and
+    // so does the list.
+    expect(savedConfigs().at(-1)).toEqual(writes[1].body);
+    expect(writes[1].body).not.toEqual(writes[0].body);
+  });
+
+  it("sends a later save's config after an earlier one that failed", async () => {
+    const writes = configWrites();
+    await draw('ACTIVE', a);
+    await toggle('#parsing-ocr');
+    await save();
+    await draw('INACTIVE', null);
+    await draw('ACTIVE', a);
+    await toggle('#retrieval-rephrase');
+    await save();
+    await act(async () =>
+      writes[0].answer({
+        ok: false,
+        status: 500,
+        json: async () => ({ success: false }),
+      }),
+    );
+    expect(writes).toHaveLength(2);
+    await act(async () => writes[1].answer(ok));
+    expect(savedConfigs()).toEqual([writes[1].body]);
+  });
+
+  it("skips an earlier save's config when its rename lands while a later save's config is out", async () => {
+    let answerRename: (value: unknown) => void = () => undefined;
+    updateSource.mockReturnValueOnce(
+      new Promise((r) => {
+        answerRename = r;
+      }),
+    );
+    const writes = configWrites();
+    // The first save renames A and turns OCR off; its rename is still out.
+    await draw('ACTIVE', a);
+    await act(async () =>
+      setValue(document.body.querySelector('input')!, 'A renamed'),
+    );
+    await toggle('#parsing-ocr');
+    await save();
+    await draw('INACTIVE', null);
+    await draw('ACTIVE', a);
+    await toggle('#retrieval-rephrase');
+    await save();
+    expect(writes).toHaveLength(1);
+
+    // The rename lands before the later config write has answered.
+    await act(async () =>
+      answerRename({
+        ok: true,
+        status: 200,
+        json: async () => ({ success: true, name: 'A renamed' }),
+      }),
+    );
+    await act(async () => writes[0].answer(ok));
+    expect(writes).toHaveLength(1);
+    expect(onSaved.mock.calls.map((call) => call[0])).toEqual([
+      { config: writes[0].body },
+      { name: 'A renamed', description: undefined },
+    ]);
   });
 
   it('leaves the config to a later save of the source that saved it first, while an earlier one waited on its rename', async () => {
@@ -554,19 +640,6 @@ describe('SourceConfigModal: a save that lands after another source opened', () 
       status: 200,
       json: async () => ({ success: true }),
     }));
-    const setValue = (field: HTMLInputElement, value: string) => {
-      Object.getOwnPropertyDescriptor(
-        HTMLInputElement.prototype,
-        'value',
-      )!.set!.call(field, value);
-      field.dispatchEvent(new Event('input', { bubbles: true }));
-    };
-    const toggle = (id: string) =>
-      act(async () =>
-        document.body.querySelector<HTMLButtonElement>(id)!.click(),
-      );
-    const save = () =>
-      act(async () => button('settings.sources.configModal.save')!.click());
 
     // The first save renames A and turns OCR off; its rename is still out.
     await draw('ACTIVE', a);

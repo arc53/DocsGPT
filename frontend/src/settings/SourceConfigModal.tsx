@@ -220,10 +220,13 @@ export default function SourceConfigModal({
   const opening = useRef(0);
   // Numbers saves in the order they started, and keeps, per source, the
   // latest save that reported each field: an earlier save of the source
-  // that lands after it leaves that field to it.
+  // that lands after it leaves that field to it. A source's config write
+  // that is out holds its turn until its save has reported, so the next
+  // one is sent after it has answered and the server takes them in order.
   const saves = useRef({
     count: 0,
     reported: new Map<string, Map<string, number>>(),
+    configWrites: new Map<string, Promise<void>>(),
   });
 
   useEffect(() => {
@@ -368,6 +371,8 @@ export default function SourceConfigModal({
     // What has saved so far, until onSaved reports it: a later request that
     // throws (a fetch rejected) still reports it from the catch.
     let unreported: Partial<Doc> = {};
+    // Hands the source's config-write turn on, once this save has reported.
+    let endConfigTurn: () => void = () => undefined;
     const report = (patch: Partial<Doc>) => {
       unreported = {};
       const reported =
@@ -399,6 +404,15 @@ export default function SourceConfigModal({
         onEnableGraphRAG(source);
         return;
       }
+      // Waits out any config write of the source that is still out, so a
+      // later save's write has reported before the check below.
+      const { configWrites } = saves.current;
+      for (
+        let ahead = configWrites.get(sourceId);
+        ahead;
+        ahead = configWrites.get(sourceId)
+      )
+        await ahead;
       // A later save of the source has already written its config: this
       // one's is older, so it is not sent over it (the whole config goes in
       // one write, so it would undo that save on the server).
@@ -409,6 +423,14 @@ export default function SourceConfigModal({
         if (stillOpen()) closeModal();
         return;
       }
+      const turn = new Promise<void>((resolve) => {
+        endConfigTurn = () => {
+          if (configWrites.get(sourceId) === turn)
+            configWrites.delete(sourceId);
+          resolve();
+        };
+      });
+      configWrites.set(sourceId, turn);
       const response = await userService.updateSourceConfig(
         sourceId,
         optionsToConfig(options),
@@ -449,6 +471,7 @@ export default function SourceConfigModal({
       if (stillOpen())
         setError(t('settings.sources.configModal.errors.saveFailed'));
     } finally {
+      endConfigTurn();
       if (stillOpen()) setSaving(false);
     }
   };
