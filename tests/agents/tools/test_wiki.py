@@ -147,7 +147,19 @@ def _noop_conn():
 
 @pytest.fixture
 def reembed_mock():
-    return MagicMock()
+    mock = MagicMock()
+    mock.task_ids = []
+    return mock
+
+
+def _sent_through(reembed_mock):
+    """An ``apply_async`` that records its task id and calls ``reembed_mock`` as ``delay`` would be called."""
+
+    def apply_async(args=(), kwargs=None, task_id=None, **_options):
+        reembed_mock.task_ids.append(task_id)
+        return reembed_mock(*args, **(kwargs or {}))
+
+    return apply_async
 
 
 @pytest.fixture
@@ -170,6 +182,7 @@ def patched_wiki(monkeypatch, reembed_mock, rebuild_mock):
     )
     task = MagicMock()
     task.delay = reembed_mock
+    task.apply_async = _sent_through(reembed_mock)
     monkeypatch.setattr("docsgpt.api.user.tasks.reembed_wiki_page", task)
     # Every write re-checks the caller's live grant; default to editor.
     monkeypatch.setattr(
@@ -878,6 +891,7 @@ def pg_wiki(pg_conn, monkeypatch, reembed_mock):
     monkeypatch.setattr("docsgpt.agents.tools.wiki.db_readonly", lambda: _yield(pg_conn))
     task = MagicMock()
     task.delay = reembed_mock
+    task.apply_async = _sent_through(reembed_mock)
     monkeypatch.setattr("docsgpt.api.user.tasks.reembed_wiki_page", task)
     monkeypatch.setattr(
         "docsgpt.api.user.resource_access.resolve",
@@ -1557,7 +1571,7 @@ class TestAPurgeClaim:
         task_id = pg_conn.execute(
             text("SELECT task_id FROM task_dedup WHERE idempotency_key = :k"), {"k": key},
         ).scalar()
-        assert task_id == str(reembed_mock.return_value.id)
+        assert task_id == reembed_mock.task_ids[-1]
 
     def test_a_purge_whose_send_failed_stays_unsent(self, pg_wiki, pg_conn, reembed_mock):
         from sqlalchemy import text

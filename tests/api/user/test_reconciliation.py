@@ -1487,7 +1487,16 @@ def _embed_status(conn, page: dict) -> str:
 
 @contextmanager
 def _reembed_calls(side_effect=None):
-    with patch("docsgpt.api.user.tasks.reembed_wiki_page.delay", side_effect=side_effect) as delay:
+    """The re-embed sends, as ``delay`` calls; ``task_ids`` holds the id each ``apply_async`` send carried."""
+    delay = MagicMock(side_effect=side_effect)
+    delay.task_ids = []
+
+    def apply_async(args=(), kwargs=None, task_id=None, **_options):
+        delay.task_ids.append(task_id)
+        return delay(*args, **(kwargs or {}))
+
+    with patch("docsgpt.api.user.tasks.reembed_wiki_page.delay", new=delay), \
+            patch("docsgpt.api.user.tasks.reembed_wiki_page.apply_async", side_effect=apply_async):
         yield delay
 
 
@@ -1510,7 +1519,7 @@ class TestPendingWikiPages:
             page["source_id"], "/guide.md", page["content_hash"], user="u-wiki", idempotency_key=key,
         )
         assert (first["wiki_pages_requeued"], second["wiki_pages_requeued"]) == (1, 0)
-        assert _claim(pg_conn, key)["task_id"] == str(delay.return_value.id)
+        assert _claim(pg_conn, key)["task_id"] == delay.task_ids[-1]
         assert _embed_status(pg_conn, page) == "pending"
 
     @pytest.mark.unit
@@ -1606,6 +1615,28 @@ class TestPendingWikiPages:
         assert delay.call_args_list[0].kwargs == delay.call_args_list[2].kwargs
         assert (r["wiki_pages_requeued"], again["wiki_pages_requeued"]) == (1, 1)
         assert _embed_status(pg_conn, first) == "pending"
+
+    @pytest.mark.unit
+    def test_a_claim_whose_send_failed_is_sent_once_by_two_overlapping_runs(self, pg_conn, fake_redis):
+        """The send is written to the claim before it is made: a run that starts meanwhile reads it as sent."""
+        from docsgpt.api.user import reconciliation
+        from docsgpt.storage.db.repositories.wiki_pages import wiki_reembed_requeue_key
+
+        page = _wiki_page(pg_conn, age_minutes=180)
+        _purge_claim(pg_conn, "", "", key=wiki_reembed_requeue_key(page, 1), task_id="unsent")
+        sent = []
+
+        def send_while_another_run_starts(*args, **kwargs):
+            sent.append(kwargs["idempotency_key"])
+            if len(sent) == 1:
+                reconciliation._requeue_pending_wiki_pages(
+                    reconciliation.get_engine(), [], reconciliation.zero_summary(),
+                )
+
+        with _route_engine_to(pg_conn), _reembed_calls(side_effect=send_while_another_run_starts):
+            reconciliation.run_reconciliation()
+
+        assert sent == [wiki_reembed_requeue_key(page, 1)]
 
     @pytest.mark.unit
     def test_pages_whose_chain_may_still_run_hold_no_place_in_the_sweep(self, pg_conn, fake_redis, monkeypatch):
@@ -1707,7 +1738,7 @@ class TestLostWikiPurges:
         )
         new = _claim(pg_conn, f"{key}.1")
         assert (new["status"], new["attempt_count"]) == ("pending", 0)
-        assert new["task_id"] == str(delay.return_value.id)
+        assert new["task_id"] == delay.task_ids[-1]
 
     @pytest.mark.unit
     def test_a_purge_never_sent_is_sent_under_its_own_key(self, pg_conn, fake_redis):
@@ -1720,7 +1751,7 @@ class TestLostWikiPurges:
             assert run_reconciliation()["wiki_purges_requeued"] == 1
 
         assert delay.call_args.kwargs["idempotency_key"] == key
-        assert _claim(pg_conn, key)["task_id"] == str(delay.return_value.id)
+        assert _claim(pg_conn, key)["task_id"] == delay.task_ids[-1]
 
     @pytest.mark.unit
     @pytest.mark.parametrize("age, attempts, lease, task_id", [

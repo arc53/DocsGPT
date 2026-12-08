@@ -77,6 +77,11 @@ def wiki(pg_conn, patch_worker_db, held_lock, monkeypatch):
         "docsgpt.worker.ChunkerCreator.create_chunker", staticmethod(lambda *a, **kw: _WholePageChunker()),
     )
     monkeypatch.setattr(tasks.reembed_wiki_page, "delay", lambda *a, **kw: tasks.reembed_wiki_page(*a, **kw))
+    # A send with a task id goes through whatever ``delay`` a test put in place.
+    monkeypatch.setattr(
+        tasks.reembed_wiki_page, "apply_async",
+        lambda args=(), kwargs=None, task_id=None, **_options: tasks.reembed_wiki_page.delay(*args, **(kwargs or {})),
+    )
 
     source_id = str(
         SourcesRepository(pg_conn).create("wiki", user_id="alice", type="wiki", config={"kind": "wiki"})["id"]
@@ -393,3 +398,32 @@ class TestAFailingLatePurge:
 
         assert wiki.store.indexed() == {("/a.md", "beta")}
         assert wiki.statuses() == {"embedded"}
+
+
+@pytest.mark.unit
+class TestOverlappingReconcilerRuns:
+    """A run that starts while another sends (its window key lost) must not send the same claim again."""
+
+    def test_a_purge_whose_send_failed_is_sent_once_by_two_overlapping_runs(self, wiki, reconcile, pg_conn, monkeypatch):
+        from docsgpt.api.user import reconciliation
+        from docsgpt.api.user import tasks
+
+        wiki.execute_action("wiki_create", path="/a.md", content="alpha")
+
+        def broker_down(*args, **kwargs):
+            raise ConnectionError("broker unavailable")
+
+        monkeypatch.setattr(tasks.reembed_wiki_page, "delay", broker_down)
+        wiki.execute_action("wiki_delete", path="/a.md")
+        _age_purge_claims(pg_conn)
+        sent = []
+
+        def send_while_another_run_starts(*args, **kwargs):
+            sent.append(kwargs["idempotency_key"])
+            if len(sent) == 1:
+                reconciliation._requeue_lost_wiki_purges(reconciliation.get_engine(), [], reconciliation.zero_summary())
+
+        monkeypatch.setattr(tasks.reembed_wiki_page, "delay", send_while_another_run_starts)
+        reconcile()
+
+        assert len(sent) == 1
