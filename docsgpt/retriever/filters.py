@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from typing import Any, Callable, Dict, FrozenSet, Iterable, NamedTuple, Optional, Sequence, Tuple
 
@@ -541,13 +541,7 @@ def lookup_documents(source_id: str, flt: DocumentFilter) -> Optional[DocumentLo
         escaped = flt.path_prefix.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         where.append("lower(path) LIKE :pattern ESCAPE '\\'")
         params["pattern"] = f"{escaped}%"
-    day = "(COALESCE(origin_modified_at, origin_created_at) AT TIME ZONE 'UTC')::date"
-    if flt.date_from:
-        where.append(f"{day} >= CAST(:date_from AS date)")
-        params["date_from"] = flt.date_from.isoformat()
-    if flt.date_to:
-        where.append(f"{day} <= CAST(:date_to AS date)")
-        params["date_to"] = flt.date_to.isoformat()
+    where += _date_conditions(flt, params)
     try:
         with db_readonly() as conn:
             row = conn.execute(
@@ -568,6 +562,61 @@ def lookup_documents(source_id: str, flt: DocumentFilter) -> Optional[DocumentLo
     if limit and len(ids) > MAX_NAME_DOCUMENTS:
         return DocumentLookup(frozenset(), complete, True)
     return DocumentLookup(ids, complete)
+
+
+def _date_conditions(flt: DocumentFilter, params: Dict[str, Any]) -> list[str]:
+    """The SQL conditions of ``flt``'s date range on a catalog row, its origin day in UTC; parameters go in ``params``."""
+    day = "(COALESCE(origin_modified_at, origin_created_at) AT TIME ZONE 'UTC')::date"
+    conditions = []
+    if flt.date_from:
+        conditions.append(f"{day} >= CAST(:date_from AS date)")
+        params["date_from"] = flt.date_from.isoformat()
+    if flt.date_to:
+        conditions.append(f"{day} <= CAST(:date_to AS date)")
+        params["date_to"] = flt.date_to.isoformat()
+    return conditions
+
+
+def _dated_while_pending(source_id: str, flt: DocumentFilter) -> FrozenSet[str]:
+    """While a repair or a write is pending, the source's documents whose catalog row is dated inside ``flt``'s range.
+
+    A date that only the document's file carries (an Office or EPUB property
+    date) is on its row, never on its chunks, so a filter on chunk metadata
+    alone (what :func:`lookup_documents` leaves while the rows may be out of
+    step) would drop every chunk of such a document. The rows' dates may be
+    a sync behind then, which is closer than no date.
+
+    Args:
+        source_id: The source.
+        flt: The filter.
+
+    Returns:
+        frozenset: The ids; empty when the filter has no date, no repair or
+        write is pending, the source has no catalog rows, or the read failed.
+    """
+    from sqlalchemy import text
+
+    from docsgpt.storage.db.session import db_readonly
+
+    params: Dict[str, Any] = {}
+    dates = _date_conditions(flt, params)
+    if not dates:
+        return frozenset()
+    try:
+        params["sid"] = str(uuid.UUID(str(source_id)))
+        with db_readonly() as conn:
+            row = conn.execute(
+                text(
+                    "SELECT (SELECT metadata -> 'documents_stamped' FROM sources WHERE id = CAST(:sid AS uuid)) "
+                    "AS stamped, ARRAY(SELECT id::text FROM source_documents "
+                    f"WHERE source_id = CAST(:sid AS uuid) AND {' AND '.join(dates)}) AS ids"
+                ),
+                params,
+            ).one()
+    except Exception:
+        logger.debug("dated document lookup failed for %s", source_id, exc_info=True)
+        return frozenset()
+    return frozenset(row.ids or ()) if _repair_pending(row.stamped) else frozenset()
 
 
 class NameRow(NamedTuple):
@@ -658,6 +707,26 @@ def resolve_document_ids(source_id: str, flt: DocumentFilter) -> Optional[Frozen
     return found.ids if found is not None else None
 
 
+def _dated_by_row(flt: DocumentFilter, dated: FrozenSet[str]) -> Callable[[Dict[str, Any]], bool]:
+    """``flt`` on chunk metadata, where a chunk with no date of its own takes its document's row's date.
+
+    Args:
+        flt: The filter, with a date.
+        dated: The documents whose row's date is inside the filter's range.
+
+    Returns:
+        callable: The post-filter on a hit's metadata.
+    """
+    undated = replace(flt, date_from=None, date_to=None)
+
+    def keep(metadata: Dict[str, Any]) -> bool:
+        if flt.matches(metadata):
+            return True
+        return origin_day(metadata) is None and document_id_of(metadata) in dated and undated.matches(metadata)
+
+    return keep
+
+
 def filter_scope(
     flt: Optional[DocumentFilter], source_id: str, capabilities: FrozenSet[str],
 ) -> Optional[FilterScope]:
@@ -669,6 +738,8 @@ def filter_scope(
     documents and the legacy chunks whose own metadata matches (a chunk added
     by hand matches only through its document). A name that matches too many
     documents (D46) gives a scope that is ``too_broad`` and keeps nothing.
+    While a catalog write is pending the filter reads chunk metadata, and a
+    chunk with no date of its own is dated by its document's row.
 
     Args:
         flt: The search's filter.
@@ -687,7 +758,8 @@ def filter_scope(
         )
     found = lookup_documents(source_id, flt)
     if found is None:
-        return FilterScope(None, False, flt.matches)
+        dated = _dated_while_pending(source_id, flt)
+        return FilterScope(None, False, _dated_by_row(flt, dated) if dated else flt.matches)
     ids, complete, too_broad = found
     if too_broad:
         return FilterScope(ids, False, lambda metadata: False, legacy=not complete, complete=complete, too_broad=True)

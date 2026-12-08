@@ -597,6 +597,35 @@ class TestNameWithoutAUsableCatalog:
             assert lookup_documents(source_id, self.FLT) is None
             self._reads_chunk_metadata(filter_scope(self.FLT, source_id, frozenset({"filtered_search"})))
 
+    @pytest.mark.parametrize("mark", [{"writing": True}, {"repair": True}])
+    def test_a_date_filter_under_a_mark_keeps_a_chunk_without_its_own_date_by_its_row(self, pg_conn, mark):
+        # An Office upload's property date lives on its row only; its chunks carry identity and no date.
+        source_id = _source(pg_conn, [
+            DocumentRecord("a.docx", path="a.docx", title="X1241241 Manual", origin_modified_at=_at("2024-05-01")),
+            DocumentRecord("old.docx", path="old.docx", title="X1241241 Old", origin_modified_at=_at("2019-05-01")),
+            DocumentRecord("b.docx", path="b.docx", title="Other", origin_modified_at=_at("2024-05-01")),
+        ], legacy=0)
+        SourcesRepository(pg_conn).set_metadata_key(
+            source_id, "u-filter", "documents_stamped", {"version": 2, "done": True, "legacy": 0, **mark},
+        )
+        a, old, b = (str(document_id(source_id, key)) for key in ("a.docx", "old.docx", "b.docx"))
+        flt = DocumentFilter.parse(date_from="2020-01-01")
+        named = DocumentFilter.parse(date_from="2020-01-01", name_contains="X1241241")
+        with _db(pg_conn):
+            assert lookup_documents(source_id, flt) is None
+            scope = filter_scope(flt, source_id, frozenset({"filtered_search"}))
+            by_name = filter_scope(named, source_id, frozenset({"filtered_search"}))
+        assert scope.doc_ids is None and not scope.in_store
+        assert scope.keep({"doc_id": a, "doc_key": "a.docx", "source": "a.docx"})
+        assert not scope.keep({"doc_id": old, "doc_key": "old.docx", "source": "old.docx"})
+        # A date of the chunk's own still decides, and a chunk without identity has no row to read.
+        assert not scope.keep({"doc_id": a, "source": "a.docx", "origin_modified_at": "2019-01-01"})
+        assert scope.keep({"doc_id": old, "source": "old.docx", "origin_modified_at": "2024-01-01"})
+        assert not scope.keep({"source": "a.docx"})
+        # The filter's other parts still read the chunk's own metadata.
+        assert by_name.keep({"doc_id": a, "title": "X1241241 Manual", "source": "a.docx"})
+        assert not by_name.keep({"doc_id": b, "title": "Other", "source": "b.docx"})
+
     def test_a_partly_cataloged_source_keeps_its_legacy_chunks_by_their_own_name(self, pg_conn):
         source_id = _source(pg_conn, [DocumentRecord("a.md", path="a.md", title="X1241241 Manual")])
         stamped = str(document_id(source_id, "a.md"))
