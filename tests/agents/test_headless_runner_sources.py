@@ -207,6 +207,7 @@ class TestHeadlessSearchOutcome:
         seen = _run(monkeypatch, "classic", [_source("s1"), _source("s2")], retriever=retriever)
 
         assert seen["agent_kwargs"]["search_outcome"] == SearchOutcome(("s1", "s2"), ("s2",))
+        assert seen["agent_kwargs"]["sources_were_searched"] is True
 
     def test_a_retrieval_that_raises_fails_every_prefetched_source(self, monkeypatch):
         from docsgpt.retriever.base import SearchOutcome
@@ -224,3 +225,5 @@ class TestHeadlessSearchOutcome:
         seen = _run(monkeypatch, "agentic", [_source("s1")])
 
         assert seen["agent_kwargs"]["search_outcome"] is None
+        # Having sources is not a search: the agent searches them itself.
+        assert seen["agent_kwargs"]["sources_were_searched"] is False
