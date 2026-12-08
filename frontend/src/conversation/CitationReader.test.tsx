@@ -707,6 +707,26 @@ describe('CitationReader › provenance', () => {
     expect(facts().file).toBe('b.pdf');
   });
 
+  it("names another document's file, not the cited page's link, for its copy", async () => {
+    service.getSourceChunk.mockReturnValue(
+      json(200, {
+        ...CHUNK,
+        chunk: { ...CHUNK.chunk, metadata: { path: 'b.pdf', token_count: 12 } },
+        matched: 'key',
+        other_document: true,
+      }),
+    );
+    await render({ ...LABELLED, source: 'https://example.com/pricing' });
+    expect(alertWith('otherDocument')).toBeDefined();
+    // The text shown is the other document's: the cited page's address would
+    // lead somewhere else.
+    expect(facts()).not.toHaveProperty('link');
+    expect(facts().file).toBe('b.pdf');
+    expect(
+      container.querySelector('a[href="https://example.com/pricing"]'),
+    ).toBeNull();
+  });
+
   it("says another document's passage only starts the same way", async () => {
     service.getSourceChunk.mockReturnValue(
       json(200, {
