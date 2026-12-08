@@ -122,6 +122,9 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
   // reset the page and close an open editor with its draft.
   const tokenRef = useRef(token);
   tokenRef.current = token;
+  // A path whose page a refresh already read in place: opening it must not
+  // load it again behind a loading state.
+  const refreshedPath = useRef<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -160,6 +163,10 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
   }, [docId, pagesAttempt]);
 
   useEffect(() => {
+    if (selectedPath && selectedPath === refreshedPath.current) {
+      refreshedPath.current = null;
+      return;
+    }
     setEditorOpen(false);
     setEditError(null);
     setContentFailed(false);
@@ -327,16 +334,33 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
   // A restore refused as stale: read the open page again in place (no
   // loading state, so the history panel keeps the version it shows), so its
   // diff and the next restore go against the latest text and version. A page
-  // gone since reads as deleted (version 0), which a restore brings back.
+  // renamed since is found by its id and opened at its new path; one gone
+  // since reads as deleted (version 0), which a restore brings back.
   const refreshPage = async (): Promise<'changed' | 'deleted' | 'failed'> => {
     const path = selectedPath;
     if (!path) return 'failed';
+    const pageId = page?.id;
     try {
-      const response = await userService.getWikiPage(
+      let response = await userService.getWikiPage(
         docId,
         path,
         tokenRef.current,
       );
+      let moved: { list: WikiPageNode[]; path: string } | null = null;
+      if (response.status === 404 && pageId) {
+        const listed = await userService.getWikiPages(docId, tokenRef.current);
+        if (!listed.ok) throw new Error(`HTTP ${listed.status}`);
+        const list: WikiPageNode[] = (await listed.json())?.pages ?? [];
+        const renamed = list.find((p) => p.id === pageId);
+        if (renamed && renamed.path !== path) {
+          moved = { list, path: renamed.path };
+          response = await userService.getWikiPage(
+            docId,
+            renamed.path,
+            tokenRef.current,
+          );
+        }
+      }
       if (response.status === 404) {
         setPage((current) => (current ? { ...current, version: 0 } : current));
         return 'deleted';
@@ -345,6 +369,11 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
       const data = await response.json();
       const fresh: WikiPageNode | null = data?.page ?? null;
       if (!fresh) return 'failed';
+      if (moved) {
+        setPages(moved.list);
+        refreshedPath.current = moved.path;
+        setSelectedPath(moved.path);
+      }
       setPage(fresh);
       setContent(fresh.content ?? '');
       return 'changed';
