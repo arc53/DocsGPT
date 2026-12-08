@@ -479,6 +479,41 @@ question, `path:` in search-tool results), so a code that is only in a folder na
 costs about 15 tokens per passage and is left out when it is only the title or the file name. Nothing the
 API or the chat returns changes.
 
+#### The search API puts documents named by a code first
+
+`POST /api/search`, which the search widget and the MCP server's `search_docs` tool call, now runs the
+[automatic name lookup](/Sources/Per-source-configuration#the-automatic-name-lookup) as an answer does. When
+the query holds a code-like term such as `X1241241` or `KD-4410-B`, the passages of the documents whose title,
+file name or path holds that code lead each source's results on pgvector, FAISS and Qdrant, followed by the
+usual results. The response's shape is unchanged. `RETRIEVAL_NAME_LOOKUP_ENABLED=false` keeps the previous
+order, for answers too.
+
+#### Link to the original files hides web addresses too
+
+The **Link to the original files** switch (`retrieval.show_links`) now covers Website (and the older web
+sources), GitHub, Reddit and Linear sources too, not only Google Drive, SharePoint and Confluence. While it is
+off, a chunk carries no `url`, and a chunk whose `source` is a web address carries its document's path in the
+source there instead (its title when it was stored without one): in an answer's sources, in `POST /api/search`
+and in the MCP server's `search_docs`. Every source keeps the setting it had, on by default. See
+[Retrieval configuration](/Sources/Per-source-configuration#retrieval-configuration).
+
+#### Wiki pages name their authors only to the wiki's owners
+
+A wiki page's `updated_by` (and the new `created_by`), in `GET /wiki/pages`, `GET` and `PUT /wiki/page` and a
+restore's answer, is sent to the wiki's owner, or for a team's wiki to its members. Someone the wiki is shared
+with now gets an id only when it is their own, and `null` otherwise. See
+[Reading and editing pages directly](/Sources/Wiki-sources#reading-and-editing-pages-directly).
+
+#### Wiki pages left waiting to be indexed are queued again
+
+The `reconciliation` task now looks every five minutes for wiki pages still waiting to be indexed 15 minutes
+after their last change, with no task left that can index them, and queues them again, oldest first and up to
+50 at a time, each logged as a warning. A page still waiting after five more tries is marked failed. Pages left
+waiting by an earlier release are picked up on the first runs after the upgrade. The task also sends again
+the removal of a deleted or renamed page's old text from search when that removal was lost. Both keep their
+five-minute window in Redis (`CACHE_REDIS_URL`): while Redis can't be reached they don't run. See
+[Periodic tasks](/Deploying/Background-Jobs#periodic-tasks).
+
 ### Upgrading to 1.2.0
 
 These apply to 1.2.0.

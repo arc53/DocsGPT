@@ -92,7 +92,7 @@ A source reads scanned pages and images with [OCR](/Sources/ocr) when the deploy
 | `auto` (default) | Scanned pages and images are read with OCR when the deployment has it on. A config that leaves `parsing` out means this, and the API leaves it out of a source's config while it is the default. |
 | `off` | No OCR runs for the source. Files are read from the text they already hold; an image, a scanned PDF and the scanned pages of a mixed PDF are left out. |
 
-In the UI this is the **Read scanned pages and images** switch, in the source's settings and in **Advanced settings** of the upload and connector forms. Where OCR is billed to your usage the switch says so; where the deployment has OCR off it is not shown.
+In the UI this is the **Read scanned pages and images** switch, in the source's settings and in **Advanced settings** of the upload and connector forms. Where OCR is billed to your usage the switch says so; where the deployment has OCR off it is not shown. A Website source doesn't show it either: it skips the PDFs and images its pages link to.
 
 - The files left out are not failures. The source shows how many there are, and the API lists them as `ocr_skipped` with the reason `off`.
 - Turning it off parses nothing again and keeps the text OCR already extracted.
@@ -183,7 +183,7 @@ A product code or a document's name is often only in its title, file name or fol
 `name_contains` narrows a search to the documents whose title, file name or path contains every word of the value, in any order:
 
 - The three fields count as one text, so two words may be in different fields (a folder and a title), but one word is never found across two fields.
-- Case is ignored, and so are the separators space, `-`, `_`, `.`, `/` and `\`, on both sides: `X-1241241` finds `X1241241`, and `x1241241` finds `X1241241.pdf`. `%` is an ordinary character.
+- Case is ignored, and so are the separators space, `-`, `_`, `.`, `/` and `\`, on both sides: `X-1241241` finds `X1241241`, and `x1241241` finds `X1241241.pdf`. `%` is an ordinary character. On a database whose `LC_CTYPE` is `C`, letters outside A to Z keep their case in the stored names: `ÉCOLE` and `École` find `ÉCOLE.pdf`, but `école` does not.
 - It is a substring match: `X1241241` also finds `X12412410`. Each result names its document's title and its path in the source, so the model sees which is which.
 - At most 200 characters and 8 words. A word with no letter or digit is dropped, and a value with nothing left is an error, not a match for every document.
 - A name that more than 200 documents of a source match picks no document, so that source is not searched and the caller is asked for more of the name; the other sources are searched as usual. The count comes from the source's document list, so a source indexed before documents had ids has no such limit and is filtered after the search, as above.

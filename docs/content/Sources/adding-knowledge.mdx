@@ -141,7 +141,7 @@ On a [GraphRAG](/Sources/GraphRAG#when-pages-change) source, the knowledge graph
 Through the API, these actions are the `/api/website` routes in the [API reference](/API/reference). `POST /api/website` keeps the stored skipped addresses and link setting when `skip` or `keep_links` is left out. A refused request carries a `code`, such as `page_limit`, `site_limit`, `skip_limit`, `invalid_address` (an address that isn't a web address, has a user name and password in it, or is more than 64 folders deep), `invalid_config` (a path or skipped address with a control character in it) or `already_listed`, and a chunk change on a busy source answers `409` with `source_busy`. A change that was saved but couldn't be queued answers `500` with `queue_failed`; the next sync applies it.
 
 <Callout type="warning">
-A sync replaces a website source's chunks. On a source that is kept up to date, chunks you add or edit by hand are replaced at the next sync.
+A sync replaces the chunks a website source fetched. On a source that is kept up to date, chunks you edit by hand are replaced at the next sync. Chunks you add by hand stay, also when the page they were added under is refreshed or removed.
 </Callout>
 
 Sources added with the earlier **Link**, **Crawler** and sitemap options open and sync as website sources. Their pages show titles and addresses after their next sync. A link is a page, a crawler source is a site, and a sitemap source is a site that includes its subdomains, so a page its sitemap lists on another domain is left out; an address that isn't a sitemap file, such as one without `.xml`, is also kept as a page. The page limit applies to them as to any website source.
@@ -190,7 +190,7 @@ Each source on the Knowledge page has a menu. Which items appear depends on the 
 - **Sync now** appears for sources that are fetched again: websites, GitHub repositories and connector content. A sync replaces the content, so it can overwrite chunk edits.
 - **Settings** opens one dialog for the source. A website source starts with its pages and schedule (see [Manage the pages of a website source](#manage-the-pages-of-a-website-source)); a GitHub or connector source starts with **Keep up to date**, its sync schedule. Then come the retrieval and chunking settings. Retrieval changes apply on the next question. Chunking changes apply only after the source is re-ingested; for a website, GitHub or connector source, **Reingest** runs a sync, which fetches the pages or files again with the new settings. A connector source whose account was disconnected can't be reingested until the account is connected again. See [Per-source configuration](/Sources/Per-source-configuration).
 - **Test retrieval** runs a question against the source and shows which chunks come back.
-- **Convert to wiki** copies the source into a new wiki of editable pages, `<name> (wiki)`, beside it. The original keeps its files, sync schedule and graph until you delete it; the dialog can move your agents to the wiki, which they start using once its pages are indexed. Only the source's owner, or for a team's source a team member who can edit it, sees this item. A wiki doesn't sync.
+- **Convert to wiki** copies the source into a new wiki of editable pages, `<name> (wiki)`, at the top level of Knowledge. The original keeps its files, sync schedule and graph until you delete it; the dialog can move your agents to the wiki, which they start using once its pages are indexed. Only the source's owner, or for a team's source a team member who can edit it, sees this item. A wiki doesn't sync.
 - **Share** shares a personal source with a team or a teammate, or shows who can use a team's source. See [Teams and sharing](/Using/teams-and-sharing) and [Team workspaces](/Using/team-workspaces).
 - **Move to folder** files the source in one of your folders. See [Move a source into a folder](#move-a-source-into-a-folder).
 - **Delete** removes the source and its index. While a sync or a page change runs on the source, it waits a few seconds, then is refused with the same message; delete it once the change is done.
@@ -202,6 +202,8 @@ Each file in an open source has its own ⋯ menu, on its row and on the bar abov
 ### What a reingest of uploaded files re-embeds
 
 Adding, removing or replacing files in an uploaded source, or choosing **Reingest**, re-embeds only what changed. Each file's content hash is stored when it is ingested, so a file is re-embedded when it was added or its content changed, and its chunks are deleted when it was removed. Files with unchanged content keep their chunks, including chunks you edited. When nothing changed, nothing is embedded.
+
+Chunks you added by hand (**Add chunk** in **View**) are kept by every reingest and sync, also when the file they were added under is removed. When the source's **Settings** ask you to reingest, after a chunking change for example, tick **Also remove chunks added by hand** to delete them as well. If some can't be removed, a warning says so, and those left stay in the source.
 
 Two cases re-embed every file once:
 
