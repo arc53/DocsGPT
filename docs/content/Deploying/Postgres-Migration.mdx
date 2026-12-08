@@ -113,9 +113,12 @@ The Docker image has no `docsgpt` console script, so containers call it as
 
 `AUTO_VECTOR_SCHEMA=false` only matters with `VECTOR_STORE=pgvector`. It
 stops the boot-time vector DDL and width check, but the pgvector store still
-creates its table on the first write if it is missing. If the runtime role
+creates its tables on the first write if they are missing. If the runtime role
 has no DDL rights, create the vector tables once beforehand, for example by
-starting the app once with a privileged role.
+starting the app once with a privileged role. Do the same after an upgrade
+that adds a vector table, such as the keyword index table `documents_lexical`
+of the `hybrid` retriever, before its backfill (`index-lexical`, `docsgpt
+lexical-index`) can run; until then those report that the table is missing.
 
 The reasoning: the app's runtime role shouldn't carry DDL privileges,
 migrations should gate each rollout, and an explicit step is
