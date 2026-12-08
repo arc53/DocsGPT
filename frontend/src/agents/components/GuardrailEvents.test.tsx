@@ -63,7 +63,7 @@ vi.mock('../../api/services/userService', () => ({
 }));
 
 import actionToastReducer from '../../notifications/actionToastSlice';
-import GuardrailEvents from './GuardrailEvents';
+import GuardrailEvents, { parseItemRef } from './GuardrailEvents';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -308,6 +308,8 @@ describe('GuardrailEvents paging', () => {
   });
 });
 
+const DOC_ID = '0d6c1c1e-5f0a-5b7e-9d3c-2a4b6c8d0e1f';
+
 describe('GuardrailEvents items', () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -357,6 +359,30 @@ describe('GuardrailEvents items', () => {
         item_ref: null,
         created_at: '2026-10-17T00:00:00Z',
       },
+      {
+        id: '12',
+        action: 'flag',
+        outcome: 'triggered',
+        check_name: 'denylist',
+        stage: 'retrieval',
+        category: null,
+        detail: '',
+        score: null,
+        item_ref: `chunk:src-1:${DOC_ID}:${'b'.repeat(32)}`,
+        created_at: '2026-10-17T00:00:00Z',
+      },
+      {
+        id: '13',
+        action: 'flag',
+        outcome: 'triggered',
+        check_name: 'denylist',
+        stage: 'retrieval',
+        category: null,
+        detail: '',
+        score: null,
+        item_ref: `chunk:src-1:not-a-document:${'c'.repeat(32)}`,
+        created_at: '2026-10-17T00:00:00Z',
+      },
     ];
     store = makeStore();
     container = document.createElement('div');
@@ -386,14 +412,62 @@ describe('GuardrailEvents items', () => {
         '[data-testid="guardrail-events-rows"] tr',
       ),
     );
-  const openChunk = () =>
-    Array.from(rows()[0].querySelectorAll('button')).find(
+  const openChunk = (row = 0) =>
+    Array.from(rows()[row].querySelectorAll('button')).find(
       (b) => b.textContent === 'agents.guardrailEvents.openChunk',
     )!;
 
   it('shows each decision score, or a dash without one', () => {
     const scores = rows().map((row) => row.cells[4].textContent);
-    expect(scores).toEqual(['0.93', '0.61', '—']);
+    expect(scores).toEqual(['0.93', '0.61', '—', '—', '—']);
+  });
+
+  it('reads a chunk ref with or without its document id', () => {
+    const key = 'a'.repeat(32);
+    expect(parseItemRef(`chunk:src-1:${key}`)).toEqual({
+      kind: 'chunk',
+      sourceId: 'src-1',
+      chunkKey: key,
+    });
+    expect(parseItemRef(`chunk:src-1:${DOC_ID}:${key}`)).toEqual({
+      kind: 'chunk',
+      sourceId: 'src-1',
+      chunkKey: key,
+      docId: DOC_ID,
+    });
+    for (const ref of [
+      `chunk:src-1:not-a-document:${key}`,
+      `chunk:src-1:${DOC_ID.toUpperCase()}:${key}`,
+      `chunk:src-1:${DOC_ID}:${key}:x`,
+      'chunk:src-1:short',
+      'source:src-1',
+    ])
+      expect(parseItemRef(ref)).toBeNull();
+  });
+
+  it('links a chunk ref that names its document, and not a ref it cannot read', () => {
+    expect(openChunk(3)).toBeDefined();
+    expect(rows()[4].querySelector('button')).toBeNull();
+  });
+
+  it('opens a chunk by its document when the ref names one', async () => {
+    fetchState.getSourceChunk.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        success: true,
+        chunk: { doc_id: DOC_ID, text: 'A plan', metadata: {} },
+        source: { id: 'src-1', kind: 'classic' },
+        page_path: null,
+      }),
+    });
+    await act(async () => openChunk(3).click());
+    expect(fetchState.getSourceChunk).toHaveBeenCalledWith(
+      'src-1',
+      'b'.repeat(32),
+      null,
+      undefined,
+      DOC_ID,
+    );
   });
 
   it('labels the attachment stage and an attached file', () => {
@@ -425,6 +499,8 @@ describe('GuardrailEvents items', () => {
       'src-1',
       'a'.repeat(32),
       null,
+      undefined,
+      undefined,
     );
     const where = container.querySelector(
       '[data-testid="where"]',

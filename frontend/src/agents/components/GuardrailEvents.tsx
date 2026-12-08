@@ -49,13 +49,26 @@ const WINDOWS = [
 
 /** What an item-level verdict was about: a retrieved chunk, or an attached file. */
 type ItemRef =
-  | { kind: 'chunk'; sourceId: string; chunkKey: string }
+  | { kind: 'chunk'; sourceId: string; chunkKey: string; docId?: string }
   | { kind: 'attachment'; id: string };
 
-/** Read `chunk:<source_id>:<chunk_key>` or `attachment:<id>`; null for anything else. */
+/**
+ * Read `chunk:<source_id>:<doc_id>:<chunk_key>` (`chunk:<source_id>:<chunk_key>`
+ * for a chunk with no document id; a document id is a UUID) or
+ * `attachment:<id>`; null for anything else.
+ */
 export function parseItemRef(ref?: string | null): ItemRef | null {
-  const chunk = /^chunk:([^:]+):([0-9a-f]{32})$/.exec(ref ?? '');
-  if (chunk) return { kind: 'chunk', sourceId: chunk[1], chunkKey: chunk[2] };
+  const chunk =
+    /^chunk:([^:]+):(?:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):)?([0-9a-f]{32})$/.exec(
+      ref ?? '',
+    );
+  if (chunk)
+    return {
+      kind: 'chunk',
+      sourceId: chunk[1],
+      chunkKey: chunk[3],
+      ...(chunk[2] ? { docId: chunk[2] } : {}),
+    };
   const attachment = /^attachment:(.+)$/.exec(ref ?? '');
   return attachment ? { kind: 'attachment', id: attachment[1] } : null;
 }
@@ -401,15 +414,23 @@ function ItemRefCell({ value }: { value?: string | null }) {
         {t('agents.guardrailEvents.attachedFile')}
       </span>
     );
-  return <ChunkLink sourceId={ref.sourceId} chunkKey={ref.chunkKey} />;
+  return (
+    <ChunkLink
+      sourceId={ref.sourceId}
+      chunkKey={ref.chunkKey}
+      docId={ref.docId}
+    />
+  );
 }
 
 function ChunkLink({
   sourceId,
   chunkKey,
+  docId,
 }: {
   sourceId: string;
   chunkKey: string;
+  docId?: string;
 }) {
   const { t } = useTranslation();
   const token = useSelector(selectToken);
@@ -420,10 +441,14 @@ function ChunkLink({
   const open = async () => {
     setOpening(true);
     try {
+      // The document id, when the row has one, reopens the document the
+      // verdict was about where another one holds the same text.
       const response = await userService.getSourceChunk(
         sourceId,
         chunkKey,
         token,
+        undefined,
+        docId,
       );
       if (!response.ok) throw new Error('chunk lookup');
       const body = await response.json();

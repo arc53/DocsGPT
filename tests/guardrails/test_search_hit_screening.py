@@ -202,6 +202,20 @@ class TestLocalChecksPerHit:
         assert [s.get("withheld") for s in run.sources()] == ["policy", "policy"]
         assert run.rows() == [("denylist", "block", "chunk:src-1:ka"), ("denylist", "block", "chunk:src-2:kb")]
 
+    @pytest.mark.parametrize("action", ["flag", "block"])
+    def test_the_same_text_in_two_documents_of_one_source_is_a_row_for_each(self, action):
+        from docsgpt.retriever.labels import chunk_key
+
+        text = "A forbidden plan."
+        first, second = "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"
+        run = _Run(_config(_control("denylist", action)))
+
+        run.search({**_hit(text, chunk_key(text)), "doc_id": first}, {**_hit(text, chunk_key(text)), "doc_id": second})
+        run.search({**_hit(text, chunk_key(text)), "doc_id": first})
+
+        refs = [ref for _check, _action, ref in run.rows() if ref]
+        assert refs == [f"chunk:src-1:{first}:{chunk_key(text)}", f"chunk:src-1:{second}:{chunk_key(text)}"]
+
     def test_a_title_shared_by_two_chunks_is_one_row(self):
         run = _Run(_config(_control("denylist", "flag")))
 

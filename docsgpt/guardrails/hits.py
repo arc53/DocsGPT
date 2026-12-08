@@ -34,10 +34,16 @@ RETRIEVAL_WITHHELD_TEXT = "[Withheld by a content policy.]"
 
 
 def chunk_ref(doc: Dict) -> str:
-    """``chunk:<source_id>:<chunk_key>``, the ref a retrieved document's guardrail verdicts carry."""
+    """``chunk:<source_id>:<doc_id>:<chunk_key>``, the ref a retrieved document's guardrail verdicts carry.
+
+    The document's id (D26, as ``citation_key`` reads it) tells apart one
+    passage in two documents of a source; a legacy chunk with none gets
+    ``chunk:<source_id>:<chunk_key>``.
+    """
     from docsgpt.retriever.labels import chunk_key
 
-    return f"chunk:{doc.get('source_id') or ''}:{doc.get('chunk_key') or chunk_key(doc.get('text'))}"
+    document = f"{doc['doc_id']}:" if doc.get("doc_id") else ""
+    return f"chunk:{doc.get('source_id') or ''}:{document}{doc.get('chunk_key') or chunk_key(doc.get('text'))}"
 
 
 def retrieval_hints(docs: List[Dict]) -> Optional[List[Dict]]:

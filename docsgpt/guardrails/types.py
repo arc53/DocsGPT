@@ -126,8 +126,9 @@ class ControlVerdict:
     stage: Stage
     action: Action
     outcome: CheckOutcome
-    #: The item an item-level verdict is about (``chunk:<source>:<key>``,
-    #: ``attachment:<id>``); ``None`` for a whole-text verdict.
+    #: The item an item-level verdict is about (``chunk:<source>:<doc_id>:<key>``,
+    #: ``chunk:<source>:<key>`` for a chunk with no document id, ``attachment:<id>``);
+    #: ``None`` for a whole-text verdict.
     item_ref: Optional[str] = None
 
     @property
