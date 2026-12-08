@@ -75,8 +75,6 @@ STOPWORDS = frozenset(
 )
 
 _RUN = re.compile(r"[^\W_]+")
-#: Two runs with exactly one ``-`` or ``.`` between them.
-_PAIR = re.compile(r"(?<![^\W_])(?=([^\W_]+)[-.]([^\W_]+))")
 _PARTS = re.compile(r"[^\W\d_]+|\d+")
 
 
@@ -152,12 +150,16 @@ def tokenize(text: Any, max_chars: Optional[int] = TEXT_MAX_CHARS) -> List[str]:
         text = text[:max_chars]
     text = text.casefold()
     terms: List[str] = []
-    for run in _RUN.findall(text):
+    previous = None
+    for match in _RUN.finditer(text):
+        run = match.group()
         terms += _expand(run)
-    for left, right in _PAIR.findall(text):
-        joined = left + right
-        if JOIN_MIN <= len(joined) <= JOIN_MAX and _has_letter_and_digit(joined):
-            terms.append(joined)
+        # A join follows its second run, so a question's code keeps its place among its terms.
+        if previous is not None and match.start() - previous.end() == 1 and text[previous.end()] in "-.":
+            joined = previous.group() + run
+            if JOIN_MIN <= len(joined) <= JOIN_MAX and _has_letter_and_digit(joined):
+                terms.append(joined)
+        previous = match
     return terms
 
 

@@ -171,3 +171,17 @@ class TestStoresWithoutTheIndex:
         assert "lexical_index" in VectorCreator.capabilities("pgvector")
         for name in ("faiss", "qdrant", "milvus", "elasticsearch", "mongodb"):
             assert "lexical_index" not in VectorCreator.capabilities(name)
+
+
+
+def test_a_scanned_store_returns_the_lowest_ids_first():
+    from docsgpt.vectorstore.base import BaseVectorStore
+
+    class Store(BaseVectorStore):
+        def add_texts(self, texts, metadatas=None, *args, **kwargs):
+            return []
+
+        def _scan_chunks(self):
+            return [{"doc_id": i, "text": "", "metadata": {"doc_id": "d"}} for i in ("9", "10", "2", "abc")]
+
+    assert [c["doc_id"] for c in Store().chunks_of_documents(["d"], limit=3)] == ["2", "9", "10"]

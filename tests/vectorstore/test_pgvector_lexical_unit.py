@@ -36,10 +36,10 @@ class _Redis:
 
         return _Pipe()
 
-    def delete(self, key):
+    def incr(self, key):
         if self.fail:
             raise ConnectionError("down")
-        self.data.pop(key, None)
+        self.data[key] = str(int(self.data.get(key, 0)) + 1).encode()
 
 
 @pytest.fixture
@@ -50,14 +50,19 @@ def redis(monkeypatch):
 
 
 class TestCache:
-    def test_status_is_read_once_then_cached_and_dropped_by_a_write(self, redis):
+    def test_status_is_read_once_then_cached_until_a_committed_write(self, redis):
         store, _, cursor, _ = _make_store(source_id="s")
         cursor.fetchall.return_value = [(4, 4, 3.5)]
         assert store.lexical_status() == LexicalStatus(4, 4, 3.5)
         cursor.fetchall.return_value = [(9, 0, 0.0)]
         assert store.lexical_status() == LexicalStatus(4, 4, 3.5)
         store._write_lexical(MagicMock(), [(1, "text", {})])
+        # Not yet committed: a status read now is from before the write.
+        assert store.lexical_status() == LexicalStatus(4, 4, 3.5)
+        store._bump_generation()
         assert store.lexical_status() == LexicalStatus(9, 0, 0.0)
+        store._bump_generation()  # nothing written since: the generation stays
+        assert redis.data[store._generation_key()] == b"1"
 
     def test_a_garbled_cached_status_is_read_again(self, redis):
         store, _, cursor, _ = _make_store(source_id="s")
@@ -80,30 +85,39 @@ class TestCache:
         cursor.fetchall.return_value = [(1, 1, 2.0)]
         assert store.lexical_status().ready
         store._write_lexical(MagicMock(), [(1, "x", {})])
+        store._bump_generation()
 
     def test_no_redis_at_all(self, monkeypatch):
         monkeypatch.setattr("docsgpt.cache.get_redis_instance", MagicMock(side_effect=RuntimeError("no redis")))
         assert pgvector_module._redis() is None
         assert pgvector_module._cache_get(["a"]) == [None]
         pgvector_module._cache_set({"a": "1"}, 10)
-        pgvector_module._cache_delete("a")
+        pgvector_module._cache_incr("a")
 
 
 class TestWrites:
-    def test_a_failed_index_write_rolls_back_to_its_savepoint(self, redis):
+    def test_a_failed_index_write_rolls_back_and_drops_the_old_row(self, redis):
         store, _, _, _ = _make_store(source_id="s")
         cursor = MagicMock()
         cursor.executemany.side_effect = RuntimeError("no table")
         assert store._write_lexical(cursor, [(1, "text", {})]) is False
         statements = [call.args[0] for call in cursor.execute.call_args_list]
-        assert statements == ["SAVEPOINT docsgpt_lexical;", "ROLLBACK TO SAVEPOINT docsgpt_lexical;"]
+        assert statements == [
+            "SAVEPOINT docsgpt_lexical;",
+            "ROLLBACK TO SAVEPOINT docsgpt_lexical;",
+            "SAVEPOINT docsgpt_lexical;",
+            "DELETE FROM documents_lexical WHERE id = ANY(%s);",
+            "RELEASE SAVEPOINT docsgpt_lexical;",
+        ]
+        assert cursor.execute.call_args_list[3].args[1] == ([1],)
 
-    def test_a_rollback_that_fails_too_is_only_logged(self, redis):
+    def test_a_rollback_that_fails_too_fails_the_write(self, redis):
         store, _, _, _ = _make_store(source_id="s")
         cursor = MagicMock()
-        cursor.execute.side_effect = [None, RuntimeError("gone")]
+        cursor.execute.side_effect = [None, RuntimeError("aborted")]
         cursor.executemany.side_effect = RuntimeError("no table")
-        assert store._write_lexical(cursor, [(1, "text", {})]) is False
+        with pytest.raises(RuntimeError, match="aborted"):
+            store._write_lexical(cursor, [(1, "text", {})])
 
     def test_no_savepoint_no_write(self, redis):
         store, _, _, _ = _make_store(source_id="s")
@@ -151,12 +165,13 @@ class TestEmptyAnswers:
         assert store.chunks_of_documents(["", None]) == []
         cursor.execute.assert_not_called()
 
-    def test_documents_not_in_the_index_are_read_by_their_metadata(self):
+    def test_documents_are_read_by_their_metadata(self):
         store, _, cursor, _ = _make_store(source_id="s")
-        cursor.fetchall.side_effect = [[], [(7, "text", {"source": "a.md"}), (8, "other", {"source": "b.md"})]]
+        cursor.fetchall.return_value = [(7, "text", {"source": "a.md"}), (8, "other", {"source": "b.md"})]
         rows = store.chunks_of_documents(["a.md"])
         assert rows == [{"doc_id": "7", "text": "text", "metadata": {"source": "a.md"}}]
-        assert "COALESCE(NULLIF(metadata->>'doc_id', '')" in cursor.execute.call_args_list[-1].args[0]
+        sql = cursor.execute.call_args_list[-1].args[0]
+        assert "btrim(metadata->>'doc_id') <> ''" in sql and "documents_lexical" not in sql
 
 
 def test_pending_sources_need_a_database(monkeypatch):

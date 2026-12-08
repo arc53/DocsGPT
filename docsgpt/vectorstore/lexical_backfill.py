@@ -28,6 +28,36 @@ BATCH_SIZE = 1000
 #: The store capability this needs.
 LEXICAL_INDEX = "lexical_index"
 
+#: How long a source whose visit failed waits behind the others, in seconds.
+FAILED_BACKOFF_SECONDS = 6 * 3600
+_FAILED_KEY = "docsgpt:lexical:failed:"
+
+
+def _failed_recently(source_ids) -> set:
+    """The sources whose last visit failed within ``FAILED_BACKOFF_SECONDS`` (none without Redis)."""
+    try:
+        from docsgpt.cache import get_redis_instance
+
+        client = get_redis_instance()
+        if client is None or not source_ids:
+            return set()
+        values = client.mget([_FAILED_KEY + source_id for source_id in source_ids])
+    except Exception:
+        return set()
+    return {source_id for source_id, value in zip(source_ids, values) if value}
+
+
+def _mark_failed(source_id: str) -> None:
+    """Remember for ``FAILED_BACKOFF_SECONDS`` that a source's visit failed; a Redis failure is ignored."""
+    try:
+        from docsgpt.cache import get_redis_instance
+
+        client = get_redis_instance()
+        if client is not None:
+            client.set(_FAILED_KEY + source_id, "1", ex=FAILED_BACKOFF_SECONDS)
+    except Exception:
+        logger.debug("could not record the failed keyword index visit of %s", source_id, exc_info=True)
+
 
 def store_has_index() -> bool:
     """Whether the configured vector store keeps a word-rarity index."""
@@ -82,6 +112,9 @@ def index_pending_sources(
 ) -> Dict[str, Any]:
     """Index the sources whose chunks are not all in the index, fewest missing first.
 
+    A source whose visit failed in the last ``FAILED_BACKOFF_SECONDS`` comes
+    after every other one, so a few failing sources can't hold every visit.
+
     Args:
         limit: Most sources visited; None visits every one.
         chunk_budget: Most chunks indexed across them; None has no limit.
@@ -96,7 +129,9 @@ def index_pending_sources(
     from docsgpt.vectorstore.pgvector import lexical_pending_sources
 
     pending = lexical_pending_sources()
-    order = sorted(pending, key=lambda source_id: (pending[source_id], source_id))
+    # A source whose last visit failed goes behind the others for a while, so it can't take every slot.
+    failed = _failed_recently(list(pending))
+    order = sorted(pending, key=lambda source_id: (source_id in failed, pending[source_id], source_id))
     if limit is not None:
         order = order[:max(0, int(limit))]
     reports = []
@@ -106,6 +141,8 @@ def index_pending_sources(
             break
         report = index_source(source_id, max_chunks=left)
         reports.append(report)
+        if report.get("error"):
+            _mark_failed(source_id)
         if left is not None:
             left -= report["indexed"]
     if reports:

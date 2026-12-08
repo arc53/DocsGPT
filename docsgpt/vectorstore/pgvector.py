@@ -39,9 +39,9 @@ _POOLS = pgconn._POOLS
 _pool_for = pgconn.pool_for
 
 #: How long a source's index status (``lexical_status``) and a term's document
-#: frequency (``lexical_df``) are cached in Redis, in seconds. The frequencies
-#: are keyed by the source's chunk count too, so a write that changes it reads
-#: them afresh.
+#: frequency (``lexical_df``) are cached in Redis, in seconds. Both are keyed by
+#: the source's index generation, which every committed index write moves on
+#: (``_bump_generation``), so a write is never hidden behind a cached value.
 LEXICAL_STATUS_TTL = 600
 LEXICAL_DF_TTL = 6 * 3600
 _CACHE_PREFIX = "docsgpt:lexical:"
@@ -87,15 +87,15 @@ def _cache_set(items: Dict[str, str], ttl: int) -> None:
         logging.debug("lexical cache write failed", exc_info=True)
 
 
-def _cache_delete(key: str) -> None:
-    """Drop one cached value; a Redis failure is ignored."""
+def _cache_incr(key: str) -> None:
+    """Move a counter on; a Redis failure is ignored."""
     client = _redis()
     if client is None:
         return
     try:
-        client.delete(key)
+        client.incr(key)
     except Exception:
-        logging.debug("lexical cache delete failed", exc_info=True)
+        logging.debug("lexical cache increment failed", exc_info=True)
 
 
 def _md5_keys(doc_keys: Iterable[str]) -> List[str]:
@@ -713,8 +713,27 @@ class PGVectorStore(BaseVectorStore):
         """This store's index table (``documents_lexical``)."""
         return lexical_table_name(self._table_name)
 
-    def _status_cache_key(self) -> str:
-        return f"{_CACHE_PREFIX}status:{self._table_name}:{self._source_id}"
+    def _generation_key(self) -> str:
+        return f"{_CACHE_PREFIX}gen:{self._table_name}:{self._source_id}"
+
+    def _generation(self) -> str:
+        """The source's index generation in Redis (``"0"`` before its first write, or without Redis)."""
+        value = _cache_get([self._generation_key()])[0]
+        return str(value) if value is not None else "0"
+
+    def _status_cache_key(self, generation: Optional[str] = None) -> str:
+        generation = self._generation() if generation is None else generation
+        return f"{_CACHE_PREFIX}status:{self._table_name}:{self._source_id}:{generation}"
+
+    def _bump_generation(self) -> None:
+        """After a commit that wrote index rows, move the source's generation on so no cached value outlives it.
+
+        Called after the commit, not before: a status read between an index
+        write and its commit is cached under the old generation and never read
+        again.
+        """
+        if self.__dict__.pop("_lexical_written", False):
+            _cache_incr(self._generation_key())
 
     def _lexical_statement(self, cursor, sql: str, params: Any, many: bool = False) -> bool:
         """Run one index statement inside the caller's transaction, under a savepoint.
@@ -739,6 +758,7 @@ class PGVectorStore(BaseVectorStore):
         except Exception:
             logging.warning("Could not open a savepoint for the lexical index of %s", self._source_id, exc_info=True)
             return False
+        self._lexical_written = True
         try:
             if many:
                 cursor.executemany(sql, params)
@@ -750,13 +770,10 @@ class PGVectorStore(BaseVectorStore):
             logging.warning(
                 "Writing the lexical index of %s failed; the sweep indexes it later", self._source_id, exc_info=True,
             )
-            try:
-                cursor.execute("ROLLBACK TO SAVEPOINT docsgpt_lexical;")
-            except Exception:
-                logging.debug("Could not roll back to the lexical savepoint", exc_info=True)
+            # A transaction that can't return to its savepoint is aborted: its
+            # COMMIT would roll the chunk write back, so the write must fail.
+            cursor.execute("ROLLBACK TO SAVEPOINT docsgpt_lexical;")
             return False
-        finally:
-            _cache_delete(self._status_cache_key())
 
     def _write_lexical(self, cursor, rows: Iterable[Tuple[Any, str, Dict[str, Any]]]) -> bool:
         """Write the index rows of ``(id, text, metadata)`` chunks in the caller's transaction.
@@ -780,7 +797,16 @@ class PGVectorStore(BaseVectorStore):
         params = [
             (row_id, self._source_id, key, literal, length, LEXICAL_VERSION) for row_id, key, literal, length in entries
         ]
-        return self._lexical_statement(cursor, statement, params, many=True)
+        if self._lexical_statement(cursor, statement, params, many=True):
+            return True
+        # An edited chunk's old row would still read as current: drop it, so the chunk counts as not indexed
+        # (the source searches without the index) until the sweep writes it.
+        self._lexical_statement(
+            cursor,
+            f"DELETE FROM {self._lexical_table} WHERE id = ANY(%s);",  # nosec B608
+            ([row_id for row_id, _, _, _ in entries],),
+        )
+        return False
 
     def _reindex_lexical(self, cursor, chunk_ids: Sequence[int]) -> None:
         """Write the index rows of this source's chunks ``chunk_ids`` again, from their stored text and metadata."""
@@ -797,8 +823,8 @@ class PGVectorStore(BaseVectorStore):
     def lexical_status(self) -> LexicalStatus:
         """How far this source's index is written: its chunks, its rows of the current version, their mean length.
 
-        Cached in Redis for ``LEXICAL_STATUS_TTL`` seconds; a write through
-        this store drops the cached value.
+        Cached in Redis for ``LEXICAL_STATUS_TTL`` seconds under the source's
+        index generation, which a committed index write moves on.
 
         Returns:
             LexicalStatus: The status; ``ready`` when every chunk has a row.
@@ -806,7 +832,7 @@ class PGVectorStore(BaseVectorStore):
         Raises:
             Exception: The database could not be read.
         """
-        key = self._status_cache_key()
+        key = self._status_cache_key(self._generation())
         cached = _cache_get([key])[0]
         if cached:
             try:
@@ -832,8 +858,8 @@ class PGVectorStore(BaseVectorStore):
         """How many of this source's chunks hold each term (its document frequency).
 
         Each term is counted once and cached in Redis for ``LEXICAL_DF_TTL``
-        seconds, under the source's chunk count, so the counts of a source
-        that grew or shrank are read again.
+        seconds, under the source's index generation and chunk count, so an
+        index write (a new chunk, an edit, a rename) has the counts read again.
 
         Args:
             terms: Terms of ``lexical.tokenize``.
@@ -845,7 +871,8 @@ class PGVectorStore(BaseVectorStore):
         terms = [term for term in dict.fromkeys(terms) if tsquery_literal([term])]
         if not terms:
             return {}
-        keys = [f"{_CACHE_PREFIX}df:{self._table_name}:{self._source_id}:{chunks}:{term}" for term in terms]
+        prefix = f"{_CACHE_PREFIX}df:{self._table_name}:{self._source_id}:{self._generation()}:{chunks}:"
+        keys = [prefix + term for term in terms]
         found: Dict[str, int] = {}
         missing = []
         for term, value in zip(terms, _cache_get(keys)):
@@ -865,13 +892,7 @@ class PGVectorStore(BaseVectorStore):
             row = self._run_statement(f"SELECT {counts};", tuple(params), fetch=True)[0]
             fresh = {term: int(count or 0) for term, count in zip(missing, row)}
             found.update(fresh)
-            _cache_set(
-                {
-                    f"{_CACHE_PREFIX}df:{self._table_name}:{self._source_id}:{chunks}:{term}": str(count)
-                    for term, count in fresh.items()
-                },
-                LEXICAL_DF_TTL,
-            )
+            _cache_set({prefix + term: str(count) for term, count in fresh.items()}, LEXICAL_DF_TTL)
         return found
 
     def _lexical_scope(self, doc_keys: Optional[Sequence[str]], doc_ids: Optional[Sequence[str]]) -> Tuple[str, list]:
@@ -953,6 +974,7 @@ class PGVectorStore(BaseVectorStore):
         query_vector: List[float],
         k: int,
         doc_keys: Sequence[str],
+        doc_ids: Optional[Sequence[str]] = None,
     ) -> List[Tuple[Document, float]]:
         """The nearest chunks of some documents by the vector, for ranking inside them.
 
@@ -960,19 +982,21 @@ class PGVectorStore(BaseVectorStore):
             query_vector: The embedded query.
             k: Most rows returned.
             doc_keys: The documents (``lexical.document_key``); none gives no rows.
+            doc_ids: Only chunks of these catalog documents too (a document filter).
 
         Returns:
             list: ``(Document, cosine similarity)``, nearest first.
         """
-        if not doc_keys or k <= 0:
+        if not doc_keys or k <= 0 or (doc_ids is not None and not doc_ids):
             return []
+        scope, scope_values = self._lexical_scope(doc_keys, doc_ids)
         rows = self._run_statement(
             f"SELECT d.id, d.{self._text_column}, d.{self._metadata_column}, "  # nosec B608
             f"(d.{self._vector_column} <=> %s::vector) AS distance "
             f"FROM {self._lexical_table} l JOIN {self._table_name} d ON d.id = l.id "
-            "WHERE l.source_id = %s AND md5(l.doc_key) = ANY(%s) "
+            f"WHERE l.source_id = %s {scope}"
             f"ORDER BY d.{self._vector_column} <=> %s::vector LIMIT %s;",
-            (query_vector, self._source_id, _md5_keys(doc_keys), query_vector, int(k)),
+            (query_vector, self._source_id, *scope_values, query_vector, int(k)),
             fetch=True,
         )
         return [
@@ -984,10 +1008,12 @@ class PGVectorStore(BaseVectorStore):
         ]
 
     def chunks_of_documents(self, doc_keys: Iterable[str], limit: int = 5000) -> List[Dict[str, Any]]:
-        """The chunks of several documents, lowest id first, read in one filtered query.
+        """The chunks of several documents, lowest id first, read in one query by their metadata.
 
-        Through the index when it has the documents' rows (an indexed lookup
-        by key), else by the chunks' ``doc_id``/``source`` metadata.
+        A chunk's document is its ``doc_id`` when that is non-blank text, else
+        its ``source`` (``lexical.document_key``), matched in SQL by the same
+        rule, so a document is read whole whether or not the keyword index
+        holds it yet.
 
         Args:
             doc_keys: The documents' keys (``lexical.document_key``).
@@ -999,23 +1025,18 @@ class PGVectorStore(BaseVectorStore):
         keys = sorted({str(key) for key in doc_keys if key})
         if not keys:
             return []
-        wanted = set(keys)
+        meta = self._metadata_column
+        document = (
+            f"CASE WHEN jsonb_typeof({meta}->'doc_id') = 'string' AND btrim({meta}->>'doc_id') <> '' "
+            f"THEN {meta}->>'doc_id' ELSE {meta}->>'source' END"
+        )
         rows = self._run_statement(
-            f"SELECT d.id, d.{self._text_column}, d.{self._metadata_column} "  # nosec B608
-            f"FROM {self._lexical_table} l JOIN {self._table_name} d ON d.id = l.id "
-            "WHERE l.source_id = %s AND md5(l.doc_key) = ANY(%s) ORDER BY d.id LIMIT %s;",
-            (self._source_id, _md5_keys(keys), int(limit)),
+            f"SELECT id, {self._text_column}, {meta} FROM {self._table_name} "  # nosec B608
+            f"WHERE source_id = %s AND {document} = ANY(%s) ORDER BY id LIMIT %s;",
+            (self._source_id, keys, int(limit)),
             fetch=True,
         )
-        if not rows:
-            meta = self._metadata_column
-            rows = self._run_statement(
-                f"SELECT id, {self._text_column}, {meta} FROM {self._table_name} "  # nosec B608
-                f"WHERE source_id = %s AND COALESCE(NULLIF({meta}->>'doc_id', ''), {meta}->>'source') = ANY(%s) "
-                "ORDER BY id LIMIT %s;",
-                (self._source_id, keys, int(limit)),
-                fetch=True,
-            )
+        wanted = set(keys)
         return [
             {"doc_id": str(row_id), "text": text, "metadata": metadata or {}}
             for row_id, text, metadata in rows
@@ -1047,13 +1068,16 @@ class PGVectorStore(BaseVectorStore):
                 f"FROM {self._table_name} d LEFT JOIN {self._lexical_table} l ON l.id = d.id "
                 "WHERE d.source_id = %s AND d.id > %s "
                 "AND (l.id IS NULL OR l.version <> %s OR l.source_id <> d.source_id) "
-                "ORDER BY d.id LIMIT %s;",
+                # Held until the rows are written: an edit of one of these chunks waits, then writes its own row
+                # after this batch, so the batch never overwrites a newer row with the text it read.
+                "ORDER BY d.id LIMIT %s FOR UPDATE OF d SKIP LOCKED;",
                 (self._source_id, int(after_id), LEXICAL_VERSION, max(1, int(limit))),
             )
             rows = cursor.fetchall()
             if rows and not self._write_lexical(cursor, rows):
                 raise RuntimeError(f"could not write the lexical index of {self._source_id}")
             conn.commit()
+            self._bump_generation()
         except Exception:
             try:
                 conn.rollback()
@@ -1114,6 +1138,7 @@ class PGVectorStore(BaseVectorStore):
             self._write_lexical(cursor, written)
 
             conn.commit()
+            self._bump_generation()
             return inserted_ids
             
         except Exception as e:
@@ -1228,6 +1253,7 @@ class PGVectorStore(BaseVectorStore):
             if in_swap is not None:
                 in_swap(cursor)
             conn.commit()
+            self._bump_generation()
             return moved
         except Exception:
             try:
@@ -1414,6 +1440,7 @@ class PGVectorStore(BaseVectorStore):
             inserted_id = cursor.fetchone()[0]
             self._write_lexical(cursor, [(inserted_id, text, final_metadata)])
             conn.commit()
+            self._bump_generation()
             
             return str(inserted_id)
             
@@ -1470,6 +1497,7 @@ class PGVectorStore(BaseVectorStore):
                 raise KeyError(f"Chunk {chunk_id} not found for source {self._source_id}")
             self._write_lexical(cursor, [(int(chunk_id), text, final_metadata)])
             conn.commit()
+            self._bump_generation()
             return str(chunk_id)
 
         except Exception as e:
@@ -1522,6 +1550,7 @@ class PGVectorStore(BaseVectorStore):
             # A chunk's names and document key live in its metadata, so its index row is written again.
             self._reindex_lexical(cursor, [chunk_id for _, chunk_id in rows])
             conn.commit()
+            self._bump_generation()
             return updated
         except Exception:
             conn.rollback()
@@ -1694,6 +1723,13 @@ def chunk_counts_by_source(*, connection_string: Optional[str] = None) -> Dict[s
 
     with psycopg.connect(dsn) as conn:
         with conn.cursor() as cursor:
+            cursor.execute("SELECT to_regclass(%s);", (lexical_table_name("documents"),))
+            if cursor.fetchone()[0] is None:
+                raise RuntimeError(
+                    f"The keyword index table {lexical_table_name('documents')} does not exist yet. The app creates "
+                    "it at startup with AUTO_VECTOR_SCHEMA on; with it off, start the app once with it on, or as a "
+                    "role that may create tables, before indexing."
+                )
             cursor.execute("SELECT source_id, count(*) FROM documents GROUP BY source_id;")
             return {str(source_id): int(count) for source_id, count in cursor.fetchall()}
 
@@ -1703,14 +1739,16 @@ def lexical_pending_sources(*, connection_string: Optional[str] = None) -> Dict[
 
     Two ``GROUP BY`` counts, one over the vectors table and one over its index
     rows of the current version; meant for the ``index-lexical`` sweep, not a
-    request path. A source whose index table is missing (a schema an older boot
-    created) counts every chunk as missing.
+    request path.
 
     Args:
         connection_string: The vectors database; defaults like ``PGVectorStore``.
 
     Returns:
         ``{source_id: chunks without a current row}``, only the sources with some.
+
+    Raises:
+        RuntimeError: The index table does not exist (the schema was not created at startup).
     """
     dsn = connection_string or settings.PGVECTOR_CONNECTION_STRING
     if not dsn and settings.POSTGRES_URI:
@@ -1723,6 +1761,13 @@ def lexical_pending_sources(*, connection_string: Optional[str] = None) -> Dict[
 
     with psycopg.connect(dsn) as conn:
         with conn.cursor() as cursor:
+            cursor.execute("SELECT to_regclass(%s);", (lexical_table_name("documents"),))
+            if cursor.fetchone()[0] is None:
+                raise RuntimeError(
+                    f"The keyword index table {lexical_table_name('documents')} does not exist yet. The app creates "
+                    "it at startup with AUTO_VECTOR_SCHEMA on; with it off, start the app once with it on, or as a "
+                    "role that may create tables, before indexing."
+                )
             cursor.execute("SELECT source_id, count(*) FROM documents GROUP BY source_id;")
             chunks = {str(source_id): int(count) for source_id, count in cursor.fetchall()}
             cursor.execute(

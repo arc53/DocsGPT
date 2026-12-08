@@ -1197,7 +1197,13 @@ class BaseVectorStore(ABC):
         if not wanted:
             return []
         rows = [chunk for chunk in self._scan_chunks() if document_key(chunk.get("metadata") or {}) in wanted]
-        return rows[:limit]
+
+        def lowest_first(chunk: dict) -> Tuple[int, int, str]:
+            # Numeric ids by value; any other id (a UUID, an ObjectId) after them, as text.
+            chunk_id = str(chunk.get("doc_id", ""))
+            return (0, int(chunk_id), "") if chunk_id.isdigit() else (1, 0, chunk_id)
+
+        return sorted(rows, key=lowest_first)[:limit]
 
     def lexical_status(self) -> Any:
         """How far the source's word-rarity index is written (``lexical_index`` stores only)."""

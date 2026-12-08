@@ -142,3 +142,30 @@ def test_a_spent_budget_stops_the_tick():
     ) as index:
         lexical_backfill.index_pending_sources(limit=None, chunk_budget=5)
     assert index.call_count == 1
+
+
+
+def test_a_source_that_failed_lately_waits_behind_the_others(monkeypatch):
+    class _Redis(dict):
+        def mget(self, keys):
+            return [self.get(key) for key in keys]
+
+        def set(self, key, value, ex=None):
+            self[key] = value
+
+    redis = _Redis()
+    monkeypatch.setattr("docsgpt.cache.get_redis_instance", lambda: redis)
+    pending = {"bad": 1, "good": 9}
+    reports = {"bad": {"indexed": 0, "error": "OperationalError"}, "good": {"indexed": 9, "done": True}}
+    with patch.object(lexical_backfill, "store_has_index", return_value=True), patch(
+        "docsgpt.vectorstore.pgvector.lexical_pending_sources", return_value=pending
+    ), patch.object(lexical_backfill, "index_source", side_effect=lambda s, max_chunks=None: dict(reports[s])) as index:
+        lexical_backfill.index_pending_sources(limit=1)
+        lexical_backfill.index_pending_sources(limit=1)
+    assert [call.args[0] for call in index.call_args_list] == ["bad", "good"]
+
+
+def test_the_backoff_needs_no_redis(monkeypatch):
+    monkeypatch.setattr("docsgpt.cache.get_redis_instance", lambda: (_ for _ in ()).throw(RuntimeError("x")))
+    assert lexical_backfill._failed_recently(["a"]) == set()
+    lexical_backfill._mark_failed("a")

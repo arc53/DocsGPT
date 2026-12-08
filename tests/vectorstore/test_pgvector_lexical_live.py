@@ -133,12 +133,18 @@ class TestWritePaths:
 
     def test_a_missing_index_table_never_fails_a_chunk_write(self, store, postgresql):
         s = store()
+        s._ensure_schema_once()  # so the write below doesn't create the table again
         postgresql.rollback()
         with postgresql.cursor() as cursor:
             cursor.execute("DROP TABLE documents_lexical")
         postgresql.commit()
         assert s.add_texts(["still written"], [{"source": "a"}])
         assert _rows(postgresql, "SELECT count(*) FROM documents")[0][0] == 1
+        assert _rows(postgresql, "SELECT to_regclass('documents_lexical')")[0][0] is None
+        # A document is still read whole, by its metadata.
+        assert [chunk["text"] for chunk in s.chunks_of_documents(["a"])] == ["still written"]
+        with pytest.raises(RuntimeError, match="does not exist yet"):
+            lexical_pending_sources(connection_string=s._connection_string)
 
 
 class TestBackfill:
@@ -237,3 +243,62 @@ def test_index_write_cost_per_thousand_chunks(store, capsys):
         print(f"\nlexical index write cost: {1000 * (indexed - plain):.0f} ms per 1,000 chunks "
               f"({1000 * indexed:.0f} ms with, {1000 * plain:.0f} ms without)")
     assert with_index.lexical_status().ready
+
+
+def test_a_partly_indexed_document_is_read_whole(store, postgresql):
+    s = store()
+    s.add_texts(["first part", "second part"], [{"doc_id": "d", "title": "T"}, {"doc_id": "d", "title": "T"}])
+    s.add_texts(["blank id"], [{"doc_id": " ", "source": "x.md"}])
+    postgresql.rollback()
+    with postgresql.cursor() as cursor:
+        cursor.execute("DELETE FROM documents_lexical WHERE id = (SELECT max(id) FROM documents_lexical)")
+    postgresql.commit()
+    assert [chunk["text"] for chunk in s.chunks_of_documents(["d"])] == ["first part", "second part"]
+    assert [chunk["text"] for chunk in s.chunks_of_documents(["x.md"])] == ["blank id"]
+
+
+def test_a_failed_index_rewrite_drops_the_old_row(store, postgresql):
+    s = store()
+    (chunk_id,) = s.add_texts(["alpha"], [{"doc_id": "d"}])
+    original = s._lexical_statement
+
+    def refuse_the_upsert(cursor, sql, params, many=False):
+        # The upsert (run per row) fails as a refused statement does; the cleanup runs for real.
+        return False if many else original(cursor, sql, params, many)
+
+    s._lexical_statement = refuse_the_upsert
+    s.update_chunk(chunk_id, "beta", {"doc_id": "d"})
+    assert _rows(postgresql, "SELECT count(*) FROM documents_lexical")[0][0] == 0
+    assert not s.lexical_status().ready
+
+
+def test_the_status_cache_follows_committed_writes(store, monkeypatch):
+    class _Redis(dict):
+        def mget(self, keys):
+            return [self.get(key) for key in keys]
+
+        def pipeline(self):
+            redis = self
+
+            class _Pipe:
+                def set(self, key, value, ex=None):
+                    redis[key] = value
+
+                def execute(self):
+                    pass
+
+            return _Pipe()
+
+        def incr(self, key):
+            self[key] = str(int(self.get(key, 0)) + 1)
+
+    redis = _Redis()
+    monkeypatch.setattr(pgvector_module, "_redis", lambda: redis)
+    s = store()
+    s.add_texts(["one"], [{"source": "a"}])
+    assert s.lexical_status().chunks == 1
+    s.add_texts(["two"], [{"source": "a"}])
+    assert s.lexical_status().chunks == 2
+    assert s.lexical_df(["two"], 2) == {"two": 1}
+    s.update_chunks_metadata({s.get_chunks()[1]["doc_id"]: {"source": "a", "title": "Renamed two"}})
+    assert s.lexical_df(["renamed"], 2) == {"renamed": 1}
