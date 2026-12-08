@@ -844,25 +844,27 @@ class TestPageFacts:
         doc = page_document(_page(f"<main>{ARTICLE}</main>", head=head).encode(), "text/html", URL)
         assert doc.text and "origin_created_at" not in doc.extra_info
 
-    def test_a_validator_that_cannot_be_sent_back_is_not_kept(self):
-        """Request headers go out as latin-1: an ``ETag`` whose UTF-8 bytes read as ``€`` could never be sent."""
+    def test_a_non_ascii_validator_is_kept_as_its_sender_wrote_it(self):
+        """``http.client`` reads header bytes as latin-1: an ``ETag`` sent as UTF-8 ``€`` is kept as ``€``."""
         from docsgpt.parser.remote.page_content import _page_facts
 
         received = '"v1-€"'.encode("utf-8").decode("latin-1")  # what http.client hands over
         facts = _page_facts("text/html", {"ETag": received, "Last-Modified": "Tue, 05 Mar 2024 10:00:00 GMT"})
 
-        assert "http_etag" not in facts
+        assert facts["http_etag"] == '"v1-€"'
         assert facts["http_last_modified"] == "Tue, 05 Mar 2024 10:00:00 GMT"
 
-    def test_a_kept_validator_that_cannot_be_sent_is_left_out_of_the_request(self):
+    def test_a_non_ascii_validator_is_sent_back_as_the_bytes_it_was_received_as(self):
+        """Request headers go out as latin-1: the kept ``€`` goes out as the UTF-8 bytes the server sent."""
         from docsgpt.parser.remote.page_content import conditional_headers
 
-        assert conditional_headers({"http_etag": '"v1-€"'}) is None
         headers = conditional_headers({"http_etag": '"v1-€"', "http_last_modified": "Tue, 05 Mar 2024 10:00:00 GMT"})
-        assert "If-None-Match" not in headers
+        assert headers["If-None-Match"].encode("latin-1") == '"v1-€"'.encode("utf-8")
         assert headers["If-Modified-Since"] == "Tue, 05 Mar 2024 10:00:00 GMT"
         for value in headers.values():
             value.encode("latin-1")
+        # An ASCII one goes out as it is.
+        assert conditional_headers({"http_etag": 'W/"abc123"'})["If-None-Match"] == 'W/"abc123"'
 
     def test_an_author_given_as_an_address_is_no_name_and_a_non_web_canonical_is_dropped(self):
         head = (

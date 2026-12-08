@@ -146,13 +146,12 @@ def _header_text(value: str) -> str:
         return value
 
 
-def _sendable(value: str) -> bool:
-    """Whether a header value can go back in a request: ``http.client`` sends header values as latin-1."""
-    try:
-        value.encode("latin-1")
-    except UnicodeEncodeError:
-        return False
-    return True
+def _wire_text(value: str) -> str:
+    """A header value as ``http.client`` sends it (latin-1) for the UTF-8 bytes it was received as.
+
+    The inverse of :func:`_header_text`: a validator goes back as the bytes the server sent.
+    """
+    return value.encode("utf-8").decode("latin-1")
 
 
 #: ``304 Not Modified``: a conditional request's answer that the page is the one the validators name.
@@ -175,9 +174,8 @@ def conditional_headers(validators: Any) -> Optional[Dict[str, str]]:
     for name, value in (
         ("If-None-Match", validators.get("http_etag")), ("If-Modified-Since", validators.get("http_last_modified")),
     ):
-        # One that cannot be sent (kept before such were left out) is left out: the page is fetched whole.
-        if isinstance(value, str) and value.strip() and _sendable(_header_text(value)):
-            headers[name] = _header_text(value)
+        if isinstance(value, str) and value.strip():
+            headers[name] = _wire_text(_header_text(value))
     return {**PAGE_HEADERS, **headers} if headers else None
 
 
@@ -1268,8 +1266,8 @@ def _page_facts(
     )
     for key, name in (("http_etag", "ETag"), ("http_last_modified", "Last-Modified")):
         value = header(name)
-        # Only one a conditional request can send back (``conditional_headers``).
-        if value and _sendable(value):
+        # A conditional request sends it back as the bytes it came as (``conditional_headers``).
+        if value:
             facts[key] = value
     return facts
 
