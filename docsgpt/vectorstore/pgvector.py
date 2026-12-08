@@ -385,19 +385,6 @@ class PGVectorStore(BaseVectorStore):
             # Exact search is correct and fast well past the sizes most
             # deployments ever reach. Add an index deliberately, sized to real
             # data, once a corpus is large enough to need one.
-            # Create index for source_id filtering
-            source_index_query = f"""
-            CREATE INDEX IF NOT EXISTS {table_name}_source_id_idx
-            ON {table_name} (source_id);
-            """
-            cursor.execute(source_index_query)
-
-            # Functional GIN index backing keyword_search full-text queries.
-            fts_index_query = f"""
-            CREATE INDEX IF NOT EXISTS {table_name}_text_fts_idx
-            ON {table_name} USING gin(to_tsvector('english', {text_column}));
-            """
-            cursor.execute(fts_index_query)
 
             # The word-rarity index beside the vectors (``docsgpt.vectorstore.lexical``):
             # one row per chunk, written with it and deleted with it. Created
@@ -414,19 +401,40 @@ class PGVectorStore(BaseVectorStore):
                 version SMALLINT NOT NULL
             );
             """)
-            cursor.execute(f"CREATE INDEX IF NOT EXISTS {lexical}_terms_idx ON {lexical} USING gin(terms);")
-            # A document key can be a long path or URL, so its hash is indexed, as the catalog does.
+
+            indexes = {
+                # source_id filtering.
+                f"{table_name}_source_id_idx": f"CREATE INDEX IF NOT EXISTS {table_name}_source_id_idx "
+                f"ON {table_name} (source_id);",
+                # Functional GIN index backing keyword_search full-text queries.
+                f"{table_name}_text_fts_idx": f"CREATE INDEX IF NOT EXISTS {table_name}_text_fts_idx "
+                f"ON {table_name} USING gin(to_tsvector('english', {text_column}));",
+                f"{lexical}_terms_idx": f"CREATE INDEX IF NOT EXISTS {lexical}_terms_idx ON {lexical} USING gin(terms);",
+                # A document key can be a long path or URL, so its hash is indexed, as the catalog does.
+                f"{lexical}_source_doc_idx": f"CREATE INDEX IF NOT EXISTS {lexical}_source_doc_idx "
+                f"ON {lexical} (source_id, md5(doc_key));",
+            }
+            # Only the missing ones: ``CREATE INDEX IF NOT EXISTS`` takes its table's
+            # SHARE lock before it looks for the index, so on an existing schema it
+            # would wait out a concurrent build (``ensure_document_key_index``), and
+            # hold every chunk write queued behind it meanwhile.
             cursor.execute(
-                f"CREATE INDEX IF NOT EXISTS {lexical}_source_doc_idx ON {lexical} (source_id, md5(doc_key));"
+                "SELECT name FROM unnest(%s::text[]) AS name WHERE to_regclass(name) IS NULL;",
+                ([*indexes, document_key_index_name(table_name)],),
             )
+            missing = {row[0] for row in cursor.fetchall()}
+            for name, statement in indexes.items():
+                if name in missing:
+                    cursor.execute(statement)
             # The index that reads a document's chunks by key. Built here only on an empty
             # table, where it is instant: on a filled one a plain build would hold chunk
             # writes for its whole length, so ``ensure_document_key_index`` builds it
             # concurrently from the ``index-lexical`` sweep or ``docsgpt lexical-index``.
-            cursor.execute(f"SELECT NOT EXISTS (SELECT 1 FROM {table_name});")  # nosec B608
-            row = cursor.fetchone()
-            if row and row[0] is True:
-                cursor.execute(document_key_index_sql(table_name, metadata_column))
+            if document_key_index_name(table_name) in missing:
+                cursor.execute(f"SELECT NOT EXISTS (SELECT 1 FROM {table_name});")  # nosec B608
+                row = cursor.fetchone()
+                if row and row[0] is True:
+                    cursor.execute(document_key_index_sql(table_name, metadata_column))
         finally:
             cursor.close()
 

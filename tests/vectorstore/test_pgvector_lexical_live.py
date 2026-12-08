@@ -342,3 +342,16 @@ def test_the_document_key_index_is_built_concurrently_and_reads_the_same_rows(st
         plan = "\n".join(row[0] for row in cursor.fetchall())
     postgresql.rollback()
     assert index in plan
+
+
+def test_schema_setup_does_not_wait_for_a_concurrent_index_build(store, live_dsn):  # noqa: F811
+    import psycopg
+
+    store().add_texts(["one"], [{"doc_id": "d"}])
+    with psycopg.connect(live_dsn) as holder, psycopg.connect(live_dsn) as conn:
+        # The lock CREATE INDEX CONCURRENTLY holds on the table for its whole build.
+        holder.execute("LOCK TABLE documents IN SHARE UPDATE EXCLUSIVE MODE")
+        conn.execute("SET lock_timeout = '2s'")
+        PGVectorStore.create_schema(conn, dimension=8)
+        conn.commit()
+        holder.rollback()

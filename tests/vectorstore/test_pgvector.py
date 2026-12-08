@@ -204,6 +204,7 @@ class TestPGVectorStoreKeywordSearch:
 
     def test_ensure_table_exists_creates_fts_index(self):
         store, mock_conn, mock_cursor, _ = _make_store()
+        mock_cursor.fetchall.return_value = [("documents_text_fts_idx",)]  # missing, so created
         store._ensure_table_exists()
 
         executed = " ".join(

@@ -180,6 +180,13 @@ class TestCreateSchema:
 
         conn, cursor = MagicMock(), MagicMock()
         conn.cursor.return_value = cursor
+        # A new install: every index is missing, the table is not empty (a mock).
+        cursor.fetchall.return_value = [
+            (name,) for name in (
+                "documents_source_id_idx", "documents_text_fts_idx", "documents_lexical_terms_idx",
+                "documents_lexical_source_doc_idx", "documents_source_doc_key_idx",
+            )
+        ]
 
         PGVectorStore.create_schema(conn, dimension=8)
 
@@ -195,8 +202,8 @@ class TestCreateSchema:
         assert "documents_lexical_terms_idx" in statements
         assert "documents_lexical_source_doc_idx" in statements
         # The document-key index only on an empty table, which a mocked one isn't.
-        assert "documents_source_doc_key_idx" not in statements
-        assert cursor.execute.call_count == 8
+        assert "CREATE INDEX IF NOT EXISTS documents_source_doc_key_idx" not in statements
+        assert cursor.execute.call_count == 9
         conn.commit.assert_not_called()
 
     def test_ensure_table_exists_locks_then_commits(self):

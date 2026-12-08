@@ -280,13 +280,31 @@ class TestDocumentKeyIndex:
 
         conn, cursor = MagicMock(), MagicMock()
         conn.cursor.return_value = cursor
+        cursor.fetchall.return_value = [("documents_source_doc_key_idx",)]
         cursor.fetchone.return_value = (empty,)
         PGVectorStore.create_schema(conn, dimension=8)
         statements = [call.args[0] for call in cursor.execute.call_args_list]
         assert "SELECT NOT EXISTS (SELECT 1 FROM documents);" in statements
-        built = [sql for sql in statements if "documents_source_doc_key_idx" in sql]
+        built = [sql for sql in statements if sql.startswith("CREATE INDEX")]
         assert built == ([pgvector_module.document_key_index_sql("documents", "metadata")] if empty else [])
         conn.commit.assert_not_called()
+
+    def test_create_schema_runs_no_index_ddl_on_an_existing_schema(self):
+        """``CREATE INDEX IF NOT EXISTS`` locks its table first, so it would wait out a concurrent build."""
+        from docsgpt.vectorstore.pgvector import PGVectorStore
+
+        conn, cursor = MagicMock(), MagicMock()
+        conn.cursor.return_value = cursor
+        cursor.fetchall.return_value = []
+        PGVectorStore.create_schema(conn, dimension=8)
+        statements = [call.args[0] for call in cursor.execute.call_args_list]
+        assert not any("CREATE INDEX" in sql for sql in statements)
+        assert "SELECT NOT EXISTS (SELECT 1 FROM documents);" not in statements
+        (lookup,) = [call for call in cursor.execute.call_args_list if "to_regclass" in call.args[0]]
+        assert lookup.args[1] == ([
+            "documents_source_id_idx", "documents_text_fts_idx", "documents_lexical_terms_idx",
+            "documents_lexical_source_doc_idx", "documents_source_doc_key_idx",
+        ],)
 
 
 def _build(fetches, fail_on=None):
