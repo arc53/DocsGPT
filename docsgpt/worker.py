@@ -10861,17 +10861,20 @@ def _record_index_totals(store: Any, source_id: str, user: str) -> None:
         logging.warning("Could not store the chunk totals of source %s", source_id, exc_info=True)
 
 
-def _delete_change_chunks(store: Any, change: Dict[str, Any], which: str) -> None:
+def _delete_change_chunks(store: Any, change: Dict[str, Any], which: str) -> bool:
     """Delete a page change's old or new chunks, logging rather than raising.
 
     Args:
         store: The source's vector store.
         change: A ``_replace_web_page`` result.
         which: ``"old_ids"`` or ``"new_ids"``.
+
+    Returns:
+        False when some of them may still be stored.
     """
     ids = change[which]
     if not ids:
-        return
+        return True
     urls = [change["leaf"]["url"]] + [
         u for u in (change.get("old_url"), *change.get("requested_urls", ()), *change.get("stale_urls", ())) if u
     ]
@@ -10882,9 +10885,11 @@ def _delete_change_chunks(store: Any, change: Dict[str, Any], which: str) -> Non
             "Could not delete the %s chunks of %s; they stay stored: %s",
             "previous" if which == "old_ids" else "new", change["leaf"]["url"], ids, exc_info=True,
         )
+        return False
+    return True
 
 
-def _take_stale_copies(store: Any, change: Dict[str, Any], added: set) -> None:
+def _take_stale_copies(store: Any, change: Dict[str, Any], added: set) -> bool:
     """Add to a page change's ``old_ids`` the chunks of the tree entries it removed, in place.
 
     An entry for the same page under an address variant (``/b`` for a page
@@ -10896,18 +10901,50 @@ def _take_stale_copies(store: Any, change: Dict[str, Any], added: set) -> None:
         store: The source's vector store.
         change: A ``_replace_web_page`` result, with its ``stale_urls`` (``_apply_page_changes``).
         added: The ids of every chunk the run stored, which never go.
+
+    Returns:
+        False when the listing failed, so those chunks may stay stored.
     """
     urls = [url for url in change.get("stale_urls", ()) if url]
     if not urls:
-        return
+        return True
     try:
         found = store.chunk_ids_by_source_paths(urls)
     except Exception:  # noqa: BLE001 - the tree is settled; those chunks stay stored
         logging.error("Could not list the chunks of %s's previous entries: %s", change["leaf"]["url"], urls,
                       exc_info=True)
-        return
+        return False
     stale = [chunk_id for chunk_id in found if str(chunk_id) not in added]
     change["old_ids"] = list(dict.fromkeys([*change["old_ids"], *stale]))
+    return True
+
+
+def _mark_pages_pending(source_id: str, user: str, records: Dict[str, Optional[Dict[str, Any]]]) -> None:
+    """Store the records of pages whose previous copy may still be stored as pending, best effort.
+
+    The tree and the manifest already name the new copy; a pending record
+    (no text hash) makes the next sync fetch the page whole and replace every
+    chunk at its path, the old copy's included, rather than keep it by its hash.
+
+    Args:
+        source_id: The source.
+        user: Its owner.
+        records: ``{path: the record the page change stored}``.
+    """
+    try:
+        with db_session() as conn:
+            repo = SourcesRepository(conn)
+            if repo.get_for_update(source_id, user) is None:
+                return
+            manifest = _manifest_with_pages(
+                repo.get_remote_files(source_id),
+                {path: incremental.pending_content_record(record) for path, record in records.items()},
+            )
+            if manifest is not None:
+                repo.update(source_id, user, {"remote_files": manifest})
+    except Exception:  # noqa: BLE001 - the change stands; the old copy stays until the page next changes
+        logging.error("Could not mark pages of source %s for the next sync: %s", source_id, list(records),
+                      exc_info=True)
 
 
 def _manifest_with_pages(raw: Any, records: Dict[str, Optional[Dict[str, Any]]]) -> Optional[Dict[str, Any]]:
@@ -10977,7 +11014,8 @@ def _save_page_changes(
     chunks, so no page is ever without content and no chunk is left that no
     tree entry lists. A failed tree write deletes the new chunks and raises,
     leaving every page its old copy; a failed delete of an old copy leaves it
-    beside the new one under the same address (logged).
+    beside the new one under the same address (logged), and the page's
+    manifest record pending, so the next sync redoes the page.
 
     The row is re-read under a row lock, so a change made while the pages
     were fetched is kept. A replaced page that has left the tree meanwhile
@@ -11027,16 +11065,22 @@ def _save_page_changes(
             _delete_change_chunks(store, change, "new_ids")
         raise
     added = {str(chunk_id) for change in changes for chunk_id in change["new_ids"]}
+    # The kept pages whose old copy may still be stored beside the new one.
+    undeleted: Dict[str, Optional[Dict[str, Any]]] = {}
     for change in changes:
         if gone:
             _delete_change_chunks(store, change, "new_ids")
             continue
-        _take_stale_copies(store, change, added)
-        _delete_change_chunks(store, change, "old_ids")
+        listed = _take_stale_copies(store, change, added)
+        deleted = _delete_change_chunks(store, change, "old_ids")
+        if change in kept and not (listed and deleted):
+            undeleted[change["path"]] = change.get("record")
         if change not in kept:
             _delete_change_chunks(store, change, "new_ids")
     if gone:
         raise ValueError("The source was deleted or became a wiki while its pages were fetched; nothing was changed")
+    if undeleted:
+        _mark_pages_pending(source_id, user, undeleted)
     # A page left out lost both copies' chunks: no row stays at its path
     # either, nor at the path of an entry the tree dropped for a page.
     _write_page_documents(

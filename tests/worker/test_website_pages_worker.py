@@ -7,6 +7,7 @@ import pytest
 from docsgpt import worker
 from docsgpt.api.user import tasks
 from docsgpt.core.settings import settings
+from docsgpt.parser import incremental
 from docsgpt.parser.remote import web_loader
 from docsgpt.parser.remote.page_content import document_key
 from docsgpt.parser.remote.remote_documents import remote_identity
@@ -713,6 +714,42 @@ class TestADeleteThatFailsQuietly:
         assert store.texts_for("https://docs.x.io/guide/b") == ["B one"]
         assert "b.md" in _tree(pg_conn, two_pages)["guide"]
         assert pipeline["events"][-1][0] == "source.ingest.failed"
+
+    def test_a_refresh_whose_old_copy_stays_stores_the_pages_record_as_pending(
+        self, pg_conn, patch_worker_db, task_self, source, pipeline, monkeypatch,
+    ):
+        # The tree lists the new copy, but the old one is still searchable
+        # beside it: the next sync must redo the page, not keep it by its hash.
+        store = SwallowingStore()
+        store.seed("old A", "https://docs.x.io/a", "a.md")
+        store.fail_ids = set(store.chunks)
+        self._use(monkeypatch, store)
+        record = {"text_sha": "old-text", "meta_sha": "old-meta", "tokens": 40}
+        SourcesRepository(pg_conn).update(
+            str(source["id"]), USER, {"remote_files": incremental.build_manifest("content", "k", {"a.md": record})},
+        )
+        pipeline["pages"]["https://docs.x.io/a"] = "New A"
+
+        run(task_self, source, "refresh", file_path="a.md", url="https://docs.x.io/a")
+
+        assert sorted(store.texts_for("https://docs.x.io/a")) == ["New A", "old A"]
+        stored = SourcesRepository(pg_conn).get_remote_files(str(source["id"]))["files"]["a.md"]
+        assert stored["text_sha"] is None
+        assert stored["tokens"] == _tree(pg_conn, source)["a.md"]["token_count"]
+
+    def test_a_refresh_whose_old_copy_goes_stores_the_new_copys_record(
+        self, pg_conn, patch_worker_db, task_self, source, pipeline,
+    ):
+        record = {"text_sha": "old-text", "meta_sha": "old-meta", "tokens": 40}
+        SourcesRepository(pg_conn).update(
+            str(source["id"]), USER, {"remote_files": incremental.build_manifest("content", "k", {"a.md": record})},
+        )
+        pipeline["pages"]["https://docs.x.io/a"] = "New A"
+
+        run(task_self, source, "refresh", file_path="a.md", url="https://docs.x.io/a")
+
+        stored = SourcesRepository(pg_conn).get_remote_files(str(source["id"]))["files"]["a.md"]
+        assert stored["text_sha"] not in (None, "old-text")
 
     def test_ids_already_gone_are_not_a_failure(self, pg_conn, patch_worker_db, task_self, two_pages, pipeline):
         # FAISS and pgvector skip an id that isn't there; one deleted meanwhile is as good as deleted.
