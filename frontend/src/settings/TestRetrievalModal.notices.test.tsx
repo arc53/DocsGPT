@@ -356,9 +356,18 @@ describe('TestRetrievalModal notices', () => {
     typeQuery('insurance');
     expect(pick('modes.off').getAttribute('data-state')).toBe('on');
     // A SettingRow inside Advanced settings, not a loose row by the query.
-    expect(
-      pick('modes.off').closest('[data-slot="collapsible"]'),
-    ).not.toBeNull();
+    const advanced = pick('modes.off').closest<HTMLElement>(
+      '[data-slot="collapsible"]',
+    )!;
+    expect(advanced).not.toBeNull();
+    // Closed, the disclosure is inert (which jsdom ignores): open it first,
+    // as a person would, before picking in it.
+    const trigger = document.body.querySelector<HTMLButtonElement>(
+      `[aria-controls="${advanced.id}"]`,
+    )!;
+    await act(async () => trigger.click());
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(advanced.hasAttribute('inert')).toBe(false);
     await act(async () => pick('presets.strict').click());
     expect(testSourceRetrieval).toHaveBeenCalledTimes(1);
     expect(testSourceRetrieval.mock.calls[0][1].retrieval.reranker).toEqual({
