@@ -1023,6 +1023,36 @@ describe('Upload source-type tiles', () => {
     });
   });
 
+  const openRetrieval = () =>
+    act(async () =>
+      Array.from(document.body.querySelectorAll('button'))
+        .find(
+          (b) => b.textContent === 'settings.sources.retrievalOptions.title',
+        )!
+        .click(),
+    );
+  const linksSwitch = () =>
+    document.body.querySelector<HTMLButtonElement>('#retrieval-show-links');
+
+  it('offers the file-link switch for a website, on, and sends it', async () => {
+    const sent = stubXhr();
+    await openType('website');
+    await openRetrieval();
+    expect(linksSwitch()!.getAttribute('aria-checked')).toBe('true');
+    await act(async () => linksSwitch()!.click());
+    await typeInto(nameInput(), 'Docs site');
+    await typeInto(urlInput(), 'https://docs.example.com');
+    await act(async () => trainButton().click());
+    const config = JSON.parse(String(sent[0].body.get('config')));
+    expect(config.retrieval.show_links).toBe(false);
+  });
+
+  it('offers no file-link switch for uploaded files', async () => {
+    await openType('local_file');
+    await openRetrieval();
+    expect(linksSwitch()).toBeNull();
+  });
+
   it('leaves the disabled Train button on the default variant', async () => {
     await openType('website');
     const train = trainButton();

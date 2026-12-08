@@ -367,14 +367,27 @@ export function availableRetrievers(
   return options;
 }
 
-// Synced services whose files have a web link the ingest stores.
+// Source types (a connector source's provider) whose chunks carry a web
+// link: the page's address, the repository file, the post or the issue, or
+// the file in the synced service. A bucket's key, an uploaded file and a wiki
+// page have none.
 const LINKED_FILE_PROVIDERS = new Set([
+  'website',
+  'url',
+  'crawler',
+  'sitemap',
+  'github',
+  'reddit',
+  'linear',
   'google_drive',
   'share_point',
   'confluence',
 ]);
 
-/** True when a source synced from `provider` stores each file's web link. */
+/**
+ * True when a source of this type, or synced from this provider, stores each
+ * document's web link.
+ */
 export function sourceHasFileLinks(provider?: string | null): boolean {
   return !!provider && LINKED_FILE_PROVIDERS.has(provider);
 }
@@ -614,8 +627,8 @@ type RetrievalOptionsProps = {
   // type picker, which unmounts the panel). `default` shows every group,
   // tagged.
   variant?: 'default' | 'create';
-  // Shows the file-link switch: the source is synced from a service whose
-  // files have web links (see `sourceHasFileLinks`).
+  // Shows the file-link switch: the source's documents have web links (see
+  // `sourceHasFileLinks`).
   linksAvailable?: boolean;
   // Shows the "Read scanned pages and images" switch: what OCR is on this
   // deployment (see `SourceOcrMode`), for a source that reads files.

@@ -5036,7 +5036,7 @@
             "hybrid": "Hybrid"
           },
           "showLinks": "Auf die Originaldateien verlinken",
-          "showLinksHint": "Quellenangaben und der Agent erhalten den Link jeder Datei in dem Dienst, aus dem sie synchronisiert wurde. Zum Öffnen braucht man dort weiterhin Zugriff auf die Datei.",
+          "showLinksHint": "Quellenangaben und der Agent erhalten den Originallink jedes Dokuments: die Webseite, die Datei im Repository, das Issue oder die Datei in dem Dienst, aus dem sie synchronisiert wurde. Zum Öffnen braucht man dort womöglich weiterhin Zugriff.",
           "similarityThreshold": "Ähnlichkeitsschwelle",
           "similarityThresholdHint": "Verwirft Chunks, deren Ähnlichkeitswert vom Retriever unter diesem Wert (0–1) liegt. Gefiltert wird nach dem Wert des Retrievers, nicht nach dem Relevanzmodell.",
           "similarityThresholdMaybeIgnored": "Hier gilt er nur, wo die Werte Kosinus-Ähnlichkeiten sind, und wirkt daher vielleicht gar nicht. Leere das Feld, um ihn zu entfernen.",

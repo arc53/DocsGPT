@@ -249,6 +249,27 @@ describe('SourceConfigModal: read scanned pages and images', () => {
     expect(ocrSwitch() !== null).toBe(offered);
   });
 
+  // A source that never set it shows links (the server's default), so the
+  // switch reads on for a type newly offered it.
+  it.each<[string, Partial<Doc>, boolean]>([
+    ['a Website source', { type: 'website' }, true],
+    ['an older website', { type: 'crawler' }, true],
+    ['a repository', { type: 'github' }, true],
+    ['Reddit posts', { type: 'reddit' }, true],
+    ['Linear issues', { type: 'linear' }, true],
+    ['a drive', { type: 'connector:file', provider: 'google_drive' }, true],
+    ['a bucket', { type: 's3' }, false],
+    ['an upload', { type: 'local' }, false],
+  ])(
+    '%s: the file-link switch is offered, or not',
+    async (_, fields, offered) => {
+      await render(doc(fields));
+      const links = document.body.querySelector('#retrieval-show-links');
+      expect(links !== null).toBe(offered);
+      if (links) expect(links.getAttribute('aria-checked')).toBe('true');
+    },
+  );
+
   it('turns it off for the source, with no re-ingest asked for', async () => {
     updateSourceConfig.mockResolvedValue({
       ok: true,

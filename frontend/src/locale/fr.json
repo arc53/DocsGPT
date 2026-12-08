@@ -5237,7 +5237,7 @@
             "hybrid": "Hybride"
           },
           "showLinks": "Lier aux fichiers d'origine",
-          "showLinksHint": "Les citations et l'agent reçoivent le lien de chaque fichier dans le service d'où il a été synchronisé. L'ouvrir nécessite toujours un accès au fichier dans ce service.",
+          "showLinksHint": "Les citations et l’agent reçoivent le lien d’origine de chaque document : la page web, le fichier du dépôt, le ticket, ou le fichier dans le service d’où il a été synchronisé. Ouvrir un lien peut toujours nécessiter un accès à ce service.",
           "similarityThreshold": "Seuil de similarité",
           "similarityThresholdHint": "Écarte les fragments dont le score de similarité du moteur de récupération est inférieur à cette valeur (0–1). Le filtre porte sur le score du moteur de récupération, pas sur le modèle de pertinence.",
           "similarityThresholdMaybeIgnored": "Ici, il ne s’applique que là où les scores sont des similarités cosinus, il peut donc rester sans effet. Videz le champ pour le retirer.",

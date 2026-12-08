@@ -633,7 +633,9 @@ export default function SourceConfigModal({
               storeCapabilities={storeCapabilities}
               availableModels={availableModels}
               decision={decision}
-              linksAvailable={sourceHasFileLinks(document?.provider)}
+              linksAvailable={sourceHasFileLinks(
+                document?.provider || document?.type,
+              )}
               sourceOcr={sourceReadsFiles(document?.type) ? sourceOcr : 'off'}
             />
             {willRequireReingest && !isReadOnly && (

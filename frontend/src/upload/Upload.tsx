@@ -76,6 +76,7 @@ import {
 import RetrievalOptions, {
   isPrescreenConfigValid,
   optionsToConfig,
+  sourceHasFileLinks,
 } from '../settings/components/RetrievalOptions';
 import useNewSourceOptions from '../settings/components/useNewSourceOptions';
 import useRetrievalAvailability from '../settings/components/useRetrievalAvailability';
@@ -1375,6 +1376,7 @@ function Upload({
                     availableModels={availableModels}
                     decision={decision}
                     variant="create"
+                    linksAvailable={sourceHasFileLinks(ingestor.type)}
                     // Uploaded files may be scans; a website or a repo is not.
                     sourceOcr={
                       ingestor.type === 'local_file' ? sourceOcr : 'off'
