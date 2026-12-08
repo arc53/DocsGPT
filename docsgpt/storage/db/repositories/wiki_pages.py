@@ -988,25 +988,28 @@ class WikiPageRevisionsRepository:
         Raises:
             WikiDeletedCursorGone: ``after`` names no revision this wiki holds (pruned since, or never its own).
         """
-        if after is not None and not (
-            looks_like_uuid(after)
-            and self._conn.execute(
+        # The cursor's place in the order is read once, with the check, and
+        # bound into the listing: a prune between the two statements (each
+        # with its own snapshot) then cannot turn the comparison into NULL
+        # and end the list early.
+        position = None
+        if after is not None:
+            position = looks_like_uuid(after) and self._conn.execute(
                 text(
-                    "SELECT 1 FROM wiki_page_revisions "
+                    "SELECT created_at, version, id FROM wiki_page_revisions "
                     "WHERE id = CAST(:after AS uuid) AND source_id = CAST(:source_id AS uuid)"
                 ),
                 {"after": str(after), "source_id": source_id},
             ).first()
-        ):
-            raise WikiDeletedCursorGone(after)
+            if not position:
+                raise WikiDeletedCursorGone(after)
         cursor = (
             """
                 AND (r.created_at, r.version, r.id) < (
-                    SELECT c.created_at, c.version, c.id FROM wiki_page_revisions c
-                    WHERE c.id = CAST(:after AS uuid) AND c.source_id = CAST(:source_id AS uuid)
+                    CAST(:after_created_at AS timestamptz), CAST(:after_version AS integer), CAST(:after_id AS uuid)
                 )
             """
-            if after is not None
+            if position
             else ""
         )
         rows = self._conn.execute(
@@ -1027,7 +1030,8 @@ class WikiPageRevisionsRepository:
             ),
             {
                 "source_id": source_id, "limit": int(limit), "offset": max(0, int(offset)),
-                **({"after": str(after)} if after is not None else {}),
+                **({"after_created_at": position[0], "after_version": position[1], "after_id": str(position[2])}
+                   if position else {}),
             },
         ).fetchall()
         return [row_to_dict(row) for row in rows]

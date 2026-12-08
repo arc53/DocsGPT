@@ -216,6 +216,62 @@ class TestTombstones:
         with pytest.raises(WikiDeletedCursorGone):
             revisions.list_deleted(sid, limit=1, after=cursor["id"])
 
+    def test_the_deleted_pages_list_pages_one_at_a_time_through_tombstones_made_at_one_instant(self, pg_conn):
+        """Three tombstones share ``created_at`` (one transaction) and ``version``, so the id alone orders them;
+        two others are older, one of them a version further on."""
+        repo = WikiPagesRepository(pg_conn)
+        revisions = WikiPageRevisionsRepository(pg_conn)
+        sid = _source(pg_conn)
+        for n in range(5):
+            repo.upsert(sid, f"/p{n}.md", str(n), edit=HUMAN)
+            if n == 0:
+                repo.upsert(sid, "/p0.md", "0 again", edit=HUMAN)
+            repo.delete_by_path(sid, f"/p{n}.md", edit=HUMAN)
+        pg_conn.execute(text(
+            "UPDATE wiki_page_revisions SET created_at = created_at - CASE path WHEN '/p0.md' THEN interval '10 min' "
+            "ELSE interval '5 min' END WHERE source_id = CAST(:sid AS uuid) AND path IN ('/p0.md', '/p1.md')"
+        ), {"sid": sid})
+        everything = revisions.list_deleted(sid)
+        assert [r["path"] for r in everything[3:]] == ["/p1.md", "/p0.md"]
+        assert len({(r["created_at"], r["version"]) for r in everything[:3]}) == 1
+        paged = revisions.list_deleted(sid, limit=1)
+        while True:
+            more = revisions.list_deleted(sid, limit=1, after=paged[-1]["id"])
+            if not more:
+                break
+            paged += more
+        assert [r["id"] for r in paged] == [r["id"] for r in everything]
+        assert len(everything) == 5
+
+    def test_a_cursor_pruned_after_it_is_checked_still_lists_the_tombstones_after_it(self, pg_conn):
+        """The cursor is read once: a prune committed between the check and the listing does not empty the list."""
+        repo = WikiPagesRepository(pg_conn)
+        revisions = WikiPageRevisionsRepository(pg_conn)
+        sid = _source(pg_conn)
+        for n in range(3):
+            repo.upsert(sid, f"/p{n}.md", str(n), edit=HUMAN)
+            repo.delete_by_path(sid, f"/p{n}.md", edit=HUMAN)
+        everything = revisions.list_deleted(sid)
+        cursor = everything[0]
+
+        class _PrunedAfterTheFirstStatement:
+            def __init__(self, conn):
+                self._conn, self._statements = conn, 0
+
+            def execute(self, *args, **kwargs):
+                result = self._conn.execute(*args, **kwargs)
+                self._statements += 1
+                if self._statements == 1:
+                    self._conn.execute(
+                        text("DELETE FROM wiki_page_revisions WHERE id = CAST(:id AS uuid)"), {"id": cursor["id"]},
+                    )
+                return result
+
+        revisions._conn = _PrunedAfterTheFirstStatement(pg_conn)
+        rest = revisions.list_deleted(sid, limit=10, after=cursor["id"])
+
+        assert [r["id"] for r in rest] == [r["id"] for r in everything[1:]]
+
     def test_a_cursor_of_another_wiki_or_no_revision_is_an_error(self, pg_conn):
         repo = WikiPagesRepository(pg_conn)
         revisions = WikiPageRevisionsRepository(pg_conn)
