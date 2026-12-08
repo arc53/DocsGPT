@@ -143,6 +143,40 @@ _TOOL_SPAN_STATUS = {
 }
 
 
+#: Tools whose calls count against the turn's search limit (``INTERNAL_SEARCH_MAX_CALLS``).
+SEARCH_TOOLS = frozenset({"internal_search"})
+#: The result of a search call made past the turn's search limit (not run).
+SEARCH_LIMIT_RESULT = "This search was not run: the search limit for this turn was reached."
+
+
+def take_search_call(executor: Any) -> bool:
+    """Count one search call against the turn's search limit, or refuse it.
+
+    The model's own calls and the calls of its tool scripts share the one
+    count on the executor (``search_calls``); ``search_call_limit`` is the
+    limit in force (0 or unset for none), set when the turn's tool loop starts.
+
+    Args:
+        executor: The turn's tool executor.
+
+    Returns:
+        True when the call may run (and was counted), False when the limit was
+        already reached; ``search_limit_hit`` is then set, and the turn's next
+        model call has no tools.
+    """
+    if executor is None:
+        return True
+    limit = getattr(executor, "search_call_limit", 0)
+    used = getattr(executor, "search_calls", 0)
+    limit = limit if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0 else 0
+    used = used if isinstance(used, int) and not isinstance(used, bool) and used > 0 else 0
+    if limit and used >= limit:
+        executor.search_limit_hit = True
+        return False
+    executor.search_calls = used + 1
+    return True
+
+
 def trace_unexecuted_tool_call(call: Any, data: Dict[str, Any], **attributes: Any) -> None:
     """Record a tool call that this process did not execute.
 
@@ -862,6 +896,11 @@ class ToolExecutor:
         self._held_structured: Optional[Dict[str, Any]] = None
         # Tool calls this turn's scripts (``run_tool_script``) made, against TOOL_SCRIPT_MAX_CALLS_PER_TURN.
         self.script_calls = 0
+        # Search calls this turn ran, the model's and its scripts' (``take_search_call``),
+        # the limit the tool loop set, and whether a call was refused past it.
+        self.search_calls = 0
+        self.search_call_limit = 0
+        self.search_limit_hit = False
         # The actions the last script called, kept on its call's entry so the next turn still lists them.
         self.last_script_actions: Optional[List[str]] = None
         # The turn's LLM-visible actions, sent and held back for ``search_tools``

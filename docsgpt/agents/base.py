@@ -2936,8 +2936,10 @@ class BaseAgent(ABC):
             keeps out of every tool), ``last_compression_at``,
             ``backup_models``, ``decisions`` (None when nothing was
             recorded), ``context_window_limit``, ``questions`` (whether the
-            turn offers questions) and ``questions_asked``;
-            all JSON-safe.
+            turn offers questions), ``questions_asked``, ``script_calls``,
+            ``search_calls``, ``tool_script`` and ``loop_limits`` (the agent's
+            own ``max_tool_rounds``, ``turn_deadline_seconds`` and
+            ``max_search_calls``, None when it sets none); all JSON-safe.
         """
         current = [_attachment_id(a) for a in (self.attachments or []) if isinstance(a, dict)]
         earlier = [
@@ -2980,6 +2982,15 @@ class BaseAgent(ABC):
             "questions_asked": getattr(executor, "questions_asked", False) is True,
             # Tool calls the turn's scripts made: the per-turn allowance spans its pauses.
             "script_calls": _int_or_none(getattr(executor, "script_calls", None)) or 0,
+            # Search calls the turn ran: the per-turn search limit spans its pauses too.
+            "search_calls": _int_or_none(getattr(executor, "search_calls", None)) or 0,
+            # The agent's own loop limits: the resume has no stored config to read them from.
+            "loop_limits": {
+                key: getattr(self, key, None)
+                for key in ("max_tool_rounds", "turn_deadline_seconds", "max_search_calls")
+                if isinstance(getattr(self, key, None), int)
+            }
+            or None,
             # The agent's own ``tool_script`` choice: the resume has no stored config to read it from.
             "tool_script": (
                 script_config.model_dump(mode="json") if isinstance(script_config, ToolScriptConfig) else None

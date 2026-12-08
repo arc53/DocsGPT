@@ -8,7 +8,12 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, Generator, Iterable, List, Optional, Union
 
 from docsgpt.core.run_budget import is_budget_exhausted
-from docsgpt.agents.tool_executor import trace_unexecuted_tool_call
+from docsgpt.agents.tool_executor import (
+    SEARCH_LIMIT_RESULT,
+    SEARCH_TOOLS,
+    take_search_call,
+    trace_unexecuted_tool_call,
+)
 from docsgpt.agents.tools import ask_user
 from docsgpt.error import bounded_error_text
 from docsgpt.logging import build_stack_data
@@ -56,7 +61,7 @@ _SEARCH_LIMIT_NOTE = (
     "The answer follows from the results above."
 )
 # The result of a search call made past the turn's search limit (not run).
-_SEARCH_LIMIT_RESULT = "This search was not run: the search limit for this turn was reached."
+_SEARCH_LIMIT_RESULT = SEARCH_LIMIT_RESULT
 # A tool call answered from an earlier identical call of the turn.
 _DUPLICATE_CALL_NOTE = "This call repeats an earlier call in this turn with the same arguments; its result was:"
 # What a tool result the provider's content filter refused is replaced with.
@@ -81,7 +86,7 @@ _TRAILING_NOTES = frozenset(
 # Stateful tools (memory, todo, notes, check_job, code execution) stay out.
 _STABLE_RESULT_TOOLS = frozenset({"internal_search"})
 # Tools whose calls count against the turn's search limit (``_max_search_calls``).
-_SEARCH_TOOLS = frozenset({"internal_search"})
+_SEARCH_TOOLS = SEARCH_TOOLS
 
 
 def _now() -> float:
@@ -166,6 +171,26 @@ def _is_content_refusal(exc: BaseException) -> bool:
             return True
         current = current.__cause__ or current.__context__
     return False
+
+
+# Starts of a search result that reports a failure in its text (``internal_search``):
+# kept out of the repeated-call cache, so a later identical call runs again.
+_FAILED_RESULT_PREFIXES = (
+    "Search failed:",
+    "Reading failed:",
+    "Listing failed:",
+    "The search did not finish",
+)
+# The same, anywhere in the text: a search where only some sources answered.
+_FAILED_RESULT_MARKERS = ("not every source could be searched",)
+
+
+def _is_failed_result(result: Any) -> bool:
+    """Whether a tool result reports, in its text, that the call failed or timed out."""
+    if not isinstance(result, str):
+        return False
+    text = result.lstrip()
+    return text.startswith(_FAILED_RESULT_PREFIXES) or any(marker in text for marker in _FAILED_RESULT_MARKERS)
 
 
 def _parsed_arguments(arguments: Any) -> Optional[Any]:
@@ -680,9 +705,24 @@ class LLMHandler(ABC):
         # Ids of the tool messages the last round added (withheld on a content refusal).
         self._round_tool_call_ids: frozenset = frozenset()
         self._content_filter_handled = False
-        # Search calls run this turn, and whether one was refused past the limit.
-        self._search_calls = 0
-        self._search_limit_hit = False
+
+    @staticmethod
+    def _start_search_budget(agent: Any) -> None:
+        """Set the turn's search limit on the executor, which counts the model's and its scripts' searches.
+
+        The count itself stays: a resumed turn's executor starts from the
+        searches the turn ran before its pause.
+        """
+        executor = getattr(agent, "tool_executor", None)
+        if executor is None:
+            return
+        executor.search_call_limit = _max_search_calls(agent)
+        executor.search_limit_hit = False
+
+    @staticmethod
+    def _search_limit_hit(agent: Any) -> bool:
+        """Whether a search of this turn was refused past the search limit (``take_search_call``)."""
+        return getattr(getattr(agent, "tool_executor", None), "search_limit_hit", False) is True
 
     def _deadline_passed(self, agent: Any) -> bool:
         """Whether the turn's deadline (``_turn_deadline_seconds``) has passed."""
@@ -2379,15 +2419,12 @@ class LLMHandler(ABC):
             stable_key = self._stable_result_key(agent, tools_dict, call)
             earlier = getattr(self, "_stable_results", {}).get(stable_key) if stable_key else None
             if earlier is not None:
-                yield from self._answer_repeated_call(call, earlier, updated_messages, _declare_call)
+                yield from self._answer_repeated_call(agent, call, earlier, updated_messages, _declare_call)
                 continue
             # A search past the turn's search limit is not run; the next call has no tools.
-            if self._tool_name_of(agent, tools_dict, call) in _SEARCH_TOOLS:
-                limit = _max_search_calls(agent)
-                if limit and self._search_calls >= limit:
-                    yield from self._refuse_search_over_limit(call, limit, updated_messages, _declare_call)
-                    continue
-                self._search_calls += 1
+            if self._tool_name_of(agent, tools_dict, call) in _SEARCH_TOOLS and not take_search_call(executor):
+                yield from self._refuse_search_over_limit(call, updated_messages, _declare_call)
+                continue
 
             # One assistant(tool_calls) message per call: track whether the
             # success path already appended it so the except below doesn't
@@ -2405,6 +2442,7 @@ class LLMHandler(ABC):
                 # The journal / persisted conversation received the full
                 # result inside the executor; the model gets a bounded copy,
                 # or a ref to the whole result it can query.
+                raw_response = tool_response
                 tool_response = bound_tool_result_for_llm(
                     agent,
                     tools_dict,
@@ -2448,7 +2486,7 @@ class LLMHandler(ABC):
                     take_tool_images(agent.tool_executor, self.create_tool_message(resolved_call, tool_response))
                 )
                 if stable_key:
-                    self._keep_stable_result(stable_key, agent, call_id, tool_response)
+                    self._keep_stable_result(stable_key, agent, call_id, tool_response, raw_response)
             except Exception as e:
                 if is_budget_exhausted(e):
                     raise
@@ -2514,25 +2552,32 @@ class LLMHandler(ABC):
                 }
         return updated_messages, pending_actions if pending_actions else None
 
-    def _keep_stable_result(self, key: str, agent: Any, call_id: Optional[str], result: Any) -> None:
+    def _keep_stable_result(
+        self, key: str, agent: Any, call_id: Optional[str], result: Any, raw: Any = None
+    ) -> None:
         """Keep a stable tool's result, as the model saw it, for a repeat of the call this turn.
 
-        A call the executor recorded as failed is not kept: a repeat runs again.
+        A failed call is not kept, so a repeat runs again: one the executor
+        recorded as failed, and a search that reports a failure or a timeout
+        in its text (``_is_failed_result``).
 
         Args:
             key: ``_stable_result_key`` of the call.
             agent: The agent running the turn.
             call_id: The id the call ran under.
             result: The result the model got (after ``bound_tool_result_for_llm``).
+            raw: The result before that bounding; kept only when it was bounded, so a
+                repeat on a final round can be cut instead of replaying a stored ref.
         """
         record = _call_record(getattr(agent, "tool_executor", None), call_id) or {}
-        if record.get("status", "completed") != "completed":
+        if record.get("status", "completed") != "completed" or _is_failed_result(result if raw is None else raw):
             return
         results = getattr(self, "_stable_results", None)
         if not isinstance(results, dict):
             results = self._stable_results = {}
         results[key] = {
             "result": result,
+            "raw": raw if raw is not None and raw is not result else None,
             "call_id": call_id,
             "tool_name": record.get("tool_name"),
             "action_name": record.get("action_name"),
@@ -2542,7 +2587,6 @@ class LLMHandler(ABC):
     def _refuse_search_over_limit(
         self,
         call: "ToolCall",
-        limit: int,
         messages: List[Dict],
         declare: Callable[[Dict[str, Any]], None],
     ) -> Generator:
@@ -2550,7 +2594,6 @@ class LLMHandler(ABC):
 
         Args:
             call: The search call.
-            limit: The turn's search limit.
             messages: The round's messages; the tool message is appended.
             declare: Adds the call to the round's assistant message.
 
@@ -2569,9 +2612,7 @@ class LLMHandler(ABC):
         declare(tool_call_obj)
         refused = ToolCall(id=call_id, name=call.name, arguments=call.arguments)
         messages.append(self.create_tool_message(refused, _SEARCH_LIMIT_RESULT))
-        if not self._search_limit_hit:
-            logger.warning("agent turn reached its search limit (%d calls); forcing finalize", limit)
-        self._search_limit_hit = True
+        logger.warning("agent turn reached its search limit; %s call not run, forcing finalize", call.name)
         data = {
             "tool_name": "system",
             "call_id": call_id,
@@ -2585,6 +2626,7 @@ class LLMHandler(ABC):
 
     def _answer_repeated_call(
         self,
+        agent: Any,
         call: "ToolCall",
         earlier: Dict[str, Any],
         messages: List[Dict],
@@ -2596,6 +2638,7 @@ class LLMHandler(ABC):
         with a tool message, as an executed call is.
 
         Args:
+            agent: The agent running the turn.
             call: The repeated call.
             earlier: What ``_keep_stable_result`` kept for the first call.
             messages: The round's messages; the tool message is appended.
@@ -2615,6 +2658,15 @@ class LLMHandler(ABC):
             tool_call_obj["thought_signature"] = call.thought_signature
         declare(tool_call_obj)
         result = earlier.get("result")
+        raw = earlier.get("raw")
+        final = (
+            getattr(self, "_final_tool_round", False) is True
+            or getattr(agent, "context_limit_reached", False) is True
+        )
+        if final and raw is not None:
+            # The first result went over the cap and may be a stored ref; no tool
+            # can read one after this round, so the repeat gets it cut instead.
+            result = _bound_tool_response_for_llm(raw)
         text = result if isinstance(result, str) else json.dumps(result, default=str)
         messages.append(
             self.create_tool_message(
@@ -2668,6 +2720,7 @@ class LLMHandler(ABC):
             Final response after processing all tool calls
         """
         self._start_turn()
+        self._start_search_budget(agent)
         parsed = self._parse_for_response(agent, response)
         self.llm_calls.append(build_stack_data(agent.llm))
 
@@ -2763,7 +2816,7 @@ class LLMHandler(ABC):
             limit_reached = getattr(agent, "context_limit_reached", False) is True
             cap_reached = iteration >= max_iterations
             deadline_reached = not (cap_reached or limit_reached or loop == "stop") and self._deadline_passed(agent)
-            search_limited = self._search_limit_hit
+            search_limited = self._search_limit_hit(agent)
             if (
                 cap_reached
                 or limit_reached
@@ -2840,6 +2893,7 @@ class LLMHandler(ABC):
         """
         if _iteration == 0 and not _answer_recovered:
             self._start_turn()
+            self._start_search_budget(agent)
         max_iterations = _max_tool_iterations(agent)
         buffer = ""
         tool_calls = {}
@@ -3064,7 +3118,7 @@ class LLMHandler(ABC):
         cap_reached = next_iteration >= max_iterations or self._tool_loop.stopped
         limit_reached = bool(getattr(agent, "context_limit_reached", False))
         deadline_reached = not (cap_reached or limit_reached) and self._deadline_passed(agent)
-        search_limited = self._search_limit_hit and not self._tools_closed
+        search_limited = self._search_limit_hit(agent) and not self._tools_closed
 
         # Each note is injected as a USER turn, not a trailing system message:
         # Cloudflare's qwen (vLLM-style template) 400s any request whose

@@ -347,6 +347,9 @@ def authorized_agent_sources(conn: Any, agent: dict) -> Tuple[Optional[dict], Li
 #: Agent types whose model searches sources on demand instead of reading a
 #: pre-fetched document block.
 SEARCHING_AGENT_TYPES = ("agentic", "research")
+#: Agent types that take a ``retriever_config`` and so can carry the ``internal_search`` tool
+#: (``react`` runs as a classic agent).
+SEARCH_TOOL_AGENT_TYPES = ("classic", "react") + SEARCHING_AGENT_TYPES
 
 
 def agent_prompt_id(prompt_id: Any, agent_type: Optional[str]) -> Any:
@@ -479,7 +482,14 @@ def internal_search_config(
             covers every source.
         **settings_: Retriever, model and identity fields passed through to
             the tool (``retriever_name``, ``chunks``, ``agent_id``, ...).
+
+    Returns:
+        The config, or None for an agent type that takes no search tool (a
+        workflow agent, whatever its sources' exposure) or a classic agent
+        with no source exposed to the tool.
     """
+    if agent_type not in SEARCH_TOOL_AGENT_TYPES:
+        return None
     if agent_type not in SEARCHING_AGENT_TYPES and not agentic_sources:
         return None
     if agentic_sources is not None:
@@ -3218,6 +3228,10 @@ class StreamProcessor:
         saved_script_calls = agent_config.get("script_calls")
         if isinstance(saved_script_calls, int) and not isinstance(saved_script_calls, bool) and saved_script_calls > 0:
             tool_executor.script_calls = saved_script_calls
+        # So do its searches, against the turn's search limit.
+        saved_search_calls = agent_config.get("search_calls")
+        if isinstance(saved_search_calls, int) and not isinstance(saved_search_calls, bool) and saved_search_calls > 0:
+            tool_executor.search_calls = saved_search_calls
         # Restore client tools so they stay available for subsequent LLM calls
         saved_client_tools = state.get("client_tools")
         if saved_client_tools:
@@ -3282,6 +3296,12 @@ class StreamProcessor:
         # And with the agent's own tool script choice, so an agent that turned scripts off isn't offered them.
         if isinstance(agent_config.get("tool_script"), dict):
             resumed_config["tool_script"] = agent_config["tool_script"]
+        # And with its own tool round cap, turn deadline and search limit (read leniently on the agent).
+        saved_limits = agent_config.get("loop_limits")
+        if isinstance(saved_limits, dict):
+            for key in ("max_tool_rounds", "turn_deadline_seconds", "max_search_calls"):
+                if key in saved_limits:
+                    resumed_config[key] = saved_limits[key]
         if resumed_config:
             agent_kwargs["agent_config"] = resumed_config
         # And with the context limit it paused under.

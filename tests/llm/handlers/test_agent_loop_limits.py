@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 from pydantic import ValidationError
 
+from docsgpt.agents.tool_executor import SEARCH_LIMIT_RESULT, take_search_call
 from docsgpt.core.settings import settings
 from docsgpt.core.settings.agents import AgentSettings
 from docsgpt.guardrails.config import (
@@ -117,7 +118,7 @@ class _Clock:
         return self.now
 
 
-def _agent(llm, *, tools_dict=None, on_call=None, status="completed", **attrs):
+def _agent(llm, *, tools_dict=None, on_call=None, status="completed", result_of=None, **attrs):
     """A fake agent whose tools return ``ran <name> <args>`` and record the call like the executor does."""
     executed = []
     executor = SimpleNamespace(
@@ -133,7 +134,7 @@ def _agent(llm, *, tools_dict=None, on_call=None, status="completed", **attrs):
         executed.append((call.name, call.arguments))
         if on_call:
             on_call(call)
-        result = f"ran {call.name} {call.arguments}"
+        result = result_of(call) if result_of else f"ran {call.name} {call.arguments}"
         tool_id = executor._name_to_tool.get(call.name, ("?",))[0]
         executor.tool_calls.append(
             {
@@ -664,3 +665,232 @@ class TestLoopHelpers:
         handler = _ScriptHandler()
         handler._round_tool_call_ids = frozenset({"gone"})
         assert handler._withhold_refused_round(_Refused("refused"), [{"role": "user", "content": "q"}]) is None
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("streaming", STREAMING)
+class TestRepeatedCallReview:
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            "Search failed: an internal error occurred.",
+            "Reading failed: an internal error occurred.",
+            "Listing failed: an internal error occurred.",
+            "The search did not finish within 60 seconds, so it returned nothing.",
+            "No documents found matching your query, but not every source could be searched.",
+        ],
+    )
+    def test_a_failure_reported_in_the_text_runs_again(self, streaming, failure):
+        rounds = [_round(("search", {"q": "x"}, "a1")), _round(("search", {"q": "x"}, "a2"))]
+        llm = _SeqLLM(_script(rounds[1:], streaming))
+        agent, executed = _agent(llm, tools_dict=INTERNAL, result_of=lambda call: failure)
+
+        _run(llm, agent, rounds[0], streaming, tools_dict=INTERNAL)
+
+        assert len(executed) == 2
+
+    def _offloading(self, monkeypatch):
+        """Results over the cap become a ref on a round with tools after it, and are cut on a final one."""
+        monkeypatch.setattr(settings, "TOOL_RESULT_MAX_TOKENS", 50)
+
+        def bound(agent, tools_dict, call_id, response, *, final=False, **kwargs):
+            return handler_base._bound_tool_response_for_llm(response) if final else "REF:stored-result"
+
+        monkeypatch.setattr(handler_base, "bound_tool_result_for_llm", bound)
+        return lambda call: "word " * 2000
+
+    def test_an_offloaded_result_is_cut_on_a_final_round(self, monkeypatch, streaming):
+        result_of = self._offloading(monkeypatch)
+        monkeypatch.setattr(settings, "MAX_TOOL_ITERATIONS", 2)
+        rounds = [_round(("search", {"q": "x"}, "a1")), _round(("search", {"q": "x"}, "a2"))]
+        llm = _SeqLLM(_script(rounds[1:], streaming))
+        agent, executed = _agent(llm, tools_dict=INTERNAL, result_of=result_of)
+
+        _run(llm, agent, rounds[0], streaming, tools_dict=INTERNAL)
+
+        assert len(executed) == 1
+        assert llm.tools_seen[-1] is None
+        contents = {m["tool_call_id"]: m["content"] for m in llm.messages_seen[-1] if m.get("role") == "tool"}
+        assert contents["a1"] == "REF:stored-result"
+        assert contents["a2"].startswith(_DUPLICATE_CALL_NOTE)
+        assert "REF:" not in contents["a2"]
+        assert "tool result truncated" in contents["a2"]
+
+    def test_an_offloaded_result_is_replayed_while_tools_remain(self, monkeypatch, streaming):
+        result_of = self._offloading(monkeypatch)
+        monkeypatch.setattr(settings, "MAX_TOOL_ITERATIONS", 25)
+        rounds = [_round(("search", {"q": "x"}, "a1")), _round(("search", {"q": "x"}, "a2"))]
+        llm = _SeqLLM(_script(rounds[1:], streaming))
+        agent, _ = _agent(llm, tools_dict=INTERNAL, result_of=result_of)
+
+        _run(llm, agent, rounds[0], streaming, tools_dict=INTERNAL)
+
+        contents = {m["tool_call_id"]: m["content"] for m in llm.messages_seen[-1] if m.get("role") == "tool"}
+        assert contents["a2"] == f"{_DUPLICATE_CALL_NOTE}\n\nREF:stored-result"
+
+
+@pytest.mark.unit
+class TestSharedSearchBudget:
+    def test_take_search_call_counts_and_refuses(self):
+        executor = SimpleNamespace(search_calls=0, search_call_limit=2, search_limit_hit=False)
+        assert take_search_call(executor) and take_search_call(executor)
+        assert take_search_call(executor) is False
+        assert executor.search_calls == 2
+        assert executor.search_limit_hit is True
+
+    def test_no_limit_counts_without_refusing(self):
+        executor = SimpleNamespace(search_calls=0, search_call_limit=0)
+        assert all(take_search_call(executor) for _ in range(50))
+        assert executor.search_calls == 50
+        assert take_search_call(None) is True
+
+    def _script_run(self, executor, tool_name="internal_search"):
+        from docsgpt.agents.tool_scripts import ScriptFunction, ScriptParam, ScriptRun
+
+        function = ScriptFunction(
+            name="search",
+            llm_name="search",
+            tool_id="internal",
+            action_name="search",
+            tool_name=tool_name,
+            description="Search.",
+            params=[ScriptParam("query", {"type": "string"}, True)],
+            kwargs_only=False,
+            returns=None,
+            active=True,
+        )
+        return ScriptRun(
+            executor=executor,
+            tools_dict={},
+            functions={"search": function},
+            parent_call_id="script",
+            max_calls=50,
+            max_turn_calls=200,
+            memory_bytes=1_000_000,
+        )
+
+    def _executor(self, limit, used=0):
+        ran = []
+
+        def execute(tools_dict, call, llm_class, activate_deferred=True):
+            if False:  # pragma: no cover - makes this a generator
+                yield None
+            ran.append(call.arguments)
+            executor.tool_calls.append({"call_id": call.id, "status": "completed"})
+            return "found", call.id
+
+        executor = SimpleNamespace(
+            check_pause=lambda tools_dict, call, llm_class: None,
+            execute=execute,
+            tool_calls=[],
+            pending_native_parts=[],
+            structured_result=None,
+            script_calls=0,
+            search_calls=used,
+            search_call_limit=limit,
+            search_limit_hit=False,
+        )
+        return executor, ran
+
+    def test_script_searches_share_the_turn_budget(self):
+        executor, ran = self._executor(limit=3, used=2)
+        script = self._script_run(executor)
+
+        assert script.call("search", ("a",), {}) == {"return_value": "found"}
+        refused = script.call("search", ("b",), {})
+
+        assert ran == [{"query": "a"}]
+        assert SEARCH_LIMIT_RESULT in str(refused)
+        assert executor.search_calls == 3
+        assert executor.search_limit_hit is True
+        assert script.calls[-1].outcome.startswith("not run")
+
+    def test_script_calls_to_other_tools_do_not_count(self):
+        executor, ran = self._executor(limit=1, used=1)
+        script = self._script_run(executor, tool_name="mcp_tool")
+
+        script.call("search", ("a",), {})
+
+        assert ran == [{"query": "a"}]
+        assert executor.search_calls == 1
+
+    @pytest.mark.parametrize("streaming", STREAMING)
+    def test_a_turn_sets_the_limit_and_keeps_a_resumed_count(self, monkeypatch, streaming):
+        monkeypatch.setattr(settings, "INTERNAL_SEARCH_MAX_CALLS", 3)
+        rounds = _rounds(5)
+        llm = _SeqLLM(_script(rounds[1:], streaming))
+        agent, executed = _agent(llm, tools_dict=INTERNAL)
+        # Searches the turn ran before a pause.
+        agent.tool_executor.search_calls = 2
+
+        _run(llm, agent, rounds[0], streaming, tools_dict=INTERNAL)
+
+        assert agent.tool_executor.search_call_limit == 3
+        assert len(executed) == 1
+        assert llm.tools_seen[-1] is None
+
+
+@pytest.mark.unit
+class TestResumeCarriesLimits:
+    def test_paused_turn_state_saves_the_limits_and_search_count(
+        self, agent_base_params, mock_llm_creator, mock_llm_handler_creator
+    ):
+        from docsgpt.agents.classic_agent import ClassicAgent
+
+        agent = ClassicAgent(
+            **agent_base_params,
+            agent_config={"max_tool_rounds": 3, "turn_deadline_seconds": 0, "max_search_calls": 5},
+        )
+        agent.tool_executor.search_calls = 4
+        state = agent.paused_turn_state()
+
+        assert state["loop_limits"] == {"max_tool_rounds": 3, "turn_deadline_seconds": 0, "max_search_calls": 5}
+        assert state["search_calls"] == 4
+        assert ClassicAgent(**agent_base_params).paused_turn_state()["loop_limits"] is None
+
+    def test_the_resume_passes_them_back(self, monkeypatch, pg_conn):
+        from contextlib import nullcontext
+        from unittest.mock import MagicMock
+
+        from docsgpt.agents import agent_creator as ac_mod
+        from docsgpt.agents import tool_executor as te_mod
+        from docsgpt.api.answer.services import continuation_service as cont_mod
+        from docsgpt.api.answer.services import stream_processor as sp_mod
+        from docsgpt.api.answer.services.stream_processor import StreamProcessor
+        from docsgpt.llm import llm_creator as llm_creator_mod
+        from docsgpt.llm.handlers import handler_creator as handler_mod
+
+        monkeypatch.setattr(sp_mod, "db_readonly", lambda: nullcontext(pg_conn))
+        cont_service = MagicMock()
+        cont_service.claim_state.return_value = {
+            "messages": [], "pending_tool_calls": [], "tools_dict": {}, "tool_schemas": [], "client_tools": None,
+            "agent_config": {
+                "model_id": "m1", "llm_name": "openai", "api_key": "k", "agent_type": "ClassicAgent",
+                "loop_limits": {"max_tool_rounds": 3, "turn_deadline_seconds": 0, "max_search_calls": 5},
+                "search_calls": 4,
+            },
+        }
+        monkeypatch.setattr(cont_mod, "ContinuationService", lambda: cont_service)
+        monkeypatch.setattr(llm_creator_mod.LLMCreator, "create_llm", lambda *a, **kw: MagicMock())
+        monkeypatch.setattr(handler_mod.LLMHandlerCreator, "create_handler", lambda *a, **kw: MagicMock())
+        executor = MagicMock(client_tools=None, script_calls=0, search_calls=0)
+        monkeypatch.setattr(te_mod, "ToolExecutor", lambda **kw: executor)
+        created = {}
+        monkeypatch.setattr(ac_mod.AgentCreator, "create_agent", lambda *a, **kw: created.update(kw) or MagicMock())
+        sp = StreamProcessor.__new__(StreamProcessor)
+        sp.data = {}
+        sp.decoded_token = {"sub": "u"}
+        sp.initial_user_id = "u"
+        sp.model_id = "m"
+        sp.model_user_id = None
+        sp.agent_key = None
+        sp._agent_data = None
+        sp.attachments = []
+        sp.earlier_attachments = []
+        sp.agent_config = {}
+        sp.conversation_id = "00000000-0000-0000-0000-000000000001"
+
+        sp.resume_from_tool_actions(tool_actions=[], conversation_id="00000000-0000-0000-0000-000000000001")
+
+        assert created["agent_config"] == {"max_tool_rounds": 3, "turn_deadline_seconds": 0, "max_search_calls": 5}
+        assert executor.search_calls == 4
