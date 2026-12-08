@@ -149,3 +149,17 @@ def test_a_hit_without_a_row_id_is_known_by_its_text():
 
     doc = Document(page_content="text", metadata={"source": "a.md"})
     assert hit_id((doc, 1.0)) == "a.md\x00text"
+
+
+
+def test_in_a_small_source_a_rare_term_still_picks_its_rows():
+    status = LexicalStatus(3, 3, 4.0)
+    analysis = analyse_query("IK10 report", status, lambda terms, n: {"ik10": 1, "ik": 1, "10": 1, "report": 3})
+    assert "ik10" in analysis.selective and "report" in analysis.selective
+
+
+def test_a_joined_code_keeps_its_place_among_the_question_terms():
+    from docsgpt.vectorstore.lexical import query_terms
+
+    terms = query_terms("X-1241241 " + " ".join(f"word{n}x" for n in range(40)))
+    assert terms.index("x1241241") < 4

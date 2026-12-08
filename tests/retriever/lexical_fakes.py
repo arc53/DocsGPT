@@ -104,11 +104,11 @@ class FakeLexicalStore:
         out.sort(key=lambda pair: (-pair[1], int(pair[0].doc_id)))
         return out[:k]
 
-    def lexical_dense(self, query_vector, k, doc_keys):
+    def lexical_dense(self, query_vector, k, doc_keys, doc_ids=None):
         self.calls.append("dense_within")
         scored = [
             (self._doc(row), cosine(query_vector, self.vectors[row["doc_id"]]))
-            for row in self.rows if self._in_scope(row, doc_keys, None)
+            for row in self.rows if self._in_scope(row, doc_keys, doc_ids)
         ]
         scored.sort(key=lambda pair: (-pair[1], int(pair[0].doc_id)))
         return scored[:k]

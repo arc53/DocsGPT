@@ -512,9 +512,11 @@ class Dispatcher(BaseRetriever):
         if isinstance(too_broad, (tuple, list)):
             self.__dict__.setdefault("_filter_too_broad", []).extend(too_broad)
         context = self._context(query, retriever, group)
-        context["selection_size"] = len(base_selection([doc for doc in docs if doc.get("kind") not in _EXTRA_KINDS]))
-        self.last_candidate_count += len(docs)
-        before = [(doc, doc.get("_base", True)) for doc in docs] if self._record_candidates else []
+        # Excerpts and file lists pass the stages by; only the chunks are candidates.
+        candidates = [doc for doc in docs if doc.get("kind") not in _EXTRA_KINDS]
+        context["selection_size"] = len(base_selection(candidates))
+        self.last_candidate_count += len(candidates)
+        before = [(doc, doc.get("_base", True)) for doc in candidates] if self._record_candidates else []
         docs = self._run_stages(docs, context, self._group_stages(group))
         if before:
             scored = {id(doc): p for doc, p in context.get("scored") or []}
@@ -563,9 +565,13 @@ class Dispatcher(BaseRetriever):
 
         concatenated = [doc for group_docs in outputs for doc in group_docs]
         # Fully scored, the merge runs best-first, so the shared cap drops the
-        # least relevant docs; partly scored, it keeps group order.
-        if concatenated and all(isinstance(doc.get("relevance"), (int, float)) for doc in concatenated):
-            concatenated.sort(key=lambda doc: -doc["relevance"])
+        # least relevant docs; partly scored, it keeps group order. Excerpts
+        # and file lists carry no score: the scored chunks are sorted, and
+        # they follow.
+        chunks = [doc for doc in concatenated if doc.get("kind") not in _EXTRA_KINDS]
+        if chunks and all(isinstance(doc.get("relevance"), (int, float)) for doc in chunks):
+            chunks.sort(key=lambda doc: -doc["relevance"])
+            concatenated = chunks + [doc for doc in concatenated if doc.get("kind") in _EXTRA_KINDS]
         merged: List[Dict[str, Any]] = []
         cap = max(int(self.doc_token_limit * 0.9), 100)
         cumulative_tokens = 0

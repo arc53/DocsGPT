@@ -488,6 +488,14 @@ class SourceConfig(BaseModel):
         if isinstance(retrieval, dict) and isinstance(retrieval.get("retriever"), str):
             if retrieval["retriever"].strip().lower() not in {"", *_known_retrievers()}:
                 raw = {**raw, "retrieval": {**retrieval, "retriever": "classic"}}
+        # A stored name_pattern this version refuses (too long, no named group)
+        # is dropped alone, so the source keeps its other retrieval settings.
+        retrieval = raw.get("retrieval")
+        if isinstance(retrieval, dict) and retrieval.get("name_pattern") is not None:
+            try:
+                RetrievalConfig._valid_name_pattern(retrieval["name_pattern"])
+            except Exception:
+                raw = {**raw, "retrieval": {**retrieval, "name_pattern": None}}
         try:
             return cls.model_validate(raw)
         except Exception:

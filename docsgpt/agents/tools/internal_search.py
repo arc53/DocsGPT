@@ -31,8 +31,9 @@ MAX_LIST_ENTRIES = 200
 READ_MAX_MATCHES = 4
 #: Matches listed when the name is not unique.
 READ_LIST_MATCHES = 30
-#: Windows one ``read_document`` call returns.
+#: Windows one ``read_document`` call returns, and most chunks of a document it reads.
 READ_EXCERPTS = 4
+READ_MAX_CHUNKS = 5000
 
 #: The keys that make a ``directory_structure`` dict a file's metadata rather than a folder.
 _FILE_KEYS = ("type", "size_bytes", "token_count")
@@ -590,15 +591,23 @@ class InternalSearchTool(Tool):
                 "so their documents can't be listed; use the search action instead."
             )
         total = found["total"]
+        # What the counts leave out: sources with no catalog, and matches past the rows read at once.
+        caveats = ""
+        if found["unavailable"]:
+            names = self._source_names(found["unavailable"])
+            caveats += (
+                f" {len(found['unavailable'])} source(s) have no document catalog yet, so their documents are not "
+                "counted; the search action searches them." + _named("Not counted", found["unavailable"], names)
+            )
+        if found["truncated"]:
+            caveats += " A source has more matches than are read at once; narrow the filters to see them all."
         if not total:
-            return f"None of the {found['documents']:,} documents matches these filters."
+            return f"None of the {found['documents']:,} documents matches these filters." + caveats
         start, rows = found["offset"], found["rows"]
         if not rows:
             return f"offset={start} is past the end: {total:,} documents match, so pass an offset below {total}."
         facets = found["facets"]
-        summary = [f"{total:,} of {found['documents']:,} documents match."]
-        if found["truncated"]:
-            summary.append("A source has more matches than are read at once; narrow the filters to see them all.")
+        summary = [f"{total:,} of {found['documents']:,} documents match.{caveats}"]
         summary.append("Types: " + ", ".join(f"{kind} ({count})" for kind, count in facets["types"]) + ".")
         summary.append(
             "Folders: " + ", ".join(f"{quote_source_name(folder)} ({count})" for folder, count in facets["folders"])
@@ -684,10 +693,13 @@ class InternalSearchTool(Tool):
         if reason:
             return reason
         documents = []
+        cut = False
         try:
             for row in rows:
                 store = VectorCreator.create_vectorstore(settings.VECTOR_STORE, row.source_id, settings.EMBEDDINGS_KEY)
-                chunks = ordered_chunks(store.chunks_of_documents([row.id]))
+                read = store.chunks_of_documents([row.id], limit=READ_MAX_CHUNKS + 1)
+                cut = cut or len(read) > READ_MAX_CHUNKS
+                chunks = ordered_chunks(read[:READ_MAX_CHUNKS])
                 if chunks:
                     documents.append((row, chunks))
         except Exception:
@@ -697,13 +709,17 @@ class InternalSearchTool(Tool):
             return f"{quote_source_name(rows[0].path or rows[0].name)} has no indexed text to read."
         picked: List[Tuple[Any, str, Dict]] = []
         if query.strip():
-            found = best_excerpts(query, [(row.id, chunks) for row, chunks in documents], limit=READ_EXCERPTS)
+            # A part number asked for inside a known document counts; the document's own name doesn't.
+            found = best_excerpts(
+                query, [(row.id, chunks) for row, chunks in documents], limit=READ_EXCERPTS, keep_codes=True,
+            )
             by_id = {row.id: row for row, _ in documents}
             picked = [(by_id[excerpt.document], excerpt.text, excerpt.chunk) for excerpt in found]
             if not picked:
                 names = ", ".join(quote_source_name(row.path or row.name) for row, _ in documents)
+                partly = f" (only its first {READ_MAX_CHUNKS:,} chunks were read)" if cut else ""
                 return (
-                    f"No passage of {names} matches '{query}' beyond the words of its name. "
+                    f"No passage of {names}{partly} matches '{query}' beyond the words of its name. "
                     "Use other words for the item, or leave query empty to read the start of the document."
                 )
         else:
@@ -711,10 +727,15 @@ class InternalSearchTool(Tool):
             text, chunk = document_start(chunks)
             if chunk is not None:
                 picked = [(row, text, chunk)]
+        from docsgpt.connectors.attribution import ConnectorLabelCache
+
+        # The connector's name and the file's link, as a search hit of the same chunk carries them.
+        attribution = ConnectorLabelCache()
         entries = []
         for row, text, chunk in picked:
-            labels = labels_from_metadata(chunk.get("metadata") or {}, chunk.get("text") or "", row.source_id)
-            entries.append({"text": text, **labels})
+            metadata = chunk.get("metadata") or {}
+            labels = labels_from_metadata(metadata, chunk.get("text") or "", row.source_id)
+            entries.append({"text": text, **labels, **attribution.for_source(row.source_id, metadata)})
         screen = self.config.get("retrieval_screen")
         if callable(screen):
             entries = screen(entries)
@@ -729,6 +750,8 @@ class InternalSearchTool(Tool):
             return "The passages found were withheld by a retrieval control."
         if not query.strip():
             formatted[0] += "\n[... the start of the document; pass query to read the parts about an item]"
+        if cut:
+            formatted.append(f"Only the first {READ_MAX_CHUNKS:,} chunks of the document were read.")
         return "\n\n---\n\n".join(formatted)
 
     def _source_names(self, source_ids) -> Dict[str, str]:

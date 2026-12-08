@@ -86,6 +86,9 @@ LIST_WORDS = frozenset(
     "list lists listed count number total table tabular which what many all every available have has".split()
 )
 
+#: Rows of partial name matches ``resolve_document`` reads to find an exact one among them.
+EXACT_NAME_SCAN = 1000
+
 #: Most rows ``list_documents`` reads, and its page sizes.
 LIST_MAX_ROWS = 5000
 LIST_DEFAULT_LIMIT = 50
@@ -439,15 +442,28 @@ def render(selected: Sequence[CatalogueRow], total: int, budget: int = TOKEN_BUD
     used = num_tokens_from_string(header)
     shown = 0
     for label, rows in groups.items():
-        line = f"- {label} ({len(rows)} file{'s' if len(rows) != 1 else ''}): " + "; ".join(
-            _row_line(row, group_key) for row in rows
-        )
+        head = f"- {label} ({len(rows)} file{'s' if len(rows) != 1 else ''}): "
+        line = head + "; ".join(_row_line(row, group_key) for row in rows)
         cost = num_tokens_from_string(line)
-        if used + cost > budget:
-            break
-        lines.append(line)
-        used += cost
-        shown += len(rows)
+        if used + cost <= budget:
+            lines.append(line)
+            used += cost
+            shown += len(rows)
+            continue
+        # The group doesn't fit whole: as many of its files as fit, then stop.
+        parts: List[str] = []
+        cost = num_tokens_from_string(head)
+        for row in rows:
+            part = _row_line(row, group_key)
+            part_cost = num_tokens_from_string(part) + 1
+            if used + cost + part_cost > budget:
+                break
+            parts.append(part)
+            cost += part_cost
+        if parts:
+            lines.append(head + "; ".join(parts))
+            shown += len(parts)
+        break
     if shown < len(selected):
         lines.append(f"{len(selected) - shown} more not shown.")
     return "\n".join(lines)
@@ -603,16 +619,18 @@ def resolve_document(source_ids: Sequence[str], file: str, limit: int = 30) -> L
         flt = DocumentFilter.parse(name_contains=wanted[:200])
     except ValueError:
         return []
-    rows: List[CatalogueRow] = []
-    for source_id in source_ids:
-        loaded = load_rows(source_id, flt, limit=limit + 1, require_complete=False)
-        if loaded:
-            rows += loaded[0]
     target = normalize_name(posixpath.splitext(wanted)[0])
-    exact = [
-        row for row in rows
-        if target and target in {
-            normalize_name(posixpath.splitext(value)[0]) for value in (row.filename, row.title, row.path) if value
-        }
-    ]
+
+    def is_exact(row: CatalogueRow) -> bool:
+        names = (row.filename, row.title, row.path)
+        return bool(target) and target in {normalize_name(posixpath.splitext(value)[0]) for value in names if value}
+
+    rows: List[CatalogueRow] = []
+    exact: List[CatalogueRow] = []
+    for source_id in source_ids:
+        # Read past the limit to find an exact name among many partial matches; the limit is for those.
+        loaded = load_rows(source_id, flt, limit=EXACT_NAME_SCAN, require_complete=False)
+        if loaded:
+            exact += [row for row in loaded[0] if is_exact(row)]
+            rows += loaded[0]
     return (exact or rows)[:limit]

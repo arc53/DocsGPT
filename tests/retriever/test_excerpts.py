@@ -172,3 +172,55 @@ class TestEdges:
         text = "short\n" + "x" * 5000 + "\nend"
         shown = excerpt_of(text, "nothing matches", size=200)
         assert len(shown) <= 200 + excerpts.HIT_SLACK + 20
+
+
+
+class TestReviewFixes:
+    def test_a_line_cut_between_two_children_is_one_line_again(self):
+        text = "the microprocessor is SSC339G\nnext line"
+        chunks = [
+            _row(1, text[:9], ordinal=0, char_start=0, char_end=9),
+            _row(2, text[9:], ordinal=1, char_start=9, char_end=len(text)),
+        ]
+        assert document_lines(chunks) == [("the microprocessor is SSC339G", 0), ("next line", 1)]
+        assert document_start(chunks)[0].startswith("the microprocessor")
+
+    def test_a_window_ranked_up_by_its_name_alone_does_not_stop_the_scan(self):
+        falcon = [_row(1, "\n".join(f"filler {n}" for n in range(20)), "f", "Falcon")]
+        other = [_row(2, "\n".join(f"torque spec {n} Nm" for n in range(3)), "o", "Other")]
+        found = best_excerpts("Falcon torque", [("f", falcon), ("o", other)])
+        assert found and found[0].document == "o"
+
+    def test_only_returned_excerpts_block_the_windows_that_overlap_them(self):
+        report = _table_report()
+        first = report[0]["text"]
+        found = best_excerpts("CPU processor Component", [("d1", report)], sent_check([first]), limit=4)
+        assert found and all(excerpt.chunk["doc_id"] == "2" or "CPU" in excerpt.text for excerpt in found)
+
+    def test_codes_are_kept_when_reading_a_known_document(self):
+        report = _table_report()
+        assert best_excerpts("SSC339G", [("d1", report)]) == []
+        found = best_excerpts("SSC339G", [("d1", report)], keep_codes=True)
+        assert found and "SSC339G" in found[0].text
+
+    def test_a_cut_long_line_keeps_what_matched(self):
+        text = "intro\n" + "x " * 2000 + " the CPU is SSC339G " + "y " * 2000 + "\nend"
+        shown = excerpt_of(text, "cpu", size=300)
+        assert "SSC339G" in shown
+
+    def test_the_preview_keeps_long_lines_whole(self):
+        text, _ = document_start([_row(1, "z" * 2000)], size=5000)
+        assert len(text) == 2000
+
+    def test_under_a_document_filter_only_its_chunks_are_read(self):
+        from types import SimpleNamespace
+
+        store = FakeLexicalStore([
+            chunk("CPU processor SSC339G row", "d1", "Report"),
+            chunk("CPU processor other row", "d2", "Report"),
+        ])
+        report = SimpleNamespace(
+            ranked_documents=["d1", "d2"], analysis=SimpleNamespace(identifiers=[]), stage_scores={}, doc_ids=["d2"],
+        )
+        found = excerpts_for_source(store, report, "CPU processor")
+        assert {excerpt.document for excerpt in found} == {"d2"}

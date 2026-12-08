@@ -359,3 +359,20 @@ class TestEdges:
 
     def test_dates_without_a_datetime(self):
         assert catalogue._date_of(None, None) == ""
+
+
+
+class TestReviewFixes:
+    def test_part_of_a_group_too_big_for_the_budget_is_shown(self):
+        rows = [CatalogueRow(id=f"r{n}", source_id=SOURCE, filename=f"file_{n}.pdf", path=f"one/file_{n}.pdf")
+                for n in range(200)]
+        text = render(rows, total=200, budget=200)
+        assert "- one (200 files): file_0.pdf" in text and text.endswith("more not shown.")
+
+    def test_an_exact_name_is_found_among_many_partial_matches(self):
+        rows = [CatalogueRow(id=f"p{n}", source_id=SOURCE, filename=f"manual_{n}.pdf") for n in range(40)]
+        rows.append(CatalogueRow(id="exact", source_id=SOURCE, filename="manual.pdf"))
+        with patch.object(catalogue, "load_rows", return_value=(rows, 41)) as load:
+            found = resolve_document([SOURCE], "manual.pdf", limit=31)
+        assert [row.id for row in found] == ["exact"]
+        assert load.call_args.kwargs["limit"] == catalogue.EXACT_NAME_SCAN

@@ -218,3 +218,51 @@ class TestEdgePaths:
                 "read_document", file="MODEL0X_IK10_Report.pdf", query="CPU",
             )
         assert result == "The passages found were withheld by a retrieval control."
+
+
+
+class TestReviewFixes:
+    def test_sources_without_a_catalog_are_named_as_not_counted(self):
+        found = {
+            "rows": _rows(1), "total": 1, "documents": 1, "truncated": False, "offset": 0, "limit": 50,
+            "facets": {"types": [("pdf", 1)], "folders": [("Reports", 1)], "dates": ("", "")},
+            "unavailable": [DOC],
+        }
+        with patch.object(catalogue, "list_documents", return_value=found), patch.object(
+            InternalSearchTool, "_source_names", return_value={DOC: "Legacy"}
+        ):
+            result = _tool().execute_action("list_documents")
+        assert "1 source(s) have no document catalog yet" in result and '"Legacy"' in result
+
+    def test_an_empty_result_of_a_cut_scan_says_so(self):
+        found = {
+            "rows": [], "total": 0, "documents": 9000, "truncated": True, "offset": 0, "limit": 50,
+            "facets": {"types": [], "folders": [], "dates": ("", "")}, "unavailable": [],
+        }
+        with patch.object(catalogue, "list_documents", return_value=found):
+            result = _tool().execute_action("list_documents", doc_type="pdf")
+        assert result.startswith("None of the 9,000 documents") and "more matches than are read" in result
+
+    def test_a_part_number_is_found_inside_the_named_document(self):
+        _, result = TestReadDocument()._read(_rows(1), file="MODEL0X_IK10_Report.pdf", query="SSC339G")
+        assert "SSC339G" in result
+
+    def test_a_document_past_the_chunk_cap_says_it_was_cut(self, monkeypatch):
+        from docsgpt.agents.tools import internal_search
+
+        monkeypatch.setattr(internal_search, "READ_MAX_CHUNKS", 1)
+        store = FakeLexicalStore([chunk("alpha CPU", DOC, "R", ordinal=0), chunk("beta", DOC, "R", ordinal=1)])
+        with patch.object(catalogue, "load_rows", return_value=(_rows(1), 1)), patch(
+            "docsgpt.vectorstore.vector_creator.VectorCreator.create_vectorstore", return_value=store
+        ):
+            found = _tool().execute_action("read_document", file="MODEL0X_IK10_Report.pdf", query="CPU")
+            missing = _tool().execute_action("read_document", file="MODEL0X_IK10_Report.pdf", query="beta")
+        assert found.endswith("Only the first 1 chunks of the document were read.")
+        assert "(only its first 1 chunks were read)" in missing
+
+    def test_a_read_passage_carries_its_connector_labels(self):
+        from docsgpt.connectors.attribution import ConnectorLabelCache
+
+        with patch.object(ConnectorLabelCache, "for_source", return_value={"source_name": "Drive docs"}):
+            tool, _ = TestReadDocument()._read(_rows(1), file="MODEL0X_IK10_Report.pdf", query="CPU")
+        assert tool.retrieved_docs[0]["source_name"] == "Drive docs"

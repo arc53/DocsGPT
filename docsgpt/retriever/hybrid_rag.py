@@ -154,8 +154,9 @@ class HybridRetriever(ClassicRAG):
             options = self._source_options(plan["id"])
             if report is None or not getattr(options, "excerpts", True):
                 continue
-            # A parent window sent whole (``parent_child``) holds its children, so containment decides.
-            is_sent = sent_check(doc.get("text") for doc in [*docs, *extras])
+            # A parent window sent whole (``parent_child``) holds its children, so containment decides. A chunk
+            # only a rerank pool holds (``_base`` false) may still be dropped, so it doesn't count as sent.
+            is_sent = sent_check(doc.get("text") for doc in [*docs, *extras] if doc.get("_base", True))
             try:
                 store = VectorCreator.create_vectorstore(settings.VECTOR_STORE, plan["id"], settings.EMBEDDINGS_KEY)
                 found = excerpts_for_source(store, report, plan["question"], is_sent)
@@ -169,9 +170,12 @@ class HybridRetriever(ClassicRAG):
                     continue
                 room -= cost
                 extras.append(entry)
+        # A search narrowed to some documents lists none outside them: no file list then.
+        document_filter = getattr(self, "document_filter", None)
+        narrowed = document_filter is not None and getattr(document_filter, "active", True)
         for plan in plans:
             options = self._source_options(plan["id"])
-            if not getattr(options, "catalogue", True):
+            if narrowed or not getattr(options, "catalogue", True):
                 continue
             try:
                 listing = catalogue_text(plan["id"], plan["question"], getattr(options, "name_pattern", None))

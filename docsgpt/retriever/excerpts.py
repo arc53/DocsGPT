@@ -21,8 +21,8 @@ the top documents again in small windows and adds the best few:
 5. **Rank**: BM25 with the word rarity of these windows, so a page header that
    every window repeats weighs nothing, plus a prior for a document whose name
    holds the question's words, minus a little per document rank.
-6. Windows that score nothing, overlap a better one, or come only from chunks
-   already sent are dropped; the best :data:`MAX_EXCERPTS` are returned with a
+6. Windows that hold none of those words, overlap a better excerpt, or come
+   only from chunks already sent are dropped; the best :data:`MAX_EXCERPTS` are returned with a
    few lines of context.
 
 Everything is computed in process from the chunks; there is no index of its own.
@@ -31,6 +31,7 @@ Everything is computed in process from the chunks; there is no index of its own.
 from __future__ import annotations
 
 import math
+from bisect import bisect_right
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
@@ -124,32 +125,48 @@ def _span(chunk: Dict[str, Any]) -> Optional[Tuple[int, int]]:
     return None
 
 
-def document_lines(chunks: Sequence[Dict[str, Any]]) -> List[Tuple[str, int]]:
-    """A document's non-blank lines in document order, each with the index of the chunk it comes from.
+def document_lines(
+    chunks: Sequence[Dict[str, Any]], line_max: Optional[int] = LINE_MAX_CHARS,
+) -> List[Tuple[str, int]]:
+    """A document's non-blank lines in document order, each with the index of the chunk its line starts in.
 
-    Chunks are laid in order (``ordinal`` and ``char_start``, else row id);
-    where one overlaps the end of the one before (a chunk overlap), the
-    repeated start is skipped.
+    Chunks are laid in order (``ordinal`` and ``char_start``, else row id). A
+    chunk whose character range starts where the one before ends continues
+    its text, so a line that chunking cut in two (``parent_child`` children
+    are cut at token counts, not line breaks) is one line again; where one
+    overlaps the end of the one before (a chunk overlap), the repeated start
+    is skipped. Any other chunk starts on a line of its own.
 
     Args:
         chunks: The document's ``{"doc_id", "text", "metadata"}`` rows, in that order.
+        line_max: Characters a line is cut to; None keeps lines whole.
 
     Returns:
         list: ``(line, chunk index)``.
     """
-    lines: List[Tuple[str, int]] = []
+    text = ""
+    starts: List[int] = []
     reached: Optional[int] = None
-    for index, chunk in enumerate(chunks):
-        text = chunk.get("text") or ""
+    for chunk in chunks:
+        piece = chunk.get("text") or ""
         span = _span(chunk)
-        if span is not None and reached is not None and span[0] < reached < span[1]:
-            text = text[reached - span[0]:]
-        if span is not None:
-            reached = max(reached or 0, span[1])
-        for line in text.splitlines():
-            line = line.strip()
-            if line:
-                lines.append((line[:LINE_MAX_CHARS], index))
+        continues = span is not None and reached is not None and span[0] <= reached < span[1]
+        if continues:
+            piece = piece[reached - span[0]:]
+        elif text:
+            text += "\n"
+        reached = span[1] if span is not None else None
+        starts.append(len(text))
+        text += piece
+    lines: List[Tuple[str, int]] = []
+    position = 0
+    for raw in text.split("\n"):
+        line = raw.strip()
+        if line:
+            begin = position + len(raw) - len(raw.lstrip())
+            owner = bisect_right(starts, begin) - 1
+            lines.append((line[:line_max] if line_max else line, max(owner, 0)))
+        position += len(raw) + 1
     return lines
 
 
@@ -184,18 +201,23 @@ def windows(
     return out
 
 
-def topic_terms(question: str, name_terms: Iterable[str]) -> List[str]:
+def topic_terms(question: str, name_terms: Iterable[str], keep_codes: bool = False) -> List[str]:
     """The question's words that say what is asked: no codes, no names of the documents, no digits, no framing.
 
     Args:
         question: The query.
         name_terms: The chosen documents' name terms.
+        keep_codes: Keep codes and words with digits (a component or part
+            number asked for inside a document already chosen); the
+            document's own names still go.
 
     Returns:
         list: The terms, in question order.
     """
     names = set(name_terms)
     asked = query_terms(question)
+    if keep_codes:
+        return [term for term in asked if term not in names and term not in FRAMING_WORDS]
     # A code's parts (``ik`` and ``10`` of ``IK10``) name it, not the topic.
     code_parts = set(tokenize(" ".join(term for term in asked if is_identifier(term))))
     return [
@@ -288,6 +310,7 @@ def best_excerpts(
     documents: Sequence[Tuple[str, List[Dict[str, Any]]]],
     is_sent: Callable[[Dict[str, Any]], bool] = lambda chunk: False,
     limit: int = MAX_EXCERPTS,
+    keep_codes: bool = False,
 ) -> List[Excerpt]:
     """The best windows of ``documents`` for ``question`` (steps 3 to 6 of the module docstring).
 
@@ -296,12 +319,15 @@ def best_excerpts(
         documents: ``(document key, chunks in order)``, best document first.
         is_sent: Whether a chunk's text was already sent; a window only from such chunks is dropped.
         limit: Most excerpts.
+        keep_codes: Rank by the question's codes too (:func:`topic_terms`).
 
     Returns:
         list: The excerpts, best first.
     """
     names = {key: _document_names(chunks) for key, chunks in documents}
-    terms = list(dict.fromkeys(topic_terms(question, set().union(*names.values()) if names else ())))
+    terms = list(dict.fromkeys(
+        topic_terms(question, set().union(*names.values()) if names else (), keep_codes=keep_codes)
+    ))
     if not terms or not documents:
         return []
     asked = set(query_terms(question))
@@ -326,18 +352,21 @@ def best_excerpts(
     kept: List[_Window] = []
     out: List[Excerpt] = []
     for i in order:
-        window = found[i]
-        if relevance[i] <= 0 or len(out) >= limit:
+        if len(out) >= limit:
             break
+        window = found[i]
+        # A window ranked up by its document's name alone holds none of the words asked about.
+        if relevance[i] <= 0:
+            continue
         if any(other.document == window.document and window.start < other.end and other.start < window.end
                for other in kept):
             continue
-        kept.append(window)
         lines = lines_of[window.document]
         parents = {lines[n][1] for n in range(window.start, window.end)}
         chunks = chunks_of[window.document]
         if all(is_sent(chunks[n]) for n in parents):
             continue
+        kept.append(window)
         context = lines[max(0, window.start - CONTEXT_BEFORE):min(len(lines), window.end + CONTEXT_AFTER)]
         score = relevance[i] + FILE_PRIOR_WEIGHT * prior[window.document] - FILE_RANK_PENALTY * window.rank
         out.append(Excerpt(
@@ -390,8 +419,13 @@ def excerpts_for_source(
     if not ranked:
         return []
     chunks_by_document: Dict[str, List[Dict[str, Any]]] = {}
+    allowed = set(report.doc_ids) if getattr(report, "doc_ids", None) is not None else None
     for chunk in store.chunks_of_documents(ranked):
-        chunks_by_document.setdefault(document_key(chunk.get("metadata") or {}), []).append(chunk)
+        metadata = chunk.get("metadata") or {}
+        # Under a document filter, only chunks of the filtered documents (by their own doc_id).
+        if allowed is not None and metadata.get("doc_id") not in allowed:
+            continue
+        chunks_by_document.setdefault(document_key(metadata), []).append(chunk)
     chosen = choose_documents(ranked, chunks_by_document, report.analysis.identifiers)
     documents = [
         (key, _limit_long(sorted(chunks_by_document[key], key=_location), report.stage_scores)) for key in chosen
@@ -432,6 +466,7 @@ def excerpt_of(text: str, question: str, focus: Optional[str] = None, size: int 
     if len(text) <= size + HIT_SLACK:
         return text
     start = text.find(focus) if focus and focus.strip() else -1
+    anchor = start
     if start >= 0:
         middle = start + len(focus) // 2
         begin, end = _snap(text, max(0, middle - size // 2), min(len(text), middle + size // 2))
@@ -445,7 +480,13 @@ def excerpt_of(text: str, question: str, focus: Optional[str] = None, size: int 
         begin = sum(len(line) + 1 for line, _ in lines[:a])
         end = min(len(text), begin + sum(len(line) + 1 for line, _ in lines[a:b]))
         begin, end = _snap(text, begin, max(begin, end - 1))
+        lowered = text[begin:end].casefold()
+        found = [lowered.find(term) for term in terms if term in lowered]
+        anchor = begin + min(found) if found else -1
     if end - begin > size + HIT_SLACK:
+        # One long line: keep the part around what matched rather than its start.
+        if anchor >= 0:
+            begin = max(begin, min(anchor - size // 2, end - size - HIT_SLACK))
         end = begin + size + HIT_SLACK
     piece = text[begin:end].strip()
     return ("[...]\n" if begin > 0 else "") + piece + ("\n[...]" if end < len(text) else "")
@@ -466,7 +507,7 @@ def document_start(chunks: Sequence[Dict[str, Any]], size: int = 5000) -> Tuple[
     Returns:
         tuple: ``(text, first chunk)``; ``("", None)`` for an empty document.
     """
-    lines = document_lines(chunks)
+    lines = document_lines(chunks, line_max=None)
     if not lines:
         return "", None
     out, used = [], 0

@@ -247,3 +247,81 @@ class TestExtraEdges:
             docs = _search(retriever, store)
         excerpt = [doc for doc in docs if doc.get("kind") == "excerpt"][0]
         assert excerpt["_base"] is True and excerpt["score"] is None and excerpt["score_kind"] == "rrf"
+
+
+
+class TestReviewFixes:
+    def test_a_filtered_search_gets_no_file_list(self):
+        from docsgpt.retriever.filters import DocumentFilter
+
+        store = FakeLexicalStore(_corpus())
+        retriever = _retriever()
+        retriever.document_filter = DocumentFilter.parse(name_contains="manual")
+        with patch.object(hybrid_rag, "catalogue_text", return_value="Files ...") as listing, patch(
+            "docsgpt.retriever.classic_rag.VectorCreator.create_vectorstore", return_value=store
+        ), patch("docsgpt.retriever.hybrid_rag.VectorCreator.create_vectorstore", return_value=store), patch(
+            "docsgpt.retriever.classic_rag.filter_scope", return_value=None
+        ):
+            retriever.search("Which models have a manual?")
+        listing.assert_not_called()
+
+    def test_a_chunk_only_the_rerank_pool_holds_is_not_counted_as_sent(self):
+        retriever = _retriever()
+        plan = {"id": SOURCE, "question": QUESTION, "lexical": object()}
+        seen = {}
+
+        def fake(store_, report, question, is_sent):
+            seen["pool_only"] = is_sent({"text": "pool chunk"})
+            seen["selected"] = is_sent({"text": "kept chunk"})
+            return []
+
+        docs = [{"text": "kept chunk", "_base": True}, {"text": "pool chunk", "_base": False}]
+        with patch.object(hybrid_rag, "excerpts_for_source", side_effect=fake), patch(
+            "docsgpt.retriever.hybrid_rag.VectorCreator.create_vectorstore"
+        ), patch.object(hybrid_rag, "catalogue_text", return_value=None):
+            retriever._extra_entries([plan], docs, 10000)
+        assert seen == {"pool_only": False, "selected": True}
+
+
+class TestDispatcherReviewFixes:
+    def test_candidates_count_only_chunks(self):
+        dispatcher = Dispatcher.__new__(Dispatcher)
+        dispatcher.last_candidate_count = 0
+        dispatcher.last_candidates = []
+        dispatcher.last_top_relevance = None
+        dispatcher._record_candidates = True
+        dispatcher._group_stages = lambda group: []
+        dispatcher._fit = lambda docs, budget: docs
+        retriever = Mock(last_filter_after=(), last_filter_documents={}, last_filter_too_broad=(), search_query="q")
+        docs = [{"text": "a"}, {"text": "l", "kind": "catalogue"}]
+        out = dispatcher._stage_group("q", retriever, {"retriever": "hybrid"}, docs, 1000)
+        assert dispatcher.last_candidate_count == 1 and len(dispatcher.last_candidates) == 1
+        assert [doc["text"] for doc in out] == ["a", "l"]
+
+    def test_scored_chunks_are_sorted_across_groups_with_extras_after(self):
+        dispatcher = Dispatcher(
+            source={"question": QUESTION, "active_docs": [SOURCE, "other"]},
+            sources=[
+                {"id": SOURCE, "retrieval": RetrievalConfig(retriever="hybrid")},
+                {"id": "other", "retrieval": RetrievalConfig()},
+            ],
+            model_id="m", llm_name="openai", api_key="k", decoded_token={"sub": "u"},
+        )
+        outputs = iter([
+            [{"text": "low", "relevance": 0.2}, {"text": "list", "kind": "catalogue"}],
+            [{"text": "high", "relevance": 0.9}],
+        ])
+        dispatcher._group_outcomes = []
+        with patch.object(Dispatcher, "_build_group_retriever", return_value=Mock(search=Mock(return_value=[]))), \
+                patch.object(Dispatcher, "_stage_group", side_effect=lambda *a, **k: next(outputs)), \
+                patch("docsgpt.retriever.dispatcher.search_outcome_of", return_value=None):
+            merged = dispatcher._search_groups("q")
+        assert [doc["text"] for doc in merged] == ["high", "low", "list"]
+
+
+def test_an_invalid_stored_name_pattern_keeps_the_rest_of_the_config():
+    from docsgpt.storage.db.source_config import SourceConfig
+
+    config = SourceConfig.parse({"retrieval": {"retriever": "hybrid", "chunks": 12, "name_pattern": "no groups"}})
+    assert config.retrieval.retriever == "hybrid" and config.retrieval.chunks == 12
+    assert config.retrieval.name_pattern is None

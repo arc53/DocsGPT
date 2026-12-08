@@ -60,8 +60,11 @@ STAGE_CHUNKS = 2000
 #: The rarest terms pick rows while their frequencies add up to at most this.
 SELECT_DF_BUDGET = 5000
 
-#: A term in more than this share of the source's chunks scores but picks no row.
+#: A term in more than this share of the source's chunks scores but picks no row,
+#: unless it is in at most ``RARE_DF`` chunks: in a small source one occurrence is
+#: already a large share, and a code in one file name must still pick its rows.
 COMMON_SHARE = 0.25
+RARE_DF = 5
 
 #: The rank a chunk missing from one of the second stage's lists counts as.
 MISSING_RANK = 500
@@ -108,6 +111,7 @@ class LexicalReport:
         stage_scores: Second-stage score by chunk row id.
         ranked_documents: The documents of the fused ranking, in order.
         avg_length: The source's mean index row length.
+        doc_ids: The document filter the ranking ran under, if any.
     """
 
     analysis: QueryAnalysis
@@ -117,6 +121,7 @@ class LexicalReport:
     stage_scores: Dict[str, float] = field(default_factory=dict)
     ranked_documents: List[str] = field(default_factory=list)
     avg_length: float = 0.0
+    doc_ids: Optional[List[str]] = None
 
 
 def idf(chunks: int, df: int) -> float:
@@ -145,7 +150,7 @@ def analyse_query(
     selective: List[str] = []
     budget = 0
     for term in sorted(held, key=lambda term: (df[term], held.index(term))):
-        if df[term] > COMMON_SHARE * status.chunks or budget + df[term] > SELECT_DF_BUDGET:
+        if df[term] > max(COMMON_SHARE * status.chunks, RARE_DF) or budget + df[term] > SELECT_DF_BUDGET:
             break
         selective.append(term)
         budget += df[term]
@@ -257,7 +262,7 @@ def _second_stage(
                            doc_ids=doc_ids)
         if weights else []
     )
-    nearest = store.lexical_dense(vector, k, report.documents) if vector is not None else []
+    nearest = store.lexical_dense(vector, k, report.documents, doc_ids=doc_ids) if vector is not None else []
     trank = {hit_id(hit): rank for rank, hit in enumerate(topical)}
     drank = {hit_id(hit): rank for rank, hit in enumerate(nearest)}
     docrank = {key: rank for rank, key in enumerate(report.documents)}
@@ -307,7 +312,9 @@ def rank_source(
         return None
     k = max(int(k), CANDIDATES)
     analysis = analyse_query(question, status, store.lexical_df)
-    report = LexicalReport(analysis=analysis, avg_length=status.avg_length)
+    report = LexicalReport(
+        analysis=analysis, avg_length=status.avg_length, doc_ids=list(doc_ids) if doc_ids is not None else None,
+    )
     vector = _query_vector(store, question, query_vector)
     keyword: List[Hit] = []
     if analysis.selective:
