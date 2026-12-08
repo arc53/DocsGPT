@@ -1790,7 +1790,7 @@
       "reader": {
         "author": "Autor",
         "back": "Alle Quellen",
-        "changed": "Diese Passage hat sich nach dieser Antwort geändert, die Antwort ist daher womöglich veraltet. Angezeigt wird der aktuelle Text.",
+        "changed": "Diese Passage hat sich seit dieser Antwort womöglich geändert, die Antwort ist daher eventuell veraltet. Angezeigt wird der aktuelle Text.",
         "date": "Dokumentdatum",
         "excerptOnly": "Für diese Antwort ist nur der gespeicherte Auszug verfügbar.",
         "file": "Datei",

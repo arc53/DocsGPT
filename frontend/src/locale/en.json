@@ -1811,7 +1811,7 @@
       "reader": {
         "author": "Author",
         "back": "All sources",
-        "changed": "This passage changed after this answer, so the answer may be out of date. Showing the current text.",
+        "changed": "This passage may have changed since this answer, so the answer could be out of date. Showing the current text.",
         "date": "Document date",
         "excerptOnly": "Only the excerpt saved with this answer is available.",
         "file": "File",

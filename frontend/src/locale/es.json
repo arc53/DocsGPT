@@ -1840,7 +1840,7 @@
       "reader": {
         "author": "Autor",
         "back": "Todas las fuentes",
-        "changed": "Este pasaje cambió después de esta respuesta, así que la respuesta puede estar desactualizada. Se muestra el texto actual.",
+        "changed": "Puede que este pasaje haya cambiado después de esta respuesta, así que la respuesta podría estar desactualizada. Se muestra el texto actual.",
         "date": "Fecha del documento",
         "excerptOnly": "Para esta respuesta solo está disponible el extracto guardado.",
         "file": "Archivo",
