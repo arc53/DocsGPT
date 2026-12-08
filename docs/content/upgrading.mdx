@@ -524,6 +524,15 @@ at its path, so such a chunk was lost after the add had answered success. Add th
 are. The app never offered **Add chunk** on a wiki. See
 [Reading and editing pages directly](/Sources/Wiki-sources#reading-and-editing-pages-directly).
 
+#### Retrieval guardrails that block or flag run on search tools
+
+A `retrieval` control that blocks or flags now runs on the hits of an agent's search tools, not only on
+prefetched documents. A local check (`denylist`, `url`, `pii`, `secrets`, `injection`) reads each hit and its
+labels on its own and withholds that hit alone; `policy` reads each search's hits once and withholds all of
+them; a block on the graph tool's entities or a search's notes withholds the whole result. So an agent that
+searches by tool may start withholding hits it used to show. In `monitor_only` mode these controls now record
+their flags for search hits, one journal row per hit. See [Search tools](/Agents/guardrails#search-tools).
+
 ### Upgrading to 1.2.0
 
 These apply to 1.2.0.

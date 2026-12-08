@@ -23,7 +23,7 @@ An agent turn passes through five intervention points. A control attached to a s
 | --- | --- | --- | --- |
 | `input` | The user's question, before anything is sent to the model | The model and the stored conversation both receive the masked question | The turn ends immediately with the block message; nothing reaches the model |
 | `attachment` | Each file attached to the conversation, on its own (only [`injection_model`](#injection_model--prompt-injection-model) runs here) | Not offered | That file is withheld: it is not sent to the model, as text or natively, and the attachments tool refuses to read it. The other files are unaffected |
-| `retrieval` | The retrieved document chunks, formatted as they will appear in the prompt; an [item-level](#item-level-checks) check scores each document on its own instead | Masked in the prompt **and** in the sources shown to the user and stored with the conversation | The model is told the sources were withheld by policy; the user sees `[Withheld by a content policy.]` in place of each source. From an item-level check, only the flagged document is withheld |
+| `retrieval` | The retrieved document chunks, formatted as they will appear in the prompt; an [item-level](#item-level-checks) check scores each document on its own instead. A search tool's hits are scanned [one by one](#search-tools), and by `policy` once per search | Masked in the prompt **and** in the sources shown to the user and stored with the conversation | The model is told the sources were withheld by policy; the user sees `[Withheld by a content policy.]` in place of each source. From an item-level check, or on a search tool's hit, only the flagged document is withheld; a `policy` block withholds every hit of that search |
 | `tool_result` | Each tool's result (a structured one, such as an API call's or an MCP tool's, is read as one `field = value` line per field, each text value as written), before it fans out to the model, the UI and the journal; also a [background job](/Tools/background-jobs)'s result and the data a background event (a monitor, a webhook, an approval) carries, before it is stored | The masked result is what the model and the user see; a structured result with anything masked reaches them as those masked lines | The result is replaced with a note telling the model it could not be used and must not speculate about its contents |
 | `output` | The answer as it streams from the model | Masked **before** the text leaves the server | The stream stops with the block message; any tokens already delivered are retracted from the client and the stored message |
 
@@ -31,10 +31,24 @@ A few details worth knowing:
 
 - **Input redaction is what gets stored.** If a PII control redacts an email address in the question, the conversation history holds the redacted version. The raw text never lands in the database.
 - **Retrieval scanning covers custom prompts too.** If your prompt template interpolates documents itself (see [Prompts](/Agents/prompts)), the rendered documents are still scanned and the verdict is patched back into the prompt.
-- **Search tools count as retrieval, in part.** When the agent searches its sources through a tool, an item-level `retrieval` control screens each hit before the tool formats its result, so one flagged hit is withheld alone. A `retrieval` control that redacts masks each hit and the rest of the tool's result (a hit's header, the graph's entities and relationships, but not a file listing) in the prompt, the tool call shown in the chat, the answer's sources and the stored conversation. In the answer's sources only a hit's text is masked, not its title, author or location. The other `retrieval` controls, the ones that block or flag (and every control in `monitor_only` mode), scan prefetched documents only. To block a search tool's result, add the check at `tool_result` too: the model then gets the withheld note, but the hits still appear in the answer's sources.
+- **Search tools count as retrieval.** When the agent searches its sources through a tool, every `retrieval` control screens the hits before the tool formats its result. See [Search tools](#search-tools).
 - **The search endpoints are not guarded.** [`POST /api/search`](/API/agent-api#search-api) and the [MCP server](/API/mcp-server)'s `search_docs` tool return the chunks of an agent's sources as they are stored. No control runs on them, so whoever holds the agent's API key, the [search widget](/Extensions/search-widget) included, reads there the text a `retrieval` control masks or withholds in a chat.
 - **Structured output is scanned whole.** When an agent has a JSON schema, redacting mid-token would produce invalid JSON, so the complete document is buffered and scanned once.
 - **Output blocks after streaming has begun are retractions.** Tokens on the wire cannot be recalled, so the server tells the client to clear the partial answer, replaces the persisted message with the block message, and clears any reasoning trace. On a reload the user sees only the block message.
+
+### Search tools
+
+When the agent searches its sources through a tool (internal search, or the graph tool's pages and the chunks it cites), the `retrieval` controls screen the hits before the tool formats its result, records them for the answer's sources and numbers them:
+
+- **A local check reads each hit on its own.** `denylist`, `url`, `pii`, `secrets` and `injection` read a hit's text and its citation snippet. A `block` withholds that hit alone: it keeps its place and its `[n]`, as a withheld document does. A `redact` masks it. A `flag` is recorded against the hit.
+- **They read a hit's labels too.** The title, path, link, author, location and source name reach the model in the hit's header, so a `block` or `flag` control reads them as well. A label a control blocks is left out of what the model reads, and the hit stays. The answer's sources keep the label.
+- **`policy` reads each search once.** The judge reads a search's hits together, formatted as prefetched documents are, so it costs one model call per search, never one per hit (the graph tool makes one per source whose chunks it cites). A `block` withholds every hit of that search, labels included, and a `flag` is recorded once. Hits a local check already withheld are left out of what it reads.
+- **The rest of the result.** The graph tool's entities and relationships and the notes a search adds (a source's name, the query) are scanned by the local `retrieval` controls that redact or block. A redaction masks that text. A block replaces the whole result with the withheld note. A file listing is left to `tool_result`.
+- **Where it shows.** A redaction or a withheld hit reaches the prompt, the tool call shown in the chat, the answer's sources and the stored conversation. In the answer's sources only a hit's text is masked, not its title, author or location.
+- **A `policy` verdict depends on the search's other hits.** A chunk one search returned clean and a later search withheld keeps one `[n]`, and the answer's sources show it as the model first read it.
+- **`monitor_only`** records what each control would have done as a flag, per hit (`policy` once per search), and changes nothing.
+
+A control at `tool_result` still scans the whole result. Its block gives the model the withheld note, but the hits still appear in the answer's sources.
 
 ### Streaming without leaks
 
@@ -50,18 +64,18 @@ The **groundedness** check only makes sense over a finished answer, so it is def
 | --- | --- | --- |
 | `flag` | Record the decision in the journal and the turn's activity log. Nothing about the answer changes. | Every check |
 | `redact` | Replace each matched span with a mask and continue. | Checks that report spans: `pii`, `secrets`, `denylist`, `url` |
-| `block` | Stop the turn and return the agent's block message. From an [item-level](#item-level-checks) check, withhold that document or file and continue. | Every check |
+| `block` | Stop the turn and return the agent's block message. From an [item-level](#item-level-checks) check, or on a [search tool's hit](#search-tools), withhold that document, hit or file and continue. | Every check |
 
 Within one stage the **most restrictive outcome wins**: if two controls match and one says block, the stage blocks. If several redact, all of their spans are masked, and overlapping spans are unioned so a short match can never leave part of a longer one in the clear.
 
 ### Item-level checks
 
-An item-level check scores each retrieved document, search hit and attached file on its own, before anything is formatted into the prompt, so its `block` withholds that one item and the turn goes on. `injection_model` is the only one; every other check scans the joined documents as one text.
+An item-level check scores each retrieved document, search hit and attached file on its own, before anything is formatted into the prompt, so its `block` withholds that one item and the turn goes on. `injection_model` is the only one. Every other check scans prefetched documents joined as one text, and a search tool's hits [one by one](#search-tools) (`policy` reads each search's hits joined).
 
 - **A withheld document keeps its place.** Its text becomes `[Withheld by a content policy.]` and it carries `"withheld": "policy"` in the answer's sources, where the chat shows a **Withheld** badge. Document indexes, `[n]` citations and the sources list stay aligned.
 - **Prompts that embed documents** get the screened documents swapped in. A template that formats documents itself cannot be patched, so when a document is withheld the turn fails with *"Retrieved sources were withheld by a content policy and this agent's prompt embeds them directly, so the request cannot be completed."*
 - **A withheld file** is listed to the model as withheld by a content policy and nothing of it is sent. The attachments tool refuses to read it, including when a turn paused for a tool approval resumes.
-- **Search tools.** When an agent has an item-level `retrieval` control, its search tools' hits are screened as retrieved documents, and their tool result is then scanned by the other `tool_result` controls only, so no text is scored twice.
+- **Search tools.** An item-level `retrieval` control scores each search hit as a retrieved document, before the other `retrieval` controls read it. The search's tool result is then scanned by the other `tool_result` controls only, so no text is scored twice.
 - **One journal row per item.** Each row carries the item's `item_ref` (see [The audit journal](#the-audit-journal)).
 
 Redaction masks are check-specific: PII uses the entity label (`[EMAIL]`, `[CREDIT_CARD]`), secrets use `[REDACTED]`, banned terms use `***`, and disallowed links use `<url redacted>`.
@@ -354,7 +368,7 @@ The DocsGPT chat UI and the React widget handle both. For webhook and scheduled 
 
 ## The audit journal
 
-Every control that **triggers**, and every control that **could not run**, writes a row to the `guardrail_events` table — in both enforcement modes, and for `flag` actions as well as `redact` and `block`. A streamed answer that re-matches the same span on every chunk produces one row, not one per chunk. An [item-level](#item-level-checks) check writes one row per document or file, with its `item_ref`: `chunk:<source_id>:<chunk_key>` for a retrieved document or search hit, `attachment:<id>` for a file. Rows also flow into the turn's activity log under the `guardrail` component, so a decision is visible next to the tool calls and retrieval it belongs to.
+Every control that **triggers**, and every control that **could not run**, writes a row to the `guardrail_events` table — in both enforcement modes, and for `flag` actions as well as `redact` and `block`. A streamed answer that re-matches the same span on every chunk produces one row, not one per chunk. An [item-level](#item-level-checks) check writes one row per document or file, with its `item_ref`: `chunk:<source_id>:<chunk_key>` for a retrieved document or search hit, `attachment:<id>` for a file. A local check on a [search tool's hits](#search-tools) writes one row per hit it matched, with the hit's `item_ref` (`source:<source_id>` for a source's name). Rows also flow into the turn's activity log under the `guardrail` component, so a decision is visible next to the tool calls and retrieval it belongs to.
 
 ### Guardrail activity panel
 
