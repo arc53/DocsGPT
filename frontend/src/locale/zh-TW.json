@@ -5239,7 +5239,7 @@
           "summaryAgentsPending": "Wiki 的頁面完成索引後，代理將移到 Wiki。",
           "summaryAgents_one": "已移動 {{count}} 個代理",
           "summaryAgents_other": "已移動 {{count}} 個代理",
-          "summaryCopy": "此 Wiki 是原來源旁的新來源。",
+          "summaryCopy": "此 Wiki 是知識庫最上層的新來源。",
           "summaryPages_one": "已建立 {{count}} 個頁面",
           "summaryPages_other": "已建立 {{count}} 個頁面",
           "summarySkipped_one": "已略過 {{count}} 個檔案",

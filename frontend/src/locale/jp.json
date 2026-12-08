@@ -5239,7 +5239,7 @@
           "summaryAgentsPending": "Wikiのページのインデックス作成が終わると、エージェントはWikiに移ります。",
           "summaryAgents_one": "{{count}}件のエージェントを移しました",
           "summaryAgents_other": "{{count}}件のエージェントを移しました",
-          "summaryCopy": "Wikiは元のソースの隣にある新しいソースです。",
+          "summaryCopy": "Wikiはナレッジの最上位にある新しいソースです。",
           "summaryPages_one": "{{count}}ページを作成しました",
           "summaryPages_other": "{{count}}ページを作成しました",
           "summarySkipped_one": "{{count}}件のファイルをスキップしました",

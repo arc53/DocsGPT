@@ -5284,7 +5284,7 @@
           "summaryAgentsPending": "Die Agenten wechseln zum Wiki, sobald seine Seiten indexiert sind.",
           "summaryAgents_one": "{{count}} Agent verschoben",
           "summaryAgents_other": "{{count}} Agenten verschoben",
-          "summaryCopy": "Das Wiki ist eine neue Quelle neben dem Original.",
+          "summaryCopy": "Das Wiki ist eine neue Quelle auf der obersten Ebene von Wissen.",
           "summaryPages_one": "{{count}} Seite erstellt",
           "summaryPages_other": "{{count}} Seiten erstellt",
           "summarySkipped_one": "{{count}} Datei übersprungen",

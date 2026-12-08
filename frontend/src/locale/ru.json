@@ -5716,7 +5716,7 @@
           "summaryAgents_many": "Перенесено агентов: {{count}}",
           "summaryAgents_one": "Перенесён {{count}} агент",
           "summaryAgents_other": "Перенесено агентов: {{count}}",
-          "summaryCopy": "Вики — новый источник рядом с оригиналом.",
+          "summaryCopy": "Вики — новый источник на верхнем уровне раздела «Знания».",
           "summaryPages_few": "Создано страниц: {{count}}",
           "summaryPages_many": "Создано страниц: {{count}}",
           "summaryPages_one": "Создана {{count}} страница",

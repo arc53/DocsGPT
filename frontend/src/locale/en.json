@@ -5305,7 +5305,7 @@
           "summaryAgentsPending": "Agents move to the wiki once its pages are indexed.",
           "summaryAgents_one": "{{count}} agent moved",
           "summaryAgents_other": "{{count}} agents moved",
-          "summaryCopy": "The wiki is a new source next to the original.",
+          "summaryCopy": "The wiki is a new source at the top level of Knowledge.",
           "summaryPages_one": "{{count}} page created",
           "summaryPages_other": "{{count}} pages created",
           "summarySkipped_one": "{{count}} file skipped",

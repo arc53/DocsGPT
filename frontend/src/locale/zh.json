@@ -5236,7 +5236,7 @@
           "summaryAgentsPending": "Wiki 的页面完成索引后，智能体将移到 Wiki。",
           "summaryAgents_one": "已移动 {{count}} 个智能体",
           "summaryAgents_other": "已移动 {{count}} 个智能体",
-          "summaryCopy": "此 Wiki 是原来源旁边的一个新来源。",
+          "summaryCopy": "此 Wiki 是知识库顶层的一个新来源。",
           "summaryPages_one": "已创建 {{count}} 个页面",
           "summaryPages_other": "已创建 {{count}} 个页面",
           "summarySkipped_one": "已跳过 {{count}} 个文件",

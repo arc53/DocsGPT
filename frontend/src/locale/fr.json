@@ -5500,7 +5500,7 @@
           "summaryAgents_many": "{{count}} agents déplacés",
           "summaryAgents_one": "{{count}} agent déplacé",
           "summaryAgents_other": "{{count}} agents déplacés",
-          "summaryCopy": "Le wiki est une nouvelle source, à côté de l’original.",
+          "summaryCopy": "Le wiki est une nouvelle source, au premier niveau de Connaissances.",
           "summaryPages_many": "{{count}} pages créées",
           "summaryPages_one": "{{count}} page créée",
           "summaryPages_other": "{{count}} pages créées",

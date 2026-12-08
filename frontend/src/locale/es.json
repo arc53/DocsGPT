@@ -5500,7 +5500,7 @@
           "summaryAgents_many": "{{count}} agentes movidos",
           "summaryAgents_one": "{{count}} agente movido",
           "summaryAgents_other": "{{count}} agentes movidos",
-          "summaryCopy": "La wiki es una fuente nueva junto al original.",
+          "summaryCopy": "La wiki es una fuente nueva en el nivel superior de Conocimiento.",
           "summaryPages_many": "{{count}} páginas creadas",
           "summaryPages_one": "{{count}} página creada",
           "summaryPages_other": "{{count}} páginas creadas",
