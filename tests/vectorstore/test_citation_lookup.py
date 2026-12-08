@@ -110,6 +110,41 @@ class TestBaseRanking:
         assert store._document_chunks(lone) == [lone]
 
 
+class TestCitedTextIntact:
+    """The check vouches for the chunk the lookup shows, not for another copy of its opening words."""
+
+    # Longer than an excerpt, so an edit past it leaves the excerpt in both copies.
+    OPENING = (
+        "Section 4. Liability. Subject to the conditions of this agreement and the applicable convention, "
+        "the carrier's liability for loss of goods is limited to "
+    )
+
+    def test_an_edited_copy_shown_is_not_vouched_for_by_an_intact_copy_elsewhere(self):
+        cited = self.OPENING + "8.33 SDR per kilogram."
+        intact = "Intro text here. " + cited
+        edited = self.OPENING + "10 SDR per kilogram (amended)."
+        store = _ChunkListStore([
+            {"doc_id": "1", "text": intact, "metadata": {"doc_id": DOC_A}},
+            {"doc_id": "2", "text": edited, "metadata": {"doc_id": DOC_A}},
+        ])
+        excerpt = _excerpt(cited)
+
+        shown = store.get_chunk_by_key(chunk_key(cited), excerpt=excerpt, doc_id=DOC_A)
+
+        assert shown["doc_id"] == "2"
+        assert store.cited_text_intact(chunk_key(cited), excerpt, shown) is False
+
+    def test_a_passage_split_across_two_new_chunks_is_still_vouched_for(self):
+        cited = _cut(BODY)[4]["text"]
+        current = _cut("A new opening line. " + BODY)
+        store = _ChunkListStore(current)
+
+        shown = store.get_chunk_by_key(chunk_key(cited), excerpt=_excerpt(cited), doc_id=DOC_A)
+
+        assert shown["text"] != cited
+        assert store.cited_text_intact(chunk_key(cited), _excerpt(cited), shown) is True
+
+
 class TestPGVectorRanking:
     def test_the_cited_documents_excerpt_outranks_the_key_in_another_document(self):
         store, _, cursor, _ = _make_store(source_id="src1")
