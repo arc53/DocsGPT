@@ -368,10 +368,14 @@ class TestUploadTracer:
         assert not any("Nothing but notes" in text for text in texts)
 
     def test_the_parse_record_reaches_the_row_and_each_chunk_knows_its_place(
-        self, pg_conn, upload_world, task_self, tmp_path,
+        self, pg_conn, upload_world, task_self, tmp_path, monkeypatch,
     ):
         pytest.importorskip("anydoc")
+        from docsgpt.parser.file import bulk
         from tests.parser.file.test_ocr_parser import _text_pdf
+
+        # The anydoc engine, whatever DOC_PARSER_ENGINE was when bulk was imported.
+        monkeypatch.setitem(bulk.DEFAULT_FILE_EXTRACTOR, ".pdf", bulk.get_default_file_extractor(engine="anydoc")[".pdf"])
 
         storage, store = upload_world
         pdf = _text_pdf(tmp_path / "report.pdf", pages=3, lines=8).read_bytes()
@@ -860,6 +864,8 @@ def github_repo(monkeypatch):
 
     files = FakeGitHub()
     monkeypatch.setattr(settings, "GITHUB_ACCESS_TOKEN", None)
+    # Archive mode (one tarball), whatever the environment sets; a per-file test sets the cap to 0 after this.
+    monkeypatch.setattr(settings, "GITHUB_INGEST_MAX_ARCHIVE_BYTES", 1 << 20)
     monkeypatch.setattr(GitHubLoader, "get_default_branch", lambda self, repo: "main")
     monkeypatch.setattr("docsgpt.parser.remote.github_loader.requests.get", files.get)
     return files
@@ -2108,14 +2114,18 @@ class TestChangeDetectionEdges:
 
         def _racing_get(url, *args, **kwargs):
             if isinstance(url, str) and "/tarball/" in url and not moved["done"]:
-                # Pushed after the fingerprint read commit A: the tarball holds commit B.
+                # Pushed after the fingerprint read commit A: the branch is at commit B, the tarball asked for is A.
                 moved["done"] = True
                 github_repo["README.md"] = NOTES_EDITED
             return serve(url, *args, **kwargs)
 
         monkeypatch.setattr("docsgpt.parser.remote.github_loader.requests.get", _racing_get)
+        commit_a = github_repo.head
         remote_world.ingest("github", GITHUB_REPO)
         assert moved["done"]
+        # The files were read at commit A, the head the fingerprint was taken from, not the branch's head then.
+        assert [url.rsplit("/tarball/", 1)[1] for url in github_repo.requests if "/tarball/" in url] == [commit_a]
+        assert "moved to Thursday" not in " ".join(_texts(remote_world))
 
         # Force-pushed back to commit A.
         github_repo["README.md"] = NOTES
@@ -2240,7 +2250,12 @@ class TestChangeDetectionEdges:
 
         pdf = (Path(__file__).parents[1] / "e2e/fixtures/docs/small.pdf").read_bytes()
         meta = {"parse_engine": "pdf-engine", "pdf_pages": 2, "ocr_pages_failed": 1}
-        monkeypatch.setattr(bulk.DEFAULT_FILE_EXTRACTOR[".pdf"], "get_file_metadata", lambda file: dict(meta))
+        extractor = bulk.DEFAULT_FILE_EXTRACTOR[".pdf"]
+        monkeypatch.setattr(extractor, "get_file_metadata", lambda file: dict(meta))
+        real_parse = extractor.parse_file
+        monkeypatch.setattr(extractor, "parse_file", lambda file, errors="ignore": real_parse(file, errors=errors) + (
+            "" if meta.get("ocr_pages_failed") else "\n\nThe recovered second page names the Halvorsen account."
+        ))
         bucket.objects.update({"reports/q1.pdf": pdf, "notes.md": NOTES})
         remote_world.ingest("s3", S3_DATA)
         assert remote_world.rows()["s3://tracer-bucket/reports/q1.pdf"]["parse"].get("partial") is True
@@ -2255,6 +2270,8 @@ class TestChangeDetectionEdges:
         meta.pop("ocr_pages_failed")
         remote_world.sync("s3", S3_DATA)
         assert bucket.reads == ["reports/q1.pdf"], "only the partly parsed PDF is read again"
+        assert "Halvorsen" in " ".join(_texts(remote_world)), "the recovered page's text is indexed"
+        assert not remote_world.rows()["s3://tracer-bucket/reports/q1.pdf"]["parse"].get("partial")
 
         # Read whole now: the next sync reads nothing again.
         bucket.reads.clear()
@@ -2328,6 +2345,7 @@ class TestWebsiteConditionalSyncEdges:
 
         sites[SETUP_URL] = version_b
         worker.website_pages_worker(task_self, SOURCE_ID, OWNER, "refresh", file_path="guide/setup.md", url=SETUP_URL)
+        assert "Thursday" in _texts_by_url(remote_world)[SETUP_URL]
         sites[SETUP_URL] = version_a
         remote_world.sync("website", _site(SETUP_URL))
 
