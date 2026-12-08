@@ -414,6 +414,34 @@ def _forget_carried_manual_chunks(doc: dict, chunks: Optional[List[Any]] = None)
     return gone
 
 
+def _carry_manual_chunks_back(doc: dict, chunks: List[dict]) -> None:
+    """Put entries :func:`_forget_carried_manual_chunks` took out back in the record, for an edit that failed.
+
+    Best effort, never raises: the edit answers 500 either way. The caller
+    still holds the source's edit lock, so the rebuild cannot have finished
+    since; a record of another kind is left alone all the same.
+
+    Args:
+        doc: The source row.
+        chunks: The record's entries taken out, as that helper returned them.
+    """
+    source_id = str(doc["id"])
+    try:
+        with db_session() as conn:
+            repo = SourcesRepository(conn)
+            row = repo.get_for_update(source_id)
+            record = incremental._manifest_object(repo.get_remote_files(source_id)) if row else None
+            if record is None or record.get("kind") != incremental.REBUILD_CARRY_KIND:
+                return
+            kept = [c for c in record.get("manual") or [] if isinstance(c, dict)]
+            repo.update(source_id, row.get("user_id"), {"remote_files": {**record, "manual": [*kept, *chunks]}})
+    except Exception as err:  # noqa: BLE001 - the edit has failed already
+        current_app.logger.error(
+            f"Could not put {len(chunks)} chunk(s) added by hand back in what a failed rebuild of source "
+            f"{source_id} carries, which loses them if the edit lost them from the index: {err}"
+        )
+
+
 def _adjust_counts(doc: dict, text_added: str = "", text_removed: str = "", chunks: int = 0) -> None:
     """Move the source's index totals by one chunk write, best effort.
 
@@ -1161,6 +1189,11 @@ class DeleteChunk(Resource):
                     chunks = store.get_chunks() or []
                 target = next((c for c in chunks if c.get("doc_id") == chunk_id), None)
                 if target is not None:
+                    manual = is_manual_chunk(target.get("metadata"))
+                    if manual:
+                        # First, and raising: deleted while a failed rebuild in place still carries it, the
+                        # rebuild's retry would embed it again. Until the delete, the index still holds it.
+                        _forget_carried_manual_chunks(doc, [target])
                     # Clear siblings before deleting the source of their parent
                     # window. If clearing fails, the original chunk still
                     # exists and the parent remains valid wherever it remains.
@@ -1172,16 +1205,9 @@ class DeleteChunk(Resource):
                     # row and retries the idempotent graph cleanup below.
                     if deleted:
                         _adjust_counts(doc, text_removed=target.get("text") or "", chunks=-1)
-                        if is_manual_chunk(target.get("metadata")):
+                        if manual:
                             # The listing is the whole index: the mark is written from it, dropped with the last.
                             write_manual_mark(doc, manual_chunk_entries([c for c in chunks if c is not target]))
-                            try:
-                                _forget_carried_manual_chunks(doc, [target])
-                            except Exception as err:  # noqa: BLE001 - the chunk is deleted
-                                current_app.logger.warning(
-                                    f"Could not take chunk {chunk_id} out of what a failed rebuild of source "
-                                    f"{doc.get('id')} carries, which may bring it back: {err}"
-                                )
                         _delete_graph_chunk(doc, chunk_id)
                 else:
                     deleted = False
@@ -1332,6 +1358,10 @@ def _update_chunk(
     changed text drops the chunk's place in the old text
     (``loc``, ``char_start``, ``char_end``).
 
+    A chunk added by hand is first taken out of what a failed rebuild in
+    place carries (``_forget_carried_manual_chunks``); when the store's
+    update then fails, it is put back (``_carry_manual_chunks_back``).
+
     Args:
         doc: The source row.
         chunk_id: The chunk.
@@ -1343,6 +1373,10 @@ def _update_chunk(
         Response: 200 with the chunk's (possibly new) id, 404 when it is
         gone, 400 for metadata that can't be applied or the store refuses,
         500 when the store fails.
+
+    Raises:
+        Exception: The record of a failed rebuild could not be read or
+            written; nothing was changed.
     """
     edit = _metadata_edit(metadata)
     if edit is None:
@@ -1371,6 +1405,11 @@ def _update_chunk(
         new_metadata.pop("parent_text", None)
     else:
         parent_text = None
+    manual = is_manual_chunk(existing_chunk.get("metadata"))
+    # First, and raising (the caller answers 500, nothing changed): the edited chunk is in the index, where a
+    # failed rebuild in place's retry finds it, so the old self that rebuild carries must go or come back.
+    forgotten = _forget_carried_manual_chunks(doc, [existing_chunk]) if manual else []
+    updated = False
     try:
         # In place where the store supports it (same id, same list
         # position); the base fallback re-adds under a new id.
@@ -1379,19 +1418,12 @@ def _update_chunk(
             # edited chunk unchanged so no stale parent can expose removed text.
             _drop_sibling_parent_text(store, chunks, existing_chunk, doc, exclude_id=chunk_id)
         new_chunk_id = store.update_chunk(chunk_id, new_text, new_metadata)
-        if is_manual_chunk(existing_chunk.get("metadata")):
+        updated = True
+        if manual:
             # Its entry follows the edit: the tokens of a new text, the title a chunk known by its title has.
             write_manual_mark(doc, manual_chunk_entries([
                 {"text": new_text, "metadata": new_metadata} if c is existing_chunk else c for c in chunks
             ]))
-            # The edited chunk is in the index, where a failed rebuild's retry finds it: its old self must go.
-            try:
-                _forget_carried_manual_chunks(doc, [existing_chunk])
-            except Exception as err:  # noqa: BLE001 - the chunk is updated
-                current_app.logger.warning(
-                    f"Could not take chunk {chunk_id} out of what a failed rebuild of source {doc.get('id')} "
-                    f"carries, which may bring its old text back: {err}"
-                )
         if text_changed:
             _adjust_counts(doc, text_added=new_text, text_removed=existing_chunk.get("text") or "")
             _touch_document_indexed_at(doc, new_metadata)
@@ -1425,6 +1457,10 @@ def _update_chunk(
         return make_response(
             jsonify({"error": "Failed to update chunk - addition failed"}), 500
         )
+    finally:
+        if forgotten and not updated:
+            # A store that edits by deleting and adding again may have lost the chunk: the record keeps it.
+            _carry_manual_chunks_back(doc, forgotten)
 
 
 def _drop_sibling_parent_text(
