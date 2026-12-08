@@ -778,7 +778,12 @@ class GraphRAGRetriever(BaseRetriever):
             if selected_candidate:
                 cumulative_tokens += doc_tokens
                 selected += 1
-        self._attach_relations(store, source_id, doc_chunk_ids, docs, token_budget - cumulative_tokens)
+        relations_budget = token_budget - cumulative_tokens
+        if pooled:
+            # A pool-only doc can get relationships too: past the pool's budget,
+            # the combined cap after merging sources would drop a base doc.
+            relations_budget = min(relations_budget, pool_budget - pool_tokens)
+        self._attach_relations(store, source_id, doc_chunk_ids, docs, relations_budget)
         return docs
 
     @staticmethod
