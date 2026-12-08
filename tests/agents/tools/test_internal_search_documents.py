@@ -27,7 +27,8 @@ def _tool(**config):
 def _rows(n=3):
     return [
         CatalogueRow(id=DOC if i == 0 else f"5555555{i}-5555-5555-5555-555555555555", source_id=SOURCE,
-                     title=f"Report {i}", filename=f"MODEL{i}X_IK10_Report.pdf", path=f"Reports/MODEL{i}X_IK10_Report.pdf",
+                     title=f"Report {i}", filename=f"MODEL{i}X_IK10_Report.pdf",
+                     path=f"Reports/MODEL{i}X_IK10_Report.pdf",
                      media_type="application/pdf", date=f"2025-0{i + 1}-01")
         for i in range(n)
     ]
@@ -97,7 +98,8 @@ class TestListDocuments:
 
     def test_no_match(self):
         with patch.object(catalogue, "load_rows", return_value=(_rows(), 3)):
-            assert _tool().execute_action("list_documents", doc_type="docx") == "None of the 3 documents matches these filters."
+            result = _tool().execute_action("list_documents", doc_type="docx")
+        assert result == "None of the 3 documents matches these filters."
 
     def test_bad_filters_are_reported(self):
         assert _tool().execute_action("list_documents", date_from="yesterday").startswith("Error:")

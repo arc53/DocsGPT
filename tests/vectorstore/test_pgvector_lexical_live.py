@@ -149,7 +149,9 @@ class TestBackfill:
         postgresql.rollback()
         with postgresql.cursor() as cursor:
             cursor.execute("DELETE FROM documents_lexical WHERE id IN (SELECT id FROM documents_lexical LIMIT 5)")
-            cursor.execute("UPDATE documents_lexical SET version = 0 WHERE id IN (SELECT id FROM documents_lexical LIMIT 2)")
+            cursor.execute(
+                "UPDATE documents_lexical SET version = 0 WHERE id IN (SELECT id FROM documents_lexical LIMIT 2)"
+            )
         postgresql.commit()
         assert not s.lexical_status().ready
         assert lexical_pending_sources(connection_string=s._connection_string) == {s._source_id: 7}

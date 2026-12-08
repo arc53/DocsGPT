@@ -25,7 +25,7 @@ def _corpus():
     for n in range(8):
         code = f"MODEL{n}X"
         chunks += [
-            chunk(f"General overview of the camera housing and the product test test test", f"d{n}",
+            chunk("General overview of the camera housing and the product test test test", f"d{n}",
                   f"Satatya_{code}_IK10_Report"),
             chunk(f"Clause 4 impact energy 20 joules result pass for sample {n}", f"d{n}",
                   f"Satatya_{code}_IK10_Report"),
@@ -40,7 +40,9 @@ class TestAnalyseQuery:
     def test_rare_terms_select_and_common_terms_only_score(self):
         status = LexicalStatus(chunks=100, indexed=100, avg_length=10.0)
         df = {"model3x": 3, "impact": 8, "test": 60, "satatya": 90}
-        analysis = analyse_query("satatya MODEL3X impact test", status, lambda terms, n: {t: df.get(t, 0) for t in terms})
+        analysis = analyse_query(
+            "satatya MODEL3X impact test", status, lambda terms, n: {t: df.get(t, 0) for t in terms},
+        )
         assert analysis.terms == ["satatya", "model3x", "impact", "test"]
         assert analysis.selective == ["model3x", "impact"]
         assert analysis.idf["model3x"] > analysis.idf["impact"] > analysis.idf["test"] > analysis.idf["satatya"]

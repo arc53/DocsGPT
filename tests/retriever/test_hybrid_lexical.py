@@ -35,7 +35,9 @@ def _corpus():
         for i, row in enumerate(_table_report(rows=80))
     ]
     others = [
-        chunk(f"MODEL{n}X general product overview, housing and installation guide", f"o{n}", f"Satatya_MODEL{n}X_Manual")
+        chunk(
+            f"MODEL{n}X general product overview, housing and installation guide", f"o{n}", f"Satatya_MODEL{n}X_Manual",
+        )
         for n in range(2, 30)
     ]
     return report + others
@@ -163,7 +165,9 @@ class TestFileList:
         assert not any(is_file_list(doc) for doc in docs)
 
     def test_the_prompt_shows_it_unnumbered_after_the_documents(self):
-        docs = [{"text": "passage", "title": "A"}, {"text": "file list", "kind": "catalogue"}, {"text": "p2", "title": "B"}]
+        docs = [
+            {"text": "passage", "title": "A"}, {"text": "file list", "kind": "catalogue"}, {"text": "p2", "title": "B"},
+        ]
         rendered = format_docs_for_prompt(docs)
         assert '<document index="1">' in rendered and '<document index="2">' in rendered
         assert '<document index="3">' not in rendered

@@ -926,7 +926,9 @@ class TestPGVectorPromoteStaged:
         assert [call.args[0].split()[0] for call in _store_calls(mock_cursor)] == ["DELETE", "UPDATE"]
         # The staged chunks' keyword index rows move with them.
         lexical = [call.args for call in mock_cursor.execute.call_args_list if "documents_lexical" in call.args[0]]
-        assert lexical == [("UPDATE documents_lexical SET source_id = %s WHERE source_id = %s;", ("live", "live:staging"))]
+        assert lexical == [
+            ("UPDATE documents_lexical SET source_id = %s WHERE source_id = %s;", ("live", "live:staging")),
+        ]
         mock_conn.commit.assert_called_once()
 
     def test_a_short_staging_set_is_refused_and_the_live_chunks_kept(self):
