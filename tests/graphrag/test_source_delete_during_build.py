@@ -297,16 +297,30 @@ def test_a_build_whose_source_is_deleted_before_it_marks_a_failed_chunk_ends_cle
 @pytest.mark.integration
 @pytest.mark.fresh_db
 def test_a_parallel_build_whose_source_is_deleted_drops_the_calls_not_yet_started(linked, monkeypatch):
+    import concurrent.futures
+
     dsn, _, sid, store = linked
     calls = []
+    cancelled = threading.Event()
+
+    class _Pool(concurrent.futures.ThreadPoolExecutor):
+        """Lets the held calls finish only once the build's shutdown has cancelled what had not started."""
+
+        def shutdown(self, wait=True, *, cancel_futures=False):
+            super().shutdown(wait=False, cancel_futures=cancel_futures)
+            cancelled.set()
+            super().shutdown(wait=wait)
 
     def extract(llm, text_, chunk_id):
         calls.append(chunk_id)
         if chunk_id == "c1":
             _delete_source(dsn, sid)
         elif chunk_id != "c0":
-            time.sleep(0.3)  # still in flight when the build learns the source is gone
+            # Both workers stay busy until the build stops, so c4 is still queued then.
+            assert cancelled.wait(20), "the build never shut its pool down"
         return _answer(chunk_id)
+
+    monkeypatch.setattr(concurrent.futures, "ThreadPoolExecutor", _Pool)
 
     chunks = [{"doc_id": f"c{i}", "text": f"text {i}"} for i in range(5)]
     summary = _build(monkeypatch, store, sid, chunks, extract, workers=2)
