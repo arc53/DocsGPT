@@ -551,7 +551,8 @@ def list_documents(
             try:
                 apply_pattern(found, compile_name_pattern(pattern_text))
             except ValueError:
-                pass
+                # A stored pattern this version refuses: the files are listed without its fields.
+                logger.warning("Ignoring the invalid name_pattern of source %s", source_id)
         rows += found
     if doc_type:
         rows = [row for row in rows if _matches_type(row, doc_type)]
