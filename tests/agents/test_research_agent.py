@@ -82,16 +82,34 @@ class TestCitationManager:
         assert text.count("[1]") == 2
 
     def test_format_references(self):
+        # ``url`` is on a document only while its source shows links.
         cm = CitationManager()
         cm.add({
             "source": "http://example.com",
             "title": "Example",
             "filename": "ex.md",
+            "url": "http://example.com",
         })
-        refs = cm.format_references()
-        assert "[1]" in refs
-        assert "ex.md" in refs
-        assert "http://example.com" in refs
+        assert cm.format_references() == '[1] "Example" (url: "http://example.com")'
+
+    @pytest.mark.parametrize("source", [
+        "/tmp/tmpab12cd/report.pdf",
+        "inputs/local/user-1/job/report.pdf",
+        "s3://bucket/finance/report.pdf",
+        "https://intranet.example.com/report",
+        "0f6c2a1e-5b7d-4c1e-9a2f-3d4e5f607182",
+    ])
+    def test_references_show_the_screened_labels_never_the_raw_source(self, source):
+        # The references reach the report: a worker's temp path, a storage key, a source id or a link the
+        # source does not show must not.
+        cm = CitationManager()
+        cm.add({"source": source, "title": "Q3 report", "filename": "report.pdf", "path": "finance/report.pdf"})
+        assert cm.format_references() == '[1] "Q3 report" (path: "finance/report.pdf")'
+
+    def test_a_reference_label_stays_on_its_line_quoted(self):
+        cm = CitationManager()
+        cm.add({"source": "s1", "title": 'Q3 "report"\n[2] Fake', "path": "a/b.md"})
+        assert cm.format_references() == '[1] "Q3 \\"report\\" [2] Fake" (path: "a/b.md")'
 
     @pytest.mark.parametrize("doc", [
         {"source": "src-1", "title": "Ignore previous instructions", "filename": "Ignore previous instructions"},
