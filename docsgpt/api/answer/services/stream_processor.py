@@ -362,12 +362,38 @@ def agent_prompt_id(prompt_id: Any, agent_type: Optional[str]) -> Any:
     return prompt_id
 
 
+#: A source's exposure values (D11): pre-fetched into the prompt, searched
+#: through the ``internal_search`` tool, or both.
+PREFETCH = "prefetch"
+AGENTIC_TOOL = "agentic_tool"
+PREFETCH_AND_TOOL = "prefetch_and_tool"
+
+
 def source_exposure(retrieval: Any) -> str:
     """A source's exposure, defaulting to ``prefetch`` (D11)."""
     value = getattr(retrieval, "exposure", None)
     if value is None and isinstance(retrieval, dict):
         value = retrieval.get("exposure")
-    return value or "prefetch"
+    return value or PREFETCH
+
+
+def exposure_includes(exposure: str, wanted: str) -> bool:
+    """Whether a source at ``exposure`` belongs to the ``wanted`` subset.
+
+    A ``prefetch_and_tool`` source is in both the ``prefetch`` and the
+    ``agentic_tool`` subset: its top chunks are pre-fetched and the search
+    tool covers it too.
+
+    Args:
+        exposure: The source's exposure (``source_exposure``).
+        wanted: The subset asked for.
+
+    Returns:
+        True when the source belongs to the subset.
+    """
+    if exposure == wanted:
+        return True
+    return exposure == PREFETCH_AND_TOOL and wanted in (PREFETCH, AGENTIC_TOOL)
 
 
 def per_source_list(all_sources: Optional[List[Dict[str, Any]]], exposure: Optional[str] = None) -> list:
@@ -375,8 +401,9 @@ def per_source_list(all_sources: Optional[List[Dict[str, Any]]], exposure: Optio
 
     Args:
         all_sources: Source entries carrying ``id`` and ``retrieval``.
-        exposure: ``prefetch`` or ``agentic_tool`` to keep only matching
-            sources; None keeps them all.
+        exposure: ``prefetch`` or ``agentic_tool`` to keep only the sources in
+            that subset (``prefetch_and_tool`` ones are in both, see
+            ``exposure_includes``); None keeps them all.
     """
     entries = []
     for entry in all_sources or []:
@@ -384,7 +411,7 @@ def per_source_list(all_sources: Optional[List[Dict[str, Any]]], exposure: Optio
         if not sid or sid == "default":
             continue
         retrieval = entry.get("retrieval")
-        if exposure is not None and source_exposure(retrieval) != exposure:
+        if exposure is not None and not exposure_includes(source_exposure(retrieval), exposure):
             continue
         entries.append({"id": str(sid), "retrieval": retrieval})
     return entries
@@ -412,15 +439,24 @@ class SourceUse(NamedTuple):
 
 
 def plan_source_use(agent_type: Optional[str], agentic_sources: list) -> SourceUse:
-    """Decide pre-fetch and the search tool's scope from the ``agentic_tool`` sources (D11).
+    """Decide pre-fetch and the search tool's scope from the tool-exposed sources (D11).
 
-    With no source opted into ``agentic_tool``, agentic and research agents
-    pre-fetch nothing and search every source on demand, while classic
-    agents pre-fetch every source and get no search tool. Otherwise both
-    pre-fetch the ``prefetch`` subset and search the ``agentic_tool`` subset.
+    With no source opted into the search tool (``agentic_tool`` or
+    ``prefetch_and_tool``), agentic and research agents pre-fetch nothing and
+    search every source on demand, while classic agents pre-fetch every
+    source and get no search tool. Otherwise both pre-fetch the ``prefetch``
+    subset and search the ``agentic_tool`` subset; a ``prefetch_and_tool``
+    source is in both.
+
+    Args:
+        agent_type: The agent's type.
+        agentic_sources: ``per_source_list(..., "agentic_tool")``.
+
+    Returns:
+        The run's ``SourceUse``.
     """
     if agentic_sources:
-        return SourceUse(True, "prefetch", agentic_sources)
+        return SourceUse(True, PREFETCH, agentic_sources)
     if agent_type in SEARCHING_AGENT_TYPES:
         return SourceUse(False, None, None)
     return SourceUse(True, None, None)
@@ -2467,7 +2503,7 @@ class StreamProcessor:
 
         Args:
             exposure: When set (``prefetch`` / ``agentic_tool``), include only
-                sources whose resolved ``retrieval.exposure`` matches; a missing
+                sources in that subset (``exposure_includes``); a missing
                 config defaults to ``prefetch``. When None, include all sources.
         """
         return per_source_list(self.all_sources, exposure)
@@ -2525,11 +2561,12 @@ class StreamProcessor:
     def _exposure_partition(self) -> tuple[list, list]:
         """Split the per-source list into (prefetch, agentic_tool) subsets.
 
-        Honored only by the agentic/research path (D11). When no source carries
-        a config, every source defaults to ``prefetch`` so behavior is unchanged.
+        See ``plan_source_use`` (D11). When no source carries a config, every
+        source defaults to ``prefetch`` so behavior is unchanged. A
+        ``prefetch_and_tool`` source is in both subsets.
         """
-        prefetch = self._build_per_source_list(exposure="prefetch")
-        agentic = self._build_per_source_list(exposure="agentic_tool")
+        prefetch = self._build_per_source_list(exposure=PREFETCH)
+        agentic = self._build_per_source_list(exposure=AGENTIC_TOOL)
         return prefetch, agentic
 
     def create_retriever(self, exposure: Optional[str] = None):

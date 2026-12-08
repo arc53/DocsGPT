@@ -21,6 +21,7 @@ from docsgpt.api.answer.services.prompt_renderer import (
     resolve_prompt_skeleton,
 )
 from docsgpt.api.answer.services.stream_processor import (
+    AGENTIC_TOOL,
     WIKI_AGENT_TYPES,
     agent_prompt_id,
     authorized_agent_sources,
@@ -466,8 +467,9 @@ def _run_agent_headless(
 
     # Sources are used as in a chat turn of this agent type: agentic and
     # research agents search on demand through internal_search, classic
-    # agents pre-fetch, and ``agentic_tool`` sources are searched either way.
-    use = plan_source_use(agent_type, per_source_list(per_source, "agentic_tool"))
+    # agents pre-fetch, and ``agentic_tool`` sources are searched either way
+    # (``prefetch_and_tool`` ones are pre-fetched and searched).
+    use = plan_source_use(agent_type, per_source_list(per_source, AGENTIC_TOOL))
     retrieved_docs: List[Dict[str, Any]] = []
     search_outcome: Optional[SearchOutcome] = None
     prefetch_sources = per_source_list(per_source, use.exposure)

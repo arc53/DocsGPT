@@ -51,7 +51,15 @@ from docsgpt.llm.handlers.base import (
 )
 from docsgpt.llm.tool_images import IMAGES_KEY, reads_images, replayed_result, split_content
 from docsgpt.guardrails.config import DEFAULT_BLOCK_MESSAGE as GUARDRAIL_DEFAULT_MESSAGE
-from docsgpt.guardrails.config import ToolScriptConfig, context_window_limit_of, tool_script_of, tool_search_of
+from docsgpt.guardrails.config import (
+    ToolScriptConfig,
+    context_window_limit_of,
+    max_search_calls_of,
+    max_tool_rounds_of,
+    tool_script_of,
+    tool_search_of,
+    turn_deadline_seconds_of,
+)
 from docsgpt.guardrails.runtime import (
     build_engine as build_guardrail_engine,
     resolve_config as resolve_guardrails_config,
@@ -457,6 +465,12 @@ class BaseAgent(ABC):
         self.tool_search_config = tool_search_of(agent_config)
         # The agent's own tool script choice (``config.tool_script``); None keeps the instance's.
         self.tool_script_config = tool_script_of(agent_config)
+        # The agent's own tool round cap, turn deadline and search call limit
+        # (``config.max_tool_rounds``, ``config.turn_deadline_seconds``,
+        # ``config.max_search_calls``); None keeps the instance's settings.
+        self.max_tool_rounds = max_tool_rounds_of(agent_config)
+        self.turn_deadline_seconds = turn_deadline_seconds_of(agent_config)
+        self.max_search_calls = max_search_calls_of(agent_config)
         # The agent's cap on the context a request fills (``get_context_budget``).
         # Callers without the agent's config (workflow nodes, a resumed turn)
         # pass it on explicitly.
@@ -2422,7 +2436,10 @@ class BaseAgent(ABC):
         executor = getattr(self, "tool_executor", None)
         if executor is None:
             return
-        executor.citation_registry = list(self.retrieved_docs or [])
+        from docsgpt.retriever.labels import is_file_list
+
+        # A file list has no ``<document index>`` (``format_docs_for_prompt``), so it takes no number.
+        executor.citation_registry = [doc for doc in self.retrieved_docs or [] if not is_file_list(doc)]
 
     def _collect_internal_sources(self) -> None:
         """Merge the search tools' docs into ``retrieved_docs``, deduped,

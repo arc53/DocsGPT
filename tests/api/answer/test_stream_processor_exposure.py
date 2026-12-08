@@ -6,7 +6,13 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from docsgpt.api.answer.services.stream_processor import StreamProcessor
+from docsgpt.api.answer.services.stream_processor import (
+    StreamProcessor,
+    exposure_includes,
+    internal_search_config,
+    per_source_list,
+    plan_source_use,
+)
 from docsgpt.storage.db.source_config import RetrievalConfig
 
 
@@ -147,6 +153,78 @@ class TestBuildAgentExposure:
         assert pf_kwargs.get("exposure") == "prefetch"
         _, kwargs = sp.create_agent.call_args
         assert [e["id"] for e in kwargs["agentic_sources"]] == ["b"]
+
+
+@pytest.mark.unit
+class TestPrefetchAndToolExposure:
+    """``prefetch_and_tool``: a source pre-fetched into the prompt and searchable with the tool."""
+
+    def test_source_is_in_both_subsets(self):
+        sp = _processor()
+        sp.all_sources = [
+            {"id": "a", "retrieval": RetrievalConfig(exposure="prefetch")},
+            {"id": "b", "retrieval": RetrievalConfig(exposure="agentic_tool")},
+            {"id": "c", "retrieval": RetrievalConfig(exposure="prefetch_and_tool")},
+            {"id": "d", "retrieval": {"exposure": "prefetch_and_tool"}},
+        ]
+        prefetch, agentic = sp._exposure_partition()
+        assert [e["id"] for e in prefetch] == ["a", "c", "d"]
+        assert [e["id"] for e in agentic] == ["b", "c", "d"]
+
+    def test_exposure_includes(self):
+        assert exposure_includes("prefetch_and_tool", "prefetch")
+        assert exposure_includes("prefetch_and_tool", "agentic_tool")
+        assert exposure_includes("prefetch", "prefetch")
+        assert not exposure_includes("prefetch", "agentic_tool")
+        assert not exposure_includes("agentic_tool", "prefetch")
+
+    def test_unfiltered_list_keeps_each_source_once(self):
+        sources = [
+            {"id": "a", "retrieval": RetrievalConfig(exposure="prefetch_and_tool")},
+            {"id": "b", "retrieval": None},
+        ]
+        assert [e["id"] for e in per_source_list(sources)] == ["a", "b"]
+
+    @pytest.mark.parametrize("agent_type", ["classic", "agentic", "research"])
+    def test_plan_prefetches_and_offers_the_tool(self, agent_type):
+        sources = [
+            {"id": "a", "retrieval": RetrievalConfig(exposure="prefetch_and_tool")},
+            {"id": "b", "retrieval": RetrievalConfig()},
+        ]
+        use = plan_source_use(agent_type, per_source_list(sources, "agentic_tool"))
+        assert use.prefetch is True
+        assert use.exposure == "prefetch"
+        assert [e["id"] for e in use.agentic_sources] == ["a"]
+        assert [e["id"] for e in per_source_list(sources, use.exposure)] == ["a", "b"]
+
+    def test_classic_gets_the_search_tool(self):
+        sources = [{"id": "a", "retrieval": RetrievalConfig(exposure="prefetch_and_tool")}]
+        use = plan_source_use("classic", per_source_list(sources, "agentic_tool"))
+        config = internal_search_config("classic", use.agentic_sources, sources, {"active_docs": ["a"]})
+        assert config is not None
+        assert config["source"] == {"active_docs": ["a"]}
+        assert [e["id"] for e in config["sources"]] == ["a"]
+
+    def test_classic_build_prefetches_and_scopes_tool(self):
+        sp = TestBuildAgentExposure()._classic_processor()
+        sp.all_sources = [
+            {"id": "a", "retrieval": RetrievalConfig(exposure="prefetch")},
+            {"id": "b", "retrieval": RetrievalConfig(exposure="agentic_tool")},
+            {"id": "c", "retrieval": RetrievalConfig(exposure="prefetch_and_tool")},
+        ]
+        sp.build_agent("q")
+        sp.pre_fetch_docs.assert_called_once_with("q", exposure="prefetch")
+        _, kwargs = sp.create_agent.call_args
+        assert [e["id"] for e in kwargs["agentic_sources"]] == ["b", "c"]
+        assert [e["id"] for e in sp._build_per_source_list(exposure="prefetch")] == ["a", "c"]
+
+    def test_agentic_build_prefetches_a_prefetch_and_tool_source(self):
+        sp = TestBuildAgentExposure()._agentic_processor()
+        sp.all_sources = [{"id": "a", "retrieval": RetrievalConfig(exposure="prefetch_and_tool")}]
+        sp.build_agent("q")
+        sp.pre_fetch_docs.assert_called_once_with("q", exposure="prefetch")
+        _, kwargs = sp.create_agent.call_args
+        assert [e["id"] for e in kwargs["agentic_sources"]] == ["a"]
 
 
 @pytest.mark.unit

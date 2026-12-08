@@ -21,6 +21,7 @@ from types import SimpleNamespace
 from typing import Any, Dict, Generator
 
 from docsgpt.llm.handlers.base import (
+    _CONTEXT_LIMIT_NOTE,
     _FINALIZE_INSTRUCTION,
     MAX_TOOL_ITERATIONS,
     LLMHandler,
@@ -150,7 +151,7 @@ class TestFinalizeMessageRole:
         assert llm.gen_stream_tools_seen == [None]
 
     def test_streaming_context_limit_injects_user_turn(self):
-        """Site: handle_streaming context-limit path (its own inline wording)."""
+        """Site: handle_streaming context-limit path (its own wording)."""
         llm = _FakeLLM(next_stream=["wrapped up", _stop_response()])
         agent = _fake_agent(llm)
         agent.context_limit_reached = True
@@ -167,7 +168,7 @@ class TestFinalizeMessageRole:
         )
 
         sent = llm.gen_stream_messages_seen[-1]
-        injected = _injected(sent, "Context window limit has been reached")
+        injected = _injected(sent, _CONTEXT_LIMIT_NOTE)
         assert len(injected) == 1
         assert injected[0]["role"] == "user"
         assert _no_system_past_position_zero(sent)
