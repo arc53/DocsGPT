@@ -98,6 +98,16 @@ def test_the_task_builds_the_lookup_index_then_runs_the_sweep():
     sweep.assert_called_once_with()
 
 
+def test_the_sweep_runs_even_when_the_lookup_index_build_fails():
+    from docsgpt.api.user import tasks
+
+    with patch.object(lexical_backfill, "store_has_index", return_value=True), patch(
+        "docsgpt.vectorstore.pgvector.ensure_document_key_index", side_effect=ConnectionError("pooler gone")
+    ), patch("docsgpt.vectorstore.lexical_backfill.index_pending_sources", return_value={"sources": []}) as sweep:
+        assert tasks.index_lexical.run() == {"sources": []}
+    sweep.assert_called_once_with()
+
+
 class TestLookupIndex:
     def test_nothing_on_a_store_without_the_keyword_index(self):
         with patch.object(lexical_backfill, "store_has_index", return_value=False), patch(
