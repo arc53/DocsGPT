@@ -533,6 +533,18 @@ them; a block on the graph tool's entities or a search's notes withholds the who
 searches by tool may start withholding hits it used to show. In `monitor_only` mode these controls now record
 their flags for search hits, one journal row per hit. See [Search tools](/Agents/guardrails#search-tools).
 
+#### The search API and search_docs run the retrieval guardrails
+
+`POST /api/search`, which the search widget calls, and the MCP server's `search_docs` tool now run the agent's
+`retrieval` controls, with the instance floor and the agent's mode, on the passages they return. A passage a
+control withholds is left out of the response, and so is one whose title or `source` a block control matches; a
+`policy` block returns an empty list. A redaction masks a passage's text, not its title or `source`. So a search
+may return fewer passages than before. A `policy` control adds one model call to each search request, counted
+as guardrail usage of the agent's owner (of its published-access payer for a team agent), and the request waits
+for it up to the agent's guardrail timeout (`timeout_ms`). Agents with no `retrieval` control,
+and no floor that adds one, get the same response as before. The decisions are recorded in the agent's
+guardrail journal with no message. See [Guardrails](/Agents/guardrails#how-a-turn-is-scanned).
+
 ### Upgrading to 1.2.0
 
 These apply to 1.2.0.
