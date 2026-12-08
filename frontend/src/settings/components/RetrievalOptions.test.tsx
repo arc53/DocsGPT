@@ -551,6 +551,7 @@ describe('parsing.ocr (read scanned pages and images)', () => {
     ['connector:file', true],
     ['s3', true],
     [undefined, true],
+    ['website', false],
     ['crawler', false],
     ['github', false],
     ['url', false],

@@ -254,8 +254,10 @@ export function sourceOcrMode(config: unknown): SourceOcrMode {
 }
 
 // Source types whose content is not files a parser reads (pages, repos,
-// posts, issues): OCR has nothing to do there.
+// posts, issues): OCR has nothing to do there. A Website source skips a PDF
+// or an image its pages link to rather than parse it.
 const NO_FILE_SOURCE_TYPES = new Set([
+  'website',
   'crawler',
   'url',
   'sitemap',

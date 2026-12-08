@@ -240,7 +240,8 @@ describe('SourceConfigModal: read scanned pages and images', () => {
         undefined,
         false,
       ],
-      ['a website', { type: 'crawler' }, 'paid', false],
+      ['a Website source', { type: 'website' }, 'paid', false],
+      ['an older website', { type: 'crawler' }, 'paid', false],
       ['a repository', { type: 'github' }, 'paid', false],
     ],
   )('%s: the switch is offered, or not', async (_, fields, mode, offered) => {
