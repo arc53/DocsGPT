@@ -4769,7 +4769,7 @@ def sync(
     user: str,
     loader: str,
     sync_frequency: str,
-    retriever: str,
+    retriever: str = "classic",
     doc_id: Optional[str] = None,
     directory: str = "temp",
     connection_id: Optional[str] = None,
@@ -4789,7 +4789,7 @@ def sync(
         user: Its owner.
         loader: The remote loader when queued.
         sync_frequency: Its schedule when queued.
-        retriever: Its retriever when queued.
+        retriever: Unused (a source has none); ``sync_source`` passes it on.
         doc_id: The source.
         directory: Scratch directory for the build.
         connection_id: The connection the loader reads through, if any.
@@ -4819,7 +4819,7 @@ def sync(
             user,
             row_loader,
             directory,
-            row.get("retriever") or retriever,
+            retriever,
             row.get("sync_frequency") or sync_frequency,
             "sync",
             doc_id,
@@ -5150,7 +5150,7 @@ def _queue_scheduled_sync(
         user=user,
         loader=source_type,
         sync_frequency=doc.get("sync_frequency"),
-        retriever=doc.get("retriever"),
+        retriever="classic",
         doc_id=doc_id,
         connection_id=str(doc["connection_id"]) if doc.get("connection_id") else None,
         **_actor_kwargs(actor),
@@ -9146,7 +9146,6 @@ def sync_connector_source(self, source_id: str) -> Dict[str, Any]:
             file_ids=remote_data.get("file_ids") or [],
             folder_ids=remote_data.get("folder_ids") or [],
             recursive=remote_data.get("recursive", True),
-            retriever=source.get("retriever") or "classic",
             operation_mode="sync",
             doc_id=str(source["id"]),
             sync_frequency=source.get("sync_frequency") or "never",
@@ -9262,7 +9261,7 @@ def ingest_connector(
         return _ingest_connector(
             self, row.get("name") or job_name, user, source_type, session_token,
             selection.get("file_ids", file_ids), selection.get("folder_ids", folder_ids),
-            selection.get("recursive", recursive), row.get("retriever") or retriever, operation_mode, doc_id,
+            selection.get("recursive", recursive), retriever, operation_mode, doc_id,
             row.get("sync_frequency") or sync_frequency, row.get("config") or None, idempotency_key, source_id,
             connection_id, actor_id=actor_id, retry_failed=retry_failed,
         )
@@ -11441,7 +11440,7 @@ def _queue_website_sync(source: Dict[str, Any], config: Dict[str, Any], user: st
         user=user,
         loader="website",
         sync_frequency=source.get("sync_frequency") or "never",
-        retriever=source.get("retriever") or "classic",
+        retriever="classic",
         doc_id=source_id,
         **({"actor_id": actor_id} if actor_id else {}),
     )

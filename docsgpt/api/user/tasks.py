@@ -378,8 +378,10 @@ def sync_source(
     user,
     loader,
     sync_frequency,
-    retriever,
-    doc_id,
+    # Unused: a source has no retriever. Senders still pass it so a worker on the previous
+    # release, which requires it, binds the message; they can stop a release after this one.
+    retriever="classic",
+    doc_id=None,
     connection_id=None,
     actor_id=None,
     idempotency_key=None,

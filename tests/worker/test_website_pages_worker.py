@@ -17,6 +17,7 @@ from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepo
 from docsgpt.storage.db.repositories.sources import SourcesRepository
 from docsgpt.vectorstore import vector_creator
 from docsgpt.vectorstore.index_lock import SourceBusy
+from tests.api.user.sync_messages import assert_sync_binds_on_both_releases
 
 USER = "u-pages"
 EDITOR = "editor-1"
@@ -1271,6 +1272,9 @@ class TestTheCapHolds:
         assert kwargs["user"] == USER and kwargs["actor_id"] == EDITOR
         assert kwargs["sync_frequency"] == "weekly"
         assert [e["url"] for e in kwargs["source_data"]["entries"]] == ["https://docs.x.io/", "https://docs.x.io/p0"]
+        # A source row has no retriever; one is still sent, which a worker not upgraded yet requires.
+        assert kwargs["retriever"] == "classic"
+        assert_sync_binds_on_both_releases(kwargs=kwargs)
         kind, payload = pipeline["events"][-1]
         assert kind == "source.ingest.completed"
         assert payload["mode"] == "sync" and payload["sync_task_id"] == "sync-1" and payload["pages"] == 0
