@@ -169,16 +169,23 @@ class TestPromoteWithDocuments:
 
         @contextmanager
         def _session():
-            yield pg_conn
+            # As db_session: one transaction, rolled back when the block raises.
+            with pg_conn.begin_nested():
+                yield pg_conn
 
         monkeypatch.setattr(staged_rebuild, "db_session", _session)
         sources = SourcesRepository(pg_conn)
         source = sources.create("docs", user_id="u")
         sources.set_metadata_key(source["id"], "u", "documents_stamped", {"version": 2, "done": True, "legacy": 0})
         SourceDocumentsRepository(pg_conn).upsert(source["id"], [DocumentRecord(doc_key="old")])
-        monkeypatch.setattr(
-            SourceDocumentsRepository, "replace_for_source", MagicMock(side_effect=RuntimeError("deadlock")),
-        )
+        real_replace = SourceDocumentsRepository.replace_for_source
+
+        def _fails_after_writing(self, *args, **kwargs):
+            real_replace(self, *args, **kwargs)
+            assert [row["doc_key"] for row in self.list_for_source(source["id"])] == ["new"]
+            raise RuntimeError("deadlock")
+
+        monkeypatch.setattr(SourceDocumentsRepository, "replace_for_source", _fails_after_writing)
 
         staged_rebuild._replace_catalog(source["id"], [DocumentRecord(doc_key="new")])
 

@@ -31,7 +31,8 @@ class TestUnrecordedCatalogFailure:
         self, harness, monkeypatch,
     ):
         harness.sync()
-        before = harness.row()["remote_files"]
+        before = harness.row()["remote_data"].get("sync_fingerprint")
+        assert before
         harness.loader.files["id1"].update(version="v2", text="# Doc 1\n\nedited " * 20)
         monkeypatch.setattr(SourceDocumentsRepository, "upsert", _raises("catalog down"))
         monkeypatch.setattr(SourcesRepository, "request_documents_repair", _raises("still down"))
@@ -48,7 +49,7 @@ class TestUnrecordedCatalogFailure:
         # Only the pending record saved before the chunks changed: the edited file is redone next time.
         files = harness.row()["remote_files"]["files"]
         assert files["id1"]["version"] is None
-        assert harness.row()["remote_files"].get("fingerprint") == before.get("fingerprint")
+        assert harness.row()["remote_data"].get("sync_fingerprint") == before
         assert len(saved) == 1
 
     def test_a_path_filter_reads_chunk_metadata_right_after_the_double_failure(self, harness, monkeypatch):

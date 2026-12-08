@@ -135,12 +135,14 @@ class TestWritesThatIndexNothing:
         remote_world.ingest("website", _site(SETUP_URL, NOTES_URL))
         _as_before_identity(remote_world)
         sites[SETUP_URL] = _setup_page("Install the agent on Thursday, then point it at your documents.")
-        started = datetime.datetime.now(datetime.timezone.utc)
 
         remote_world.sync("website", _site(SETUP_URL, NOTES_URL))
 
-        indexed_at = remote_world.rows()[SETUP_URL]["indexed_at"]
-        assert indexed_at and datetime.datetime.fromisoformat(indexed_at) >= started - datetime.timedelta(seconds=5)
+        rows = remote_world.rows()
+        # The test's one transaction: now() is the time a write in it stamps.
+        now = remote_world.pg.execute(text("SELECT now()")).scalar()
+        assert rows[SETUP_URL]["indexed_at"] and datetime.datetime.fromisoformat(rows[SETUP_URL]["indexed_at"]) == now
+        assert rows[NOTES_URL]["indexed_at"] is None
 
     @pytest.mark.parametrize("staged", [False, True])
     def test_a_full_rebuild_keeps_the_index_date_of_a_page_it_carries(
