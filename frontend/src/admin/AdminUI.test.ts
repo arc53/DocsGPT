@@ -16,6 +16,11 @@ describe('eventLabel', () => {
     expect(eventLabel('source_defaults_set')).toBe('Source defaults changed');
   });
 
+  it('names the wiki page events', () => {
+    expect(eventLabel('source.wiki_page_edited')).toBe('Wiki page edited');
+    expect(eventLabel('source.wiki_page_restored')).toBe('Wiki page restored');
+  });
+
   it('names the person request events', () => {
     expect(eventLabel('request.created')).toBe('Request made');
     expect(eventLabel('request.answered')).toBe('Request answered');

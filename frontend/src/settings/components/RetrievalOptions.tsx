@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from 'react';
+import { type ReactNode, useId, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
@@ -326,20 +326,23 @@ export function scoreThresholdHidden(
 }
 
 /**
- * Which retrievers the vector store can't run, for the "needs pgvector" line
- * under the retriever picker: hybrid needs `keyword_search`, GraphRAG
- * `graphrag`. Null when it can run both, or while the store is unknown.
+ * Whether to leave the retriever picker out: the store can run Classic only
+ * (no `keyword_search`, so no Hybrid, and so no GraphRAG either) and the source
+ * uses nothing else. A control the store can't run is simply absent, with no
+ * reason line: the store is the operator's choice, not the reader's. Shown
+ * while the store is unknown, and on a store with `keyword_search`, whose
+ * Hybrid option arrives with /api/config after the capabilities.
+ *
+ * @param retrievers The options `availableRetrievers` offers.
+ * @param storeCapabilities The vector store's capabilities, or null/undefined while unknown.
  */
-export function pgvectorNote(
+export function retrieverRowHidden(
+  retrievers: string[],
   storeCapabilities: StoreCapabilities,
-): 'both' | 'hybrid' | 'graphrag' | null {
-  if (!storeCapabilities) return null;
-  const hybrid = !storeCapabilities.includes('keyword_search');
-  const graphrag = !storeCapabilities.includes('graphrag');
-  if (hybrid && graphrag) return 'both';
-  if (hybrid) return 'hybrid';
-  if (graphrag) return 'graphrag';
-  return null;
+): boolean {
+  if (!storeCapabilities || storeCapabilities.includes('keyword_search'))
+    return false;
+  return retrievers.length === 1;
 }
 
 /**
@@ -576,8 +579,10 @@ type RetrievalOptionsProps = {
   // supports it (pgvector + GRAPHRAG_ENABLED, from /api/config).
   graphRAGAvailable?: boolean;
   // The vector store's capabilities (/api/config `vector_store`): the
-  // similarity threshold shows only with `score_threshold` or once set, and the picker
-  // says which retrievers need pgvector. Unknown (the default) hides nothing.
+  // similarity threshold shows only with `score_threshold` or once set, and the
+  // retriever picker only where there is more than Classic to pick. What the
+  // store can't run is left out with no reason line. Unknown (the default)
+  // hides nothing.
   storeCapabilities?: StoreCapabilities;
   // Models for the graph extraction-model picker, same shape as the agent form.
   availableModels?: Model[];
@@ -614,6 +619,13 @@ type RetrievalOptionsProps = {
   // deployment (see `SourceOcrMode`), for a source that reads files.
   // `off`, the default, leaves it out: there is nothing to switch.
   sourceOcr?: SourceOcrMode;
+  // A row that replaces the Relevance group's mode and strictness rows, so
+  // the relevance pick shows once (the retrieval tester's picker, which
+  // re-runs the test on a pick). Shown only with the decision model on.
+  relevancePicker?: ReactNode;
+  // Rows the caller adds at the end of the body, inside the disclosure (the
+  // retrieval tester's comparison switch).
+  children?: ReactNode;
 };
 
 /**
@@ -639,6 +651,8 @@ export default function RetrievalOptions({
   variant = 'default',
   linksAvailable = false,
   sourceOcr = 'off',
+  relevancePicker,
+  children,
 }: RetrievalOptionsProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -754,84 +768,88 @@ export default function RetrievalOptions({
     value.retrieval.retriever,
     storeCapabilities,
   );
-  const needsPgvector = pgvectorNote(storeCapabilities);
+  const showRetriever = !retrieverRowHidden(retrievers, storeCapabilities);
 
   const relevanceGroup = decision.relevance && (
     <div className="flex flex-col gap-3">
       <GroupHeader title={tr('relevance.title')} tag={tag('relevance.tag')} />
       <SettingRows>
-        <SettingRow
-          label={tr('relevance.mode')}
-          htmlFor="retrieval-relevance-mode"
-          description={tr('relevance.modeHint')}
-          alignStart
-        >
-          <Select
-            value={reranker.mode}
-            disabled={disabled}
-            onValueChange={(v) => {
-              const mode = v as RelevanceMode;
-              setReranker({
-                mode,
-                ...(mode === 'filter' && !(reranker.min_relevance > 0)
-                  ? { min_relevance: DEFAULT_MIN_RELEVANCE }
-                  : {}),
-              });
-            }}
-          >
-            <SelectTrigger
-              id="retrieval-relevance-mode"
-              className="w-52"
-              size="field"
+        {relevancePicker ?? (
+          <>
+            <SettingRow
+              label={tr('relevance.mode')}
+              htmlFor="retrieval-relevance-mode"
+              description={tr('relevance.modeHint')}
+              alignStart
             >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {(['off', 'reorder', 'filter'] as const).map((mode) => (
-                <SelectItem key={mode} value={mode}>
-                  {tr(`relevance.modes.${mode}`)}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </SettingRow>
+              <Select
+                value={reranker.mode}
+                disabled={disabled}
+                onValueChange={(v) => {
+                  const mode = v as RelevanceMode;
+                  setReranker({
+                    mode,
+                    ...(mode === 'filter' && !(reranker.min_relevance > 0)
+                      ? { min_relevance: DEFAULT_MIN_RELEVANCE }
+                      : {}),
+                  });
+                }}
+              >
+                <SelectTrigger
+                  id="retrieval-relevance-mode"
+                  className="w-52"
+                  size="field"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {(['off', 'reorder', 'filter'] as const).map((mode) => (
+                    <SelectItem key={mode} value={mode}>
+                      {tr(`relevance.modes.${mode}`)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </SettingRow>
 
-        {filtering && (
-          <SettingRow
-            label={tr('relevance.strictness')}
-            htmlFor="retrieval-relevance-strictness"
-            description={tr('relevance.strictnessHint')}
-            alignStart
-            stack
-          >
-            <ToggleGroup
-              id="retrieval-relevance-strictness"
-              type="single"
-              value={strictness}
-              disabled={disabled}
-              aria-label={tr('relevance.strictness')}
-              onValueChange={(v) =>
-                v &&
-                v !== 'custom' &&
-                setReranker({
-                  min_relevance: RELEVANCE_PRESETS[v as RelevancePreset],
-                })
-              }
-            >
-              {PRESET_KEYS.map((key) => (
-                <ToggleGroupItem key={key} value={key}>
-                  {tr(`relevance.presets.${key}`)}
-                </ToggleGroupItem>
-              ))}
-              {strictness === 'custom' && (
-                <ToggleGroupItem value="custom">
-                  {tr('relevance.presets.custom', {
-                    value: reranker.min_relevance,
-                  })}
-                </ToggleGroupItem>
-              )}
-            </ToggleGroup>
-          </SettingRow>
+            {filtering && (
+              <SettingRow
+                label={tr('relevance.strictness')}
+                htmlFor="retrieval-relevance-strictness"
+                description={tr('relevance.strictnessHint')}
+                alignStart
+                stack
+              >
+                <ToggleGroup
+                  id="retrieval-relevance-strictness"
+                  type="single"
+                  value={strictness}
+                  disabled={disabled}
+                  aria-label={tr('relevance.strictness')}
+                  onValueChange={(v) =>
+                    v &&
+                    v !== 'custom' &&
+                    setReranker({
+                      min_relevance: RELEVANCE_PRESETS[v as RelevancePreset],
+                    })
+                  }
+                >
+                  {PRESET_KEYS.map((key) => (
+                    <ToggleGroupItem key={key} value={key}>
+                      {tr(`relevance.presets.${key}`)}
+                    </ToggleGroupItem>
+                  ))}
+                  {strictness === 'custom' && (
+                    <ToggleGroupItem value="custom">
+                      {tr('relevance.presets.custom', {
+                        value: reranker.min_relevance,
+                      })}
+                    </ToggleGroupItem>
+                  )}
+                </ToggleGroup>
+              </SettingRow>
+            )}
+          </>
         )}
       </SettingRows>
     </div>
@@ -1026,42 +1044,35 @@ export default function RetrievalOptions({
         <GroupHeader title={tr('retrieval.title')} tag={tag('retrieval.tag')} />
 
         <SettingRows>
-          <SettingRow
-            label={tr('retrieval.retriever')}
-            htmlFor="retrieval-retriever"
-            description={
-              needsPgvector ? (
-                <>
-                  {tr('retrieval.retrieverHint')}{' '}
-                  {tr(`retrieval.needsPgvector.${needsPgvector}`)}
-                </>
-              ) : (
-                tr('retrieval.retrieverHint')
-              )
-            }
-            alignStart
-          >
-            <Select
-              value={value.retrieval.retriever}
-              disabled={disabled}
-              onValueChange={(v) => setRetrieval({ retriever: v })}
+          {showRetriever && (
+            <SettingRow
+              label={tr('retrieval.retriever')}
+              htmlFor="retrieval-retriever"
+              description={tr('retrieval.retrieverHint')}
+              alignStart
             >
-              <SelectTrigger
-                id="retrieval-retriever"
-                className="w-52"
-                size="field"
+              <Select
+                value={value.retrieval.retriever}
+                disabled={disabled}
+                onValueChange={(v) => setRetrieval({ retriever: v })}
               >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {retrievers.map((r) => (
-                  <SelectItem key={r} value={r}>
-                    {tr(`retrieval.retrievers.${r}`)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </SettingRow>
+                <SelectTrigger
+                  id="retrieval-retriever"
+                  className="w-52"
+                  size="field"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {retrievers.map((r) => (
+                    <SelectItem key={r} value={r}>
+                      {tr(`retrieval.retrievers.${r}`)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </SettingRow>
+          )}
 
           <SettingRow label={tr('retrieval.chunks')} htmlFor="retrieval-chunks">
             <Input
@@ -1441,6 +1452,8 @@ export default function RetrievalOptions({
       {creating && !showFiltering && (
         <p className="text-muted-foreground text-xs">{tr('createHint')}</p>
       )}
+
+      {children}
     </div>
   );
 

@@ -345,7 +345,7 @@ def check_token_count(count: int, limit: Optional[int] = None) -> None:
     if limit > 0 and count > limit:
         raise IngestTooLarge(
             TOO_MANY_TOKENS, count, limit,
-            f"This source has {count:,} tokens of text; one source can hold at most {limit:,}. "
+            f"This source has {count:,} tokens of text, chunk overlap included; one source can hold at most {limit:,}. "
             "Split it into smaller sources.",
         )
 

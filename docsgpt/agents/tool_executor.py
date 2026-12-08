@@ -3043,6 +3043,10 @@ class ToolExecutor:
                 # Refresh unconditionally so a turn with no attachments clears the
                 # prior turn's list (no stale carryover within the session).
                 cached_config["attachments"] = self.attachments or []
+            if isinstance(cached_config, dict) and tool_data["name"] == "wiki":
+                # A wiki write names the turn that made it (D30).
+                cached_config["conversation_id"] = self.conversation_id
+                cached_config["message_id"] = self.message_id
             if isinstance(cached_config, dict) and tool_data["name"] in CITING_TOOLS:
                 cached_config["citation_registry"] = self.citation_registry
                 cached_config["retrieval_screen"] = self.retrieval_screen
@@ -3148,6 +3152,9 @@ class ToolExecutor:
                 tool_config["citation_registry"] = self.citation_registry
                 tool_config["retrieval_screen"] = self.retrieval_screen
                 tool_config["source_name_screen"] = self.source_name_screen
+            if tool_data["name"] == "wiki":
+                # Each wiki write names the agent whose run made it (D30).
+                tool_config["agent_id"] = str(self.agent_id) if self.agent_id else None
             if tool_data["name"] == "scheduler":
                 # Agent-bound: stamp schedules.agent_id. Agentless: the tool
                 # falls back to ``origin_conversation_id`` as the schedule's

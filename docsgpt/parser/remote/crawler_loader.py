@@ -173,7 +173,9 @@ class CrawlerLoader(BaseRemote):
                 content_type = response.headers.get("Content-Type")
                 html = is_html(content_type)
                 try:
-                    document = page_document(body, content_type, page_url, keep_links=self.keep_links)
+                    document = page_document(
+                        body, content_type, page_url, keep_links=self.keep_links, headers=response.headers,
+                    )
                 except Exception as e:
                     if not html:
                         raise
@@ -181,6 +183,9 @@ class CrawlerLoader(BaseRemote):
                     # can't handle mustn't cut off the pages it leads to.
                     logging.error(f"Error extracting {current_url}; following its links only: {e}", exc_info=True)
                     document = None
+                    if keep:
+                        # The page is there: a sync keeps what it indexed of it (D1).
+                        self.fetch_failed[page_url] = (str(e) or type(e).__name__)[:300]
                 if document is not None and keep:
                     # The worker matches the tree entry by any address that led to it.
                     note_requested_url(document, current_url)

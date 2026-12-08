@@ -36,15 +36,18 @@ A wiki isn't reingested: each of its pages is embedded on the new store the next
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | List, add and delete single chunks | Wiki pages, **Refresh page**, file-by-file sync, the chunk editor, reopening a citation | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Edit a chunk and keep its id | The chunk editor, graph links | ✓ | ✓ | ✓ | slower: the chunk gets a new id | slower: the chunk gets a new id | slower: the chunk gets a new id |
-| Change chunk metadata without embedding again | Metadata-only sync | ✓ | ✓ | ✓ | slower: re-embeds | slower: re-embeds | slower: re-embeds |
+| Change chunk metadata without embedding again | Metadata-only sync | ✓ | ✓ | ✓ | – (the chunks take it when they are next embedded) | – (the chunks take it when they are next embedded) | – (the chunks take it when they are next embedded) |
 | Rebuild beside the live index, then swap | A sync or re-ingest that never shows a half-built source | ✓ | ✓ (for a moment a search finds both sets) | ✓ (a new index file) | – (rebuilds in place) | – (rebuilds in place) | – (rebuilds in place) |
 | Cosine scores and the similarity threshold | **Similarity threshold**, **Test retrieval** scores | ✓ | ✓ with `QDRANT_DISTANCE_FUNC=Cosine` (the default); other distances report Qdrant's own score | per index: cosine when its vectors are unit length, else L2 distance | ✓ | – (the store's own score) | – (the store's own score) |
 | Keyword search | The `hybrid` retriever | ✓ | – | – | – | – | – |
 | Find a cited chunk without scanning the source | Opening a citation | ✓ | ✓ (chunks stored before 1.3.0: slower, scans) | ✓ (in memory) | slower: scans | slower: scans | slower: scans |
+| Search only some documents | The search tool's document, path and date filters, **Test retrieval** filters | ✓ | ✓ | ✓ (exact, in memory) | slower: a wider search, filtered after | slower: a wider search, filtered after | slower: a wider search, filtered after |
 | GraphRAG | [Graph sources](/Sources/GraphRAG) and the graph tool | ✓ | – | – | – | – | – |
 | Operations tooling | The [re-embed script](/Models/embeddings#a-matching-dimension-is-not-a-matching-model), the orphan sweep, the embedding-width check at startup | ✓ | ✓ (the re-embed script keeps the collection's width) | ✓ (re-embed script; each index's width is checked when it opens) | – | – | – |
 
 Rebuilding in place means a sync that rebuilds the whole index clears the source's chunks first, so searches return part of the source until it finishes.
+
+Without a metadata rewrite, a sync leaves the chunks of a file whose metadata alone changed (a title, a link, a date, a size) as they are, since rewriting them would embed each one again. The source's document list takes the change at once; the chunks, and so search results and citations, take it when the file's text next changes or the source is rebuilt in full (change a chunking setting, as above).
 
 Qdrant needs a Qdrant server 1.12 or later: `docsgpt ingest orphans` and the re-embed script without `--sources` count the chunks of every source with an API older servers don't have, and stop with an error that says so.
 
@@ -56,8 +59,8 @@ FAISS reports cosine similarity for an index whose vectors are all unit length, 
 
 The app asks the store what it can do, never its name:
 
-- `/api/config` returns `vector_store` with the store's `name`, `tier` and `capabilities`. The source settings hide what the store can't honour: the **Similarity threshold** shows only with cosine scores, or once one is set, with a note that it may do nothing here, so you can clear it; the retriever picker says when hybrid or GraphRAG needs pgvector. `hybrid_available` and `graphrag_available` are still returned, for frontends built before `vector_store`.
+- `/api/config` returns `vector_store` with the store's `name`, `tier` and `capabilities`. The source settings hide what the store can't honour: the **Similarity threshold** shows only with cosine scores, or once one is set, with a note that it may do nothing here, so you can clear it; the **Retriever** picker is left out where the store runs only `classic`, unless the source already uses another retriever. Nothing says why a control is missing: the store is the operator's choice. `hybrid_available` and `graphrag_available` are still returned, for frontends built before `vector_store`.
 - Saving a `score_threshold` on a store without cosine scores returns a `warnings` entry, and the threshold is ignored. On FAISS the threshold depends on the index, so the source settings show it only once one is set; a saved one applies wherever the index reports cosine, and **Test retrieval** labels each score.
 - `docsgpt doctor` prints the store and its tier, and warns when a setting asks for something the store can't do, such as `GRAPHRAG_ENABLED` on FAISS or Qdrant.
 
-The capability names are `stable_chunk_ids`, `metadata_rewrite`, `staged_rebuild`, `score_threshold`, `keyword_search`, `keyed_lookup`, `graphrag` and `ops_tooling`, in the order of the rows above after the first. Each store declares them in [`docsgpt/vectorstore/`](https://github.com/arc53/DocsGPT/tree/main/docsgpt/vectorstore).
+The capability names are `stable_chunk_ids`, `metadata_rewrite`, `staged_rebuild`, `score_threshold`, `keyword_search`, `keyed_lookup`, `filtered_search`, `graphrag` and `ops_tooling`, in the order of the rows above after the first. Each store declares them in [`docsgpt/vectorstore/`](https://github.com/arc53/DocsGPT/tree/main/docsgpt/vectorstore).

@@ -351,6 +351,9 @@ class Dispatcher(BaseRetriever):
         if group["retrievals"]:
             setattr(retriever, "per_source_retrieval", group["retrievals"])
         setattr(retriever, "base_chunks", self.chunks)
+        # The search's document filter (D28) is applied by each group's retriever.
+        if self.document_filter is not None:
+            setattr(retriever, "document_filter", self.document_filter)
         # Relevance chooses from a wider pool; a retriever that cannot tag its
         # usual selection is judged within that selection.
         if self._pooled(group) and hasattr(retriever, "candidate_k"):
@@ -452,7 +455,9 @@ class Dispatcher(BaseRetriever):
             self.last_candidate_count = 0
             self.last_candidates = []
             self.last_outcome = None
+            self.last_filter_after = ()
             self._group_outcomes = []
+            self._filter_after: List[str] = []
             if "control" in arms:
                 # The control arm asks the model nothing; its entry is what an
                 # A/B comparison counts the arm by.
@@ -464,6 +469,7 @@ class Dispatcher(BaseRetriever):
                 self.last_outcome = SearchOutcome.of(sources, sources)
                 raise
             self.last_outcome = SearchOutcome.combine(self._group_outcomes)
+            self.last_filter_after = tuple(dict.fromkeys(self._filter_after))
             for doc in docs:
                 doc.pop("_base", None)
             describe_documents(span, docs)
@@ -472,6 +478,9 @@ class Dispatcher(BaseRetriever):
     def _stage_group(self, query: str, retriever: Any, group: Dict[str, Any], docs: List[Dict[str, Any]],
                      budget: int) -> List[Dict[str, Any]]:
         """Run a group's stages over what its retriever returned, then fit it back into the group's budget."""
+        after = getattr(retriever, "last_filter_after", ())
+        if isinstance(after, (tuple, list)):
+            self.__dict__.setdefault("_filter_after", []).extend(after)
         context = self._context(query, retriever, group)
         context["selection_size"] = len(base_selection(docs))
         self.last_candidate_count += len(docs)

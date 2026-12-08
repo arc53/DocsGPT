@@ -141,6 +141,12 @@ class TestDedupeVirtualPaths:
 
         assert _paths(dedupe_virtual_paths(docs)) == ["g/a-2.md", "g/a.md", "g/a-3.md"]
 
+    def test_a_reserved_path_is_never_taken(self):
+        # ``/a`` was kept unchanged at ``a.md``: ``/a.html`` goes back to ``a-2.md``, or past it when that is held too.
+        assert _paths(dedupe_virtual_paths([_doc("https://x.io/a.html")], {"a.md"})) == ["a-2.md"]
+        assert _paths(dedupe_virtual_paths([_doc("https://x.io/a.html")], {"a.md", "a-2.md"})) == ["a-3.md"]
+        assert _paths(dedupe_virtual_paths([_doc("https://x.io/b")], {"a.md"})) == ["b.md"]
+
     def test_the_same_page_reached_twice_keeps_one_path(self):
         # A crawler that followed ``#section`` fetched the same page again.
         docs = [_doc("https://x.io/a"), _doc("https://x.io/a#section")]

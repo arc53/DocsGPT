@@ -3,7 +3,7 @@
 import json
 import math
 import uuid
-from typing import Any, Callable, NamedTuple, Optional
+from typing import Any, Callable, Dict, List, NamedTuple, Optional
 from urllib.parse import urlparse
 
 from flask import Response, current_app, jsonify, make_response, redirect, request
@@ -28,6 +28,7 @@ from docsgpt.api.user.resource_access import (
     created_by_payload,
     creator_payloads,
     delete_settings,
+    people_named_to,
     ResourceAccess,
     payload_for,
     settings_many,
@@ -39,6 +40,14 @@ from docsgpt.api.user.sources.access import (
     denied_response,
     edit_lock,
     load_source,
+)
+from docsgpt.api.user.base import get_vector_store
+from docsgpt.api.user.sources.chunks import (
+    allowlisted_chunk_metadata,
+    manual_chunk_counts,
+    manual_chunk_entries,
+    remove_manual_chunks,
+    write_manual_mark,
 )
 from docsgpt.api.user.sources.upload import (
     _claim_task_or_get_cached,
@@ -65,25 +74,35 @@ from docsgpt.api.user.team_sharing import visible_with_access
 from docsgpt.api.user.utils import error_response
 from docsgpt.core.settings import settings
 from docsgpt.graphrag import graphrag_available
+from docsgpt.parser import incremental
 from docsgpt.parser.remote.remote_creator import normalize_remote_data
 from docsgpt.parser.remote.website_tree import config_from_legacy, count_pages
+from docsgpt.storage.db.repositories.idempotency import IdempotencyRepository
 from docsgpt.storage.db.repositories.ingest_chunk_progress import (
     IngestChunkProgressRepository,
 )
 from docsgpt.storage.db.repositories.sources import SourcesRepository
+from docsgpt.storage.db.repositories.users import UsersRepository
 from docsgpt.storage.db.repositories.wiki_pages import (
+    WIKI_DELETED_LISTED,
+    WikiEdit,
     WikiPageConflict,
+    WikiPageRevisionsRepository,
     WikiPagesRepository,
+    iso_time,
     rebuild_wiki_directory_structure,
     wiki_reembed_key,
 )
 from docsgpt.storage.db import source_defaults
+from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.storage.db.source_config import SourceConfig, validation_message
+from docsgpt.storage.db.document_identity import is_stale
+from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
 from docsgpt.storage.db.source_record import SourceOperationalState, record_fields
 from docsgpt.storage.storage_creator import StorageCreator
 from docsgpt.utils import check_required_fields
-from docsgpt.vectorstore.index_lock import SourceBusy
+from docsgpt.vectorstore.index_lock import SourceBusy, source_index_lock
 from docsgpt.vectorstore.vector_creator import VectorCreator
 from docsgpt.vectorstore.staged_rebuild import discard_staged_index
 from docsgpt.workspaces.context import Workspace, WorkspaceError
@@ -1409,11 +1428,49 @@ def _remote_rebuild(doc: dict, owner: str, actor: str) -> Optional[_Rebuild] | R
     return _Rebuild("sync_source", lambda task_id, _key: sync_source.apply_async(kwargs=sync_kwargs, task_id=task_id))
 
 
+def _queued_reingest(key: str) -> Optional[str]:
+    """The task a reingest queued under ``key`` runs or ran as, once the worker took it.
+
+    Args:
+        key: The reingest's ``task_dedup`` key (``reingest_idempotency_key``).
+
+    Returns:
+        Its task id; None when no task took the key yet, its run failed (a
+        repeat runs it again), or the key can't be read.
+    """
+    try:
+        with db_readonly() as conn:
+            row = IdempotencyRepository(conn).get_task(key)
+    except Exception as err:  # noqa: BLE001 - the request goes on as a first one
+        current_app.logger.warning(f"Could not read the reingest key {key}: {err}")
+        return None
+    if row is None or row.get("status") == "failed":
+        return None
+    return row.get("task_id")
+
+
+#: Why a reingest asked to remove the chunks added by hand went ahead without removing them.
+_MANUAL_NOT_REMOVED = (
+    "The chunks added by hand could not be removed (the index could not be opened or listed). The reingest "
+    "was queued anyway and keeps the ones still there; remove them once it finishes."
+)
+
+
 @sources_ns.route("/sources/reingest")
 class ReingestSource(Resource):
     reingest_source_model = api.model(
         "ReingestSourceModel",
-        {"source_id": fields.String(required=True, description="Source ID")},
+        {
+            "source_id": fields.String(required=True, description="Source ID"),
+            "remove_manual": fields.Boolean(
+                required=False,
+                description="Also delete the chunks added by hand (kept by default). 409 source_busy while "
+                "a sync or an edit holds the source. They go before the reingest is queued, so the answer "
+                "carries manual_chunks_removed, a failure to queue it included. When they can't be removed "
+                "(the index can't be opened or listed) the reingest is queued all the same and keeps the ones "
+                "still there; the answer then carries manual_chunks_error instead.",
+            ),
+        },
     )
 
     @api.expect(reingest_source_model)
@@ -1480,6 +1537,12 @@ class ReingestSource(Resource):
             rebuild_task_id, cached = _claim_task_or_get_cached(idempotency_key, rebuild.task_name)
             if cached is not None:
                 return make_response(jsonify({"success": True, "task_id": cached["task_id"]}), 200)
+        if rebuild is None and client_key and data.get("remove_manual") is True:
+            # A repeat of a request whose reingest a worker took runs nothing
+            # new, so it removes no hand-added chunks either: ones added since stay.
+            queued = _queued_reingest(idempotency_key)
+            if queued:
+                return make_response(jsonify({"success": True, "task_id": queued}), 200)
         # Drop the stale chunk-progress row so the sources list stops
         # deriving a 'failed' status; reingest never rewrites it itself. A
         # rebuild goes through the embed loop, so an unfinished checkpoint is
@@ -1496,6 +1559,22 @@ class ReingestSource(Resource):
                 f"{err}",
                 exc_info=True,
             )
+        removed_manual = None
+        manual_error = None
+        if data.get("remove_manual") is True:
+            # D23: asked for, the chunks added by hand go first; by default a re-ingest keeps them.
+            try:
+                removed_manual = remove_manual_chunks(doc)
+            except SourceBusy:
+                if rebuild_task_id is not None:
+                    _release_claim(idempotency_key)
+                return error_response(SOURCE_BUSY, 409, code="source_busy")
+            except Exception as err:
+                # An index that can't be opened or listed is a reason to re-ingest: it is still queued.
+                current_app.logger.error(
+                    f"Could not remove the hand-added chunks of source {source_id}: {err}", exc_info=True,
+                )
+                manual_error = _MANUAL_NOT_REMOVED
         try:
             if rebuild is not None:
                 task = rebuild.queue(rebuild_task_id, idempotency_key)
@@ -1514,7 +1593,12 @@ class ReingestSource(Resource):
             if rebuild_task_id is not None:
                 # Nothing was queued: a retry with the same key runs.
                 _release_claim(idempotency_key)
-            return make_response(jsonify({"success": False}), 400)
+            # The chunks asked to go are gone already: the answer says so, and a retry only queues the reingest.
+            return make_response(jsonify({
+                "success": False,
+                **({"manual_chunks_removed": removed_manual} if removed_manual is not None else {}),
+                **({"manual_chunks_error": manual_error} if manual_error else {}),
+            }), 400)
         try:
             with db_session() as conn:
                 record_event(
@@ -1532,13 +1616,133 @@ class ReingestSource(Resource):
                 f"Could not audit reingest for {resolved_source_id}: {err}",
                 exc_info=True,
             )
-        return make_response(jsonify({"success": True, "task_id": task.id}), 200)
+        return make_response(jsonify({
+            "success": True, "task_id": task.id,
+            **({"manual_chunks_removed": removed_manual} if removed_manual is not None else {}),
+            **({"manual_chunks_error": manual_error} if manual_error else {}),
+        }), 200)
+
+
+def _manual_chunk_counts(doc: dict, structure: Any) -> Optional[Dict[str, int]]:
+    """The source's hand-added chunk counts (:func:`manual_chunk_counts`), or None when they can't be read.
+
+    Read from the source's ``manual_chunks`` mark: a source without it holds
+    none, and a mark listing its chunks is counted without reading the
+    index. A mark kept as a plain ``true`` is upgraded from the index once
+    (:func:`_upgrade_manual_mark`); an index that can't be read gives None:
+    unknown, not none.
+    """
+    state = SourceOperationalState.parse(doc.get("metadata"))
+    if isinstance(state.manual_chunks, list):
+        entries: Optional[List[Any]] = state.manual_chunks
+    elif state.manual_chunks:
+        entries = _upgrade_manual_mark(doc)
+    else:
+        entries = []
+    return manual_chunk_counts(entries, structure) if entries is not None else None
+
+
+def _stored_manual_chunk_counts(doc: dict) -> Optional[Dict[str, int]]:
+    """The source's hand-added chunk counts from its ``manual_chunks`` mark alone, never its index.
+
+    For a request whose answer must not wait on the index: a mark kept as a
+    plain ``true`` gives None (unknown, not none) and stays for
+    :func:`_upgrade_manual_mark`, which the file tree's open runs. A mark
+    that can't be counted gives None too, logged.
+
+    Args:
+        doc: The source row.
+
+    Returns:
+        ``{"total", "unattached", "unattached_tokens"}`` (:func:`manual_chunk_counts`), or None when unknown.
+    """
+    try:
+        state = SourceOperationalState.parse(doc.get("metadata"))
+        if isinstance(state.manual_chunks, list):
+            return manual_chunk_counts(state.manual_chunks, doc.get("directory_structure"))
+        return None if state.manual_chunks else manual_chunk_counts([], None)
+    except Exception as err:  # noqa: BLE001 - the counts are extra; callers leave them out
+        current_app.logger.warning(f"Could not count the hand-added chunks of source {doc.get('id')}: {err}")
+        return None
+
+
+def _tree_marks(doc: dict, structure: Any) -> Dict[str, Any]:
+    """What the file tree marks beside the files: failing fetches (D1) and orphaned hand-added chunks (D23).
+
+    ``fetch_failures``: ``{path: {failures, error, since, stale}}`` for each
+    file whose last syncs in a row could not fetch it (from its catalog row,
+    else the source's own per-path count for a file with no row); ``stale``
+    from ``STALE_AFTER_FAILURES``. ``manual_chunks``: ``{"total", "unattached",
+    "unattached_tokens"}``, the chunks added by hand and those whose document
+    is gone (the tree's "Added by hand" group, with its tokens), looked for
+    only on a source that holds some. Each key is left out when there is
+    nothing to say; a failure to read is logged and leaves it out.
+    """
+    marks: Dict[str, Any] = {}
+    source_id = str(doc["id"])
+    state = SourceOperationalState.parse(doc.get("metadata"))
+    failing: Dict[str, Dict[str, Any]] = {}
+    try:
+        with db_readonly() as conn:
+            for row in SourceDocumentsRepository(conn).failing_for_source(source_id):
+                if row.get("path"):
+                    failing[row["path"]] = {
+                        "failures": row["fetch_failures"], "error": row.get("last_fetch_error"),
+                        "since": row.get("fetch_failing_since"),
+                    }
+    except Exception as err:  # noqa: BLE001 - the tree still shows; the marks are extra
+        current_app.logger.warning(f"Could not read the failing documents of source {source_id}: {err}")
+    for path, entry in (state.fetch_failures or {}).items():
+        if isinstance(entry, dict) and path not in failing:
+            failing[path] = {name: entry.get(name) for name in ("failures", "error", "since")}
+    if failing:
+        marks["fetch_failures"] = {
+            path: {**entry, "stale": is_stale(entry.get("failures"))} for path, entry in failing.items()
+        }
+    manual = _manual_chunk_counts(doc, structure) if state.manual_chunks else None
+    if manual and manual["total"]:
+        marks["manual_chunks"] = manual
+    return marks
+
+
+def _upgrade_manual_mark(doc: dict) -> Optional[List[Dict[str, Any]]]:
+    """List a source's hand-added chunks from its index, once, for a mark kept as a plain ``true``.
+
+    A source marked before the mark listed its chunks: its index is read,
+    and the list written in place of ``true`` (dropped when it holds none),
+    so later opens read the list. The writing holds the source's index lock,
+    as every chunk write does, without waiting: while a sync or an edit
+    holds it the index is only read, and a later open writes the list.
+
+    Args:
+        doc: The source row.
+
+    Returns:
+        The mark's entries (:func:`manual_chunk_entries`); None when the index can't be read.
+    """
+    source_id = str(doc["id"])
+    try:
+        try:
+            with source_index_lock(source_id, wait_seconds=0, poll_seconds=0.25):
+                entries = manual_chunk_entries(incremental.manual_chunks(get_vector_store(source_id)))
+                write_manual_mark(doc, entries)
+        except SourceBusy:
+            entries = manual_chunk_entries(incremental.manual_chunks(get_vector_store(source_id)))
+    except Exception as err:  # noqa: BLE001 - callers leave the counts out
+        current_app.logger.warning(f"Could not look for the hand-added chunks of source {source_id}: {err}")
+        return None
+    return entries
 
 
 @sources_ns.route("/directory_structure")
 class DirectoryStructure(Resource):
     @api.doc(
-        description="Get the directory structure for a document",
+        description=(
+            "Get the directory structure for a document. Also fetch_failures ({path: {failures, error, since, "
+            "stale}}) for files whose last syncs could not fetch them, and manual_chunks ({total, unattached, "
+            "unattached_tokens}) when the source holds chunks added by hand: unattached are those whose "
+            "document is gone, with their tokens."
+        ),
         params={"id": "The document ID"},
     )
     def get(self):
@@ -1555,6 +1759,7 @@ class DirectoryStructure(Resource):
                 doc, _ra = load_source(conn, doc_id, user, "use")
             directory_structure = doc.get("directory_structure", {})
             base_path = doc.get("file_path", "")
+            extra = _tree_marks(doc, directory_structure)
 
             provider = None
             remote_data = doc.get("remote_data")
@@ -1575,6 +1780,7 @@ class DirectoryStructure(Resource):
                         "directory_structure": directory_structure,
                         "base_path": base_path,
                         "provider": provider,
+                        **extra,
                     }
                 ),
                 200,
@@ -1617,7 +1823,11 @@ class SourceConfigResource(Resource):
         "files that were left out on the source's next sync or reingest. An "
         "upload has no sync, so the answer's `reingest_for_ocr` is true when "
         "turning it back to auto left files that only a reingest "
-        "(POST /api/sources/reingest) will read."
+        "(POST /api/sources/reingest) will read. When either asks for a "
+        "reingest, `manual_chunks` ({total, unattached}) counts the chunks "
+        "added by hand that its remove_manual would delete, from the source's "
+        "record (the index is not read); it is left out when they can't be "
+        "counted that way."
     )
     def patch(self, source_id):
         decoded_token = request.decoded_token
@@ -1700,6 +1910,12 @@ class SourceConfigResource(Resource):
             )
             return make_response(jsonify({"success": False}), 400)
 
+        # The re-ingest prompt offers to remove the chunks added by hand, with
+        # how many there are; unreadable counts are left out (unknown). The
+        # config is saved by now, so they come from the source's mark alone:
+        # a read of its index could fail or time out a save that went through,
+        # and a retry would find nothing to save and no re-ingest to offer.
+        manual = _stored_manual_chunk_counts(doc) if requires_reingest or reingest_for_ocr else None
         return make_response(
             jsonify(
                 {
@@ -1708,6 +1924,10 @@ class SourceConfigResource(Resource):
                     "requires_reingest": requires_reingest,
                     "reingest_for_ocr": reingest_for_ocr,
                     "warnings": _unsupported_retrieval_warnings(new_config),
+                    **(
+                        {"manual_chunks": {"total": manual["total"], "unattached": manual["unattached"]}}
+                        if manual is not None else {}
+                    ),
                 }
             ),
             200,
@@ -1809,22 +2029,134 @@ def _unsupported_retrieval_warnings(config) -> list:
     return warnings
 
 
-def _wiki_page_node(page):
+def _wiki_page_node(page, agents=None):
+    """A page as the API shows it.
+
+    ``updated_agent`` is the agent whose run made the last write (``{"id",
+    "name"}``), so an API-key or widget edit reads as that agent's, not the
+    owner's (D30); ``origin_documents`` are a converted page's originals (D31).
+
+    Args:
+        page: The page row.
+        agents: ``WikiPageRevisionsRepository.last_agents`` for the pages shown.
+
+    Returns:
+        The node.
+    """
     return {
+        "id": str(page["id"]) if page.get("id") is not None else None,
         "path": page.get("path"),
         "title": page.get("title"),
         "token_count": page.get("token_count") or 0,
         "version": page.get("version"),
         "embed_status": page.get("embed_status"),
+        "created_by": page.get("created_by"),
         "updated_by": page.get("updated_by"),
         "updated_via": page.get("updated_via"),
-        "updated_at": (
-            page["updated_at"].isoformat()
-            if page.get("updated_at") is not None
-            and hasattr(page["updated_at"], "isoformat")
-            else page.get("updated_at")
-        ),
+        "updated_agent": (agents or {}).get(str(page.get("id"))),
+        "updated_at": iso_time(page.get("updated_at")),
+        "origin_documents": page.get("origin_documents") or [],
     }
+
+
+def _wiki_owning_side(ra: ResourceAccess) -> bool:
+    """Whether the reader is on the wiki's owning side: its person-owner (or its team's principal), or a member of
+    the team that owns it, reached through that membership rather than a share with another team.
+
+    Args:
+        ra: The reader's access to the wiki.
+
+    Returns:
+        True for the owning side, False for a personal sharee or a member of a team the wiki was shared with.
+    """
+    return ra.access == "owner" or (ra.team_role is not None and ra.via_team_id is None)
+
+
+def _wiki_actor_names(
+    conn, revisions: list[dict], reader: str, doc: dict, ra: ResourceAccess
+) -> dict[str, Optional[str]]:
+    """The people behind ``revisions`` the reader may see, with the name the app shows for each.
+
+    The owning side (:func:`_wiki_owning_side`) sees everyone; anyone else only the people the "Added by" rule
+    names to them (:func:`people_named_to` with the wiki as the holder: themself, the wiki's owner and their
+    teammates). A team principal's "Team <name>" shows to every reader.
+
+    Args:
+        conn: Open connection.
+        revisions: Revision rows (their ``actor``).
+        reader: The reader's user id.
+        doc: The wiki's source row (its ``user_id`` is the owner).
+        ra: The reader's access to the wiki.
+
+    Returns:
+        ``{actor: name}`` for each actor the reader may see, the name ``None`` when they have none (an email on
+        file, a team's "Team <name>"); an actor absent from it is one the reader may not see.
+    """
+    actors = {str(r["actor"]) for r in revisions if r.get("actor")}
+    if not actors:
+        return {}
+    users = UsersRepository(conn)
+    teams = users.principal_labels(actors)
+    shown = set(actors)
+    if not _wiki_owning_side(ra):
+        people = [(actor, None) for actor in sorted(actors - teams.keys())]
+        shown = {actor for actor, _ in people_named_to(conn, reader, doc, people)} | teams.keys()
+    emails = users.emails_for(shown - teams.keys())
+    return {actor: teams.get(actor) or emails.get(actor) for actor in shown}
+
+
+def _wiki_revision_node(revision: dict, names: dict[str, Optional[str]]) -> dict:
+    """A page revision as the API shows it: its text only when read on its own.
+
+    Args:
+        revision: The revision row.
+        names: ``_wiki_actor_names`` for the revisions shown. ``actor_name``
+            is ``None`` for an actor without one (the UI then says "Edited");
+            an actor missing from it is shown as nobody, ``actor`` ``None`` too.
+
+    Returns:
+        The node.
+    """
+    node = {
+        key: revision.get(key)
+        for key in (
+            "id", "page_id", "path", "version", "action", "title", "content_hash", "actor", "channel",
+            "conversation_id", "message_id", "restored_from",
+        )
+    }
+    actor = str(node["actor"]) if node["actor"] else None
+    if actor is not None and actor not in names:
+        node["actor"] = None
+    node["actor_name"] = names.get(actor) if actor is not None else None
+    node["agent"] = (
+        {"id": revision["agent_id"], "name": revision.get("agent_name")} if revision.get("agent_id") else None
+    )
+    node["origin_documents"] = revision.get("origin_documents") or []
+    node["created_at"] = iso_time(revision.get("created_at"))
+    if "content" in revision:
+        node["content"] = revision["content"]
+    return node
+
+
+def _wiki_readable_revisions(conn, source_id: str, revisions: list[dict], ra: ResourceAccess) -> list[dict]:
+    """The revisions the reader may read: every one for an editor, only those of pages that still exist otherwise.
+
+    A deleted page's history (its last text included) is for the people who can restore it, like the deleted pages
+    listing; a live page's whole history, from before a rename too, stays readable by a viewer.
+
+    Args:
+        conn: Open connection.
+        source_id: The wiki source.
+        revisions: Revision rows of this wiki (their ``page_id``).
+        ra: The reader's access to the wiki.
+
+    Returns:
+        The revisions, in their order.
+    """
+    if ra.can("edit") or not revisions:
+        return revisions
+    live = WikiPagesRepository(conn).existing_ids(source_id, (r.get("page_id") for r in revisions))
+    return [r for r in revisions if str(r.get("page_id")) in live]
 
 
 def _wiki_content_refusal(content: Any, field: str) -> Optional[Response]:
@@ -1945,8 +2277,7 @@ class CreateWikiSource(Resource):
                         source_id,
                         WIKI_INDEX_PATH,
                         initial_content,
-                        updated_by=user,
-                        updated_via="human",
+                        edit=WikiEdit(actor=user, channel="human"),
                     )
                     rebuild_wiki_directory_structure(conn, source_id, owner)
                 file_new_source(conn, owner, source_id, folder_id)
@@ -2000,6 +2331,7 @@ class WikiPages(Resource):
                 except AccessDenied as err:
                     return denied_response(err)
                 pages = WikiPagesRepository(conn).list_for_source(str(doc["id"]))
+                agents = WikiPageRevisionsRepository(conn).last_agents(page["id"] for page in pages)
                 directory_structure = doc.get("directory_structure") or {}
         except Exception as err:
             current_app.logger.error(
@@ -2010,7 +2342,7 @@ class WikiPages(Resource):
             jsonify(
                 {
                     "success": True,
-                    "pages": [_wiki_page_node(p) for p in pages],
+                    "pages": [_wiki_page_node(p, agents) for p in pages],
                     "directory_structure": directory_structure,
                 }
             ),
@@ -2046,6 +2378,7 @@ class WikiPage(Resource):
                 except AccessDenied as err:
                     return denied_response(err)
                 page = WikiPagesRepository(conn).get_by_path(str(doc["id"]), path)
+                agents = WikiPageRevisionsRepository(conn).last_agents([page["id"]]) if page else {}
         except Exception as err:
             current_app.logger.error(
                 f"Error fetching wiki page for {source_id}: {err}", exc_info=True
@@ -2055,7 +2388,7 @@ class WikiPage(Resource):
             return make_response(
                 jsonify({"success": False, "message": "Page not found"}), 404
             )
-        node = _wiki_page_node(page)
+        node = _wiki_page_node(page, agents)
         node["content"] = page.get("content") or ""
         return make_response(jsonify({"success": True, "page": node}), 200)
 
@@ -2111,9 +2444,8 @@ class WikiPage(Resource):
                         path,
                         content,
                         title=title,
-                        updated_by=user,
-                        updated_via="human",
                         expected_version=expected_version,
+                        edit=WikiEdit(actor=user, channel="human"),
                     )
                 except WikiPageConflict:
                     return make_response(
@@ -2150,6 +2482,202 @@ class WikiPage(Resource):
         return make_response(
             jsonify({"success": True, "page": _wiki_page_node(page)}), 200
         )
+
+
+_PAGE_CHANGED = "Page changed since you loaded it. Reload and reapply your edit."
+
+
+@sources_ns.route("/sources/<string:source_id>/wiki/revisions")
+class WikiRevisions(Resource):
+    @api.doc(
+        description="A wiki page's history, newest first, without the text (read access; a deleted page's "
+        "history needs write access). Pass the page's path (every page that was at it, deleted ones included "
+        "for write access) or its page_id. Each revision names its action, version, actor, channel (human, "
+        "agent, api_key, widget, conversion) and agent.",
+        params={"path": "Page path (e.g. /index.md)", "page_id": "Page id"},
+    )
+    def get(self, source_id):
+        decoded_token = request.decoded_token
+        if not decoded_token:
+            return make_response(jsonify({"success": False}), 401)
+        user = decoded_token.get("sub")
+        page_id = request.args.get("page_id")
+        raw_path = request.args.get("path")
+        path = validate_tool_path(raw_path) if raw_path else None
+        if not page_id and (not path or path == "/" or path.endswith("/")):
+            return make_response(
+                jsonify({"success": False, "message": "A page path or page_id is required"}), 400
+            )
+        try:
+            with db_readonly() as conn:
+                try:
+                    doc, ra = load_source(conn, source_id, user, "use")
+                except AccessDenied as err:
+                    return denied_response(err)
+                revisions_repo = WikiPageRevisionsRepository(conn)
+                if page_id:
+                    revisions = [
+                        revision for revision in revisions_repo.list_for_page(page_id, content=False)
+                        if revision.get("source_id") == str(doc["id"])
+                    ]
+                else:
+                    revisions = revisions_repo.list_for_path(str(doc["id"]), path, content=False)
+                revisions = _wiki_readable_revisions(conn, str(doc["id"]), revisions, ra)
+                names = _wiki_actor_names(conn, revisions, user, doc, ra)
+        except Exception as err:
+            current_app.logger.error(f"Error listing wiki revisions for {source_id}: {err}", exc_info=True)
+            return make_response(jsonify({"success": False}), 400)
+        return make_response(
+            jsonify({"success": True, "revisions": [_wiki_revision_node(r, names) for r in revisions]}), 200
+        )
+
+
+@sources_ns.route("/sources/<string:source_id>/wiki/deleted")
+class WikiDeletedPages(Resource):
+    @api.doc(
+        description="A wiki's deleted pages, newest first (write access): each one's tombstone revision, without "
+        "the text. Its id restores the page; its page_id lists the page's history. One page of them at a time: "
+        "has_more says whether another follows; ask for it with after = the last id returned (a page restored "
+        "meanwhile shifts an offset, never after).",
+        params={
+            "limit": f"Pages per response (default and most {WIKI_DELETED_LISTED}).",
+            "after": "The id of the last deleted page you have: only the ones after it, newest first.",
+            "offset": "Deleted pages skipped, newest first (after is safer).",
+        },
+    )
+    def get(self, source_id):
+        decoded_token = request.decoded_token
+        if not decoded_token:
+            return make_response(jsonify({"success": False}), 401)
+        user = decoded_token.get("sub")
+        limit = min(max(1, _int_arg("limit", WIKI_DELETED_LISTED)), WIKI_DELETED_LISTED)
+        offset = max(0, _int_arg("offset", 0))
+        after = request.args.get("after") or None
+        if after is not None and not looks_like_uuid(after):
+            return make_response(
+                jsonify({"success": False, "message": "after must be a deleted page's id"}), 400
+            )
+        try:
+            with db_readonly() as conn:
+                try:
+                    doc, ra = load_source(conn, source_id, user, "edit")
+                except AccessDenied as err:
+                    return denied_response(err)
+                # One past the page says whether another follows.
+                tombstones = WikiPageRevisionsRepository(conn).list_deleted(
+                    str(doc["id"]), limit=limit + 1, offset=offset, after=after,
+                )
+                has_more = len(tombstones) > limit
+                tombstones = tombstones[:limit]
+                names = _wiki_actor_names(conn, tombstones, user, doc, ra)
+        except Exception as err:
+            current_app.logger.error(f"Error listing deleted wiki pages for {source_id}: {err}", exc_info=True)
+            return make_response(jsonify({"success": False}), 400)
+        return make_response(
+            jsonify({
+                "success": True,
+                "pages": [_wiki_revision_node(r, names) for r in tombstones],
+                "has_more": has_more,
+            }),
+            200,
+        )
+
+
+@sources_ns.route("/sources/<string:source_id>/wiki/revisions/<string:revision_id>")
+class WikiRevision(Resource):
+    @api.doc(
+        description="One revision of a wiki page, with its text (read access; a deleted page's revisions need "
+        "write access, 404 otherwise)."
+    )
+    def get(self, source_id, revision_id):
+        decoded_token = request.decoded_token
+        if not decoded_token:
+            return make_response(jsonify({"success": False}), 401)
+        user = decoded_token.get("sub")
+        try:
+            with db_readonly() as conn:
+                try:
+                    doc, ra = load_source(conn, source_id, user, "use")
+                except AccessDenied as err:
+                    return denied_response(err)
+                revision = WikiPageRevisionsRepository(conn).get(str(doc["id"]), revision_id)
+                readable = _wiki_readable_revisions(conn, str(doc["id"]), [revision] if revision else [], ra)
+                revision = readable[0] if readable else None
+                names = _wiki_actor_names(conn, readable, user, doc, ra)
+        except Exception as err:
+            current_app.logger.error(f"Error reading wiki revision for {source_id}: {err}", exc_info=True)
+            return make_response(jsonify({"success": False}), 400)
+        if revision is None:
+            return make_response(jsonify({"success": False, "message": "Revision not found"}), 404)
+        return make_response(jsonify({"success": True, "revision": _wiki_revision_node(revision, names)}), 200)
+
+
+@sources_ns.route("/sources/<string:source_id>/wiki/revisions/<string:revision_id>/restore")
+class WikiRevisionRestore(Resource):
+    @api.expect(
+        sources_ns.model(
+            "WikiRevisionRestoreModel",
+            {
+                "expected_version": fields.Integer(
+                    description="The live page's version from the last read, or 0 when the page was read as "
+                    "deleted; a stale one returns 409"
+                ),
+            },
+        )
+    )
+    @api.doc(
+        description="Restore a page to a revision's text and title: a new human write (write access). "
+        "A tombstone restores the deleted page under its id and path; 409 when another page holds that "
+        "path now, or expected_version is stale (0 for a deleted page: 409 once it is back)."
+    )
+    def post(self, source_id, revision_id):
+        decoded_token = request.decoded_token
+        if not decoded_token:
+            return make_response(jsonify({"success": False}), 401)
+        user = decoded_token.get("sub")
+        data = request.get_json(silent=True) or {}
+        expected_version = data.get("expected_version")
+        if expected_version is not None and (
+            not isinstance(expected_version, int) or isinstance(expected_version, bool) or expected_version < 0
+        ):
+            return make_response(
+                jsonify({"success": False, "message": "expected_version must be a whole number, 0 for a deleted page"}),
+                400,
+            )
+        try:
+            with db_session() as conn:
+                try:
+                    doc, ra = load_source(conn, source_id, user, "edit")
+                except AccessDenied as err:
+                    return denied_response(err)
+                owner = ra.owner_id
+                resolved_source_id = str(doc["id"])
+                try:
+                    page = WikiPagesRepository(conn).restore(
+                        resolved_source_id,
+                        revision_id,
+                        WikiEdit(actor=user, channel="human"),
+                        expected_version=expected_version,
+                    )
+                except LookupError:
+                    return make_response(jsonify({"success": False, "message": "Revision not found"}), 404)
+                except WikiPageConflict:
+                    return make_response(jsonify({"success": False, "message": _PAGE_CHANGED}), 409)
+                rebuild_wiki_directory_structure(conn, resolved_source_id, owner)
+        except Exception as err:
+            current_app.logger.error(f"Error restoring wiki revision for {source_id}: {err}", exc_info=True)
+            return make_response(jsonify({"success": False}), 400)
+        try:
+            reembed_wiki_page.delay(
+                resolved_source_id,
+                page["path"],
+                page.get("content_hash") or "",
+                user=owner,
+                idempotency_key=wiki_reembed_key(page),
+            )
+        except Exception as err:
+            current_app.logger.error(f"Error enqueuing wiki re-embed for {source_id}: {err}", exc_info=True)
+        return make_response(jsonify({"success": True, "page": _wiki_page_node(page)}), 200)
 
 
 def _wiki_settings_body(doc: dict, ra) -> dict:
@@ -2549,9 +3077,12 @@ def _graph_overview_payload(source_id: str, limit: int) -> dict:
 
     Returns:
         dict: ``{"nodes": [...], "edges": [...], "stats": {"nodes": int,
-        "edges": int, "not_extracted": int}}``, where ``not_extracted`` is how
-        many of the source's chunks the graph does not cover (past the
-        extraction cap, failed, or still to come in a running build).
+        "edges": int, "not_extracted": int, "needs_evidence_rebuild": bool}}``,
+        where ``not_extracted`` is how many of the source's chunks the graph
+        does not cover (past the extraction cap, failed, or still to come in a
+        running build), and ``needs_evidence_rebuild`` says some fact has no
+        per-chunk evidence behind it (a graph built before evidence was kept):
+        it keeps working, and a rebuild, the owner's choice, adds it.
     """
     from docsgpt.graphrag.store import GraphStore
 
@@ -2559,12 +3090,21 @@ def _graph_overview_payload(source_id: str, limit: int) -> dict:
     node_count = store.count_nodes(source_id)
     not_extracted = store.count_unextracted_chunks(source_id)
     if node_count == 0:
-        return {"nodes": [], "edges": [], "stats": {"nodes": 0, "edges": 0, "not_extracted": not_extracted}}
+        return {
+            "nodes": [],
+            "edges": [],
+            "stats": {"nodes": 0, "edges": 0, "not_extracted": not_extracted, "needs_evidence_rebuild": False},
+        }
     overview = store.get_graph_overview(source_id, limit)
     return {
         "nodes": overview["nodes"],
         "edges": overview["edges"],
-        "stats": {"nodes": node_count, "edges": store.count_edges(source_id), "not_extracted": not_extracted},
+        "stats": {
+            "nodes": node_count,
+            "edges": store.count_edges(source_id),
+            "not_extracted": not_extracted,
+            "needs_evidence_rebuild": store.lacks_evidence(source_id),
+        },
     }
 
 
@@ -2589,7 +3129,8 @@ class SourceGraph(Resource):
     @api.doc(
         description="Bounded knowledge-graph overview for a graphrag source: "
         "top nodes by degree and the edges among them, and stats with the whole "
-        "graph's node and edge counts and how many chunks are not extracted "
+        "graph's node and edge counts, how many chunks are not extracted and "
+        "whether a rebuild would add evidence for each fact "
         "(read access: owner or shared). Returns empty lists when no graph has "
         "been built yet."
     )
@@ -2773,11 +3314,46 @@ class SourceGraphNodes(Resource):
         )
 
 
+#: Most relationships a chunk reader lists as the chunk's facts.
+GRAPH_CHUNK_FACTS = 10
+#: Longest chunk id the graph chunk route looks up (pgvector's are serial numbers).
+_GRAPH_CHUNK_ID_MAX = 64
+
+
+def _title_by_catalog(source_id: str, items: list) -> None:
+    """Name each chunk or citation by its document's catalog title, where the catalog holds it.
+
+    ``items`` carry ``doc_id`` and ``document_title`` (``chunk_labels``); one
+    whose document the catalog doesn't hold, or a failed read, keeps the
+    chunk's own title.
+
+    Args:
+        source_id: The resolved source id.
+        items: Chunks and citations, changed in place.
+    """
+    doc_ids = {item.get("doc_id") for item in items if item.get("doc_id")}
+    if not doc_ids:
+        return
+    try:
+        with db_readonly() as conn:
+            titles = SourceDocumentsRepository(conn).titles(source_id, doc_ids)
+    except Exception as err:
+        current_app.logger.warning(f"Could not read document titles for {source_id}: {err}")
+        return
+    for item in items:
+        title = titles.get(item.get("doc_id") or "")
+        if title:
+            item["document_title"] = title
+
+
 @sources_ns.route("/sources/<string:source_id>/graph/node/<string:node_id>")
 class SourceGraphNode(Resource):
     @api.doc(
-        description="A graph node's description and its linked chunks (read "
-        "access: owner or shared)."
+        description="A graph node's description, its relationships with the "
+        "chunks cited behind each edge (quote, document, extraction model and "
+        "run), its linked chunks named by their document, how many documents "
+        "they come from and how many of the source's chunks are not extracted "
+        "(read access: owner or shared)."
     )
     def get(self, source_id, node_id):
         decoded_token = request.decoded_token
@@ -2800,7 +3376,11 @@ class SourceGraphNode(Resource):
         try:
             from docsgpt.graphrag.store import GraphStore
 
-            node = GraphStore().get_node_detail(resolved_source_id, node_id)
+            store = GraphStore()
+            node = store.get_node_detail(resolved_source_id, node_id)
+            if node is not None:
+                # Source-wide: the entity may be named in chunks not read yet.
+                node["not_extracted"] = store.count_unextracted_chunks(resolved_source_id)
         except Exception as err:
             current_app.logger.error(
                 f"Error fetching graph node {node_id} for {source_id}: {err}",
@@ -2811,4 +3391,88 @@ class SourceGraphNode(Resource):
             return make_response(
                 jsonify({"success": False, "message": "Node not found"}), 404
             )
+        for chunk in node.get("chunks") or []:
+            # Stored metadata can hold anything a loader or the chunk API wrote.
+            chunk["metadata"] = allowlisted_chunk_metadata(chunk.get("metadata"))
+        _title_by_catalog(
+            resolved_source_id,
+            [*(node.get("chunks") or []),
+             *(c for rel in node.get("relationships") or [] for c in rel.get("citations") or [])],
+        )
         return make_response(jsonify({"success": True, "node": node}), 200)
+
+
+@sources_ns.route("/sources/<string:source_id>/graph/chunk/<string:chunk_id>")
+class SourceGraphChunk(Resource):
+    @api.doc(
+        description="One chunk of a graphrag source, named by its document, "
+        "with the strongest relationships it supports (read access: owner or "
+        "shared). 404 when the source holds no such chunk."
+    )
+    def get(self, source_id, chunk_id):
+        """Return a chunk a graph citation opens, and its facts.
+
+        Args:
+            source_id: The source.
+            chunk_id: The chunk's id in the vector store.
+
+        Returns:
+            Response: ``{"success", "chunk": {chunk_id, text, metadata
+            (allowlisted, ``allowlisted_chunk_metadata``), document_title,
+            location, doc_id}, "facts": [{id, source, type,
+            target, description, weight, source_node_id, target_node_id}]}``.
+        """
+        decoded_token = request.decoded_token
+        if not decoded_token:
+            return make_response(jsonify({"success": False}), 401)
+        user = decoded_token.get("sub")
+        if not chunk_id or len(chunk_id) > _GRAPH_CHUNK_ID_MAX:
+            return make_response(jsonify({"success": False, "message": "Invalid chunk id"}), 400)
+        try:
+            with db_readonly() as conn:
+                try:
+                    doc, _ra = load_source(conn, source_id, user, "use")
+                except AccessDenied as err:
+                    return denied_response(err)
+                resolved_source_id = str(doc["id"])
+        except Exception as err:
+            current_app.logger.error(
+                f"Error resolving source {source_id} for graph chunk: {err}",
+                exc_info=True,
+            )
+            return make_response(jsonify({"success": False}), 400)
+        try:
+            from docsgpt.graphrag.store import GraphStore, chunk_labels
+
+            store = GraphStore()
+            # Strict: a failed read is a failing store (400), not a missing chunk (404).
+            found = store.get_chunk_texts(resolved_source_id, [chunk_id], strict=True).get(chunk_id)
+            facts = (
+                store.relations_for_chunks(resolved_source_id, [chunk_id], per_chunk=GRAPH_CHUNK_FACTS).get(chunk_id)
+                if found else None
+            )
+        except Exception as err:
+            current_app.logger.error(
+                f"Error fetching graph chunk {chunk_id} for {source_id}: {err}",
+                exc_info=True,
+            )
+            return make_response(jsonify({"success": False}), 400)
+        if not found:
+            return make_response(jsonify({"success": False, "message": "Chunk not found"}), 404)
+        metadata = found.get("metadata") or {}
+        chunk = {
+            "chunk_id": chunk_id,
+            "text": found.get("text") or "",
+            "metadata": allowlisted_chunk_metadata(metadata),
+            **chunk_labels(metadata),
+        }
+        _title_by_catalog(resolved_source_id, [chunk])
+        fact_keys = ("id", "source", "type", "target", "description", "weight", "source_node_id", "target_node_id")
+        return make_response(
+            jsonify({
+                "success": True,
+                "chunk": chunk,
+                "facts": [{key: fact.get(key) for key in fact_keys} for fact in facts or []],
+            }),
+            200,
+        )

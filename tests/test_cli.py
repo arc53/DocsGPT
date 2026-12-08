@@ -366,6 +366,47 @@ class TestConnectorsReencrypt:
         assert "tool and custom-model secrets" in help_text
 
 
+SOURCE = "0b6c1f0e-5a51-4a3e-9d55-7f0f3c9a1a11"
+
+
+class TestStampDocuments:
+    def test_one_source_runs_the_pass_on_it(self, monkeypatch, capsys):
+        from docsgpt import worker
+
+        run = MagicMock(return_value={"source_id": SOURCE, "status": "dry_run", "chunks_stamped": 3})
+        monkeypatch.setattr(worker, "stamp_source_documents", run)
+
+        assert cli.main(["stamp-documents", "--source", SOURCE, "--dry-run"]) == 0
+        run.assert_called_once_with(SOURCE, dry_run=True)
+        out = capsys.readouterr()
+        assert '"chunks_stamped": 3' in out.out
+        assert "1 checked" in out.err
+
+    def test_without_a_source_runs_every_unfinished_one(self, monkeypatch, capsys):
+        from docsgpt import worker
+
+        run = MagicMock(return_value={"sources": [{"status": "stamped"}, {"status": "failed"}]})
+        monkeypatch.setattr(worker, "stamp_pending_sources", run)
+
+        assert cli.main(["stamp-documents", "--limit", "7"]) == 1
+        run.assert_called_once_with(limit=7, dry_run=False)
+        assert "1 stamped, 0 repaired, 0 checked, 0 skipped, 1 failed" in capsys.readouterr().err
+
+    def test_a_store_that_would_embed_stamps_nothing(self, monkeypatch, capsys):
+        from docsgpt import worker
+
+        monkeypatch.setattr(
+            worker, "stamp_pending_sources", MagicMock(return_value={"sources": [], "skipped": "store_reembeds"}),
+        )
+
+        assert cli.main(["stamp-documents"]) == 0
+        assert "nothing is stamped" in capsys.readouterr().err
+
+    def test_a_source_that_is_not_an_id_is_refused(self, capsys):
+        assert cli.main(["stamp-documents", "--source", "nope"]) == 2
+        assert "--source must be a source id" in capsys.readouterr().err
+
+
 AGENT = "5f0c8a52-3f3e-4f55-9a0e-6f8d2c1b7a90"
 
 

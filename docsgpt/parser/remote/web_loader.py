@@ -11,7 +11,10 @@ from docsgpt.parser.remote.base import (
     spans_multiple_hosts,
 )
 from docsgpt.parser.remote.page_content import (
+    NOT_MODIFIED,
     FetchBudget,
+    conditional_headers,
+    document_key,
     fetch_page,
     final_url,
     merge_requested_urls,
@@ -39,6 +42,7 @@ class WebLoader(BaseRemote):
         self.fetch_failed: Dict[str, str] = {}
         # The addresses that answered 404 or 410: gone, whatever else failed.
         self.gone: Set[str] = set()
+        self.not_modified: Set[str] = set()
 
     def load_data(self, inputs: Union[str, List[str]]) -> List[Document]:
         """Fetch each address as one page.
@@ -51,8 +55,11 @@ class WebLoader(BaseRemote):
             redirect led to and ``requested_urls`` the other addresses asked
             for that led to it (``note_requested_url``); addresses that land
             on one page are one document. A blocked address, a failed fetch
-            or a response with no text is skipped.
+            or a response with no text is skipped. A page that answers
+            ``304 Not Modified`` to its validators (``previous``) is left out
+            and named in ``not_modified``.
         """
+        self.not_modified = set()
         urls = inputs
         if isinstance(urls, str):
             urls = [urls]
@@ -84,7 +91,13 @@ class WebLoader(BaseRemote):
                     self.fetch_failed[left] = "The load's fetch budget ran out"
                 break
             try:
-                response = fetch_page(url, timeout=30, budget=self.budget)
+                # Asked for only if it changed since its last fetch, when that sent a validator (D22).
+                held = document_key(url)
+                headers = conditional_headers(self.previous_validators(held))
+                response = fetch_page(url, timeout=30, budget=self.budget, **({"headers": headers} if headers else {}))
+                if response.status_code == NOT_MODIFIED and headers is not None and held:
+                    self.not_modified.add(held)
+                    continue
                 response.raise_for_status()
                 page_url = final_url(response, url)
                 if not within_url_limits(page_url):
@@ -99,6 +112,7 @@ class WebLoader(BaseRemote):
                     keep_links=self.keep_links,
                     # Each address was asked for: JSON there is wanted text.
                     explicit=True,
+                    headers=response.headers,
                 )
                 if document is not None:
                     # The worker matches the tree entry by any address that led to it.

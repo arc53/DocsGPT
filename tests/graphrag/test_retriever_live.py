@@ -212,3 +212,69 @@ class TestGraphRAGRetrieverLive:
         assert seen == [sources]
         stats = pgconn._POOLS[live_dsn].get_stats()
         assert stats["pool_available"] == stats["pool_size"]
+
+
+def _seed_evidence(dsn, source_id):
+    """One chunk stating a fact, extracted with assertions; returns the chunk text."""
+    from docsgpt.graphrag.store import GraphStore
+    from docsgpt.vectorstore.pgvector import PGVectorStore
+
+    text = "Acme acquired Globex in 2020."
+    vector_store = PGVectorStore(source_id=source_id, connection_string=dsn)
+    try:
+        [chunk_id] = vector_store.add_texts([text], [{"title": "deals.md", "source": "deals.md"}])
+    finally:
+        vector_store.close()
+    store = GraphStore(connection_string=dsn)
+    try:
+        store._ensure_tables()
+        store.apply_chunk(
+            source_id, str(chunk_id),
+            [{"name": "Acme", "normalized_name": "acme", "type": "org", "description": "Buyer",
+              "evidence": "Acme acquired Globex"},
+             {"name": "Globex", "normalized_name": "globex", "type": "org", "description": "Bought"}],
+            [{"source": "Acme", "target": "Globex", "type": "acquired", "description": "In 2020.",
+              "evidence": "Acme acquired Globex"}],
+            {"acme": _StubEmbeddings._vector(1.0), "globex": _StubEmbeddings._vector(0.5)},
+        )
+    finally:
+        store.close()
+    return text
+
+
+class TestGraphEvidenceReachesTheAnswer:
+    def test_an_entity_result_carries_ids_and_opens_its_citation(self, live_dsn, stub_embeddings):
+        """D38: the graph tool's entity cites its chunk, and the citation's key finds that chunk again."""
+        from docsgpt.agents.tools.graph_search import GraphSearchTool
+        from docsgpt.vectorstore.pgvector import PGVectorStore
+
+        source_id = str(uuid.uuid4())
+        text = _seed_evidence(live_dsn, source_id)
+        registry = []
+        tool = GraphSearchTool({"source": {"active_docs": [source_id]}, "citation_registry": registry})
+
+        result = tool.execute_action("search_entities", query="who bought Globex", k=2)
+
+        acme = next(line for line in result.splitlines() if line.startswith("- Acme"))
+        block = result[result.index(acme):]
+        assert f"source={source_id} node=" in block
+        assert '[1] deals.md: "Acme acquired Globex"' in block
+        vector_store = PGVectorStore(source_id=source_id, connection_string=live_dsn)
+        try:
+            opened = vector_store.get_chunk_by_key(registry[0]["chunk_key"])
+        finally:
+            vector_store.close()
+        assert opened["text"] == text and registry[0]["source_id"] == source_id
+
+    def test_prefetch_shows_the_relationships_behind_the_chunks_it_returns(self, live_dsn, stub_embeddings):
+        source_id = str(uuid.uuid4())
+        text = _seed_evidence(live_dsn, source_id)
+        rag = _retriever([source_id])
+        rag._classic._get_data = Mock(return_value=[])
+
+        docs = rag._get_data()
+
+        [doc] = [doc for doc in docs if doc["text"] == text]
+        assert [(r["source"], r["type"], r["target"]) for r in doc["graph_relations"]] == [
+            ("Acme", "acquired", "Globex")
+        ]

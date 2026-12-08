@@ -1,7 +1,20 @@
 import logging
 import time
 import uuid
-from typing import Any, ClassVar, Dict, FrozenSet, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
+from typing import (
+    Any,
+    Callable,
+    ClassVar,
+    Dict,
+    FrozenSet,
+    Iterable,
+    Iterator,
+    List,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+)
 
 from docsgpt.core.settings import settings
 from docsgpt.retriever.labels import chunk_key
@@ -12,6 +25,9 @@ from docsgpt.vectorstore.document_class import Document
 #: ``retriever.labels.chunk_key``), indexed so a citation finds its chunk in
 #: one filtered scroll. Outside ``metadata``, so a metadata rewrite keeps it.
 CHUNK_KEY_FIELD = "chunk_key"
+
+#: The chunk's document id (M03), indexed for citations (D26) and document filters (D28).
+DOC_ID_FIELD = "metadata.doc_id"
 
 #: Top-level payload key a staged rebuild's promote marks its points with, so
 #: the live points it replaces are told from the ones it moved in.
@@ -123,7 +139,7 @@ class QdrantStore(BaseVectorStore):
     tier = "standard"
     # Everything FAISS has (M00); no keyword search or GraphRAG (S7, S9).
     _capabilities = frozenset({
-        "metadata_rewrite", "stable_chunk_ids", "staged_rebuild", "keyed_lookup", "ops_tooling",
+        "metadata_rewrite", "stable_chunk_ids", "staged_rebuild", "keyed_lookup", "ops_tooling", "filtered_search",
     })
 
     @classmethod
@@ -268,9 +284,10 @@ class QdrantStore(BaseVectorStore):
         return dimension
 
     def _ensure_collection(self) -> None:
-        """Create the collection if missing, and its payload indexes (source id, chunk key) once per process.
+        """Create the collection if missing, and its payload indexes once per process.
 
-        A store is built per query and per source, so the indexes are asked
+        The payload indexes are on the source id, the chunk key and the
+        document id. A store is built per query and per source, so the indexes are asked
         for once per server and collection (``_indexed``), and again right
         after this store creates the collection. Each index is asked for on
         its own, so one failing doesn't skip the other; a failure is retried
@@ -298,7 +315,7 @@ class QdrantStore(BaseVectorStore):
         if not created and key in QdrantStore._indexed:
             return
         ensured = True
-        for field in ("metadata.source_id", CHUNK_KEY_FIELD):
+        for field in ("metadata.source_id", CHUNK_KEY_FIELD, DOC_ID_FIELD):
             try:
                 self._client.create_payload_index(
                     collection_name=self._collection,
@@ -351,13 +368,24 @@ class QdrantStore(BaseVectorStore):
         Args:
             query_vector: Precomputed embedding of ``question``; when given the
                 store skips embedding the query itself.
+            doc_ids: Search only these documents' chunks (``filtered_search``,
+                D28): a ``MatchAny`` on the indexed document id, in the query.
         """
+        doc_ids = kwargs.pop("doc_ids", None)
+        query_filter = self._filter
+        if doc_ids is not None:
+            if not doc_ids:
+                return []
+            query_filter = self._source_filter(
+                self._source_id,
+                self._models.FieldCondition(key=DOC_ID_FIELD, match=self._models.MatchAny(any=sorted(doc_ids))),
+            )
         if query_vector is None:
             query_vector = self._embeddings.embed_query(question)
         hits = self._client.query_points(
             collection_name=self._collection,
             query=query_vector,
-            query_filter=self._filter,
+            query_filter=query_filter,
             limit=k,
             with_payload=True,
             score_threshold=score_threshold if self._cosine else None,
@@ -417,7 +445,9 @@ class QdrantStore(BaseVectorStore):
             self.delete_index()
         return count
 
-    def promote_staged(self, staging_id: str, expected: Optional[int] = None) -> int:
+    def promote_staged(
+        self, staging_id: str, expected: Optional[int] = None, in_swap: Optional[Callable[[Any], None]] = None,
+    ) -> int:
         """Replace this source's points with the ones a rebuild embedded under ``staging_id`` (S8).
 
         Two calls, so a reader never finds the source empty: first the staged
@@ -440,19 +470,24 @@ class QdrantStore(BaseVectorStore):
             staging_id: The id the rebuild embedded under.
             expected: How many points the rebuild embedded; a staging id
                 holding another number changes nothing.
+            in_swap: Never given: Qdrant has no transaction to run it in
+                (``shares_catalog_transaction`` is false).
 
         Returns:
             The number of points moved in.
 
         Raises:
             StagedIndexIncomplete: The staging id holds another number of points than ``expected``.
-            ValueError: ``staging_id`` is this source's own id.
+            ValueError: ``staging_id`` is this source's own id, or ``in_swap`` was given.
             RuntimeError: Qdrant didn't confirm the move; nothing was deleted.
             Exception: The delete kept failing; both sets stay.
         """
         staging_id = str(staging_id)
         if staging_id == self._source_id:
             raise ValueError("A staged index needs an id of its own")
+        if in_swap is not None:
+            # Two calls and no database transaction: the catalog is written after the swap.
+            raise ValueError("Qdrant cannot run writes inside its swap")
         models = self._models
         staged = self._source_filter(staging_id)
         held = int(self._client.count(self._collection, count_filter=staged, exact=True).count)
@@ -596,30 +631,34 @@ class QdrantStore(BaseVectorStore):
         )
         return bool(self._client.count(self._collection, count_filter=unkeyed, exact=True).count)
 
-    def get_chunk_by_key(self, key: str, excerpt: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    def get_chunk_by_key(
+        self, key: str, excerpt: Optional[str] = None, doc_id: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
         """Find this source's chunk by its text's MD5 in one filtered scroll on the indexed chunk key.
 
-        A source that still holds points written before they carried a chunk
-        key, and a miss with an ``excerpt`` (a re-chunked source), fall back
-        to the base class's scan: an older duplicate of the text may have the
-        lower id, and the first copy wins. Errors are raised, not read as "no
-        chunk".
+        With the citation's ``doc_id`` (D26) the scroll first asks for that
+        document's copy, then, without an ``excerpt``, for any. A source that
+        still holds points written before they carried a chunk key, and a
+        miss with an ``excerpt`` (a re-chunked source), fall back to the base
+        class's scan: an older duplicate of the text may have the lower id,
+        the first copy wins, and the cited document's excerpt outranks the key
+        in another document. Errors are raised, not read as "no chunk".
 
         Args:
             key: The chunk key, 32 lowercase hex characters.
             excerpt: Text to fall back on, matched case-insensitively.
+            doc_id: The citation's document id, when it has one.
 
         Returns:
             ``{"doc_id", "text", "metadata"}`` for the lowest point id with
             that key, or ``None``.
         """
-        records, _ = self._client.scroll(
-            collection_name=self._collection,
-            scroll_filter=self._source_filter(self._source_id, self._field_is(CHUNK_KEY_FIELD, key)),
-            limit=1,
-            with_payload=True,
-            with_vectors=False,
-        )
+        needle = (excerpt or "").strip()
+        records = []
+        if doc_id:
+            records = self._keyed(key, self._field_is(DOC_ID_FIELD, str(doc_id)))
+        if not records and not (doc_id and needle):
+            records = self._keyed(key)
         if records and not self._has_unkeyed_points():
             payload = records[0].payload or {}
             return {
@@ -627,9 +666,20 @@ class QdrantStore(BaseVectorStore):
                 "text": payload.get("page_content") or "",
                 "metadata": payload.get("metadata") or {},
             }
-        if not records and not (excerpt or "").strip() and not self._has_unkeyed_points():
+        if not records and not needle and not self._has_unkeyed_points():
             return None
-        return super().get_chunk_by_key(key, excerpt)
+        return super().get_chunk_by_key(key, excerpt, doc_id=doc_id)
+
+    def _keyed(self, key: str, *conditions: Any) -> List[Any]:
+        """At most one of this source's points with chunk key ``key`` (and ``conditions``)."""
+        records, _ = self._client.scroll(
+            collection_name=self._collection,
+            scroll_filter=self._source_filter(self._source_id, self._field_is(CHUNK_KEY_FIELD, key), *conditions),
+            limit=1,
+            with_payload=True,
+            with_vectors=False,
+        )
+        return records
 
     def update_chunks_metadata(self, updates: Dict[str, Dict[str, Any]]) -> int:
         """Replace several chunks' metadata in one batch through ``set_payload``; no vector is touched.

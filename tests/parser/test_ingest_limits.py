@@ -298,6 +298,15 @@ class TestTooBigByEstimate:
 
 
 @pytest.mark.unit
+def test_the_token_cap_message_says_the_count_includes_the_chunk_overlap():
+    """An overlap repeats text in the next chunk, so the count can be up to twice the text the owner sees."""
+    with pytest.raises(IngestTooLarge) as caught:
+        ingest_limits.check_token_count(30_000_000, 20_000_000)
+    assert caught.value.reason == "too_many_tokens"
+    assert "30,000,000 tokens" in str(caught.value) and "chunk overlap" in str(caught.value)
+
+
+@pytest.mark.unit
 def test_nothing_fits_names_the_limit_and_the_file_in_the_way():
     error = ingest_limits.nothing_fits(20_000_000, 3, "Docs/all-years.pdf")
     assert (error.reason, error.limit, error.count) == ("nothing_fits", 20_000_000, 3)

@@ -297,7 +297,7 @@ class TestSeedText:
         result = extraction_module._embed_names(_Embedding(), [self._entity()], [])
 
         assert captured["texts"] == ["Quill (store): A write-ahead store."]
-        assert set(result) == {"quill"}
+        assert set(result) == {"quill", ("quill", "store")}
 
 
 @pytest.mark.integration
@@ -1382,6 +1382,9 @@ class _ProgressGraphStore:
     def set_node_degrees(self, source_id):
         pass
 
+    def refresh_embeddings(self, source_id, node_ids, edge_ids, embedding=None):
+        pass
+
     def count_nodes(self, source_id, strict=False):
         return 0
 
@@ -1509,3 +1512,251 @@ class TestAPageChangeExtractsOnlyItsChunks:
         assert summary["chunks_processed"] == 1
         assert summary["skipped_over_cap"] == 3
         assert sorted(c for c, s in _ProgressGraphStore.progress.items() if s == "done") == ["c0", "c1", "c2"]
+
+
+class _RescuedLLM:
+    """Answers every chunk; the chunk whose text says "rescued" is answered by the fallback model."""
+
+    model_id = "task-upstream"
+    _token_usage_source = None
+    _request_id = None
+
+    def __init__(self, payload):
+        self.payload = payload
+        self.answered_by = []
+        self._fallback_llm = type("Fallback", (), {"model_id": "backup-upstream", "_canonical_model_id": "backup"})()
+
+    def gen(self, model=None, messages=None, **kwargs):
+        if "rescued" in messages[-1]["content"]:
+            entry = {"model": "backup-upstream", "provider": "anthropic", "fallback": True}
+        else:
+            entry = {"model": model, "provider": "openai", "fallback": False}
+        if not self.answered_by or self.answered_by[-1] != entry:
+            self.answered_by.append(entry)
+        return self.payload
+
+
+@pytest.mark.unit
+class TestProvenanceNamesTheModelThatAnswered:
+    def test_a_chunk_the_fallback_answered_records_the_fallback(self, monkeypatch, stub_embedding):
+        from unittest.mock import MagicMock
+
+        store = MagicMock(name="GraphStore")
+        store.pending_chunks.side_effect = lambda source_id, ids: list(ids)
+        store.apply_chunk.return_value = (1, 0)
+        store.count_nodes.return_value = 1
+        monkeypatch.setattr("docsgpt.graphrag.store.GraphStore", lambda *a, **k: store)
+        monkeypatch.setattr(model_utils, "get_provider_from_model_id", lambda *a, **k: "openai")
+        payload = _extraction_json(entities=[{"name": "Ada", "type": "person", "description": "d"}], relationships=[])
+        # A new instance per build, as the real factory gives: each pool thread
+        # reads its own calls' responders, never another thread's.
+        monkeypatch.setattr(LLMCreator, "create_llm", staticmethod(lambda *args, **kwargs: _RescuedLLM(payload)))
+
+        extract_graph_for_source(
+            str(uuid.uuid4()), "owner-1",
+            [_chunk("c1", "plain"), _chunk("c2", "rescued"), _chunk("c3", "plain again")],
+            config=SourceConfig(), request_id="req-9",
+        )
+
+        stamps = {c.args[1]: c.kwargs["provenance"] for c in store.apply_chunk.call_args_list}
+        shared = {"prompt_version": extraction_module.EXTRACTION_PROMPT_VERSION, "run_id": "req-9"}
+        assert stamps == {
+            "c1": {"model": "task-model", "provider": "openai", **shared},
+            "c2": {"model": "backup", "provider": "anthropic", **shared},
+            "c3": {"model": "task-model", "provider": "openai", **shared},
+        }
+
+
+@pytest.mark.unit
+class TestEvidenceQuotes:
+    """The quote an extraction gives for a fact is kept only when the chunk says it (D32)."""
+
+    TEXT = "Acme   acquired\nGlobex in 2020. The deal closed in March."
+
+    def test_a_quote_the_chunk_contains_is_kept_in_the_chunks_own_spelling(self):
+        built = extraction_module._build_entities(
+            [{"name": "Acme", "type": "org", "evidence": "acme acquired Globex"}], self.TEXT
+        )
+        assert built[0]["evidence"] == "Acme acquired Globex"
+
+    def test_a_quote_that_matches_only_once_folded_shows_what_the_chunk_says(self):
+        """Case folding makes ``Masse`` match ``Maße``; the citation must show the chunk's word."""
+        built = extraction_module._build_entities(
+            [{"name": "Raum", "evidence": "die  Masse des"}], "Hier stehen die Maße des\nRaums."
+        )
+        assert built[0]["evidence"] == "die Maße des"
+
+    @pytest.mark.parametrize("quote", ["Acme bought Globex", "", None, 42])
+    def test_a_quote_the_chunk_does_not_contain_is_dropped(self, quote):
+        built = extraction_module._build_relationships(
+            [{"source": "Acme", "target": "Globex", "type": "acquired", "evidence": quote}], self.TEXT
+        )
+        assert built[0]["evidence"] is None
+
+    def test_a_long_quote_is_cut(self):
+        text = "word " * 200
+        built = extraction_module._build_entities([{"name": "Word", "evidence": text.strip()}], text)
+        assert len(built[0]["evidence"]) == extraction_module.MAX_EVIDENCE_CHARS
+
+    def test_the_prompt_asks_for_a_quote_and_has_a_version(self):
+        assert '"evidence"' in extraction_module._SYSTEM_PROMPT
+        assert extraction_module.EXTRACTION_PROMPT_VERSION
+
+
+@pytest.mark.integration
+@pytest.mark.fresh_db
+@pytest.mark.usefixtures("requires_pgvector")
+class TestExtractionWritesAssertions:
+    def test_each_fact_records_its_chunk_document_quote_and_what_extracted_it(
+        self, monkeypatch, postgresql, stub_embedding
+    ):
+        store = _live_store(monkeypatch, postgresql.info)
+        source_id, doc_id = str(uuid.uuid4()), str(uuid.uuid4())
+        payload = _extraction_json(
+            entities=[{"name": "Acme", "type": "org", "description": "Buyer", "evidence": "Acme acquired"},
+                      {"name": "Globex", "type": "org", "description": "Target"}],
+            relationships=[{"source": "Acme", "target": "Globex", "type": "acquired", "description": "d",
+                            "evidence": "Acme acquired Globex"}],
+        )
+        llm = _StubLLM([payload])
+        _install_stub_llm(monkeypatch, llm)
+        monkeypatch.setattr(model_utils, "get_provider_from_model_id", lambda *a, **k: "openai")
+        chunk = {"doc_id": "c1", "text": "Acme acquired Globex.", "metadata": {"doc_id": doc_id}}
+        try:
+            extract_graph_for_source(source_id, "owner-1", [chunk], config=SourceConfig(), request_id="req-7")
+            conn = store._get_connection()
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    "SELECT name, evidence, chunk_id, doc_id::text, model, provider, prompt_version, run_id "
+                    "FROM graph_assertions WHERE source_id = %s ORDER BY edge_id IS NOT NULL, name;",
+                    (source_id,),
+                )
+                rows = cursor.fetchall()
+            conn.rollback()
+            stamp = ("c1", doc_id, "task-model", "openai", extraction_module.EXTRACTION_PROMPT_VERSION, "req-7")
+            assert rows == [
+                ("Acme", "Acme acquired", *stamp),
+                ("Globex", None, *stamp),
+                (None, "Acme acquired Globex", *stamp),
+            ]
+            assert store.lacks_evidence(source_id) is False
+        finally:
+            store.delete_by_source(source_id)
+            store.close()
+
+
+class _TextEmbedding:
+    """Embeddings whose vector is a fingerprint of the text, so a stored vector names the text it came from."""
+
+    def __init__(self):
+        self.dimension = TEST_EMBEDDING_DIM
+        self.calls = []
+
+    @staticmethod
+    def vector(text):
+        import hashlib
+
+        return [float(b) for b in hashlib.md5(text.encode()).digest()[:TEST_EMBEDDING_DIM]]
+
+    def embed_documents(self, documents):
+        self.calls.append(list(documents))
+        return [self.vector(d) for d in documents]
+
+
+@pytest.mark.integration
+@pytest.mark.fresh_db
+@pytest.mark.usefixtures("requires_pgvector")
+class TestSeedVectorsFollowTheText:
+    """A node's or an edge's vector is the embedding of the text it ends up with."""
+
+    @pytest.fixture
+    def embedding(self, monkeypatch):
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "EMBEDDINGS_BASE_URL", None)
+        embedding = _TextEmbedding()
+        monkeypatch.setattr(
+            extraction_module.EmbeddingsSingleton, "get_instance", staticmethod(lambda *a, **k: embedding)
+        )
+        monkeypatch.setattr("docsgpt.vectorstore.base.get_embeddings", lambda: embedding)
+        return embedding
+
+    @staticmethod
+    def _rows(store, sql, source_id):
+        conn = store._get_connection()
+        with conn.cursor() as cursor:
+            cursor.execute(sql, (source_id,))
+            rows = cursor.fetchall()
+        conn.rollback()
+        return rows
+
+    def _nodes(self, store, source_id):
+        rows = self._rows(
+            store, "SELECT name, type, description, name_embedding::text FROM graph_nodes WHERE source_id = %s;",
+            source_id,
+        )
+        return {(name, type_): (description, json.loads(vector) if vector else None)
+                for name, type_, description, vector in rows}
+
+    def test_one_name_with_two_types_gets_a_vector_per_node(self, monkeypatch, postgresql, embedding):
+        store = _live_store(monkeypatch, postgresql.info)
+        source_id = str(uuid.uuid4())
+        payload = _extraction_json(
+            entities=[{"name": "Mercury", "type": "planet", "description": "Closest to the sun"},
+                      {"name": "Mercury", "type": "element", "description": "A liquid metal"}],
+            relationships=[],
+        )
+        _install_stub_llm(monkeypatch, _StubLLM([payload]))
+        try:
+            extract_graph_for_source(source_id, "owner-1", [_chunk("c1", "Mercury and mercury.")],
+                                     config=SourceConfig())
+            nodes = self._nodes(store, source_id)
+            assert nodes[("Mercury", "planet")][1] == embedding.vector("Mercury (planet): Closest to the sun")
+            assert nodes[("Mercury", "element")][1] == embedding.vector("Mercury (element): A liquid metal")
+        finally:
+            store.delete_by_source(source_id)
+            store.close()
+
+    def test_a_node_described_by_two_chunks_is_embedded_from_both(self, monkeypatch, postgresql, embedding):
+        store = _live_store(monkeypatch, postgresql.info)
+        source_id = str(uuid.uuid4())
+        llm = _ScriptedLLM({
+            "Acme buys.": [_extraction_json([{"name": "Acme", "type": "org", "description": "A buyer"}], [])],
+            "Acme sells.": [_extraction_json([{"name": "Acme", "type": "org", "description": "A seller"}], [])],
+        })
+        _install_stub_llm(monkeypatch, llm)
+        try:
+            extract_graph_for_source(source_id, "owner-1", [_chunk("c1", "Acme buys.")], config=SourceConfig())
+            extract_graph_for_source(source_id, "owner-1", [_chunk("c2", "Acme sells.")], config=SourceConfig())
+            description, vector = self._nodes(store, source_id)[("Acme", "org")]
+            assert description == "A buyer A seller"
+            assert vector == embedding.vector(f"Acme (org): {description}")
+        finally:
+            store.delete_by_source(source_id)
+            store.close()
+
+    def test_an_edge_whose_best_supported_description_changes_is_embedded_again(
+        self, monkeypatch, postgresql, embedding
+    ):
+        store = _live_store(monkeypatch, postgresql.info)
+        source_id = str(uuid.uuid4())
+        entities = [{"name": "Acme", "type": "org", "description": "d"},
+                    {"name": "Globex", "type": "org", "description": "d"}]
+
+        def said(description):
+            return [_extraction_json(entities, [{"source": "Acme", "target": "Globex", "type": "acquired",
+                                                 "description": description}])]
+
+        llm = _ScriptedLLM({"One.": said("in 2020"), "Two.": said("for cash"), "Three.": said("for cash")})
+        _install_stub_llm(monkeypatch, llm)
+        try:
+            for chunk_id, text in (("c1", "One."), ("c2", "Two."), ("c3", "Three.")):
+                extract_graph_for_source(source_id, "owner-1", [_chunk(chunk_id, text)], config=SourceConfig())
+            [(description, vector)] = self._rows(
+                store, "SELECT description, fact_embedding::text FROM graph_edges WHERE source_id = %s;", source_id
+            )
+            assert description == "for cash"
+            assert json.loads(vector) == embedding.vector("Acme acquired Globex: for cash")
+        finally:
+            store.delete_by_source(source_id)
+            store.close()

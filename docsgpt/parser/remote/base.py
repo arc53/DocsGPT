@@ -3,7 +3,8 @@ import hashlib
 import os
 import re
 from abc import abstractmethod
-from typing import Any, Dict, List, Optional
+from types import MappingProxyType
+from typing import AbstractSet, Any, Dict, List, Mapping, Optional
 from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
 
 import requests
@@ -21,6 +22,23 @@ MAX_QUERY_SEGMENT_LENGTH = 64
 _QUERY_HASH_LENGTH = 10
 # Anything but letters, digits, ``_``, ``.`` and ``-`` in a query key or value.
 _UNSAFE_QUERY_CHARS = re.compile(r"[^\w.-]+")
+# Slashes and control characters, which a file tree name may not hold.
+_UNSAFE_TREE_CHARS = re.compile(r"[\\/\x00-\x1f]+")
+
+
+def tree_segment(value: str, fallback: str) -> str:
+    """A file tree segment made from upstream text (a title): no slashes or control characters, never empty.
+
+    Args:
+        value: The text, e.g. a post's or document's title.
+        fallback: The segment when nothing is left of ``value``.
+
+    Returns:
+        ``value`` with each run of slashes or control characters as one space,
+        stripped of surrounding spaces and dots, cut to 120 characters.
+    """
+    cleaned = _UNSAFE_TREE_CHARS.sub(" ", value or "").strip().strip(".")
+    return cleaned[:120] or fallback
 
 
 def _query_segment(query: str) -> str:
@@ -68,7 +86,10 @@ def url_to_virtual_path(url: str, include_host: bool = False) -> str:
     exactly as before. Paths that still collide, such as ``/a`` and
     ``/a.html``, are told apart by ``dedupe_virtual_paths``. A folder never
     takes a leaf's name (see ``folder_segment``): ``/guide.md/details`` is
-    ``guide.md~/details.md``, beside ``/guide``'s ``guide.md``.
+    ``guide.md~/details.md``, beside ``/guide``'s ``guide.md``. An empty
+    segment is dropped (``/a//b`` is ``a/b.md``), as the source's file tree
+    drops it, so the tree, the chunks and the document's row name the page
+    alike; ``dedupe_virtual_paths`` tells it from ``/a/b``.
 
     Args:
         url: Page URL, e.g. ``"https://docs.docsgpt.cloud/guides/setup"``.
@@ -81,7 +102,7 @@ def url_to_virtual_path(url: str, include_host: bool = False) -> str:
         ``"docs.docsgpt.cloud/guides/setup.md"``.
     """
     parsed = urlparse(url)
-    path = parsed.path.strip("/")
+    path = "/".join(part for part in parsed.path.split("/") if part)
 
     if not path:
         path = "index.md"
@@ -180,7 +201,7 @@ def normalize_page_url(url: str) -> str:
     return urlunsplit(parts._replace(query=query, fragment=""))
 
 
-def dedupe_virtual_paths(documents: List[Document]) -> List[Document]:
+def dedupe_virtual_paths(documents: List[Document], reserved: AbstractSet[str] = frozenset()) -> List[Document]:
     """Give distinct pages that share a virtual ``file_path`` distinct ones.
 
     ``url_to_virtual_path`` folds some different URLs onto one path (``/a`` and
@@ -194,9 +215,14 @@ def dedupe_virtual_paths(documents: List[Document]) -> List[Document]:
     via two fragments, or with its query parameters in another order) are one
     page and keep one path.
 
+    A ``reserved`` path belongs to a page the load kept without fetching
+    (D22): no loaded page takes it, so the first of them moves on to ``-2``
+    too, as it would beside that page in a full load.
+
     Args:
         documents: Loaded documents; each ``extra_info`` carries ``source``
             (the page URL) and ``file_path``. Others are left untouched.
+        reserved: Paths other pages hold.
 
     Returns:
         ``documents``, with colliding ``file_path`` values rewritten in place.
@@ -210,14 +236,16 @@ def dedupe_virtual_paths(documents: List[Document]) -> List[Document]:
         page = normalize_page_url(str(info.get("source") or path))
         pages_by_path.setdefault(path, {}).setdefault(page, []).append(doc)
 
-    taken = set(pages_by_path)
+    taken = set(pages_by_path) | set(reserved)
     for path in sorted(pages_by_path):
         pages = pages_by_path[path]
-        if len(pages) < 2:
+        # Only a path no other page holds is kept, by the first page at it.
+        first = 0 if path in reserved else 1
+        if len(pages) <= first:
             continue
         stem = path[: -len(".md")] if path.endswith(".md") else path
         suffix = 1
-        for page in sorted(pages)[1:]:
+        for page in sorted(pages)[first:]:
             suffix += 1
             while f"{stem}-{suffix}.md" in taken:
                 suffix += 1
@@ -273,7 +301,44 @@ def unreachable_for_now(error: BaseException) -> bool:
 
 
 class BaseRemote:
-    """Utilities for loading data from a directory."""
+    """Utilities for loading data from a directory.
+
+    Conditional fetches (D22, M06b): a sync sets ``previous`` before the load,
+    ``{doc_key: validators}`` of the documents the index holds, each with what
+    its last fetch kept (``version``: a GitHub blob sha, an S3 ETag;
+    ``http_etag`` / ``http_last_modified``: a web page's validators). A loader
+    that can tell a document unchanged upstream from them (a tree listing's
+    blob sha, a bucket listing's ETag, a ``304 Not Modified``) does not fetch
+    it, leaves it out of the documents it returns and names it in
+    ``not_modified``; the sync keeps that document's chunks as they are. An
+    upload, or a sync with nothing usable, leaves ``previous`` empty and the
+    loader reads everything.
+    """
+
+    #: What the index holds of each document, by ``doc_key`` (set by a sync before :meth:`load_data`).
+    previous: Mapping[str, Mapping[str, Any]] = MappingProxyType({})
+    #: The ``doc_key`` of each document the last load found unchanged and did not fetch.
+    not_modified: AbstractSet[str] = frozenset()
+    #: The tree path of each document in ``previous``, by ``doc_key`` (set by a sync with it).
+    held_paths: Mapping[str, str] = MappingProxyType({})
+
+    def sync_fingerprint(self, inputs: Any) -> Optional[str]:
+        """A cheap fingerprint of everything a load of ``inputs`` would read, without reading it (M06b).
+
+        A sync compares it with the one stored at its last complete sync and,
+        when they match, keeps the index without loading anything (a GitHub
+        branch's head commit, an S3 listing's hash). ``None`` (the default)
+        when the loader can't tell cheaply: every sync loads.
+
+        Args:
+            inputs: What :meth:`load_data` would be given.
+        """
+        return None
+
+    def previous_validators(self, doc_key: Any) -> Mapping[str, Any]:
+        """What ``previous`` holds for a document, ``{}`` when nothing."""
+        found = self.previous.get(doc_key) if isinstance(doc_key, str) else None
+        return found if isinstance(found, Mapping) else {}
 
     @abstractmethod
     def load_data(self, *args: Any, **load_kwargs: Any) -> List[Document]:

@@ -696,8 +696,13 @@ def ensure_vector_schema(*, logger: Optional[logging.Logger] = None) -> None:
                 GraphStore,
             )
 
+            from docsgpt.core.db_uri import normalize_pgvector_connection_string
+
+            # In the app database the graph follows ``sources`` by FK (its
+            # orphans deleted first); in another cluster there is none to follow.
+            app_dsn = normalize_pgvector_connection_string(settings.POSTGRES_URI) if settings.POSTGRES_URI else None
             GraphStore.create_schema(
-                conn, dimension=dim or DEFAULT_NAME_EMBEDDING_DIM
+                conn, dimension=dim or DEFAULT_NAME_EMBEDDING_DIM, link_sources=bool(app_dsn) and app_dsn == dsn
             )
         conn.commit()
 

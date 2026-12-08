@@ -231,7 +231,16 @@ const userService = {
     apiClient.get(endpoints.USER.SOURCE_DEFAULTS, token),
   testSourceRetrieval: (
     sourceId: string,
-    data: { query: string; retrieval?: any },
+    data: {
+      query: string;
+      retrieval?: any;
+      compare?: boolean;
+      filter?: {
+        path_prefix?: string;
+        date_from?: string;
+        date_to?: string;
+      };
+    },
     token: string | null,
   ): Promise<Response> =>
     apiClient.post(endpoints.USER.SOURCE_SEARCH(sourceId), data, token),
@@ -281,6 +290,15 @@ const userService = {
       endpoints.USER.SOURCE_GRAPH_NODE(sourceId, nodeId),
       token,
     ),
+  getSourceGraphChunk: (
+    sourceId: string,
+    chunkId: string,
+    token: string | null,
+  ): Promise<Response> =>
+    throttledApiClient.get(
+      endpoints.USER.SOURCE_GRAPH_CHUNK(sourceId, chunkId),
+      token,
+    ),
   getTaskStatus: (taskId: string, token: string | null): Promise<Response> =>
     apiClient.get(endpoints.USER.TASK_STATUS(taskId), token),
   getWikiPages: (sourceId: string, token: string | null): Promise<Response> =>
@@ -289,14 +307,50 @@ const userService = {
     sourceId: string,
     path: string,
     token: string | null,
+    signal?: AbortSignal,
   ): Promise<Response> =>
-    throttledApiClient.get(endpoints.USER.WIKI_PAGE(sourceId, path), token),
+    throttledApiClient.get(
+      endpoints.USER.WIKI_PAGE(sourceId, path),
+      token,
+      {},
+      signal,
+    ),
   updateWikiPage: (
     sourceId: string,
     data: { path: string; content: string; expected_version?: number },
     token: string | null,
   ): Promise<Response> =>
     apiClient.put(endpoints.USER.WIKI_PAGE(sourceId, data.path), data, token),
+  getWikiRevisions: (
+    sourceId: string,
+    query: { path?: string; pageId?: string },
+    token: string | null,
+  ): Promise<Response> =>
+    apiClient.get(endpoints.USER.WIKI_REVISIONS(sourceId, query), token),
+  getWikiRevision: (
+    sourceId: string,
+    revisionId: string,
+    token: string | null,
+  ): Promise<Response> =>
+    apiClient.get(endpoints.USER.WIKI_REVISION(sourceId, revisionId), token),
+  restoreWikiRevision: (
+    sourceId: string,
+    revisionId: string,
+    data: { expected_version?: number },
+    token: string | null,
+  ): Promise<Response> =>
+    apiClient.post(
+      endpoints.USER.WIKI_REVISION_RESTORE(sourceId, revisionId),
+      data,
+      token,
+    ),
+  /** One page of a wiki's deleted pages, newest first, after the id `after`; `has_more` says another follows. */
+  getDeletedWikiPages: (
+    sourceId: string,
+    page: { limit: number; after?: string },
+    token: string | null,
+  ): Promise<Response> =>
+    apiClient.get(endpoints.USER.WIKI_DELETED_PAGES(sourceId, page), token),
   getWikiSettings: (
     sourceId: string,
     token: string | null,
@@ -383,9 +437,22 @@ const userService = {
     path?: string,
     search?: string,
     injection?: 'flagged',
+    /** `unattached`: only the chunks added by hand whose file is gone. */
+    manual?: 'unattached',
+    /** A chunk id: the page that holds it is returned, with its `position`. */
+    locate?: string,
   ): Promise<any> =>
     throttledApiClient.get(
-      endpoints.USER.GET_CHUNKS(docId, page, perPage, path, search, injection),
+      endpoints.USER.GET_CHUNKS(
+        docId,
+        page,
+        perPage,
+        path,
+        search,
+        injection,
+        manual,
+        locate,
+      ),
       token,
     ),
   /** Mark a chunk text safe from prompt-injection screening for its source (`allow`), or undo it (`clear`). */
@@ -406,15 +473,31 @@ const userService = {
     token: string | null,
   ): Promise<Response> =>
     apiClient.get(endpoints.USER.SOURCE_WORKSPACE(sourceId), token),
-  /** The chunk behind a citation, by the content key retrieval labelled it with. */
+  /**
+   * The chunk behind a citation, by the content key retrieval labelled it
+   * with and, when it has one, its document: text other documents share
+   * then reopens the one cited.
+   */
   getSourceChunk: (
     sourceId: string,
     chunkKey: string,
     token: string | null,
     excerpt?: string,
+    docId?: string,
   ): Promise<Response> =>
     throttledApiClient.get(
-      endpoints.USER.SOURCE_CHUNK(sourceId, chunkKey, excerpt),
+      endpoints.USER.SOURCE_CHUNK(sourceId, chunkKey, excerpt, docId),
+      token,
+    ),
+  /** One document of a source by its tree path: its catalog row and failed fetches. */
+  getSourceDocument: (
+    sourceId: string,
+    path: string,
+    token: string | null,
+    docId?: string,
+  ): Promise<Response> =>
+    throttledApiClient.get(
+      endpoints.USER.SOURCE_DOCUMENT(sourceId, path, docId),
       token,
     ),
   addChunk: (data: any, token: string | null): Promise<any> =>

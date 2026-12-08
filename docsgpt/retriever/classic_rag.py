@@ -12,6 +12,9 @@ from docsgpt.retriever.base import (
     BaseRetriever, SearchOutcome, budget_text, expand_to_parent, parent_dedupe_key,
 )
 from docsgpt.retriever.fanout import fetch_per_source, max_parallel_sources
+from docsgpt.retriever.filters import (
+    POST_FILTER_MAX, POST_FILTER_WIDEN, FilterScope, filter_scope, keep_hits, store_capabilities,
+)
 from docsgpt.retriever.labels import labels_from_metadata
 from docsgpt.utils import num_tokens_from_string
 from docsgpt.vectorstore.vector_creator import VectorCreator
@@ -185,6 +188,7 @@ class ClassicRAG(BaseRetriever):
         score_threshold: Optional[float],
         query_vector: Optional[List[float]] = None,
         candidate_k: Optional[int] = None,
+        scope: Optional[FilterScope] = None,
     ):
         """Fetch candidate hits for one vector store (vector search).
 
@@ -199,6 +203,9 @@ class ClassicRAG(BaseRetriever):
                 again; stores that don't support it ignore the kwarg.
             candidate_k: The source's share of a rerank pool, passed only when
                 there is one; the fetch is raised to it.
+            scope: How this source applies the search's document filter (D28):
+                the store's own ``doc_ids=`` when it filters in the search,
+                else a wider fetch filtered here.
         """
         # ``score_threshold`` is honoured where the store reports cosine
         # similarity (pgvector, milvus, qdrant on ``Cosine``, a faiss index of
@@ -211,9 +218,35 @@ class ClassicRAG(BaseRetriever):
             search_kwargs["score_threshold"] = score_threshold
         if query_vector is not None:
             search_kwargs["query_vector"] = query_vector
+        post_filter = self._apply_scope(scope, search_kwargs)
         if self.include_scores:
-            return docsearch.search_with_scores(question, **search_kwargs)
-        return docsearch.search(question, **search_kwargs)
+            hits = docsearch.search_with_scores(question, **search_kwargs)
+        else:
+            hits = docsearch.search(question, **search_kwargs)
+        return keep_hits(hits, scope) if post_filter else hits
+
+    @staticmethod
+    def _apply_scope(scope: Optional[FilterScope], search_kwargs: Dict[str, Any]) -> bool:
+        """Put a document filter into a store search's kwargs; True when the hits must be filtered after.
+
+        A store that filters in the search gets ``doc_ids``; otherwise the
+        fetch is widened (``POST_FILTER_WIDEN``, at most ``POST_FILTER_MAX``)
+        so enough of the source survives the filter.
+
+        Args:
+            scope: The source's filter scope, or None.
+            search_kwargs: The search's kwargs, ``k`` included; changed in place.
+
+        Returns:
+            bool: Whether the caller filters the hits (``keep_hits``).
+        """
+        if scope is None:
+            return False
+        if scope.in_store:
+            search_kwargs["doc_ids"] = scope.doc_ids
+            return False
+        search_kwargs["k"] = min(search_kwargs["k"] * POST_FILTER_WIDEN, POST_FILTER_MAX)
+        return True
 
     def _score_kind(self, docsearch):
         """Label for the scores ``_fetch_candidates`` attaches (None if unscored)."""
@@ -304,14 +337,22 @@ class ClassicRAG(BaseRetriever):
                     settings.VECTOR_STORE, plan["id"], settings.EMBEDDINGS_KEY
                 )
             pool = {"candidate_k": plan["candidate_k"]} if plan.get("candidate_k") else {}
-            docs_temp = self._fetch_candidates(
-                docsearch,
-                plan["question"],
-                plan["src_k"],
-                plan["score_threshold"],
-                query_vector=query_vector,
-                **pool,
-            )
+            scope = filter_scope(self.document_filter, plan["id"], store_capabilities(docsearch))
+            if scope is not None:
+                pool["scope"] = scope
+                if not scope.in_store:
+                    self.__dict__.setdefault("_filtered_after", []).append(plan["id"])
+            if scope is not None and scope.empty:
+                docs_temp = []
+            else:
+                docs_temp = self._fetch_candidates(
+                    docsearch,
+                    plan["question"],
+                    plan["src_k"],
+                    plan["score_threshold"],
+                    query_vector=query_vector,
+                    **pool,
+                )
             score_kind = self._score_kind(docsearch) if self.include_scores else None
             try:
                 candidates = len(docs_temp)
@@ -346,6 +387,9 @@ class ClassicRAG(BaseRetriever):
         )
 
     def _get_data(self):
+        # Sources whose document filter runs after the search (``last_filter_after``).
+        self._filtered_after: List[str] = []
+        self.last_filter_after = ()
         if self.chunks == 0 or not self.vectorstores:
             logger.info(
                 f"ClassicRAG._get_data: Skipping retrieval - chunks={self.chunks}, "
@@ -510,6 +554,7 @@ class ClassicRAG(BaseRetriever):
             all_docs = all_docs[:ceiling]
 
         self.last_outcome = SearchOutcome.of(self.vectorstores, failed)
+        self.last_filter_after = tuple(dict.fromkeys(self._filtered_after))
         logger.info(
             f"ClassicRAG._get_data: Retrieval complete - retrieved {len(all_docs)} documents "
             f"(requested chunks={self.chunks}, chunks_per_source={chunks_per_source}, "

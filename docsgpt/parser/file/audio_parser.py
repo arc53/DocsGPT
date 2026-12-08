@@ -41,6 +41,8 @@ class AudioParser(BaseParser):
         )
 
         transcript_metadata = {
+            # The speech-to-text provider is what produced the text.
+            "parse_engine": result.get("provider") or "stt",
             "transcript_duration_s": result.get("duration_s"),
             "transcript_language": result.get("language"),
             "transcript_provider": result.get("provider"),

@@ -9,6 +9,8 @@ vi.mock('../../hooks', () => ({
   }),
 }));
 
+import { Hand } from 'lucide-react';
+
 import type { NavigatorNode } from './navigatorUtils';
 import SourceNavigator from './SourceNavigator';
 
@@ -195,6 +197,56 @@ describe('SourceNavigator', () => {
       );
     });
     expect(selected()).toEqual(['rate-cards']);
+  });
+
+  it('draws a mark after a name and puts the trailing item last, hidden while filtering', async () => {
+    const pick = vi.fn();
+    await act(async () => {
+      root.render(
+        <SourceNavigator
+          nodes={TREE}
+          selectedId="by-hand"
+          onSelect={vi.fn()}
+          filterLabel="Filter"
+          emptyLabel="None"
+          title="Files"
+          renderMark={(node) =>
+            node.id === 'rate-cards' ? <i data-testid="mark" /> : null
+          }
+          trailingItem={{
+            id: 'by-hand',
+            label: 'Added by hand',
+            icon: Hand,
+            count: 3,
+            onSelect: pick,
+          }}
+        />,
+      );
+    });
+
+    // After the name, before the count.
+    const folderRow = row('rate-cards')!;
+    const mark = folderRow.querySelector('[data-testid="mark"]')!;
+    expect(mark.previousElementSibling?.textContent).toBe('rate-cards');
+    expect(row('europe')?.querySelector('[data-testid="mark"]')).toBeNull();
+    const items = container.querySelectorAll<HTMLElement>('[cmdk-item]');
+    const last = items[items.length - 1];
+    expect(last.textContent).toBe('Added by hand3');
+    expect(last.getAttribute('data-checked')).toBe('true');
+    await act(async () => last.click());
+    expect(pick).toHaveBeenCalledOnce();
+
+    const input = container.querySelector('input')!;
+    await act(async () => {
+      const setValue = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!;
+      setValue.call(input, 'q1');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(row('q1.pdf')).toBeDefined();
+    expect(row('Added by hand')).toBeUndefined();
   });
 
   // The column caps its list; the phone sheet's body already scrolls, so a

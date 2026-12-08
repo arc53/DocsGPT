@@ -365,6 +365,53 @@ class TestAddPages:
         assert pipeline["events"][-1][0] == "source.ingest.failed"
 
 
+def _stamp_mark(pg_conn, source):
+    return (_source_row(pg_conn, source).get("metadata") or {}).get("documents_stamped")
+
+
+@pytest.mark.unit
+class TestTheCatalogWriteMark:
+    """While a page change rewrites a source's chunks, document filters read chunk metadata, not the catalog."""
+
+    def test_a_page_change_marks_the_source_until_it_ends_cleanly(
+        self, pg_conn, patch_worker_db, task_self, source, pipeline,
+    ):
+        SourcesRepository(pg_conn).set_metadata_key(
+            str(source["id"]), USER, "documents_stamped", {"version": 2, "done": True, "legacy": 0},
+        )
+        seen = []
+        pipeline["during_fetch"].append(lambda: seen.append(_stamp_mark(pg_conn, source)))
+        pipeline["pages"]["https://docs.x.io/b"] = "B one"
+
+        run(task_self, source, "add", urls=["https://docs.x.io/b"])
+
+        assert seen == [{"version": 2, "done": True, "legacy": 0, "writing": True}]
+        assert _stamp_mark(pg_conn, source) == {"version": 2, "done": True, "legacy": 0}
+
+    def test_a_page_change_that_fails_leaves_the_mark_for_the_stamp_pass(
+        self, pg_conn, patch_worker_db, task_self, source, pipeline,
+    ):
+        pipeline["pages"]["https://docs.x.io/b"] = "B one\n\nB two"
+        pipeline["pages"]["https://docs.x.io/c"] = "C one\n\nC two"
+        pipeline["store"].fail_on = lambda text, metadata: text == "C two"
+
+        with pytest.raises(RuntimeError):
+            run(task_self, source, "add", urls=["https://docs.x.io/b", "https://docs.x.io/c"])
+
+        assert _stamp_mark(pg_conn, source) == {"writing": True}
+
+    def test_a_removal_marks_the_source_too(self, pg_conn, patch_worker_db, task_self, two_pages, pipeline):
+        marks = []
+        real_delete = pipeline["store"].delete_chunks
+        pipeline["store"].delete_chunks = lambda ids: marks.append(_stamp_mark(pg_conn, two_pages)) or real_delete(ids)
+        _unlist(pg_conn, two_pages, B["url"])
+
+        run(task_self, two_pages, "remove", pages=[B])
+
+        assert marks and all(mark == {"writing": True} for mark in marks)
+        assert _stamp_mark(pg_conn, two_pages) is None
+
+
 @pytest.mark.unit
 class TestRefreshPage:
     def test_refetches_one_page_in_place(self, pg_conn, patch_worker_db, task_self, source, pipeline):

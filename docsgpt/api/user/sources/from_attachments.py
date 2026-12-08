@@ -245,6 +245,8 @@ class SourceFromAttachments(Resource):
             resolved = repo.resolve_ids(ids)
             wanted = [resolved[i] for i in ids if i in resolved]
             rows = repo.list_for_planning(wanted, user) if len(wanted) == len(ids) else []
+            # Each file's lineage (M04): the conversation its attachment was first sent in.
+            conversations = repo.first_conversations(rows, user) if rows else {}
         found = {str(row["id"]) for row in rows}
         if not wanted or len(wanted) != len(ids) or not set(wanted) <= found:
             return _error(404, "Attachment not found")
@@ -287,7 +289,12 @@ class SourceFromAttachments(Resource):
         for row in files:
             stored_name = _unique_name(safe_filename(row["filename"]), set(file_name_map))
             file_name_map[stored_name] = row["filename"]
-            copy_files.append({"from": row["upload_path"], "to": f"{base_path}/{stored_name}"})
+            copy = {"from": row["upload_path"], "to": f"{base_path}/{stored_name}", "attachment_id": str(row["id"])}
+            if conversations.get(str(row["id"])):
+                copy["conversation_id"] = conversations[str(row["id"])]
+            if row.get("mime_type"):
+                copy["media_type"] = row["mime_type"]
+            copy_files.append(copy)
 
         try:
             ingest_kwargs: dict = {

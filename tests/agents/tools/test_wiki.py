@@ -42,7 +42,10 @@ class _FakeWikiRepo:
         updated_via=None,
         expected_version=None,
         expected_id=None,
+        edit=None,
     ):
+        if edit is not None:
+            updated_by, updated_via = edit.actor, edit.channel
         key = (source_id, path)
         existing = self._store.get(key)
         content_hash = _hash(content)
@@ -114,10 +117,10 @@ class _FakeWikiRepo:
     def list_for_source(self, source_id):
         return [r for (s, _p), r in self._store.items() if s == source_id]
 
-    def delete_by_path(self, source_id, path):
+    def delete_by_path(self, source_id, path, edit=None):
         return 1 if self._store.pop((source_id, path), None) else 0
 
-    def delete_by_prefix(self, source_id, prefix):
+    def delete_by_prefix(self, source_id, prefix, edit=None):
         keys = [
             k for k in self._store if k[0] == source_id and k[1].startswith(prefix)
         ]
@@ -125,7 +128,7 @@ class _FakeWikiRepo:
             del self._store[k]
         return len(keys)
 
-    def update_path(self, source_id, old_path, new_path, updated_by=None, updated_via=None):
+    def update_path(self, source_id, old_path, new_path, updated_by=None, updated_via=None, edit=None):
         if (source_id, new_path) in self._store:
             return None
         row = self._store.pop((source_id, old_path), None)
@@ -337,6 +340,21 @@ class TestCreateView:
 # =====================================================================
 # str_replace — exact-case, unique-only
 # =====================================================================
+
+
+@pytest.mark.unit
+class TestPageFacts:
+    def test_a_page_without_a_channel_still_names_its_editor(self):
+        """A page last written before edits carried a channel: the listing still says who changed it."""
+        from docsgpt.agents.tools.wiki import _page_facts
+
+        assert _page_facts({"title": "A", "version": 3}, "this user") == ' (title "A", version 3, by this user)'
+
+    def test_a_channel_carries_its_editor_in_brackets(self):
+        from docsgpt.agents.tools.wiki import _page_facts
+
+        assert _page_facts({"updated_via": "human"}, "another person") == " (by human (another person))"
+        assert _page_facts({}) == ""
 
 
 @pytest.mark.unit
@@ -919,6 +937,58 @@ class TestAgainstPostgres:
 
 
 @pytest.mark.unit
+class TestWhoLastEditedAPage:
+    """D38: a read and a listing say whether this run's user or another person made the last edit, never an id."""
+
+    def _page(self, pg_conn, source_id, updated_by, via="human"):
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        WikiPagesRepository(pg_conn).upsert(source_id, "/a.md", "body", title="A", updated_by=updated_by,
+                                            updated_via=via)
+
+    def test_the_users_own_edit_reads_as_this_user(self, pg_wiki, pg_conn):
+        tool, source_id = pg_wiki
+        self._page(pg_conn, source_id, "owner-sub")
+
+        view = tool.execute_action("wiki_view", path="/a.md")
+        listing = tool.execute_action("wiki_view", path="/")
+
+        assert 'by="human" editor="this user"' in view
+        assert "by human (this user)" in listing
+        assert "owner-sub" not in view and "owner-sub" not in listing
+
+    def test_someone_elses_edit_reads_as_another_person(self, pg_wiki, pg_conn):
+        tool, source_id = pg_wiki
+        self._page(pg_conn, source_id, "teammate-sub", via="agent")
+
+        view = tool.execute_action("wiki_view", path="/a.md")
+        listing = tool.execute_action("wiki_view", path="/")
+
+        assert 'by="agent" editor="another person"' in view
+        assert "by agent (another person)" in listing
+        assert "teammate-sub" not in view and "teammate-sub" not in listing
+
+    def test_an_outside_run_is_never_the_owner_it_acts_as(self, pg_wiki, pg_conn):
+        from docsgpt.agents.tools.wiki import WikiTool
+
+        tool, source_id = pg_wiki
+        self._page(pg_conn, source_id, "owner-sub")
+        outside = WikiTool({**tool.config, "outside_caller": True})
+
+        assert 'editor="another person"' in outside.execute_action("wiki_view", path="/a.md")
+
+    def test_an_edit_with_no_person_names_only_its_channel(self, pg_wiki, pg_conn):
+        tool, source_id = pg_wiki
+        self._page(pg_conn, source_id, None, via="widget")
+
+        view = tool.execute_action("wiki_view", path="/a.md")
+        listing = tool.execute_action("wiki_view", path="/")
+
+        assert 'by="widget"' in view and "editor=" not in view
+        assert "by widget)" in listing
+
+
+@pytest.mark.unit
 class TestTheAgentWritesAtTheVersionItRead:
     """A human edit between the agent's read and its write is a conflict, not overwritten."""
 
@@ -1259,3 +1329,190 @@ class TestTheAgentWritesAtTheVersionItRead:
         page = WikiPagesRepository(pg_conn).get_by_path(source_id, "/new.md")
         assert page["updated_via"] == "agent"
         assert page["updated_by"] == tool.updated_by
+
+
+# =====================================================================
+# Attribution (D29/D30): each write names its agent, conversation and message
+# =====================================================================
+
+
+def _attributed_tool(source_id, **config):
+    from docsgpt.agents.tools.wiki import WikiTool
+
+    return WikiTool({
+        "source_id": source_id,
+        "source_owner_id": "owner-sub",
+        "decoded_token": {"sub": "owner-sub"},
+        "user": "owner-sub",
+        **config,
+    })
+
+
+@pytest.mark.unit
+class TestAttribution:
+    def _ids(self, pg_conn):
+        from docsgpt.storage.db.repositories.agents import AgentsRepository
+
+        agent = str(AgentsRepository(pg_conn).create("owner-sub", "Support Bot", "published")["id"])
+        return {"agent_id": agent, "conversation_id": str(uuid.uuid4()), "message_id": str(uuid.uuid4())}
+
+    def _history(self, pg_conn, source_id, path):
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPageRevisionsRepository
+
+        return WikiPageRevisionsRepository(pg_conn).list_for_path(source_id, path)
+
+    def test_an_agent_run_names_its_agent_conversation_and_message(self, pg_wiki, pg_conn):
+        _, source_id = pg_wiki
+        ids = self._ids(pg_conn)
+        tool = _attributed_tool(source_id, **ids)
+
+        assert tool.execute_action("wiki_create", path="/a.md", content="one two") == "Page created: /a.md"
+        tool.execute_action("wiki_str_replace", path="/a.md", old_str="two", new_str="three")
+        tool.execute_action("wiki_rename", old_path="/a.md", new_path="/b.md")
+
+        # One run's consecutive writes at a path are one revision, holding the last state; the move keeps its
+        # own, so the old path's history still finds the page.
+        revision, created = self._history(pg_conn, source_id, "/b.md")
+        assert (revision["action"], revision["path"], revision["content"]) == ("rename", "/b.md", "one three")
+        assert (created["action"], created["path"], created["content"]) == ("create", "/a.md", "one three")
+        assert (revision["actor"], revision["channel"]) == ("owner-sub", "agent")
+        assert {key: revision[key] for key in ids} == ids
+        assert [r["id"] for r in self._history(pg_conn, source_id, "/a.md")] == [revision["id"], created["id"]]
+
+        tool.execute_action("wiki_delete", path="/b.md")
+        tombstone = self._history(pg_conn, source_id, "/b.md")[0]
+        assert (tombstone["action"], tombstone["channel"], tombstone["agent_id"]) == ("delete", "agent", ids["agent_id"])
+
+    def test_a_widget_edit_is_the_widgets_not_the_owners(self, pg_wiki, pg_conn):
+        from sqlalchemy import text
+
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        _, source_id = pg_wiki
+        pg_conn.execute(text("UPDATE sources SET wiki_outside_edits = true WHERE id = :s"), {"s": source_id})
+        ids = self._ids(pg_conn)
+        tool = _attributed_tool(source_id, outside_caller=True, channel="widget", **ids)
+
+        assert tool.execute_action("wiki_create", path="/a.md", content="x") == "Page created: /a.md"
+
+        page = WikiPagesRepository(pg_conn).get_by_path(source_id, "/a.md")
+        assert (page["updated_via"], page["updated_by"], page["created_by"]) == ("widget", None, None)
+        [revision] = self._history(pg_conn, source_id, "/a.md")
+        assert (revision["channel"], revision["actor"], revision["agent_id"]) == ("widget", None, ids["agent_id"])
+
+    def test_an_outside_run_with_no_channel_is_an_api_key_edit(self, pg_wiki, pg_conn):
+        from sqlalchemy import text
+
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        _, source_id = pg_wiki
+        pg_conn.execute(text("UPDATE sources SET wiki_outside_edits = true WHERE id = :s"), {"s": source_id})
+        tool = _attributed_tool(source_id, outside_caller=True)
+        tool.execute_action("wiki_create", path="/a.md", content="x")
+        assert WikiPagesRepository(pg_conn).get_by_path(source_id, "/a.md")["updated_via"] == "api_key"
+
+    def test_a_channel_a_tool_cannot_write_through_is_the_agents(self, pg_wiki):
+        _, source_id = pg_wiki
+        assert _attributed_tool(source_id, channel="human").channel == "agent"
+        assert _attributed_tool(source_id, channel="bogus", outside_caller=True).channel == "api_key"
+
+    def test_the_turn_is_read_at_write_time(self, pg_wiki, pg_conn):
+        """A tool cached across turns writes each turn's message, refreshed on its config."""
+        _, source_id = pg_wiki
+        ids = self._ids(pg_conn)
+        tool = _attributed_tool(source_id, **ids)
+        later = str(uuid.uuid4())
+        tool.config["message_id"] = later
+        tool.execute_action("wiki_create", path="/a.md", content="x")
+        assert self._history(pg_conn, source_id, "/a.md")[0]["message_id"] == later
+
+
+@pytest.mark.unit
+class TestChannelPlumbing:
+    def test_add_wiki_tool_carries_the_channel(self):
+        from docsgpt.agents.tools.wiki import WIKI_TOOL_ID, add_wiki_tool
+
+        tools_dict = {}
+        add_wiki_tool(tools_dict, {
+            "source_id": "s1", "source_owner_id": "owner", "user": "owner", "outside_caller": True,
+            "channel": "widget",
+        })
+        assert tools_dict[WIKI_TOOL_ID]["config"]["channel"] == "widget"
+
+    def test_a_resumed_outside_run_writes_as_an_outside_channel(self, monkeypatch):
+        from docsgpt.agents.tools.wiki import WIKI_TOOL_ID, apply_resume_caller_rules
+
+        monkeypatch.setattr("docsgpt.agents.tools.wiki.db_readonly", _noop_conn)
+
+        class _Sources:
+            def __init__(self, conn):
+                pass
+
+            def get_by_id(self, sid):
+                return {"id": sid, "wiki_outside_edits": True}
+
+        monkeypatch.setattr("docsgpt.agents.tools.wiki.SourcesRepository", _Sources)
+        for saved, expected in (("agent", "api_key"), (None, "api_key"), ("widget", "widget")):
+            tools_dict = {WIKI_TOOL_ID: {"actions": [], "config": {"source_id": "s1", "channel": saved}}}
+            apply_resume_caller_rules(tools_dict, outside_caller=True, public_link_caller=False)
+            assert tools_dict[WIKI_TOOL_ID]["config"]["channel"] == expected, saved
+
+
+@pytest.mark.unit
+class TestBuildConfigChannel:
+    def _cfg(self, monkeypatch, agent_config, trace_source, external=False):
+        from docsgpt.api.answer.services.stream_processor import StreamProcessor
+
+        class _SrcRepo:
+            def __init__(self, conn):
+                pass
+
+            def get_any(self, sid, owner):
+                return {"id": sid, "config": {"kind": "wiki"}, "wiki_outside_edits": True}
+
+        monkeypatch.setattr("docsgpt.api.answer.services.stream_processor.SourcesRepository", _SrcRepo)
+        monkeypatch.setattr("docsgpt.api.answer.services.stream_processor.db_readonly", _noop_conn)
+        monkeypatch.setattr(
+            "docsgpt.api.answer.services.stream_processor._wiki_write_owner", lambda conn, sid, uid: "owner-x"
+        )
+        proc = StreamProcessor.__new__(StreamProcessor)
+        proc.all_sources = [{"id": "wiki-src"}]
+        proc.decoded_token = {"sub": "owner-x"}
+        proc.agent_config = agent_config
+        proc.trace_source = trace_source
+        proc.external_caller = external
+        return proc._build_wiki_config()["channel"]
+
+    def test_the_widget_streams_with_the_agents_key(self, monkeypatch):
+        assert self._cfg(monkeypatch, {"external_api_caller": True}, "stream") == "widget"
+
+    def test_the_answer_api_and_v1_are_api_key_edits(self, monkeypatch):
+        assert self._cfg(monkeypatch, {"external_api_caller": True}, "answer") == "api_key"
+        assert self._cfg(monkeypatch, {}, "v1", external=True) == "api_key"
+
+    def test_the_owners_chat_is_the_agent(self, monkeypatch):
+        assert self._cfg(monkeypatch, {}, "stream") == "agent"
+        assert self._cfg(monkeypatch, {"public_link_caller": True}, "stream") == "agent"
+
+
+@pytest.mark.unit
+def test_the_executor_hands_the_wiki_tool_its_agent_and_turn():
+    # The API package first: the tool manager's import of every tool otherwise meets it half-loaded.
+    import docsgpt.api.user  # noqa: F401
+    from docsgpt.agents.tool_executor import ToolExecutor
+    from docsgpt.agents.tools.wiki import WIKI_TOOL_ID, add_wiki_tool
+
+    tools_dict = {}
+    add_wiki_tool(tools_dict, {"source_id": "s1", "source_owner_id": "owner", "user": "owner"})
+    entry = tools_dict[WIKI_TOOL_ID]
+    agent_id = str(uuid.uuid4())
+    executor = ToolExecutor(user="owner", agent_id=agent_id)
+    executor.conversation_id, executor.message_id = str(uuid.uuid4()), str(uuid.uuid4())
+
+    tool = executor._get_or_load_tool(entry, WIKI_TOOL_ID, "wiki_create")
+    assert (tool.config["agent_id"], tool.config["conversation_id"], tool.config["message_id"]) == (
+        agent_id, executor.conversation_id, executor.message_id,
+    )
+
+    executor.message_id = str(uuid.uuid4())
+    assert executor._get_or_load_tool(entry, WIKI_TOOL_ID, "wiki_create").config["message_id"] == executor.message_id

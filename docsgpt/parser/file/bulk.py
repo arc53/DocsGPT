@@ -23,6 +23,9 @@ from docsgpt.parser.file.json_parser import JSONParser
 from docsgpt.parser.file.pptx_parser import PPTXParser
 from docsgpt.parser.file.image_parser import ImageParser
 from docsgpt.parser.file.audio_parser import AudioParser
+from docsgpt.parser.file.properties import document_properties
+from docsgpt.parser.chunk_locators import LAYOUT_KEY, PARSED_TEXT_JOINER, file_layout
+from docsgpt.parser.parse_record import ENGINE_VERSION_KEY, build_parse_record, with_engine_version
 from docsgpt.parser.schema.base import Document
 from docsgpt.parser.tokenization import count_tokens_windowed
 from docsgpt.stt.constants import SUPPORTED_AUDIO_EXTENSIONS
@@ -500,6 +503,11 @@ class SimpleDirectoryReader(BaseReader):
         # SHA-256 per resolved file path, so a file hashed for the cache is
         # not read again for ``directory_structure``.
         self._file_hashes: Dict[str, str] = {}
+        # Each file's parse record (``docsgpt.parser.parse_record``) by its
+        # ``source``, per ``load_data``; its documents carry it as ``parse``.
+        self.parse_records: Dict[str, Dict[str, Any]] = {}
+        # How the file just read was parsed (parser, cache hit, time), by resolved path.
+        self._parse_info: Dict[str, Dict[str, Any]] = {}
 
     def _add_files(self, input_dir: Path) -> List[Path]:
         """Add files."""
@@ -596,6 +604,9 @@ class SimpleDirectoryReader(BaseReader):
         """
         data_list: List[str] = []
         metadata_list: List[Dict[str, Any]] = []
+        # (parse record, layout) per entry of ``data_list``.
+        extras_list: List[Tuple[Dict[str, Any], Any]] = []
+        self.parse_records = {}
         first_error: Optional[DocumentParseError] = None
         self.file_token_counts = {}
         self.failed_files = []
@@ -684,7 +695,7 @@ class SimpleDirectoryReader(BaseReader):
                 from docsgpt.parser.file.ocr_usage import note_refused_file
 
                 note_refused_file(parser_metadata.get("ocr_refused"))
-            self._add_parsed(input_file, data, parser_metadata, data_list, metadata_list, tokens)
+            self._add_parsed(input_file, data, parser_metadata, data_list, metadata_list, tokens, extras_list)
 
         def left_out(input_file: Path) -> bool:
             """Whether a file is not to be opened: the budget is reached, or it could not be fetched."""
@@ -796,9 +807,12 @@ class SimpleDirectoryReader(BaseReader):
         if concatenate:
             return [Document("\n".join(data_list))]
         elif self.file_metadata is not None:
-            return [Document(d, extra_info=m) for d, m in zip(data_list, metadata_list)]
+            return [
+                Document(d, extra_info=m, parse=record, layout=layout)
+                for d, m, (record, layout) in zip(data_list, metadata_list, extras_list)
+            ]
         else:
-            return [Document(d) for d in data_list]
+            return [Document(d, parse=record, layout=layout) for d, (record, layout) in zip(data_list, extras_list)]
 
     def _read_file(self, input_file: Path, wait: bool = True) -> Tuple[Union[str, List[str]], Dict[str, Any]]:
         """Parse one file with the parser for its suffix, or read it as text.
@@ -830,8 +844,35 @@ class SimpleDirectoryReader(BaseReader):
                 "firecrawl-anydoc is not installed (pip install firecrawl-anydoc)"
             )
         # do standard read
+        started = _monotonic()
         with open(input_file, "r", encoding="utf-8", errors=self.errors) as f:
-            return f.read(), {}
+            text = f.read()
+        self._note_parse(input_file, None, cached=False, started=started)
+        return text, {}
+
+    def _note_parse(
+        self,
+        input_file: Path,
+        parser: Optional[BaseParser],
+        cached: bool,
+        started: float,
+        engine_version: Optional[str] = None,
+    ) -> None:
+        """Remember how ``input_file`` was just parsed, for its parse record.
+
+        Args:
+            input_file: The file.
+            parser: The parser that read it; None for a plain text read.
+            cached: Whether the parse was reused from the parse cache.
+            started: When the parse started (``_monotonic``).
+            engine_version: For a reused parse, the engine version it was stored with.
+        """
+        self.__dict__.setdefault("_parse_info", {})[str(input_file)] = {
+            "parser": parser,
+            "cached": cached,
+            "duration_ms": int(max(0.0, _monotonic() - started) * 1000),
+            "engine_version": engine_version,
+        }
 
     def _add_parsed(
         self,
@@ -841,16 +882,26 @@ class SimpleDirectoryReader(BaseReader):
         data_list: List[str],
         metadata_list: List[Dict[str, Any]],
         file_tokens: Optional[int] = None,
+        extras_list: Optional[List[Tuple[Dict[str, Any], Any]]] = None,
     ) -> None:
-        """Append a parsed file's text and metadata, with its token count, to the lists ``load_data`` builds."""
+        """Append a parsed file's text and metadata, with its token count, to the lists ``load_data`` builds.
+
+        Each document also gets the file's parse record (``parse``) and its
+        layout (``layout``, where it starts in the file's parsed text and what
+        the parse knows about positions), into ``extras_list``.
+        """
         if file_tokens is None:
             file_tokens = self._count_tokens(data)
 
         full_path = str(input_file.resolve())
         self.file_token_counts[full_path] = file_tokens
 
+        parser_metadata = dict(parser_metadata or {})
+        reported_layout = parser_metadata.pop(LAYOUT_KEY, None)
+        properties = document_properties(input_file)
+        record = self._parse_record(input_file, parser_metadata, properties)
         base_metadata = {
-            'title': input_file.name,
+            'title': properties.get("title") or input_file.name,
             'token_count': file_tokens,
         }
         if parser_metadata:
@@ -868,17 +919,65 @@ class SimpleDirectoryReader(BaseReader):
         if self.file_metadata is not None:
             custom_metadata = self.file_metadata(input_file.name)
             base_metadata.update(custom_metadata)
+        self.parse_records[base_metadata['source']] = record
 
-        if isinstance(data, List):
-            # Extend data_list with each item in the data list
-            data_list.extend([str(d) for d in data])
+        items = [str(d) for d in data] if isinstance(data, List) else [str(data)]
+        layout = file_layout(input_file, items, record, parser_metadata, reported_layout)
+        # Items of a list output that are heading sections may be merged with
+        # small neighbours by the chunker (D19).
+        sections = isinstance(data, List) and "headings" in layout.spans
+        offset = 0
+        for item in items:
+            data_list.append(item)
             # copy(): chunking writes token_count into this dict in
             # place, so a shared reference gives every chunk the last
             # chunk's count.
-            metadata_list.extend([base_metadata.copy() for _ in data])
-        else:
-            data_list.append(str(data))
             metadata_list.append(base_metadata.copy())
+            if extras_list is not None:
+                extras_list.append((record, layout.at(offset, section=sections)))
+            offset += len(item) + len(PARSED_TEXT_JOINER)
+
+    def _parse_record(
+        self, input_file: Path, parser_metadata: Dict[str, Any], properties: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """The parse record of the file just read (``docsgpt.parser.parse_record``)."""
+        import datetime
+
+        info = self.__dict__.setdefault("_parse_info", {}).pop(str(input_file), {})
+        parser = info.get("parser")
+        record = build_parse_record(
+            parser,
+            parser_metadata,
+            settings=self._settings_key(parser),
+            parsed_at=datetime.datetime.now(datetime.timezone.utc),
+            duration_ms=info.get("duration_ms"),
+            cached=bool(info.get("cached")),
+            properties={key: value for key, value in properties.items() if key != "title"},
+            cached_engine_version=info.get("engine_version"),
+        )
+        if "pages" not in record and input_file.suffix.lower() == ".pdf":
+            # An engine that does not count pages (or a parse stored before it did).
+            from docsgpt.parser.file.pdfium_parser import pdf_page_count
+
+            pages = pdf_page_count(input_file)
+            if pages:
+                record["pages"] = pages
+        return record
+
+    def _settings_key(self, parser: Optional[BaseParser]) -> Optional[str]:
+        """The parse settings fingerprint of ``parser`` (``parse_cache.parser_key``), once per parser."""
+        keys = self.__dict__.setdefault("_settings_keys", {})
+        if id(parser) in keys:
+            return keys[id(parser)][1]
+        key: Optional[str] = None
+        try:
+            from docsgpt.parser import parse_cache
+
+            key = parse_cache.parser_key(parser) if parser is not None else parse_cache.settings_key()
+        except Exception:  # noqa: BLE001 - a fingerprint is a nicety; the parse stands without it
+            logging.debug("Could not fingerprint the parse settings", exc_info=True)
+        keys[id(parser)] = (parser, key)
+        return key
 
     @staticmethod
     def _count_tokens(data: Union[str, List[str]]) -> int:
@@ -935,10 +1034,12 @@ class SimpleDirectoryReader(BaseReader):
                     content_sha256 = self._file_hash(input_file)
                 except OSError:
                     content_sha256 = None
+        started = _monotonic()
         if content_sha256 is None:
             if not parser.parser_config_set:
                 parser.init_parser()
             data = parser.parse_file(input_file, errors=self.errors)
+            self._note_parse(input_file, parser, cached=False, started=started)
             return data, parser.get_file_metadata(input_file)
 
         from docsgpt.parser.parse_cache import ParseInProgress, ParseLock, keeping_pages
@@ -946,6 +1047,7 @@ class SimpleDirectoryReader(BaseReader):
         hit = self._stored_parse(cache, content_sha256, parser, input_file)
         if hit is not None:
             return hit
+        started = _monotonic()
         lock = ParseLock(cache.user_id, content_sha256)
         held = lock.acquire()
         try:
@@ -967,8 +1069,9 @@ class SimpleDirectoryReader(BaseReader):
             # stops part way too: no page is paid for twice.
             with keeping_pages(cache, content_sha256):
                 data = parser.parse_file(input_file, errors=self.errors)
+            self._note_parse(input_file, parser, cached=False, started=started)
             parser_metadata = parser.get_file_metadata(input_file)
-            cache.store(content_sha256, parser, data, parser_metadata)
+            cache.store(content_sha256, parser, data, with_engine_version(parser, parser_metadata))
             return data, parser_metadata
         finally:
             lock.release()
@@ -980,6 +1083,12 @@ class SimpleDirectoryReader(BaseReader):
         hit = cache.lookup(content_sha256, parser)
         if hit is None:
             return None
+        # The version belongs to the parse record, not to the documents' metadata.
+        version = hit[1].pop(ENGINE_VERSION_KEY, None)
+        self._note_parse(
+            input_file, parser, cached=True, started=_monotonic(),
+            engine_version=version if isinstance(version, str) and version else None,
+        )
         self.cache_hits = getattr(self, "cache_hits", 0) + 1
         logging.info(f"Reusing the stored parse of {input_file.name}")
         from docsgpt.parser.file.ocr_usage import log_cached_parse

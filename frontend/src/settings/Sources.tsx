@@ -56,6 +56,7 @@ import {
 } from '../components/ui/card';
 import { MetaItem, MetaLine } from '../components/ui/meta-line';
 import { sourceIcon } from '../components/sourcePickerItems';
+import { useDocumentDetails } from '../components/tree/useDocumentDetails';
 import { ActionMenu } from '../components/ui/dropdown-menu';
 import { EmptyState } from '../components/ui/empty-state';
 import { IconButton } from '../components/ui/icon-button';
@@ -974,6 +975,8 @@ export default function Sources({
 
   // Chunk, file, wiki and graph writes follow the source's `edit` action.
   const viewCanEdit = documentToView ? can(documentToView, 'edit') : false;
+  // A flat source's chunk names its document: its Details open here.
+  const documentDetails = useDocumentDetails(documentToView?.id ?? '');
 
   // The open source's title row: Test retrieval, the kind's primary action
   // (drawn by the view: Add file, Add pages, Sync now), then the source's ⋯.
@@ -1571,6 +1574,9 @@ export default function Sources({
             // type (an S3 or GitHub source is typed by its loader): Sync now,
             // no Add file, since a sync replaces the files.
             <ConnectorTree
+              // One tree per source, as above: a link to another source
+              // must not hand it the last one's reads or state.
+              key={documentToView.id}
               {...treeProps}
               sourceType={documentToView.type}
               connection={viewConnection}
@@ -1579,7 +1585,7 @@ export default function Sources({
               syncedAt={lastSyncedAt(documentToView)}
             />
           ) : (
-            <FileTree {...treeProps} />
+            <FileTree key={documentToView.id} {...treeProps} />
           )
         ) : (
           <Chunks
@@ -1608,8 +1614,10 @@ export default function Sources({
             }
             headerMenu={viewMenu}
             linkedChunk={link?.chunk}
+            onOpenDocument={documentDetails.open}
           />
         )}
+        {documentDetails.panel}
         {actions.modals}
       </div>
     </SourceFolderTrail.Provider>

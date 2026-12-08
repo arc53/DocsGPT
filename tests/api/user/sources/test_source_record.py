@@ -116,6 +116,23 @@ class TestFields:
                 assert rows["built"]["model"] == "old-model"
                 assert rows["legacy"]["model"] == DEFAULT_LEGACY
 
+    def test_model_current_says_whether_the_current_embedding_model_built_the_index(self, app, pg_conn):
+        repo = SourcesRepository(pg_conn)
+        repo.create("built", user_id=USER, model="old-model")
+        repo.create("current", user_id=USER, model="new-model")
+        with patch("docsgpt.api.user.sources.routes.settings.EMBEDDINGS_NAME", "new-model"):
+            for rows in _both(app, pg_conn):
+                assert rows["built"]["model_current"] is False
+                assert rows["current"]["model_current"] is True
+
+    def test_a_legacy_row_is_current_under_the_legacy_default_model(self, app, pg_conn):
+        from docsgpt.vectorstore.model_registry import DEFAULT_LEGACY
+
+        SourcesRepository(pg_conn).create("legacy", user_id=USER)
+        with patch("docsgpt.api.user.sources.routes.settings.EMBEDDINGS_NAME", DEFAULT_LEGACY):
+            for rows in _both(app, pg_conn):
+                assert rows["legacy"]["model_current"] is True
+
     def test_the_description_is_listed(self, app, pg_conn):
         repo = SourcesRepository(pg_conn)
         src = repo.create("s", user_id=USER)

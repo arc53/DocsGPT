@@ -248,6 +248,8 @@ vi.mock('../../api/services/userService', () => ({
     getSourceGraph: vi.fn(),
     getSourceGraphNodes: vi.fn(),
     getSourceGraphNode: vi.fn(),
+    // A chunk's facts load behind the reader; failing leaves it as it is.
+    getSourceGraphChunk: vi.fn(async () => ({ ok: false, status: 404 })),
   },
 }));
 
@@ -414,6 +416,30 @@ describe('GraphSourceView', () => {
     expect(container.textContent).toContain(
       '1 entity · 1 relationship · 40 not extracted',
     );
+  });
+
+  it('says a graph built before evidence was kept can be rebuilt to get it', async () => {
+    service.getSourceGraph.mockResolvedValue(
+      ok({
+        ...OVERVIEW,
+        stats: { nodes: 1, edges: 1, needs_evidence_rebuild: true },
+      }),
+    );
+    await render();
+    expect(container.textContent).toContain(
+      '1 entity · 1 relationship · settings.sources.graphrag.view.rebuildForEvidence',
+    );
+  });
+
+  it('says nothing of evidence when every fact has it', async () => {
+    service.getSourceGraph.mockResolvedValue(
+      ok({
+        ...OVERVIEW,
+        stats: { nodes: 1, edges: 1, needs_evidence_rebuild: false },
+      }),
+    );
+    await render();
+    expect(container.textContent).not.toContain('rebuildForEvidence');
   });
 
   it('leaves the count out when every chunk is extracted', async () => {

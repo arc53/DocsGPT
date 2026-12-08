@@ -47,6 +47,11 @@ class _Store:
             if c in TEXTS
         }
 
+    def relations_for_chunks(self, source_id, chunk_ids, per_chunk=3):
+        edge = {"id": "e1", "source": "Alder", "type": "streams_to", "target": "Quill",
+                "description": "audit events", "weight": 1.0}
+        return {"c-alder": [edge]} if "c-alder" in chunk_ids else {}
+
 
 def _retriever(per_source=None):
     """A retriever without its constructor (which builds a ClassicRAG)."""
@@ -58,9 +63,9 @@ def _retriever(per_source=None):
     retriever.per_source_retrieval = per_source or {}
     retriever.vector_calls = 0
 
-    def _vector_ranking(source_id, query_embedding):
+    def _vector_ranking(source_id, query_embedding, scope=None):
         retriever.vector_calls += 1
-        return [(VECTOR_ONLY, {"title": "vector"}, 0.7)]
+        return [(("", "id:v-only"), VECTOR_ONLY, {"title": "vector"}, 0.7)]
 
     retriever._vector_ranking = _vector_ranking
     return retriever
@@ -83,6 +88,128 @@ class TestDefaultPath:
         assert VECTOR_ONLY in _texts(docs)
         assert store.calls == ["chunk_similarities"]
         assert retriever.vector_calls == 1
+
+    def test_a_graph_chunk_brings_the_relationships_behind_it(self):
+        """G11: pre-fetch shows the top relations behind the chunks it returns, not chunks alone."""
+        docs = _retriever()._graph_docs_for_source(_Store(), "src", [0.1, 0.2])
+
+        by_text = {doc["text"]: doc for doc in docs}
+        assert by_text[TEXTS["c-alder"]]["graph_relations"] == [
+            {"id": "e1", "source": "Alder", "type": "streams_to", "target": "Quill", "description": "audit events"}
+        ]
+        assert "graph_relations" not in by_text[TEXTS["c-quill"]]
+        assert "graph_relations" not in by_text[VECTOR_ONLY]
+
+    def test_relationships_count_against_the_document_budget(self):
+        from docsgpt.retriever.graph_rag import doc_budget_tokens
+
+        doc = {"text": "Alder.", "filename": "a.md", "graph_relations": [
+            {"source": "Alder", "type": "streams_to", "target": "Quill", "description": "audit events " * 20}
+        ]}
+        assert doc_budget_tokens(doc) > doc_budget_tokens({k: v for k, v in doc.items() if k != "graph_relations"})
+
+
+def _words(count, prefix):
+    return " ".join(f"{prefix}{i}" for i in range(count))
+
+
+class _PoolStore(_Store):
+    """Alder's chunk is too big for the selection budget and joins only the rerank pool; Quill's is a base doc."""
+
+    def get_chunk_texts(self, source_id, chunk_ids):
+        texts = {"c-alder": _words(520, "a"), "c-quill": _words(340, "q")}
+        return {c: {"text": texts[c], "metadata": {"title": c}} for c in chunk_ids if c in texts}
+
+    def relations_for_chunks(self, source_id, chunk_ids, per_chunk=3):
+        edge = {"id": "e1", "source": "Alder", "type": "streams_to", "target": "Quill",
+                "description": _words(85, "d"), "weight": 1.0}
+        return {"c-alder": [edge]} if "c-alder" in chunk_ids else {}
+
+
+class TestRelationshipsWithARerankPool:
+    def test_a_pool_only_docs_relationships_never_push_the_pool_past_its_budget(self):
+        from docsgpt.retriever.graph_rag import doc_budget_tokens
+
+        retriever = _retriever()
+        retriever.doc_token_limit, retriever.candidate_k, retriever.candidate_tokens = 1000, 10, 2000
+        retriever._vector_ranking = lambda source_id, query_embedding, scope=None: []
+        pool_budget = int(2000 * 0.9)
+
+        docs = retriever._graph_docs_for_source(_PoolStore(), "src", [0.1, 0.2])
+
+        # Both docs fit the pool, the base one inside the selection budget too.
+        assert [d["title"] for d in docs] == ["c-alder", "c-quill"]
+        assert [d["_base"] for d in docs] == [False, True]
+        # Relationships added past the pool's budget would make the combined cap drop the base doc.
+        assert sum(doc_budget_tokens(d) for d in docs) < pool_budget
+
+
+DOC_A = "0c6f7d4e-6b1e-5b8e-9a51-6a3e0f1d2c3a"
+DOC_B = "8d2b1a90-3c4d-5e6f-8a9b-0c1d2e3f4a5b"
+FOOTER = "Copyright 2026 Meridian. All rights reserved."
+
+
+class _FooterStore(_Store):
+    """Both chunks the walk reaches carry the same footer text, in two documents."""
+
+    def get_chunk_texts(self, source_id, chunk_ids):
+        meta = {"c-alder": {"title": "a.md", "doc_id": DOC_A}, "c-quill": {"title": "b.md", "doc_id": DOC_B}}
+        return {c: {"text": FOOTER, "metadata": meta[c]} for c in chunk_ids if c in meta}
+
+
+class TestFusionKeys:
+    """21b: graph and vector rankings fuse on document + chunk id, never on text alone."""
+
+    def test_identical_text_in_two_documents_stays_two_each_labelled_by_its_own(self):
+        retriever = _retriever()
+        retriever._vector_ranking = lambda source_id, query_embedding, scope=None: [
+            ((DOC_B, "id:c-quill"), FOOTER, {"title": "b.md", "doc_id": DOC_B}, 0.9),
+        ]
+
+        docs = retriever._graph_docs_for_source(_FooterStore(), "src", [0.1, 0.2])
+
+        assert sorted((d["text"], d["title"], d["doc_id"]) for d in docs) == [
+            (FOOTER, "a.md", DOC_A), (FOOTER, "b.md", DOC_B),
+        ]
+
+    def test_relationships_follow_the_chunk_id_not_its_text(self):
+        # Matched by text, both footers would get a.md's relationship; by id only a.md's chunk has it.
+        retriever = _retriever()
+        retriever._vector_ranking = lambda source_id, query_embedding, scope=None: []
+
+        docs = retriever._graph_docs_for_source(_FooterStore(), "src", [0.1, 0.2])
+
+        by_title = {doc["title"]: doc for doc in docs}
+        assert by_title["a.md"]["graph_relations"][0]["id"] == "e1"
+        assert "graph_relations" not in by_title["b.md"]
+
+    def test_a_chunk_both_rankings_found_is_one_candidate(self):
+        retriever = _retriever()
+        retriever._vector_ranking = lambda source_id, query_embedding, scope=None: [
+            (("", "id:c-quill"), TEXTS["c-quill"], {"title": "c-quill"}, 0.9),
+        ]
+
+        docs = retriever._graph_docs_for_source(_Store(), "src", [0.1, 0.2])
+
+        assert _texts(docs).count(TEXTS["c-quill"]) == 1
+        # Fused from both lists, it now leads.
+        assert _texts(docs)[0] == TEXTS["c-quill"]
+
+    def test_a_pgvector_hit_is_keyed_on_its_row_id(self, monkeypatch):
+        from docsgpt.vectorstore.document_class import Document
+
+        class _VectorStore:
+            def search_with_scores(self, question, **kwargs):
+                return [(Document(FOOTER, {"doc_id": DOC_A}, doc_id="17"), 0.8)]
+
+        retriever = _retriever()
+        retriever._classic = type("C", (), {"_get_rephrased_question": lambda self: "q"})()
+        del retriever._vector_ranking
+        monkeypatch.setattr(
+            "docsgpt.vectorstore.vector_creator.VectorCreator.create_vectorstore", lambda *a, **k: _VectorStore(),
+        )
+        [(key, text, _meta, _score)] = retriever._vector_ranking("src", [0.1])
+        assert key == (DOC_A, "id:17") and text == FOOTER
 
 
 class TestPerSourceOptions:
@@ -204,9 +331,10 @@ class TestVectorRanking:
         ranked = retriever._vector_ranking("src", [0.1, 0.2])
 
         assert ranked == [
-            ("Alder streams to Quill.", {"title": "alder.md"}, 0.5),
-            ("Quill is compacted every six hours.", {"title": "quill.md"}, 0.5),
-            ("A passage without metadata.", {}, 0.5),
+            (("", "text:Alder streams to Quill."), "Alder streams to Quill.", {"title": "alder.md"}, 0.5),
+            (("", "text:Quill is compacted every six hours."), "Quill is compacted every six hours.",
+             {"title": "quill.md"}, 0.5),
+            (("", "text:A passage without metadata."), "A passage without metadata.", {}, 0.5),
         ]
         # The rephrased question and the shared query vector, with room to fuse.
         assert store.searched == ("where does Alder stream?", 20, [0.1, 0.2])

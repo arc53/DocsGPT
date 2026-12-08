@@ -1411,6 +1411,56 @@ class TestCompleteStreamWalAcceptance:
             assert len(msgs) == 1
             assert msgs[0]["request_id"] == sse_request_id
 
+    def test_early_message_id_event_carries_the_saved_timestamp(
+        self, pg_conn, flask_app,
+    ):
+        """The early ``message_id`` event names the reserved row's
+        ``timestamp``, the one the conversation API returns on reload, so a
+        live answer's citations compare index times against the same moment.
+        """
+        from docsgpt.api.answer.routes.base import BaseAnswerResource
+        from docsgpt.storage.db.repositories.conversations import (
+            ConversationsRepository,
+        )
+
+        with flask_app.app_context():
+            resource = BaseAnswerResource()
+            mock_agent = MagicMock()
+            mock_agent.gen.return_value = iter([{"answer": "ok"}])
+            mock_agent.tool_calls = []
+            mock_agent.compression_metadata = None
+            mock_agent.compression_saved = False
+
+            with _patch_db_session(pg_conn):
+                stream = list(
+                    resource.complete_stream(
+                        question="hello",
+                        agent=mock_agent,
+                        conversation_id=None,
+                        user_api_key=None,
+                        decoded_token={"sub": "u-timestamp"},
+                        should_persist=True,
+                        model_id="gpt-4",
+                    )
+                )
+
+            sse_events = [
+                json.loads(_extract_sse_data(s))
+                for s in stream
+                if "data:" in s
+            ]
+            early = [e for e in sse_events if e.get("type") == "message_id"]
+            assert len(early) == 1
+
+            from sqlalchemy import text as sql_text
+            conv = pg_conn.execute(
+                sql_text("SELECT id FROM conversations WHERE user_id = :u"),
+                {"u": "u-timestamp"},
+            ).fetchone()
+            msgs = ConversationsRepository(pg_conn).get_messages(str(conv[0]))
+            assert msgs[0]["timestamp"]
+            assert early[0]["timestamp"] == msgs[0]["timestamp"]
+
 
 @pytest.mark.unit
 class TestStreamingHeartbeatSeed:

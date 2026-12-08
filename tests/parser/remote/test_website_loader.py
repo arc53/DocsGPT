@@ -86,19 +86,33 @@ class FakeWeb:
         if isinstance(self.sites[url], BaseException):
             # A fetch that raises: a timeout, a name that does not resolve.
             raise self.sites[url]
-        content_type, body = self.sites[url]
+        # A page may carry its response headers third: (content type, body, headers).
+        content_type, body, *more = self.sites[url]
         if isinstance(content_type, int):
             # A redirect: (status, Location).
             response.status_code = content_type
             response.headers["Location"] = body
             return b"<html><head><title>301 Moved Permanently</title></head></html>", response
         content = body if isinstance(body, bytes) else body.encode()
+        sent = more[0] if more else {}
+        asked = headers or {}
+        if "If-None-Match" in asked:
+            # RFC 9110: with If-None-Match sent, If-Modified-Since is ignored.
+            unchanged = bool(sent.get("ETag")) and asked["If-None-Match"] == sent["ETag"]
+        else:
+            unchanged = bool(sent.get("Last-Modified")) and asked.get("If-Modified-Since") == sent["Last-Modified"]
+        if unchanged:
+            # A conditional request for the page as it still is (D22).
+            response.status_code = 304
+            response.headers.update(sent)
+            return b"", response
         if len(content) > max_bytes:
             if not truncate:
                 raise ResponseTooLargeError(f"response body exceeds the {max_bytes}-byte limit")
             content = content[:max_bytes]
         response.status_code = 200
         response.headers["Content-Type"] = content_type
+        response.headers.update(more[0] if more else {})
         return content, response
 
 
@@ -122,6 +136,39 @@ def web():
 
 def sources(docs):
     return [d.extra_info["source"] for d in docs]
+
+
+class TestConditionalValidators:
+    """A server answers ``If-None-Match`` alone when it is sent: ``If-Modified-Since`` is then ignored (RFC 9110)."""
+
+    LAST_MODIFIED = "Tue, 05 Mar 2024 10:00:00 GMT"
+
+    def test_a_page_whose_etag_changed_is_fetched_again_although_its_date_did_not(self, web):
+        from docsgpt.storage.db.document_identity import url_key
+
+        url = "https://x.io/a"
+        web({url: page("A", "The new text of page A, written out in a full sentence.") + (
+            {"ETag": '"v2"', "Last-Modified": self.LAST_MODIFIED},
+        )})
+        loader = WebsiteLoader()
+        loader.previous = {url_key(url): {"http_etag": '"v1"', "http_last_modified": self.LAST_MODIFIED}}
+
+        docs = loader.load_data({"entries": [{"url": url, "mode": "page"}]})
+
+        assert not loader.not_modified
+        assert len(docs) == 1 and "new text of page A" in docs[0].text
+
+    def test_a_page_whose_etag_still_matches_is_kept_on_its_304(self, web):
+        from docsgpt.storage.db.document_identity import url_key
+
+        url = "https://x.io/a"
+        web({url: page("A") + ({"ETag": '"v1"', "Last-Modified": "Wed, 06 Mar 2024 10:00:00 GMT"},)})
+        loader = WebsiteLoader()
+        loader.previous = {url_key(url): {"http_etag": '"v1"', "http_last_modified": self.LAST_MODIFIED}}
+
+        docs = loader.load_data({"entries": [{"url": url, "mode": "page"}]})
+
+        assert docs == [] and len(loader.not_modified) == 1
 
 
 class TestSiteScope:
@@ -1968,3 +2015,50 @@ class TestFetchFailuresAreReported:
 
         assert loader.gone == {"https://x.io/gone", "https://x.io/old", "https://y.io/missing"}
         assert list(loader.fetch_failed) == ["https://x.io/down"]
+
+
+class TestCapCountsUnchangedPages:
+    """A page kept on ``304 Not Modified`` is one of the source's pages, so it counts toward WEB_MAX_PAGES."""
+
+    ETAG = {"ETag": '"v1"'}
+
+    @staticmethod
+    def _held(*urls):
+        from docsgpt.storage.db.document_identity import url_key
+
+        return {url_key(url): {"http_etag": '"v1"'} for url in urls}
+
+    def test_a_page_entry_past_the_cap_is_not_fetched_after_an_unchanged_one(self, web):
+        a, b = "https://x.io/a", "https://x.io/b"
+        fake = web({a: page("A") + (self.ETAG,), b: page("B")})
+        loader = WebsiteLoader()
+        loader.previous = self._held(a)
+        with patch("docsgpt.parser.remote.website_loader.settings") as fake_settings:
+            fake_settings.WEB_MAX_PAGES = 1
+            fake_settings.WEB_DEFAULT_PAGES = 1
+            docs = loader.load_data({"entries": [{"url": a, "mode": "page"}, {"url": b, "mode": "page"}]})
+
+        assert len(loader.not_modified) == 1
+        assert docs == [] and b not in fake.fetched
+        assert loader.report["limit_reached"] is True
+
+    def test_a_second_site_gets_only_what_an_unchanged_first_site_leaves(self, web):
+        first = [f"https://x.io/p{i}" for i in range(2)]
+        sites = {"https://x.io/sitemap.xml": urlset(*first)}
+        sites.update({url: page(url[-2:]) + (self.ETAG,) for url in first})
+        sites["https://y.io/"] = page("Y home", links=["/q"])
+        sites["https://y.io/q"] = page("Q")
+        web(sites)
+        loader = WebsiteLoader()
+        loader.previous = self._held(*first)
+        with patch("docsgpt.parser.remote.website_loader.settings") as fake_settings:
+            fake_settings.WEB_MAX_PAGES = 2
+            fake_settings.WEB_DEFAULT_PAGES = 2
+            docs = loader.load_data({"entries": [
+                {"url": "https://x.io/sitemap.xml", "mode": "site"},
+                {"url": "https://y.io/", "mode": "site", "discovery": "links"},
+            ]})
+
+        assert len(loader.not_modified) == 2
+        # Two unchanged pages fill the 2-page cap: the second site adds none.
+        assert docs == []

@@ -3,6 +3,8 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
+  FileX,
+  Hand,
   Pencil,
   ShieldCheck,
   Trash2,
@@ -25,8 +27,11 @@ import { ActiveState } from '../models/misc';
 import { showActionToast } from '../notifications/actionToastSlice';
 import { selectToken } from '../preferences/preferenceSlice';
 import { ChunkInjection, ChunkType } from '../settings/types';
+import ChunkDetails from './ChunkDetails';
 import {
   abbreviateCount,
+  addedToFile,
+  chunkLocation,
   chunkPreviewText,
   formatChunkTokens,
   chunkSaveError,
@@ -49,6 +54,7 @@ import { ActionMenu } from './ui/dropdown-menu';
 import { EmptyState } from './ui/empty-state';
 import { IconButton } from './ui/icon-button';
 import { Label } from './ui/label';
+import { MetaItem, MetaLine } from './ui/meta-line';
 import { Pagination, pageRangeParams } from './ui/pagination';
 import { Switch } from './ui/switch';
 
@@ -123,6 +129,11 @@ interface ChunksProps {
    * or the flagged filter narrows it): the host's item bar shows it.
    */
   onTotalChange?: (total: number) => void;
+  /**
+   * A chunk was added, edited or deleted: the host reads its own totals
+   * again (the tree's token counts).
+   */
+  onChunksChanged?: () => void;
   controllerRef?: React.MutableRefObject<ChunksController | null>;
   /**
    * Whether the caller may change the source (`can(source, 'edit')`). False
@@ -136,6 +147,17 @@ interface ChunksProps {
    * list behaves as usual.
    */
   linkedChunk?: Pick<LinkedChunk, 'id' | 'search'>;
+  /**
+   * `unattached`: list the chunks added by hand whose file is gone (the
+   * tree's "Added by hand" group) instead of a file's.
+   */
+  manual?: 'unattached';
+  /**
+   * Opens the open chunk's document (its path in the source, and its
+   * document id when it has one). Without it the reader's Details name the
+   * document as plain text.
+   */
+  onOpenDocument?: (document: { path: string; docId?: string }) => void;
 }
 
 type SheetMode = 'edit' | 'add';
@@ -174,6 +196,35 @@ function InjectionBadge({ injection }: { injection?: ChunkInjection | null }) {
   );
 }
 
+/**
+ * A hand-added chunk's kind on its tile's meta line (a kind, not a status:
+ * DESIGN.md › Status marks). Inside the Added by hand group every chunk is
+ * one, so the tile names the file it was added to instead, or "No file".
+ */
+function AddedByHandMeta({
+  chunk,
+  inGroup,
+  sourceName,
+}: {
+  chunk: ChunkType;
+  inGroup: boolean;
+  sourceName?: string;
+}) {
+  const { t } = useTranslation();
+  if (!inGroup)
+    return (
+      <MetaItem icon={<Hand />}>{t('settings.sources.addedByHand')}</MetaItem>
+    );
+  const file = addedToFile(chunk.metadata, sourceName);
+  return file ? (
+    <MetaItem icon={<FileX />} title={file}>
+      {file}
+    </MetaItem>
+  ) : (
+    <span>{t('settings.sources.noFile')}</span>
+  );
+}
+
 const Chunks: React.FC<ChunksProps> = ({
   documentId,
   documentName,
@@ -185,9 +236,12 @@ const Chunks: React.FC<ChunksProps> = ({
   embedded = false,
   onOpenChunkChange,
   onTotalChange,
+  onChunksChanged,
   controllerRef,
   canEdit = true,
   linkedChunk,
+  manual,
+  onOpenDocument,
 }) => {
   const { t } = useTranslation();
   const dispatch = useDispatch();
@@ -209,6 +263,8 @@ const Chunks: React.FC<ChunksProps> = ({
   const linkedFirstHitRef = useRef<ChunkType | null>(null);
   const debouncedSearchTerm = useDebouncedValue(searchTerm, 300);
   const [openChunk, setOpenChunk] = useState<ChunkType | null>(null);
+  // The reader's Details toggle: closed at first, kept while stepping.
+  const [detailsOpen, setDetailsOpen] = useState(false);
   // The open chunk's position in the whole filtered list (1-based).
   const [openPosition, setOpenPosition] = useState(0);
   // Set when a save leaves the open chunk off every probed position: its
@@ -269,6 +325,7 @@ const Chunks: React.FC<ChunksProps> = ({
         path,
         debouncedSearchTerm,
         injection,
+        manual,
       );
 
       if (!response.ok) {
@@ -334,6 +391,7 @@ const Chunks: React.FC<ChunksProps> = ({
         path,
         debouncedSearchTerm,
         injection,
+        manual,
       );
       if (!response.ok) throw new Error('Failed to fetch chunk');
       const data = await response.json();
@@ -355,12 +413,15 @@ const Chunks: React.FC<ChunksProps> = ({
   };
 
   /**
-   * After a save, find the edited chunk in the store's current order and show
+   * After a save, find the edited chunk in the list's current order (each
+   * document's chunks by their place in it, so an edit keeps its position
+   * unless it has none) and show
    * its stored copy (fresh metadata) at that position, so "n of total" and
    * previous / next follow the list as it now is. Checked in turn: the open
-   * position (the chunk stayed), then the last one (a store that re-adds the
-   * copy at the end). Each probe matches by id, so no store ordering is
-   * assumed. When neither holds it (moved elsewhere, or a search it no longer
+   * position (the chunk stayed), then the list is asked where the chunk's id
+   * now is (`locate`: a store that re-adds the copy under a new id puts it at
+   * the end of its document's chunks). Each step matches by id, so no store
+   * ordering is assumed. When neither finds it (a search it no longer
    * matches), the saved text stays but its position is unknown, so the
    * position labels drop the number and previous / next are off until the
    * reader closes; the whole filtered list is never fetched. A failed or
@@ -370,7 +431,11 @@ const Chunks: React.FC<ChunksProps> = ({
    */
   const locateOpenChunk = async (chunk: ChunkType) => {
     const request = ++stepRef.current;
-    const fetchPage = async (pageNumber: number, size: number) => {
+    const fetchPage = async (
+      pageNumber: number,
+      size: number,
+      locate?: string,
+    ) => {
       const response = await userService.getDocumentChunks(
         documentId,
         pageNumber,
@@ -379,6 +444,8 @@ const Chunks: React.FC<ChunksProps> = ({
         path,
         debouncedSearchTerm,
         injection,
+        manual,
+        locate,
       );
       if (!response.ok) return null;
       const data = await response.json();
@@ -400,12 +467,17 @@ const Chunks: React.FC<ChunksProps> = ({
         show(stored, openPosition, total);
         return;
       }
-      if (total >= 1 && total !== openPosition) {
-        const last = await fetchPage(total, 1);
-        if (!last) return;
-        const lastChunk: ChunkType | undefined = last.chunks?.[0];
-        if (lastChunk?.doc_id === chunk.doc_id) {
-          show(lastChunk, total, total);
+      if (total >= 1) {
+        const found = await fetchPage(openPosition, 1, chunk.doc_id);
+        if (!found) return;
+        const foundChunk: ChunkType | undefined = found.chunks?.[0];
+        const at = found.position;
+        if (typeof at === 'number' && foundChunk?.doc_id === chunk.doc_id) {
+          show(
+            foundChunk,
+            at,
+            typeof found.total === 'number' ? found.total : total,
+          );
           return;
         }
       }
@@ -535,7 +607,12 @@ const Chunks: React.FC<ChunksProps> = ({
           id: documentId,
           text,
           metadata: {
-            source: path || documentName,
+            // The server attaches a chunk to the file at its `source`, and a
+            // single-file upload is named after its file: a chunk added in
+            // Added by hand names none, so it stays in that group.
+            ...(manual === 'unattached'
+              ? {}
+              : { source: path || documentName }),
             source_id: documentId,
             title: title.trim(),
           },
@@ -548,6 +625,7 @@ const Chunks: React.FC<ChunksProps> = ({
       }
       closeSheet();
       fetchChunks();
+      onChunksChanged?.();
     } catch (e) {
       console.error(e);
       setSaveError('failed');
@@ -598,11 +676,14 @@ const Chunks: React.FC<ChunksProps> = ({
           ...chunk.metadata,
           ...(sendTitle ? { title: title.trim() } : {}),
           token_count: undefined,
+          // A new text drops its place in the old one, as the server does.
+          ...(text !== (chunk.text || '') ? { loc: undefined } : {}),
         },
       };
       setOpenChunk(edited);
       locateOpenChunk(edited);
       fetchChunks();
+      onChunksChanged?.();
     } catch (e) {
       console.error(e);
       setSaveError('failed');
@@ -625,6 +706,7 @@ const Chunks: React.FC<ChunksProps> = ({
     }
     // A page change fetches by itself; otherwise refresh this page.
     if (!closeChunk(Math.max(0, totalChunks - 1))) fetchChunks();
+    onChunksChanged?.();
   };
 
   const confirmDeleteChunk = (chunk: ChunkType) => {
@@ -858,10 +940,19 @@ const Chunks: React.FC<ChunksProps> = ({
                     {chunkPreviewText(chunk.text)}
                   </p>
                   <CardFooter className="flex-wrap">
-                    {t('settings.sources.chunkTileMeta', {
-                      n: position,
-                      tokens: formatChunkTokens(chunk.metadata),
-                    })}
+                    <MetaLine>
+                      {t('settings.sources.chunkTileMeta', {
+                        n: position,
+                        tokens: formatChunkTokens(chunk.metadata),
+                      })}
+                      {chunk.metadata?.chunk_origin === 'manual' ? (
+                        <AddedByHandMeta
+                          chunk={chunk}
+                          inGroup={manual === 'unattached'}
+                          sourceName={documentName}
+                        />
+                      ) : null}
+                    </MetaLine>
                     <InjectionBadge injection={chunk.injection} />
                   </CardFooter>
                 </button>
@@ -876,17 +967,29 @@ const Chunks: React.FC<ChunksProps> = ({
   const renderOpenChunk = (chunk: ChunkType) => (
     <ReaderPanel
       meta={
-        <span>
-          {positionLost
-            ? t('settings.sources.chunkPositionUnplaced', {
-                tokens: formatChunkTokens(chunk.metadata),
-              })
-            : t('settings.sources.chunkPosition', {
-                n: openPosition,
-                total: totalChunks,
-                tokens: formatChunkTokens(chunk.metadata),
-              })}
-        </span>
+        <>
+          <span>
+            {positionLost
+              ? t('settings.sources.chunkPositionUnplaced', {
+                  tokens: formatChunkTokens(chunk.metadata),
+                })
+              : t('settings.sources.chunkPosition', {
+                  n: openPosition,
+                  total: totalChunks,
+                  tokens: formatChunkTokens(chunk.metadata),
+                })}
+          </span>
+          {chunkLocation(chunk.metadata, t) ? (
+            <span className="wrap-break-word" data-testid="chunk-location">
+              {chunkLocation(chunk.metadata, t)}
+            </span>
+          ) : null}
+          {chunk.metadata?.chunk_origin === 'manual' ? (
+            <Badge variant="neutral" className="mt-1">
+              {t('settings.sources.addedByHand')}
+            </Badge>
+          ) : null}
+        </>
       }
       actions={
         <>
@@ -978,6 +1081,14 @@ const Chunks: React.FC<ChunksProps> = ({
           onUndo={() => reviewInjection(chunk, 'clear')}
         />
       ) : null}
+      <ChunkDetails
+        metadata={chunk.metadata}
+        open={detailsOpen}
+        onOpenChange={setDetailsOpen}
+        // In Added by hand every chunk's file is gone: it is named, not opened.
+        onOpenDocument={manual === 'unattached' ? undefined : onOpenDocument}
+        sourceName={documentName}
+      />
       <SourceMarkdown content={chunk.text || ''} />
     </ReaderPanel>
   );
@@ -1027,12 +1138,20 @@ const Chunks: React.FC<ChunksProps> = ({
                   tokens: formatChunkTokens(openChunk.metadata),
                   interpolation: { escapeValue: false },
                 })
-              : t('settings.sources.editChunkDescription', {
-                  file: fileLabel,
-                  n: openPosition,
-                  tokens: formatChunkTokens(openChunk.metadata),
-                  interpolation: { escapeValue: false },
-                })
+              : chunkLocation(openChunk.metadata, t)
+                ? t('settings.sources.editChunkDescriptionLoc', {
+                    file: fileLabel,
+                    n: openPosition,
+                    location: chunkLocation(openChunk.metadata, t),
+                    tokens: formatChunkTokens(openChunk.metadata),
+                    interpolation: { escapeValue: false },
+                  })
+                : t('settings.sources.editChunkDescription', {
+                    file: fileLabel,
+                    n: openPosition,
+                    tokens: formatChunkTokens(openChunk.metadata),
+                    interpolation: { escapeValue: false },
+                  })
         }
         value={draft}
         onChange={setDraft}

@@ -2,6 +2,8 @@ import logging
 from typing import Any, Dict, Optional
 
 from docsgpt.retriever.base import quote_source_name
+from docsgpt.retriever.graph_relations import GRAPH_RELATIONS_KEY, format_graph_relations
+from docsgpt.retriever.labels import prompt_fields
 from docsgpt.templates.namespaces import NamespaceManager
 
 from docsgpt.templates.template_engine import TemplateEngine, TemplateRenderError
@@ -67,30 +69,33 @@ def format_docs_for_prompt(docs: Optional[list]) -> Optional[str]:
 
     Each chunk is wrapped in a ``<document index="n">`` block with a
     ``<knowledge>`` subtag naming the source it belongs to (so a question
-    that names a source can be matched to its chunks), a ``<source>`` subtag
-    (when a filename/title is known) so the model can tell chunks apart and
-    cite them by name, and a ``<url>`` subtag when the chunk's file has a
-    link in the service it was synced from. All three are text someone else
-    chose (a source name, an uploaded filename, a chunk title editable through
-    the chunk API, a page address), so each is quoted (``quote_source_name``)
-    and cannot close a tag.
+    that names a source can be matched to its chunks), then the fixed
+    allowlist of what is known about its document (D27, ``prompt_fields``):
+    ``<source>`` (its title, else its file name, so the model can tell chunks
+    apart and cite them by name), ``<url>`` while its source shows links,
+    ``<date>`` (origin date), ``<author>`` and ``<location>`` (page, section
+    or time range). Nothing else of a chunk's metadata reaches the model. All
+    of it is text someone else chose (a source name, an uploaded filename, a
+    page's ``<meta>``, a chunk title editable through the chunk API), so each
+    is quoted (``quote_source_name``) and cannot close a tag; the title,
+    author and location are also scored by the retrieval guardrail first (``_screen_docs``).
+    A chunk GraphRAG returned adds a ``<relations>`` subtag with the graph
+    relationships it supports, quoted the same way (``format_graph_relations``).
     """
     if not docs:
         return None
     parts = []
     for i, doc in enumerate(docs, start=1):
-        source = doc.get("filename") or doc.get("title") or doc.get("source")
         lines = [f'<document index="{i}">']
         knowledge = quote_source_name(doc.get("source_name"))
         if knowledge:
             lines.append(f"<knowledge>{knowledge}</knowledge>")
-        source = quote_source_name(source)
-        if source:
-            lines.append(f"<source>{source}</source>")
-        url = quote_source_name(doc.get("url"))
-        if url:
-            lines.append(f"<url>{url}</url>")
+        for name, value in prompt_fields(doc):
+            lines.append(f"<{name}>{quote_source_name(value)}</{name}>")
         lines.append(f"<content>\n{doc.get('text', '')}\n</content>")
+        relations = format_graph_relations(doc.get(GRAPH_RELATIONS_KEY))
+        if relations:
+            lines.append(f"<relations>\n{relations}\n</relations>")
         lines.append("</document>")
         parts.append("\n".join(lines))
     return "\n\n".join(parts)

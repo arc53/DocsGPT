@@ -269,13 +269,22 @@ def gen_cache(func):
                 if cached_response:
                     decoded = cached_response.decode("utf-8")
                     if not _is_stream_payload(decoded):
+                        # The provider isn't called, so nothing else clears how
+                        # the previous call on this instance finished.
+                        try:
+                            self._last_finish_reason = None
+                        except AttributeError:
+                            pass
                         record_cached_gen(self, model, decoded)
                         return decoded
             except Exception as e:
                 logger.error(f"Error getting cached response: {e}", exc_info=True)
 
         result = func(self, model, messages, stream, tools, *args, **kwargs)
-        if redis_client and isinstance(result, str):
+        # A reply cut off at its output limit is not stored: replayed, it would
+        # come back with no sign that it was cut off.
+        cut_off = getattr(self, "_last_finish_reason", None) == "length"
+        if redis_client and isinstance(result, str) and not cut_off:
             try:
                 redis_client.set(cache_key, result, ex=settings.LLM_CACHE_TTL)
             except Exception as e:

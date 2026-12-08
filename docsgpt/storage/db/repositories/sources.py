@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import datetime
 import json
 import uuid
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
 from sqlalchemy import and_, case, Connection, func, or_, select, text
 
+from docsgpt.graphrag.schema import source_lock_key
 from docsgpt.storage.db.base_repository import like_escape, looks_like_uuid, row_to_dict
 from docsgpt.storage.db.models import ingest_chunk_progress_table, sources_table
 from docsgpt.storage.db.source_config import SourceConfig
@@ -42,6 +44,13 @@ _SORT_ALIASES = {"last_synced_at": "date"}
 _OPERATIONAL_COLUMNS = {"date", "metadata", "sync_manifest", "remote_files"}
 # Sort columns that may be NULL (not counted yet): those rows come last either way.
 _NULLABLE_SORT_COLUMNS = {"tokens"}
+
+# A pass's mark (``metadata[:key]``) that has used up its visits at ``:version`` (``begin_stamp_visit``).
+_ATTEMPTS_USED_SQL = (
+    "COALESCE(metadata -> :key ->> 'attempts_version' = :version AND CASE "
+    "WHEN jsonb_typeof(metadata -> :key -> 'attempts') = 'number' "
+    "THEN (metadata -> :key ->> 'attempts')::numeric >= :max_attempts ELSE false END, false)"
+)
 
 
 def _coerce_uuid_ids(extra_ids: Optional[list]) -> list:
@@ -570,6 +579,21 @@ class SourcesRepository:
             text("SELECT remote_files FROM sources WHERE id = CAST(:id AS uuid)"), {"id": str(source_id)},
         ).scalar()
 
+    def get_remote_files_kind(self, source_id: str) -> Optional[str]:
+        """The ``kind`` of a source's sync manifest, read without the manifest itself.
+
+        Args:
+            source_id: The source's uuid.
+
+        Returns:
+            The manifest's ``kind``, or ``None`` (no manifest, none named, or no such source).
+        """
+        if not looks_like_uuid(str(source_id)):
+            return None
+        return self._conn.execute(
+            text("SELECT remote_files ->> 'kind' FROM sources WHERE id = CAST(:id AS uuid)"), {"id": str(source_id)},
+        ).scalar()
+
     def get_directory_structure(self, source_id: str) -> Optional[dict]:
         """One source's ``directory_structure``, with no access check: the caller has already made one.
 
@@ -784,6 +808,251 @@ class SourcesRepository:
         )
         return result.rowcount > 0
 
+    def add_manual_chunk_entry(self, source_id: str, user_id: str, entry: dict[str, Any]) -> bool:
+        """Append one chunk added by hand to ``metadata.manual_chunks``, in one statement.
+
+        The list starts with this entry when the source has none. A plain
+        ``true`` (a source marked before the list was kept) stays as it is:
+        it does not say which chunks there are, and the file tree replaces it
+        with the list from one reading of the index.
+
+        Args:
+            source_id: The source's UUID.
+            user_id: The owner's id; the row is scoped to it.
+            entry: What the file tree needs of the chunk (``chunks.manual_chunk_entry``).
+
+        Returns:
+            bool: Whether a row was updated.
+        """
+        result = self._conn.execute(
+            text(
+                "UPDATE sources SET metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{manual_chunks}', "
+                "CASE WHEN jsonb_typeof(metadata->'manual_chunks') = 'array' "
+                "THEN (metadata->'manual_chunks') || jsonb_build_array(CAST(:entry AS jsonb)) "
+                "WHEN metadata->'manual_chunks' = 'true'::jsonb THEN 'true'::jsonb "
+                "ELSE jsonb_build_array(CAST(:entry AS jsonb)) END) "
+                "WHERE id = CAST(:sid AS uuid) AND user_id = :uid"
+            ),
+            {"entry": json.dumps(entry), "sid": str(source_id), "uid": user_id},
+        )
+        return result.rowcount > 0
+
+    def request_documents_repair(self, source_id: str) -> bool:
+        """Mark a source's document catalog as out of step with its index, for the stamp pass to repair.
+
+        Set when a catalog write failed after the chunks it follows were
+        stored: ``metadata.documents_stamped`` becomes ``{"done": false,
+        "repair": true}``, with no visit time, so the pass visits the source
+        first; a document filter reads chunk metadata, not the catalog, until
+        the pass (or a write of the whole catalog) ends it. Not scoped to an
+        owner: the writers that fail act for none.
+
+        Args:
+            source_id: The source's UUID.
+
+        Returns:
+            bool: Whether a row was marked.
+        """
+        if not looks_like_uuid(str(source_id)):
+            return False
+        result = self._conn.execute(
+            text(
+                "UPDATE sources SET metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), "
+                "'{documents_stamped}', CAST(:value AS jsonb)) WHERE id = CAST(:sid AS uuid)"
+            ),
+            {"sid": str(source_id), "value": json.dumps({"done": False, "repair": True})},
+        )
+        return result.rowcount > 0
+
+    def mark_documents_writing(self, source_id: str) -> bool:
+        """Mark a source whose chunks a job is about to change: its catalog may lag them until the job ends.
+
+        Sets ``metadata.documents_stamped.writing``, keeping the rest of the
+        mark. While it is set a document filter reads chunk metadata, not the
+        catalog; a job that ends cleanly clears it
+        (:meth:`clear_documents_writing`), and one that fails leaves it for
+        the stamp pass, which repairs the rows from the chunks as it would a
+        :meth:`request_documents_repair`. A mark already set may be one a
+        failed job left, which the next job's clean end would clear with its
+        own, so it becomes a repair request too. Not scoped to an owner: the
+        jobs act for none.
+
+        Args:
+            source_id: The source's UUID.
+
+        Returns:
+            bool: Whether a row was marked.
+        """
+        if not looks_like_uuid(str(source_id)):
+            return False
+        result = self._conn.execute(
+            text(
+                "UPDATE sources SET metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{documents_stamped}', "
+                "CASE WHEN jsonb_typeof(metadata -> 'documents_stamped') = 'object' "
+                "THEN metadata -> 'documents_stamped' ELSE '{}'::jsonb END || CASE "
+                "WHEN metadata -> 'documents_stamped' ->> 'writing' = 'true' "
+                "THEN '{\"done\": false, \"repair\": true, \"writing\": true}'::jsonb "
+                "ELSE '{\"writing\": true}'::jsonb END) "
+                "WHERE id = CAST(:sid AS uuid)"
+            ),
+            {"sid": str(source_id)},
+        )
+        return result.rowcount > 0
+
+    def clear_documents_writing(self, source_id: str) -> bool:
+        """End a :meth:`mark_documents_writing`, once the job that set it ended cleanly.
+
+        A mark left with nothing else in it goes with it.
+
+        Args:
+            source_id: The source's UUID.
+
+        Returns:
+            bool: Whether a mark was cleared.
+        """
+        if not looks_like_uuid(str(source_id)):
+            return False
+        result = self._conn.execute(
+            text(
+                "UPDATE sources SET metadata = CASE "
+                "WHEN (metadata -> 'documents_stamped') - 'writing' = '{}'::jsonb THEN metadata - 'documents_stamped' "
+                "ELSE metadata #- '{documents_stamped,writing}' END "
+                "WHERE id = CAST(:sid AS uuid) AND metadata -> 'documents_stamped' ->> 'writing' = 'true'"
+            ),
+            {"sid": str(source_id)},
+        )
+        return result.rowcount > 0
+
+    def list_documents_repairs(
+        self, limit: int, version: Optional[int] = None, max_attempts: Optional[int] = None,
+    ) -> list[str]:
+        """Ids of the sources whose catalog waits for a repair, the ones not visited the longest first.
+
+        Marked by :meth:`request_documents_repair`, or left marked by a job
+        that failed while it changed the chunks (:meth:`mark_documents_writing`).
+        Ordered as :meth:`list_to_stamp` orders them: never visited first,
+        then by the last visit's time, so one whose repair keeps failing
+        never holds the others up. Not scoped to an owner: the pass acts for
+        none.
+
+        Args:
+            limit: At most this many.
+            version: The pass's current version, which ``max_attempts`` counts at.
+            max_attempts: Leave out a source whose visits at ``version`` began
+                this many times and never reported (:meth:`begin_stamp_visit`).
+
+        Returns:
+            Source ids, as strings.
+        """
+        capped = max_attempts is not None and version is not None
+        rows = self._conn.execute(
+            text(
+                "SELECT id FROM sources WHERE jsonb_typeof(metadata) = 'object' "
+                "AND (metadata -> 'documents_stamped' ->> 'repair' = 'true' "
+                "OR metadata -> 'documents_stamped' ->> 'writing' = 'true') "
+                + (f"AND NOT {_ATTEMPTS_USED_SQL} " if capped else "")
+                + "ORDER BY metadata -> 'documents_stamped' ->> 'at' NULLS FIRST, created_at, id LIMIT :limit"
+            ),
+            {
+                "limit": int(limit),
+                **(
+                    {"key": "documents_stamped", "version": str(version), "max_attempts": max_attempts}
+                    if capped else {}
+                ),
+            },
+        )
+        return [str(row[0]) for row in rows]
+
+    def begin_stamp_visit(self, source_id: str, version: int) -> bool:
+        """Record that the stamp pass starts a visit, before it reads the chunks.
+
+        Merges ``at`` (now), ``attempts`` (one more at ``version``, one at
+        another) and ``attempts_version`` into ``metadata.documents_stamped``;
+        ``done``, ``version``, ``legacy``, ``repair`` and ``writing`` stay, so
+        a document filter trusts the catalog no more and no less than before,
+        and a mark finished at an older version still reads unfinished. A
+        visit that reports writes the whole mark again, without the count; a
+        visit killed before it reports (an OOM) leaves the count, so the
+        source goes behind those not visited since, and :meth:`list_to_stamp`
+        leaves it out once the count reaches the pass's cap. Not scoped to an
+        owner: the pass acts for none.
+
+        Args:
+            source_id: The source's UUID.
+            version: The pass's current version.
+
+        Returns:
+            bool: Whether a row was marked.
+        """
+        if not looks_like_uuid(str(source_id)):
+            return False
+        mark = (
+            "CASE WHEN jsonb_typeof(metadata -> 'documents_stamped') = 'object' "
+            "THEN metadata -> 'documents_stamped' ELSE '{}'::jsonb END"
+        )
+        result = self._conn.execute(
+            text(
+                "UPDATE sources SET metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{documents_stamped}', "
+                f"{mark} || jsonb_build_object('at', CAST(:at AS text), 'attempts_version', CAST(:version AS int), "
+                "'attempts', CASE WHEN metadata -> 'documents_stamped' ->> 'attempts_version' = CAST(:version AS text) "
+                "AND jsonb_typeof(metadata -> 'documents_stamped' -> 'attempts') = 'number' "
+                "THEN (metadata -> 'documents_stamped' ->> 'attempts')::numeric + 1 ELSE 1 END)) "
+                "WHERE id = CAST(:sid AS uuid)"
+            ),
+            {
+                "sid": str(source_id), "version": int(version),
+                "at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            },
+        )
+        return result.rowcount > 0
+
+    def list_to_stamp(
+        self, key: str, version: int, limit: int, skip_types: Sequence[str] = (), max_attempts: Optional[int] = None,
+    ) -> list[str]:
+        """Ids of the sources a pass versioned in ``metadata[key]`` has not finished at ``version``.
+
+        ``metadata[key]`` is ``{"version", "done", "at"}``. A source whose
+        rows wait for a repair comes first: marked by
+        :meth:`request_documents_repair`, or still marked ``writing``
+        (:meth:`mark_documents_writing`) by a job that failed, which lists it
+        even when the pass finished it. Its document filters read chunk
+        metadata until then. Then sources never visited, then those whose
+        last try failed, longest ago first, so one that keeps failing never
+        holds the others up. A visit records its start
+        (:meth:`begin_stamp_visit`), so one killed before it reports goes
+        behind them too, and with ``max_attempts`` a source whose visits keep
+        never reporting is left out. Not scoped to an owner: the pass acts
+        for none.
+
+        Args:
+            key: The pass's ``metadata`` key.
+            version: The pass's current version.
+            limit: At most this many.
+            skip_types: Source types the pass leaves alone.
+            max_attempts: Leave out a source whose visits at ``version`` began
+                this many times and never reported; ``None`` lists it.
+
+        Returns:
+            Source ids, as strings.
+        """
+        rows = self._conn.execute(
+            text(
+                "SELECT id FROM sources "
+                "WHERE COALESCE(type, '') <> ALL(CAST(:skip AS text[])) AND jsonb_typeof(metadata) = 'object' "
+                "AND (NOT COALESCE(metadata -> :key ->> 'version' = :version AND metadata -> :key ->> 'done' = 'true', false) "
+                "OR metadata -> :key ->> 'writing' = 'true') "
+                + (f"AND NOT {_ATTEMPTS_USED_SQL} " if max_attempts is not None else "")
+                + "ORDER BY COALESCE(metadata -> :key ->> 'writing' = 'true' "
+                "OR metadata -> :key ->> 'repair' = 'true', false) DESC, "
+                "metadata -> :key ->> 'at' NULLS FIRST, created_at, id LIMIT :limit"
+            ),
+            {
+                "skip": list(skip_types), "key": key, "version": str(version), "limit": int(limit),
+                **({"max_attempts": max_attempts} if max_attempts is not None else {}),
+            },
+        )
+        return [str(row[0]) for row in rows]
+
     def move_sync_slot(self, source_id: str, slot: Optional[str], previous: Optional[str]) -> bool:
         """Set ``metadata.sync_scheduled_at`` to ``slot`` only while it still is ``previous``.
 
@@ -920,6 +1189,25 @@ class SourcesRepository:
         return result.rowcount > 0
 
     def delete(self, source_id: str, user_id: str) -> bool:
+        """Delete a source row; where the graph shares this database, its graph goes with it.
+
+        The graph's per-source advisory lock is taken first and held to the
+        commit: a graph write locks graph rows before the key check that
+        reaches this row, and the cascade locks this row before the graph
+        rows, so without it the two deadlock. It waits for at most the one
+        graph write in flight, and meets nothing where the graph lives in
+        another database.
+
+        Args:
+            source_id: The source.
+            user_id: Its owner.
+
+        Returns:
+            bool: Whether a row was deleted.
+        """
+        self._conn.execute(
+            text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": source_lock_key(source_id)}
+        )
         result = self._conn.execute(
             text("DELETE FROM sources WHERE id = CAST(:id AS uuid) AND user_id = :user_id"),
             {"id": source_id, "user_id": user_id},

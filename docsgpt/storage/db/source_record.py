@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 import logging
 import math
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from docsgpt.core.settings import settings
 from docsgpt.storage.db.source_config import SourceConfig
 from docsgpt.vectorstore.model_registry import DEFAULT_LEGACY, resolve
 
@@ -156,7 +157,8 @@ def record_fields(row: dict) -> dict:
         sync or reingest), with ``date``, its old name, kept one release for
         widget and extension callers. None of them is a document's date.
         ``description`` is the owner's note (or None). ``model`` is the one that built the index (``source_model``), not
-        the current setting.
+        the current setting; ``model_current`` says whether that is the current ``EMBEDDINGS_NAME`` (an older
+        model's index can't take chunk edits until a re-ingest), so callers never need the setting itself.
     """
     return {
         "description": row.get("description"),
@@ -165,6 +167,7 @@ def record_fields(row: dict) -> dict:
         "last_synced_at": row.get("date"),
         "date": row.get("date"),
         "model": source_model(row),
+        "model_current": same_model(source_model(row), settings.EMBEDDINGS_NAME),
         # Whether its files form a tree, spelled as the frontend reads it.
         "isNested": bool(row.get("directory_structure")),
         "tokens": coerce_count(row.get("tokens")),
@@ -209,7 +212,12 @@ class SourceOperationalState(BaseModel):
     ``injection_review`` (``{allowed: [sha256, ...]}``, the owner's
     prompt-injection allowlist) and ``agents_move_pending`` (on a wiki
     copy: ``{from, actor}``, the agents of the source it was copied from
-    move to it once every page embedded).
+    move to it once every page embedded) and ``documents_stamped`` (the
+    stamp pass's last visit: ``{version, done, at}``, ``worker.stamp_source_documents``) and
+    ``manual_chunks`` (set while the source holds chunks added by hand, D23: one entry per chunk,
+    the fields the file tree reads to find the ones whose document is gone, ``chunks.manual_chunk_entry``;
+    the chunk routes keep it and drop it with the last one. A plain ``true`` is a source marked before
+    the entries were kept: the tree reads the index once and writes them).
 
     Unknown keys stay readable (an older row, or a key a newer writer
     added), and a row whose known keys don't fit their types is still read
@@ -230,6 +238,8 @@ class SourceOperationalState(BaseModel):
     rechunk_pending: Optional[bool] = None
     injection_review: Optional[Dict[str, Any]] = None
     agents_move_pending: Optional[Dict[str, Any]] = None
+    documents_stamped: Optional[Dict[str, Any]] = None
+    manual_chunks: Optional[Union[List[Dict[str, Any]], bool]] = None
 
     @classmethod
     def parse(cls, raw: Any) -> "SourceOperationalState":
