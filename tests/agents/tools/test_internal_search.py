@@ -723,7 +723,8 @@ class TestListFilesSchema:
         tool = InternalSearchTool({"source": {}, "has_directory_structure": True})
         from_tool = next(a for a in tool.get_actions_metadata() if a["name"] == "list_files")
         from_entry = next(a for a in build_internal_tool_entry(True)["actions"] if a["name"] == "list_files")
-        assert from_entry.pop("active") is True
+        active = from_entry.pop("active")
+        assert active is True
         assert from_entry == from_tool
         properties = from_tool["parameters"]["properties"]
         assert list(properties) == ["path", "name_contains", "offset"]
