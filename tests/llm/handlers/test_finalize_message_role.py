@@ -44,10 +44,10 @@ class _ScriptHandler(LLMHandler):
         yield from response
 
 
-def _tool_call_response() -> LLMResponse:
+def _tool_call_response(arguments=None) -> LLMResponse:
     return LLMResponse(
         content="",
-        tool_calls=[ToolCall(id="c1", name="dummy_tool", arguments={}, index=None)],
+        tool_calls=[ToolCall(id="c1", name="dummy_tool", arguments=arguments or {}, index=None)],
         finish_reason="tool_calls",
         raw_response=None,
     )
@@ -175,10 +175,11 @@ class TestFinalizeMessageRole:
 
     def test_non_streaming_cap_injects_user_turn(self):
         """Site: handle_non_streaming cap path — 25 tool rounds then the
-        forced tool-less finalize call."""
+        forced tool-less finalize call. Each round's arguments differ, so
+        the cap ends the loop, not loop detection."""
         llm = _FakeLLM(
             gen_responses=(
-                [_tool_call_response()] * (MAX_TOOL_ITERATIONS - 1)
+                [_tool_call_response({"q": i}) for i in range(1, MAX_TOOL_ITERATIONS)]
                 + [
                     LLMResponse(
                         content="capped answer",
