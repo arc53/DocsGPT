@@ -14,6 +14,7 @@ import { formatBytes } from '../../utils/stringUtils';
 import { Alert, AlertDescription, AlertTitle } from '../ui/alert';
 import { Button } from '../ui/button';
 import { DescriptionItem, DescriptionList } from '../ui/description-list';
+import { EmptyState } from '../ui/empty-state';
 import { IconButton } from '../ui/icon-button';
 import { LoadingState } from '../ui/loading-state';
 import { SectionHeader } from '../ui/section-header';
@@ -82,7 +83,7 @@ function Section({ title, rows }: { title: string; rows: ReactNode[] }) {
  * its catalog row. Read-only, so it has no footer. Rows with no value are
  * left out and so is an empty section; a document indexed before the
  * catalog existed says so in one line and shows what the tree knows, as
- * does one whose details could not be looked up just now.
+ * does one whose details could not be looked up just now, with a Retry.
  */
 export default function DocumentDetailsPanel({
   open,
@@ -100,6 +101,8 @@ export default function DocumentDetailsPanel({
   const { t } = useTranslation();
   const token = useSelector(selectToken);
   const [loaded, setLoaded] = useState<Loaded>({ status: 'loading' });
+  // Bumped by Retry to run the lookup again.
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     if (!open || !path) return;
@@ -126,7 +129,7 @@ export default function DocumentDetailsPanel({
     return () => {
       live = false;
     };
-  }, [open, sourceId, path, docId, token]);
+  }, [open, sourceId, path, docId, token, attempt]);
 
   const ready = loaded.status === 'ready' ? loaded : null;
   const doc = ready?.document ?? null;
@@ -224,13 +227,23 @@ export default function DocumentDetailsPanel({
     return (
       <>
         {failureAlert}
-        {loaded.status === 'failed' ? (
-          <Alert variant="destructive">
-            <AlertDescription>{t(`${label}.loadError`)}</AlertDescription>
-          </Alert>
+        {loaded.status === 'failed' || ready?.unavailable ? (
+          // A lookup that failed, here or on the server, can work on a retry;
+          // what the tree knows stays below it.
+          <EmptyState
+            size="sm"
+            tone="destructive"
+            illustration="none"
+            title={t(
+              ready?.unavailable
+                ? `${label}.unavailable`
+                : `${label}.loadError`,
+            )}
+            onRetry={() => setAttempt((n) => n + 1)}
+          />
         ) : !doc ? (
           <p className="text-muted-foreground text-sm">
-            {t(ready?.unavailable ? `${label}.unavailable` : `${label}.legacy`)}
+            {t(`${label}.legacy`)}
           </p>
         ) : ready?.shared_path ? (
           <p className="text-muted-foreground text-sm">
