@@ -307,6 +307,20 @@ class TestCatalogRepair:
         mark = _mark(pg_conn, source_id)
         assert (mark["done"], mark["legacy"], "repair" in mark) == (True, 0, False)
 
+    def test_the_repair_writes_the_hash_of_the_content_the_chunks_hold(self, faiss_store, pg_conn, patch_worker_db):
+        """A file uploaded again whose catalog write failed: its row takes the new file's hash from the tree."""
+        source_id = _upload_source(pg_conn)
+        faiss_store(source_id, UPLOAD_CHUNKS)
+        worker.stamp_source_documents(source_id)
+        catalog = SourceDocumentsRepository(pg_conn)
+        catalog.upsert(source_id, [DocumentRecord("Справка/guide.md", path="Справка/guide.md", content_hash="sha-old")])
+        SourcesRepository(pg_conn).request_documents_repair(source_id)
+
+        report = worker.stamp_source_documents(source_id)
+
+        assert report["status"] == "stamped", report
+        assert _rows(pg_conn, source_id)["Справка/guide.md"]["content_hash"] == "sha-guide"
+
     def test_a_repair_that_fails_stays_pending(self, faiss_store, pg_conn, patch_worker_db, monkeypatch):
         source_id = _upload_source(pg_conn)
         faiss_store(source_id, UPLOAD_CHUNKS)

@@ -12535,9 +12535,9 @@ def _repair_catalog(catalog: SourceDocumentsRepository, source_id: str, plan: An
     """Rebuild a source's rows from its chunks after a catalog write failed (``request_catalog_repair``).
 
     Each document whose chunks carry identity gets where it is, what it is
-    called and its listed facts from them (``relocate``: its hash, fetch
-    times and the facts the chunks leave out stay); a row whose document no
-    chunk names goes.
+    called, its listed facts and the content hash its plan knows from them
+    (``relocate``: fetch times and the facts the chunks leave out stay); a
+    row whose document no chunk names goes.
 
     Returns:
         How many rows were written or removed.
@@ -12548,7 +12548,7 @@ def _repair_catalog(catalog: SourceDocumentsRepository, source_id: str, plan: An
         if isinstance(metadata, dict) and isinstance(metadata.get("doc_key"), str):
             # A chunk added by hand to a document keeps that document's row.
             keep.add(metadata["doc_key"])
-    return catalog.relocate(source_id, plan.records) + catalog.prune(source_id, keep)
+    return catalog.relocate(source_id, plan.records, refresh_hash=True) + catalog.prune(source_id, keep)
 
 
 def _stamp_source(row: Dict[str, Any], remote_files: Any, dry_run: bool) -> Dict[str, Any]:

@@ -107,6 +107,13 @@ ON CONFLICT (id) DO UPDATE SET
     {", ".join(f"{name} = COALESCE(EXCLUDED.{name}, source_documents.{name})" for name in _LISTED_FACT_COLUMNS)}
 """
 
+# The stamp pass's catalog repair: the rows follow chunks a job stored and
+# whose catalog write failed, so the hash its plan read beside them (an
+# upload's tree hash, a manifest's) is the content indexed now.
+_RELOCATE_REFRESH_HASH_SQL = (
+    _RELOCATE_SQL.rstrip() + ",\n    content_hash = COALESCE(EXCLUDED.content_hash, source_documents.content_hash)\n"
+)
+
 # D1: each failing document's count of failed syncs in a row, found by its
 # path (a remote row's ``path`` is its file's tree path); every other row of
 # the source that still shows failures is cleared.
@@ -241,7 +248,7 @@ class SourceDocumentsRepository:
         sql, params = upsert_statement(source_id, records)
         return self._conn.exec_driver_sql(sql, params).rowcount
 
-    def relocate(self, source_id: Any, records: Sequence[DocumentRecord]) -> int:
+    def relocate(self, source_id: Any, records: Sequence[DocumentRecord], *, refresh_hash: bool = False) -> int:
         """Write where documents now are and what they are called, after their chunks' metadata was rewritten.
 
         For a file that moved, was renamed or got a new link upstream without
@@ -256,6 +263,9 @@ class SourceDocumentsRepository:
         Args:
             source_id: The source.
             records: The documents' rows; a key given twice is written once, the last one.
+            refresh_hash: Write the hash a record names too (the catalog
+                repair, whose rows follow chunks stored after the row's hash
+                was written).
 
         Returns:
             How many rows were written: none when the source is gone.
@@ -263,7 +273,8 @@ class SourceDocumentsRepository:
         if not records:
             return 0
         params = {"source_id": str(uuid.UUID(str(source_id))), "rows": _rows_json(source_id, records)}
-        return self._conn.exec_driver_sql(_RELOCATE_SQL, params).rowcount
+        sql = _RELOCATE_REFRESH_HASH_SQL if refresh_hash else _RELOCATE_SQL
+        return self._conn.exec_driver_sql(sql, params).rowcount
 
     def touch_indexed_at(self, source_id: Any, doc_id: Any) -> int:
         """Set a document's ``indexed_at`` to now: its text in the index was changed by hand (the chunk API).
