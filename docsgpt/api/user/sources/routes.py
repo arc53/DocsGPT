@@ -1499,7 +1499,8 @@ class ReingestSource(Resource):
                 "still there; the answer then carries manual_chunks_error instead. When the store deletes only some, "
                 "the answer carries both: how many went, and manual_chunks_error for the ones left. With an "
                 "Idempotency-Key that can't be looked up, 503 idempotency_unavailable: nothing is removed or "
-                "queued, and a retry with the same key is safe.",
+                "queued, and a retry with the same key is safe. One that can't be claimed once the chunks are "
+                "gone answers the same 503 with manual_chunks_removed (or manual_chunks_error): nothing is queued.",
             ),
         },
     )
@@ -1589,7 +1590,9 @@ class ReingestSource(Resource):
             # it for the whole run, and a repeat sent meanwhile is answered
             # with the first request's task, not refused as busy. The task is
             # queued after the lock is released. A key that can't be read
-            # answers 503 and removes nothing: a retry looks it up again.
+            # answers 503 and removes nothing: a retry looks it up again. One
+            # that can't be claimed once the chunks are gone answers 503 too,
+            # with how many went, and queues nothing.
             try:
                 queued = _queued_reingest(idempotency_key) if claim else None
             except _KeyUnreadable:
@@ -1612,7 +1615,19 @@ class ReingestSource(Resource):
                             )
                             manual_error = _MANUAL_NOT_REMOVED
                         if claim:
-                            claimed_task_id, cached = _claim_task_or_get_cached(idempotency_key, task_name)
+                            try:
+                                claimed_task_id, cached = _claim_task_or_get_cached(idempotency_key, task_name)
+                            except Exception as err:
+                                # The chunks are gone and nothing is queued: the answer says how many went, and a
+                                # retry with the same key queues the reingest.
+                                current_app.logger.error(
+                                    f"Could not claim the reingest of source {source_id}: {err}", exc_info=True,
+                                )
+                                return error_response(
+                                    _KEY_UNREADABLE, 503, code="idempotency_unavailable",
+                                    **({"manual_chunks_removed": removed_manual} if removed_manual is not None else {}),
+                                    **({"manual_chunks_error": manual_error} if manual_error else {}),
+                                )
             except SourceBusy:
                 return error_response(SOURCE_BUSY, 409, code="source_busy")
             except _KeyUnreadable:

@@ -1909,6 +1909,41 @@ class TestReingestRemovesHandAddedChunks:
         ) is None
 
     @pytest.mark.parametrize("kind", ["files", "website"])
+    def test_a_key_that_cannot_be_claimed_once_the_chunks_are_gone_says_so_and_queues_nothing(
+        self, app, pg_conn, kind,
+    ):
+        """The claim fails after the removal: the 503 reports the chunks removed, nothing is queued."""
+        from docsgpt.storage.db.repositories.idempotency import IdempotencyRepository
+
+        user = f"u-reingest-drop-unclaimed-{kind}"
+        src = self._site_or_files(pg_conn, user, kind)
+        store = _ManualStore([_manual("m1"), _manual("m2"), {"doc_id": "f1", "text": "fetched",
+                                                             "metadata": {"source": "a.md"}}])
+        entered, held = [], []
+
+        @contextmanager
+        def _lock(source_id, **_kwargs):
+            entered.append(source_id)
+            held.append(source_id)
+            try:
+                yield
+            finally:
+                held.pop()
+
+        with patch("docsgpt.api.user.sources.routes.edit_lock", _lock), patch(
+            "docsgpt.api.user.sources.chunks.edit_lock", _lock,
+        ), patch.object(IdempotencyRepository, "claim_task", side_effect=RuntimeError("connection reset")):
+            response, mocks = self._run(app, pg_conn, user, src, store, body={"remove_manual": True},
+                                        headers={"Idempotency-Key": "drop-unclaimed"})
+
+        assert (response.status_code, response.json["code"]) == (503, "idempotency_unavailable")
+        assert response.json["manual_chunks_removed"] == 2
+        assert "manual_chunks_error" not in response.json
+        assert set(store.chunks) == {"f1"}
+        assert mocks["task_ids"] == [] and not mocks["reingest"].called and not mocks["sync"].called
+        assert entered == [str(src["id"])] and held == []
+
+    @pytest.mark.parametrize("kind", ["files", "website"])
     def test_a_busy_source_leaves_the_key_unclaimed_and_the_chunks_in_place(self, app, pg_conn, kind):
         from docsgpt.api.user.sources.upload import reingest_idempotency_key
         from docsgpt.storage.db.repositories.idempotency import IdempotencyRepository
