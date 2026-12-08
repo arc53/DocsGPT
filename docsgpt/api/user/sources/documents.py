@@ -18,7 +18,7 @@ from docsgpt.api.user.utils import error_response
 from docsgpt.parser import incremental
 from docsgpt.parser.document_stamp import UPLOAD_TYPES
 from docsgpt.parser.parse_record import describe_warnings
-from docsgpt.parser.upload_documents import upload_original_paths
+from docsgpt.parser.upload_documents import recorded_original_paths, upload_original_paths
 from docsgpt.storage.db.document_identity import is_manual_chunk, is_stale, upload_key
 from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
 from docsgpt.storage.db.session import db_readonly
@@ -130,11 +130,13 @@ def _upload_row(repo: SourceDocumentsRepository, source: Dict[str, Any], path: s
     """The row of an upload's tree file stored under another name than the one it was uploaded under.
 
     The tree names the stored file, the row the file as sent: the sent path is
-    recovered as the ingest recovers it (``upload_original_paths`` over the
-    tree's files, the source's ``sync_manifest`` and ``file_name_map``) and the
-    row is read by its key. That path is a guess for a file whose sent name
-    another file took since (the ingest keeps the earlier key), so a row whose
-    content hash is not the tree file's is not taken.
+    the one the ingest recorded on the file's entry, else (an entry saved
+    before that record) recovered as the ingest recovers it
+    (``upload_original_paths`` over the tree's files, the source's
+    ``sync_manifest`` and ``file_name_map``), and the row is read by its key.
+    A recovered path is a guess for a file whose sent name another file took
+    since (the ingest keeps the earlier key), so a row whose content hash is
+    not the tree file's is not taken.
 
     Args:
         repo: The catalog.
@@ -151,7 +153,9 @@ def _upload_row(repo: SourceDocumentsRepository, source: Dict[str, Any], path: s
     entry = files.get(path)
     if entry is None:
         return None
-    original = upload_original_paths(files, source.get("sync_manifest"), source.get("file_name_map")).get(path)
+    original = upload_original_paths(
+        files, source.get("sync_manifest"), source.get("file_name_map"), previous=recorded_original_paths(files),
+    ).get(path)
     try:
         row = repo.get_by_key(str(source["id"]), upload_key(original or path))
     except ValueError:

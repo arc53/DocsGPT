@@ -82,7 +82,10 @@ from docsgpt.parser.connector_documents import (
 from docsgpt.parser.schema.base import Document
 from docsgpt.parser.upload_documents import (
     UPLOAD_FACT_KEYS,
+    note_original_paths,
     note_uploads,
+    previous_original_paths,
+    recorded_original_paths,
     stamp_upload_documents,
     upload_content_hashes,
     upload_original_paths,
@@ -571,7 +574,40 @@ def _upload_documents(
     }
     paths = upload_original_paths({*entries, *filter(None, sources)}, sync_manifest, file_name_map)
     stamp_upload_documents(docs, source_id, paths, entries)
+    # Each entry keeps its key, which a later reingest keeps it at.
+    note_original_paths(entries, paths)
     return upload_content_hashes(paths, entries)
+
+
+def _previous_upload_paths(
+    source_id: str, entries: Dict[str, dict], sync_manifest: Any, file_name_map: Any,
+) -> Dict[str, str]:
+    """The original path the last ingest keyed each of an upload source's files by (``previous_original_paths``).
+
+    The catalog's rows are read only when an entry, saved before entries
+    recorded their path, needs them; when that read fails, such an entry
+    gets the path the files give it now.
+
+    Args:
+        source_id: The source.
+        entries: The file entries by stored path, as the last ingest saved them.
+        sync_manifest: The source's ``sync_manifest``.
+        file_name_map: The source's ``file_name_map``.
+
+    Returns:
+        ``{stored path: original relative path}``.
+    """
+    row_hashes: Dict[str, Any] = {}
+    if len(recorded_original_paths(entries)) < len(entries):
+        try:
+            with db_readonly() as conn:
+                row_hashes = {
+                    row["doc_key"]: row.get("content_hash")
+                    for row in SourceDocumentsRepository(conn).list_for_source(source_id)
+                }
+        except Exception as err:  # noqa: BLE001 - the files' paths are guessed as before
+            logging.warning(f"Could not read the catalog of source {source_id} to key its files: {err}")
+    return previous_original_paths(entries, sync_manifest, file_name_map, row_hashes)
 
 
 def _note_attachments(entries: Dict[str, dict], copy_files: Optional[List[dict]], file_path: str) -> None:
@@ -1806,10 +1842,12 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                 # kept from the last run keeps the key it had there, which its chunks hold.
                 original_paths = upload_original_paths(
                     _structure_files(directory_structure), source.get("sync_manifest"), file_name_map,
-                    previous=upload_original_paths(
-                        _structure_files(old_directory_structure), source.get("sync_manifest"), file_name_map,
+                    previous=_previous_upload_paths(
+                        source_id, _structure_files(old_directory_structure), source.get("sync_manifest"),
+                        file_name_map,
                     ),
                 )
+                note_original_paths(_structure_files(directory_structure), original_paths)
 
                 self.update_state(
                     state="PROGRESS",

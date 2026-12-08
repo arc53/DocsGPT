@@ -4,7 +4,10 @@ import pytest
 
 from docsgpt.parser.schema.base import Document
 from docsgpt.parser.upload_documents import (
+    note_original_paths,
     note_uploads,
+    previous_original_paths,
+    recorded_original_paths,
     stamp_upload_documents,
     upload_facts,
     upload_original_paths,
@@ -79,6 +82,33 @@ class TestOriginalPaths:
 
     def test_unreadable_records_are_ignored(self):
         assert upload_original_paths(["a.md"], "not json", ["not", "a", "map"]) == {"a.md": "a.md"}
+
+
+@pytest.mark.unit
+class TestRecordedOriginalPaths:
+    """Each entry records its key, so a file keeps it on every later reingest, not only the next one."""
+
+    NAMES = {"notes.md": "notes.md", "notes-2.md": "notes.md"}
+
+    def test_an_entry_records_its_key_and_gives_it_back(self):
+        entries = {"notes.md": {"type": "text/markdown"}, "notes-2.md": {"type": "text/markdown"}, "x": "folder?"}
+        note_original_paths(entries, upload_original_paths(["notes.md", "notes-2.md"], None, self.NAMES))
+        assert entries["notes-2.md"]["original_path"] == "notes-2.md"
+        assert recorded_original_paths(entries) == {"notes.md": "notes.md", "notes-2.md": "notes-2.md"}
+
+    def test_a_recorded_key_survives_the_tree_losing_the_file_it_lost_its_name_to(self):
+        entries = {"notes-2.md": {"sha256": "b", "original_path": "notes-2.md"}}
+        assert previous_original_paths(entries, None, self.NAMES) == {"notes-2.md": "notes-2.md"}
+
+    def test_an_entry_without_a_record_is_guessed(self):
+        entries = {"notes-2.md": {"sha256": "b"}}
+        assert previous_original_paths(entries, None, self.NAMES) == {"notes-2.md": "notes.md"}
+
+    def test_an_entry_without_a_record_takes_its_stored_path_when_the_catalog_holds_its_content_there(self):
+        entries = {"notes-2.md": {"sha256": "b"}}
+        assert previous_original_paths(entries, None, self.NAMES, {"notes-2.md": "b"}) == {"notes-2.md": "notes-2.md"}
+        # Another file's content at that key: still the guess.
+        assert previous_original_paths(entries, None, self.NAMES, {"notes-2.md": "a"}) == {"notes-2.md": "notes.md"}
 
 
 def _doc(text, **meta):

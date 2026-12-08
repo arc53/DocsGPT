@@ -465,6 +465,55 @@ class TestUploadTracer:
             Expected("notes-2.md", "notes-2.md", "notes-2.md", CHAPTER, stored="notes-2.md"),
         ])
 
+    def test_a_surviving_file_keeps_its_key_on_every_later_reingest(self, pg_conn, upload_world, task_self):
+        """The survivor keeps ``notes-2.md`` after a second reingest too, whose tree no longer holds notes.md."""
+        storage, store = upload_world
+        storage.files[f"{BASE}/notes.md"] = NOTES
+        storage.files[f"{BASE}/notes-2.md"] = CHAPTER
+        file_name_map = {"notes.md": "notes.md", "notes-2.md": "notes.md"}
+        worker.ingest_worker(
+            task_self, "inputs", [".md"], "tracer", BASE, "tracer", OWNER,
+            file_name_map=file_name_map, source_id=SOURCE_ID,
+        )
+        storage.files.pop(f"{BASE}/notes.md")
+        assert worker.reingest_source_worker(task_self, SOURCE_ID, OWNER)["status"] == "completed"
+
+        storage.files[f"{BASE}/b.md"] = NOTES_EDITED
+        assert worker.reingest_source_worker(task_self, SOURCE_ID, OWNER)["status"] == "completed"
+
+        _check_layers(pg_conn, store, SOURCE_ID, [
+            Expected("notes-2.md", "notes-2.md", "notes-2.md", CHAPTER, stored="notes-2.md"),
+            Expected("b.md", "b.md", "b.md", NOTES_EDITED),
+        ])
+
+    def test_a_tree_saved_before_it_recorded_keys_finds_the_survivors_key_in_the_catalog(
+        self, pg_conn, upload_world, task_self,
+    ):
+        storage, store = upload_world
+        storage.files[f"{BASE}/notes.md"] = NOTES
+        storage.files[f"{BASE}/notes-2.md"] = CHAPTER
+        file_name_map = {"notes.md": "notes.md", "notes-2.md": "notes.md"}
+        worker.ingest_worker(
+            task_self, "inputs", [".md"], "tracer", BASE, "tracer", OWNER,
+            file_name_map=file_name_map, source_id=SOURCE_ID,
+        )
+        storage.files.pop(f"{BASE}/notes.md")
+        assert worker.reingest_source_worker(task_self, SOURCE_ID, OWNER)["status"] == "completed"
+        # As a release before the record saved it: no entry names its key.
+        repo = SourcesRepository(pg_conn)
+        tree = repo.get(SOURCE_ID, OWNER)["directory_structure"]
+        tree = {name: {k: v for k, v in entry.items() if k != "original_path"} for name, entry in tree.items()}
+        repo.update(SOURCE_ID, OWNER, {"directory_structure": tree})
+
+        storage.files[f"{BASE}/b.md"] = NOTES_EDITED
+        assert worker.reingest_source_worker(task_self, SOURCE_ID, OWNER)["status"] == "completed"
+
+        _check_layers(pg_conn, store, SOURCE_ID, [
+            Expected("notes-2.md", "notes-2.md", "notes-2.md", CHAPTER, stored="notes-2.md"),
+            Expected("b.md", "b.md", "b.md", NOTES_EDITED),
+        ])
+        assert repo.get(SOURCE_ID, OWNER)["directory_structure"]["notes-2.md"]["original_path"] == "notes-2.md"
+
 
 # ---------------------------------------------------------------------------
 # Remote origins: website pages, GitHub, S3, Reddit, Linear
