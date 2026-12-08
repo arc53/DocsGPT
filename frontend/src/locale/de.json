@@ -5125,6 +5125,7 @@
           "anyDate": "Beliebiges Datum",
           "from": "Von",
           "name": "Name enthält",
+          "noDocumentMatches": "Kein Dokument entspricht dem Filter.",
           "noDocumentNamed": "Kein Dokument enthält „{{name}}“ in Titel, Dateiname oder Pfad.",
           "path": "Pfad beginnt mit",
           "title": "Filter",

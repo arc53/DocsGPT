@@ -442,6 +442,7 @@ export default function TestRetrievalModal({
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const summaryRef = useRef<HTMLDivElement>(null);
+  const saveErrorRef = useRef<HTMLDivElement>(null);
   // Counts openings: the modal stays mounted from one source to the next, so
   // a save that lands after another opening must leave the form alone.
   const opening = useRef(0);
@@ -486,6 +487,12 @@ export default function TestRetrievalModal({
   useEffect(() => {
     if (result) revealElement(summaryRef.current, 'start');
   }, [result]);
+
+  // The save error shows above the settings, out of sight once a run
+  // scrolled down to its result.
+  useEffect(() => {
+    if (saveError) revealElement(saveErrorRef.current, 'nearest');
+  }, [saveError]);
 
   const closeModal = () => setModalState('INACTIVE');
 
@@ -610,12 +617,24 @@ export default function TestRetrievalModal({
   // for an empty result, so say so instead of a bare "no chunks". Read the
   // threshold off the completed run, not the live form — editing the field
   // after a run must not rewrite that run's explanation.
-  // A name no document has explains the empty result before any threshold.
+  // A filter no document matches explains the empty result before any
+  // threshold; the name sentence only when the name was the whole filter.
   const ranThreshold = result?.retrieval?.score_threshold ?? null;
-  const ranName = result?.filter?.name_contains;
+  const ranFilter = result?.filter;
+  const ranName = ranFilter?.name_contains;
+  const nameOnly =
+    !!ranName &&
+    !ranFilter?.path_prefix &&
+    !ranFilter?.date_from &&
+    !ranFilter?.date_to;
   const emptyMessage =
-    ranName && result?.filter?.matched_documents === 0
-      ? tr('filter.noDocumentNamed', { name: ranName })
+    ranFilter?.matched_documents === 0
+      ? nameOnly
+        ? tr('filter.noDocumentNamed', {
+            name: ranName,
+            interpolation: { escapeValue: false },
+          })
+        : tr('filter.noDocumentMatches')
       : ranThreshold
         ? tr('emptyWithThreshold', { threshold: ranThreshold })
         : tr('empty');
@@ -780,7 +799,7 @@ export default function TestRetrievalModal({
         </RetrievalOptions>
 
         {saveError && (
-          <Alert variant="destructive">
+          <Alert variant="destructive" ref={saveErrorRef}>
             <AlertDescription>{saveError}</AlertDescription>
           </Alert>
         )}

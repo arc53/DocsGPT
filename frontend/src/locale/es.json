@@ -5328,6 +5328,7 @@
           "anyDate": "Cualquier fecha",
           "from": "Desde",
           "name": "El nombre contiene",
+          "noDocumentMatches": "Ningún documento coincide con el filtro.",
           "noDocumentNamed": "Ningún documento tiene «{{name}}» en el título, el nombre de archivo o la ruta.",
           "path": "La ruta empieza por",
           "title": "Filtro",

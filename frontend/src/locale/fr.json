@@ -5328,6 +5328,7 @@
           "anyDate": "N’importe quelle date",
           "from": "Du",
           "name": "Le nom contient",
+          "noDocumentMatches": "Aucun document ne correspond au filtre.",
           "noDocumentNamed": "Aucun document ne contient « {{name}} » dans son titre, son nom de fichier ou son chemin.",
           "path": "Le chemin commence par",
           "title": "Filtre",

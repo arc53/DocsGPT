@@ -5079,6 +5079,7 @@
           "anyDate": "任意日期",
           "from": "起始日期",
           "name": "名称包含",
+          "noDocumentMatches": "没有文档符合筛选条件。",
           "noDocumentNamed": "没有文档的标题、文件名或路径包含“{{name}}”。",
           "path": "路径开头为",
           "title": "筛选",

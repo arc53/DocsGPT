@@ -5082,6 +5082,7 @@
           "anyDate": "任意日期",
           "from": "起始日期",
           "name": "名稱包含",
+          "noDocumentMatches": "沒有文件符合篩選條件。",
           "noDocumentNamed": "沒有文件的標題、檔案名稱或路徑包含「{{name}}」。",
           "path": "路徑開頭為",
           "title": "篩選",
