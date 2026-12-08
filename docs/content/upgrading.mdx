@@ -479,6 +479,57 @@ question, `path:` in search-tool results), so a code that is only in a folder na
 costs about 15 tokens per passage and is left out when it is only the title or the file name. Nothing the
 API or the chat returns changes.
 
+#### The hybrid retriever ranks by word rarity, with a keyword index on pgvector
+
+On pgvector the `hybrid` retriever now ranks with a keyword index of each chunk's text and its document's
+title, file name and path, weighing words by how rare they are, then ranks inside the top documents, and
+adds excerpt windows of the top documents and, for a question asking for a list, the list of matching
+files. See [How hybrid ranks](/Sources/Per-source-configuration#how-hybrid-ranks). The `classic` retriever
+is unchanged.
+
+- **The index fills after the upgrade.** At startup the app creates the empty table `documents_lexical`
+  beside the vectors table, with no migration step, so `AUTO_MIGRATE=false` doesn't matter. Chunks written
+  from then on are indexed with them. Older chunks are indexed by the `index-lexical` task, up to five
+  sources and 50,000 chunks every 15 minutes on the `ingest` queue, so beat and an ingest worker must run.
+  To index a source at once, run `docsgpt lexical-index --source <id>`, or `docsgpt lexical-index` for
+  every source. Until a source is fully indexed, `hybrid` ranks it as before and logs it once.
+- **Rankings of `hybrid` sources change** once they are indexed: a question no longer needs all its words
+  in one chunk, names count, and one document gives at most half of a source's chunks. A `hybrid` source no
+  longer uses the automatic name lookup: names are in the index.
+- **Answers of `hybrid` sources may carry more context**: up to four excerpt windows of about 600
+  characters, and on a list question a file list of at most 1,500 tokens, within the same token budget as
+  the chunks. Turn them off per source with `retrieval.excerpts: false` and `retrieval.catalogue: false`.
+- **Size:** the index takes roughly half the size of the chunk text again, plus its GIN index, and writing
+  it adds about 0.13 s per 1,000 chunks to an ingest (measured on a test cluster).
+
+#### The search tool returns excerpts, and gains list_documents and read_document
+
+Each `internal_search` result now shows the part of its passage that matched (about 1,300 characters)
+instead of the whole chunk; the answer's sources still carry the whole chunk. The tool also offers
+`list_documents` (the documents of the sources' document list, filtered, with counts of their types,
+folders and dates) and `read_document` (the passages inside one document that match a query). See
+[Exposure](/Sources/Per-source-configuration#exposure-prefetch-vs-agentic-tool).
+
+#### Limits on an agent's searches and tool rounds
+
+- **Search calls per turn are limited.** An agent turn now runs at most 20 `internal_search` calls
+  (`INTERNAL_SEARCH_MAX_CALLS`, 0 for no limit; per agent `config.max_search_calls`). A search past the
+  limit isn't run and the model answers from what it found. Within a turn, an `internal_search` call
+  repeating an earlier one with the same arguments returns the earlier result without searching again.
+- **Each search has a timeout.** One `internal_search` call may take 60 seconds
+  (`INTERNAL_SEARCH_TIMEOUT_SECONDS`, 0 for none).
+- **New optional limits, off unless set.** `AGENT_TURN_DEADLINE_SECONDS` (default 0) makes the model answer
+  after that many seconds of tool rounds; per agent, `config.turn_deadline_seconds` and
+  `config.max_tool_rounds` override it and `MAX_TOOL_ITERATIONS`.
+- **A content-filter refusal after a tool round no longer fails the turn.** That round's results are
+  withheld and the model answers once without tools.
+- **The loop's notes to the model are reworded** as plain statements. Tests or prompts that matched the old
+  "You have reached the tool call limit…" wording need updating.
+- **New source exposure `prefetch_and_tool`**, which pre-fetches a source and offers the search tool over
+  it. See [Exposure](/Sources/Per-source-configuration#exposure-prefetch-vs-agentic-tool).
+
+See [Limits on a turn's tool calls](/Agents/basics#tool-call-limits).
+
 ### Upgrading to 1.2.0
 
 These apply to 1.2.0.

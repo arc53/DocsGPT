@@ -98,6 +98,38 @@ Executes predefined workflows composed of connected nodes: AI Agent, Set State, 
 The legacy "ReAct" agent type is still accepted for backwards compatibility but maps to the Classic Agent internally. New agents should use Classic, Agentic, or Research instead.
 </Callout>
 
+## Limits on a turn's tool calls [#tool-call-limits]
+
+A Classic or Agentic agent answers in rounds: the model calls tools, reads their results and either calls more or writes the answer. These limits keep a turn from searching on and on. When one is reached, the model gets a short note saying so and one last call with no tools, so the turn always ends with an answer built from the results it has.
+
+| Limit | Instance setting (default) | Per agent, in `config` |
+| --- | --- | --- |
+| Tool-call rounds per turn | `MAX_TOOL_ITERATIONS` (25) | `max_tool_rounds` (1 to 200) |
+| Seconds per turn | `AGENT_TURN_DEADLINE_SECONDS` (0, no deadline) | `turn_deadline_seconds` (0 to 86400; 0 turns the deadline off) |
+| `internal_search` calls per turn | `INTERNAL_SEARCH_MAX_CALLS` (20) | `max_search_calls` (0 to 1000; 0 turns the limit off) |
+| Seconds per `internal_search` call | `INTERNAL_SEARCH_TIMEOUT_SECONDS` (60) | none |
+
+- **Rounds.** After the last allowed round the model answers without tools. A turn that repeats the same calls is warned once and then wrapped up early, whatever the limit.
+- **Deadline.** The clock starts when the turn's first model response arrives (after an approval or a client tool result, when the resumed turn's does). It is checked between rounds, so a tool that is running is never cut off; the round that crosses the deadline finishes, and the model then answers. It is off by default because coding and sandbox agents can legitimately run for many minutes.
+- **Search calls.** A search past the limit isn't run: its result says the limit was reached, and the model answers without tools. A repeated call answered from an earlier one (below) doesn't count.
+- **Search timeout.** A search that takes longer returns an error result to the model, which can try something else or answer. 0 turns the timeout off.
+
+Set the per-agent values through the [Agents API](/API/agent-api#letting-api-callers-make-changes) or in an imported agent YAML file; the agent form doesn't show them. A value left out uses the instance setting. `update_agent` replaces the whole `config`, so send the rest of it back too.
+
+```json
+{
+  "config": {
+    "max_tool_rounds": 6,
+    "turn_deadline_seconds": 120,
+    "max_search_calls": 10
+  }
+}
+```
+
+**Repeated calls.** Within one turn, an `internal_search` call (any of its actions) with the same arguments as an earlier one isn't run again: the model gets the earlier result, marked as a repeat. Other tools always run, because their results can change within a turn (memory, notes, to-dos, background jobs, code).
+
+**Content filters.** Some providers refuse a request when a tool result trips their content filter, for example legal text in a retrieved document flagged as a jailbreak attempt. When the call after a tool round is refused that way, and nothing of the answer has been shown yet, that round's results are withheld (each is replaced with a note that the provider's filter refused it) and the model answers once more without tools from the rest. This happens at most once per turn; a second refusal fails the turn as before. The notes the agent adds to the conversation are worded as plain statements, not commands, so they don't look like an injection attempt to such filters.
+
 ## Navigating and Managing Agents in DocsGPT
 
 You can easily access and manage your agents through the DocsGPT user interface. Recently used agents appear at the top of the left sidebar for quick access. The grid button next to the **Agents** heading (**Manage Agents**) takes you to the main Agents page. While you have no pinned or published agents, the sidebar shows a **Manage Agents** row instead of the list.
