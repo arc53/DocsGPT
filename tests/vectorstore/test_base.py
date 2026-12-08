@@ -1124,6 +1124,14 @@ class TestBaseChunksBySourcePath:
         assert store.chunk_ids_by_file_paths(["a.md"]) == ["1"]
         assert store.chunk_ids_by_file_paths([]) == []
 
+    def test_a_legacy_pages_chunks_added_by_hand_can_be_left_out(self):
+        store = _ChunkListStore([
+            {"doc_id": "1", "text": "a", "metadata": {"file_path": "a.md"}},
+            {"doc_id": "2", "text": "m", "metadata": {"file_path": "a.md", "chunk_origin": "manual"}},
+        ])
+        assert store.chunk_ids_by_file_paths(["a.md"]) == ["1", "2"]
+        assert store.chunk_ids_by_file_paths(["a.md"], manual=False) == ["1"]
+
     def test_an_older_chunk_without_a_path_is_found_by_its_key_or_title(self):
         # An ingest before file_path named the tree entry by key, else title.
         store = _ChunkListStore([

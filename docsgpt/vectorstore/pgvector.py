@@ -1135,15 +1135,20 @@ class PGVectorStore(BaseVectorStore):
         """
         return self._ids_where(f"{self._metadata_column}->>'source'", paths, manual=manual)
 
-    def chunk_ids_by_file_paths(self, paths: Iterable[str]) -> List[str]:
+    def chunk_ids_by_file_paths(self, paths: Iterable[str], manual: bool = True) -> List[str]:
         """Ids of this source's chunks whose ``metadata.file_path`` (else ``key``, else ``title``) is in ``paths``.
 
         The fallback is :func:`~docsgpt.vectorstore.base.legacy_path_key`'s, for chunks with no ``file_path``.
+
+        Args:
+            paths: The tree paths to match.
+            manual: False leaves out the chunks added by hand (D23).
         """
         meta = self._metadata_column
         return self._ids_where(
             f"COALESCE(NULLIF({meta}->>'file_path', ''), NULLIF({meta}->>'key', ''), NULLIF({meta}->>'title', ''))",
             paths,
+            manual=manual,
         )
 
     def delete_chunks(self, chunk_ids: Iterable[str]) -> int:

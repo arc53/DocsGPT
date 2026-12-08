@@ -439,6 +439,15 @@ class TestPGVectorStoreChunksBySourcePaths:
         assert "NULLIF(metadata->>'title', '')) = ANY(%s)" in sql and "source_id = %s" in sql
         assert params == ("src1", ["a.md", "b/c.md"])
 
+    def test_file_path_lookup_can_leave_out_the_chunks_added_by_hand(self):
+        store, _, mock_cursor, _ = _make_store(source_id="src1")
+        mock_cursor.fetchall.return_value = [(3,)]
+
+        assert store.chunk_ids_by_file_paths(["a.md"], manual=False) == ["3"]
+        sql, params = mock_cursor.execute.call_args[0]
+        assert "COALESCE(metadata->>'chunk_origin', '') <> %s" in sql
+        assert params == ("src1", ["a.md"], "manual")
+
     def test_the_mutation_scan_raises_while_get_chunks_stays_lenient(self):
         store, _, mock_cursor, _ = _make_store()
         mock_cursor.execute.side_effect = Exception("down")

@@ -1020,7 +1020,7 @@ class BaseVectorStore(ABC):
             raise
         return ids
 
-    def chunk_ids_by_file_paths(self, paths: Iterable[str]) -> List[str]:
+    def chunk_ids_by_file_paths(self, paths: Iterable[str], manual: bool = True) -> List[str]:
         """Ids of the chunks whose ``metadata.file_path`` is one of ``paths``.
 
         For a page whose tree entry predates entries carrying the page's
@@ -1028,8 +1028,16 @@ class BaseVectorStore(ABC):
         A chunk from an ingest older still carries no ``file_path``; its tree
         entry was named by its ``key``, or without one by its ``title``, so
         those are matched for it (``legacy_path_key``).
+
+        Args:
+            paths: The tree paths to match.
+            manual: False leaves out the chunks added by hand (D23).
         """
-        return self._chunk_ids_where(legacy_path_key, paths)
+        if manual:
+            return self._chunk_ids_where(legacy_path_key, paths)
+        return self._chunk_ids_where(
+            lambda metadata: None if is_manual_chunk(metadata) else legacy_path_key(metadata), paths,
+        )
 
     def delete_chunks(self, chunk_ids: Iterable[str]) -> int:
         """Delete several chunks, returning how many went (a missing or failed id isn't counted).

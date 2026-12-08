@@ -11329,10 +11329,12 @@ def _remove_web_pages(
         if isinstance(page, dict) and page.get("url") and page.get("path") in legacy_paths
     ))
 
+    # A chunk added by hand to one of the pages stays, as a sync keeps it (D23): the file tree lists it under
+    # "Added by hand" once its page is gone.
     def _listed() -> List[str]:
-        ids = store.chunk_ids_by_source_paths(urls) if urls else []
-        ids += store.chunk_ids_by_file_paths(legacy_paths) if legacy_paths else []
-        return ids + (store.chunk_ids_by_source_paths(legacy_urls) if legacy_urls else [])
+        ids = store.chunk_ids_by_source_paths(urls, manual=False) if urls else []
+        ids += store.chunk_ids_by_file_paths(legacy_paths, manual=False) if legacy_paths else []
+        return ids + (store.chunk_ids_by_source_paths(legacy_urls, manual=False) if legacy_urls else [])
 
     chunk_ids = list(dict.fromkeys(_listed()))
     cfg = SourceConfig.parse(source.get("config"))

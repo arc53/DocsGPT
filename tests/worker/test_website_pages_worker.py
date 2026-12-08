@@ -93,9 +93,12 @@ class FakeStore:
             if c["metadata"].get("source") in wanted and (manual or c["metadata"].get("chunk_origin") != "manual")
         ]
 
-    def chunk_ids_by_file_paths(self, paths):
+    def chunk_ids_by_file_paths(self, paths, manual=True):
         wanted = set(paths)
-        return [cid for cid, c in self.chunks.items() if c["metadata"].get("file_path") in wanted]
+        return [
+            cid for cid, c in self.chunks.items()
+            if c["metadata"].get("file_path") in wanted and (manual or c["metadata"].get("chunk_origin") != "manual")
+        ]
 
     def get_chunks(self):
         return [{"doc_id": cid, "text": c["text"], "metadata": dict(c["metadata"])} for cid, c in self.chunks.items()]
@@ -542,6 +545,24 @@ class TestRemovePages:
 
         assert _source_row(pg_conn, two_pages)["tokens"] == 40 + 6
 
+    def test_a_chunk_added_by_hand_to_the_page_stays_and_is_listed_as_added_by_hand(
+        self, pg_conn, patch_worker_db, task_self, two_pages, pipeline,
+    ):
+        # Removing a page deletes what was fetched, never a chunk someone added (D23), as a sync does.
+        from docsgpt.api.user.sources.chunks import unattached_manual_chunks
+
+        store = pipeline["store"]
+        manual = store.seed("Added by hand", "https://docs.x.io/guide/b", "guide/b.md")
+        store.chunks[manual]["metadata"]["chunk_origin"] = "manual"
+
+        run(task_self, two_pages, "remove", pages=[B])
+
+        assert store.texts_for("https://docs.x.io/guide/b") == ["Added by hand"]
+        tree = _tree(pg_conn, two_pages)
+        assert tree == {"a.md": _leaf("https://docs.x.io/a", 40)}
+        # Its page gone, the file tree shows it under "Added by hand".
+        assert [chunk["doc_id"] for chunk in unattached_manual_chunks(store.get_chunks(), tree)] == [manual]
+
     def test_a_folder_goes_in_one_delete(self, pg_conn, patch_worker_db, task_self, two_pages, pipeline):
         store = pipeline["store"]
         calls = []
@@ -663,6 +684,20 @@ class TestRemoveByAddress:
         assert store.texts_for("https://docs.x.io/old.html") == []
         assert store.texts_for("https://docs.x.io/keep.html") == ["other page"]
         assert list(_tree(pg_conn, src)) == ["keep.md"]
+
+    @pytest.mark.parametrize("resolved", ["", "https://docs.x.io/old.html"])
+    def test_a_chunk_added_by_hand_to_a_legacy_leaf_stays(self, pg_conn, patch_worker_db, task_self, pipeline, resolved):
+        store = pipeline["store"]
+        store.chunks.clear()
+        store.seed("legacy page", "https://docs.x.io/old.html", "old.md")
+        manual = store.seed("Added by hand", resolved or "Docs", "old.md")
+        store.chunks[manual]["metadata"]["chunk_origin"] = "manual"
+        src = _website(pg_conn, {"old.md": dict(LEGACY)}, "https://docs.x.io/", type="crawler")
+
+        run(task_self, src, "remove", pages=[{"path": "old.md", "url": resolved, "requested_urls": []}])
+
+        assert [chunk["text"] for chunk in store.chunks.values()] == ["Added by hand"]
+        assert _tree(pg_conn, src) == {}
 
     def test_a_resolved_address_never_takes_a_leaf_that_has_one(self, pg_conn, patch_worker_db, task_self, pipeline):
         # Only a leaf without an address falls back to its path.
