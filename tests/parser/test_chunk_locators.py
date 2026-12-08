@@ -1,5 +1,7 @@
 """Chunk positions and locators (D18), small-section merging (D19), file-level keys off chunks (D20)."""
 
+from unittest.mock import patch
+
 import pytest
 
 from docsgpt.parser.chunk_locators import (
@@ -14,7 +16,12 @@ from docsgpt.parser.chunk_locators import (
     segment_spans,
 )
 from docsgpt.parser.chunking import Chunker
-from docsgpt.parser.chunking_strategies import MarkdownChunker, ParentChildChunker, RecursiveChunker
+from docsgpt.parser.chunking_strategies import (
+    MarkdownChunker,
+    ParentChildChunker,
+    RecursiveChunker,
+    SemanticChunker,
+)
 from docsgpt.parser.schema.base import Document
 from docsgpt.parser.tokenization import HuggingFaceCounter
 from tests.parser.counter_fakes import CharTokenizer
@@ -295,3 +302,157 @@ class TestLayoutsFromText:
     def test_chunk_metadata_drops_file_level_and_old_positions(self):
         meta = {"title": "t", "ocr_pages": 1, "transcript_language": "en", "ordinal": 4, "loc": {}, "layout": {}}
         assert chunk_metadata(meta) == {"title": "t"}
+
+
+# ---------------------------------------------------------------------------
+# Ranges of the strategy chunkers over varied documents
+# ---------------------------------------------------------------------------
+
+_WORDS = ["ab", "invoice", "total", "Disclaimer:", "confidential.", "Intro", "section.", "Done!", "Why?"]
+_BREAKS = ["\n", "\n\n", "\n\n\n\n", "   \n", "\t\n\n", "\n \n", "  "]
+_HEADINGS = ["# Title\n", "## Sub\n", "### Deep\n", "#### \n"]
+_REPEATED = "Disclaimer: this report is confidential and intended only for the named recipient.\n\n"
+_FENCE = "```\n# not a heading\ncode()\n```\n"
+
+
+def _synthetic_texts():
+    """Documents with headings, fenced code, blank runs and repeated paragraphs, the same on every run."""
+    import random
+
+    rng = random.Random(8)
+    texts = ["ab " * 150, _REPEATED * 12, "# Only\n\n" + ("x " * 90 + "\n\n\n\n") * 3]
+    for _ in range(12):
+        parts = []
+        for _ in range(rng.randint(30, 400)):
+            roll = rng.random()
+            if roll < 0.06:
+                parts.append(rng.choice(_HEADINGS))
+            elif roll < 0.10:
+                parts.append(_REPEATED)
+            elif roll < 0.12:
+                parts.append(_FENCE)
+            elif roll < 0.27:
+                parts.append(rng.choice(_BREAKS))
+            else:
+                parts.append(rng.choice(_WORDS) + " ")
+        texts.append("".join(parts))
+    return texts
+
+
+def _counter(name):
+    if name == "chars":
+        return HuggingFaceCounter(CharTokenizer(), "chars")
+    if name == "chars-no-space":
+        # WordPiece gives whitespace no token: a blank run is free, so it can end up a piece of its own.
+        return HuggingFaceCounter(CharTokenizer(skip_whitespace=True), "chars-no-space")
+    from docsgpt.parser.tokenization import TiktokenCounter
+    from tests.parser.counter_fakes import real_cl100k
+
+    real_cl100k()
+    return TiktokenCounter()
+
+
+class _SentenceEmbeddings:
+    """Deterministic vectors that differ from sentence to sentence, so the semantic chunker finds breakpoints."""
+
+    def embed_documents(self, sentences):
+        return [[float(len(s) % 5) + 0.5, float(sum(map(ord, s)) % 3) + 0.5] for s in sentences]
+
+
+_CHUNKERS = {
+    "markdown/0": lambda: MarkdownChunker(max_tokens=60, min_tokens=0),
+    "markdown/10": lambda: MarkdownChunker(max_tokens=60, min_tokens=0, chunk_overlap=10),
+    "recursive/0": lambda: RecursiveChunker(max_tokens=60, min_tokens=0),
+    "recursive/10": lambda: RecursiveChunker(max_tokens=60, min_tokens=0, chunk_overlap=10),
+    "semantic/0": lambda: SemanticChunker(max_tokens=60, min_tokens=0),
+    "semantic/10": lambda: SemanticChunker(max_tokens=60, min_tokens=20, chunk_overlap=10),
+    "classic/0": lambda: Chunker(max_tokens=60, min_tokens=0),
+    "classic/10": lambda: Chunker(max_tokens=60, min_tokens=0, chunk_overlap=10),
+    "parent_child": lambda: ParentChildChunker(max_tokens=60, min_tokens=15),
+}
+
+
+def _paged(text):
+    """A layout of 100-character pages, so every chunk with a range has a location."""
+    pages = [[start, min(start + 100, len(text)), number] for number, start in enumerate(range(0, len(text), 100), 1)]
+    return Layout(spans=layout_from_metadata({"pages": pages}))
+
+
+def _chunk_all(name, counter_name):
+    chunker = _CHUNKERS[name]()
+    chunker.counter = _counter(counter_name)
+    with patch("docsgpt.vectorstore.base.get_embeddings", return_value=_SentenceEmbeddings()):
+        return [
+            (text, chunker.chunk([Document(text=text, doc_id=f"d{i}", extra_info={"source": f"{i}.md"},
+                                           layout=_paged(text))]))
+            for i, text in enumerate(_synthetic_texts())
+        ]
+
+
+def _digest(values) -> str:
+    import hashlib
+    import json
+
+    return hashlib.sha256(json.dumps(values, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+
+
+#: What the chunkers cut before they gave ranges: the chunk text must not change, or every stored
+#: chunk and embedding would differ on a re-ingest for no reason. The default and parent-child
+#: chunkers keep their ranges and locations as well.
+_UNCHANGED = {
+    "classic/0:chars": "3b312097e5b3a035",
+    "classic/0:chars-no-space": "78f56a9815f56fdc",
+    "classic/0:cl100k": "3bddea24f6411712",
+    "classic/10:chars": "170082729136bbe0",
+    "classic/10:chars-no-space": "c76884cfd9ec4a2f",
+    "classic/10:cl100k": "9997d2eb0e015b26",
+    "markdown/0:chars": "d097b08fffe5442a",
+    "markdown/0:chars-no-space": "f431501f26d454d8",
+    "markdown/0:cl100k": "5b10cf056045e435",
+    "markdown/10:chars": "d097b08fffe5442a",
+    "markdown/10:chars-no-space": "f431501f26d454d8",
+    "markdown/10:cl100k": "5b10cf056045e435",
+    "parent_child:chars": "a706205317313e7f",
+    "parent_child:chars-no-space": "21c5f67a46366934",
+    "parent_child:cl100k": "eef2b77a2719e249",
+    "recursive/0:chars": "1514346a24220f35",
+    "recursive/0:chars-no-space": "6223a9c11fc5bfa6",
+    "recursive/0:cl100k": "e0c90cf4dced8718",
+    "recursive/10:chars": "14c2d629f13e66ce",
+    "recursive/10:chars-no-space": "0e8e9f045430ef08",
+    "recursive/10:cl100k": "9bfc21a419bdf9ba",
+    "semantic/0:chars": "c8a1cf76e57a5394",
+    "semantic/0:chars-no-space": "7d5f3fd604725cba",
+    "semantic/0:cl100k": "3e66452f4a567fbb",
+    "semantic/10:chars": "0e26bd2aaa26be40",
+    "semantic/10:chars-no-space": "3c89bbb3a9c68bea",
+    "semantic/10:cl100k": "e477ffc1795e849e",
+}
+
+
+@pytest.mark.unit
+class TestStrategyRanges:
+    @pytest.mark.parametrize("counter_name", ["chars", "chars-no-space", "cl100k"])
+    @pytest.mark.parametrize("name", sorted(_CHUNKERS))
+    def test_the_chunks_cut_stay_as_they_were(self, name, counter_name):
+        out = _chunk_all(name, counter_name)
+
+        if name.startswith(("classic", "parent_child")):
+            positions = ("ordinal", "char_start", "char_end", "loc", "parent_id")
+            values = [[c.text, {k: c.extra_info.get(k) for k in positions}] for _, chunks in out for c in chunks]
+        else:
+            values = [c.text for _, chunks in out for c in chunks]
+        assert _digest(values) == _UNCHANGED[f"{name}:{counter_name}"]
+
+    @pytest.mark.parametrize("counter_name", ["chars", "chars-no-space", "cl100k"])
+    @pytest.mark.parametrize("name", ["markdown/0", "markdown/10"])
+    def test_every_chunk_has_its_exact_range_and_a_location(self, name, counter_name):
+        for text, chunks in _chunk_all(name, counter_name):
+            ranges = []
+            for chunk in chunks:
+                meta = chunk.extra_info
+                assert text[meta["char_start"]:meta["char_end"]] == chunk.text
+                assert meta["loc"]["page_start"] == meta["char_start"] // 100 + 1
+                ranges.append((meta["char_start"], meta["char_end"]))
+            # These chunkers never overlap: each chunk starts at or after the end of the one before it.
+            assert all(previous[1] <= current[0] for previous, current in zip(ranges, ranges[1:]))

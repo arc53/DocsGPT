@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import List, Optional, Set
+from typing import List, Optional, Set, Tuple
 
 from docsgpt.parser.chunk_locators import merge_small_sections, position_chunks
 from docsgpt.parser.chunking import Chunker
@@ -70,8 +70,22 @@ class _BaseStrategyChunker:
         """Split ``text`` into pieces no larger than ``max_tokens`` tokens."""
         return split_to_token_limit(self.counter, text, self.max_tokens)
 
-    def _emit(self, base: Document, part_index: int, text: str) -> Document:
-        """Build a child Document carrying token_count and inherited info."""
+    def _emit(
+        self, base: Document, part_index: int, text: str, span: Optional[Tuple[int, int]] = None,
+    ) -> Document:
+        """Build a child Document carrying token_count and inherited info.
+
+        Args:
+            base: The parsed document the chunk was cut from.
+            part_index: The chunk's place among the document's chunks.
+            text: The chunk's text.
+            span: Where the chunk was cut from in ``base.text``, when the
+                chunker knows (``position_chunks`` then uses it rather than
+                looking the text up).
+
+        Returns:
+            The chunk.
+        """
         return Document(
             text=text,
             doc_id=f"{base.doc_id}-{part_index}" if base.doc_id else None,
@@ -80,6 +94,7 @@ class _BaseStrategyChunker:
                 **(base.extra_info or {}),
                 "token_count": self._token_count(text),
             },
+            layout={"span": span} if span is not None else None,
         )
 
     def chunk(self, documents: List[Document]) -> List[Document]:
@@ -308,12 +323,13 @@ class MarkdownChunker(_BaseStrategyChunker):
             offset += len(line) + 1
         return starts
 
-    def _sections(self, text: str) -> List[str]:
+    def _sections(self, text: str) -> List[Tuple[int, str]]:
+        """The heading sections of ``text`` that are not blank, each with where it starts."""
         # A "#" line inside a fenced code block is code (a shell comment, say), not a heading.
         code_lines = self._fenced_line_starts(text)
         boundaries = [m.start() for m in self._HEADING.finditer(text) if m.start() not in code_lines]
         if not boundaries:
-            return [text] if text.strip() else []
+            return [(0, text)] if text.strip() else []
         if boundaries[0] != 0:
             boundaries = [0] + boundaries
         sections = []
@@ -321,22 +337,29 @@ class MarkdownChunker(_BaseStrategyChunker):
             end = boundaries[i + 1] if i + 1 < len(boundaries) else len(text)
             section = text[start:end]
             if section.strip():
-                sections.append(section)
+                sections.append((start, section))
         return sections
 
     def _split(self, documents: List[Document]) -> List[Document]:
+        """Cut each document at its headings, and a section over ``max_tokens`` by tokens.
+
+        Sections and their token pieces are cuts of the text, so each chunk
+        carries its exact range: looking the text up would place a repeated
+        passage on an earlier copy.
+        """
         processed: List[Document] = []
         for doc in documents:
             part_index = 0
-            for section in self._sections(doc.text):
+            for start, section in self._sections(doc.text):
                 if self._token_count(section) <= self.max_tokens:
-                    processed.append(self._emit(doc, part_index, section))
+                    processed.append(self._emit(doc, part_index, section, (start, start + len(section))))
                     part_index += 1
                 else:
                     for piece in self._split_by_tokens(section):
+                        piece_start, start = start, start + len(piece)
                         if not piece.strip():
                             continue
-                        processed.append(self._emit(doc, part_index, piece))
+                        processed.append(self._emit(doc, part_index, piece, (piece_start, start)))
                         part_index += 1
         return processed
 
