@@ -282,6 +282,32 @@ class TestReembedWikiPageWorker:
 
         repo.set_embed_status.assert_called_once_with(source_id, "p.md", "failed", version=None, page_id=None)
 
+    def test_a_catalog_write_whose_repair_mark_fails_marks_the_page_failed(
+        self, pg_conn, patch_worker_db, task_self, monkeypatch
+    ):
+        """The row could not be written nor the source marked for a repair: the task fails, so its retries run."""
+        from docsgpt.vectorstore.staged_rebuild import CatalogRepairUnrecorded
+
+        source_id = _seed_source(pg_conn)
+
+        store = MagicMock(name="vector_store")
+        store.chunk_ids_by_source_paths.return_value = []
+        _patch_store(monkeypatch, store)
+
+        repo = _patch_repo(monkeypatch, {"content": "page body", "title": "T"})
+        _patch_chunker(monkeypatch, [Document(text="c1")])
+
+        def _unrecorded(source_id, records, paths):
+            raise CatalogRepairUnrecorded(f"Could not record that the catalog of source {source_id} is stale")
+
+        monkeypatch.setattr(worker, "_write_page_documents", _unrecorded)
+
+        with pytest.raises(CatalogRepairUnrecorded):
+            worker.reembed_wiki_page_worker(task_self, source_id, "p.md", "hash-2", "alice")
+
+        store.add_chunks.assert_called_once()
+        repo.set_embed_status.assert_called_once_with(source_id, "p.md", "failed", version=None, page_id=None)
+
 
 @pytest.mark.unit
 class TestReembedWikiPageTask:

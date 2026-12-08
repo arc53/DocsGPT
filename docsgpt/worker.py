@@ -149,7 +149,6 @@ from docsgpt.vectorstore.index_lock import (
     source_index_lock,
 )
 from docsgpt.vectorstore.staged_rebuild import (
-    CatalogRepairUnrecorded,
     begin_catalog_write,
     discard_staged_index,
     end_catalog_write,
@@ -10236,7 +10235,7 @@ def _add_wiki_page_chunks(store: Any, cfg: SourceConfig, path: str, page: Dict[s
 
 
 def _write_wiki_page_document(source_id: str, page: Optional[Dict[str, Any]], path: str, added: int) -> None:
-    """Keep the catalog in step with a page's chunks once they are stored or purged (D39); never raises.
+    """Keep the catalog in step with a page's chunks once they are stored or purged (D39).
 
     The page's row is written when its chunks were added; any other row at
     the page's path goes (a page deleted there, or one moved away and since
@@ -10247,14 +10246,15 @@ def _write_wiki_page_document(source_id: str, page: Optional[Dict[str, Any]], pa
         page: The page embedded, or None when only its path was purged.
         path: The page path the task ran for.
         added: How many chunks were added.
+
+    Raises:
+        CatalogRepairUnrecorded: The write failed and the source could not be
+            marked for a repair either; the page's task fails, so its retries
+            write the row again.
     """
     tree_path = wiki_tree_path(path)
     record = _wiki_page_record(page, tree_path) if page is not None and added else None
-    try:
-        _write_page_documents(source_id, [record] if record is not None else [], [tree_path])
-    except CatalogRepairUnrecorded as e:
-        # The page is embedded; its row waits for the next write of the page or the stamp pass.
-        logging.error(f"The catalog of wiki source {source_id} is stale at {tree_path}: {e}")
+    _write_page_documents(source_id, [record] if record is not None else [], [tree_path])
 
 
 def _replace_wiki_page_chunks(store: Any, cfg: SourceConfig, source_id: str, path: str, page: Dict[str, Any]) -> int:
