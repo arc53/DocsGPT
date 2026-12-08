@@ -7,6 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
+import docsgpt.api.user.tools.mcp  # noqa: F401  (loads the tool modules in the app's order)
 from docsgpt.agents.classic_agent import ClassicAgent
 from docsgpt.agents.tool_executor import ToolExecutor
 from docsgpt.guardrails.config import GuardrailsConfig
@@ -457,6 +458,92 @@ class TestRetrievalRedactionOnSearchTools:
         assert '"Acme acquired Globex"' in result
         (doc,) = tool.retrieved_docs
         assert "ada@example.com" not in doc["text"] and "[EMAIL]" in doc["text"]
+
+    def _executing(self, agent_base_params, monkeypatch, hits, agent_class=None, **extra):
+        """An agent whose turn has the real internal_search tool, its retriever answering ``hits``."""
+        from docsgpt.agents import tool_executor as te_mod
+        from docsgpt.agents.tools import internal_search
+
+        # Journal writes need a database.
+        monkeypatch.setattr(te_mod, "_record_proposed", lambda *a, **kw: False)
+        monkeypatch.setattr(te_mod, "_mark_executed", lambda *a, **kw: None)
+        monkeypatch.setattr(te_mod, "_mark_failed", lambda *a, **kw: None)
+        monkeypatch.setattr(internal_search, "sources_have_directory_structure", lambda source: False)
+        monkeypatch.setattr(internal_search.InternalSearchTool, "_get_retriever",
+                            lambda self: Mock(search=Mock(return_value=[dict(h) for h in hits])))
+        params = {**agent_base_params, "agent_config": {"guardrails": REDACT_RETRIEVAL}, **extra}
+        agent = (agent_class or ClassicAgent)(**params)
+        tools_dict = {}
+        internal_search.add_internal_search_tool(tools_dict, {"source": {"active_docs": ["src-1"]}, "chunks": 3})
+        agent._prepare_tools(tools_dict)
+        # The secrets the user exposed to the model are read from the database.
+        agent.tool_executor._exposed_secrets = {}
+        return agent, tools_dict, agent.tool_executor._tool_to_name[(internal_search.INTERNAL_TOOL_ID, "search")]
+
+    HIT = {"text": f"Deploy with key {TOKEN}.", "title": "Mail ada@example.com", "source": "deploy.md",
+           "source_id": "src-1", "chunk_key": "k1"}
+
+    def test_a_search_call_the_executor_runs_is_masked_in_the_turn_the_timeline_and_the_sources(
+        self, agent_base_params, monkeypatch
+    ):
+        from docsgpt.connectors.attribution import client_sources
+        from docsgpt.llm.handlers.base import ToolCall
+
+        agent, tools_dict, name = self._executing(agent_base_params, monkeypatch, [self.HIT])
+        executor = agent.tool_executor
+        events, result = [], None
+        generator = executor.execute(tools_dict, ToolCall(id="c1", name=name, arguments={"query": "deploy"}),
+                                     "OpenAILLM")
+        while True:
+            try:
+                events.append(next(generator))
+            except StopIteration as stop:
+                result = stop.value[0]
+                break
+
+        (entry,) = executor.tool_calls
+        for text in (result, entry["result"], entry["result_full"], repr(events)):
+            assert self.TOKEN not in text and "ada@example.com" not in text
+        assert "[REDACTED]" in result
+        agent._collect_internal_sources()
+        (source,) = client_sources(agent.retrieved_docs)
+        assert self.TOKEN not in source["text"]
+
+    def test_a_tool_scripts_search_call_returns_the_masked_result(self, agent_base_params, monkeypatch):
+        from docsgpt.agents.tool_scripts import ScriptFunction, ScriptRun
+
+        agent, tools_dict, name = self._executing(agent_base_params, monkeypatch, [self.HIT])
+        function = ScriptFunction(name="search", llm_name=name, tool_id="internal", action_name="search",
+                                  tool_name="internal_search", description="", params=[], kwargs_only=True,
+                                  returns=None, active=True)
+        run = ScriptRun(executor=agent.tool_executor, tools_dict=tools_dict, functions={"search": function},
+                        parent_call_id="script", max_calls=5, max_turn_calls=5, memory_bytes=1_000_000)
+
+        value = run.call("search", [], {"query": "deploy"})["return_value"]
+
+        assert self.TOKEN not in value and "ada@example.com" not in value and "[REDACTED]" in value
+        (entry,) = agent.tool_executor.tool_calls
+        assert self.TOKEN not in entry["result_full"]
+
+    def test_the_research_agents_search_calls_are_masked(self, agent_base_params, monkeypatch):
+        from docsgpt.agents.research_agent import ResearchAgent
+        from docsgpt.llm.handlers.base import ToolCall
+
+        agent, tools_dict, name = self._executing(agent_base_params, monkeypatch, [self.HIT],
+                                                  agent_class=ResearchAgent)
+        assert agent.tool_executor.retrieval_screen == agent._screen_tool_hits
+        generator = agent.tool_executor.execute(
+            tools_dict, ToolCall(id="c1", name=name, arguments={"query": "deploy"}), "OpenAILLM"
+        )
+        while True:
+            try:
+                next(generator)
+            except StopIteration as stop:
+                result = stop.value[0]
+                break
+        assert self.TOKEN not in result and "[REDACTED]" in result
+        (doc,) = agent._search_tool_docs()
+        assert self.TOKEN not in doc["text"]
 
     def test_a_prefetched_document_is_not_redacted_twice(self, agent_base_params, monkeypatch):
         from docsgpt.guardrails.engine import GuardrailEngine
