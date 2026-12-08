@@ -46,6 +46,11 @@ _TASK_IN_FLIGHT = """(
 # ``task_name`` of the rows that point a user's remote source at its ingest.
 IN_FLIGHT_MARKER = "ingest_in_flight"
 
+# ``task_id`` of a row claimed before its task is sent, until the send is
+# recorded (:meth:`IdempotencyRepository.mark_task_sent`): a row still holding
+# it long after its claim was never sent.
+UNSENT_TASK_ID = "unsent"
+
 
 def _jsonb(value: Any) -> Any:
     if value is None:
@@ -472,6 +477,22 @@ class IdempotencyRepository:
                 """
             ),
             {"key": key, "owner": owner_id},
+        )
+        return result.rowcount > 0
+
+    def mark_task_sent(self, key: str, task_id: str) -> bool:
+        """Record that the task of a row claimed as :data:`UNSENT_TASK_ID` was sent, under ``task_id``.
+
+        Args:
+            key: The task's idempotency key.
+            task_id: The sent task's Celery id.
+
+        Returns:
+            ``True`` when the row still held the unsent mark.
+        """
+        result = self._conn.execute(
+            text("UPDATE task_dedup SET task_id = :task_id WHERE idempotency_key = :key AND task_id = :unsent"),
+            {"key": key, "task_id": task_id, "unsent": UNSENT_TASK_ID},
         )
         return result.rowcount > 0
 

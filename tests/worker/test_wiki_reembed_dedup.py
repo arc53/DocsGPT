@@ -295,3 +295,70 @@ class TestAPurgeThatNeverRan:
 
         assert wiki.store.indexed() == {("/a.md", "beta")} == wiki.pages()
         assert wiki.statuses() == {"embedded"}
+
+
+def _claim_row(pg_conn, key: str) -> tuple:
+    from sqlalchemy import text
+
+    return tuple(pg_conn.execute(
+        text("SELECT status, attempt_count FROM task_dedup WHERE idempotency_key = :k"), {"k": key},
+    ).fetchone())
+
+
+@pytest.mark.unit
+class TestAPurgeInALongQueue:
+    """A queue backed up past 15 minutes is the normal case (a wiki conversion ahead): the purge waits its turn."""
+
+    def test_a_purge_waiting_its_turn_is_not_sent_twice_and_one_that_ran_out_is_sent_in_a_chain_of_its_own(
+        self, wiki, reconcile, pg_conn, monkeypatch,
+    ):
+        import docsgpt.cache as cache
+        from docsgpt.api.user import tasks
+
+        wiki.execute_action("wiki_create", path="/a.md", content="alpha")
+        run_now = tasks.reembed_wiki_page.delay
+        queued = []
+        monkeypatch.setattr(tasks.reembed_wiki_page, "delay", lambda *a, **kw: queued.append((a, kw)))
+        wiki.execute_action("wiki_delete", path="/a.md")
+        _age_purge_claims(pg_conn)
+
+        # Sent and not started: a second message would share the first's attempt budget.
+        assert reconcile()["wiki_purges_requeued"] == 0
+        assert len(queued) == 1
+
+        # Its turn comes during a store outage: the first run and its three retries fail.
+        store = wiki.store
+        delete = store.delete_chunks
+        store.delete_chunks = lambda chunk_ids: 0
+        (args, kwargs), = queued
+        for _ in range(4):
+            with pytest.raises(RuntimeError):
+                tasks.reembed_wiki_page(*args, **kwargs)
+        assert _claim_row(pg_conn, kwargs["idempotency_key"]) == ("pending", 4)
+
+        store.delete_chunks = delete
+        monkeypatch.setattr(tasks.reembed_wiki_page, "delay", run_now)
+        cache._redis_instance.keys.clear()
+        assert reconcile()["wiki_purges_requeued"] == 1
+        assert wiki.store.indexed() == set()
+        # A late copy of the first message finds its chain ended.
+        assert tasks.reembed_wiki_page(*args, **kwargs) == {"superseded_by": f"{kwargs['idempotency_key']}.1"}
+
+    def test_a_purge_whose_row_failed_is_sent_again(self, wiki, reconcile, pg_conn, monkeypatch):
+        """Two copies of one message, both failing, can still poison a row: the purge is not lost with it."""
+        from sqlalchemy import text
+
+        from docsgpt.api.user import tasks
+
+        wiki.execute_action("wiki_create", path="/a.md", content="alpha")
+        run_now = tasks.reembed_wiki_page.delay
+        monkeypatch.setattr(tasks.reembed_wiki_page, "delay", lambda *a, **kw: None)
+        wiki.execute_action("wiki_delete", path="/a.md")
+        pg_conn.execute(text(
+            "UPDATE task_dedup SET status = 'failed', attempt_count = 7 WHERE idempotency_key LIKE 'purge-wiki:%'"
+        ))
+        assert wiki.store.indexed() == {("/a.md", "alpha")}
+
+        monkeypatch.setattr(tasks.reembed_wiki_page, "delay", run_now)
+        assert reconcile()["wiki_purges_requeued"] == 1
+        assert wiki.store.indexed() == set()

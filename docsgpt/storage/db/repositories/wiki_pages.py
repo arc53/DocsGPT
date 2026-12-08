@@ -153,6 +153,28 @@ def wiki_purge_target(key: str) -> Optional[Tuple[str, str]]:
     return source_id, path
 
 
+def wiki_purge_generation(key: str) -> int:
+    """How many times the reconciler sent the purge a :func:`wiki_purge_key` names again: 0 for the first send."""
+    _, _, generation = key.rpartition(":")[2].partition(".")
+    return int(generation) if generation.isdigit() else 0
+
+
+def wiki_purge_next_key(key: str) -> str:
+    """The key the reconciler sends a purge again under: its own chain, never the budget of the one before.
+
+    ``purge-wiki:{source_id}:{path}:{nonce}`` becomes ``...:{nonce}.1``, then ``.2``.
+
+    Args:
+        key: The purge's current key.
+
+    Returns:
+        The next generation's key.
+    """
+    head, _, nonce = key.rpartition(":")
+    base = nonce.partition(".")[0]
+    return f"{head}:{base}.{wiki_purge_generation(key) + 1}"
+
+
 
 class WikiPagesRepository:
     def __init__(self, conn: Connection) -> None:

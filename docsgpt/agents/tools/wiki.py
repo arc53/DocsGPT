@@ -1,11 +1,10 @@
 import logging
-import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
 from docsgpt.agents.tools.action_contracts import contract, scalar
 from docsgpt.agents.tools.base import Tool
 from docsgpt.agents.tools.path_utils import validate_tool_path
-from docsgpt.storage.db.repositories.idempotency import IdempotencyRepository
+from docsgpt.storage.db.repositories.idempotency import UNSENT_TASK_ID, IdempotencyRepository
 from docsgpt.storage.db.repositories.sources import SourcesRepository
 from docsgpt.storage.db.repositories.wiki_pages import (
     OUTSIDE_CHANNELS,
@@ -409,11 +408,13 @@ class WikiTool(Tool):
     def _claim_purge(self, conn: Any, path: str) -> str:
         """Record that ``path``'s chunks are owed a purge, in the transaction that deletes or moves its page.
 
-        The purge's ``task_dedup`` row is claimed before it is sent, so a
-        send that fails, or a task that runs out of retries, leaves it
-        ``pending``, and the reconciler sends it again. A purge never matches
-        a completed key (``wiki_purge_key``): reusing the last write's key
-        returned that write's cached result and left the chunks searchable.
+        The purge's ``task_dedup`` row is claimed before it is sent, marked
+        unsent until :meth:`_purge` records the send, so the reconciler can
+        tell a purge never sent, or whose task ran out of retries, from one
+        still waiting in the queue, and sends only the first two again. A
+        purge never matches a completed key (``wiki_purge_key``): reusing the
+        last write's key returned that write's cached result and left the
+        chunks searchable.
 
         Args:
             conn: The connection of the delete's or the rename's transaction.
@@ -423,15 +424,15 @@ class WikiTool(Tool):
             The purge's key, for :meth:`_purge`.
         """
         key = wiki_purge_key(self.source_id, path)
-        # The id the claim is recorded under: the task's own is not known before it is sent.
-        IdempotencyRepository(conn).claim_task(key, "reembed_wiki_page", str(uuid.uuid4()))
+        IdempotencyRepository(conn).claim_task(key, "reembed_wiki_page", UNSENT_TASK_ID)
         return key
 
     def _purge(self, path: str, key: str) -> None:
         """Send the removal of ``path``'s chunks after a delete or a rename, under the key claimed for it.
 
         A send that fails is logged, not raised: the page is already deleted
-        or moved, and the reconciler sends the purge again from its claim.
+        or moved, and the reconciler sends the purge again from its claim,
+        which still reads unsent.
 
         Args:
             path: The page path that no longer holds the page.
@@ -440,7 +441,7 @@ class WikiTool(Tool):
         from docsgpt.api.user.tasks import reembed_wiki_page
 
         try:
-            reembed_wiki_page.delay(
+            sent = reembed_wiki_page.delay(
                 self.source_id,
                 path,
                 "",
@@ -449,6 +450,13 @@ class WikiTool(Tool):
             )
         except Exception:  # noqa: BLE001 - the reconciler sends a claimed purge again
             logger.exception("Could not queue the purge of wiki page %s of %s", path, self.source_id)
+            return
+        try:
+            with db_session() as conn:
+                IdempotencyRepository(conn).mark_task_sent(key, str(getattr(sent, "id", None) or "sent"))
+        except Exception:  # noqa: BLE001 - the claim then reads unsent, and the purge is sent once more
+            logger.warning("Could not record the purge of wiki page %s of %s as sent", path, self.source_id,
+                           exc_info=True)
 
     def _rebuild_directory_structure(self) -> None:
         if not self.source_owner_id:

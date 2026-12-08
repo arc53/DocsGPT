@@ -1540,3 +1540,32 @@ class TestAQueueThatIsDown:
 
         assert wiki_tool.execute_action("wiki_create", path="/a.md", content="a") == "Page created: /a.md"
         assert _FakeWikiRepo._store[("src-1", "/a.md")]["content"] == "a"
+
+
+@pytest.mark.unit
+class TestAPurgeClaim:
+    """The delete claims the purge as unsent and the send is recorded, so the reconciler can tell the two apart."""
+
+    def test_a_sent_purge_records_its_task(self, pg_wiki, pg_conn, reembed_mock):
+        from sqlalchemy import text
+
+        tool, _source_id = pg_wiki
+        tool.execute_action("wiki_create", path="/a.md", content="a")
+        tool.execute_action("wiki_delete", path="/a.md")
+
+        key = reembed_mock.call_args.kwargs["idempotency_key"]
+        task_id = pg_conn.execute(
+            text("SELECT task_id FROM task_dedup WHERE idempotency_key = :k"), {"k": key},
+        ).scalar()
+        assert task_id == str(reembed_mock.return_value.id)
+
+    def test_a_purge_whose_send_failed_stays_unsent(self, pg_wiki, pg_conn, reembed_mock):
+        from sqlalchemy import text
+
+        tool, _source_id = pg_wiki
+        tool.execute_action("wiki_create", path="/a.md", content="a")
+        reembed_mock.side_effect = ConnectionError("broker unavailable")
+        assert tool.execute_action("wiki_delete", path="/a.md") == "Deleted: /a.md"
+
+        rows = pg_conn.execute(text("SELECT task_id FROM task_dedup WHERE idempotency_key LIKE 'purge-wiki:%'"))
+        assert [row[0] for row in rows] == ["unsent"]
