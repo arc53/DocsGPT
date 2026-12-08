@@ -1116,6 +1116,8 @@ def _call(app, pg_conn, user, path, method="GET", body=None):
             response = WikiRevisions().get(sid)
         elif parts[-1] == "pages":
             response = WikiPages().get(sid)
+        elif method == "PUT":
+            response = WikiPage().put(sid)
         else:
             response = WikiPage().get(sid)
     return response, reembed
@@ -1399,6 +1401,60 @@ class TestWikiRevisionNamesToReaders:
 
         response, _ = _call(app, pg_conn, "olly", f"/api/sources/{sid}/wiki/deleted")
         assert [(p["actor"], p["actor_name"]) for p in response.json["pages"]] == [("sam", "sam@example.com")]
+
+
+class TestWikiPageIdsToReaders:
+    """A page's ``created_by`` / ``updated_by`` go to the wiki's owning side; anyone else gets only their own id."""
+
+    @staticmethod
+    def _ids(page):
+        return page["created_by"], page["updated_by"]
+
+    def test_the_owner_sees_both_ids(self, app, pg_conn):
+        sid = _personal_wiki_with_two_teams(pg_conn)
+        response, _ = _call(app, pg_conn, "olly", f"/api/sources/{sid}/wiki/page?path=/a.md")
+        assert self._ids(response.json["page"]) == ("olly", "xena")
+        response, _ = _call(app, pg_conn, "olly", f"/api/sources/{sid}/wiki/pages")
+        assert [self._ids(p) for p in response.json["pages"]] == [("olly", "xena")]
+
+    def test_a_personal_sharee_gets_no_one_elses_id(self, app, pg_conn):
+        sid = _personal_wiki_with_two_teams(pg_conn)
+        response, _ = _call(app, pg_conn, "sam", f"/api/sources/{sid}/wiki/page?path=/a.md")
+        assert response.status_code == 200
+        assert self._ids(response.json["page"]) == (None, None)
+        response, _ = _call(app, pg_conn, "sam", f"/api/sources/{sid}/wiki/pages")
+        assert [self._ids(p) for p in response.json["pages"]] == [(None, None)]
+
+    def test_a_personal_sharee_gets_their_own_id(self, app, pg_conn):
+        sid = _personal_wiki_with_two_teams(pg_conn)
+        response, _ = _call(app, pg_conn, "xena", f"/api/sources/{sid}/wiki/page?path=/a.md")
+        assert self._ids(response.json["page"]) == (None, "xena")
+
+    def test_an_editor_sharees_write_and_restore_answer_only_their_own_id(self, app, pg_conn):
+        sid = _personal_wiki_with_two_teams(pg_conn)
+        response, _ = _call(
+            app, pg_conn, "xena", f"/api/sources/{sid}/wiki/page", method="PUT",
+            body={"path": "/a.md", "content": "four"},
+        )
+        assert response.status_code == 200, response.json
+        assert self._ids(response.json["page"]) == (None, "xena")
+
+        response, _ = _call(app, pg_conn, "xena", f"/api/sources/{sid}/wiki/revisions?path=/a.md")
+        first = response.json["revisions"][-1]["id"]
+        response, _ = _call(
+            app, pg_conn, "xena", f"/api/sources/{sid}/wiki/revisions/{first}/restore", method="POST",
+        )
+        assert response.status_code == 200, response.json
+        assert self._ids(response.json["page"]) == (None, "xena")
+
+    def test_the_owning_team_sees_every_id_and_a_receiving_team_only_its_own(self, app, pg_conn):
+        sid, _ = _team_wiki_shared_with_dev(pg_conn)
+        response, _ = _call(app, pg_conn, "vera", f"/api/sources/{sid}/wiki/page?path=/a.md")
+        assert self._ids(response.json["page"]) == ("adam", "rita")
+        response, _ = _call(app, pg_conn, "dora", f"/api/sources/{sid}/wiki/page?path=/a.md")
+        assert self._ids(response.json["page"]) == (None, None)
+        response, _ = _call(app, pg_conn, "rita", f"/api/sources/{sid}/wiki/page?path=/a.md")
+        assert self._ids(response.json["page"]) == (None, "rita")
 
 
 def _wiki_with_a_deleted_page(pg_conn):

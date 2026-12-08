@@ -2029,20 +2029,30 @@ def _unsupported_retrieval_warnings(config) -> list:
     return warnings
 
 
-def _wiki_page_node(page, agents=None):
+def _wiki_page_node(page, reader: str, ra: ResourceAccess, agents=None) -> dict:
     """A page as the API shows it.
 
     ``updated_agent`` is the agent whose run made the last write (``{"id",
     "name"}``), so an API-key or widget edit reads as that agent's, not the
     owner's (D30); ``origin_documents`` are a converted page's originals (D31).
+    ``created_by`` / ``updated_by`` go to the owning side
+    (:func:`_wiki_owning_side`); anyone else gets an id only when it is their
+    own, ``None`` otherwise.
 
     Args:
         page: The page row.
+        reader: The reader's user id.
+        ra: The reader's access to the wiki.
         agents: ``WikiPageRevisionsRepository.last_agents`` for the pages shown.
 
     Returns:
         The node.
     """
+    owning_side = _wiki_owning_side(ra)
+
+    def _person(user_id):
+        return user_id if owning_side or (user_id is not None and str(user_id) == reader) else None
+
     return {
         "id": str(page["id"]) if page.get("id") is not None else None,
         "path": page.get("path"),
@@ -2050,8 +2060,8 @@ def _wiki_page_node(page, agents=None):
         "token_count": page.get("token_count") or 0,
         "version": page.get("version"),
         "embed_status": page.get("embed_status"),
-        "created_by": page.get("created_by"),
-        "updated_by": page.get("updated_by"),
+        "created_by": _person(page.get("created_by")),
+        "updated_by": _person(page.get("updated_by")),
         "updated_via": page.get("updated_via"),
         "updated_agent": (agents or {}).get(str(page.get("id"))),
         "updated_at": iso_time(page.get("updated_at")),
@@ -2327,7 +2337,7 @@ class WikiPages(Resource):
         try:
             with db_readonly() as conn:
                 try:
-                    doc, _ra = load_source(conn, source_id, user, "use")
+                    doc, ra = load_source(conn, source_id, user, "use")
                 except AccessDenied as err:
                     return denied_response(err)
                 pages = WikiPagesRepository(conn).list_for_source(str(doc["id"]))
@@ -2342,7 +2352,7 @@ class WikiPages(Resource):
             jsonify(
                 {
                     "success": True,
-                    "pages": [_wiki_page_node(p, agents) for p in pages],
+                    "pages": [_wiki_page_node(p, user, ra, agents) for p in pages],
                     "directory_structure": directory_structure,
                 }
             ),
@@ -2374,7 +2384,7 @@ class WikiPage(Resource):
         try:
             with db_readonly() as conn:
                 try:
-                    doc, _ra = load_source(conn, source_id, user, "use")
+                    doc, ra = load_source(conn, source_id, user, "use")
                 except AccessDenied as err:
                     return denied_response(err)
                 page = WikiPagesRepository(conn).get_by_path(str(doc["id"]), path)
@@ -2388,7 +2398,7 @@ class WikiPage(Resource):
             return make_response(
                 jsonify({"success": False, "message": "Page not found"}), 404
             )
-        node = _wiki_page_node(page, agents)
+        node = _wiki_page_node(page, user, ra, agents)
         node["content"] = page.get("content") or ""
         return make_response(jsonify({"success": True, "page": node}), 200)
 
@@ -2480,7 +2490,7 @@ class WikiPage(Resource):
                 exc_info=True,
             )
         return make_response(
-            jsonify({"success": True, "page": _wiki_page_node(page)}), 200
+            jsonify({"success": True, "page": _wiki_page_node(page, user, ra)}), 200
         )
 
 
@@ -2677,7 +2687,7 @@ class WikiRevisionRestore(Resource):
             )
         except Exception as err:
             current_app.logger.error(f"Error enqueuing wiki re-embed for {source_id}: {err}", exc_info=True)
-        return make_response(jsonify({"success": True, "page": _wiki_page_node(page)}), 200)
+        return make_response(jsonify({"success": True, "page": _wiki_page_node(page, user, ra)}), 200)
 
 
 def _wiki_settings_body(doc: dict, ra) -> dict:
