@@ -163,6 +163,8 @@ def patched_wiki(monkeypatch, reembed_mock, rebuild_mock):
     )
     monkeypatch.setattr("docsgpt.agents.tools.wiki.db_session", _noop_conn)
     monkeypatch.setattr("docsgpt.agents.tools.wiki.db_readonly", _noop_conn)
+    # A purge's claim is written with the delete or rename (no database here).
+    monkeypatch.setattr("docsgpt.agents.tools.wiki.IdempotencyRepository", MagicMock())
     monkeypatch.setattr(
         "docsgpt.agents.tools.wiki.rebuild_wiki_directory_structure", rebuild_mock
     )
@@ -1516,3 +1518,25 @@ def test_the_executor_hands_the_wiki_tool_its_agent_and_turn():
 
     executor.message_id = str(uuid.uuid4())
     assert executor._get_or_load_tool(entry, WIKI_TOOL_ID, "wiki_create").config["message_id"] == executor.message_id
+
+
+@pytest.mark.unit
+class TestAQueueThatIsDown:
+    """The write is committed before its task is sent: a send that fails must not report it as failed."""
+
+    def test_a_delete_and_a_rename_are_done(self, wiki_tool, reembed_mock):
+        wiki_tool.execute_action("wiki_create", path="/a.md", content="a")
+        wiki_tool.execute_action("wiki_create", path="/b.md", content="b")
+        reembed_mock.side_effect = ConnectionError("broker unavailable")
+
+        assert "Renamed" in wiki_tool.execute_action("wiki_rename", old_path="/a.md", new_path="/c.md")
+        assert wiki_tool.execute_action("wiki_delete", path="/b.md") == "Deleted: /b.md"
+        # The rename's embed is still sent after its purge failed to go.
+        assert [c.args[1] for c in reembed_mock.call_args_list[-3:]] == ["/a.md", "/c.md", "/b.md"]
+
+    def test_a_write_is_done(self, wiki_tool, reembed_mock):
+        # The page stays pending until the reconciler queues its re-embed.
+        reembed_mock.side_effect = ConnectionError("broker unavailable")
+
+        assert wiki_tool.execute_action("wiki_create", path="/a.md", content="a") == "Page created: /a.md"
+        assert _FakeWikiRepo._store[("src-1", "/a.md")]["content"] == "a"

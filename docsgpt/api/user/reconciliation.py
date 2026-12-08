@@ -6,7 +6,7 @@ import logging
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from typing import Any, Dict, Iterator, Optional, TYPE_CHECKING
+from typing import Any, Callable, Dict, Iterator, Optional, TYPE_CHECKING
 
 from sqlalchemy import Connection, Engine
 
@@ -34,16 +34,17 @@ logger = logging.getLogger(__name__)
 
 MAX_MESSAGE_RECONCILE_ATTEMPTS = 3
 
-#: A wiki page still ``pending`` this long after its last write is queued again.
+#: A wiki page still ``pending`` this long after its last write is queued
+#: again, and so is a page purge claimed this long ago that never finished.
 WIKI_PENDING_AGE_MINUTES = 15
 #: The pending-page sweep reads the whole ``wiki_pages`` table (no index on
-#: ``embed_status``), so it runs at most once in this many seconds: every
-#: tenth tick of the 30 s beat.
+#: ``embed_status``), so the wiki sweeps run at most once in this many
+#: seconds: every tenth tick of the 30 s beat.
 WIKI_PENDING_SWEEP_EVERY_SECONDS = 300
-#: A page queued again is not queued again for this long: a conversion's
-#: pages can wait in the queue far longer than the sweep's window.
+#: A page or a purge queued again is not queued again for this long: a
+#: conversion's pages can wait in the queue far longer than the window.
 WIKI_REQUEUE_GUARD_SECONDS = 1800
-#: At most this many pages are queued again per sweep.
+#: At most this many pages, and this many purges, are queued again per sweep.
 WIKI_REQUEUE_LIMIT = 50
 _WIKI_SWEEP_KEY = "docsgpt:reconciler:wiki_pending_sweep"
 
@@ -63,6 +64,7 @@ def zero_summary() -> Dict[str, int]:
         "schedule_runs_failed": 0,
         "archive_members_failed": 0,
         "wiki_pages_requeued": 0,
+        "wiki_purges_requeued": 0,
     }
 
 
@@ -509,14 +511,76 @@ def _run_sweeps(engine: Engine, summary: Dict[str, Any], events: list[tuple]) ->
             # on a later tick instead of stalling the zip.
             logger.exception("reconciler: failed to dispatch zip member %s", member_info.get("attachment_id"))
 
-    # Q9: wiki pages left pending: their re-embed was never queued, or was lost.
-    _requeue_pending_wiki_pages(engine, events, summary)
+    # Q9: wiki pages left pending (their re-embed was never queued, or was
+    # lost), and purges of deleted or moved pages that never finished.
+    _wiki_sweeps(engine, events, summary)
 
     return summary
 
 
-def _requeue_pending_wiki_pages(engine: Engine, events: list[tuple], summary: Dict[str, Any]) -> None:
-    """Queue the re-embed of each wiki page left ``pending`` again, at most once a window.
+def _wiki_sweeps(engine: Engine, events: list[tuple], summary: Dict[str, Any]) -> None:
+    """Run the wiki page sweeps, at most once per ``WIKI_PENDING_SWEEP_EVERY_SECONDS``.
+
+    The window and each page's or purge's send guard are Redis keys:
+    without Redis the sweeps do not run, rather than send a backlog again
+    every tick.
+
+    Args:
+        engine: The database engine.
+        events: The tick's user-facing events (the sweeps stage none).
+        summary: The tick's counters.
+    """
+    redis = get_redis_instance()
+    if redis is None:
+        return
+    try:
+        if not redis.set(_WIKI_SWEEP_KEY, "1", nx=True, ex=WIKI_PENDING_SWEEP_EVERY_SECONDS):
+            return
+    except Exception:  # noqa: BLE001 - without its guards the sweep would send a backlog every tick
+        logger.warning("reconciler: Redis unavailable; the wiki page sweeps are skipped", exc_info=True)
+        return
+    _requeue_pending_wiki_pages(engine, events, summary, redis)
+    _requeue_lost_wiki_purges(engine, events, summary, redis)
+
+
+def _guarded_send(redis: Any, key: str, send: Callable[[], Optional[bool]], what: str) -> Optional[bool]:
+    """Send a task unless its guard says it was sent within ``WIKI_REQUEUE_GUARD_SECONDS``.
+
+    Args:
+        redis: The Redis client.
+        key: The task's idempotency key, which names its guard.
+        send: Sends the task; returns False when it found nothing to send.
+        what: What is sent, for the log.
+
+    Returns:
+        True when sent, False when guarded or the send failed (its guard is
+        dropped, so the next window tries again), None when Redis failed.
+    """
+    guard = f"docsgpt:reconciler:wiki_requeue:{key}"
+    try:
+        if not redis.set(guard, "1", nx=True, ex=WIKI_REQUEUE_GUARD_SECONDS):
+            return False
+    except Exception:  # noqa: BLE001 - the next window tries again
+        logger.warning("reconciler: Redis unavailable; %s is queued later", what, exc_info=True)
+        return None
+    try:
+        if send() is False:
+            return False
+    except Exception:
+        logger.exception("reconciler: could not queue %s again", what)
+        try:
+            redis.delete(guard)
+        except Exception:  # noqa: BLE001 - the guard expires on its own
+            pass
+        return False
+    logger.warning("reconciler: queuing %s again", what, extra={"idempotency_key": key})
+    return True
+
+
+def _requeue_pending_wiki_pages(
+    engine: Engine, events: list[tuple], summary: Dict[str, Any], redis: Any,
+) -> None:
+    """Queue the re-embed of each wiki page left ``pending`` again.
 
     A page write or rename queues the page's re-embed after it commits, and
     a send that fails is only logged: the page stays ``pending``, its index
@@ -526,28 +590,17 @@ def _requeue_pending_wiki_pages(engine: Engine, events: list[tuple], summary: Di
     task gave up on (``failed``: the poison guard ends it without running it,
     so nothing marked the page), which is marked ``failed``.
 
-    Runs at most once per ``WIKI_PENDING_SWEEP_EVERY_SECONDS`` (the read scans
-    the table), and queues a page at most once per
-    ``WIKI_REQUEUE_GUARD_SECONDS``, under its own re-embed key, so a send that
-    duplicates a task still waiting in the queue finds it done. Both guards
-    are Redis keys: without Redis the sweep does not run.
+    A page is queued at most once per ``WIKI_REQUEUE_GUARD_SECONDS``, under
+    its own re-embed key, so a send that duplicates a task still waiting in
+    the queue finds it done.
 
     Args:
         engine: The database engine.
         events: The tick's user-facing events (the sweep stages none).
         summary: The tick's counters; ``wiki_pages_requeued`` grows by the pages queued.
+        redis: The Redis client holding the send guards.
     """
     from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository, wiki_reembed_key
-
-    redis = get_redis_instance()
-    if redis is None:
-        return
-    try:
-        if not redis.set(_WIKI_SWEEP_KEY, "1", nx=True, ex=WIKI_PENDING_SWEEP_EVERY_SECONDS):
-            return
-    except Exception:  # noqa: BLE001 - without its guards the sweep would send a backlog every tick
-        logger.warning("reconciler: Redis unavailable; the pending wiki page sweep is skipped", exc_info=True)
-        return
 
     candidates: list[tuple[dict, str]] = []
     with _sweep(engine, events) as (conn, _staged):
@@ -574,34 +627,90 @@ def _requeue_pending_wiki_pages(engine: Engine, events: list[tuple], summary: Di
     for page, key in candidates:
         if summary["wiki_pages_requeued"] >= WIKI_REQUEUE_LIMIT:
             break
-        guard = f"docsgpt:reconciler:wiki_reembed:{key}"
-        try:
-            if not redis.set(guard, "1", nx=True, ex=WIKI_REQUEUE_GUARD_SECONDS):
-                continue
-        except Exception:  # noqa: BLE001 - the next window tries again
-            logger.warning("reconciler: Redis unavailable; pending wiki pages are queued later", exc_info=True)
-            return
-        try:
-            reembed_wiki_page.delay(
+        sent = _guarded_send(
+            redis,
+            key,
+            lambda page=page, key=key: reembed_wiki_page.delay(
                 str(page["source_id"]),
                 page["path"],
                 page.get("content_hash") or "",
                 user=page["user_id"],
                 idempotency_key=key,
-            )
-        except Exception:
-            # The page stays pending: the next window sends it again.
-            logger.exception("reconciler: could not queue wiki page %s of %s again", page["path"], page["source_id"])
-            try:
-                redis.delete(guard)
-            except Exception:  # noqa: BLE001 - the guard expires on its own
-                pass
-            continue
-        summary["wiki_pages_requeued"] += 1
-        logger.warning(
-            "reconciler: queuing the re-embed of wiki page %s of %s again", page["path"], page["source_id"],
-            extra={"idempotency_key": key},
+            ),
+            f"the re-embed of wiki page {page['path']} of {page['source_id']}",
         )
+        if sent is None:
+            return
+        if sent:
+            summary["wiki_pages_requeued"] += 1
+
+
+def _requeue_lost_wiki_purges(
+    engine: Engine, events: list[tuple], summary: Dict[str, Any], redis: Any,
+) -> None:
+    """Send again each purge of a deleted or moved wiki page that never finished.
+
+    The wiki tool claims a purge's ``task_dedup`` row in the transaction
+    that deletes or moves the page (``WikiTool._claim_purge``). One still
+    ``pending``, with no live lease, ``WIKI_PENDING_AGE_MINUTES`` after it
+    was claimed is a purge whose send failed, whose task was lost, or that
+    ran out of retries: the page's old chunks are still searchable. It is
+    sent again under its own key with a fresh attempt budget, at most once
+    per ``WIKI_REQUEUE_GUARD_SECONDS``, for as long as the row lives (the
+    dedup window, a day). The purge re-embeds whatever page holds the path
+    when it runs, so a page made or moved there since stays indexed. A purge
+    whose wiki was deleted since is failed: the wiki's index went with it.
+
+    Args:
+        engine: The database engine.
+        events: The tick's user-facing events (the sweep stages none).
+        summary: The tick's counters; ``wiki_purges_requeued`` grows by the purges sent.
+        redis: The Redis client holding the send guards.
+    """
+    from docsgpt.storage.db.repositories.wiki_pages import wiki_purge_target
+
+    sends: list[tuple[str, str, str, str]] = []
+    with _sweep(engine, events) as (conn, _staged):
+        repo = ReconciliationRepository(conn)
+        claims = [
+            (row["idempotency_key"], wiki_purge_target(row["idempotency_key"]))
+            for row in repo.find_lost_wiki_purges(age_minutes=WIKI_PENDING_AGE_MINUTES)
+        ]
+        owners = repo.source_owners({target[0] for _key, target in claims if target})
+        for key, target in claims:
+            if target is None:
+                continue
+            source_id, path = target
+            owner = owners.get(source_id)
+            if owner is None:
+                repo.mark_idempotency_pending_failed(
+                    key, error="reconciler: the wiki was deleted before its page purge ran",
+                )
+                continue
+            sends.append((key, source_id, path, owner))
+
+    from docsgpt.api.user.tasks import reembed_wiki_page
+
+    def _send(key: str, source_id: str, path: str, owner: str) -> bool:
+        # A fresh attempt budget first: a send that fails leaves the row pending for the next window all the same.
+        with engine.begin() as conn:
+            if not ReconciliationRepository(conn).restart_wiki_purge(key):
+                # A worker took it since the sweep read it, or finished it.
+                return False
+        reembed_wiki_page.delay(source_id, path, "", user=owner, idempotency_key=key)
+        return True
+
+    for key, source_id, path, owner in sends:
+        if summary["wiki_purges_requeued"] >= WIKI_REQUEUE_LIMIT:
+            break
+        sent = _guarded_send(
+            redis, key, lambda send=(key, source_id, path, owner): _send(*send),
+            f"the purge of wiki page {path} of {source_id}",
+        )
+        if sent is None:
+            return
+        if sent:
+            summary["wiki_purges_requeued"] += 1
 
 
 _INGEST_STALLED = "Indexing stopped after a stall."

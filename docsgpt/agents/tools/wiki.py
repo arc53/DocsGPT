@@ -1,9 +1,11 @@
 import logging
+import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
 from docsgpt.agents.tools.action_contracts import contract, scalar
 from docsgpt.agents.tools.base import Tool
 from docsgpt.agents.tools.path_utils import validate_tool_path
+from docsgpt.storage.db.repositories.idempotency import IdempotencyRepository
 from docsgpt.storage.db.repositories.sources import SourcesRepository
 from docsgpt.storage.db.repositories.wiki_pages import (
     OUTSIDE_CHANNELS,
@@ -383,38 +385,70 @@ class WikiTool(Tool):
         the page, its version and its path (``wiki_reembed_key``), so each
         change runs once and a broker redelivery is deduplicated.
 
+        A send that fails is logged, not raised: the write is done, and the
+        page stays ``pending`` until the reconciler queues it again.
+
         Args:
             page: The page row the write returned.
         """
         from docsgpt.api.user.tasks import reembed_wiki_page
 
-        reembed_wiki_page.delay(
-            self.source_id,
-            page["path"],
-            page.get("content_hash") or "",
-            user=self.source_owner_id,
-            idempotency_key=wiki_reembed_key(page),
-        )
+        try:
+            reembed_wiki_page.delay(
+                self.source_id,
+                page["path"],
+                page.get("content_hash") or "",
+                user=self.source_owner_id,
+                idempotency_key=wiki_reembed_key(page),
+            )
+        except Exception:  # noqa: BLE001 - the reconciler queues a page left pending
+            logger.exception(
+                "Could not queue the re-embed of wiki page %s of %s; it stays pending", page["path"], self.source_id,
+            )
 
-    def _purge(self, path: str) -> None:
-        """Enqueue the removal of ``path``'s chunks after a delete or a rename.
+    def _claim_purge(self, conn: Any, path: str) -> str:
+        """Record that ``path``'s chunks are owed a purge, in the transaction that deletes or moves its page.
 
-        A purge never matches a completed key (``wiki_purge_key``): reusing
-        the last write's key returned that write's cached result and left the
-        chunks searchable.
+        The purge's ``task_dedup`` row is claimed before it is sent, so a
+        send that fails, or a task that runs out of retries, leaves it
+        ``pending``, and the reconciler sends it again. A purge never matches
+        a completed key (``wiki_purge_key``): reusing the last write's key
+        returned that write's cached result and left the chunks searchable.
+
+        Args:
+            conn: The connection of the delete's or the rename's transaction.
+            path: The page path that no longer holds the page.
+
+        Returns:
+            The purge's key, for :meth:`_purge`.
+        """
+        key = wiki_purge_key(self.source_id, path)
+        # The id the claim is recorded under: the task's own is not known before it is sent.
+        IdempotencyRepository(conn).claim_task(key, "reembed_wiki_page", str(uuid.uuid4()))
+        return key
+
+    def _purge(self, path: str, key: str) -> None:
+        """Send the removal of ``path``'s chunks after a delete or a rename, under the key claimed for it.
+
+        A send that fails is logged, not raised: the page is already deleted
+        or moved, and the reconciler sends the purge again from its claim.
 
         Args:
             path: The page path that no longer holds the page.
+            key: The key :meth:`_claim_purge` claimed.
         """
         from docsgpt.api.user.tasks import reembed_wiki_page
 
-        reembed_wiki_page.delay(
-            self.source_id,
-            path,
-            "",
-            user=self.source_owner_id,
-            idempotency_key=wiki_purge_key(self.source_id, path),
-        )
+        try:
+            reembed_wiki_page.delay(
+                self.source_id,
+                path,
+                "",
+                user=self.source_owner_id,
+                idempotency_key=key,
+            )
+        except Exception:  # noqa: BLE001 - the reconciler sends a claimed purge again
+            logger.exception("Could not queue the purge of wiki page %s of %s", path, self.source_id)
 
     def _rebuild_directory_structure(self) -> None:
         if not self.source_owner_id:
@@ -754,11 +788,12 @@ class WikiTool(Tool):
                 repo = WikiPagesRepository(conn)
                 pages = repo.list_by_prefix(self.source_id, validated_path)
                 deleted = repo.delete_by_prefix(self.source_id, validated_path, edit=self._edit())
+                purges = [(page["path"], self._claim_purge(conn, page["path"])) for page in pages] if deleted else []
             if deleted == 0:
                 return f"Error: Directory not found: {validated_path}"
-            for page in pages:
-                self._saw_missing(page["path"])
-                self._purge(page["path"])
+            for page_path, key in purges:
+                self._saw_missing(page_path)
+                self._purge(page_path, key)
             self._rebuild_directory_structure()
             return f"Deleted directory and {deleted} page(s)."
         with db_session() as conn:
@@ -767,8 +802,9 @@ class WikiTool(Tool):
             if page is None:
                 return f"Error: Page not found: {validated_path}"
             repo.delete_by_path(self.source_id, validated_path, edit=self._edit())
+            key = self._claim_purge(conn, validated_path)
         self._saw_missing(validated_path)
-        self._purge(validated_path)
+        self._purge(validated_path, key)
         self._rebuild_directory_structure()
         return f"Deleted: {validated_path}"
 
@@ -796,9 +832,10 @@ class WikiTool(Tool):
             )
             if moved is None:
                 return f"Error: Could not rename {validated_old}."
+            key = self._claim_purge(conn, validated_old)
         self._saw_missing(validated_old)
         self._saw(moved)
-        self._purge(validated_old)
+        self._purge(validated_old, key)
         self._reembed(moved)
         self._rebuild_directory_structure()
         return f"Renamed: {validated_old} -> {validated_new}"

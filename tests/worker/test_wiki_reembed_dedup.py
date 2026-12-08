@@ -144,3 +144,154 @@ class TestTheStoreFollowsThePages:
         wiki.execute_action("wiki_create", path="/a.md", content="alpha")
 
         assert wiki.store.indexed() == {("/a.md", "alpha")} == wiki.pages()
+
+
+class _FakeRedis:
+    """``SET NX EX`` and ``DELETE`` over a dict; nothing expires."""
+
+    def __init__(self) -> None:
+        self.keys: dict = {}
+
+    def set(self, key, value, nx=False, ex=None):
+        if nx and key in self.keys:
+            return None
+        self.keys[key] = value
+        return True
+
+    def delete(self, *keys):
+        return sum(1 for key in keys if self.keys.pop(key, None) is not None)
+
+
+@pytest.fixture
+def reconcile(pg_conn, monkeypatch):
+    """Run one reconciler tick on the test connection, with a Redis for its guards."""
+    from unittest.mock import MagicMock
+
+    from docsgpt.api.user.reconciliation import run_reconciliation
+
+    @contextmanager
+    def _begin():
+        yield pg_conn
+
+    engine = MagicMock()
+    engine.begin = _begin
+    monkeypatch.setattr("docsgpt.api.user.reconciliation.get_engine", lambda: engine)
+    monkeypatch.setattr("docsgpt.cache._redis_instance", _FakeRedis())
+    monkeypatch.setattr("docsgpt.cache._redis_creation_failed", False)
+    return run_reconciliation
+
+
+def _age_purge_claims(pg_conn, minutes: int = 16) -> None:
+    """Make the page purges' ``task_dedup`` rows as old as a purge the reconciler looks for."""
+    from sqlalchemy import text
+
+    pg_conn.execute(
+        text(
+            "UPDATE task_dedup SET created_at = created_at - make_interval(mins => :m) "
+            "WHERE idempotency_key LIKE 'purge-wiki:%'"
+        ),
+        {"m": minutes},
+    )
+
+
+@pytest.mark.unit
+class TestAPurgeThatNeverRan:
+    """The page row is gone before its purge is queued: nothing else knows its chunks are owed a purge."""
+
+    def test_a_page_deleted_while_the_queue_is_down_leaves_search_once_the_reconciler_sends_its_purge(
+        self, wiki, reconcile, pg_conn, monkeypatch,
+    ):
+        from docsgpt.api.user import tasks
+
+        wiki.execute_action("wiki_create", path="/a.md", content="alpha")
+        run_now = tasks.reembed_wiki_page.delay
+
+        def broker_down(*args, **kwargs):
+            raise ConnectionError("broker unavailable")
+
+        monkeypatch.setattr(tasks.reembed_wiki_page, "delay", broker_down)
+
+        # The delete is done: only its purge could not be sent.
+        assert "Deleted" in wiki.execute_action("wiki_delete", path="/a.md")
+        assert wiki.pages() == set()
+        assert wiki.store.indexed() == {("/a.md", "alpha")}
+
+        monkeypatch.setattr(tasks.reembed_wiki_page, "delay", run_now)
+        _age_purge_claims(pg_conn)
+        summary = reconcile()
+
+        assert summary["wiki_purges_requeued"] == 1
+        assert wiki.store.indexed() == set()
+
+    def test_a_purge_that_spent_its_retries_is_sent_again(self, wiki, reconcile, pg_conn, monkeypatch):
+        from docsgpt.api.user import tasks
+
+        wiki.execute_action("wiki_create", path="/a.md", content="alpha")
+        run_now = tasks.reembed_wiki_page.delay
+        store = wiki.store
+        delete = store.delete_chunks
+        store.delete_chunks = lambda chunk_ids: 0
+
+        def worker_runs_and_fails(*args, **kwargs):
+            # The first run and its three retries, each failing; the sender never hears of it.
+            for _ in range(4):
+                with pytest.raises(RuntimeError):
+                    tasks.reembed_wiki_page(*args, **kwargs)
+
+        monkeypatch.setattr(tasks.reembed_wiki_page, "delay", worker_runs_and_fails)
+        wiki.execute_action("wiki_delete", path="/a.md")
+        assert store.indexed() == {("/a.md", "alpha")}
+
+        store.delete_chunks = delete
+        monkeypatch.setattr(tasks.reembed_wiki_page, "delay", run_now)
+        _age_purge_claims(pg_conn)
+        assert reconcile()["wiki_purges_requeued"] == 1
+
+        assert store.indexed() == set()
+
+    def test_a_rename_whose_purge_was_not_sent_leaves_the_old_path_once_the_reconciler_sends_it(
+        self, wiki, reconcile, pg_conn, monkeypatch,
+    ):
+        from docsgpt.api.user import tasks
+
+        wiki.execute_action("wiki_create", path="/old.md", content="alpha")
+        run_now = tasks.reembed_wiki_page.delay
+
+        def purge_lost(*args, **kwargs):
+            if str(kwargs.get("idempotency_key", "")).startswith("purge-wiki:"):
+                raise ConnectionError("broker unavailable")
+            return run_now(*args, **kwargs)
+
+        monkeypatch.setattr(tasks.reembed_wiki_page, "delay", purge_lost)
+        assert "Renamed" in wiki.execute_action("wiki_rename", old_path="/old.md", new_path="/new.md")
+        assert wiki.store.indexed() == {("/old.md", "alpha"), ("/new.md", "alpha")}
+
+        monkeypatch.setattr(tasks.reembed_wiki_page, "delay", run_now)
+        _age_purge_claims(pg_conn)
+        reconcile()
+
+        assert wiki.store.indexed() == {("/new.md", "alpha")} == wiki.pages()
+        assert wiki.statuses() == {"embedded"}
+
+    def test_a_purge_sent_late_keeps_a_page_made_at_the_path_since(self, wiki, reconcile, pg_conn, monkeypatch):
+        """The purge re-embeds whatever page holds its path when it runs: a live page is never left out."""
+        from docsgpt.api.user import tasks
+
+        wiki.execute_action("wiki_create", path="/a.md", content="alpha")
+        run_now = tasks.reembed_wiki_page.delay
+
+        def purge_lost(*args, **kwargs):
+            if str(kwargs.get("idempotency_key", "")).startswith("purge-wiki:"):
+                raise ConnectionError("broker unavailable")
+            return run_now(*args, **kwargs)
+
+        monkeypatch.setattr(tasks.reembed_wiki_page, "delay", purge_lost)
+        wiki.execute_action("wiki_delete", path="/a.md")
+        monkeypatch.setattr(tasks.reembed_wiki_page, "delay", run_now)
+        wiki.execute_action("wiki_create", path="/a.md", content="beta")
+
+        _age_purge_claims(pg_conn)
+        reconcile()
+
+        assert wiki.store.indexed() == {("/a.md", "beta")} == wiki.pages()
+        assert wiki.statuses() == {"embedded"}

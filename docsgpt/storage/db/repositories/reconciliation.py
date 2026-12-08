@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from typing import Dict, Iterable
+
 from sqlalchemy import Connection, text
 
-from docsgpt.storage.db.base_repository import row_to_dict
+from docsgpt.storage.db.base_repository import looks_like_uuid, row_to_dict
 
 
 class ReconciliationRepository:
@@ -288,6 +290,84 @@ class ReconciliationRepository:
             {"age": int(age_minutes), "limit": int(limit)},
         )
         return [row_to_dict(r) for r in result.fetchall()]
+
+    def find_lost_wiki_purges(
+        self, *, age_minutes: int = 15, lease_grace_seconds: int = 60, limit: int = 200,
+    ) -> list[dict]:
+        """Lock the claims of wiki page purges still unfinished ``age_minutes`` after they were claimed.
+
+        The wiki tool claims a purge's ``task_dedup`` row with the delete or
+        rename (``wiki_purge_key``). One still ``pending`` with no live lease
+        was never sent, was lost, or ran out of retries. Rows past the dedup
+        window are left to its cleanup.
+
+        Args:
+            age_minutes: How long since the claim.
+            lease_grace_seconds: How long a lapsed lease still counts as a running task.
+            limit: At most this many claims.
+
+        Returns:
+            ``{idempotency_key, attempt_count, created_at}`` rows, oldest first.
+        """
+        from docsgpt.storage.db.repositories.idempotency import DEDUP_TTL_INTERVAL
+
+        result = self._conn.execute(
+            text(
+                """
+                SELECT idempotency_key, attempt_count, created_at
+                FROM task_dedup
+                WHERE status = 'pending'
+                  AND task_name = 'reembed_wiki_page'
+                  AND idempotency_key LIKE 'purge-wiki:%'
+                  AND (lease_expires_at IS NULL
+                       OR lease_expires_at < now() - make_interval(secs => :grace))
+                  AND created_at < now() - make_interval(mins => :age)
+                  AND created_at > now() - CAST(:ttl AS interval)
+                ORDER BY created_at ASC
+                LIMIT :limit
+                FOR UPDATE SKIP LOCKED
+                """
+            ),
+            {
+                "age": int(age_minutes), "grace": int(lease_grace_seconds), "limit": int(limit),
+                "ttl": DEDUP_TTL_INTERVAL,
+            },
+        )
+        return [row_to_dict(r) for r in result.fetchall()]
+
+    def restart_wiki_purge(self, key: str) -> bool:
+        """Give a wiki page purge the reconciler sends again a fresh attempt budget.
+
+        ``created_at`` stays, so a purge that keeps failing is given up when
+        its row leaves the dedup window. A row a worker holds a live lease on
+        is left alone: its task runs.
+
+        Args:
+            key: The purge's idempotency key.
+
+        Returns:
+            ``True`` when the row was still pending and not running.
+        """
+        result = self._conn.execute(
+            text(
+                "UPDATE task_dedup SET attempt_count = 0, lease_owner_id = NULL, lease_expires_at = NULL "
+                "WHERE idempotency_key = :key AND status = 'pending' "
+                "AND (lease_expires_at IS NULL OR lease_expires_at < clock_timestamp())"
+            ),
+            {"key": key},
+        )
+        return result.rowcount > 0
+
+    def source_owners(self, source_ids: Iterable[str]) -> Dict[str, str]:
+        """The owner (``user_id``) of each of ``source_ids`` that still exists; an id that is no UUID matches none."""
+        ids = [str(source_id) for source_id in source_ids if looks_like_uuid(source_id)]
+        if not ids:
+            return {}
+        result = self._conn.execute(
+            text("SELECT id, user_id FROM sources WHERE id = ANY(CAST(:ids AS uuid[]))"),
+            {"ids": ids},
+        )
+        return {str(row[0]): row[1] for row in result.fetchall()}
 
     def mark_ingest_stalled(self, source_id: str) -> bool:
         """Escalate a stalled checkpoint to terminal ``status='stalled'``.

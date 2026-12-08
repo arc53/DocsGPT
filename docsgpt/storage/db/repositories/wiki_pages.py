@@ -23,7 +23,7 @@ import hashlib
 import json
 import uuid
 from dataclasses import dataclass
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Optional, Tuple
 
 from sqlalchemy import Connection, text
 from sqlalchemy.exc import IntegrityError
@@ -134,6 +134,23 @@ def wiki_purge_key(source_id: str, path: str) -> str:
         The key.
     """
     return f"purge-wiki:{source_id}:{path}:{uuid.uuid4().hex}"
+
+
+def wiki_purge_target(key: str) -> Optional[Tuple[str, str]]:
+    """The wiki source and page path a :func:`wiki_purge_key` names, or ``None`` for any other key.
+
+    Args:
+        key: An idempotency key.
+
+    Returns:
+        ``(source_id, path)``; a path may hold colons.
+    """
+    prefix, _, rest = key.partition(":")
+    source_id, _, rest = rest.partition(":")
+    path, _, nonce = rest.rpartition(":")
+    if prefix != "purge-wiki" or not source_id or not path or not nonce:
+        return None
+    return source_id, path
 
 
 
