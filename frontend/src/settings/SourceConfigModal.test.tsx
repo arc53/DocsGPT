@@ -542,6 +542,62 @@ describe('SourceConfigModal: a save that lands after another source opened', () 
     expect(onSaved).toHaveBeenCalledTimes(1);
   });
 
+  it('leaves the config to a later save of the source that saved it first, while an earlier one waited on its rename', async () => {
+    let answerRename: (value: unknown) => void = () => undefined;
+    updateSource.mockReturnValueOnce(
+      new Promise((r) => {
+        answerRename = r;
+      }),
+    );
+    updateSourceConfig.mockImplementation(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ success: true }),
+    }));
+    const setValue = (field: HTMLInputElement, value: string) => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(field, value);
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    const toggle = (id: string) =>
+      act(async () =>
+        document.body.querySelector<HTMLButtonElement>(id)!.click(),
+      );
+    const save = () =>
+      act(async () => button('settings.sources.configModal.save')!.click());
+
+    // The first save renames A and turns OCR off; its rename is still out.
+    await draw('ACTIVE', a);
+    await act(async () =>
+      setValue(document.body.querySelector('input')!, 'A renamed'),
+    );
+    await toggle('#parsing-ocr');
+    await save();
+    // Closed and opened again, A is saved with rephrasing turned on instead.
+    await draw('INACTIVE', null);
+    await draw('ACTIVE', a);
+    await toggle('#retrieval-rephrase');
+    await save();
+    expect(updateSourceConfig).toHaveBeenCalledTimes(1);
+    const latest = updateSourceConfig.mock.calls[0][1];
+
+    // The first save's rename lands: its older config is not written.
+    await act(async () =>
+      answerRename({
+        ok: true,
+        status: 200,
+        json: async () => ({ success: true, name: 'A renamed' }),
+      }),
+    );
+    expect(updateSourceConfig).toHaveBeenCalledTimes(1);
+    expect(onSaved.mock.calls.map((call) => call[0])).toEqual([
+      { config: latest },
+      { name: 'A renamed', description: undefined },
+    ]);
+  });
+
   it("shows A's refused save nowhere in B's form", async () => {
     await saveAThenOpenB({
       ok: false,

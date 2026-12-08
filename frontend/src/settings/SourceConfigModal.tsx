@@ -399,7 +399,12 @@ export default function SourceConfigModal({
         onEnableGraphRAG(source);
         return;
       }
-      if (!retrievalChanged) {
+      // A later save of the source has already written its config: this
+      // one's is older, so it is not sent over it (the whole config goes in
+      // one write, so it would undo that save on the server).
+      const configSavedLater =
+        (saves.current.reported.get(sourceId)?.get('config') ?? 0) > save;
+      if (!retrievalChanged || configSavedLater) {
         report(patch);
         if (stillOpen()) closeModal();
         return;
