@@ -81,6 +81,14 @@ class WikiPageConflict(Exception):
     """Raised when a version-checked upsert loses an optimistic-lock race."""
 
 
+class WikiDeletedCursorGone(LookupError):
+    """Raised when the deleted pages are listed after a revision this wiki no longer holds (or never did).
+
+    A page brought back and then edited past :data:`WIKI_REVISIONS_KEPT` loses its old tombstone, so a cursor a
+    client kept from an earlier listing can name a pruned revision: the listing starts again from the top.
+    """
+
+
 def _constraint(err: IntegrityError) -> Optional[str]:
     """The name of the constraint an integrity error broke, when the driver reports it."""
     diag = getattr(getattr(err, "orig", None), "diag", None)
@@ -890,22 +898,35 @@ class WikiPageRevisionsRepository:
         A page counts as deleted while its latest revision is a ``delete`` and
         no page row has its id (a restore brings it back under that id). The
         order is total (ties broken by id), so ``after`` (or ``offset``) pages
-        through them. ``after`` is the safe one: a revision is never removed,
-        so the tombstones after it stay the same when a page listed before it
-        is restored, where an offset would then skip one.
+        through them. ``after`` is the safe one: a tombstone stays in the
+        history when its page is restored, so the tombstones after it stay the
+        same, where an offset would then skip one. A tombstone is removed only
+        when its page, brought back, is edited past :data:`WIKI_REVISIONS_KEPT`
+        revisions; a cursor naming it then raises rather than ending the list.
 
         Args:
             source_id: The wiki source.
             limit: The most tombstones returned.
             offset: The tombstones skipped, newest first.
-            after: The id of the last tombstone already listed: only those after it in the order. One this wiki
-                doesn't hold lists none.
+            after: The id of the last tombstone already listed: only those after it in the order.
 
         Returns:
             The tombstones, each naming its ``page_id``, ``path`` and ``title``.
+
+        Raises:
+            WikiDeletedCursorGone: ``after`` names no revision this wiki holds (pruned since, or never its own).
         """
-        if after is not None and not looks_like_uuid(after):
-            return []
+        if after is not None and not (
+            looks_like_uuid(after)
+            and self._conn.execute(
+                text(
+                    "SELECT 1 FROM wiki_page_revisions "
+                    "WHERE id = CAST(:after AS uuid) AND source_id = CAST(:source_id AS uuid)"
+                ),
+                {"after": str(after), "source_id": source_id},
+            ).first()
+        ):
+            raise WikiDeletedCursorGone(after)
         cursor = (
             """
                 AND (r.created_at, r.version, r.id) < (

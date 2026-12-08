@@ -85,6 +85,7 @@ from docsgpt.storage.db.repositories.sources import SourcesRepository
 from docsgpt.storage.db.repositories.users import UsersRepository
 from docsgpt.storage.db.repositories.wiki_pages import (
     WIKI_DELETED_LISTED,
+    WikiDeletedCursorGone,
     WikiEdit,
     WikiPageConflict,
     WikiPageRevisionsRepository,
@@ -2542,13 +2543,17 @@ class WikiRevisions(Resource):
         )
 
 
+_DELETED_CURSOR_GONE = "The deleted pages changed since you listed them. List them again from the start."
+
+
 @sources_ns.route("/sources/<string:source_id>/wiki/deleted")
 class WikiDeletedPages(Resource):
     @api.doc(
         description="A wiki's deleted pages, newest first (write access): each one's tombstone revision, without "
         "the text. Its id restores the page; its page_id lists the page's history. One page of them at a time: "
         "has_more says whether another follows; ask for it with after = the last id returned (a page restored "
-        "meanwhile shifts an offset, never after).",
+        "meanwhile shifts an offset, never after). 409 when after names a deleted page this wiki no longer "
+        "holds (restored and edited many times since): list again from the start.",
         params={
             "limit": f"Pages per response (default and most {WIKI_DELETED_LISTED}).",
             "after": "The id of the last deleted page you have: only the ones after it, newest first.",
@@ -2574,9 +2579,12 @@ class WikiDeletedPages(Resource):
                 except AccessDenied as err:
                     return denied_response(err)
                 # One past the page says whether another follows.
-                tombstones = WikiPageRevisionsRepository(conn).list_deleted(
-                    str(doc["id"]), limit=limit + 1, offset=offset, after=after,
-                )
+                try:
+                    tombstones = WikiPageRevisionsRepository(conn).list_deleted(
+                        str(doc["id"]), limit=limit + 1, offset=offset, after=after,
+                    )
+                except WikiDeletedCursorGone:
+                    return make_response(jsonify({"success": False, "message": _DELETED_CURSOR_GONE}), 409)
                 has_more = len(tombstones) > limit
                 tombstones = tombstones[:limit]
                 names = _wiki_actor_names(conn, tombstones, user, doc, ra)
