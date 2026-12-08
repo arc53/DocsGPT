@@ -150,6 +150,20 @@ class TestPositions:
             for chunk in chunks:
                 assert text[chunk.extra_info["char_start"]:chunk.extra_info["char_end"]] == chunk.text
 
+    def test_without_overlap_a_repeated_piece_is_looked_for_after_the_previous_one(self):
+        pieces = ["abab"] * 3
+        assert locate_pieces("abababababab", pieces) == [(0, 4), (2, 6), (4, 8)]
+        assert locate_pieces("abababababab", pieces, overlapping=False) == [(0, 4), (4, 8), (8, 12)]
+
+    def test_repeated_chunks_of_a_strategy_chunker_without_overlap_keep_their_own_ranges(self):
+        text = "ab " * 60
+        for chunker in (RecursiveChunker(max_tokens=30, min_tokens=0), MarkdownChunker(max_tokens=30)):
+            chunks = _chars(chunker).chunk([Document(text=text, extra_info={"source": "x"})])
+
+            ranges = [(chunk.extra_info["char_start"], chunk.extra_info["char_end"]) for chunk in chunks]
+            assert len(set(chunk.text for chunk in chunks)) == 1
+            assert ranges == [(start, start + 30) for start in range(0, len(text), 30)]
+
     def test_children_of_one_parent_window_share_its_id(self):
         chunker = _chars(ParentChildChunker(max_tokens=20, min_tokens=5))
         chunks = chunker.chunk([Document(text=_text(40), extra_info={"source": "x", "doc_id": "D"})])

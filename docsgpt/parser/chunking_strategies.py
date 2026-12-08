@@ -88,6 +88,8 @@ class _BaseStrategyChunker:
         Small neighbouring heading sections of one file are merged first (D19);
         each chunk gets ``ordinal``, its character range and ``loc``
         (``docsgpt.parser.chunk_locators``), and no file-level metadata (D20).
+        Without ``chunk_overlap`` a chunk is placed after the end of the one
+        before it, so a repeated passage keeps its own range.
 
         Args:
             documents: Parsed documents.
@@ -98,7 +100,9 @@ class _BaseStrategyChunker:
         documents = merge_small_sections(
             documents, self.counter.count, self.min_tokens, self.max_tokens, Document,
         )
-        return position_chunks(documents, lambda doc: self._split([doc]), Document)
+        return position_chunks(
+            documents, lambda doc: self._split([doc]), Document, overlapping=self.chunk_overlap > 0,
+        )
 
     def _split(self, documents: List[Document]) -> List[Document]:
         """Cut documents into chunks, the strategy's own way."""
