@@ -571,7 +571,7 @@ describe('TestRetrievalModal notices', () => {
   });
 
   it('sends the document filter with the run, and says when it ran after the search', async () => {
-    testSourceRetrieval.mockResolvedValue({
+    const result = (filter: Record<string, unknown> | null) => ({
       ok: true,
       json: async () => ({
         success: true,
@@ -579,20 +579,28 @@ describe('TestRetrievalModal notices', () => {
         total: 0,
         retriever: 'classic',
         latency_ms: 50,
-        filter: {
+        filter,
+      }),
+    });
+    testSourceRetrieval
+      .mockResolvedValueOnce(result(null))
+      .mockResolvedValueOnce(
+        result({
           doc_ids: [],
           path_prefix: 'contracts/',
           date_from: null,
           date_to: null,
           applied: 'after_search',
-        },
-      }),
-    });
+        }),
+      );
     render(doc(undefined));
     typeQuery('insurance');
     await run();
-    // No filter set: none is sent.
+    // No filter set: none is sent, and no notice is shown.
     expect(testSourceRetrieval.mock.calls[0][1]).not.toHaveProperty('filter');
+    expect(document.body.textContent).not.toContain(
+      'settings.sources.testRetrieval.filteredAfterSearch',
+    );
 
     const path = Array.from(
       document.body.querySelectorAll<HTMLInputElement>('input'),

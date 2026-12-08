@@ -487,9 +487,10 @@ describe('WikiViewer', () => {
 
   it('says a page deleted since it was read, shows the version text, and restores it as a deleted page', async () => {
     let exists = true;
+    let content = 'v3 text';
     service.getWikiPage.mockImplementation(async (_id: string, path: string) =>
       exists
-        ? ok({ page: { id: 'p1', path, content: 'v3 text', version: 3 } })
+        ? ok({ page: { id: 'p1', path, content, version: 3 } })
         : { ok: false, status: 404, json: async () => ({}) },
     );
     service.getWikiRevisions.mockResolvedValue(ok(HISTORY));
@@ -500,6 +501,7 @@ describe('WikiViewer', () => {
       .mockResolvedValueOnce(stale)
       .mockImplementationOnce(async () => {
         exists = true;
+        content = 'v1 text';
         return ok({ page: { id: 'p1', path: 'index.md', version: 5 } });
       });
     await render(true, 'index.md');
@@ -523,7 +525,8 @@ describe('WikiViewer', () => {
       { expected_version: 3 },
       { expected_version: 0 },
     ]);
-    expect(container.textContent).toContain('v3 text');
+    expect(container.textContent).toContain('v1 text');
+    expect(container.textContent).not.toContain('v3 text');
     expect(container.textContent).not.toContain(
       'settings.sources.wiki.pageLoadFailed',
     );
