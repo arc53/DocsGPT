@@ -487,7 +487,7 @@ The response is a JSON list, empty when the agent has no sources:
 
 `source` is the web address of a page from a Website source, a GitHub file, a Reddit post or a Linear issue, and the document's path for a file. When the source's **Link to the original files** is off, it is the document's path for those too (its title for a page stored without one), so no address is returned.
 
-The agent's `retrieval` [guardrails](/Agents/guardrails) run on the results: a passage a control withholds is left out, and a redaction masks a passage's text.
+The agent's `retrieval` [guardrails](/Agents/guardrails) run on the results: a passage a control withholds is left out, and a redaction masks a passage's text and title, not its `source`.
 
 Errors: `400` when `question` or `api_key` is missing, `401` for an unknown key, `500` if the search fails.
 
