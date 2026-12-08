@@ -715,11 +715,20 @@ def hit_metadata(hit: Any) -> Dict[str, Any]:
     return metadata if isinstance(metadata, dict) else {}
 
 
-def hit_key(hit: Any) -> Tuple[Any, Any]:
-    """A search hit's chunk identity, whatever its shape: its metadata's ``source`` and its text.
+def hit_key(hit: Any) -> Tuple[Any, Any, Any]:
+    """A search hit's chunk identity, whatever its shape: its metadata's ``source``, document id and text.
 
     The same chunk found by two searches of one source has the same key, so
-    hybrid fusion and the name lookup (D48) see it once.
+    hybrid fusion and the name lookup (D48) see it once. The document id
+    keeps apart two documents with the same text and no ``source`` (a chunk
+    added through the API may have none); a legacy chunk without an id keys
+    on ``source`` and text as before.
+
+    Args:
+        hit: A ``Document``, a ``(doc, score)`` pair or a dict.
+
+    Returns:
+        tuple: ``(source, document id or "", text)``.
     """
     if isinstance(hit, tuple) and hit:
         hit = hit[0]
@@ -729,7 +738,7 @@ def hit_key(hit: Any) -> Tuple[Any, Any]:
     else:
         content = hit.get("text", hit.get("page_content", ""))
         metadata = hit.get("metadata") or {}
-    return (metadata.get("source", ""), content)
+    return (metadata.get("source", ""), document_id_of(metadata) or "", content)
 
 
 def keep_hits(hits: Iterable[Any], scope: FilterScope) -> list:

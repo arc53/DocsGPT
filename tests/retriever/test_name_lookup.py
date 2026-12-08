@@ -119,6 +119,15 @@ class TestCombine:
 
         assert [doc.metadata["source"] for doc in combined] == ["a.md", "b.md"]
 
+    def test_the_same_text_of_another_document_without_a_source_is_no_duplicate(self):
+        # Only a chunk added through the API can lack ``source``; its document id tells the two apart.
+        first = {"text": "same", "metadata": {"doc_id": "11111111-1111-1111-1111-111111111111"}}
+        second = {"text": "same", "metadata": {"doc_id": "22222222-2222-2222-2222-222222222222"}}
+
+        combined, _ = lead_with_name_hits([first], [second, dict(first)], src_k=4)
+
+        assert combined == [first, second]
+
     def test_scored_and_dict_hits_combine(self):
         names = [({"text": "n0", "metadata": {"source": "a"}}, 0.9)]
         usual = [({"text": "n0", "metadata": {"source": "a"}}, 0.5), ({"text": "u1", "metadata": {}}, 0.4)]
