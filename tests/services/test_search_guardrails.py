@@ -466,6 +466,37 @@ class TestJudgeLimits:
             run()
         assert judge == []
 
+    @staticmethod
+    def _without_sources(monkeypatch, run):
+        run.agent["extra_source_ids"] = []
+        monkeypatch.setattr("docsgpt.api.user.folder_knowledge.folder_source_ids", lambda *a, **k: [])
+        monkeypatch.setattr("docsgpt.api.user.resource_access.reader_sources", lambda *a, **k: [])
+        searched = Mock(side_effect=AssertionError("an agent without sources searched"))
+        monkeypatch.setattr(search_service, "_search_sources", searched)
+        return run
+
+    def test_a_used_up_limit_refuses_a_search_of_an_agent_without_sources(self, monkeypatch, limits, judge):
+        from docsgpt.quotas.run_limits import RunLimitReached
+
+        limits.reached = _reached()
+        run = self._without_sources(monkeypatch, _Search(monkeypatch, _guardrails(_control("policy", "flag"))))
+
+        with pytest.raises(RunLimitReached):
+            run()
+        assert judge == []
+
+    def test_an_agent_without_sources_within_its_limits_gets_nothing_and_no_judge(self, monkeypatch, limits, judge):
+        run = self._without_sources(monkeypatch, _Search(monkeypatch, _guardrails(_control("policy", "flag"))))
+
+        assert run() == []
+        assert judge == [] and len(limits.started) == 1
+
+    def test_an_agent_without_a_judge_or_sources_reads_no_limits(self, monkeypatch, limits):
+        limits.reached = _reached()
+        run = self._without_sources(monkeypatch, _Search(monkeypatch, _guardrails(_control("denylist"))))
+
+        assert run() == [] and limits.started == []
+
     def test_a_search_that_matches_nothing_calls_no_judge(self, monkeypatch, limits, judge):
         run = _Search(monkeypatch, _guardrails(_control("policy", "flag")), hits=[])
 

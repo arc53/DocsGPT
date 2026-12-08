@@ -483,7 +483,8 @@ def search(
         raise SearchFailed("agent lookup failed") from e
 
     if not source_ids:
-        return []
+        # Nothing to search, but a search over its limits is refused as one with sources is.
+        return _guard_hits(agent, [], [])
 
     trace = tracing.start_trace(
         source=source,
