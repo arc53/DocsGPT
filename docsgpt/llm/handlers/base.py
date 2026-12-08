@@ -700,9 +700,9 @@ class LLMHandler(ABC):
         # Set once the turn's answer is forced (round cap, deadline, context
         # limit, loop, content filter): every later call of the turn has no tools.
         self._tools_closed = False
-        # Repeats answered with a stored result's ref while tools remained ({call id: the whole result}),
-        # cut when the tools close (``_cut_replayed_refs``): no call could read the ref then.
-        self._replayed_refs: Dict[str, Any] = {}
+        # Repeats answered with a stored result's ref while tools remained: ``(tool message, call, the whole
+        # result)``, cut when the tools close (``_cut_replayed_refs``): no call could read the ref then.
+        self._replayed_refs: List[tuple] = []
         # Results of stable tools (``_STABLE_RESULT_TOOLS``) by call, as the model saw them.
         self._stable_results: Dict[str, Dict[str, Any]] = {}
         # Ids of the tool messages the last round added (withheld on a content refusal).
@@ -2678,16 +2678,13 @@ class LLMHandler(ABC):
             # The first result went over the cap and may be a stored ref; no tool
             # can read one after this round, so the repeat gets it cut instead.
             result = _bound_tool_response_for_llm(raw)
-        elif raw is not None:
-            # A later call of this round may still close the tools; the ref is cut then.
-            self.__dict__.setdefault("_replayed_refs", {})[call_id] = raw
         text = result if isinstance(result, str) else json.dumps(result, default=str)
-        messages.append(
-            self.create_tool_message(
-                ToolCall(id=call_id, name=call.name, arguments=call.arguments),
-                f"{_DUPLICATE_CALL_NOTE}\n\n{text}",
-            )
-        )
+        answered = ToolCall(id=call_id, name=call.name, arguments=call.arguments)
+        message = self.create_tool_message(answered, f"{_DUPLICATE_CALL_NOTE}\n\n{text}")
+        messages.append(message)
+        if not final and raw is not None:
+            # A later call of this round may still close the tools; this message's ref is cut then.
+            self.__dict__.setdefault("_replayed_refs", []).append((message, answered, raw))
         shown = earlier.get("shown")
         data = {
             "tool_name": earlier.get("tool_name") or "system",
@@ -2707,14 +2704,15 @@ class LLMHandler(ABC):
         Args:
             messages: The messages the next, tool-less call sends; changed in place.
         """
-        replayed = self.__dict__.pop("_replayed_refs", None) or {}
-        if not replayed:
-            return
-        for message in messages:
-            if isinstance(message, dict) and message.get("role") == "tool" and message.get("tool_call_id") in replayed:
-                cut = _bound_tool_response_for_llm(replayed[message["tool_call_id"]])
-                text = cut if isinstance(cut, str) else json.dumps(cut, default=str)
-                message["content"] = f"{_DUPLICATE_CALL_NOTE}\n\n{text}"
+        replayed = self.__dict__.pop("_replayed_refs", None) or []
+        for message, call, raw in replayed:
+            # The recorded message itself, by identity: a provider may reuse a call id across rounds.
+            position = next((i for i, sent in enumerate(messages) if sent is message), None)
+            if position is None:
+                continue
+            cut = _bound_tool_response_for_llm(raw)
+            text = cut if isinstance(cut, str) else json.dumps(cut, default=str)
+            messages[position] = self.create_tool_message(call, f"{_DUPLICATE_CALL_NOTE}\n\n{text}")
 
     @staticmethod
     def _take_questions_block(agent: Any) -> Optional[Dict]:

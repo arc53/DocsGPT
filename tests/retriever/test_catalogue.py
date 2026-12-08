@@ -205,7 +205,10 @@ def _by_exact_name(rows):
 
     from docsgpt.retriever.filters import normalize_name
 
-    def load(source_id, flt=None, *, exact_name=None, **kwargs):
+    def load(source_id, flt=None, *, exact_name=None, verbatim_name=None, **kwargs):
+        if verbatim_name is not None:
+            names = lambda row: {v.lower() for v in (row.filename, row.title, row.path) if v}  # noqa: E731
+            return [row for row in rows if verbatim_name.lower() in names(row)], len(rows)
         if exact_name is None:
             return rows, len(rows)
         def stems(row):
@@ -440,3 +443,28 @@ def test_a_leading_dot_name_is_its_own_stem(pg_conn):
         assert [row.filename for row in resolve_document([source_id], ".gitignore")] == [".gitignore"]
         assert [row.filename for row in resolve_document([source_id], "gitignore.md")] == ["gitignore.md"]
         assert [row.filename for row in resolve_document([source_id], "..notes.txt")] == ["..notes.txt"]
+
+
+
+@pytest.mark.usefixtures("_fresh_cache")
+def test_names_differing_only_in_extension_resolve_as_written(pg_conn):
+    import uuid
+
+    from docsgpt.storage.db.document_identity import DocumentRecord
+    from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
+    from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+    source_id = str(uuid.uuid4())
+    SourcesRepository(pg_conn).create("Files", source_id=source_id, user_id="u-cat", type="local")
+    records = [DocumentRecord(f"manual.{n:03d}", path=f"manual.{n:03d}", filename=f"manual.{n:03d}") for n in range(32)]
+    records += [
+        DocumentRecord("manual.pdf", path="manual.pdf", filename="manual.pdf"),
+        DocumentRecord("notes..txt", path="notes..txt", filename="notes..txt"),
+        DocumentRecord("notes.md", path="notes.md", filename="notes.md"),
+    ]
+    SourceDocumentsRepository(pg_conn).upsert(source_id, records)
+    with _db(pg_conn):
+        assert [row.filename for row in resolve_document([source_id], "manual.pdf", limit=31)] == ["manual.pdf"]
+        assert [row.filename for row in resolve_document([source_id], "notes..txt")] == ["notes..txt"]
+        # Without an exact spelling, the stem as a name filter compares it (separators and dots aside).
+        assert sorted(row.filename for row in resolve_document([source_id], "Notes")) == ["notes..txt", "notes.md"]

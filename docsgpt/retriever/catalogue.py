@@ -216,6 +216,7 @@ def load_rows(
     limit: Optional[int] = None,
     require_complete: bool = True,
     exact_name: Optional[str] = None,
+    verbatim_name: Optional[str] = None,
 ) -> Optional[Tuple[List[CatalogueRow], int]]:
     """The source's catalog rows, and how many documents it has.
 
@@ -232,6 +233,7 @@ def load_rows(
         require_complete: Answer only when the catalog covers every chunk.
         exact_name: Only documents whose file name, title or path, without its
             extension and compared as a name filter compares (``normalize_name``), is this.
+        verbatim_name: Only documents whose file name, title or path is this, case aside.
 
     Returns:
         tuple | None: ``(rows, documents in the source)``; None when the
@@ -244,7 +246,7 @@ def load_rows(
     sid = _source_uuid(source_id)
     if sid is None:
         return None
-    cacheable = flt is None and limit is None and require_complete and exact_name is None
+    cacheable = flt is None and limit is None and require_complete and exact_name is None and verbatim_name is None
     if cacheable:
         with _ROWS_LOCK:
             hit = _ROWS_CACHE.get(sid)
@@ -254,13 +256,20 @@ def load_rows(
     where = ["source_id = CAST(:sid AS uuid)"]
     if exact_name is not None:
         separators = _sql_string(NAME_SEPARATORS)
-        # The extension as ``posixpath.splitext`` reads it: a name's leading dots (``.gitignore``) are none.
-        stem = "translate(lower(regexp_replace(coalesce({0}, ''), '([^/.])\\.[^./\\\\]*$', '\\1')), {1}, '')"
+        # The extension as ``posixpath.splitext`` reads it: the last dot of the base name, unless every
+        # character before it is a dot (``.gitignore`` has none; ``notes..txt`` loses ``.txt``).
+        stem = (
+            "translate(lower(regexp_replace(coalesce({0}, ''), '(^|/)(\\.*[^/.][^/]*)\\.[^./]*$', '\\1\\2')), "
+            "{1}, '')"
+        )
         where.append(
             "(" + " OR ".join(f"{stem.format(column, separators)} = :exact" for column in ("filename", "title", "path"))
             + ")"
         )
         params["exact"] = exact_name
+    if verbatim_name is not None:
+        where.append("(lower(filename) = :verbatim OR lower(title) = :verbatim OR lower(path) = :verbatim)")
+        params["verbatim"] = verbatim_name.lower()
     if flt is not None:
         if flt.doc_ids:
             where.append("id = ANY(CAST(:doc_ids AS uuid[]))")
@@ -627,23 +636,20 @@ def resolve_document(source_ids: Sequence[str], file: str, limit: int = 30) -> L
     wanted = (file or "").strip()
     if not wanted:
         return []
-    # The exact name first, whatever its length or how many names hold it.
+    # The name as written first, case aside; then the exact name as a name filter compares it, so names
+    # that differ only in separators (``.gitignore``, ``gitignore.md``) or extension come after one written
+    # as asked; whatever their length or how many names hold them.
     target = normalize_name(posixpath.splitext(wanted)[0])
-    if target:
+    for lookup in ({"verbatim_name": wanted}, {"exact_name": target} if target else None):
+        if lookup is None:
+            continue
         exact: List[CatalogueRow] = []
         for source_id in source_ids:
-            loaded = load_rows(source_id, limit=limit + 1, require_complete=False, exact_name=target)
+            loaded = load_rows(source_id, limit=limit + 1, require_complete=False, **lookup)
             if loaded:
                 exact += loaded[0]
         if exact:
-            # Names that differ only in separators (``.gitignore``, ``gitignore.md``) are one name to the
-            # match; the one written exactly as asked, case aside, comes alone when there is one.
-            asked = wanted.casefold()
-            verbatim = [
-                row for row in exact
-                if asked in {value.casefold() for value in (row.filename, row.title, row.path) if value}
-            ]
-            return (verbatim or exact)[:limit]
+            return exact[:limit]
     # Else every word of the name, at most a name filter's number of them.
     try:
         flt = DocumentFilter.parse(name_contains=" ".join(wanted[:200].split()[:MAX_NAME_WORDS]))

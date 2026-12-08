@@ -749,6 +749,31 @@ class TestRepeatedCallReview:
         assert contents["a2"].startswith(_DUPLICATE_CALL_NOTE) and "REF:" not in contents["a2"]
         assert "tool result truncated" in contents["a2"]
 
+    def test_only_the_replayed_message_is_cut_when_call_ids_repeat(self, monkeypatch, streaming):
+        monkeypatch.setattr(settings, "TOOL_RESULT_MAX_TOKENS", 50)
+
+        def bound(agent, tools_dict, call_id, response, *, final=False, **kwargs):
+            return handler_base._bound_tool_response_for_llm(response) if final else f"REF:{response.split()[0]}"
+
+        monkeypatch.setattr(handler_base, "bound_tool_result_for_llm", bound)
+        monkeypatch.setattr(settings, "MAX_TOOL_ITERATIONS", 25)
+        monkeypatch.setattr(settings, "INTERNAL_SEARCH_MAX_CALLS", 3)
+        rounds = [
+            _round(("search", {"q": "alpha"}, "x")),
+            _round(("search", {"q": "beta"}, "x")),
+            _round(("search", {"q": "alpha"}, "x"), ("search", {"q": "gamma"}, "c"), ("search", {"q": "delta"}, "d")),
+        ]
+        llm = _SeqLLM(_script(rounds[1:], streaming))
+        args = lambda call: call.arguments if isinstance(call.arguments, dict) else json.loads(call.arguments)  # noqa
+        agent, _ = _agent(llm, tools_dict=INTERNAL, result_of=lambda call: f"{args(call)['q']} " * 2000)
+
+        _run(llm, agent, rounds[0], streaming, tools_dict=INTERNAL)
+
+        tool_messages = [m for m in llm.messages_seen[-1] if m.get("role") == "tool"]
+        assert tool_messages[0]["content"] == "REF:alpha" and tool_messages[1]["content"] == "REF:beta"
+        replay = tool_messages[2]["content"]
+        assert replay.startswith(_DUPLICATE_CALL_NOTE) and "REF:" not in replay and "alpha" in replay
+
     def test_an_offloaded_result_is_replayed_while_tools_remain(self, monkeypatch, streaming):
         result_of = self._offloading(monkeypatch)
         monkeypatch.setattr(settings, "MAX_TOOL_ITERATIONS", 25)
