@@ -529,6 +529,31 @@ describe('WikiViewer', () => {
     );
   });
 
+  it('reads the version shown again after a stale restore, so the retry restores the text on screen', async () => {
+    let exists = true;
+    service.getWikiPage.mockImplementation(async (_id: string, path: string) =>
+      exists
+        ? ok({ page: { id: 'p1', path, content: 'v3 text', version: 3 } })
+        : { ok: false, status: 404, json: async () => ({}) },
+    );
+    service.getWikiRevisions.mockResolvedValue(ok(HISTORY));
+    // The version's text changed under the reader (its revision was folded).
+    service.getWikiRevision
+      .mockResolvedValueOnce(ok({ revision: { id: 'r1', content: 'v1 text' } }))
+      .mockResolvedValue(ok({ revision: { id: 'r1', content: 'v1 later' } }));
+    service.restoreWikiRevision.mockResolvedValue(stale);
+    await render(true, 'index.md');
+    exists = false;
+    await openReaderMenuItem('settings.sources.wiki.history.menu');
+    await restoreVersion(2);
+
+    expect(service.getWikiRevision).toHaveBeenCalledTimes(2);
+    expect(
+      document.body.querySelector('[data-testid="wiki-version-text"]')
+        ?.textContent,
+    ).toBe('v1 later');
+  });
+
   it('follows a page renamed since it was read, rather than restoring it as a deleted page', async () => {
     let renamed = false;
     service.getWikiPages.mockImplementation(async () =>
