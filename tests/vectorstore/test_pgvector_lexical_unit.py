@@ -327,21 +327,25 @@ _DROP = "DROP INDEX CONCURRENTLY IF EXISTS documents_source_doc_key_idx;"
 _PROGRESS = "pg_stat_progress_create_index"
 
 
-def _row(index):
-    return None if index is None else (index,)
+_OID = 4242
 
 
-def _state(index, building=False, then=...):
+def _row(index, oid=_OID):
+    return None if index is None else (oid, index)
+
+
+def _state(index, building=False, then=..., then_oid=_OID):
     """The ``fetchone`` answers of one ``_document_key_index_state``.
 
     ``index`` is None (missing), True (valid) or False (invalid); ``then`` is
-    what the second read of it, after the progress check, finds (``index`` by default).
+    what the second read of it, after the progress check, finds (``index`` by
+    default), with the index's oid ``then_oid``.
     """
     if index is True:
-        return [_TABLE, (True,)]
+        return [_TABLE, _row(True)]
     if building:
         return [_TABLE, _row(index), (True,)]
-    return [_TABLE, _row(index), (False,), _row(index if then is ... else then)]
+    return [_TABLE, _row(index), (False,), _row(index if then is ... else then, then_oid)]
 
 
 def _build(fetches, redis="fake", fail_on=None):
@@ -443,6 +447,16 @@ class TestConcurrentBuild:
         outcome, statements, _, _ = _build(_state(False) + _state(False, then=True))
         assert outcome == "present"
         assert not _ddl(statements)
+
+    @pytest.mark.parametrize(
+        "first, then_oid", [(None, _OID), (False, _OID + 1)], ids=["appeared", "replaced"]
+    )
+    def test_an_invalid_index_begun_between_the_reads_is_left_to_its_build(self, first, then_oid):
+        # No build seen, but by the second read an invalid index is there that was not
+        # at the first: a build begun since, not a failed one.
+        outcome, statements, _, redis = _build(_state(first, then=False, then_oid=then_oid))
+        assert outcome == "locked"
+        assert not _ddl(statements) and redis.sets == []
 
     def test_no_table_builds_nothing(self):
         outcome, statements, _, redis = _build([(None,)])

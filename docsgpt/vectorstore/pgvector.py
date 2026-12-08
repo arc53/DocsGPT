@@ -1897,16 +1897,17 @@ def _document_key_index_state(cursor: Any, table_name: str, name: str) -> str:
 
     Returns:
         str: ``"no_table"``, ``"present"`` (valid), ``"building"`` (another
-        backend is building an index on the table), ``"invalid"`` (a failed
-        build) or ``"missing"``.
+        backend is building an index on the table, or its invalid index
+        appeared between the reads), ``"invalid"`` (a failed build) or
+        ``"missing"``.
     """
     cursor.execute("SELECT to_regclass(%s);", (table_name,))
     if cursor.fetchone()[0] is None:
         return "no_table"
-    validity = "SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass(%s);"
+    validity = "SELECT indexrelid, indisvalid FROM pg_index WHERE indexrelid = to_regclass(%s);"
     cursor.execute(validity, (name,))
-    row = cursor.fetchone()
-    if row is not None and row[0]:
+    first = cursor.fetchone()
+    if first is not None and first[1]:
         return "present"
     cursor.execute(
         "SELECT EXISTS (SELECT 1 FROM pg_stat_progress_create_index "
@@ -1915,13 +1916,17 @@ def _document_key_index_state(cursor: Any, table_name: str, name: str) -> str:
     )
     if cursor.fetchone()[0]:
         return "building"
-    # Read again: a build that ended between the two reads above is valid now. A
-    # build's progress row goes only after it has committed the index valid.
+    # Read again: a build that ended between the two reads above is valid now (a
+    # build's progress row goes only after it has committed the index valid), and
+    # an invalid index that was not there before, or is another one, is a build
+    # begun since.
     cursor.execute(validity, (name,))
     row = cursor.fetchone()
     if row is None:
         return "missing"
-    return "present" if row[0] else "invalid"
+    if row[1]:
+        return "present"
+    return "invalid" if first is not None and first[0] == row[0] else "building"
 
 
 def ensure_document_key_index(
