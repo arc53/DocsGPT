@@ -39,14 +39,16 @@ NAMED_ID = "11111111-1111-1111-1111-111111111111"
 @pytest.mark.unit
 class TestTerms:
     def test_a_code_is_read_without_its_punctuation(self):
-        assert code_terms("How do I set up X1241241?") == ("x1241241",)
-        assert code_terms('Is ("KD-4410-B"), the right part?') == ("kd4410b",)
+        # The case is kept for the catalog, which lowers a term as the database does.
+        assert code_terms("How do I set up X1241241?") == ("X1241241",)
+        assert code_terms('Is ("KD-4410-B"), the right part?') == ("KD4410B",)
         assert code_terms("x-1241241 / X_1241241.") == ("x1241241",)
+        assert code_terms("Was ist im ÄRA-2024 Bericht?") == ("ÄRA2024",)
 
     def test_years_and_voltages_are_code_like(self):
         # The rule keeps them; the whole-code check and the 5-document limit decide.
         assert code_terms("What changed in 2019?") == ("2019",)
-        assert code_terms("Does it run on 230V or 24V?") == ("230v", "24v")
+        assert code_terms("Does it run on 230V or 24V?") == ("230V", "24V")
 
     def test_short_or_digitless_words_are_not(self):
         assert code_terms("version 3.5 of the pump") == ()
@@ -55,14 +57,15 @@ class TestTerms:
         assert code_terms(None, "", 42) == ()
 
     def test_duplicates_count_once_and_five_terms_at_most(self):
-        assert code_terms("X1241241 or x-1241241 or X1241241?") == ("x1241241",)
+        # In any case, as first written.
+        assert code_terms("X1241241 or x-1241241 or X1241241?") == ("X1241241",)
         terms = code_terms("A100 B200 C300 D400 E500 F600")
         assert len(terms) == MAX_LOOKUP_TERMS == 5
-        assert terms == ("a100", "b200", "c300", "d400", "e500")
+        assert terms == ("A100", "B200", "C300", "D400", "E500")
 
     def test_the_search_query_and_the_question_are_both_read(self):
-        assert code_terms("setting up the A100", "and the B200?") == ("a100", "b200")
-        assert code_terms("A100 reset", "how do I reset A100") == ("a100",)
+        assert code_terms("setting up the A100", "and the B200?") == ("A100", "B200")
+        assert code_terms("A100 reset", "how do I reset a100") == ("A100",)
 
 
 @pytest.mark.unit
@@ -72,6 +75,7 @@ class TestWholeCode:
     ])
     def test_a_whole_code_matches(self, field):
         assert is_whole_code("x1241241", field)
+        assert is_whole_code("X1241241", field)
 
     @pytest.mark.parametrize("field", ["X12412410 Manual", "X1241241v2.pdf", "AX1241241", "X12412", "", None])
     def test_a_longer_or_shorter_code_does_not(self, field):
@@ -321,7 +325,7 @@ class TestInTheRetriever:
         with _searching(store) as lookup:
             docs = _rag().search()
 
-        lookup.assert_called_once_with("src", ("x1241241",))
+        lookup.assert_called_once_with("src", ("X1241241",))
         assert _texts(docs) == [
             ("named 0", True), ("named 1", True), ("usual 0", False), ("usual 1", False),
         ]
@@ -474,7 +478,7 @@ class TestInTheRetriever:
         ) as lookup:
             docs = rag.search()
 
-        lookup.assert_called_once_with("a", ("x1241241",))
+        lookup.assert_called_once_with("a", ("X1241241",))
         assert _texts(docs) == [("named 0", True), ("usual 0", False), ("usual 0", False), ("usual 1", False)]
 
 

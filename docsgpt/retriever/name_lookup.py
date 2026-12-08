@@ -17,9 +17,9 @@ where it names many documents or none.
 from __future__ import annotations
 
 import re
-from typing import Any, FrozenSet, List, Sequence, Tuple
+from typing import Any, Dict, FrozenSet, Sequence, Tuple
 
-from docsgpt.retriever.filters import hit_key, name_candidates, normalize_name
+from docsgpt.retriever.filters import NAME_SEPARATORS, hit_key, name_candidates, normalize_name
 
 #: Shortest term read as a code, after its separators are removed.
 MIN_TERM_LENGTH = 3
@@ -32,6 +32,8 @@ TERM_CANDIDATES = 50
 
 #: Most documents a term may name as a whole code; one that names more picks none.
 MAX_TERM_DOCUMENTS = 5
+
+_DROP_SEPARATORS = str.maketrans("", "", NAME_SEPARATORS)
 
 #: A run of letters and digits (``\w`` without ``_``).
 _RUN = re.compile(r"[^\W_]+")
@@ -48,11 +50,14 @@ def _strip_punctuation(word: str) -> str:
 
 
 def code_terms(*texts: Any) -> Tuple[str, ...]:
-    """The code-like terms of ``texts``, normalised as a name match compares them (D41).
+    """The code-like terms of ``texts``, with the name separators removed and the case kept.
 
     Each text is split on whitespace; a word loses its punctuation at both ends
     and the name separators (``filters.NAME_SEPARATORS``) inside, and is kept
-    when it has a digit and at least ``MIN_TERM_LENGTH`` characters.
+    when it has a digit and at least ``MIN_TERM_LENGTH`` characters. The case
+    is kept for the catalog's match (``filters.name_clause``), which also
+    lowers a term as the database does; two terms that differ only in case
+    are one term, as first written.
 
     Args:
         *texts: The query a source is searched with, then the question as asked.
@@ -62,17 +67,17 @@ def code_terms(*texts: Any) -> Tuple[str, ...]:
         tuple: The first ``MAX_LOOKUP_TERMS`` distinct terms, in order; empty
         when no word looks like a code.
     """
-    terms: List[str] = []
+    terms: Dict[str, str] = {}
     for text in texts:
         if not isinstance(text, str):
             continue
         for word in text.split():
-            term = normalize_name(_strip_punctuation(word))
-            if len(term) >= MIN_TERM_LENGTH and any(char.isdigit() for char in term) and term not in terms:
-                terms.append(term)
+            term = _strip_punctuation(word).translate(_DROP_SEPARATORS)
+            if len(term) >= MIN_TERM_LENGTH and any(char.isdigit() for char in term):
+                terms.setdefault(normalize_name(term), term)
                 if len(terms) == MAX_LOOKUP_TERMS:
-                    return tuple(terms)
-    return tuple(terms)
+                    return tuple(terms.values())
+    return tuple(terms.values())
 
 
 def is_whole_code(term: str, *fields: Any) -> bool:
@@ -84,7 +89,7 @@ def is_whole_code(term: str, *fields: Any) -> bool:
     and not in ``X12412410`` or ``X1241241v2``.
 
     Args:
-        term: A term of :func:`code_terms`.
+        term: A term of :func:`code_terms`, in any case.
         *fields: A document's names (title, file name, path); ``None`` is empty.
 
     Returns:
@@ -92,6 +97,7 @@ def is_whole_code(term: str, *fields: Any) -> bool:
     """
     if not term:
         return False
+    term = term.lower()
     for field in fields:
         runs = _RUN.findall(field.lower()) if isinstance(field, str) else []
         for start in range(len(runs)):

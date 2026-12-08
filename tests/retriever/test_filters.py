@@ -21,6 +21,7 @@ from docsgpt.retriever.filters import (
     name_clause,
     name_candidates,
     name_has_words,
+    name_terms,
     name_text_sql,
     name_words,
     normalize_name,
@@ -138,6 +139,23 @@ class TestNameRule:
             "coalesce(path, '')), E' -_./\\\\', '')"
         )
         assert name_text_sql(("f.name",)) == "translate(lower(coalesce(f.name, '')), E' -_./\\\\', '')"
+
+    def test_a_word_with_capitals_is_also_looked_for_as_the_database_lowers_it(self):
+        """Under ``LC_CTYPE 'C'`` the database lowers ASCII only; a second arm, served by the same index, covers it."""
+        params = {}
+        clause = name_clause(("ÉCOLE", "x1241241"), params)
+        assert params == {"name_pattern_0": "%école%", "name_raw_0": "%ÉCOLE%", "name_pattern_1": "%x1241241%"}
+        assert clause == (
+            f"({name_text_sql()} LIKE CAST(:name_pattern_0 AS text) OR "
+            f"{name_text_sql()} LIKE lower(CAST(:name_raw_0 AS text))) AND "
+            f"{name_text_sql()} LIKE CAST(:name_pattern_1 AS text)"
+        )
+
+    def test_terms_keep_their_case_and_count_once_in_any_case(self):
+        assert name_terms("X-1241241  Setup_Guide.PDF") == ("X1241241", "SetupGuidePDF")
+        assert name_terms("ÉCOLE école -- %") == ("ÉCOLE",)
+        assert DocumentFilter.parse(name_contains="ÉCOLE-2024").name_terms == ("ÉCOLE2024",)
+        assert DocumentFilter.parse(name_contains="ÉCOLE-2024").name_words == ("école2024",)
 
     def test_a_word_that_still_holds_an_escape_character_is_escaped(self):
         """``_`` and ``\\`` are separators, so a normalised word has none; a raw one is escaped anyway."""
@@ -526,6 +544,119 @@ class TestNameIndexIsUsed:
             found = name_candidates(source_id, ("s1005001", "s1007777", "x9999999"), 51)
         assert [len(rows) for rows in found.values()] == [1, 1, 0]
         assert plans[0].count(NAME_INDEX) == 3
+
+
+@pytest.fixture(scope="module")
+def c_locale_engine(postgresql_proc):
+    """An engine on a database of the test cluster created with ``LC_CTYPE 'C'``, where ``lower()`` lowers ASCII only.
+
+    It holds only what a name match reads: the two catalog columns of ``sources`` and ``source_documents`` the
+    lookups use, and the name index of migration 0074 when the cluster has pg_trgm. Created once per module and
+    dropped after it; each test works in a transaction it rolls back.
+    """
+    from sqlalchemy import create_engine
+
+    def url(dbname):
+        password = postgresql_proc.password or ""
+        return f"postgresql+psycopg://{postgresql_proc.user}:{password}@{postgresql_proc.host}:{postgresql_proc.port}/{dbname}"
+
+    dbname = f"c_ctype_{uuid.uuid4().hex[:12]}"
+    admin = create_engine(url("postgres"), isolation_level="AUTOCOMMIT")
+    with admin.connect() as conn:
+        conn.execute(text(
+            f"CREATE DATABASE {dbname} ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0"
+        ))
+    engine = create_engine(url(dbname))
+    try:
+        with engine.begin() as conn:
+            conn.execute(text("CREATE TABLE sources (id uuid PRIMARY KEY, metadata jsonb)"))
+            conn.execute(text(
+                "CREATE TABLE source_documents (id uuid PRIMARY KEY, source_id uuid NOT NULL, title text, "
+                "filename text, path text, origin_modified_at timestamptz, origin_created_at timestamptz)"
+            ))
+            trgm = conn.execute(text("SELECT EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'pg_trgm')"))
+            if trgm.scalar():
+                conn.execute(text("CREATE EXTENSION pg_trgm"))
+                conn.execute(text(f"CREATE INDEX {NAME_INDEX} ON source_documents USING gin (({name_text_sql()}) "
+                                  "gin_trgm_ops)"))
+        yield engine
+    finally:
+        engine.dispose()
+        with admin.connect() as conn:
+            conn.execute(text(f"DROP DATABASE IF EXISTS {dbname} WITH (FORCE)"))
+        admin.dispose()
+
+
+class TestNameOnACLocaleDatabase:
+    """Under ``LC_CTYPE 'C'`` the database lowers ASCII only, so ``ÉCOLE`` is stored as ``École`` in the name text.
+
+    A word typed with capitals is then also looked for as the database lowers it. A word typed in lower case
+    still misses a name written in non-ASCII capitals there (``école`` and ``ÉCOLE``): only the index's
+    expression could change that.
+    """
+
+    NAMES = ["ÉCOLE-2024.pdf", "école-2024.pdf", "ОТЧЁТ-2024.pdf", "отчёт-2024.pdf", "Größe-X1241241.md"]
+
+    @pytest.fixture()
+    def conn(self, c_locale_engine):
+        conn = c_locale_engine.connect()
+        txn = conn.begin()
+        yield conn
+        txn.rollback()
+        conn.close()
+
+    def _source(self, conn):
+        source_id = str(uuid.uuid4())
+        conn.execute(
+            text("INSERT INTO sources (id, metadata) VALUES (CAST(:sid AS uuid), CAST(:meta AS jsonb))"),
+            {"sid": source_id, "meta": json.dumps({"documents_stamped": {"version": 2, "done": True, "legacy": 0}})},
+        )
+        ids = [str(uuid.uuid4()) for _ in self.NAMES]
+        for doc_id, name in zip(ids, self.NAMES):
+            conn.execute(
+                text("INSERT INTO source_documents (id, source_id, filename, path) "
+                     "VALUES (CAST(:id AS uuid), CAST(:sid AS uuid), :name, :name)"),
+                {"id": doc_id, "sid": source_id, "name": name},
+            )
+        return source_id, ids
+
+    def _found(self, conn, source_id, ids, value):
+        with _db(conn):
+            found = lookup_documents(source_id, DocumentFilter.parse(name_contains=value))
+        return sorted(self.NAMES[ids.index(doc_id)] for doc_id in found.ids)
+
+    def test_the_database_lowers_ascii_only(self, conn):
+        assert conn.execute(text("SELECT current_setting('lc_ctype'), lower('ÉCOLE')")).one() == ("C", "École")
+
+    def test_a_name_typed_in_capitals_finds_the_name_written_so(self, conn):
+        source_id, ids = self._source(conn)
+        assert self._found(conn, source_id, ids, "ÉCOLE") == ["ÉCOLE-2024.pdf", "école-2024.pdf"]
+        assert self._found(conn, source_id, ids, "ОТЧЁТ-2024") == ["ОТЧЁТ-2024.pdf", "отчёт-2024.pdf"]
+        assert self._found(conn, source_id, ids, "école") == ["école-2024.pdf"]
+        # ASCII capitals are lowered alike on both sides, next to non-ASCII letters too.
+        assert self._found(conn, source_id, ids, "Größe-x1241241") == ["Größe-X1241241.md"]
+        assert self._found(conn, source_id, ids, "größe-X1241241") == ["Größe-X1241241.md"]
+
+    def test_the_automatic_lookup_finds_a_code_typed_in_capitals(self, conn):
+        source_id, ids = self._source(conn)
+        with _db(conn):
+            found = name_candidates(source_id, ("ÉCOLE2024", "école2024", "ОТЧЁТ2024"), 51)
+        # The two spellings of one term are one term, looked for as first written.
+        assert {term: sorted(row.filename for row in rows) for term, rows in found.items()} == {
+            "école2024": ["ÉCOLE-2024.pdf", "école-2024.pdf"], "отчёт2024": ["ОТЧЁТ-2024.pdf", "отчёт-2024.pdf"],
+        }
+
+    @pytest.mark.usefixtures("requires_pg_trgm")
+    def test_both_spellings_of_a_word_are_read_from_the_trigram_index(self, conn):
+        source_id, ids = self._source(conn)
+        conn.execute(text("SET LOCAL enable_seqscan = off"))
+        conn.execute(text("SET LOCAL enable_indexscan = off"))
+        plans = []
+        with _explained(conn, plans):
+            found = lookup_documents(source_id, DocumentFilter.parse(name_contains="ÉCOLE"))
+        assert len(found.ids) == 2
+        plan = json.loads(plans[0])
+        assert plans[0].count(NAME_INDEX) == 2 and "BitmapOr" in plans[0], json.dumps(plan, indent=1)
 
 
 class TestTooBroadAName:

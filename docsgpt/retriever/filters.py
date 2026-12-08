@@ -117,11 +117,12 @@ def normalize_name(text: Any) -> str:
     return text.lower().translate(_DROP_SEPARATORS) if isinstance(text, str) else ""
 
 
-def name_words(value: Any) -> Tuple[str, ...]:
-    """The words a name filter looks for: ``value`` split on whitespace, each one normalised.
+def name_terms(value: Any) -> Tuple[str, ...]:
+    """The words a name filter looks for as typed: ``value`` split on whitespace, :data:`NAME_SEPARATORS` removed.
 
-    A word with no letter or digit (``--``, ``%``) is dropped, and a word
-    given twice is looked for once.
+    The case is kept, for :func:`name_clause`. A word with no letter or digit
+    (``--``, ``%``) is dropped, and a word given twice, in any case, is
+    looked for once, as first written.
 
     Args:
         value: What the caller typed, e.g. ``"X-1241241 manual"``.
@@ -131,8 +132,24 @@ def name_words(value: Any) -> Tuple[str, ...]:
     """
     if not isinstance(value, str):
         return ()
-    words = (normalize_name(word) for word in value.split())
-    return tuple(dict.fromkeys(word for word in words if any(char.isalnum() for char in word)))
+    terms: Dict[str, str] = {}
+    for word in value.split():
+        term = word.translate(_DROP_SEPARATORS)
+        if any(char.isalnum() for char in term):
+            terms.setdefault(term.lower(), term)
+    return tuple(terms.values())
+
+
+def name_words(value: Any) -> Tuple[str, ...]:
+    """The words a name filter looks for: :func:`name_terms`, each one normalised.
+
+    Args:
+        value: What the caller typed, e.g. ``"X-1241241 manual"``.
+
+    Returns:
+        tuple: The words, in order; empty when none is left.
+    """
+    return tuple(normalize_name(term) for term in name_terms(value))
 
 
 def name_text(*fields: Any) -> str:
@@ -213,23 +230,34 @@ def name_clause(
     ``%`` is the character itself. A word of one or two characters gives the
     index no trigram to look up; it is still answered right, by a scan.
 
+    The row's text is lowered by the database, which lowers only ASCII
+    letters under the ``C`` locale, so ``ÉCOLE`` is stored as ``École``. A
+    word with capitals is therefore also looked for as the database lowers
+    it, ``LIKE lower(word)``: an ``OR`` that the same index serves.
+
     Args:
-        words: Normalised words (:func:`name_words`). No word matches no row.
+        words: The words (:func:`name_terms`, or :func:`name_words` when no
+            case is left). No word matches no row.
         params: The statement's parameters; the clause's own are added to it.
         columns: The text columns to look in, as trusted SQL.
         prefix: What the clause's parameter names start with, so a statement
             may hold more than one clause.
 
     Returns:
-        str: The condition, one ``LIKE`` per word joined with ``AND``.
+        str: The condition, one ``LIKE`` (or two joined with ``OR``) per word joined with ``AND``.
     """
     if not words:
         return "FALSE"
     expression = name_text_sql(columns)
     clauses = []
     for index, word in enumerate(words):
-        params[f"{prefix}_pattern_{index}"] = _like_pattern(word)
-        clauses.append(f"{expression} LIKE CAST(:{prefix}_pattern_{index} AS text)")
+        lowered = word.lower()
+        params[f"{prefix}_pattern_{index}"] = _like_pattern(lowered)
+        clause = f"{expression} LIKE CAST(:{prefix}_pattern_{index} AS text)"
+        if word != lowered:
+            params[f"{prefix}_raw_{index}"] = _like_pattern(word)
+            clause = f"({clause} OR {expression} LIKE lower(CAST(:{prefix}_raw_{index} AS text)))"
+        clauses.append(clause)
     return " AND ".join(clauses)
 
 
@@ -360,6 +388,11 @@ class DocumentFilter:
     def name_words(self) -> Tuple[str, ...]:
         """The normalised words ``name_contains`` looks for (:func:`name_words`); empty without a name."""
         return name_words(self.name_contains)
+
+    @property
+    def name_terms(self) -> Tuple[str, ...]:
+        """The words ``name_contains`` looks for as typed (:func:`name_terms`), for :func:`name_clause`."""
+        return name_terms(self.name_contains)
 
     def describe(self) -> str:
         """The filter in words for a tool result, e.g. ``named 'X1241241' in path 'src/' dated 2026-01-01 or later``."""
@@ -535,7 +568,7 @@ def lookup_documents(source_id: str, flt: DocumentFilter) -> Optional[DocumentLo
         params["doc_ids"] = sorted(flt.doc_ids)
     limit = ""
     if flt.name_contains:
-        where.append(name_clause(flt.name_words, params))
+        where.append(name_clause(flt.name_terms, params))
         limit = f" LIMIT {MAX_NAME_DOCUMENTS + 1}"
     if flt.path_prefix:
         escaped = flt.path_prefix.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
@@ -639,21 +672,27 @@ def name_candidates(
 
     Args:
         source_id: The source.
-        terms: Normalised terms (:func:`normalize_name`), each matched as one word.
+        terms: Terms with the name separators removed, in any case, each
+            matched as one word (:func:`name_clause`).
         limit: Most documents read per term; reading ``limit`` tells the
             caller the term may match more.
 
     Returns:
-        dict | None: ``{term: rows}``, at most ``limit`` rows per term in no
-        set order; ``None`` when the source's catalog may not cover every
-        chunk (stamp pass not finished, legacy chunks, a repair or a write
-        pending), when it is not a source id, or when the query failed.
+        dict | None: ``{lowercased term: rows}``, at most ``limit`` rows per
+        term in no set order; ``None`` when the source's catalog may not
+        cover every chunk (stamp pass not finished, legacy chunks, a repair
+        or a write pending), when it is not a source id, or when the query
+        failed.
     """
     from sqlalchemy import text
 
     from docsgpt.storage.db.session import db_readonly
 
-    terms = list(dict.fromkeys(term for term in terms if term))
+    unique: Dict[str, str] = {}
+    for term in terms:
+        if term:
+            unique.setdefault(term.lower(), term)
+    terms = list(unique.values())
     try:
         source_uuid = str(uuid.UUID(str(source_id)))
     except ValueError:
@@ -685,7 +724,7 @@ def name_candidates(
     if _repair_pending(row.stamped) or not _catalog_complete(row.stamped):
         return None
     return {
-        term: tuple(NameRow(*found) for found in (getattr(row, f"term_{index}") or ()))
+        term.lower(): tuple(NameRow(*found) for found in (getattr(row, f"term_{index}") or ()))
         for index, term in enumerate(terms)
     }
 
