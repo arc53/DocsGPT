@@ -924,3 +924,38 @@ class TestGitHubLoaderFacts:
 
         # The contents response read last wins: it names the bytes that were indexed.
         assert [d.extra_info.get("version") for d in docs] == ["a" * 40, "c" * 40]
+
+    def test_a_default_branch_changed_after_the_fingerprint_still_reads_the_pinned_branch_and_commit(
+        self, monkeypatch,
+    ):
+        """The fingerprint names ``branch@commit``: the load reads that pair, not the new branch's head."""
+        sha = "d" * 40
+        loader = GitHubLoader()
+        repository = {"default_branch": "master"}
+        tree = MagicMock(status_code=200)
+        tree.json.return_value = {"tree": [{"type": "blob", "path": "a.md", "size": 3, "sha": "a" * 40}]}
+        asked = []
+
+        def request(url, max_retries=3):
+            asked.append(url)
+            response = MagicMock(status_code=200)
+            if url.endswith("/repos/owner/repo"):
+                response.json.return_value = dict(repository)
+            elif "/branches/" in url:
+                response.json.return_value = {"commit": {"sha": sha}}
+            elif "/git/trees/" in url:
+                return tree
+            else:
+                response.json.return_value = {"encoding": "base64", "content": "YWFh", "sha": "a" * 40}
+            return response
+
+        monkeypatch.setattr(loader, "_make_request", request)
+        assert loader.sync_fingerprint("owner/repo") == f"owner/repo@master:{sha}"
+        repository["default_branch"] = "main"
+
+        (doc,) = loader.load_data("owner/repo")
+
+        assert any(f"/git/trees/{sha}" in url for url in asked)
+        assert all(url.endswith(f"?ref={sha}") for url in asked if "/contents/" in url)
+        assert doc.extra_info["origin"]["branch"] == "master"
+        assert doc.extra_info["source"] == f"https://github.com/owner/repo/blob/{sha}/a.md"

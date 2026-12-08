@@ -812,7 +812,11 @@ class GitHubLoader(BaseRemote):
         repo_name = self._repository(inputs)
         branch = self.get_default_branch(repo_name)
         pinned, self._pinned = self._pinned, None
-        self._ref = pinned[2] if pinned is not None and pinned[:2] == (repo_name, branch) else None
+        self._ref = None
+        if pinned is not None and pinned[0] == repo_name:
+            # The branch and commit the fingerprint names, together: a default
+            # branch changed since then would otherwise be read at its own head.
+            branch, self._ref = pinned[1], pinned[2]
         documents = self._read_archive(repo_name, branch)
         if documents is not None:
             logger.info("Read %d file(s) from the %s@%s archive", len(documents), repo_name, branch)
