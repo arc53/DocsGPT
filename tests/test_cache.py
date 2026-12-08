@@ -1101,3 +1101,47 @@ def test_gen_cache_hit_forgets_the_previous_calls_finish_reason(mock_make_redis)
 
     assert mock_function(llm, "m", [{"role": "user", "content": "q"}], stream=False, tools=None) == "cached_result"
     assert llm._last_finish_reason is None
+
+
+@pytest.mark.unit
+@patch("docsgpt.cache.time.sleep", lambda s: None)
+@patch("docsgpt.cache.get_redis_instance")
+def test_stream_cache_never_stores_a_stream_cut_off_at_its_output_limit(mock_make_redis):
+    mock_redis_instance = MagicMock()
+    mock_make_redis.return_value = mock_redis_instance
+    mock_redis_instance.get.return_value = None
+
+    @stream_cache
+    def mock_function(self, model, messages, stream, tools):
+        yield "half an "
+        yield "answer"
+        self._last_finish_reason = self.finish_reason
+
+    llm = _Answerer("length")
+    messages = [{"role": "user", "content": "q"}]
+    assert "".join(mock_function(llm, "m", messages, stream=True, tools=None)) == "half an answer"
+    mock_redis_instance.set.assert_not_called()
+
+    llm.finish_reason = "stop"
+    list(mock_function(llm, "m", messages, stream=True, tools=None))
+    mock_redis_instance.set.assert_called_once()
+
+
+@pytest.mark.unit
+@patch("docsgpt.cache.time.sleep", lambda s: None)
+@patch("docsgpt.cache.get_redis_instance")
+def test_stream_cache_hit_forgets_the_previous_calls_finish_reason(mock_make_redis):
+    mock_redis_instance = MagicMock()
+    mock_make_redis.return_value = mock_redis_instance
+    mock_redis_instance.get.return_value = json.dumps({"version": 1, "chunks": ["cached"]}).encode()
+
+    @stream_cache
+    def mock_function(self, model, messages, stream, tools):
+        raise AssertionError("a cache hit never calls the provider")
+        yield  # pragma: no cover
+
+    llm = _Answerer("stop")
+    llm._last_finish_reason = "length"  # how the previous call on this instance ended
+
+    assert list(mock_function(llm, "m", [{"role": "user", "content": "q"}], stream=True, tools=None)) == ["cached"]
+    assert llm._last_finish_reason is None
