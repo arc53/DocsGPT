@@ -725,6 +725,11 @@ class PGVectorStore(BaseVectorStore):
         generation = self._generation() if generation is None else generation
         return f"{_CACHE_PREFIX}status:{self._table_name}:{self._source_id}:{generation}"
 
+    def _index_changed(self) -> None:
+        """After a committed delete (its index rows go with it), move the source's generation on."""
+        self._lexical_written = True
+        self._bump_generation()
+
     def _bump_generation(self) -> None:
         """After a commit that wrote index rows, move the source's generation on so no cached value outlives it.
 
@@ -1008,7 +1013,7 @@ class PGVectorStore(BaseVectorStore):
         ]
 
     def chunks_of_documents(self, doc_keys: Iterable[str], limit: int = 5000) -> List[Dict[str, Any]]:
-        """The chunks of several documents, lowest id first, read in one query by their metadata.
+        """The chunks of several documents in document order (ordinal, else id), read in one query by their metadata.
 
         A chunk's document is its ``doc_id`` when that is non-blank text, else
         its ``source`` (``lexical.document_key``), matched in SQL by the same
@@ -1032,7 +1037,10 @@ class PGVectorStore(BaseVectorStore):
         )
         rows = self._run_statement(
             f"SELECT id, {self._text_column}, {meta} FROM {self._table_name} "  # nosec B608
-            f"WHERE source_id = %s AND {document} = ANY(%s) ORDER BY id LIMIT %s;",
+            f"WHERE source_id = %s AND {document} = ANY(%s) "
+            # Document order: the chunk's ordinal where it has one, else insertion order.
+            f"ORDER BY CASE WHEN jsonb_typeof({meta}->'ordinal') = 'number' THEN ({meta}->>'ordinal')::numeric END "
+            "NULLS LAST, id LIMIT %s;",
             (self._source_id, keys, int(limit)),
             fetch=True,
         )
@@ -1076,6 +1084,16 @@ class PGVectorStore(BaseVectorStore):
             rows = cursor.fetchall()
             if rows and not self._write_lexical(cursor, rows):
                 raise RuntimeError(f"could not write the lexical index of {self._source_id}")
+            remaining = True
+            if len(rows) < max(1, int(limit)):
+                # Fewer than asked: either none is left, or the rest are locked by an edit in progress.
+                cursor.execute(
+                    f"SELECT EXISTS (SELECT 1 FROM {self._table_name} d "  # nosec B608
+                    f"LEFT JOIN {self._lexical_table} l ON l.id = d.id WHERE d.source_id = %s "
+                    "AND (l.id IS NULL OR l.version <> %s OR l.source_id <> d.source_id));",
+                    (self._source_id, LEXICAL_VERSION),
+                )
+                remaining = bool(cursor.fetchone()[0])
             conn.commit()
             self._bump_generation()
         except Exception:
@@ -1087,9 +1105,9 @@ class PGVectorStore(BaseVectorStore):
             raise
         finally:
             cursor.close()
-        if len(rows) < max(1, int(limit)):
+        if not remaining:
             return len(rows), None
-        return len(rows), int(rows[-1][0])
+        return len(rows), int(rows[-1][0]) if rows else int(after_id)
 
     def add_texts(
         self,
@@ -1157,6 +1175,7 @@ class PGVectorStore(BaseVectorStore):
             delete_query = f"DELETE FROM {self._table_name} WHERE source_id = %s;"
             cursor.execute(delete_query, (self._source_id,))
             conn.commit()
+            self._index_changed()
             
         except Exception as e:
             conn.rollback()
@@ -1182,6 +1201,8 @@ class PGVectorStore(BaseVectorStore):
                 f"(SELECT id FROM {self._table_name} WHERE source_id = %s LIMIT %s);",
                 (self._source_id, size),
             )
+            if deleted:
+                self._index_changed()
             total += deleted
             if deleted < size:
                 return total
@@ -1568,6 +1589,8 @@ class PGVectorStore(BaseVectorStore):
             cursor.execute(delete_query, (int(chunk_id), self._source_id))
             deleted_count = cursor.rowcount
             conn.commit()
+            if deleted_count:
+                self._index_changed()
             
             return deleted_count > 0
             
@@ -1589,10 +1612,13 @@ class PGVectorStore(BaseVectorStore):
         Raises:
             Exception: Whatever the statement raised, after a rollback.
         """
-        return self._run_statement(
+        deleted = self._run_statement(
             f"DELETE FROM {self._table_name} WHERE source_id = %s AND {self._metadata_column}->>'source' = %s;",
             (self._source_id, path),
         )
+        if deleted:
+            self._index_changed()
+        return deleted
 
     def _ids_where(self, sql_expr: str, paths: Iterable[str]) -> List[str]:
         """Ids of this source's chunks whose ``sql_expr`` is one of ``paths``, lowest first.
@@ -1645,10 +1671,13 @@ class PGVectorStore(BaseVectorStore):
         ids = [int(chunk_id) for chunk_id in dict.fromkeys(chunk_ids)]
         if not ids:
             return 0
-        return self._run_statement(
+        deleted = self._run_statement(
             f"DELETE FROM {self._table_name} WHERE id = ANY(%s) AND source_id = %s;",
             (ids, self._source_id),
         )
+        if deleted:
+            self._index_changed()
+        return deleted
 
     def _run_statement(self, sql: str, params: tuple, fetch: bool = False) -> Any:
         """Run one statement and commit, rolling back and raising on error.
@@ -1723,13 +1752,6 @@ def chunk_counts_by_source(*, connection_string: Optional[str] = None) -> Dict[s
 
     with psycopg.connect(dsn) as conn:
         with conn.cursor() as cursor:
-            cursor.execute("SELECT to_regclass(%s);", (lexical_table_name("documents"),))
-            if cursor.fetchone()[0] is None:
-                raise RuntimeError(
-                    f"The keyword index table {lexical_table_name('documents')} does not exist yet. The app creates "
-                    "it at startup with AUTO_VECTOR_SCHEMA on; with it off, start the app once with it on, or as a "
-                    "role that may create tables, before indexing."
-                )
             cursor.execute("SELECT source_id, count(*) FROM documents GROUP BY source_id;")
             return {str(source_id): int(count) for source_id, count in cursor.fetchall()}
 
@@ -1765,8 +1787,8 @@ def lexical_pending_sources(*, connection_string: Optional[str] = None) -> Dict[
             if cursor.fetchone()[0] is None:
                 raise RuntimeError(
                     f"The keyword index table {lexical_table_name('documents')} does not exist yet. The app creates "
-                    "it at startup with AUTO_VECTOR_SCHEMA on; with it off, start the app once with it on, or as a "
-                    "role that may create tables, before indexing."
+                    "it at startup while AUTO_VECTOR_SCHEMA is on; with it off, start the app once with "
+                    "AUTO_VECTOR_SCHEMA=true as a role that may create tables, before indexing."
                 )
             cursor.execute("SELECT source_id, count(*) FROM documents GROUP BY source_id;")
             chunks = {str(source_id): int(count) for source_id, count in cursor.fetchall()}

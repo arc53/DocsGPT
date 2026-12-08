@@ -144,6 +144,7 @@ class TestWrites:
     def test_a_backfill_batch_reports_where_to_resume(self, redis):
         store, conn, cursor, _ = _make_store(source_id="s")
         cursor.fetchall.return_value = [(4, "a", {}), (9, "b", {})]
+        cursor.fetchone.return_value = (False,)
         with patch.object(store, "_write_lexical", return_value=True):
             assert store.index_lexical_batch(limit=2) == (2, 9)
             assert store.index_lexical_batch(limit=5) == (2, None)
@@ -190,3 +191,43 @@ def test_pending_sources_fall_back_to_the_app_database(monkeypatch):
     with patch.dict("sys.modules", {"psycopg": psycopg}):
         assert pgvector_module.lexical_pending_sources() == {"b": 1}
     assert psycopg.connect.call_args.args[0].startswith("postgresql://")
+
+
+
+class TestSecondReview:
+    def test_deletes_move_the_generation_on(self, redis):
+        store, _, cursor, _ = _make_store(source_id="s")
+        cursor.rowcount = 2
+        store.delete_chunk("1")
+        store.delete_chunks(["1", "2"])
+        store.delete_chunks_by_source_path("a.md")
+        store.delete_index()
+        assert redis.data[store._generation_key()] == b"4"
+
+    def test_nothing_deleted_moves_nothing(self, redis):
+        store, _, cursor, _ = _make_store(source_id="s")
+        cursor.rowcount = 0
+        store.delete_chunk("1")
+        assert store._generation_key() not in redis.data
+
+    def test_a_batch_short_of_its_limit_with_locked_chunks_left_is_not_done(self, redis):
+        store, _, cursor, _ = _make_store(source_id="s")
+        cursor.fetchall.return_value = []
+        cursor.fetchone.return_value = (True,)
+        assert store.index_lexical_batch(after_id=7, limit=10) == (0, 7)
+        cursor.fetchone.return_value = (False,)
+        assert store.index_lexical_batch(after_id=7, limit=10) == (0, None)
+
+    def test_chunk_counts_need_no_index_table(self, monkeypatch):
+        psycopg = MagicMock()
+        cursor = psycopg.connect.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        cursor.fetchall.return_value = [("a", 3)]
+        with patch.dict("sys.modules", {"psycopg": psycopg}):
+            assert pgvector_module.chunk_counts_by_source(connection_string="postgresql://x/y") == {"a": 3}
+        assert all("to_regclass" not in str(call) for call in cursor.execute.call_args_list)
+
+    def test_documents_are_read_in_document_order(self):
+        store, _, cursor, _ = _make_store(source_id="s")
+        cursor.fetchall.return_value = []
+        store.chunks_of_documents(["d"])
+        assert "ORDER BY CASE WHEN jsonb_typeof(metadata->'ordinal') = 'number'" in cursor.execute.call_args.args[0]

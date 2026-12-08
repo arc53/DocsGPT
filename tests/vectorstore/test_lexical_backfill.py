@@ -169,3 +169,11 @@ def test_the_backoff_needs_no_redis(monkeypatch):
     monkeypatch.setattr("docsgpt.cache.get_redis_instance", lambda: (_ for _ in ()).throw(RuntimeError("x")))
     assert lexical_backfill._failed_recently(["a"]) == set()
     lexical_backfill._mark_failed("a")
+
+
+
+def test_chunks_held_by_an_edit_end_the_visit_unfinished():
+    store = _Store([(3, 7), (0, 7)])
+    with _creating(store):
+        report = lexical_backfill.index_source("s1", batch_size=5)
+    assert report["indexed"] == 3 and report["locked"] and not report["done"]

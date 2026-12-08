@@ -1179,7 +1179,7 @@ class BaseVectorStore(ABC):
         return [c for c in self._scan_chunks() if (c.get("metadata") or {}).get(field) == value]
 
     def chunks_of_documents(self, doc_keys: Iterable[str], limit: int = 5000) -> List[dict]:
-        """The chunks of several documents, each named by its ``doc_id`` (else its ``source``), lowest id first.
+        """The chunks of several documents, each named by its ``doc_id`` (else its ``source``), in document order.
 
         The default filters :meth:`_scan_chunks`; a store that can filter
         where the chunks live overrides it.
@@ -1198,12 +1198,17 @@ class BaseVectorStore(ABC):
             return []
         rows = [chunk for chunk in self._scan_chunks() if document_key(chunk.get("metadata") or {}) in wanted]
 
-        def lowest_first(chunk: dict) -> Tuple[int, int, str]:
-            # Numeric ids by value; any other id (a UUID, an ObjectId) after them, as text.
+        def document_order(chunk: dict) -> Tuple[int, float, int, int, str]:
+            # The chunk's ordinal where it has one, then its id: numeric ids by value, any other id
+            # (a UUID, an ObjectId) after them as text, so a document's start is read before the limit.
+            ordinal = (chunk.get("metadata") or {}).get("ordinal")
+            placed = isinstance(ordinal, (int, float)) and not isinstance(ordinal, bool)
             chunk_id = str(chunk.get("doc_id", ""))
-            return (0, int(chunk_id), "") if chunk_id.isdigit() else (1, 0, chunk_id)
+            numeric = chunk_id.isdigit()
+            return (0 if placed else 1, ordinal if placed else 0, 0 if numeric else 1, int(chunk_id) if numeric else 0,
+                    "" if numeric else chunk_id)
 
-        return sorted(rows, key=lowest_first)[:limit]
+        return sorted(rows, key=document_order)[:limit]
 
     def lexical_status(self) -> Any:
         """How far the source's word-rarity index is written (``lexical_index`` stores only)."""

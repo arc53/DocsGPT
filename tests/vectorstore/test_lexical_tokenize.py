@@ -185,3 +185,21 @@ def test_a_scanned_store_returns_the_lowest_ids_first():
             return [{"doc_id": i, "text": "", "metadata": {"doc_id": "d"}} for i in ("9", "10", "2", "abc")]
 
     assert [c["doc_id"] for c in Store().chunks_of_documents(["d"], limit=3)] == ["2", "9", "10"]
+
+
+
+def test_a_scanned_store_reads_a_document_from_its_start():
+    from docsgpt.vectorstore.base import BaseVectorStore
+
+    class Store(BaseVectorStore):
+        def add_texts(self, texts, metadatas=None, *args, **kwargs):
+            return []
+
+        def _scan_chunks(self):
+            return [
+                {"doc_id": "f3", "text": "", "metadata": {"doc_id": "d", "ordinal": 2}},
+                {"doc_id": "a1", "text": "", "metadata": {"doc_id": "d", "ordinal": 0}},
+                {"doc_id": "zz", "text": "", "metadata": {"doc_id": "d", "ordinal": 1}},
+            ]
+
+    assert [c["doc_id"] for c in Store().chunks_of_documents(["d"], limit=2)] == ["a1", "zz"]

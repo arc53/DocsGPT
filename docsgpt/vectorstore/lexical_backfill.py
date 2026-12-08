@@ -79,7 +79,8 @@ def index_source(source_id: str, max_chunks: Optional[int] = None, batch_size: i
 
     Returns:
         dict: ``source_id``, ``indexed`` (chunks written), ``done`` (none left)
-        and ``seconds``; ``error`` when a batch failed (the batches before it stay).
+        and ``seconds``; ``locked`` when the chunks left are held by an edit,
+        ``error`` when a batch failed (the batches before it stay).
     """
     from docsgpt.vectorstore.vector_creator import VectorCreator
 
@@ -94,6 +95,10 @@ def index_source(source_id: str, max_chunks: Optional[int] = None, batch_size: i
             report["indexed"] += written
             if last is None:
                 report["done"] = True
+                break
+            if not written:
+                # Chunks are left but an edit holds them; the next visit takes them.
+                report["locked"] = True
                 break
             after = last
     except Exception as exc:
