@@ -161,6 +161,31 @@ def _upload_row(repo: SourceDocumentsRepository, source: Dict[str, Any], path: s
     return row
 
 
+def _rows_of_the_file(rows: list, source: Dict[str, Any], path: str) -> list:
+    """The rows at a tree path, less an upload's rows whose content is another file's.
+
+    An upload's row has the path the file was sent under, so a file sent
+    under the name another file is stored under (stored itself under a
+    ``-2`` name) holds that file's tree path too: a row whose content hash is
+    not the tree file's is the other file's. Rows without a hash, and the
+    rows of any other kind of source, are kept.
+
+    Args:
+        rows: The rows at ``path``.
+        source: The source row.
+        path: The file's path in the source's tree.
+
+    Returns:
+        The rows that may be this file's.
+    """
+    if str(source.get("type") or "").lower() not in UPLOAD_TYPES:
+        return rows
+    sha = (incremental.structure_files(source.get("directory_structure")).get(path) or {}).get("sha256")
+    if not sha:
+        return rows
+    return [row for row in rows if not row.get("content_hash") or row["content_hash"] == sha]
+
+
 def _document_id_from_chunks(source_id: str, path: str) -> Optional[str]:
     """The ``doc_id`` the chunks of the tree file at ``path`` carry, matched as the chunk listing matches them.
 
@@ -265,7 +290,7 @@ class SourceDocument(Resource):
                 repo = SourceDocumentsRepository(conn)
                 # A chunk's own document (Details opened from a chunk) is the one it names, whatever shares its path.
                 row = repo.get(resolved, doc_id) if doc_id else None
-                at_path = [] if row else repo.rows_at_path(resolved, path)
+                at_path = [] if row else _rows_of_the_file(repo.rows_at_path(resolved, path), doc, path)
                 shared_path = len(at_path) > 1
                 row = row or (at_path[0] if at_path else None) or _upload_row(repo, doc, path)
                 # With no row at all, no chunk's doc_id could name one: the index isn't listed.
