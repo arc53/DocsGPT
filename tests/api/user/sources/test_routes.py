@@ -1428,9 +1428,10 @@ class TestReingestSource:
 def _reingest(app, pg_conn, user, source_id, headers=None, mocks=None, body=None, **patches):
     """POST /api/sources/reingest with the sync and reingest tasks stubbed; returns (response, mocks).
 
-    ``mocks["sync"]`` and ``mocks["connector"]`` are called with each queued
-    task's kwargs; ``mocks["task_ids"]`` lists the task id each was queued
-    under (``None`` when the route didn't pick one). Pass ``mocks`` back in to
+    ``mocks["sync"]``, ``mocks["connector"]`` and ``mocks["reingest"]`` are
+    called with each queued task's kwargs; ``mocks["task_ids"]`` lists the
+    task id each was queued under through ``apply_async`` (``None`` when the
+    route didn't pick one; a reingest queued with ``delay`` adds none). Pass ``mocks`` back in to
     send a second request against the same stubs.
     """
     from docsgpt.api.user.sources.routes import ReingestSource
@@ -1459,6 +1460,8 @@ def _reingest(app, pg_conn, user, source_id, headers=None, mocks=None, body=None
         "docsgpt.api.user.sources.upload.db_readonly", _yield,
     ), patch(
         "docsgpt.api.user.sources.routes.reingest_source_task.delay", mocks["reingest"],
+    ), patch(
+        "docsgpt.api.user.sources.routes.reingest_source_task.apply_async", side_effect=_apply_async("reingest"),
     ), patch(
         "docsgpt.api.user.sources.routes.sync_source.apply_async", side_effect=_apply_async("sync"),
     ), patch(
@@ -1598,18 +1601,55 @@ class TestReingestRemovesHandAddedChunks:
         body = {"remove_manual": True}
 
         first, mocks = self._run(app, pg_conn, user, src, store, body=body, headers=headers)
-        # What the worker writes when it takes the queued task.
-        IdempotencyRepository(pg_conn).claim_task(
-            reingest_idempotency_key(user, str(src["id"]), "drop-once"), "reingest_source_task", "first-task",
-        )
+        # What the worker writes when it takes the queued task: the id the route claimed and queued it under.
+        key = reingest_idempotency_key(user, str(src["id"]), "drop-once")
+        assert IdempotencyRepository(pg_conn).get_task(key)["task_id"] == first.json["task_id"]
         store.chunks["m2"] = _manual("m2")
         repeat, _ = self._run(app, pg_conn, user, src, store, body=body, headers=headers, mocks=mocks)
 
         assert first.json["manual_chunks_removed"] == 1
-        assert (repeat.status_code, repeat.json["task_id"]) == (200, "first-task")
+        assert mocks["task_ids"] == [first.json["task_id"]]
+        assert (repeat.status_code, repeat.json["task_id"]) == (200, first.json["task_id"])
         assert "manual_chunks_removed" not in repeat.json
         assert set(store.chunks) == {"f1", "m2"}
         mocks["reingest"].assert_called_once()
+
+    def test_a_repeat_before_a_worker_takes_the_task_removes_nothing_again(self, app, pg_conn):
+        """The route claims the key before it queues: a repeat in between finds it, not only once a worker runs."""
+        user = "u-reingest-drop-early-repeat"
+        src = _seed_source(pg_conn, user, file_path="inputs/x")
+        store = _ManualStore([_manual("m1"), {"doc_id": "f1", "text": "fetched", "metadata": {"source": "a.md"}}])
+        headers = {"Idempotency-Key": "drop-early"}
+        body = {"remove_manual": True}
+
+        first, mocks = self._run(app, pg_conn, user, src, store, body=body, headers=headers)
+        store.chunks["m2"] = _manual("m2")  # added after the first request, before any worker ran
+        repeat, _ = self._run(app, pg_conn, user, src, store, body=body, headers=headers, mocks=mocks)
+
+        assert first.json["manual_chunks_removed"] == 1
+        assert (repeat.status_code, repeat.json) == (200, {"success": True, "task_id": first.json["task_id"]})
+        assert set(store.chunks) == {"f1", "m2"}
+        mocks["reingest"].assert_called_once()
+
+    def test_a_reingest_that_fails_to_queue_frees_its_key_for_a_retry(self, app, pg_conn):
+        user = "u-reingest-drop-key-retry"
+        src = _seed_source(pg_conn, user, file_path="inputs/x")
+        store = _ManualStore([_manual("m1")])
+        headers = {"Idempotency-Key": "drop-key-retry"}
+        mocks = {
+            "reingest": MagicMock(side_effect=[RuntimeError("broker down"), MagicMock(id="reingest-task")]),
+            "sync": MagicMock(), "connector": MagicMock(), "task_ids": [],
+        }
+
+        failed, _ = self._run(app, pg_conn, user, src, store, body={"remove_manual": True}, headers=headers,
+                              mocks=mocks)
+        retried, _ = self._run(app, pg_conn, user, src, store, body={"remove_manual": True}, headers=headers,
+                               mocks=mocks)
+
+        assert (failed.status_code, failed.json["manual_chunks_removed"]) == (400, 1)
+        assert (retried.status_code, retried.json["manual_chunks_removed"]) == (200, 0)
+        assert retried.json["task_id"] == mocks["task_ids"][1]
+        assert mocks["reingest"].call_count == 2
 
     def test_a_repeat_of_a_reingest_that_failed_runs_again(self, app, pg_conn):
         from docsgpt.api.user.sources.upload import reingest_idempotency_key
@@ -1648,6 +1688,38 @@ class TestReingestRemovesHandAddedChunks:
         assert response.status_code == 409 and response.json["code"] == "source_busy"
         assert set(store.chunks) == {"m1"}
         mocks["reingest"].assert_not_called()
+
+    def test_a_repeat_while_a_busy_source_refuses_the_first_holds_no_task_id(self, app, pg_conn):
+        """The key is claimed once the chunks are gone: a repeat is never handed a task that is then not queued."""
+        from docsgpt.api.user.sources.upload import reingest_idempotency_key
+        from docsgpt.storage.db.repositories.idempotency import IdempotencyRepository
+        from docsgpt.vectorstore.index_lock import SourceBusy
+
+        user = "u-rebuild-drop-busy"
+        src = _seed_source(pg_conn, user, name="Docs", type="url", remote_data="https://docs.x.io/a")
+        headers = {"Idempotency-Key": "drop-busy"}
+        body = {"remove_manual": True}
+        mocks = {
+            "reingest": MagicMock(), "sync": MagicMock(return_value=MagicMock(id="sync-task")),
+            "connector": MagicMock(), "task_ids": [],
+        }
+        replies = []
+
+        def _busy(doc):
+            if not replies:
+                # The client's repeat arrives while the first request waits on the source's lock.
+                replies.append(None)
+                replies.append(_reingest(app, pg_conn, user, str(src["id"]), headers=headers, body=body,
+                                         mocks=mocks)[0])
+            raise SourceBusy(str(doc["id"]))
+
+        with patch("docsgpt.api.user.sources.routes.remove_manual_chunks", side_effect=_busy):
+            first, _ = _reingest(app, pg_conn, user, str(src["id"]), headers=headers, body=body, mocks=mocks)
+
+        assert first.status_code == 409 and replies[1].status_code == 409
+        assert mocks["sync"].call_count == 0
+        assert IdempotencyRepository(pg_conn).get_task(reingest_idempotency_key(user, str(src["id"]), "drop-busy")) \
+            is None
 
 
 class TestReingestARemoteSource:

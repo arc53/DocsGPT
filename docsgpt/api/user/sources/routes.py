@@ -1486,7 +1486,8 @@ class ReingestSource(Resource):
         "when the owner must sign it in again, connection_paused (with paused_for) when a team's account it "
         "reads through is paused. Honours an Idempotency-Key "
         "header: a repeat with the same key runs nothing new, and a rebuild's "
-        "repeat answers with the first request's task_id."
+        "repeat, or the repeat of a reingest asked to remove the chunks added by hand (which removes none "
+        "again), answers with the first request's task_id."
     )
     def post(self):
         decoded_token = request.decoded_token
@@ -1531,19 +1532,49 @@ class ReingestSource(Resource):
         # One key per request (or per client Idempotency-Key): a key per
         # source would replay the last completed reingest for 24h.
         idempotency_key = reingest_idempotency_key(owner, resolved_source_id, client_key)
-        rebuild_task_id = None
-        if rebuild is not None and client_key:
-            # A client's repeat is answered with the first request's task,
-            # not a second sync: claimed here, before anything is queued.
-            rebuild_task_id, cached = _claim_task_or_get_cached(idempotency_key, rebuild.task_name)
-            if cached is not None:
-                return make_response(jsonify({"success": True, "task_id": cached["task_id"]}), 200)
-        if rebuild is None and client_key and data.get("remove_manual") is True:
-            # A repeat of a request whose reingest a worker took runs nothing
-            # new, so it removes no hand-added chunks either: ones added since stay.
+        remove_manual = data.get("remove_manual") is True
+        # A client's repeat is answered with the first request's task, not a
+        # second run: a rebuild's key is claimed here, before anything is
+        # queued, and so is a reingest's that removes the hand-added chunks,
+        # whose repeat must find it before a worker takes the task.
+        claim = bool(client_key) and (rebuild is not None or remove_manual)
+        task_name = rebuild.task_name if rebuild is not None else "reingest_source_task"
+        claimed_task_id = None
+        if claim and remove_manual:
+            # Looked up first, claimed only once the chunks are gone: a key
+            # claimed before a removal that a busy source then refuses would
+            # hand a repeat the id of a task never queued. A repeat removes
+            # nothing again, so chunks added since stay.
             queued = _queued_reingest(idempotency_key)
             if queued:
                 return make_response(jsonify({"success": True, "task_id": queued}), 200)
+        elif claim:
+            claimed_task_id, cached = _claim_task_or_get_cached(idempotency_key, task_name)
+            if cached is not None:
+                return make_response(jsonify({"success": True, "task_id": cached["task_id"]}), 200)
+        removed_manual = None
+        manual_error = None
+        if remove_manual:
+            # D23: asked for, the chunks added by hand go first; by default a re-ingest keeps them.
+            try:
+                removed_manual = remove_manual_chunks(doc)
+            except SourceBusy:
+                return error_response(SOURCE_BUSY, 409, code="source_busy")
+            except Exception as err:
+                # An index that can't be opened or listed is a reason to re-ingest: it is still queued.
+                current_app.logger.error(
+                    f"Could not remove the hand-added chunks of source {source_id}: {err}", exc_info=True,
+                )
+                manual_error = _MANUAL_NOT_REMOVED
+            if claim:
+                claimed_task_id, cached = _claim_task_or_get_cached(idempotency_key, task_name)
+                if cached is not None:
+                    # A repeat claimed the key meanwhile: its task runs.
+                    return make_response(jsonify({
+                        "success": True, "task_id": cached["task_id"],
+                        **({"manual_chunks_removed": removed_manual} if removed_manual is not None else {}),
+                        **({"manual_chunks_error": manual_error} if manual_error else {}),
+                    }), 200)
         # Drop the stale chunk-progress row so the sources list stops
         # deriving a 'failed' status; reingest never rewrites it itself. A
         # rebuild goes through the embed loop, so an unfinished checkpoint is
@@ -1560,25 +1591,17 @@ class ReingestSource(Resource):
                 f"{err}",
                 exc_info=True,
             )
-        removed_manual = None
-        manual_error = None
-        if data.get("remove_manual") is True:
-            # D23: asked for, the chunks added by hand go first; by default a re-ingest keeps them.
-            try:
-                removed_manual = remove_manual_chunks(doc)
-            except SourceBusy:
-                if rebuild_task_id is not None:
-                    _release_claim(idempotency_key)
-                return error_response(SOURCE_BUSY, 409, code="source_busy")
-            except Exception as err:
-                # An index that can't be opened or listed is a reason to re-ingest: it is still queued.
-                current_app.logger.error(
-                    f"Could not remove the hand-added chunks of source {source_id}: {err}", exc_info=True,
-                )
-                manual_error = _MANUAL_NOT_REMOVED
         try:
             if rebuild is not None:
-                task = rebuild.queue(rebuild_task_id, idempotency_key)
+                task = rebuild.queue(claimed_task_id, idempotency_key)
+            elif claimed_task_id is not None:
+                # Under the claimed id: the worker's lease takes over the route's pending row.
+                task = reingest_source_task.apply_async(kwargs={
+                    "source_id": resolved_source_id,
+                    "user": owner,
+                    "idempotency_key": idempotency_key,
+                    "actor_id": user,
+                }, task_id=claimed_task_id)
             else:
                 task = reingest_source_task.delay(
                     source_id=resolved_source_id,
@@ -1591,7 +1614,7 @@ class ReingestSource(Resource):
                 f"Error starting reingest for source {source_id}: {err}",
                 exc_info=True,
             )
-            if rebuild_task_id is not None:
+            if claimed_task_id is not None:
                 # Nothing was queued: a retry with the same key runs.
                 _release_claim(idempotency_key)
             # The chunks asked to go are gone already: the answer says so, and a retry only queues the reingest.
