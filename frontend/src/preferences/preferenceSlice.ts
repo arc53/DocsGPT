@@ -34,6 +34,37 @@ const isOlderThan = (
   if (c.date !== last.date) return c.date < last.date;
   return c.id < last.id;
 };
+/**
+ * The vector store this instance runs (/api/config `vector_store`): its
+ * name, tier (`full`, `standard` or `basic`) and capabilities, such as
+ * `score_threshold`, `keyword_search` and `graphrag`. Controls a store can't
+ * honour are hidden.
+ */
+export interface VectorStoreInfo {
+  name: string;
+  tier: string;
+  capabilities: string[];
+}
+
+/** The `vector_store` of an /api/config answer; null when absent or malformed (an older backend). */
+export function vectorStoreInfo(config: unknown): VectorStoreInfo | null {
+  const store = (config as { vector_store?: unknown } | null)?.vector_store as
+    Partial<VectorStoreInfo> | undefined;
+  if (
+    !store ||
+    typeof store.name !== 'string' ||
+    typeof store.tier !== 'string' ||
+    !Array.isArray(store.capabilities) ||
+    !store.capabilities.every((c) => typeof c === 'string')
+  )
+    return null;
+  return {
+    name: store.name,
+    tier: store.tier,
+    capabilities: store.capabilities,
+  };
+}
+
 export interface Preference {
   prompt: { name: string; id: string; type: string };
   prompts: Prompt[];
@@ -86,6 +117,9 @@ export interface Preference {
   // defaults until the config loads.
   analyticsMaxTopics: number;
   analyticsMaxOverlapping: number;
+  // The vector store and what it can do (/api/config ``vector_store``); null
+  // until the config loads, or from a backend that doesn't say.
+  vectorStore: VectorStoreInfo | null;
 }
 
 const initialState: Preference = {
@@ -116,6 +150,7 @@ const initialState: Preference = {
   analyticsEnabled: false,
   analyticsMaxTopics: MAX_TOPICS,
   analyticsMaxOverlapping: MAX_OVERLAPPING,
+  vectorStore: null,
 };
 
 export const prefSlice = createSlice({
@@ -282,6 +317,9 @@ export const prefSlice = createSlice({
     setAttachmentBudgetShare: (state, action: PayloadAction<number | null>) => {
       state.attachmentBudgetShare = action.payload;
     },
+    setVectorStore: (state, action: PayloadAction<VectorStoreInfo | null>) => {
+      state.vectorStore = action.payload;
+    },
     setAnalyticsAvailability: (
       state,
       action: PayloadAction<{
@@ -349,6 +387,7 @@ export const {
   setAuthRequired,
   setAttachmentBudgetShare,
   setAnalyticsAvailability,
+  setVectorStore,
 } = prefSlice.actions;
 export default prefSlice.reducer;
 
@@ -515,6 +554,8 @@ export const selectSttAvailable = (state: RootState) =>
   state.preference.sttAvailable;
 export const selectAttachmentBudgetShare = (state: RootState) =>
   state.preference.attachmentBudgetShare;
+export const selectVectorStore = (state: RootState) =>
+  state.preference?.vectorStore ?? null;
 export const selectAnalyticsEnabled = (state: RootState) =>
   state.preference.analyticsEnabled;
 export const selectAnalyticsMaxTopics = (state: RootState) =>

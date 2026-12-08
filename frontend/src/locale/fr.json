@@ -4735,6 +4735,7 @@
         "busy": "Une autre modification de cette source est en cours. Réessayez une fois qu’elle est terminée.",
         "delete": "Impossible de supprimer le fragment",
         "load": "Impossible de charger les fragments",
+        "reingest": "Cette source a été indexée avec un autre modèle d’embeddings. Réindexez-la pour modifier ses fragments.",
         "save": "Impossible d’enregistrer le fragment"
       },
       "chunkPosition": "Fragment {{n}} sur {{total}} · {{tokens}} jetons",
@@ -4747,10 +4748,15 @@
       "chunks": "Fragments",
       "configModal": {
         "chunkingChangeHint": "Vous avez modifié un paramètre de découpage. Après l’enregistrement, il faudra réindexer cette source pour qu’il prenne effet.",
+        "description": "Description",
+        "descriptionHint": "Ce que contient cette source, pour vous et votre équipe.",
         "errors": {
+          "detailsFailed": "Impossible d’enregistrer le nom et la description. Veuillez réessayer.",
           "forbidden": "Vous n’avez pas l’autorisation de modifier la configuration de cette source.",
           "saveFailed": "Échec de l’enregistrement de la configuration. Veuillez réessayer."
         },
+        "name": "Nom",
+        "nameRequired": "Saisissez un nom.",
         "prescreenInvalidHint": "Vérifiez les valeurs de la présélection par LLM : le nombre de candidats à récupérer doit être au moins égal au nombre de fragments, et le nombre de fragments à conserver ne doit pas dépasser celui des candidats.",
         "reingestForOcr": "Vos modifications ont été enregistrées. Les pages numérisées et les images ignorées ne sont lues qu’après une réindexation. Réindexer maintenant ?",
         "reingestLater": "Plus tard",
@@ -4874,6 +4880,9 @@
           "noEntities": "Aucune entité trouvée",
           "noRelationships": "Aucune relation pour cette entité.",
           "nodeLoadFailed": "Impossible de charger cette entité.",
+          "notExtracted_many": "{{formatted}} fragments non extraits",
+          "notExtracted_one": "{{formatted}} fragment non extrait",
+          "notExtracted_other": "{{formatted}} fragments non extraits",
           "openInFiles": "Ouvrir dans Fichiers",
           "otherTypes": "Autres : {{types}}",
           "otherTypesMore_many": "{{formatted}} de plus",
@@ -5046,6 +5055,11 @@
             "agentic_tool": "Outil de recherche à la demande",
             "prefetch": "Préchargement dans le contexte"
           },
+          "needsPgvector": {
+            "both": "Hybride et GraphRAG nécessitent la base vectorielle pgvector.",
+            "graphrag": "GraphRAG nécessite la base vectorielle pgvector.",
+            "hybrid": "Hybride nécessite la base vectorielle pgvector."
+          },
           "note": "Ces modifications prennent effet immédiatement, sans réindexation.",
           "rephraseQuery": "Reformuler la requête avant la recherche",
           "retriever": "Moteur de récupération",
@@ -5059,6 +5073,7 @@
           "showLinksHint": "Les citations et l'agent reçoivent le lien de chaque fichier dans le service d'où il a été synchronisé. L'ouvrir nécessite toujours un accès au fichier dans ce service.",
           "similarityThreshold": "Seuil de similarité",
           "similarityThresholdHint": "Écarte les fragments dont le score de similarité du moteur de récupération est inférieur à cette valeur (0–1). Le filtre porte sur le score du moteur de récupération, pas sur le modèle de pertinence.",
+          "similarityThresholdMaybeIgnored": "Ici, il ne s’applique que là où les scores sont des similarités cosinus, il peut donc rester sans effet. Videz le champ pour le retirer.",
           "similarityThresholdPlaceholder": "Aucun",
           "tag": "sans réindexation",
           "title": "Récupération"
@@ -5165,6 +5180,7 @@
         "scoreKinds": {
           "cosine_similarity": "similarité",
           "l2_distance": "distance",
+          "native": "score",
           "rrf": "RRF"
         },
         "showLess": "Afficher moins",
@@ -5199,7 +5215,6 @@
         "badRequest": "La requête n’a pas pu être lue. Rechargez la page et réessayez.",
         "badSyncFrequency": "Cette fréquence de synchronisation n’est pas disponible.",
         "changeBusy": "Une autre modification de cette source était encore en cours, celle-ci n’a donc pas été appliquée. Réessayez.",
-        "chunksUnsupported": "Cette base vectorielle ne peut pas modifier une page seule. Synchronisez plutôt la source.",
         "fetched": "Récupérée",
         "fetchedAt": "récupérée {{when}}",
         "fetches": "Ce que récupère cette source",
@@ -5286,7 +5301,7 @@
         "convert": {
           "action": "Convertir en wiki",
           "confirm": "Convertir en wiki",
-          "costIrreversible": "Cette opération est irréversible — les pages du wiki deviennent la source de référence.",
+          "costOriginal": "L’original reste tel quel, avec ses fichiers, sa synchronisation et son graphe. Supprimez-le quand vous n’en avez plus besoin.",
           "costReparse": "Les fichiers sont réanalysés en pages modifiables. La mise en forme est simplifiée, en particulier pour les PDF.",
           "costSkipped": "Les fichiers non textuels (images, binaires) sont ignorés.",
           "done": "Terminé",
@@ -5296,9 +5311,20 @@
             "generic": "Échec de la conversion. Veuillez réessayer."
           },
           "inProgress": "Conversion des fichiers en pages wiki…",
-          "intro": "Convertissez « {{name}} » en wiki vivant, composé de pages modifiables que les agents peuvent lire et réécrire.",
-          "introGeneric": "Convertissez cette source en wiki vivant, composé de pages modifiables que les agents peuvent lire et réécrire.",
+          "intro": "Copiez « {{name}} » dans un nouveau wiki vivant, composé de pages modifiables que les agents peuvent lire et réécrire.",
+          "introGeneric": "Copiez cette source dans un nouveau wiki vivant, composé de pages modifiables que les agents peuvent lire et réécrire.",
+          "introInPlace": "Transformez « {{name}} » en wiki vivant, composé de pages modifiables que les agents peuvent lire et réécrire. La source reste la même : ses agents et ses partages sont conservés.",
+          "introInPlaceGeneric": "Transformez cette source en wiki vivant, composé de pages modifiables que les agents peuvent lire et réécrire. La source reste la même : ses agents et ses partages sont conservés.",
+          "moveAgents": {
+            "description": "Vos agents qui utilisent l’original utiliseront le wiki dès que ses pages seront indexées. Les liens partagés et l’accès de l’équipe restent sur l’original.",
+            "label": "Déplacer les agents vers le wiki"
+          },
           "skippedHeading": "Fichiers ignorés",
+          "summaryAgentsPending": "Les agents passeront au wiki dès que ses pages seront indexées.",
+          "summaryAgents_many": "{{count}} agents déplacés",
+          "summaryAgents_one": "{{count}} agent déplacé",
+          "summaryAgents_other": "{{count}} agents déplacés",
+          "summaryCopy": "Le wiki est une nouvelle source, à côté de l’original.",
           "summaryPages_many": "{{count}} pages créées",
           "summaryPages_one": "{{count}} page créée",
           "summaryPages_other": "{{count}} pages créées",
@@ -5307,6 +5333,7 @@
           "summarySkipped_other": "{{count}} fichiers ignorés",
           "title": "Convertir en wiki vivant"
         },
+        "deleted": "Cette page a été supprimée depuis son ouverture. Vos modifications figurent ci-dessous — enregistrez pour la recréer.",
         "edit": "Modifier",
         "editPlaceholder": "Rédigez la page en Markdown…",
         "editTitle": "Modifier la page",
@@ -5335,11 +5362,13 @@
           "agent": "agent",
           "editedBy": "Modifié par {{who}}",
           "human": "humain",
+          "indexing": "Indexation…",
+          "notIndexed": "Non indexée",
           "unknown": "inconnu",
           "version": "v{{version}}",
           "you": "vous"
         },
-        "unsupported": "Cette base vectorielle ne peut pas modifier une page seule, elle ne peut donc pas accueillir de wiki.",
+        "tooLarge": "Cette page est trop volumineuse pour être enregistrée. Une page peut contenir jusqu’à 1 Mo de texte — scindez-la en pages plus petites.",
         "view": "Afficher le wiki"
       }
     },

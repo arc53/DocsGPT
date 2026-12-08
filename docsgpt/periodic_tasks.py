@@ -96,6 +96,8 @@ def beat_schedule() -> dict[str, dict[str, Any]]:
         # Vectors of ingests that ended without a source, once they are
         # INGEST_ORPHAN_TTL_HOURS old.
         "cleanup-orphaned-ingests": _entry(_TASKS + "cleanup_orphaned_ingests", timedelta(hours=1)),
+        # Graph rows of deleted sources, and chunk tombstones past 30 days (GraphRAG only).
+        "cleanup-orphaned-graphs": _entry(_TASKS + "cleanup_orphaned_graphs", timedelta(hours=24)),
         # Stored parses of source files unused for PARSE_CACHE_TTL_DAYS.
         "cleanup-parsed-files": _entry(_TASKS + "cleanup_parsed_files", timedelta(hours=24)),
         # Large tool results stored for query_tool_result, past TOOL_RESULT_REF_RETENTION_DAYS.

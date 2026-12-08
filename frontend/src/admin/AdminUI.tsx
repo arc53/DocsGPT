@@ -166,6 +166,7 @@ const EVENT_LABELS: Record<string, string> = {
   'source.created': 'Source created',
   'source.deleted': 'Source deleted',
   'source.reingested': 'Source reingested',
+  'source.updated': 'Source renamed or described',
   'agent.created': 'Agent created',
   'agent.updated': 'Agent updated',
   'agent.deleted': 'Agent deleted',

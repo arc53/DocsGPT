@@ -195,6 +195,105 @@ describe('RetrievalOptions disclosure', () => {
     expect(input.max).toBe('4096');
     expect(container.textContent).toContain('chunking.maxTokensHint');
   });
+
+  it("follows the vector store's capabilities", () => {
+    const render = (storeCapabilities?: string[] | null) =>
+      act(() => {
+        root.render(
+          <RetrievalOptions
+            value={DEFAULT_RETRIEVAL_OPTIONS}
+            onChange={vi.fn()}
+            alwaysOpen
+            storeCapabilities={storeCapabilities}
+          />,
+        );
+      });
+    const threshold = () =>
+      container.querySelector('#retrieval-score-threshold');
+
+    render(['keyed_lookup']);
+    expect(threshold()).toBeNull();
+    expect(container.textContent).toContain('retrieval.needsPgvector.both');
+
+    render(['score_threshold', 'keyword_search', 'graphrag']);
+    expect(threshold()).not.toBeNull();
+    expect(container.textContent).not.toContain('retrieval.needsPgvector');
+
+    render(null);
+    expect(threshold()).not.toBeNull();
+    expect(container.textContent).not.toContain('retrieval.needsPgvector');
+  });
+
+  it('keeps a saved threshold the store may not apply visible and clearable', () => {
+    let value: RetrievalOptionsValue = {
+      ...DEFAULT_RETRIEVAL_OPTIONS,
+      retrieval: {
+        ...DEFAULT_RETRIEVAL_OPTIONS.retrieval,
+        score_threshold: 0.4,
+      },
+    };
+    const onChange = vi.fn((next: RetrievalOptionsValue) => {
+      value = next;
+    });
+    const render = () =>
+      act(() => {
+        root.render(
+          <RetrievalOptions
+            value={value}
+            onChange={onChange}
+            alwaysOpen
+            storeCapabilities={['keyed_lookup']}
+          />,
+        );
+      });
+    const threshold = () =>
+      container.querySelector(
+        '#retrieval-score-threshold',
+      ) as HTMLInputElement | null;
+
+    render();
+    expect(threshold()!.value).toBe('0.4');
+    expect(container.textContent).toContain(
+      'retrieval.similarityThresholdMaybeIgnored',
+    );
+
+    const input = threshold()!;
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!;
+    act(() => {
+      setter.call(input, '');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(value.retrieval.score_threshold).toBeNull();
+    render();
+    // Still there after clearing, so a slip can be typed back.
+    expect(threshold()).not.toBeNull();
+  });
+
+  it('shows the threshold for the graphrag retriever', () => {
+    act(() => {
+      root.render(
+        <RetrievalOptions
+          value={{
+            ...DEFAULT_RETRIEVAL_OPTIONS,
+            retrieval: {
+              ...DEFAULT_RETRIEVAL_OPTIONS.retrieval,
+              retriever: 'graphrag',
+            },
+          }}
+          onChange={vi.fn()}
+          alwaysOpen
+          graphRAGAvailable
+          storeCapabilities={['score_threshold', 'graphrag']}
+        />,
+      );
+    });
+    expect(
+      container.querySelector('#retrieval-score-threshold'),
+    ).not.toBeNull();
+  });
 });
 
 describe('RetrievalOptions relevance controls', () => {

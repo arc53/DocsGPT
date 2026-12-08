@@ -11,12 +11,15 @@ from sqlalchemy import and_, case, Connection, func, or_, select, text
 from docsgpt.storage.db.base_repository import like_escape, looks_like_uuid, row_to_dict
 from docsgpt.storage.db.models import ingest_chunk_progress_table, sources_table
 from docsgpt.storage.db.source_config import SourceConfig
+from docsgpt.storage.db.source_record import coerce_count
 
 
 _SCALAR_COLUMNS = {
-    "name", "type", "retriever", "sync_frequency", "tokens", "file_path",
+    "name", "description", "type", "sync_frequency", "tokens", "chunk_count", "byte_size", "file_path",
     "language", "model", "date",
 }
+# Counts stored as integers, whatever a writer sends (see ``coerce_count``).
+_COUNT_COLUMNS = {"tokens", "chunk_count", "byte_size"}
 _JSONB_COLUMNS = {
     "metadata", "remote_data", "remote_files", "directory_structure", "file_name_map", "sync_manifest", "config",
 }
@@ -31,6 +34,14 @@ _ROW_SELECT = "SELECT " + ", ".join(column.name for column in _LISTED_COLUMNS) +
 # this set falls back to ``date`` so user-supplied sort params can't be
 # interpolated into SQL unchecked.
 _SORTABLE_COLUMNS = {"date", "name", "tokens", "type", "created_at", "updated_at"}
+# Sort keys the API names differently from the column: ``last_synced_at`` is ``date``.
+_SORT_ALIASES = {"last_synced_at": "date"}
+# Columns an operational write changes (a sync's time, sync slots and failure
+# counters, OCR tallies, the sync manifests): writing only these leaves
+# ``updated_at`` alone, as the table's trigger does (migration 0072).
+_OPERATIONAL_COLUMNS = {"date", "metadata", "sync_manifest", "remote_files"}
+# Sort columns that may be NULL (not counted yet): those rows come last either way.
+_NULLABLE_SORT_COLUMNS = {"tokens"}
 
 
 def _coerce_uuid_ids(extra_ids: Optional[list]) -> list:
@@ -157,9 +168,10 @@ class SourcesRepository:
         type: Optional[str] = None,
         metadata: Optional[dict] = None,
         config: Optional[dict] = None,
-        retriever: Optional[str] = None,
         sync_frequency: Optional[str] = None,
-        tokens: Optional[str] = None,
+        tokens: Any = None,
+        chunk_count: Any = None,
+        byte_size: Any = None,
         file_path: Optional[str] = None,
         remote_data: Any = None,
         directory_structure: Any = None,
@@ -184,7 +196,7 @@ class SourcesRepository:
                 """
                 INSERT INTO sources (
                     id, user_id, name, type, metadata, config,
-                    retriever, sync_frequency, tokens, file_path,
+                    sync_frequency, tokens, chunk_count, byte_size, file_path,
                     remote_data, directory_structure, file_name_map,
                     language, model, date, legacy_mongo_id, created_by
                 )
@@ -192,7 +204,7 @@ class SourcesRepository:
                     COALESCE(CAST(:source_id AS uuid), gen_random_uuid()),
                     :user_id, :name, :type, CAST(:metadata AS jsonb),
                     CAST(:config AS jsonb),
-                    :retriever, :sync_frequency, :tokens, :file_path,
+                    :sync_frequency, :tokens, :chunk_count, :byte_size, :file_path,
                     CAST(:remote_data AS jsonb),
                     CAST(:directory_structure AS jsonb),
                     CAST(:file_name_map AS jsonb),
@@ -210,9 +222,10 @@ class SourcesRepository:
                 "type": type,
                 "metadata": json.dumps(metadata or {}),
                 "config": json.dumps(_normalize_config(config)),
-                "retriever": retriever,
                 "sync_frequency": sync_frequency,
-                "tokens": tokens,
+                "tokens": coerce_count(tokens),
+                "chunk_count": coerce_count(chunk_count),
+                "byte_size": coerce_count(byte_size),
                 "file_path": file_path,
                 "remote_data": (
                     None if remote_data is None
@@ -450,6 +463,7 @@ class SourcesRepository:
             each carrying a derived ``ingest_status`` (``failed`` /
             ``processing`` / ``None``) from the joined progress row.
         """
+        sort_field = _SORT_ALIASES.get(sort_field, sort_field)
         column_name = sort_field if sort_field in _SORTABLE_COLUMNS else "date"
         sort_column = sources_table.c[column_name]
         ascending = sort_order.lower() == "asc"
@@ -476,10 +490,10 @@ class SourcesRepository:
         # ``id`` is appended as a stable tiebreaker so paginated windows
         # are deterministic across equal sort keys.
         id_column = sources_table.c.id
-        if ascending:
-            stmt = stmt.order_by(sort_column.asc(), id_column.asc())
-        else:
-            stmt = stmt.order_by(sort_column.desc(), id_column.desc())
+        ordered = sort_column.asc() if ascending else sort_column.desc()
+        if column_name in _NULLABLE_SORT_COLUMNS:
+            ordered = ordered.nulls_last()
+        stmt = stmt.order_by(ordered, id_column.asc() if ascending else id_column.desc())
 
         if limit is not None:
             stmt = stmt.limit(limit).offset(offset)
@@ -643,8 +657,15 @@ class SourcesRepository:
 
         values: dict = {}
         for col, val in filtered.items():
-            values[col] = _coerce_jsonb(val) if col in _JSONB_COLUMNS else val
-        values["updated_at"] = func.now()
+            if col in _JSONB_COLUMNS:
+                val = _coerce_jsonb(val)
+            elif col in _COUNT_COLUMNS:
+                val = coerce_count(val)
+            values[col] = val
+        if not set(filtered) <= _OPERATIONAL_COLUMNS:
+            # Set by hand, so a settings write that changes nothing (re-enabling
+            # GraphRAG) still moves it: the graph extraction is keyed on it.
+            values["updated_at"] = func.now()
 
         t = sources_table
         stmt = (
@@ -654,6 +675,40 @@ class SourcesRepository:
             .values(**values)
         )
         self._conn.execute(stmt)
+
+    def adjust_counts(self, source_id: str, *, tokens: int = 0, chunks: int = 0, byte_size: int = 0) -> bool:
+        """Move a source's index totals by a chunk write's difference.
+
+        A chunk added, edited or deleted by hand changes the index without a
+        reingest. A total not counted yet (NULL) stays unknown; none goes
+        below zero. ``updated_at`` moves even when no total does (unknown
+        totals, or an edit to text of the same size): the content changed.
+        Not scoped by owner: the route checked the caller may edit the source.
+
+        Args:
+            source_id: The source's UUID.
+            tokens: Tokens added (negative: removed).
+            chunks: Chunks added (negative: removed).
+            byte_size: UTF-8 bytes of chunk text added (negative: removed).
+
+        Returns:
+            bool: Whether a row was updated.
+        """
+        if not looks_like_uuid(str(source_id)):
+            return False
+        result = self._conn.execute(
+            text(
+                # GREATEST skips a NULL, so an unknown total is passed through by hand.
+                "UPDATE sources SET "
+                "tokens = CASE WHEN tokens IS NULL THEN NULL ELSE GREATEST(tokens + :tokens, 0) END, "
+                "chunk_count = CASE WHEN chunk_count IS NULL THEN NULL ELSE GREATEST(chunk_count + :chunks, 0) END, "
+                "byte_size = CASE WHEN byte_size IS NULL THEN NULL ELSE GREATEST(byte_size + :bytes, 0) END, "
+                "updated_at = now() "
+                "WHERE id = CAST(:sid AS uuid)"
+            ),
+            {"sid": str(source_id), "tokens": int(tokens), "chunks": int(chunks), "bytes": int(byte_size)},
+        )
+        return result.rowcount > 0
 
     def mark_sync_indexed(self, source_id: str, generation: Optional[str]) -> bool:
         """Record that the index was built from the files of ``generation``.
@@ -722,7 +777,7 @@ class SourcesRepository:
         result = self._conn.execute(
             text(
                 "UPDATE sources SET metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), "
-                "CAST(:path AS text[]), CAST(:value AS jsonb)), updated_at = now() "
+                "CAST(:path AS text[]), CAST(:value AS jsonb)) "
                 "WHERE id = CAST(:sid AS uuid) AND user_id = :uid"
             ),
             {"path": "{" + key + "}", "value": json.dumps(value), "sid": str(source_id), "uid": user_id},
@@ -774,12 +829,30 @@ class SourcesRepository:
         """
         result = self._conn.execute(
             text(
-                "UPDATE sources SET metadata = COALESCE(metadata, '{}'::jsonb) - CAST(:key AS text), "
-                "updated_at = now() WHERE id = CAST(:sid AS uuid) AND user_id = :uid"
+                "UPDATE sources SET metadata = COALESCE(metadata, '{}'::jsonb) - CAST(:key AS text) "
+                "WHERE id = CAST(:sid AS uuid) AND user_id = :uid"
             ),
             {"key": key, "sid": str(source_id), "uid": user_id},
         )
         return result.rowcount > 0
+
+    def wiki_copies_awaiting_agents(self, source_id: str) -> list[tuple[str, str]]:
+        """The wiki copies whose agent move (``agents_move_pending``) still waits on this source.
+
+        Args:
+            source_id: The original source's UUID.
+
+        Returns:
+            ``(copy id, copy owner)`` pairs, any owner's.
+        """
+        rows = self._conn.execute(
+            text(
+                "SELECT id::text, user_id FROM sources "
+                "WHERE metadata -> 'agents_move_pending' ->> 'from' = :sid ORDER BY id"
+            ),
+            {"sid": str(source_id)},
+        ).fetchall()
+        return [(row[0], row[1]) for row in rows]
 
     def set_wiki_outside_edits(self, source_id: str, user_id: str, allowed: bool) -> bool:
         """Record whether API-key and widget runs may edit this wiki.

@@ -309,6 +309,23 @@ class TestMigrate:
         assert ensure.call_args.kwargs["create_db"] is False
         assert ensure.call_args.kwargs["migrate"] is True
 
+    def test_requires_sound_text_indexes(self, monkeypatch):
+        ensure = MagicMock()
+        monkeypatch.setattr("docsgpt.storage.db.bootstrap.ensure_database_ready", ensure)
+        monkeypatch.setattr("docsgpt.core.settings.settings.POSTGRES_URI", "postgresql://docsgpt@localhost/docsgpt")
+        cli.main(["migrate", "--no-create"])
+        assert ensure.call_args.kwargs["require_sound_indexes"] is True
+
+    def test_a_failed_text_index_rebuild_fails_the_command(self, monkeypatch, capsys):
+        """So the Kubernetes postgres-init Job fails and retries instead of reporting success."""
+        from docsgpt.storage.db.bootstrap import TextIndexRebuildError
+
+        ensure = MagicMock(side_effect=TextIndexRebuildError("some text indexes could not be rebuilt"))
+        monkeypatch.setattr("docsgpt.storage.db.bootstrap.ensure_database_ready", ensure)
+        monkeypatch.setattr("docsgpt.core.settings.settings.POSTGRES_URI", "postgresql://docsgpt@localhost/docsgpt")
+        assert cli.main(["migrate", "--no-create"]) == 1
+        assert "could not be rebuilt" in capsys.readouterr().err
+
     def test_without_a_database_uri(self, monkeypatch, capsys):
         monkeypatch.setattr("docsgpt.core.settings.settings.POSTGRES_URI", None)
         assert cli.main(["migrate"]) == 2
@@ -648,3 +665,15 @@ class TestIngestOrphans:
 
         assert cli.main(["ingest", "orphans"]) == 0
         assert "no orphaned" in capsys.readouterr().err
+
+    def test_a_qdrant_server_too_old_to_count_exits_1_with_its_message(self, monkeypatch, capsys):
+        from docsgpt.vectorstore.qdrant import QdrantServerTooOld
+
+        def too_old():
+            raise QdrantServerTooOld("Qdrant 1.11.0 can't count chunks by source: it needs Qdrant 1.12 or later")
+
+        monkeypatch.setattr("docsgpt.api.user.ingest_orphans.orphan_report_now", too_old)
+
+        assert cli.main(["ingest", "orphans"]) == 1
+        captured = capsys.readouterr()
+        assert "1.12" in captured.err and captured.out == ""

@@ -8,8 +8,8 @@ import { showActionToast } from '../../notifications/actionToastSlice';
 import { selectToken } from '../../preferences/preferenceSlice';
 import {
   UNKNOWN_TOKEN_COUNT,
+  chunkSaveError,
   formatChunkTokens,
-  isSourceBusy,
 } from '../chunkUtils';
 import SourceMarkdown from '../SourceMarkdown';
 import SourceEditSheet from '../tree/SourceEditSheet';
@@ -59,7 +59,9 @@ export default function GraphChunkReader({
   const [draftTitle, setDraftTitle] = useState('');
   const [saving, setSaving] = useState(false);
   // Why the last save failed: the source was busy, or else.
-  const [saveError, setSaveError] = useState<'busy' | 'failed' | null>(null);
+  const [saveError, setSaveError] = useState<
+    'busy' | 'reingest' | 'failed' | null
+  >(null);
 
   // Every newly opened chunk starts in the reader.
   useEffect(() => {
@@ -137,7 +139,7 @@ export default function GraphChunkReader({
         token,
       );
       if (!response.ok) {
-        setSaveError((await isSourceBusy(response)) ? 'busy' : 'failed');
+        setSaveError(await chunkSaveError(response));
         return;
       }
       close();
@@ -225,7 +227,9 @@ export default function GraphChunkReader({
               <AlertDescription>
                 {saveError === 'busy'
                   ? t('settings.sources.chunkErrors.busy')
-                  : t('settings.sources.chunkErrors.save')}
+                  : saveError === 'reingest'
+                    ? t('settings.sources.chunkErrors.reingest')
+                    : t('settings.sources.chunkErrors.save')}
               </AlertDescription>
             </Alert>
           ) : null

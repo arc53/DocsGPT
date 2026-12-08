@@ -242,7 +242,7 @@ class TestReadPathsCloseTheirTransaction:
 
     def test_search_commits(self):
         store, mock_conn, mock_cursor, _ = _make_store()
-        mock_cursor.fetchall.return_value = [("hello", {}, 0.1), ("bye", {}, 0.2)]
+        mock_cursor.fetchall.return_value = [(1, "hello", {}, 0.1), (2, "bye", {}, 0.2)]
 
         store.search_with_scores("q", k=2)
 

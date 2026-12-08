@@ -28,6 +28,7 @@ import { Skeleton } from './ui/skeleton';
 import {
   WikiPageNode,
   buildWikiNavigator,
+  embedStatusKey,
   findWikiPage,
   provenanceKey,
   saveWikiPage,
@@ -48,8 +49,12 @@ interface WikiViewerProps {
 }
 
 type EditError = {
-  kind: 'conflict' | 'forbidden' | 'unsupported' | 'failed';
+  kind: 'conflict' | 'deleted' | 'forbidden' | 'tooLarge' | 'failed';
 } | null;
+
+/** How often, and how many times, a page being indexed is asked for its status. */
+const INDEX_POLL_MS = 3000;
+const INDEX_POLL_LIMIT = 40;
 
 /** Bars in the reader body while a page loads. */
 function ReaderBars() {
@@ -172,6 +177,52 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
     };
   }, [docId, selectedPath, contentAttempt]);
 
+  // A saved page is indexed in the background: while it is pending, ask again
+  // now and then and take only its status, so the "indexing" stamp clears
+  // without touching the text shown or an open editor's draft.
+  const indexingVersion =
+    page?.embed_status === 'pending' ? page.version : undefined;
+  useEffect(() => {
+    if (!selectedPath || indexingVersion === undefined) return;
+    let cancelled = false;
+    let polls = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = () => {
+      timer = setTimeout(async () => {
+        polls += 1;
+        try {
+          const response = await userService.getWikiPage(
+            docId,
+            selectedPath,
+            tokenRef.current,
+          );
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          const data = await response.json();
+          if (cancelled) return;
+          const fresh: WikiPageNode | null = data?.page ?? null;
+          // Changed again since: its status isn't this version's.
+          if (!fresh || fresh.version !== indexingVersion) return;
+          if (fresh.embed_status !== 'pending') {
+            setPage((current) =>
+              current?.version === indexingVersion
+                ? { ...current, embed_status: fresh.embed_status }
+                : current,
+            );
+            return;
+          }
+        } catch (error) {
+          console.error('Error refreshing wiki page status:', error);
+        }
+        if (!cancelled && polls < INDEX_POLL_LIMIT) poll();
+      }, INDEX_POLL_MS);
+    };
+    poll();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [docId, selectedPath, indexingVersion]);
+
   const homeLabel = t('settings.sources.wiki.home');
   const navigatorNodes = useMemo(
     () => buildWikiNavigator(pages, homeLabel),
@@ -231,11 +282,19 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
           }
           setEditError({ kind: 'conflict' });
           break;
+        case 'deleted':
+          // Saving again creates the page anew: version 0 is create-only,
+          // so a page someone recreated meanwhile comes back as a conflict.
+          setPage((current) =>
+            current ? { ...current, version: 0 } : current,
+          );
+          setEditError({ kind: 'deleted' });
+          break;
         case 'forbidden':
           setEditError({ kind: 'forbidden' });
           break;
-        case 'unsupported':
-          setEditError({ kind: 'unsupported' });
+        case 'tooLarge':
+          setEditError({ kind: 'tooLarge' });
           break;
         default:
           setEditError({ kind: 'failed' });
@@ -257,11 +316,14 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
     const when = formatRelative(page.updated_at);
     const parts = [t('settings.sources.wiki.stamp.editedBy', { who })];
     if (when) parts.push(when);
-    if (page.version != null) {
+    // Version 0 is a deleted page the next save recreates.
+    if (page.version) {
       parts.push(
         t('settings.sources.wiki.stamp.version', { version: page.version }),
       );
     }
+    const indexed = embedStatusKey(page.embed_status);
+    if (indexed) parts.push(t(`settings.sources.wiki.stamp.${indexed}`));
     return parts.join(' · ');
   };
 
@@ -278,11 +340,13 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
 
   const renderEditError = () => {
     if (!editError) return null;
-    if (editError.kind === 'conflict') {
+    if (editError.kind === 'conflict' || editError.kind === 'deleted') {
       return (
         <Alert variant="warning">
           <AlertDescription>
-            {t('settings.sources.wiki.conflict')}
+            {editError.kind === 'deleted'
+              ? t('settings.sources.wiki.deleted')
+              : t('settings.sources.wiki.conflict')}
           </AlertDescription>
         </Alert>
       );
@@ -292,8 +356,8 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
         <AlertDescription>
           {editError.kind === 'forbidden'
             ? t('settings.sources.wiki.forbidden')
-            : editError.kind === 'unsupported'
-              ? t('settings.sources.wiki.unsupported')
+            : editError.kind === 'tooLarge'
+              ? t('settings.sources.wiki.tooLarge')
               : t('settings.sources.wiki.saveFailed')}
         </AlertDescription>
       </Alert>
@@ -475,7 +539,7 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
           onClose={closeEditor}
           title={t('settings.sources.wiki.editTitle')}
           description={
-            page?.version != null
+            page?.version
               ? `${selectedPath} · ${t('settings.sources.wiki.stamp.version', {
                   version: page.version,
                 })}`

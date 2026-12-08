@@ -4526,6 +4526,7 @@
         "busy": "此來源的另一項變更正在進行。請在其完成後再試一次。",
         "delete": "無法刪除文本塊",
         "load": "無法載入文本塊",
+        "reingest": "此來源由其他嵌入模型建立索引。請重新索引後再編輯其分塊。",
         "save": "無法儲存文本塊"
       },
       "chunkPosition": "第 {{n}} 個文本塊，共 {{total}} 個 · {{tokens}} Token",
@@ -4537,10 +4538,15 @@
       "chunks": "文本塊",
       "configModal": {
         "chunkingChangeHint": "您變更了分塊設定。儲存後需重新索引此來源才會生效。",
+        "description": "描述",
+        "descriptionHint": "此來源包含的內容，供你和團隊參考。",
         "errors": {
+          "detailsFailed": "無法儲存名稱和描述。請再試一次。",
           "forbidden": "您沒有編輯此來源設定的權限。",
           "saveFailed": "儲存設定失敗。請再試一次。"
         },
+        "name": "名稱",
+        "nameRequired": "請輸入名稱。",
         "prescreenInvalidHint": "請檢查 LLM 篩選數值：擷取候選數不得少於區塊數，且保留區塊數不得超過擷取候選數。",
         "reingestForOcr": "變更已儲存。先前略過的掃描頁面和圖片需重新索引後才會讀取。要立即重新索引嗎？",
         "reingestLater": "稍後",
@@ -4655,6 +4661,8 @@
           "noEntities": "找不到實體",
           "noRelationships": "此實體沒有關係。",
           "nodeLoadFailed": "無法載入此實體。",
+          "notExtracted_one": "{{formatted}} 個區塊未擷取",
+          "notExtracted_other": "{{formatted}} 個區塊未擷取",
           "openInFiles": "在檔案中開啟",
           "otherTypes": "其他：{{types}}",
           "otherTypesMore_one": "另外 {{formatted}} 個",
@@ -4822,6 +4830,11 @@
             "agentic_tool": "隨選搜尋工具",
             "prefetch": "預先載入至脈絡"
           },
+          "needsPgvector": {
+            "both": "混合檢索和 GraphRAG 需要 pgvector 向量儲存。",
+            "graphrag": "GraphRAG 需要 pgvector 向量儲存。",
+            "hybrid": "混合檢索需要 pgvector 向量儲存。"
+          },
           "note": "這些變更立即生效，無需重新索引。",
           "rephraseQuery": "搜尋前改寫查詢",
           "retriever": "檢索器",
@@ -4835,6 +4848,7 @@
           "showLinksHint": "引用和代理會取得每個檔案在其同步來源服務中的連結。開啟連結仍需在該服務中擁有檔案的存取權限。",
           "similarityThreshold": "相似度門檻",
           "similarityThresholdHint": "捨棄檢索器相似度分數低於此值（0–1）的區塊。依檢索器的分數篩選，而非相關度模型。",
+          "similarityThresholdMaybeIgnored": "此處僅在分數為餘弦相似度時生效，因此可能沒有作用。清空此欄位即可移除。",
           "similarityThresholdPlaceholder": "無",
           "tag": "無需重新索引",
           "title": "檢索"
@@ -4936,6 +4950,7 @@
         "scoreKinds": {
           "cosine_similarity": "相似度",
           "l2_distance": "距離",
+          "native": "分數",
           "rrf": "RRF"
         },
         "showLess": "收合",
@@ -4969,7 +4984,6 @@
         "badRequest": "無法讀取該請求。請重新載入頁面後再試一次。",
         "badSyncFrequency": "該同步排程無法使用。",
         "changeBusy": "此來源的另一項變更仍在進行，因此本次變更未執行。請再試一次。",
-        "chunksUnsupported": "此向量儲存無法單獨變更網頁。請改為同步此來源。",
         "fetched": "擷取時間",
         "fetchedAt": "{{when}}擷取",
         "fetches": "此來源擷取的內容",
@@ -5045,7 +5059,7 @@
         "convert": {
           "action": "轉換為 Wiki",
           "confirm": "轉換為 Wiki",
-          "costIrreversible": "此操作無法復原——Wiki 頁面將成為資料的唯一來源。",
+          "costOriginal": "原來源維持不變，包括其檔案、同步與圖譜。不再需要時請將其刪除。",
           "costReparse": "檔案會重新解析為可編輯頁面。格式會被簡化，PDF 尤其明顯。",
           "costSkipped": "非文字檔案（圖片、二進位檔）將被略過。",
           "done": "完成",
@@ -5055,15 +5069,26 @@
             "generic": "轉換失敗。請再試一次。"
           },
           "inProgress": "正在將檔案轉換為 Wiki 頁面…",
-          "intro": "將「{{name}}」轉換為由可編輯頁面組成的動態 Wiki，供代理讀取與改寫。",
-          "introGeneric": "將此來源轉換為由可編輯頁面組成的動態 Wiki，供代理讀取與改寫。",
+          "intro": "將「{{name}}」複製為新的動態 Wiki，由可編輯頁面組成，供代理讀取與改寫。",
+          "introGeneric": "將此來源複製為新的動態 Wiki，由可編輯頁面組成，供代理讀取與改寫。",
+          "introInPlace": "將「{{name}}」轉為動態 Wiki，由可編輯頁面組成，供代理讀取與改寫。它仍是同一個來源，代理與共用設定維持不變。",
+          "introInPlaceGeneric": "將此來源轉為動態 Wiki，由可編輯頁面組成，供代理讀取與改寫。它仍是同一個來源，代理與共用設定維持不變。",
+          "moveAgents": {
+            "description": "使用原來源的代理將在此 Wiki 的頁面完成索引後改用它。共用連結與團隊存取權仍保留在原來源。",
+            "label": "將代理移到 Wiki"
+          },
           "skippedHeading": "已略過的檔案",
+          "summaryAgentsPending": "Wiki 的頁面完成索引後，代理將移到 Wiki。",
+          "summaryAgents_one": "已移動 {{count}} 個代理",
+          "summaryAgents_other": "已移動 {{count}} 個代理",
+          "summaryCopy": "此 Wiki 是原來源旁的新來源。",
           "summaryPages_one": "已建立 {{count}} 個頁面",
           "summaryPages_other": "已建立 {{count}} 個頁面",
           "summarySkipped_one": "已略過 {{count}} 個檔案",
           "summarySkipped_other": "已略過 {{count}} 個檔案",
           "title": "轉換為動態 Wiki"
         },
+        "deleted": "此頁面在您開啟後已被刪除。您的編輯內容如下——儲存即可重新建立該頁面。",
         "edit": "編輯",
         "editPlaceholder": "以 Markdown 撰寫頁面…",
         "editTitle": "編輯頁面",
@@ -5092,11 +5117,13 @@
           "agent": "代理",
           "editedBy": "由 {{who}} 編輯",
           "human": "人工",
+          "indexing": "正在索引…",
+          "notIndexed": "未索引",
           "unknown": "未知",
           "version": "v{{version}}",
           "you": "您"
         },
-        "unsupported": "此向量儲存無法單獨變更頁面，因此無法承載 Wiki。",
+        "tooLarge": "此頁面過大，無法儲存。每個頁面最多可容納 1 MB 文字——請將其拆分為多個較小的頁面。",
         "view": "查看 Wiki"
       }
     },

@@ -7,6 +7,7 @@ import {
   optionsToConfig,
   isPrescreenConfigValid,
   chunkingChanged,
+  pgvectorNote,
   scoreThresholdHidden,
   sourceHasFileLinks,
   sourceOcrMode,
@@ -105,12 +106,11 @@ describe('optionsToConfig (write path)', () => {
     const v = clone(DEFAULT_RETRIEVAL_OPTIONS);
     v.kind = 'graphrag';
     v.retrieval.retriever = 'graphrag';
-    v.graph = { extraction_model: 'gpt-x', max_chunks: 50, gleanings: 1 };
+    v.graph = { extraction_model: 'gpt-x', max_chunks: 50 };
     const cfg = optionsToConfig(v);
     expect(cfg.graph).toEqual({
       extraction_model: 'gpt-x',
       max_chunks: 50,
-      gleanings: 1,
     });
     expect(configToOptions(cfg)).toEqual(v);
   });
@@ -186,7 +186,6 @@ describe('round-trip configToOptions(optionsToConfig(x)) == x', () => {
       graph: {
         extraction_model: null,
         max_chunks: null,
-        gleanings: 0,
       },
       parsing: {
         ocr: 'off',
@@ -476,9 +475,40 @@ describe('scoreThresholdHidden', () => {
     expect(scoreThresholdHidden('classic')).toBe(false);
   });
 
-  it('hides the threshold for hybrid and graphrag', () => {
+  it('hides the threshold for hybrid, not for graphrag, which applies it', () => {
     expect(scoreThresholdHidden('hybrid')).toBe(true);
-    expect(scoreThresholdHidden('graphrag')).toBe(true);
+    expect(scoreThresholdHidden('graphrag')).toBe(false);
+  });
+
+  it('hides the threshold where the vector store has none', () => {
+    expect(scoreThresholdHidden('classic', ['keyed_lookup'])).toBe(true);
+    expect(scoreThresholdHidden('classic', ['score_threshold'])).toBe(false);
+  });
+
+  it('shows a set threshold wherever it is, so it can be cleared', () => {
+    // A FAISS index of unit vectors applies a saved threshold though the
+    // store declares no `score_threshold`.
+    expect(scoreThresholdHidden('classic', ['keyed_lookup'], true)).toBe(false);
+    expect(scoreThresholdHidden('hybrid', null, true)).toBe(false);
+  });
+
+  it('shows it while the store is unknown (an older backend)', () => {
+    expect(scoreThresholdHidden('classic', null)).toBe(false);
+    expect(scoreThresholdHidden('classic', undefined)).toBe(false);
+  });
+});
+
+describe('pgvectorNote', () => {
+  it('says which retrievers the store lacks', () => {
+    expect(pgvectorNote([])).toBe('both');
+    expect(pgvectorNote(['keyword_search'])).toBe('graphrag');
+    expect(pgvectorNote(['graphrag'])).toBe('hybrid');
+    expect(pgvectorNote(['graphrag', 'keyword_search'])).toBeNull();
+  });
+
+  it('says nothing while the store is unknown', () => {
+    expect(pgvectorNote(null)).toBeNull();
+    expect(pgvectorNote(undefined)).toBeNull();
   });
 });
 

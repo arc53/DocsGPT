@@ -169,6 +169,47 @@ class TestCreateWikiSource:
         assert page_response.status_code == 200
         assert page_response.json["page"]["content"] == "# Hello\nworld"
 
+    @staticmethod
+    def _create(app, pg_conn, user, body):
+        from docsgpt.api.user.sources.routes import CreateWikiSource
+
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.sources.routes.reembed_wiki_page.delay"
+        ) as mock_reembed, app.test_request_context("/api/sources/wiki", method="POST", json=body):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            return CreateWikiSource().post(), mock_reembed
+
+    @staticmethod
+    def _source_count(pg_conn, user):
+        from sqlalchemy import text
+
+        return pg_conn.execute(text("SELECT count(*) FROM sources WHERE user_id = :u"), {"u": user}).scalar()
+
+    def test_a_seed_over_the_page_size_cap_is_refused(self, app, pg_conn):
+        # The page PUT and the agent tool refuse a page over MAX_WIKI_PAGE_BYTES; the seed must too.
+        from docsgpt.agents.tools.wiki import MAX_WIKI_PAGE_BYTES
+
+        user = "u-wiki-seed-big"
+        response, mock_reembed = self._create(
+            app, pg_conn, user, {"name": "Big", "initial_content": "a" * (MAX_WIKI_PAGE_BYTES + 1)},
+        )
+
+        assert response.status_code == 413
+        assert str(MAX_WIKI_PAGE_BYTES) in response.json["message"]
+        assert self._source_count(pg_conn, user) == 0
+        mock_reembed.assert_not_called()
+
+    @pytest.mark.parametrize("initial_content", [5, ["# Hi"], {"text": "# Hi"}, True])
+    def test_a_seed_that_is_not_text_is_400(self, app, pg_conn, initial_content):
+        user = "u-wiki-seed-bad"
+        response, mock_reembed = self._create(app, pg_conn, user, {"name": "Bad", "initial_content": initial_content})
+
+        assert response.status_code == 400
+        assert response.json["message"] == "initial_content must be text"
+        assert self._source_count(pg_conn, user) == 0
+        mock_reembed.assert_not_called()
+
 
 class TestWikiPages:
     def test_returns_401_unauthenticated(self, app):
@@ -439,11 +480,132 @@ class TestConvertSourceToWiki:
         assert response.status_code == 200
         assert response.json["task_id"] == "task-xyz"
         mock_convert.assert_called_once()
-        assert mock_convert.call_args.kwargs["source_id"] == sid
-        assert mock_convert.call_args.kwargs["user"] == user
-        assert mock_convert.call_args.kwargs["idempotency_key"] == (
-            f"convert-wiki:{sid}"
+        kwargs = mock_convert.call_args.kwargs
+        assert kwargs["source_id"] == sid
+        assert kwargs["user"] == user
+        # Each conversion makes its own copy, so it gets its own key: a copy
+        # deleted and made again is not answered from the first run's result.
+        copy_id = response.json["source_id"]
+        assert copy_id != sid
+        assert kwargs["copy_id"] == copy_id
+        assert kwargs["idempotency_key"] == f"convert-wiki:{sid}:{copy_id}"
+        assert kwargs["move_agents"] is False
+
+    def test_move_agents_is_passed_to_the_task(self, app, pg_conn):
+        from docsgpt.api.user.sources.routes import ConvertSourceToWiki
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-convert-move"
+        src = SourcesRepository(pg_conn).create(
+            "files", user_id=user, type="file",
+            directory_structure={"a.md": {"type": "text/markdown"}},
         )
+        sid = str(src["id"])
+
+        fake_task = type("T", (), {"id": "task-xyz"})()
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.sources.routes.convert_source_to_wiki.delay",
+            return_value=fake_task,
+        ) as mock_convert, app.test_request_context(
+            f"/api/sources/{sid}/wiki/convert", method="POST", json={"move_agents": True},
+        ):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            response = ConvertSourceToWiki().post(sid)
+
+        assert response.status_code == 200
+        assert mock_convert.call_args.kwargs["move_agents"] is True
+
+    def _convert_running_the_task(self, app, pg_conn, user, sid, headers=None):
+        """POST a conversion whose task runs at once, against ``pg_conn``."""
+        from unittest.mock import MagicMock
+
+        from docsgpt import worker
+        from docsgpt.api.user.sources.routes import ConvertSourceToWiki
+
+        @contextmanager
+        def _yield():
+            yield pg_conn
+
+        store = MagicMock(name="vectorstore")
+        store.get_chunks.return_value = [{"text": "body.", "metadata": {"source": "a.md"}}]
+
+        def run(**kwargs):
+            kwargs.pop("idempotency_key")
+            worker.convert_source_to_wiki_worker(MagicMock(), **kwargs)
+            return type("T", (), {"id": f"task-{uuid.uuid4().hex[:6]}"})()
+
+        with _patch_db(pg_conn), patch("docsgpt.worker.db_session", _yield), patch(
+            "docsgpt.worker.db_readonly", _yield,
+        ), patch(
+            "docsgpt.vectorstore.vector_creator.VectorCreator.create_vectorstore", return_value=store,
+        ), patch("docsgpt.api.user.tasks.reembed_wiki_page.delay"), patch(
+            "docsgpt.api.user.sources.routes.convert_source_to_wiki.delay", side_effect=run,
+        ) as mock_convert, app.test_request_context(
+            f"/api/sources/{sid}/wiki/convert", method="POST", headers=headers or {},
+        ):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            response = ConvertSourceToWiki().post(sid)
+        return response, mock_convert
+
+    def _copies(self, pg_conn, user):
+        from sqlalchemy import text
+
+        return pg_conn.execute(
+            text("SELECT count(*) FROM sources WHERE user_id = :u AND name = 'files (wiki)'"), {"u": user},
+        ).scalar()
+
+    def test_a_repeat_with_the_same_idempotency_key_reuses_the_copy(self, app, pg_conn):
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-convert-repeat"
+        sid = str(SourcesRepository(pg_conn).create(
+            "files", user_id=user, type="file", directory_structure={"a.md": {"type": "text/markdown"}},
+        )["id"])
+        headers = {"Idempotency-Key": "modal-open-1"}
+
+        first, first_task = self._convert_running_the_task(app, pg_conn, user, sid, headers)
+        again, again_task = self._convert_running_the_task(app, pg_conn, user, sid, headers)
+
+        assert first.status_code == again.status_code == 200
+        assert first.json["source_id"] == again.json["source_id"]
+        assert first_task.call_args.kwargs["idempotency_key"] == again_task.call_args.kwargs["idempotency_key"]
+        assert self._copies(pg_conn, user) == 1
+
+        # Another key (the modal opened again) is another copy.
+        other, _ = self._convert_running_the_task(app, pg_conn, user, sid, {"Idempotency-Key": "modal-open-2"})
+        assert other.json["source_id"] != first.json["source_id"]
+        assert self._copies(pg_conn, user) == 2
+
+    def test_without_an_idempotency_key_each_request_makes_its_own_copy(self, app, pg_conn):
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-convert-keyless"
+        sid = str(SourcesRepository(pg_conn).create(
+            "files", user_id=user, type="file", directory_structure={"a.md": {"type": "text/markdown"}},
+        )["id"])
+
+        first, _ = self._convert_running_the_task(app, pg_conn, user, sid)
+        again, _ = self._convert_running_the_task(app, pg_conn, user, sid)
+
+        assert first.json["source_id"] != again.json["source_id"]
+        assert self._copies(pg_conn, user) == 2
+
+    def test_an_oversized_idempotency_key_is_400(self, app, pg_conn):
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-convert-longkey"
+        sid = str(SourcesRepository(pg_conn).create(
+            "files", user_id=user, type="file", directory_structure={"a.md": {"type": "text/markdown"}},
+        )["id"])
+
+        response, mock_convert = self._convert_running_the_task(
+            app, pg_conn, user, sid, {"Idempotency-Key": "k" * 257},
+        )
+
+        assert response.status_code == 400
+        mock_convert.assert_not_called()
 
     def test_in_progress_ingest_rejected_409(self, app, pg_conn):
         from docsgpt.api.user.sources.routes import ConvertSourceToWiki
@@ -544,6 +706,33 @@ class TestWikiPageEdit:
         assert mock_reembed.call_args.args[1] == "/notes.md"
         assert mock_reembed.call_args.kwargs["user"] == user
 
+    def test_a_page_over_the_size_cap_is_refused(self, app, pg_conn):
+        # The agent tool refuses a page over MAX_WIKI_PAGE_BYTES; a human edit must too.
+        from docsgpt.agents.tools.wiki import MAX_WIKI_PAGE_BYTES
+        from docsgpt.api.user.sources.routes import WikiPage
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        user = "u-edit-big"
+        sid = str(SourcesRepository(pg_conn).create("wiki", user_id=user, type="wiki", config={"kind": "wiki"})["id"])
+
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.sources.routes.reembed_wiki_page.delay"
+        ) as mock_reembed, app.test_request_context(
+            f"/api/sources/{sid}/wiki/page",
+            method="PUT",
+            # Multi-byte characters: the cap counts UTF-8 bytes, not characters.
+            json={"path": "/big.md", "content": "é" * (MAX_WIKI_PAGE_BYTES // 2 + 1)},
+        ):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            response = WikiPage().put(sid)
+
+        assert response.status_code == 413
+        assert str(MAX_WIKI_PAGE_BYTES) in response.json["message"]
+        assert WikiPagesRepository(pg_conn).get_by_path(sid, "/big.md") is None
+        mock_reembed.assert_not_called()
+
     def test_team_editor_reembeds_as_owner(self, app, pg_conn):
         from docsgpt.api.user.sources.routes import WikiPage
         from docsgpt.storage.db.repositories.sources import SourcesRepository
@@ -598,6 +787,136 @@ class TestWikiPageEdit:
 
         assert response.status_code == 409
         mock_reembed.assert_not_called()
+
+    def test_a_versioned_edit_of_a_page_deleted_since_returns_409(self, app, pg_conn):
+        # Bug: the PUT silently recreated the page the edit was based on.
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        user = "u-edit-deleted"
+        sid = str(SourcesRepository(pg_conn).create("wiki", user_id=user, type="wiki", config={"kind": "wiki"})["id"])
+        page = WikiPagesRepository(pg_conn).upsert(sid, "/d.md", "v1", updated_by=user)
+        WikiPagesRepository(pg_conn).delete_by_path(sid, "/d.md")
+
+        response = self._put(
+            app, pg_conn, sid, user, {"path": "/d.md", "content": "edit", "expected_version": page["version"]},
+        )
+
+        assert response.status_code == 409
+        assert WikiPagesRepository(pg_conn).get_by_path(sid, "/d.md") is None
+
+        # Without a version the same save creates the page again.
+        assert self._put(app, pg_conn, sid, user, {"path": "/d.md", "content": "edit"}).status_code == 200
+        assert WikiPagesRepository(pg_conn).get_by_path(sid, "/d.md")["content"] == "edit"
+
+    def test_a_create_only_edit_of_a_page_recreated_since_returns_409(self, app, pg_conn):
+        # The editor's save after "deleted" sends expected_version 0: it must not replace a page recreated meanwhile.
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        user = "u-edit-recreated"
+        sid = str(SourcesRepository(pg_conn).create("wiki", user_id=user, type="wiki", config={"kind": "wiki"})["id"])
+        repo = WikiPagesRepository(pg_conn)
+        repo.upsert(sid, "/d.md", "theirs", updated_by="agent", updated_via="agent")
+
+        response = self._put(app, pg_conn, sid, user, {"path": "/d.md", "content": "mine", "expected_version": 0})
+
+        assert response.status_code == 409
+        assert repo.get_by_path(sid, "/d.md")["content"] == "theirs"
+
+        # Still absent: the same save creates it.
+        response = self._put(app, pg_conn, sid, user, {"path": "/e.md", "content": "mine", "expected_version": 0})
+        assert response.status_code == 200
+        assert repo.get_by_path(sid, "/e.md")["content"] == "mine"
+
+    @pytest.mark.parametrize("expected_version", ["1", 1.5, True, -1, [1]])
+    def test_a_non_integer_expected_version_returns_400(self, app, pg_conn, expected_version):
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        user = "u-edit-bad-version"
+        sid = str(SourcesRepository(pg_conn).create("wiki", user_id=user, type="wiki", config={"kind": "wiki"})["id"])
+        WikiPagesRepository(pg_conn).upsert(sid, "/v.md", "v1", updated_by=user)
+
+        response = self._put(
+            app, pg_conn, sid, user, {"path": "/v.md", "content": "v2", "expected_version": expected_version},
+        )
+
+        assert response.status_code == 400
+        assert WikiPagesRepository(pg_conn).get_by_path(sid, "/v.md")["content"] == "v1"
+
+    def _put(self, app, pg_conn, sid, user, body):
+        from docsgpt.api.user.sources.routes import WikiPage
+
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.sources.routes.reembed_wiki_page.delay"
+        ), app.test_request_context(
+            f"/api/sources/{sid}/wiki/page", method="PUT", json=body,
+        ):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            return WikiPage().put(sid)
+
+    def test_a_body_edit_keeps_the_page_title(self, app, pg_conn):
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        user = "u-edit-title"
+        sid = str(SourcesRepository(pg_conn).create("wiki", user_id=user, type="wiki", config={"kind": "wiki"})["id"])
+        WikiPagesRepository(pg_conn).upsert(sid, "/t.md", "v1", title="Setup guide")
+
+        response = self._put(app, pg_conn, sid, user, {"path": "/t.md", "content": "v2"})
+
+        assert response.status_code == 200
+        assert response.json["page"]["title"] == "Setup guide"
+        assert WikiPagesRepository(pg_conn).get_by_path(sid, "/t.md")["title"] == "Setup guide"
+
+    def test_a_title_only_edit_is_saved(self, app, pg_conn):
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        user = "u-edit-title-only"
+        sid = str(SourcesRepository(pg_conn).create("wiki", user_id=user, type="wiki", config={"kind": "wiki"})["id"])
+        WikiPagesRepository(pg_conn).upsert(sid, "/t.md", "same", title="Old")
+
+        response = self._put(app, pg_conn, sid, user, {"path": "/t.md", "content": "same", "title": "New"})
+
+        assert response.status_code == 200
+        page = WikiPagesRepository(pg_conn).get_by_path(sid, "/t.md")
+        assert page["title"] == "New"
+        assert page["version"] == 2
+
+    def test_a_title_that_is_not_text_is_400(self, app, pg_conn):
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-edit-title-bad"
+        sid = str(SourcesRepository(pg_conn).create("wiki", user_id=user, type="wiki", config={"kind": "wiki"})["id"])
+
+        response = self._put(app, pg_conn, sid, user, {"path": "/t.md", "content": "x", "title": 5})
+
+        assert response.status_code == 400
+
+    def test_a_title_over_the_cap_is_400(self, app, pg_conn):
+        # The title is copied into every chunk of the page.
+        from docsgpt.api.user.sources.routes import MAX_WIKI_TITLE_CHARS
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        user = "u-edit-title-long"
+        sid = str(SourcesRepository(pg_conn).create("wiki", user_id=user, type="wiki", config={"kind": "wiki"})["id"])
+
+        response = self._put(
+            app, pg_conn, sid, user, {"path": "/t.md", "content": "x", "title": "t" * (MAX_WIKI_TITLE_CHARS + 1)},
+        )
+
+        assert response.status_code == 400
+        assert str(MAX_WIKI_TITLE_CHARS) in response.json["message"]
+        assert WikiPagesRepository(pg_conn).get_by_path(sid, "/t.md") is None
+
+        response = self._put(
+            app, pg_conn, sid, user, {"path": "/t.md", "content": "x", "title": "é" * MAX_WIKI_TITLE_CHARS},
+        )
+        assert response.status_code == 200
 
     def test_traversal_path_returns_400(self, app, pg_conn):
         from docsgpt.api.user.sources.routes import WikiPage
@@ -757,77 +1076,3 @@ class TestWikiSettings:
             )
         assert response.status_code == 404
         assert response.json["success"] is False
-
-
-class TestAStoreWithoutChunkEditsRefusesWikis:
-    """A wiki re-embeds one page at a time; a store that can't (Elasticsearch) would keep stale chunks."""
-
-    @pytest.fixture(autouse=True)
-    def _no_chunk_edits(self, monkeypatch):
-        monkeypatch.setattr(
-            "docsgpt.vectorstore.vector_creator.VectorCreator.supports_chunk_edits",
-            classmethod(lambda cls, store: False),
-        )
-
-    def test_create_is_refused_before_any_row(self, app, pg_conn):
-        from docsgpt.api.user.sources.routes import CreateWikiSource
-        from docsgpt.storage.db.repositories.sources import SourcesRepository
-
-        user = "u-wiki-es-create"
-        with _patch_db(pg_conn), patch(
-            "docsgpt.api.user.sources.routes.reembed_wiki_page.delay"
-        ) as mock_reembed, app.test_request_context(
-            "/api/sources/wiki", method="POST", json={"name": "W", "initial_content": "# Hi"}
-        ):
-            from flask import request
-            request.decoded_token = {"sub": user}
-            response = CreateWikiSource().post()
-
-        assert response.status_code == 400
-        assert response.json["code"] == "wiki_unsupported"
-        assert response.json["message"]
-        assert SourcesRepository(pg_conn).list_for_user(user) == []
-        mock_reembed.assert_not_called()
-
-    def test_a_page_edit_is_refused_before_the_page_changes(self, app, pg_conn):
-        from docsgpt.api.user.sources.routes import WikiPage
-        from docsgpt.storage.db.repositories.sources import SourcesRepository
-        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
-
-        user = "u-wiki-es-edit"
-        src = SourcesRepository(pg_conn).create("wiki", user_id=user, type="wiki", config={"kind": "wiki"})
-        sid = str(src["id"])
-        with _patch_db(pg_conn), patch(
-            "docsgpt.api.user.sources.routes.reembed_wiki_page.delay"
-        ) as mock_reembed, app.test_request_context(
-            f"/api/sources/{sid}/wiki/page", method="PUT", json={"path": "/notes.md", "content": "body"},
-        ):
-            from flask import request
-            request.decoded_token = {"sub": user}
-            response = WikiPage().put(sid)
-
-        assert response.status_code == 400
-        assert response.json["code"] == "wiki_unsupported"
-        assert WikiPagesRepository(pg_conn).get_by_path(sid, "/notes.md") is None
-        mock_reembed.assert_not_called()
-
-    def test_conversion_is_refused_before_the_task(self, app, pg_conn):
-        from docsgpt.api.user.sources.routes import ConvertSourceToWiki
-        from docsgpt.storage.db.repositories.sources import SourcesRepository
-
-        user = "u-wiki-es-convert"
-        src = SourcesRepository(pg_conn).create(
-            "files", user_id=user, type="file", directory_structure={"a.md": {"type": "text/markdown"}},
-        )
-        sid = str(src["id"])
-        with _patch_db(pg_conn), patch(
-            "docsgpt.api.user.sources.routes.convert_source_to_wiki.delay"
-        ) as mock_convert, app.test_request_context(f"/api/sources/{sid}/wiki/convert", method="POST"):
-            from flask import request
-            request.decoded_token = {"sub": user}
-            response = ConvertSourceToWiki().post(sid)
-
-        assert response.status_code == 400
-        assert response.json["code"] == "wiki_unsupported"
-        mock_convert.assert_not_called()
-        assert SourcesRepository(pg_conn).get_any(sid, user)["config"] in (None, {})

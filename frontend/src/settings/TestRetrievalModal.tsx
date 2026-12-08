@@ -39,6 +39,7 @@ import RetrievalOptions, {
   isPrescreenConfigValid,
   optionsToConfig,
   type RetrievalOptionsValue,
+  type StoreCapabilities,
   strictnessOf,
   withStrictness,
 } from './components/RetrievalOptions';
@@ -54,7 +55,7 @@ export type RetrievedChunk = {
   // null when the retriever/store produces no comparable score (graphrag's PPR
   // ranking, stores without a score seam).
   score: number | null;
-  score_kind: 'cosine_similarity' | 'l2_distance' | 'rrf' | null;
+  score_kind: 'cosine_similarity' | 'l2_distance' | 'rrf' | 'native' | null;
   // The decision model's p(relevant), when a relevance stage ordered the
   // result by it.
   relevance?: number | null;
@@ -95,6 +96,8 @@ interface TestRetrievalModalProps {
   document: Doc | null;
   hybridAvailable?: boolean;
   graphRAGAvailable?: boolean;
+  // The vector store's capabilities (see RetrievalOptions).
+  storeCapabilities?: StoreCapabilities;
   availableModels?: Model[];
   // The decision-model controls the operator turned on (/api/config).
   decision?: DecisionFeatures;
@@ -113,7 +116,9 @@ const STRICTNESS: RelevanceStrictness[] = [
  * interchangeable: cosine similarity is higher-is-better in [0,1] and is what
  * `score_threshold` is compared against; an L2 distance (FAISS) is
  * lower-is-better and unbounded; an RRF score only ranks hits against each
- * other. Showing a bare number would invite the user to read one as another.
+ * other; a native score is the store's own scale (Elasticsearch `_score`,
+ * MongoDB `vectorSearchScore`). Showing a bare number would invite the user
+ * to read one as another.
  */
 export function ScoreBadge({ chunk }: { chunk: RetrievedChunk }) {
   const { t } = useTranslation();
@@ -132,7 +137,9 @@ export function ScoreBadge({ chunk }: { chunk: RetrievedChunk }) {
       ? tr('scoreKinds.cosine_similarity')
       : chunk.score_kind === 'l2_distance'
         ? tr('scoreKinds.l2_distance')
-        : tr('scoreKinds.rrf');
+        : chunk.score_kind === 'native'
+          ? tr('scoreKinds.native')
+          : tr('scoreKinds.rrf');
 
   return (
     <span className="text-muted-foreground font-mono text-xs">
@@ -265,6 +272,7 @@ export default function TestRetrievalModal({
   document,
   hybridAvailable = false,
   graphRAGAvailable = false,
+  storeCapabilities,
   availableModels = [],
   decision = NO_DECISION_FEATURES,
   onSaved,
@@ -500,6 +508,7 @@ export default function TestRetrievalModal({
             queryOnly
             hybridAvailable={hybridAvailable}
             graphRAGAvailable={graphRAGAvailable}
+            storeCapabilities={storeCapabilities}
             availableModels={availableModels}
             decision={decision}
           />

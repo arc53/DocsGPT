@@ -419,11 +419,12 @@ stack_logs_table = Table(
 
 # Singleton key/value table for instance-wide state (e.g. anonymous
 # instance UUID, one-shot notice flags). Added in migration
-# ``0002_app_metadata``.
+# ``0002_app_metadata``. Keys compare bytes (``0072_source_record``): the libc
+# check reads its marker through the primary key before rebuilding any index.
 app_metadata_table = Table(
     "app_metadata",
     metadata,
-    Column("key", Text, primary_key=True),
+    Column("key", Text(collation="C"), primary_key=True),
     Column("value", Text, nullable=False),
 )
 
@@ -488,17 +489,28 @@ sources_table = Table(
     Column("id", UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()),
     Column("user_id", Text, nullable=False),
     Column("name", Text, nullable=False),
+    # The owner's note about the source (migration 0072).
+    Column("description", Text),
+    # Kept for a detected language later; nothing writes it (migration 0072 cleared the names it held).
     Column("language", Text),
+    # When the index was last built or synced (``last_synced_at`` in the API).
     Column("date", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    # The embedding model that built the index.
     Column("model", Text),
     Column("type", Text),
+    # Operational state, not display or provenance (``SourceOperationalState``
+    # in source_record.py): sync slots and failures, OCR usage, ingest limits,
+    # the crawl report, the injection allowlist.
     Column("metadata", JSONB, nullable=False, server_default="{}"),
-    # Per-source behavior contract (SourceConfig). Separate from ``metadata``
-    # (display/provenance). Empty ``{}`` parses to classic defaults.
+    # Per-source behavior contract (SourceConfig), the retriever included.
+    # Empty ``{}`` parses to classic defaults.
     Column("config", JSONB, nullable=False, server_default=text("'{}'::jsonb")),
-    Column("retriever", Text),
     Column("sync_frequency", Text),
-    Column("tokens", Text),
+    # The index's size: cl100k tokens, chunks and UTF-8 bytes of chunk text;
+    # NULL until counted (migration 0072).
+    Column("tokens", BigInteger),
+    Column("chunk_count", Integer),
+    Column("byte_size", BigInteger),
     Column("file_path", Text),
     Column("remote_data", JSONB),
     Column("directory_structure", JSONB),
@@ -514,8 +526,6 @@ sources_table = Table(
     Column(
         "connection_id", UUID(as_uuid=True), ForeignKey("connector_sessions.id", ondelete="SET NULL"),
     ),
-    # Whose account a shared resource runs with: the owner's, or each member's.
-    Column("credential_mode", Text, nullable=False, server_default="owner"),
     # A wiki's owner lets API-key and widget runs edit it (off: read only).
     Column("wiki_outside_edits", Boolean, nullable=False, server_default="false"),
     # The person who created it (migration 0065).

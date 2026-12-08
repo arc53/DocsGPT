@@ -191,7 +191,6 @@ export type RetrievalOptionsValue = {
   graph: {
     extraction_model: string | null;
     max_chunks: number | null;
-    gleanings: number;
   };
   // `auto`: scanned pages and images are read with OCR when the deployment
   // has it on. `off`: text layers only.
@@ -234,7 +233,6 @@ export const DEFAULT_RETRIEVAL_OPTIONS: RetrievalOptionsValue = {
   graph: {
     extraction_model: null,
     max_chunks: null,
-    gleanings: 0,
   },
   parsing: {
     ocr: 'auto',
@@ -291,13 +289,57 @@ const GRAPHRAG_RETRIEVER = 'graphrag';
 const GRAPH_DEFAULT_MODEL = '__default__';
 
 /**
- * The similarity threshold (`score_threshold`) is a cosine-similarity cutoff
- * on the retriever's own scores; the hybrid (RRF) and graphrag
- * (PPR) retrievers don't produce comparable scores, so the control is hidden
- * for them.
+ * The vector store's capabilities (/api/config `vector_store`), or null/undefined
+ * while unknown: a backend from before they were sent, which hides nothing.
  */
-export function scoreThresholdHidden(retriever: string): boolean {
-  return retriever === HYBRID_RETRIEVER || retriever === GRAPHRAG_RETRIEVER;
+export type StoreCapabilities = string[] | null | undefined;
+
+/**
+ * Whether the similarity threshold (`score_threshold`) may do nothing here:
+ * it is a cosine-similarity cutoff, which the hybrid (RRF) retriever ignores,
+ * as does a vector store whose scores aren't cosine similarity (no
+ * `score_threshold` capability; FAISS applies it per index, only to an index
+ * of unit vectors). The graphrag retriever applies it to each chunk's cosine
+ * similarity.
+ */
+export function scoreThresholdMaybeIgnored(
+  retriever: string,
+  storeCapabilities?: StoreCapabilities,
+): boolean {
+  if (storeCapabilities && !storeCapabilities.includes('score_threshold'))
+    return true;
+  return retriever === HYBRID_RETRIEVER;
+}
+
+/**
+ * Whether to hide the similarity threshold control: where it may do nothing
+ * (`scoreThresholdMaybeIgnored`), unless a threshold is set, which stays
+ * shown so it can be cleared (a FAISS index of unit vectors applies it).
+ */
+export function scoreThresholdHidden(
+  retriever: string,
+  storeCapabilities?: StoreCapabilities,
+  thresholdSet = false,
+): boolean {
+  if (thresholdSet) return false;
+  return scoreThresholdMaybeIgnored(retriever, storeCapabilities);
+}
+
+/**
+ * Which retrievers the vector store can't run, for the "needs pgvector" line
+ * under the retriever picker: hybrid needs `keyword_search`, GraphRAG
+ * `graphrag`. Null when it can run both, or while the store is unknown.
+ */
+export function pgvectorNote(
+  storeCapabilities: StoreCapabilities,
+): 'both' | 'hybrid' | 'graphrag' | null {
+  if (!storeCapabilities) return null;
+  const hybrid = !storeCapabilities.includes('keyword_search');
+  const graphrag = !storeCapabilities.includes('graphrag');
+  if (hybrid && graphrag) return 'both';
+  if (hybrid) return 'hybrid';
+  if (graphrag) return 'graphrag';
+  return null;
 }
 
 /**
@@ -425,7 +467,6 @@ export function configToOptions(config?: SourceConfig): RetrievalOptionsValue {
     graph: {
       extraction_model: graph.extraction_model ?? d.graph.extraction_model,
       max_chunks: graph.max_chunks ?? d.graph.max_chunks,
-      gleanings: graph.gleanings ?? d.graph.gleanings,
     },
     parsing: {
       ocr: config?.parsing?.ocr === 'off' ? 'off' : d.parsing.ocr,
@@ -488,7 +529,6 @@ export function optionsToConfig(value: RetrievalOptionsValue): SourceConfig {
         ? value.graph.extraction_model.trim()
         : null,
       max_chunks: value.graph.max_chunks,
-      gleanings: value.graph.gleanings,
     },
     parsing: {
       ocr: value.parsing.ocr,
@@ -535,6 +575,10 @@ type RetrievalOptionsProps = {
   // Adds the graphrag retriever option + extraction config when the instance
   // supports it (pgvector + GRAPHRAG_ENABLED, from /api/config).
   graphRAGAvailable?: boolean;
+  // The vector store's capabilities (/api/config `vector_store`): the
+  // similarity threshold shows only with `score_threshold` or once set, and the picker
+  // says which retrievers need pgvector. Unknown (the default) hides nothing.
+  storeCapabilities?: StoreCapabilities;
   // Models for the graph extraction-model picker, same shape as the agent form.
   availableModels?: Model[];
   // Shows only the knobs that change what a query retrieves, hiding the
@@ -586,6 +630,7 @@ export default function RetrievalOptions({
   disabled = false,
   hybridAvailable = false,
   graphRAGAvailable = false,
+  storeCapabilities,
   availableModels = [],
   queryOnly = false,
   retrievalOnly = false,
@@ -694,7 +739,22 @@ export default function RetrievalOptions({
   const relevanceOn = decision.relevance && reranker.mode !== 'off';
   const filtering = decision.relevance && reranker.mode === 'filter';
   const strictness = strictnessOf(value);
-  const showSimilarity = !scoreThresholdHidden(value.retrieval.retriever);
+  // Once shown for a set threshold, the field stays while it is cleared.
+  const [thresholdShown, setThresholdShown] = useState(
+    value.retrieval.score_threshold !== null,
+  );
+  if (value.retrieval.score_threshold !== null && !thresholdShown)
+    setThresholdShown(true);
+  const showSimilarity = !scoreThresholdHidden(
+    value.retrieval.retriever,
+    storeCapabilities,
+    thresholdShown,
+  );
+  const similarityMaybeIgnored = scoreThresholdMaybeIgnored(
+    value.retrieval.retriever,
+    storeCapabilities,
+  );
+  const needsPgvector = pgvectorNote(storeCapabilities);
 
   const relevanceGroup = decision.relevance && (
     <div className="flex flex-col gap-3">
@@ -847,7 +907,16 @@ export default function RetrievalOptions({
           <SettingRow
             label={tr('retrieval.similarityThreshold')}
             htmlFor="retrieval-score-threshold"
-            description={tr('retrieval.similarityThresholdHint')}
+            description={
+              similarityMaybeIgnored ? (
+                <>
+                  {tr('retrieval.similarityThresholdHint')}{' '}
+                  {tr('retrieval.similarityThresholdMaybeIgnored')}
+                </>
+              ) : (
+                tr('retrieval.similarityThresholdHint')
+              )
+            }
             alignStart
           >
             <Input
@@ -960,7 +1029,16 @@ export default function RetrievalOptions({
           <SettingRow
             label={tr('retrieval.retriever')}
             htmlFor="retrieval-retriever"
-            description={tr('retrieval.retrieverHint')}
+            description={
+              needsPgvector ? (
+                <>
+                  {tr('retrieval.retrieverHint')}{' '}
+                  {tr(`retrieval.needsPgvector.${needsPgvector}`)}
+                </>
+              ) : (
+                tr('retrieval.retrieverHint')
+              )
+            }
             alignStart
           >
             <Select

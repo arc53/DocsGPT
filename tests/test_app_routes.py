@@ -167,6 +167,37 @@ class TestConfigRoute:
         assert data["hybrid_available"] is False
 
     @pytest.mark.unit
+    @pytest.mark.parametrize("store, tier, capabilities", [
+        ("pgvector", "full", [
+            "graphrag", "keyed_lookup", "keyword_search", "metadata_rewrite", "ops_tooling",
+            "score_threshold", "stable_chunk_ids", "staged_rebuild",
+        ]),
+        ("faiss", "standard", ["keyed_lookup", "metadata_rewrite", "ops_tooling", "stable_chunk_ids", "staged_rebuild"]),
+        ("elasticsearch", "basic", []),
+    ])
+    def test_says_which_vector_store_and_what_it_can_do(self, client, store, tier, capabilities):
+        with patch("docsgpt.app.settings") as mock_settings:
+            mock_settings.AUTH_TYPE = None
+            mock_settings.VECTOR_STORE = store
+            response = client.get("/api/config")
+        assert json.loads(response.data)["vector_store"] == {
+            "name": store, "tier": tier, "capabilities": capabilities,
+        }
+
+    @pytest.mark.unit
+    def test_hybrid_follows_keyword_search(self, client):
+        with patch("docsgpt.app.settings") as mock_settings, patch(
+            "docsgpt.vectorstore.vector_creator.VectorCreator.capabilities",
+            return_value=frozenset({"keyword_search"}),
+        ):
+            mock_settings.AUTH_TYPE = None
+            mock_settings.VECTOR_STORE = "qdrant"
+            response = client.get("/api/config")
+        data = json.loads(response.data)
+        assert data["hybrid_available"] is True
+        assert data["vector_store"]["capabilities"] == ["keyword_search"]
+
+    @pytest.mark.unit
     def test_speech_features_available_by_default(self, client):
         with patch("docsgpt.app.settings") as mock_settings:
             mock_settings.AUTH_TYPE = None

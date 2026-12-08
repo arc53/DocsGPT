@@ -32,7 +32,6 @@ class TestReingestSourceWorker:
             "doc-set",
             user_id="alice",
             type="local",
-            retriever="classic",
             file_path="inputs/alice/doc-set",
             directory_structure={
                 "stale.txt": {
@@ -80,6 +79,8 @@ class TestReingestSourceWorker:
             "docsgpt.vectorstore.vector_creator.VectorCreator.create_vectorstore",
             lambda *a, **kw: fake_store,
         )
+        # What the index holds once the run is done, counted for the source's totals.
+        monkeypatch.setattr(worker, "store_totals", lambda store: {"chunk_count": 2, "byte_size": 77})
 
         result = worker.reingest_source_worker(task_self, source_id, "alice")
 
@@ -91,7 +92,8 @@ class TestReingestSourceWorker:
         refreshed = SourcesRepository(pg_conn).get(source_id, "alice")
         assert refreshed is not None
         # Token count was recomputed from the reader.
-        assert refreshed["tokens"] == "17"
+        assert refreshed["tokens"] == 17
+        assert (refreshed["chunk_count"], refreshed["byte_size"]) == (2, 77)
         # And the new directory_structure replaced the stale one.
         assert "fresh.md" in refreshed["directory_structure"]
         assert "stale.txt" not in refreshed["directory_structure"]
@@ -111,7 +113,6 @@ class TestReingestSourceWorker:
             "doc-set",
             user_id="alice",
             type="local",
-            retriever="classic",
             file_path="inputs/alice/doc-set",
             config={
                 "chunking": {
@@ -187,7 +188,7 @@ class TestReingestSourceWorker:
 
 def _local_source(pg_conn):
     return SourcesRepository(pg_conn).create(
-        "doc-set", user_id="alice", type="local", retriever="classic",
+        "doc-set", user_id="alice", type="local",
         file_path="inputs/alice/doc-set", directory_structure={},
     )
 
@@ -231,7 +232,7 @@ class TestReingestNeedsStoredFiles:
         assert payload["task_id"] == "reingest-1" and payload["error"]
         quiet_reingest["storage"].is_directory.assert_not_called()
         row = SourcesRepository(pg_conn).get(str(src["id"]), "alice")
-        assert list(row["directory_structure"]) == ["a.md"] and row["tokens"] == "2"
+        assert list(row["directory_structure"]) == ["a.md"] and row["tokens"] == 2
 
 
 @pytest.mark.unit
@@ -275,7 +276,7 @@ class TestReingestRefusesAWiki:
 
     def _wiki(self, pg_conn):
         return SourcesRepository(pg_conn).create(
-            "handbook", user_id="alice", type="local", retriever="classic",
+            "handbook", user_id="alice", type="local",
             file_path="inputs/alice/handbook", config={"kind": "wiki"},
             directory_structure={
                 "report.md": {"type": "text/markdown", "size_bytes": 10, "token_count": 5},
@@ -297,7 +298,7 @@ class TestReingestRefusesAWiki:
         assert payload["task_id"] == "reingest-wiki"
         quiet_reingest["storage"].is_directory.assert_not_called()
         row = SourcesRepository(pg_conn).get(str(src["id"]), "alice")
-        assert sorted(row["directory_structure"]) == ["notes.md", "report.md"] and row["tokens"] == "10"
+        assert sorted(row["directory_structure"]) == ["notes.md", "report.md"] and row["tokens"] == 10
 
     def test_a_conversion_that_finished_while_waiting_is_refused(
         self, pg_conn, patch_worker_db, task_self, quiet_reingest, held_lock,
@@ -359,7 +360,7 @@ def _hashed_source(pg_conn, files: dict[str, bytes], **structure_overrides):
     for name, entry in structure_overrides.items():
         structure[name] = entry
     return SourcesRepository(pg_conn).create(
-        "doc-set", user_id="alice", type="local", retriever="classic",
+        "doc-set", user_id="alice", type="local",
         file_path="inputs/alice/doc-set", directory_structure=structure,
     )
 
@@ -1040,3 +1041,125 @@ class TestReingestPendingRecord:
         assert {c["metadata"]["source"] for c in chunk_store} == {"guide.md"}
         assert "orphan" not in [c["doc_id"] for c in chunk_store]
         assert "reingest_pending" not in self._metadata(pg_conn, src)
+
+
+@pytest.fixture
+def reembed_calls(monkeypatch, chunk_store):
+    """The re-embed routine a reingest runs on a source of another model, recording each call."""
+    from docsgpt.core.settings import settings
+    from docsgpt.scripts import reembed
+
+    monkeypatch.setattr(settings, "VECTOR_STORE", "faiss")
+    calls: list[str] = []
+
+    def fake_reembed(source_id, batch_size, dry_run):
+        assert not dry_run
+        calls.append(source_id)
+        for chunk in chunk_store:
+            chunk["metadata"] = {**chunk["metadata"], "reembedded": True}
+        return len(chunk_store), len(chunk_store)
+
+    monkeypatch.setattr(reembed, "reembed_faiss", fake_reembed)
+    return calls
+
+
+def _with_model(pg_conn, src, model):
+    SourcesRepository(pg_conn).update(str(src["id"]), "alice", {"model": model})
+
+
+@pytest.mark.unit
+class TestReingestAfterAModelChange:
+    """A source built by another embedding model is re-embedded whole first: no index holds two models' vectors."""
+
+    def test_unchanged_files_re_embed_the_source_and_record_the_model(
+        self, pg_conn, patch_worker_db, task_self, stored_files, chunk_store, reembed_calls,
+    ):
+        from docsgpt.core.settings import settings
+
+        stored_files.update({"a.md": b"alpha"})
+        src = _hashed_source(pg_conn, dict(stored_files))
+        _with_model(pg_conn, src, "some-old-model")
+        chunk_store.append({"doc_id": "old-a", "text": "alpha", "metadata": {"source": "a.md"}})
+
+        result = worker.reingest_source_worker(task_self, str(src["id"]), "alice")
+
+        assert result["status"] == "no_changes" and result["reembedded"] == 1
+        assert reembed_calls == [str(src["id"])]
+        assert [c["doc_id"] for c in chunk_store] == ["old-a"] and chunk_store[0]["metadata"]["reembedded"]
+        row = SourcesRepository(pg_conn).get(str(src["id"]), "alice")
+        assert row["model"] == settings.EMBEDDINGS_NAME
+
+    def test_an_edited_file_is_added_only_after_the_rest_is_re_embedded(
+        self, pg_conn, patch_worker_db, task_self, stored_files, chunk_store, reembed_calls,
+    ):
+        src = _hashed_source(pg_conn, {"a.md": b"alpha", "b.md": b"beta"})
+        _with_model(pg_conn, src, "some-old-model")
+        stored_files.update({"a.md": b"alpha, edited", "b.md": b"beta"})
+        chunk_store.extend([
+            {"doc_id": "old-a", "text": "alpha", "metadata": {"source": "a.md"}},
+            {"doc_id": "old-b", "text": "beta", "metadata": {"source": "b.md"}},
+        ])
+
+        result = worker.reingest_source_worker(task_self, str(src["id"]), "alice")
+
+        assert result["status"] == "completed" and result["modified_files"] == ["a.md"]
+        old_b = next(c for c in chunk_store if c["doc_id"] == "old-b")
+        assert old_b["metadata"]["reembedded"]
+        [new_a] = [c for c in chunk_store if c["metadata"]["source"] == "a.md"]
+        # Added after the re-embed, with the new model already.
+        assert "edited" in new_a["text"] and "reembedded" not in new_a["metadata"]
+
+    def test_a_source_of_the_current_model_is_not_re_embedded(
+        self, pg_conn, patch_worker_db, task_self, stored_files, chunk_store, reembed_calls,
+    ):
+        from docsgpt.core.settings import settings
+
+        stored_files.update({"a.md": b"alpha"})
+        src = _hashed_source(pg_conn, dict(stored_files))
+        _with_model(pg_conn, src, settings.EMBEDDINGS_NAME)
+
+        result = worker.reingest_source_worker(task_self, str(src["id"]), "alice")
+
+        assert result["status"] == "no_changes" and not reembed_calls
+
+    def test_a_store_that_cant_re_embed_is_refused_and_left_as_it_was(
+        self, pg_conn, patch_worker_db, task_self, stored_files, chunk_store, reembed_calls, monkeypatch, published,
+    ):
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "VECTOR_STORE", "milvus")
+        src = _hashed_source(pg_conn, {"a.md": b"alpha"})
+        _with_model(pg_conn, src, "some-old-model")
+        stored_files.update({"a.md": b"alpha, edited"})
+        chunk_store.append({"doc_id": "old-a", "text": "alpha", "metadata": {"source": "a.md"}})
+
+        result = worker.reingest_source_worker(task_self, str(src["id"]), "alice")
+
+        assert result["status"] == "skipped" and result["reason"] == "model"
+        kind, payload = published[-1]
+        assert kind == "source.ingest.failed" and payload["reason"] == "model"
+        assert "some-old-model" in payload["error"]
+        assert [c["doc_id"] for c in chunk_store] == ["old-a"] and not reembed_calls
+        assert SourcesRepository(pg_conn).get(str(src["id"]), "alice")["model"] == "some-old-model"
+
+    def test_a_width_the_store_cant_hold_is_refused(
+        self, pg_conn, patch_worker_db, task_self, stored_files, chunk_store, monkeypatch, published,
+    ):
+        from docsgpt.core.settings import settings
+        from docsgpt.scripts import reembed
+
+        monkeypatch.setattr(settings, "VECTOR_STORE", "qdrant")
+
+        def too_wide(source_id, batch_size, dry_run):
+            raise reembed.ReembedError("The Qdrant collection holds 768-dim vectors")
+
+        monkeypatch.setattr(reembed, "reembed_qdrant", too_wide)
+        src = _hashed_source(pg_conn, {"a.md": b"alpha"})
+        _with_model(pg_conn, src, "some-old-model")
+        stored_files.update({"a.md": b"alpha"})
+
+        result = worker.reingest_source_worker(task_self, str(src["id"]), "alice")
+
+        assert result["status"] == "skipped" and result["reason"] == "model"
+        assert "768-dim" in published[-1][1]["error"]
+        assert SourcesRepository(pg_conn).get(str(src["id"]), "alice")["model"] == "some-old-model"

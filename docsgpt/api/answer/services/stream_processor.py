@@ -66,6 +66,7 @@ from docsgpt.api.owner_pause import AgentPausedError, refuse_if_owner_deactivate
 from docsgpt.storage.db.repositories.users import UsersRepository
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.storage.db.source_config import SourceConfig
+from docsgpt.storage.db.source_record import configured_retriever
 from docsgpt.retriever.base import SearchOutcome, search_outcome_of
 from docsgpt.retriever.dispatcher import build_dispatcher
 from docsgpt.retriever.retriever_creator import RetrieverCreator
@@ -1786,19 +1787,19 @@ class StreamProcessor:
         # so the primary must appear in the union too — not only in
         # the legacy ``data["source"]`` slot.
         primary, source_docs = authorized_agent_sources(conn, agent)
-        # ``sources`` row may have NULL ``retriever``/``chunks`` — fall back to
-        # the agent's value (``dict.get`` returns None even when the key
-        # exists with value None). The primary's own values win for the agent.
+        # The primary's own values win for the agent: the retriever its
+        # config names (GraphRAG enable writes only that), else the agent's;
+        # a row without ``chunks`` falls back to the agent's value
+        # (``dict.get`` returns None even when the key exists with value None).
         data["source"] = str(primary["id"]) if primary else None
         if primary:
-            if primary.get("retriever"):
-                data["retriever"] = primary["retriever"]
+            data["retriever"] = configured_retriever(primary.get("config")) or data.get("retriever")
             if primary.get("chunks") is not None:
                 data["chunks"] = primary["chunks"]
         sources_list: list = [
             {
                 "id": str(source_doc["id"]),
-                "retriever": source_doc.get("retriever") or "classic",
+                "retriever": SourceConfig.parse(source_doc.get("config")).retrieval.retriever,
                 "chunks": (
                     source_doc["chunks"] if source_doc.get("chunks") is not None
                     else data.get("chunks", "6")

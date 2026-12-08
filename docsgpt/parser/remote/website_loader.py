@@ -21,14 +21,20 @@ import json
 import logging
 import re
 import time
-from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple, Union
 from urllib.parse import SplitResult, urljoin, urlparse, urlsplit
 
 import requests
 import tldextract
 
 from docsgpt.core.settings import settings
-from docsgpt.parser.remote.base import BaseRemote, dedupe_virtual_paths, spans_multiple_hosts, url_to_virtual_path
+from docsgpt.parser.remote.base import (
+    BaseRemote,
+    dedupe_virtual_paths,
+    spans_multiple_hosts,
+    unreachable_for_now,
+    url_to_virtual_path,
+)
 from docsgpt.parser.remote.crawler_loader import CrawlerLoader
 from docsgpt.parser.remote.page_content import (
     MAX_PATH_SEGMENTS,
@@ -225,8 +231,18 @@ class SiteScope:
         return not any(_in_section(section_key, section) for section in self.skip_sections)
 
 
-def _fetch(url: str, max_bytes: int, budget: Optional[FetchBudget] = None) -> Optional[requests.Response]:
+def _fetch(
+    url: str, max_bytes: int, budget: Optional[FetchBudget] = None, failed: Optional[List[str]] = None,
+) -> Optional[requests.Response]:
     """GET at most ``max_bytes`` of ``url`` for discovery, charged to ``budget``.
+
+    Args:
+        url: The address to fetch.
+        max_bytes: The most of the body to read.
+        budget: The load's fetch budget; the fetch costs one.
+        failed: Collects ``url`` when it could not be fetched this time (a
+            spent budget, or ``unreachable_for_now``), as opposed to found
+            missing.
 
     Returns:
         The response, or ``None`` on a spent budget, a blocked address (the
@@ -235,6 +251,8 @@ def _fetch(url: str, max_bytes: int, budget: Optional[FetchBudget] = None) -> Op
     """
     if budget is not None and not budget.take():
         logger.debug(f"Sitemap discovery: fetch budget spent before {url}")
+        if failed is not None:
+            failed.append(url)
         return None
     try:
         response = fetch_page(url, max_bytes, timeout=15, budget=budget)
@@ -242,6 +260,8 @@ def _fetch(url: str, max_bytes: int, budget: Optional[FetchBudget] = None) -> Op
         return response
     except Exception as e:  # noqa: BLE001 - discovery is best effort
         logger.debug(f"Sitemap discovery: {url} unavailable ({e})")
+        if failed is not None and unreachable_for_now(e):
+            failed.append(url)
         return None
 
 
@@ -258,21 +278,27 @@ def is_sitemap_url(url: str) -> bool:
     return path.endswith(".xml") or path.endswith(".xml.gz")
 
 
-def discover_sitemaps(start_url: str, budget: Optional[FetchBudget] = None) -> List[str]:
+def discover_sitemaps(
+    start_url: str, budget: Optional[FetchBudget] = None, failed: Optional[List[str]] = None,
+) -> List[str]:
     """Find a site's sitemaps: robots.txt ``Sitemap:`` lines, else the well-known locations.
 
     Args:
         start_url: Any address on the site.
         budget: The load's fetch budget; each discovery fetch costs one.
+        failed: Collects the addresses discovery could not fetch this time
+            (a timeout, a 5xx), apart from those found missing: when any
+            is listed, the sitemaps found (or none) may not be all the
+            site has.
 
     Returns:
         Sitemap URLs to walk, in order, at most ``MAX_ROBOTS_SITEMAPS``;
-        empty when the site has none.
+        empty when the site has none, or none could be found.
     """
     parsed = urlparse(start_url)
     origin = f"{parsed.scheme}://{parsed.netloc}"
     robots_url = origin + "/robots.txt"
-    robots = _fetch(robots_url, _ROBOTS_MAX_BYTES, budget)
+    robots = _fetch(robots_url, _ROBOTS_MAX_BYTES, budget, failed)
     if robots is not None:
         # A relative line (``Sitemap: /sitemap.xml``) is on the host that
         # served the robots.txt, after any redirect.
@@ -294,7 +320,7 @@ def discover_sitemaps(start_url: str, budget: Optional[FetchBudget] = None) -> L
             return listed
     for path in _WELL_KNOWN_SITEMAPS:
         # Only the head is sniffed; the sitemap walk fetches it in full.
-        response = _fetch(origin + path, SITEMAP_SNIFF_BYTES, budget)
+        response = _fetch(origin + path, SITEMAP_SNIFF_BYTES, budget, failed)
         # A soft 404 answers every path with the app's HTML shell.
         content = response.content if response is not None and isinstance(response.content, bytes) else b""
         if looks_like_sitemap(content):
@@ -590,6 +616,17 @@ class WebsiteLoader(BaseRemote):
         # found and whether the page limit cut it short, and whether the limit
         # left anything out at all. Read by the worker for its notice.
         self.report: Dict[str, Any] = {}
+        # ``{url: reason}`` of the pages the last load could not fetch (not
+        # those that answered 404 or 410), and ``accepts`` of each site entry
+        # whose pages could not all be listed (discovery or a sitemap failed
+        # to fetch, a crawled page failed for now, the fetch budget or the deadline ran
+        # out, or the site loaded nothing): a sync
+        # keeps the indexed chunks of those pages,
+        # and of every page of those sites it did not load.
+        self.fetch_failed: Dict[str, str] = {}
+        self.incomplete_scopes: List[Callable[[str], bool]] = []
+        # The addresses that answered 404 or 410: gone even within such a site.
+        self.gone: Set[str] = set()
 
     def load_data(self, inputs: Union[str, Dict[str, Any]]) -> List[Document]:
         """Fetch every entry, drop duplicates, and name pages for the file tree.
@@ -611,6 +648,7 @@ class WebsiteLoader(BaseRemote):
             entries or links that redirect to a page already loaded are
             merged into its document instead of dropped.
         """
+        self.fetch_failed, self.incomplete_scopes, self.gone = {}, [], set()
         # A stored config: the write limits don't apply, the fetch budget does.
         config = parse_website_config(inputs, enforce_page_cap=False)
         keep_links = config["keep_links"]
@@ -642,16 +680,31 @@ class WebsiteLoader(BaseRemote):
                     continue
                 if fetches.deadline is not None and time.monotonic() >= fetches.deadline:
                     pages_late += 1
+                    # Out of time is not gone: a sync keeps what the page has indexed.
+                    self.fetch_failed[entry["url"]] = "The load ran out of time"
                     continue
-                docs = WebLoader(keep_links=keep_links, budget=fetches).load_data([entry["url"]])
+                page_loader = WebLoader(keep_links=keep_links, budget=fetches)
+                docs = page_loader.load_data([entry["url"]])
+                self.fetch_failed.update(page_loader.fetch_failed)
+                self.gone.update(page_loader.gone)
             else:
-                pages_left = 0 if fetches.spent() else min(cap - len(documents), fetches.remaining)
+                out_of_fetches = fetches.spent()
+                pages_left = 0 if out_of_fetches else min(cap - len(documents), fetches.remaining)
                 if pages_left < 1:
                     site_reports.append({
                         "url": entry["url"], "found_with": None, "pages": 0, "limit_reached": True,
                     })
+                    if out_of_fetches:
+                        # Not read at all, so none of its pages is gone; the page cap is no failure.
+                        self.incomplete_scopes.append(SiteScope(
+                            entry["url"], entry.get("path_prefix", ""), entry.get("include_subdomains", False),
+                            config["skip"],
+                        ).accepts)
                     continue
-                docs, report = self._load_site(entry, config["skip"], keep_links, pages_left, fetches)
+                docs, report = self._load_site(
+                    entry, config["skip"], keep_links, pages_left, fetches, self.fetch_failed, self.incomplete_scopes,
+                    self.gone,
+                )
                 site_reports.append(report)
             added = 0
             for doc in docs:
@@ -691,6 +744,9 @@ class WebsiteLoader(BaseRemote):
     @staticmethod
     def _load_site(
         entry: Dict[str, Any], skip: List[str], keep_links: bool, budget: int, fetches: FetchBudget,
+        fetch_failed: Optional[Dict[str, str]] = None,
+        incomplete_scopes: Optional[List[Callable[[str], bool]]] = None,
+        gone: Optional[Set[str]] = None,
     ) -> Tuple[List[Document], Dict[str, Any]]:
         """Load one whole-site entry through its sitemap, else by following links.
 
@@ -700,6 +756,18 @@ class WebsiteLoader(BaseRemote):
             keep_links: Keep the URL of links inside sentences.
             budget: The most pages the source has left; lowers the entry's limit.
             fetches: The load's fetch budget, charged for discovery and pages.
+            fetch_failed: Collects ``{url: reason}`` of the pages whose fetch failed.
+            incomplete_scopes: Collects the entry's ``accepts`` when its pages
+                could not all be listed: sitemap discovery could not fetch
+                robots.txt or a well-known sitemap, a sitemap failed to fetch
+                or was read only in part (a crawl that follows doesn't make
+                up for it: a page only the sitemap lists may be there), a
+                crawled page failed for a reason that may pass (its links
+                were never followed; ``unreachable_for_now``), the
+                fetch budget or the load's deadline ran out (not the page
+                limit), or nothing loaded at all. A page of the site the load
+                left out may then still be there.
+            gone: Collects the pages that answered 404 or 410.
 
         Returns:
             The pages, and a report: the start URL, ``found_with`` (``sitemap``,
@@ -711,18 +779,21 @@ class WebsiteLoader(BaseRemote):
         discovery = entry.get("discovery", "auto")
         pasted_sitemap = is_sitemap_url(url)
 
+        docs: List[Document] = []
+        found_with = None
+        limit_reached = False
+        failed: Dict[str, str] = {}
+        # Addresses sitemap discovery could not fetch this time.
+        undiscovered: List[str] = []
         if entry.get("sitemap_url"):
             sitemaps = [entry["sitemap_url"]]
         elif pasted_sitemap:
             sitemaps = [url]
         elif discovery in ("auto", "sitemap"):
-            sitemaps = discover_sitemaps(url, fetches)
+            sitemaps = discover_sitemaps(url, fetches, undiscovered)
         else:
             sitemaps = []
-
-        docs: List[Document] = []
-        found_with = None
-        limit_reached = False
+        incomplete = bool(undiscovered)
         if sitemaps:
             loader = SitemapLoader(limit=limit, accept=scope.accepts, keep_links=keep_links, budget=fetches)
             urls = loader.collect_urls(sitemaps)
@@ -730,9 +801,35 @@ class WebsiteLoader(BaseRemote):
                 docs = loader.load_pages(urls)
                 found_with = "sitemap"
                 limit_reached = loader.limit_reached
+                failed.update(loader.fetch_failed)
+                if gone is not None:
+                    gone.update(loader.gone)
+            incomplete = incomplete or loader.listing_failed
         if not docs and discovery != "sitemap" and not pasted_sitemap:
             loader = CrawlerLoader(scope.accepts, limit=limit, keep_links=keep_links, budget=fetches)
             docs = loader.load_data(url)
             found_with = "links" if docs else None
             limit_reached = loader.limit_reached
+            failed.update(loader.fetch_failed)
+            if gone is not None:
+                gone.update(loader.gone)
+            # Pages the crawl reaches are updated, but it can't confirm a
+            # page gone that only a sitemap it could not read would list, nor
+            # one it ran out of fetches or time before reaching, nor one only
+            # a page that failed for now links to. A refused page (401, 403)
+            # is kept by its ``fetch_failed`` entry and holds back no other.
+            incomplete = incomplete or loader.transient_failure or loader.cut_short
+        if limit_reached and fetches.spent():
+            # Stopped at a limit with no fetches left: the limit came from the
+            # fetches left (``budget`` is at most ``fetches.remaining``), not
+            # only the page cap, so the pages past it are not known to be gone.
+            incomplete = True
+        if not docs and not incomplete and not failed:
+            # Nothing loaded and nothing reported why: no proof the site's pages are gone.
+            logger.warning(f"Website site entry {url} loaded no page and reported no failure; keeping its pages")
+            incomplete = True
+        if fetch_failed is not None:
+            fetch_failed.update(failed)
+        if incomplete_scopes is not None and (incomplete or (not docs and failed)):
+            incomplete_scopes.append(scope.accepts)
         return docs, {"url": url, "found_with": found_with, "pages": len(docs), "limit_reached": limit_reached}

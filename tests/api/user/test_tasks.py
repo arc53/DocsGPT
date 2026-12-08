@@ -132,8 +132,37 @@ class TestConvertSourceToWikiTask:
 
         result = convert_source_to_wiki("source123", "user1")
 
-        mock_worker.assert_called_once_with(ANY, "source123", "user1", actor_id=None)
+        mock_worker.assert_called_once_with(
+            ANY, "source123", "user1", actor_id=None, copy_id=None, move_agents=False,
+        )
         assert result == {"status": "converted"}
+
+    @pytest.mark.unit
+    @patch("docsgpt.worker.convert_source_to_wiki_worker")
+    def test_passes_the_copy_id_and_agent_move(self, mock_worker):
+        from docsgpt.api.user.tasks import convert_source_to_wiki
+
+        mock_worker.return_value = {"status": "converted"}
+
+        convert_source_to_wiki("source123", "user1", copy_id="c1", move_agents=True)
+
+        mock_worker.assert_called_once_with(
+            ANY, "source123", "user1", actor_id=None, copy_id="c1", move_agents=True,
+        )
+
+
+class TestFinishWikiAgentMoveTask:
+    @pytest.mark.unit
+    @patch("docsgpt.worker.finish_wiki_agent_move_worker")
+    def test_calls_the_move_worker(self, mock_worker):
+        from docsgpt.api.user.tasks import finish_wiki_agent_move
+
+        mock_worker.return_value = {"agents_moved": 1, "agents_move_pending": False}
+
+        result = finish_wiki_agent_move("copy123", "user1")
+
+        mock_worker.assert_called_once_with("copy123", "user1")
+        assert result == {"agents_moved": 1, "agents_move_pending": False}
 
 
 class TestExtractGraphTask:
@@ -461,6 +490,7 @@ class TestDurableTaskRetryPolicy:
             "ingest_connector_task",
             "reembed_wiki_page",
             "convert_source_to_wiki",
+            "finish_wiki_agent_move",
             "extract_graph",
         ],
     )
@@ -1236,6 +1266,7 @@ CONTROL_LANE_TASKS = (
     "docsgpt.api.user.tasks.store_attachment",
     "docsgpt.api.user.tasks.store_archive_member",
     "docsgpt.api.user.tasks.reembed_wiki_page",
+    "docsgpt.api.user.tasks.finish_wiki_agent_move",
     "docsgpt.api.user.tasks.sweep_background_jobs",
 )
 
@@ -1384,6 +1415,15 @@ class TestReconciliationTaskShape:
         assert {k: v for k, v in result.items() if k != "skipped"} == (
             reconciliation.zero_summary()
         )
+
+
+class TestCleanupOrphanedGraphs:
+    @pytest.mark.unit
+    def test_runs_the_sweep(self):
+        from docsgpt.api.user.tasks import cleanup_orphaned_graphs
+
+        with patch("docsgpt.graphrag.sweep.sweep_orphaned_graphs", return_value={"sources_deleted": 1}):
+            assert cleanup_orphaned_graphs.run() == {"sources_deleted": 1}
 
 
 class TestCleanupOrphanedIngests:

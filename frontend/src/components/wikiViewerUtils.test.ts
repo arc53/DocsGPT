@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   buildWikiNavigator,
+  embedStatusKey,
   findWikiPage,
   provenanceKey,
   saveWikiPage,
@@ -30,6 +31,24 @@ describe('provenanceKey', () => {
   it('falls back to "unknown" for missing provenance', () => {
     expect(provenanceKey(null, null, null)).toBe('unknown');
     expect(provenanceKey('weird', 'someone', 'user-1')).toBe('unknown');
+  });
+
+  // Bug: the user's own agent's edits read "Edited by you".
+  it('names the channel before the user', () => {
+    expect(provenanceKey('agent', 'user-1', 'user-1')).toBe('agent');
+    expect(provenanceKey(null, 'user-1', 'user-1')).toBe('unknown');
+  });
+});
+
+describe('embedStatusKey', () => {
+  it('says a pending page is indexing and a failed one is not indexed', () => {
+    expect(embedStatusKey('pending')).toBe('indexing');
+    expect(embedStatusKey('failed')).toBe('notIndexed');
+  });
+
+  it('says nothing for an embedded page or no status', () => {
+    expect(embedStatusKey('embedded')).toBeNull();
+    expect(embedStatusKey(undefined)).toBeNull();
   });
 });
 
@@ -89,6 +108,27 @@ describe('saveWikiPage', () => {
     });
   });
 
+  it('reports a page deleted since it was opened when the reload finds none', async () => {
+    const updateWikiPage = vi.fn().mockResolvedValue(jsonResponse(409, {}));
+    const getWikiPage = vi
+      .fn()
+      .mockResolvedValue(
+        jsonResponse(404, { success: false, message: 'Page not found' }),
+      );
+    const service = { updateWikiPage, getWikiPage };
+
+    const outcome = await saveWikiPage(
+      service,
+      'src-1',
+      '/a.md',
+      'my edit',
+      2,
+      'tok',
+    );
+
+    expect(outcome).toEqual({ status: 'deleted' });
+  });
+
   it('reports forbidden on 403 without reloading', async () => {
     const updateWikiPage = vi.fn().mockResolvedValue(jsonResponse(403, {}));
     const getWikiPage = vi.fn();
@@ -107,33 +147,27 @@ describe('saveWikiPage', () => {
     expect(outcome).toEqual({ status: 'forbidden' });
   });
 
-  it.each([400, 409])(
-    "reports a store that can't change wiki pages (%i) without reloading",
-    async (status) => {
-      const updateWikiPage = vi.fn().mockResolvedValue(
-        jsonResponse(status, {
-          success: false,
-          code: 'wiki_unsupported',
-          message:
-            "Wikis need a vector store that can change single pages; the elasticsearch store can't.",
-        }),
+  it('reports a page over the size cap on 413 without reloading', async () => {
+    const updateWikiPage = vi
+      .fn()
+      .mockResolvedValue(
+        jsonResponse(413, { success: false, message: 'Page too large' }),
       );
-      const getWikiPage = vi.fn();
-      const service = { updateWikiPage, getWikiPage };
+    const getWikiPage = vi.fn();
+    const service = { updateWikiPage, getWikiPage };
 
-      const outcome = await saveWikiPage(
-        service,
-        'src-1',
-        '/a.md',
-        'x',
-        1,
-        'tok',
-      );
+    const outcome = await saveWikiPage(
+      service,
+      'src-1',
+      '/a.md',
+      'x',
+      1,
+      'tok',
+    );
 
-      expect(getWikiPage).not.toHaveBeenCalled();
-      expect(outcome).toEqual({ status: 'unsupported' });
-    },
-  );
+    expect(getWikiPage).not.toHaveBeenCalled();
+    expect(outcome).toEqual({ status: 'tooLarge' });
+  });
 
   it('reports a generic error on other failures', async () => {
     const updateWikiPage = vi.fn().mockResolvedValue(jsonResponse(400, {}));

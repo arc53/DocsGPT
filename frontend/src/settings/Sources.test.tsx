@@ -453,13 +453,29 @@ describe('Sources access', () => {
       FULL,
       false,
     ],
+    // Converting copies the source into a new one of the owner's, which an
+    // editor of a shared source could not open: no Convert for them.
     [
-      'editor: edits but cannot share or delete',
+      'editor: edits but cannot share, delete or convert',
       {
         access: 'editor',
         ownership: 'team',
         team_access: 'editor',
         allowed_actions: EDITOR,
+      },
+      [VIEW, EDIT_CONFIG, TEST],
+      false,
+    ],
+    // A blank source is turned into a wiki in place, not copied, which its
+    // editors may do.
+    [
+      'editor of a blank source: converts it in place',
+      {
+        access: 'editor',
+        ownership: 'team',
+        team_access: 'editor',
+        allowed_actions: EDITOR,
+        blank: true,
       },
       [VIEW, EDIT_CONFIG, TEST, CONVERT],
       false,
@@ -471,7 +487,18 @@ describe('Sources access', () => {
         ownership: 'team',
         allowed_actions: [...EDITOR, 'share', 'delete'],
       },
-      FULL,
+      [VIEW, EDIT_CONFIG, TEST, SHARE, DELETE],
+      false,
+    ],
+    [
+      "a team's editor converts the team's source",
+      {
+        access: 'editor',
+        origin: 'team',
+        workspace: { kind: 'team', team_id: 't-1' },
+        allowed_actions: EDITOR,
+      },
+      [VIEW, EDIT_CONFIG, TEST, CONVERT, SHARE],
       false,
     ],
     [
@@ -1454,7 +1481,7 @@ describe('Sources citation link', () => {
 
   it('finds a source off this page in the knowledge list, folders included', async () => {
     knowledge.docs = [
-      { ...doc({ id: 'src-9', name: 'Handbook' }), is_nested: true },
+      { ...doc({ id: 'src-9', name: 'Handbook' }), isNested: true },
     ];
     await render(
       '/settings/knowledge?source=src-9&chunk=c1&q=Leave&path=hr%2Fleave.md',
@@ -1464,12 +1491,23 @@ describe('Sources citation link', () => {
     expect(tree?.dataset.linked).toBe('c1|Leave');
   });
 
+  // A backend from before the listings agreed on `isNested` says `is_nested`.
+  it('reads the legacy folder flag of a source off this page', async () => {
+    knowledge.docs = [
+      { ...doc({ id: 'src-9', name: 'Handbook' }), is_nested: true } as Doc,
+    ];
+    await render(
+      '/settings/knowledge?source=src-9&chunk=c1&q=Leave&path=hr%2Fleave.md',
+    );
+    expect(viewOf('file-tree')?.dataset.initialPath).toBe('hr/leave.md');
+  });
+
   // The knowledge list (/api/sources) carries `website` and `files` too.
   it('opens a website source found only in the knowledge list in its page view', async () => {
     knowledge.docs = [
       {
         ...doc({ id: 'src-9', name: 'Docs site', type: 'website' }),
-        is_nested: true,
+        isNested: true,
         website: { hosts: ['docs.x.io'], pages: 12 },
         files: 12,
       },
@@ -1619,7 +1657,7 @@ describe('Sources citation link', () => {
       // the source opens from it; the link is spent.
       const fresh = {
         ...doc({ id: 'src-new', name: 'Handbook' }),
-        is_nested: true,
+        isNested: true,
       };
       vi.mocked(getDocs).mockResolvedValue([fresh] as never);
       connectors.events = [ingest('source.ingest.completed')];
@@ -1677,7 +1715,7 @@ describe('Sources citation link', () => {
     };
     const fresh = {
       ...doc({ id: 'src-new', name: 'Handbook' }),
-      is_nested: true,
+      isNested: true,
     };
     const ingest = (type: string) => ({
       id: `evt-${type}`,
@@ -2048,7 +2086,7 @@ describe('Sources filters and usage', () => {
       name: 'Graph',
       access: 'viewer',
       ownership: 'team',
-      tokens: '0',
+      tokens: 0,
       config: { kind: 'graphrag' },
       ingestStatus: 'failed',
     } as Partial<Doc>);

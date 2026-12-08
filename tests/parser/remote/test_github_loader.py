@@ -293,6 +293,86 @@ class TestGitHubLoaderLoadDataSkipsNone:
         assert docs[0].doc_id == "a.py"
 
 
+class TestGitHubLoaderFetchFailures:
+    def test_a_file_whose_fetch_fails_is_reported_and_a_gone_one_is_not(self, monkeypatch):
+        import requests
+
+        loader = GitHubLoader()
+        monkeypatch.setattr(loader, "_read_archive", lambda repo, branch: None)
+        monkeypatch.setattr(loader, "get_default_branch", lambda repo: "main")
+        monkeypatch.setattr(
+            loader, "fetch_repo_tree", lambda repo, branch: ([("a.py", 5), ("down.py", 5), ("gone.py", 5)], False),
+        )
+
+        def fetch(repo, path):
+            if path == "down.py":
+                raise requests.ConnectionError("connection reset")
+            if path == "gone.py":
+                response = requests.Response()
+                response.status_code = 404
+                raise requests.HTTPError("404 Not Found", response=response)
+            return "code"
+
+        monkeypatch.setattr(loader, "fetch_file_content", fetch)
+
+        docs = loader.load_data("https://github.com/o/r")
+
+        assert [d.doc_id for d in docs] == ["a.py"]
+        assert loader.fetch_failed == {"down.py": "connection reset"}
+
+
+class TestGitHubLoaderListingComplete:
+    """``listing_complete`` lets a sync read an empty load as a repository emptied of its files."""
+
+    def test_a_repository_listed_whole_is_complete_even_when_empty(self, monkeypatch):
+        loader = GitHubLoader()
+        assert loader.listing_complete is False
+        monkeypatch.setattr(loader, "get_default_branch", lambda repo: "main")
+        monkeypatch.setattr(loader, "fetch_repo_tree", lambda repo, branch: ([("logo.png", 5)], False))
+
+        assert loader.load_data("owner/repo") == []
+        assert loader.listing_complete is True
+
+    def test_a_load_stopped_by_a_rate_limit_is_not_complete(self, monkeypatch):
+        from docsgpt.parser.remote.github_loader import GitHubRateLimited
+
+        loader = GitHubLoader()
+        monkeypatch.setattr(loader, "get_default_branch", lambda repo: "main")
+        monkeypatch.setattr(loader, "fetch_repo_tree", lambda repo, branch: ([("a.py", 5)], False))
+        monkeypatch.setattr(loader, "fetch_file_content", lambda repo, path: "code")
+        loader.load_data("owner/repo")
+        assert loader.listing_complete is True
+
+        def limited(repo, path):
+            raise GitHubRateLimited(datetime.datetime(2099, 1, 1, tzinfo=datetime.timezone.utc))
+
+        monkeypatch.setattr(loader, "fetch_file_content", limited)
+        with pytest.raises(GitHubRateLimited):
+            loader.load_data("owner/repo")
+        assert loader.listing_complete is False
+
+    def test_a_walk_that_fails_part_way_is_not_complete(self, monkeypatch):
+        loader = GitHubLoader()
+        loader.listing_complete = True
+        monkeypatch.setattr(loader, "get_default_branch", lambda repo: "main")
+        monkeypatch.setattr(loader, "fetch_repo_tree", lambda repo, branch: ([], True))
+
+        def walk(repo, path=""):
+            raise requests.ConnectionError("connection reset")
+
+        monkeypatch.setattr(loader, "fetch_repo_entries", walk)
+        with pytest.raises(requests.ConnectionError):
+            loader.load_data("owner/repo")
+        assert loader.listing_complete is False
+
+    @patch("docsgpt.parser.remote.github_loader.requests.get")
+    def test_a_tree_answer_without_a_tree_is_not_read_as_an_empty_repository(self, mock_get):
+        mock_get.return_value = make_response({"sha": "abc"})
+
+        with pytest.raises(Exception, match="no tree"):
+            GitHubLoader().fetch_repo_tree("owner/repo", "main")
+
+
 class TestGitHubLoaderRobustness:
     @patch("docsgpt.parser.remote.github_loader.requests.get")
     def test_fetch_repo_files_non_json_raises(self, mock_get):

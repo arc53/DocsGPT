@@ -379,6 +379,17 @@ CATALOG: tuple[Action, ...] = (
            "Run ingestion for a source again, to recover a stalled one or apply a chunking change.", {},
            {"source_id": _req(_SOURCE_ID)}),
     Action(
+        "update_source_details",
+        "PATCH",
+        "/api/sources/<string:source_id>",
+        "Rename a source or change its description. Send only the fields to change.",
+        {"source_id": _req(_SOURCE_ID)},
+        {
+            "name": _param("The new name."),
+            "description": _param("A note about what the source holds; empty clears it."),
+        },
+    ),
+    Action(
         "update_source_config",
         "PATCH",
         "/api/sources/<string:source_id>/config",
@@ -446,8 +457,10 @@ CATALOG: tuple[Action, ...] = (
         },
     ),
     Action("convert_source_to_wiki", "POST", "/api/sources/<string:source_id>/wiki/convert",
-           "Turn an ingested source into a wiki. Returns a task_id when it has files to convert.",
-           {"source_id": _req(_SOURCE_ID)}),
+           "Copy an ingested source into a new wiki source; the original stays as it is. "
+           "Returns a task_id and the copy's source_id when it has files to convert.",
+           {"source_id": _req(_SOURCE_ID)},
+           {"move_agents": _bool("Point your agents that use the original at the copy.")}),
     Action("enable_source_graph", "POST", "/api/sources/<string:source_id>/graphrag/enable",
            "Switch a source to graph retrieval and start building its knowledge graph.", {"source_id": _req(_SOURCE_ID)}),
     Action("get_source_graph", "GET", "/api/sources/<string:source_id>/graph",

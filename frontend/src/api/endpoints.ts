@@ -114,6 +114,7 @@ const endpoints = {
     WEBSITE_REMOVE: '/api/website/remove',
     REINGEST_SOURCE: '/api/sources/reingest',
     SOURCE_FROM_ATTACHMENTS: '/api/sources/from_attachments',
+    SOURCE: (id: string) => `/api/sources/${id}`,
     SOURCE_CONFIG: (id: string) => `/api/sources/${id}/config`,
     SOURCE_SEARCH: (id: string) => `/api/sources/${id}/search`,
     SOURCE_DEFAULTS: '/api/sources/defaults',

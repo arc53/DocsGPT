@@ -61,8 +61,10 @@ os.environ.setdefault("PARSE_CACHE_ENABLED", "false")
 # and every worker embeds with the same model whichever test imported it first.
 os.environ.setdefault("EMBEDDINGS_NAME", "huggingface_sentence-transformers/all-mpnet-base-v2")
 
+import atexit
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -71,6 +73,19 @@ import pytest
 from pytest_postgresql import factories
 from pytest_postgresql.janitor import DatabaseJanitor
 from sqlalchemy import create_engine
+
+
+# Settings and ``docsgpt/app.py``'s ``load_dotenv`` read ``.env`` from the
+# checkout, so a developer's (pgvector, GraphRAG, VAPID keys, a provider key)
+# would leak into every test, which CI, having none, never sees. Point both at
+# an empty file of this process's own, before anything imports ``docsgpt``
+# (this file imports it only inside fixtures). ``tests/integration`` puts the
+# developer's file back, since those tests run against the database it names.
+DEVELOPER_ENV_FILE = os.environ.get("DOCSGPT_ENV_FILE")
+_fd, _EMPTY_ENV_FILE = tempfile.mkstemp(prefix="docsgpt-tests-", suffix=".env")
+os.close(_fd)
+atexit.register(lambda: os.path.exists(_EMPTY_ENV_FILE) and os.remove(_EMPTY_ENV_FILE))
+os.environ["DOCSGPT_ENV_FILE"] = _EMPTY_ENV_FILE
 
 
 # ---------------------------------------------------------------------------
@@ -310,6 +325,24 @@ def postgresql(request, postgresql_proc, _shared_database):
             "Mark it `@pytest.mark.fresh_db` to give it a database of its own.",
             pytrace=False,
         )
+
+
+@pytest.fixture(scope="session")
+def _cluster_has_pgvector(postgresql_proc) -> bool:
+    """Whether the test cluster's Postgres has the pgvector extension to install (CI adds it)."""
+    with _connect(postgresql_proc, "postgres") as conn:
+        row = conn.execute("SELECT EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'vector')").fetchone()
+        return bool(row[0])
+
+
+@pytest.fixture()
+def requires_pgvector(_cluster_has_pgvector) -> None:
+    """Skip a test that needs pgvector before a database is cloned for it, when the cluster has none.
+
+    Use it as ``@pytest.mark.usefixtures("requires_pgvector")``, which runs it ahead of ``postgresql``.
+    """
+    if not _cluster_has_pgvector:
+        pytest.skip("pgvector extension unavailable on the test cluster")
 
 
 def _sqlalchemy_url(pg_conn_info) -> str:

@@ -301,6 +301,8 @@ class TestSeedText:
 
 
 @pytest.mark.integration
+@pytest.mark.fresh_db
+@pytest.mark.usefixtures("requires_pgvector")
 class TestExtractionLive:
     @pytest.fixture
     def store(self, monkeypatch, postgresql):
@@ -742,6 +744,50 @@ class TestExtractionTokenUsage:
 
 
 @pytest.mark.unit
+class TestExtractionFingerprint:
+    """What a chunk was extracted with: the resolved model, kept for the record."""
+
+    def test_records_the_resolved_model_not_the_unset_override(self, monkeypatch):
+        monkeypatch.setattr(extraction_module.settings, "EMBEDDINGS_NAME", "emb-a")
+
+        key = json.loads(extraction_module.extraction_fingerprint(SourceConfig(), "task-model"))
+
+        assert key == {"model": "task-model", "override": None, "embeddings": "emb-a"}
+
+    def test_matches_whatever_the_instance_resolved_to(self, monkeypatch):
+        # A changed task model must not rebuild every graph at its next sync.
+        monkeypatch.setattr(extraction_module.settings, "EMBEDDINGS_NAME", "emb-a")
+        stored = extraction_module.extraction_fingerprint(SourceConfig(), "model-a")
+
+        assert extraction_module.fingerprint_matches(stored, SourceConfig())
+
+    def test_a_changed_override_or_embeddings_model_does_not_match(self, monkeypatch):
+        monkeypatch.setattr(extraction_module.settings, "EMBEDDINGS_NAME", "emb-a")
+        stored = extraction_module.extraction_fingerprint(SourceConfig(), "model-a")
+        pinned = SourceConfig.model_validate({"graph": {"extraction_model": "other"}})
+
+        assert not extraction_module.fingerprint_matches(stored, pinned)
+        monkeypatch.setattr(extraction_module.settings, "EMBEDDINGS_NAME", "emb-b")
+        assert not extraction_module.fingerprint_matches(stored, SourceConfig())
+
+    def test_a_key_written_before_the_resolved_model_still_matches(self, monkeypatch):
+        # Its ``model`` was the override and it carried ``gleanings``: keeping
+        # such graphs is what lets this change ship without rebuilding them.
+        monkeypatch.setattr(extraction_module.settings, "EMBEDDINGS_NAME", "emb-a")
+        legacy = json.dumps({"model": None, "gleanings": 0, "embeddings": "emb-a"}, sort_keys=True)
+        legacy_pinned = json.dumps({"model": "pinned", "gleanings": 0, "embeddings": "emb-a"}, sort_keys=True)
+        pinned = SourceConfig.model_validate({"graph": {"extraction_model": "pinned"}})
+
+        assert extraction_module.fingerprint_matches(legacy, SourceConfig())
+        assert extraction_module.fingerprint_matches(legacy_pinned, pinned)
+        assert not extraction_module.fingerprint_matches(legacy, pinned)
+
+    @pytest.mark.parametrize("stored", [None, "", "not json", "[]"])
+    def test_an_unreadable_key_does_not_match(self, stored):
+        assert not extraction_module.fingerprint_matches(stored, SourceConfig())
+
+
+@pytest.mark.unit
 class TestModelResolution:
     def test_per_source_override_wins(self, monkeypatch):
         monkeypatch.setattr(
@@ -1144,6 +1190,8 @@ class TestFailedChunksAreRetried:
 
 
 @pytest.mark.integration
+@pytest.mark.fresh_db
+@pytest.mark.usefixtures("requires_pgvector")
 class TestSummaryNodeCount:
     """``nodes`` must describe the graph, not the number of upserts."""
 
@@ -1299,6 +1347,8 @@ class _ProgressGraphStore:
     """A graph store holding only the ``graph_ingest_progress`` checkpoint, in memory."""
 
     progress: dict = {}
+    hashes: dict = {}
+    resets: list = []
 
     def __init__(self, *args, **kwargs):
         pass
@@ -1306,12 +1356,28 @@ class _ProgressGraphStore:
     def pending_chunks(self, source_id, all_ids):
         return [c for c in all_ids if self.progress.get(c) not in ("done", "deleted")]
 
+    def checkpoint(self, source_id):
+        return [
+            {"chunk_id": c, "status": s, "content_hash": self.hashes.get(c), "extraction_key": None}
+            for c, s in self.progress.items()
+        ]
+
+    def reset_chunks(self, source_id, chunk_ids):
+        self.resets.append(list(chunk_ids))
+        for chunk_id in chunk_ids:
+            if self.progress.get(chunk_id) != "deleted":
+                self.progress.pop(chunk_id, None)
+                self.hashes.pop(chunk_id, None)
+        return {"nodes": 0, "edges": 0}
+
     def apply_chunk(self, source_id, chunk_id, entities, relationships, name_embeddings, **checkpoint):
         self.progress[chunk_id] = "done"
+        self.hashes[chunk_id] = checkpoint.get("content_hash")
         return len(entities), 0
 
     def mark_chunk(self, source_id, chunk_id, status, **checkpoint):
         self.progress[chunk_id] = status
+        self.hashes[chunk_id] = checkpoint.get("content_hash")
 
     def set_node_degrees(self, source_id):
         pass
@@ -1352,6 +1418,8 @@ class TestAPageChangeExtractsOnlyItsChunks:
         monkeypatch.setattr(settings, "GRAPHRAG_EXTRACTION_WORKERS", 1)
         monkeypatch.setattr("docsgpt.graphrag.store.GraphStore", _ProgressGraphStore)
         _ProgressGraphStore.progress = {}
+        _ProgressGraphStore.hashes = {}
+        _ProgressGraphStore.resets = []
 
     def _run(self, monkeypatch, chunks, cap, chunk_ids=None):
         llm = _EchoLLM()
@@ -1392,6 +1460,42 @@ class TestAPageChangeExtractsOnlyItsChunks:
 
         # One extracted chunk (c1) is left, so one more fits under the cap of two.
         assert calls == ["NEW c0"]
+
+    def test_an_edited_chunk_a_racing_build_marked_done_from_its_old_text_is_extracted_again(self, monkeypatch):
+        # The edit cleared c0's checkpoint, then a build that had read the old
+        # text wrote its entities and marked c0 done with the old text's hash.
+        # The edit's own run must not skip c0 as done.
+        _ProgressGraphStore.progress.update({"c0": "done", "c1": "done"})
+        _ProgressGraphStore.hashes.update(
+            {"c0": extraction_module.content_hash("old text"), "c1": extraction_module.content_hash("other")}
+        )
+        chunks = [_chunk("c0", "new text"), _chunk("c1", "other")]
+
+        calls, summary = self._run(monkeypatch, chunks, cap=10, chunk_ids=["c0"])
+
+        assert calls == ["new text"]
+        assert _ProgressGraphStore.resets == [["c0"]], "the old text's facts come out first"
+        assert _ProgressGraphStore.hashes["c0"] == extraction_module.content_hash("new text")
+        assert summary["chunks_processed"] == 1
+
+    def test_a_redelivered_page_change_skips_a_chunk_done_from_its_current_text(self, monkeypatch):
+        _ProgressGraphStore.progress["c0"] = "done"
+        _ProgressGraphStore.hashes["c0"] = extraction_module.content_hash("new text")
+
+        calls, _summary = self._run(monkeypatch, [_chunk("c0", "new text")], cap=10, chunk_ids=["c0"])
+
+        assert calls == []
+        assert _ProgressGraphStore.resets == []
+
+    def test_a_build_leaves_done_chunks_alone_whatever_their_hash(self, monkeypatch):
+        # Only a page change's own chunks are checked: a build skips every done chunk.
+        _ProgressGraphStore.progress["c0"] = "done"
+        _ProgressGraphStore.hashes["c0"] = extraction_module.content_hash("old text")
+
+        calls, _summary = self._run(monkeypatch, [_chunk("c0", "new text")], cap=10)
+
+        assert calls == []
+        assert _ProgressGraphStore.resets == []
 
     def test_a_redelivered_build_spends_only_what_is_left_of_the_cap(self, monkeypatch):
         # A build killed part-way is redelivered: the chunks it extracted count

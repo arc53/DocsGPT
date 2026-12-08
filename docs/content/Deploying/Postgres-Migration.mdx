@@ -135,7 +135,7 @@ One-shot, offline, app stopped. The copy runs from a source checkout:
 ### Before you run it
 
 - **Check out the release you are moving to** and install its
-  requirements plus `pymongo`, as below.
+  requirements with the `mongodb` extra (`pymongo`), as below.
 - **Prepare the Postgres schema.** Run `docsgpt migrate` (or
   `python scripts/db/init_postgres.py`) first. A real run also applies the
   migrations itself, the same way the app does on start (following
@@ -157,8 +157,7 @@ One-shot, offline, app stopped. The copy runs from a source checkout:
 ### Run the copy
 
 ```bash
-pip install -r docsgpt/requirements.txt
-pip install 'pymongo>=4.6'
+pip install -r docsgpt/requirements-mongodb.txt   # core plus pymongo (or: uv sync --extra mongodb)
 
 export POSTGRES_URI="postgresql://docsgpt:docsgpt@localhost:5432/docsgpt"
 export MONGO_URI="mongodb://user:pass@host:27017/docsgpt"
@@ -193,5 +192,5 @@ unless you still use it as a vector store.
   As superuser: `CREATE ROLE docsgpt LOGIN PASSWORD '...';`.
 - **SSL errors on a managed provider** — append `?sslmode=require` to
   `POSTGRES_URI`.
-- **`ModuleNotFoundError: pymongo`** — `pip install 'pymongo>=4.6'`
+- **`ModuleNotFoundError: pymongo`** — `pip install -r docsgpt/requirements-mongodb.txt`
   (only needed for the one-shot Mongo backfill).

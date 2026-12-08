@@ -27,10 +27,10 @@ def stores(monkeypatch):
 @pytest.mark.unit
 class TestWhichStoresStage:
     @pytest.mark.parametrize("store, staged", [
-        ("pgvector", True), ("PGVector", True), ("faiss", False), ("mongodb", False), ("qdrant", False),
+        ("pgvector", True), ("PGVector", True), ("faiss", False), ("mongodb", False), ("qdrant", True),
         ("milvus", False), ("elasticsearch", False), ("nope", False), ("", False), (None, False),
     ])
-    def test_only_stores_that_can_swap_in_one_step_stage(self, store, staged):
+    def test_only_stores_that_can_swap_a_staged_id_in_stage(self, store, staged):
         assert VectorCreator.supports_staged_rebuild(store) is staged
 
     def test_the_staging_id_is_derived_from_the_source(self):

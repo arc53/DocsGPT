@@ -28,7 +28,7 @@ from docsgpt.parser.remote.website_loader import (
     load_deadline_for,
     parse_website_config,
 )
-from docsgpt.security.safe_url import ResponseTooLargeError
+from docsgpt.security.safe_url import ResponseTooLargeError, UnresolvableHostError, UnsafeUserUrlError
 
 HTML = "text/html; charset=utf-8"
 XML = "application/xml"
@@ -83,6 +83,9 @@ class FakeWeb:
         if url not in self.sites:
             response.status_code = 404
             return b"", response
+        if isinstance(self.sites[url], BaseException):
+            # A fetch that raises: a timeout, a name that does not resolve.
+            raise self.sites[url]
         content_type, body = self.sites[url]
         if isinstance(content_type, int):
             # A redirect: (status, Location).
@@ -380,6 +383,24 @@ class TestDiscoverSitemaps:
         web({"https://example.com/sitemap.xml": page("Not found")})
 
         assert discover_sitemaps("https://example.com/") == []
+
+    def test_a_site_with_no_sitemap_reports_no_failed_fetch(self, web):
+        web({"https://example.com/robots.txt": ("text/plain", "User-agent: *\n")})
+        failed = []
+
+        assert discover_sitemaps("https://example.com/", failed=failed) == []
+        assert failed == []
+
+    def test_a_fetch_that_failed_is_reported_apart_from_a_missing_sitemap(self, web):
+        web({
+            "https://example.com/robots.txt": ("text/plain", "User-agent: *\n"),
+            "https://example.com/sitemap.xml": requests.Timeout("read timed out"),
+            "https://example.com/sitemap_index.xml": (503, ""),
+        })
+        failed = []
+
+        assert discover_sitemaps("https://example.com/", failed=failed) == []
+        assert failed == ["https://example.com/sitemap.xml", "https://example.com/sitemap_index.xml"]
 
 
 class TestWebsiteLoaderPages:
@@ -1445,6 +1466,30 @@ class TestBoundedFetching:
             {"url": "https://y.io/", "found_with": None, "pages": 0, "limit_reached": True},
         ]
 
+    def test_what_the_load_deadline_left_out_is_kept_by_a_sync(self, web):
+        # Out of time is not gone: the late page entries are failed, the site unlisted.
+        sites = {f"https://x.io/{name}": page(name) for name in "abcd"}
+        _, stack = self._slow_web(web, sites, 10)
+        loader = WebsiteLoader()
+        with stack, patch.object(website_loader, "load_deadline_for", return_value=15):
+            loader.load_data({"entries": [
+                {"url": f"https://x.io/{name}", "mode": "page"} for name in "abcd"
+            ] + [{"url": "https://y.io/", "mode": "site"}]})
+
+        assert list(loader.fetch_failed) == ["https://x.io/c", "https://x.io/d"]
+        assert len(loader.incomplete_scopes) == 1 and loader.incomplete_scopes[0]("https://y.io/guide")
+
+    def test_a_crawl_cut_off_at_the_load_deadline_vouches_for_no_unreached_page(self, web):
+        links = [f"/p{i}" for i in range(5)]
+        sites = {"https://x.io/": page("Home", links=links)}
+        sites.update({f"https://x.io{link}": page(link) for link in links})
+        _, stack = self._slow_web(web, sites, 10)
+        loader = WebsiteLoader()
+        with stack, patch.object(website_loader, "load_deadline_for", return_value=25):
+            loader.load_data({"entries": [{"url": "https://x.io/", "mode": "site", "discovery": "links"}]})
+
+        assert len(loader.incomplete_scopes) == 1 and loader.incomplete_scopes[0]("https://x.io/p4")
+
     def test_the_load_deadline_grows_with_the_page_cap(self):
         assert load_deadline_for(1) < load_deadline_for(100) < load_deadline_for(1000)
         # A default source (100 pages) is cut off well before a tarpit's hours.
@@ -1633,3 +1678,293 @@ class TestDiscoveryGuard:
         # The pinned fetch refuses a private address itself: no DNS, no request.
         assert discover_sitemaps("http://127.0.0.1/") == []
         assert discover_sitemaps("http://169.254.169.254/") == []
+
+
+class TestFetchFailuresAreReported:
+    """A sync keeps what a failed fetch would otherwise drop; a 404 or 410 says the page is gone."""
+
+    UNAVAILABLE = (503, "")
+
+    def test_a_page_entry_that_fails_is_reported_and_one_that_is_gone_is_not(self, web):
+        web({"https://x.io/ok": page("Ok"), "https://x.io/down": self.UNAVAILABLE})
+        loader = WebsiteLoader()
+
+        docs = loader.load_data({"entries": [
+            {"url": "https://x.io/ok", "mode": "page"},
+            {"url": "https://x.io/down", "mode": "page"},
+            {"url": "https://x.io/gone", "mode": "page"},
+        ]})
+
+        assert sources(docs) == ["https://x.io/ok"]
+        assert list(loader.fetch_failed) == ["https://x.io/down"]
+        assert "503" in loader.fetch_failed["https://x.io/down"]
+        assert loader.incomplete_scopes == []
+
+    def test_a_sitemap_page_that_fails_is_reported(self, web):
+        web({
+            "https://x.io/sitemap.xml": urlset("https://x.io/a", "https://x.io/down", "https://x.io/gone"),
+            "https://x.io/a": page("A"),
+            "https://x.io/down": self.UNAVAILABLE,
+        })
+        loader = WebsiteLoader()
+
+        docs = loader.load_data({"entries": [{"url": "https://x.io/sitemap.xml", "mode": "site"}]})
+
+        assert sources(docs) == ["https://x.io/a"]
+        assert list(loader.fetch_failed) == ["https://x.io/down"]
+        # The sitemap was read whole: a page it no longer lists is gone.
+        assert loader.incomplete_scopes == []
+
+    def test_a_sitemap_that_could_not_be_read_whole_vouches_for_no_unlisted_page(self, web):
+        web({
+            "https://x.io/sitemap.xml": index("https://x.io/sitemap-1.xml", "https://x.io/sitemap-2.xml"),
+            "https://x.io/sitemap-1.xml": urlset("https://x.io/a"),
+            "https://x.io/sitemap-2.xml": self.UNAVAILABLE,
+            "https://x.io/a": page("A"),
+        })
+        loader = WebsiteLoader()
+
+        docs = loader.load_data({"entries": [{"url": "https://x.io/sitemap.xml", "mode": "site"}]})
+
+        assert sources(docs) == ["https://x.io/a"]
+        assert len(loader.incomplete_scopes) == 1 and loader.incomplete_scopes[0]("https://x.io/b")
+
+    def test_a_crawled_page_that_fails_is_reported(self, web):
+        web({
+            "https://x.io/": page("Home", links=["/a", "/down"]),
+            "https://x.io/a": page("A"),
+            "https://x.io/down": self.UNAVAILABLE,
+        })
+        loader = WebsiteLoader()
+
+        docs = loader.load_data({"entries": [{"url": "https://x.io/", "mode": "site", "discovery": "links"}]})
+
+        assert sources(docs) == ["https://x.io/", "https://x.io/a"]
+        assert list(loader.fetch_failed) == ["https://x.io/down"]
+        # The links of the page that failed were never followed.
+        assert len(loader.incomplete_scopes) == 1 and loader.incomplete_scopes[0]("https://x.io/down/deeper")
+
+    @pytest.mark.parametrize("refusal", [(401, ""), (403, ""), UnsafeUserUrlError("blocked address 10.0.0.5")])
+    def test_a_crawled_link_that_is_refused_does_not_hold_back_the_rest_of_the_site(self, web, refusal):
+        # A refusal says what is there; it is no reason to keep every page the crawl no longer reaches.
+        web({
+            "https://x.io/": page("Home", links=["/a", "/private"]),
+            "https://x.io/a": page("A"),
+            "https://x.io/private": refusal,
+        })
+        loader = WebsiteLoader()
+
+        docs = loader.load_data({"entries": [{"url": "https://x.io/", "mode": "site", "discovery": "links"}]})
+
+        assert sources(docs) == ["https://x.io/", "https://x.io/a"]
+        # The refused page itself is still kept.
+        assert list(loader.fetch_failed) == ["https://x.io/private"]
+        assert loader.incomplete_scopes == []
+
+    @pytest.mark.parametrize("failure", [(429, ""), requests.Timeout("read timed out")])
+    def test_a_crawled_link_that_may_answer_next_time_still_holds_back_the_site(self, web, failure):
+        web({
+            "https://x.io/": page("Home", links=["/a", "/busy"]),
+            "https://x.io/a": page("A"),
+            "https://x.io/busy": failure,
+        })
+        loader = WebsiteLoader()
+
+        loader.load_data({"entries": [{"url": "https://x.io/", "mode": "site", "discovery": "links"}]})
+
+        assert list(loader.fetch_failed) == ["https://x.io/busy"]
+        assert len(loader.incomplete_scopes) == 1 and loader.incomplete_scopes[0]("https://x.io/busy/deeper")
+
+    def test_a_crawl_with_no_failure_vouches_for_what_it_did_not_reach(self, web):
+        web({"https://x.io/": page("Home", links=["/a", "/gone"]), "https://x.io/a": page("A")})
+        loader = WebsiteLoader()
+
+        loader.load_data({"entries": [{"url": "https://x.io/", "mode": "site", "discovery": "links"}]})
+
+        assert loader.fetch_failed == {} and loader.incomplete_scopes == []
+
+    def test_a_site_whose_start_page_fails_vouches_for_none_of_its_pages(self, web):
+        # Nothing of the site was read, so nothing of it can be said to be gone.
+        web({"https://x.io/": self.UNAVAILABLE, "https://y.io/": page("Other")})
+        loader = WebsiteLoader()
+
+        docs = loader.load_data({"entries": [
+            {"url": "https://x.io/", "mode": "site", "discovery": "links"},
+            {"url": "https://y.io/", "mode": "page"},
+        ]})
+
+        assert sources(docs) == ["https://y.io/"]
+        assert len(loader.incomplete_scopes) == 1
+        assert loader.incomplete_scopes[0]("https://x.io/guide/setup")
+        assert not loader.incomplete_scopes[0]("https://y.io/")
+
+    def test_a_child_sitemap_whose_host_does_not_resolve_vouches_for_no_unlisted_page(self, web):
+        web({
+            "https://x.io/sitemap.xml": index("https://x.io/sitemap-1.xml", "https://cdn.x.io/sitemap-2.xml"),
+            "https://x.io/sitemap-1.xml": urlset("https://x.io/a"),
+            "https://cdn.x.io/sitemap-2.xml": UnresolvableHostError("could not resolve hostname 'cdn.x.io'"),
+            "https://x.io/a": page("A"),
+        })
+        loader = WebsiteLoader()
+
+        docs = loader.load_data({"entries": [{"url": "https://x.io/sitemap.xml", "mode": "site"}]})
+
+        assert sources(docs) == ["https://x.io/a"]
+        assert len(loader.incomplete_scopes) == 1 and loader.incomplete_scopes[0]("https://x.io/b")
+
+    def test_a_child_sitemap_refused_as_unsafe_is_not_a_failed_listing(self, web):
+        # The address is refused by policy, not unreachable for now: what it would list is not on the site.
+        web({
+            "https://x.io/sitemap.xml": index("https://x.io/sitemap-1.xml", "https://x.io/internal.xml"),
+            "https://x.io/sitemap-1.xml": urlset("https://x.io/a"),
+            "https://x.io/internal.xml": UnsafeUserUrlError("hostname 'x.io' resolves to blocked address 10.0.0.5"),
+            "https://x.io/a": page("A"),
+        })
+        loader = WebsiteLoader()
+
+        loader.load_data({"entries": [{"url": "https://x.io/sitemap.xml", "mode": "site"}]})
+
+        assert loader.incomplete_scopes == []
+
+    def test_a_sitemap_cut_off_part_way_vouches_for_no_unlisted_page(self, web):
+        body = (
+            '<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+            "<url><loc>https://x.io/a</loc></url><url><loc>https://x.io/b"
+        )
+        web({"https://x.io/sitemap.xml": (XML, body), "https://x.io/a": page("A")})
+        loader = WebsiteLoader()
+
+        docs = loader.load_data({"entries": [{"url": "https://x.io/sitemap.xml", "mode": "site"}]})
+
+        assert sources(docs) == ["https://x.io/a"]
+        assert len(loader.incomplete_scopes) == 1
+
+    def test_a_sitemap_whose_fetch_budget_ran_out_vouches_for_no_unfetched_page(self, web):
+        web({
+            "https://x.io/sitemap.xml": urlset("https://x.io/a", "https://x.io/b", "https://x.io/c"),
+            **{f"https://x.io/{name}": page(name) for name in "abc"},
+        })
+        loader = WebsiteLoader()
+        # The sitemap, a and b.
+        with patch.object(website_loader, "fetch_budget_for", return_value=3):
+            docs = loader.load_data({"entries": [{"url": "https://x.io/sitemap.xml", "mode": "site"}]})
+
+        assert sources(docs) == ["https://x.io/a", "https://x.io/b"]
+        assert len(loader.incomplete_scopes) == 1 and loader.incomplete_scopes[0]("https://x.io/c")
+
+    def test_a_crawl_whose_fetch_budget_ran_out_vouches_for_no_unreached_page(self, web):
+        web({
+            "https://x.io/": page("Home", links=["/a", "/b"]),
+            **{f"https://x.io/{name}": page(name) for name in "ab"},
+        })
+        loader = WebsiteLoader()
+        with patch.object(website_loader, "fetch_budget_for", return_value=2):
+            docs = loader.load_data({"entries": [{"url": "https://x.io/", "mode": "site", "discovery": "links"}]})
+
+        assert sources(docs) == ["https://x.io/", "https://x.io/a"]
+        assert loader.fetch_failed == {}
+        assert len(loader.incomplete_scopes) == 1 and loader.incomplete_scopes[0]("https://x.io/b")
+
+    def test_a_page_entry_left_without_fetch_budget_is_reported(self, web):
+        web({f"https://x.io/{name}": page(name) for name in "abc"})
+        loader = WebsiteLoader()
+        with patch.object(website_loader, "fetch_budget_for", return_value=2):
+            docs = loader.load_data({"entries": [{"url": f"https://x.io/{name}", "mode": "page"} for name in "abc"]})
+
+        assert sources(docs) == ["https://x.io/a", "https://x.io/b"]
+        assert list(loader.fetch_failed) == ["https://x.io/c"]
+
+    def test_a_site_reached_with_the_fetch_budget_spent_vouches_for_none_of_its_pages(self, web):
+        web({"https://x.io/a": page("A"), "https://y.io/": page("Y")})
+        loader = WebsiteLoader()
+        with patch.object(website_loader, "fetch_budget_for", return_value=1):
+            docs = loader.load_data({"entries": [
+                {"url": "https://x.io/a", "mode": "page"},
+                {"url": "https://y.io/", "mode": "site", "discovery": "links"},
+            ]})
+
+        assert sources(docs) == ["https://x.io/a"]
+        assert len(loader.incomplete_scopes) == 1
+        assert loader.incomplete_scopes[0]("https://y.io/guide") and not loader.incomplete_scopes[0]("https://x.io/b")
+
+    def test_pages_past_the_page_cap_are_not_kept(self, web):
+        # A lowered cap must still remove the pages past it: no failure, no incomplete site.
+        web({
+            **{f"https://x.io/{i}": page(f"P{i}") for i in range(3)},
+            "https://y.io/sitemap.xml": urlset(*[f"https://y.io/{i}" for i in range(3)]),
+            **{f"https://y.io/{i}": page(f"Y{i}") for i in range(3)},
+            "https://z.io/": page("Home", links=["/a", "/b"]),
+            **{f"https://z.io/{name}": page(name) for name in "ab"},
+        })
+        with patch("docsgpt.parser.remote.website_loader.settings") as fake_settings:
+            fake_settings.WEB_MAX_PAGES = 2
+            fake_settings.WEB_DEFAULT_PAGES = 2
+            pages = WebsiteLoader()
+            pages.load_data({"entries": [{"url": f"https://x.io/{i}", "mode": "page"} for i in range(3)]})
+            sitemap = WebsiteLoader()
+            sitemap.load_data({"entries": [{"url": "https://y.io/sitemap.xml", "mode": "site"}]})
+            crawl = WebsiteLoader()
+            crawl.load_data({"entries": [{"url": "https://z.io/", "mode": "site", "discovery": "links"}]})
+
+        for loader in (pages, sitemap, crawl):
+            assert loader.report["limit_reached"]
+            assert (loader.fetch_failed, loader.incomplete_scopes) == ({}, [])
+
+    def test_a_crawl_after_a_failed_sitemap_still_vouches_for_no_unreached_page(self, web):
+        # The crawl finds the linked pages; a page only the sitemap lists may still be there.
+        web({
+            "https://x.io/sitemap.xml": self.UNAVAILABLE,
+            "https://x.io/": page("Home", links=["/a"]),
+            "https://x.io/a": page("A"),
+        })
+        loader = WebsiteLoader()
+
+        docs = loader.load_data({"entries": [{
+            "url": "https://x.io/", "mode": "site", "discovery": "auto", "sitemap_url": "https://x.io/sitemap.xml",
+        }]})
+
+        assert sources(docs) == ["https://x.io/", "https://x.io/a"]
+        assert len(loader.incomplete_scopes) == 1 and loader.incomplete_scopes[0]("https://x.io/only-listed")
+
+    def test_a_sitemap_discovery_that_timed_out_vouches_for_no_unlisted_page(self, web):
+        # robots.txt (which would name the sitemaps) timed out; the well-known one lists only /a.
+        web({
+            "https://x.io/robots.txt": requests.Timeout("read timed out"),
+            "https://x.io/sitemap.xml": urlset("https://x.io/a"),
+            "https://x.io/a": page("A"),
+        })
+        loader = WebsiteLoader()
+
+        docs = loader.load_data({"entries": [{"url": "https://x.io/", "mode": "site", "discovery": "sitemap"}]})
+
+        assert sources(docs) == ["https://x.io/a"]
+        assert len(loader.incomplete_scopes) == 1 and loader.incomplete_scopes[0]("https://x.io/b")
+
+    def test_a_site_that_loads_nothing_and_reports_no_failure_vouches_for_none_of_its_pages(self, web):
+        # No sitemap found and no crawl: nothing says the indexed pages are gone.
+        web({"https://x.io/robots.txt": ("text/plain", "User-agent: *\n")})
+        loader = WebsiteLoader()
+
+        docs = loader.load_data({"entries": [{"url": "https://x.io/", "mode": "site", "discovery": "sitemap"}]})
+
+        assert docs == [] and loader.fetch_failed == {}
+        assert len(loader.incomplete_scopes) == 1 and loader.incomplete_scopes[0]("https://x.io/a")
+
+    def test_pages_that_answered_404_or_410_are_reported_gone(self, web):
+        web({
+            "https://x.io/sitemap.xml": urlset("https://x.io/a", "https://x.io/down", "https://x.io/gone"),
+            "https://x.io/a": page("A", links=["/removed"]),
+            "https://x.io/down": self.UNAVAILABLE,
+            "https://x.io/old": (410, ""),
+            "https://y.io/": page("Y", links=["/missing"]),
+        })
+        loader = WebsiteLoader()
+
+        loader.load_data({"entries": [
+            {"url": "https://x.io/sitemap.xml", "mode": "site"},
+            {"url": "https://x.io/old", "mode": "page"},
+            {"url": "https://y.io/", "mode": "site", "discovery": "links"},
+        ]})
+
+        assert loader.gone == {"https://x.io/gone", "https://x.io/old", "https://y.io/missing"}
+        assert list(loader.fetch_failed) == ["https://x.io/down"]

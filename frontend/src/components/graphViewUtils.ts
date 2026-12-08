@@ -68,6 +68,8 @@ export interface GraphTypeFacet {
 export interface GraphStats {
   nodes: number;
   edges: number;
+  /** Chunks the graph does not cover: past the extraction cap, failed, or still to come. */
+  not_extracted?: number;
 }
 
 export interface ForceGraphData {

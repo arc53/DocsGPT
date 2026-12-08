@@ -693,3 +693,17 @@ class TestRelevanceCostCeiling:
         assert response.status_code == status
         if status == 400:
             assert "decision model (limit 30)" in response.json["message"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("store, warned", [("pgvector", False), ("milvus", False), ("faiss", True)])
+def test_threshold_warning_follows_the_store_score_kind(monkeypatch, store, warned):
+    """The store is looked up through ``VectorCreator``, not the raw registry entry (a dotted path)."""
+    from types import SimpleNamespace
+
+    from docsgpt.api.user.sources import routes
+
+    monkeypatch.setattr(routes.settings, "VECTOR_STORE", store)
+    config = SimpleNamespace(retrieval=SimpleNamespace(score_threshold=0.5, retriever="classic"))
+    warnings = routes._unsupported_retrieval_warnings(config)
+    assert bool(warnings) is warned

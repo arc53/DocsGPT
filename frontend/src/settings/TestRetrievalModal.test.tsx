@@ -69,6 +69,14 @@ describe('ScoreBadge', () => {
     expect(html).toContain('0.017');
   });
 
+  it("labels a store's own scale (Elasticsearch, MongoDB) as a plain score", () => {
+    const html = render(chunk({ score: 7.25, score_kind: 'native' }));
+    expect(html).toContain('score');
+    expect(html).toContain('7.250');
+    expect(html).not.toContain('similarity');
+    expect(html).not.toContain('RRF');
+  });
+
   it('says "no score" rather than inventing one', () => {
     const html = render(chunk({ score: null, score_kind: null }));
     expect(html).toContain('no score');

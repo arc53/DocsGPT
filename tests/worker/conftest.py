@@ -171,6 +171,11 @@ def remote_pipeline(monkeypatch) -> SimpleNamespace:
     monkeypatch.setattr(worker, "embed_and_store_documents", lambda *a, **k: None)
     monkeypatch.setattr(worker, "assert_index_complete", lambda *a, **k: None)
     monkeypatch.setattr(worker, "upload_index", _upload)
+    # A sync that changes nothing still counts the chunks when the source has no totals.
+    monkeypatch.setattr(
+        "docsgpt.vectorstore.vector_creator.VectorCreator.create_vectorstore",
+        lambda *a, **k: MagicMock(name="store", get_chunks=MagicMock(return_value=[])),
+    )
     return pipeline
 
 
