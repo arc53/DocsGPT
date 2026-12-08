@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import pytest
 from flask import Flask
+from sqlalchemy import text as sa_text
 
 
 @pytest.fixture
@@ -1497,16 +1498,20 @@ class TestWikiDeletedPages:
         pages.delete_by_path(sid, "/b.md", edit=edit)
         pages.delete_by_path(sid, "/c.md", edit=edit)
         pages.delete_by_path(sid, "/a.md", edit=edit)
+        # One transaction stamps every revision with the same time: make /b.md's deletion the older one.
+        assert pg_conn.execute(sa_text(
+            "UPDATE wiki_page_revisions SET created_at = created_at - interval '1 hour' "
+            "WHERE source_id = CAST(:sid AS uuid) AND path = '/b.md' AND action = 'delete'"
+        ), {"sid": str(sid)}).rowcount == 1
         response, _ = _call(app, pg_conn, owner, f"/api/sources/{sid}/wiki/revisions?path=/a.md")
         pages.restore(sid, response.json["revisions"][0]["id"], edit)
 
         response, _ = _call(app, pg_conn, owner, f"/api/sources/{sid}/wiki/deleted")
         assert response.status_code == 200
         deleted = response.json["pages"]
-        assert {(p["path"], p["title"], p["action"]) for p in deleted} == {
-            ("/b.md", "B", "delete"), ("/c.md", "C", "delete"),
-        }
-        assert deleted[0]["created_at"] >= deleted[1]["created_at"]
+        assert [(p["path"], p["title"], p["action"]) for p in deleted] == [
+            ("/c.md", "C", "delete"), ("/b.md", "B", "delete"),
+        ]
         assert deleted[0]["actor_name"] == "owner@example.com"
         assert "content" not in deleted[0]
 
@@ -1521,17 +1526,13 @@ class TestWikiDeletedPages:
             pages.upsert(sid, f"/p{n}.md", str(n), edit=edit)
             pages.delete_by_path(sid, f"/p{n}.md", edit=edit)
 
-        seen = []
-        offset = 0
-        while True:
+        seen, has_more = [], []
+        for offset in (0, 2, 4):
             response, _ = _call(app, pg_conn, owner, f"/api/sources/{sid}/wiki/deleted?limit=2&offset={offset}")
             assert response.status_code == 200
-            batch = response.json["pages"]
-            assert len(batch) <= 2
-            seen += [p["path"] for p in batch]
-            if not response.json["has_more"]:
-                break
-            offset += len(batch)
+            seen += [p["path"] for p in response.json["pages"]]
+            has_more.append(response.json["has_more"])
+        assert has_more == [True, True, False]
         assert sorted(seen) == [f"/p{n}.md" for n in range(5)]
         assert len(seen) == 5
 
