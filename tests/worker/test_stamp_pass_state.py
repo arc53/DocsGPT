@@ -497,3 +497,23 @@ class TestRowsOnlyRepair:
 
         assert [entry["source_id"] for entry in report["sources"]] == [marked]
         assert report["repaired"] == 1
+
+    def test_a_repair_whose_visit_failed_goes_behind_one_never_visited(self, pg_conn):
+        """A source whose repair keeps failing can't hold the newer ones out of each tick's few visits."""
+        from sqlalchemy import text
+
+        repo = SourcesRepository(pg_conn)
+        old = _upload_source(pg_conn)
+        new = _upload_source(pg_conn)
+        pg_conn.execute(
+            text("UPDATE sources SET created_at = now() - interval '1 day' WHERE id = CAST(:sid AS uuid)"), {"sid": old},
+        )
+        for source_id in (old, new):
+            repo.request_documents_repair(source_id)
+        # What a visit that failed writes: the repair stays pending, with the visit's time.
+        repo.set_metadata_key(
+            old, "alice", "documents_stamped",
+            {"version": STAMP_VERSION, "done": False, "at": "2026-12-08T00:00:00+00:00", "repair": True},
+        )
+
+        assert repo.list_documents_repairs(1, STAMP_VERSION, 3) == [new]
