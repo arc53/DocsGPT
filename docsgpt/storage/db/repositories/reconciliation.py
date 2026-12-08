@@ -14,11 +14,11 @@ from docsgpt.storage.db.base_repository import looks_like_uuid, row_to_dict
 # worker died and nothing ran it again); or pending, its lease released, after
 # its last run (:runs); or claimed and never sent (still unsent :age minutes
 # after the claim). A row sent and not yet started, or waiting out a retry, is
-# not: its message is still in the queue, however long the queue.
+# not: its message is still in the queue, however long the queue. Never NULL.
 WIKI_CHAIN_OVER = """(
     {d}.status = 'failed'
     OR ({d}.status = 'pending' AND (
-        {d}.lease_expires_at < now() - make_interval(mins => :age)
+        COALESCE({d}.lease_expires_at < now() - make_interval(mins => :age), false)
         OR ({d}.lease_expires_at IS NULL AND {d}.attempt_count >= :runs)
         OR ({d}.lease_expires_at IS NULL AND {d}.attempt_count = 0 AND {d}.task_id = :unsent
             AND {d}.created_at < now() - make_interval(mins => :age))
@@ -275,36 +275,63 @@ class ReconciliationRepository:
         return [row_to_dict(r) for r in result.fetchall()]
 
     def find_stale_pending_wiki_pages(
-        self, *, age_minutes: int = 15, limit: int = 200,
+        self, *, age_minutes: int, runs: int, generations: int, limit: int,
     ) -> list[dict]:
-        """Wiki pages left ``pending`` since their last write ``age_minutes`` ago, oldest first, with their owner.
+        """Wiki pages left ``pending`` ``age_minutes`` after their last write whose re-embed chains are all over.
 
         A write or a rename marks a page pending and queues its re-embed,
-        which marks it ``embedded`` or ``failed``: one still pending this long
-        had its task never queued (the send failed) or lost. ``wiki_pages``
-        has no index on ``embed_status``: this reads the whole table, so the
-        reconciler runs it every few minutes, not every tick.
+        which marks it ``embedded`` or ``failed``. The page's chains are its
+        re-embed key and the keys the reconciler sent it again under
+        (``wiki_reembed_requeue_key``, built here in SQL); a page is read only
+        when none of them may still run (:data:`WIKI_CHAIN_OVER`) or done,
+        so a page whose re-embed waits in a long queue holds no place. One
+        with no row at all was never started: never sent, or still queued by
+        a sender that claims nothing. ``wiki_pages`` has no index on
+        ``embed_status``: this reads the whole table, so the reconciler runs
+        it every few minutes, not every tick.
 
         Args:
-            age_minutes: How long since the page's last write.
+            age_minutes: How long since the page's last write, and how long a
+                lapsed lease or an unsent claim waits before its chain is over.
+            runs: How many runs a chain has (the task's first run and its retries).
+            generations: How many times a page is sent again at most.
             limit: At most this many pages.
 
         Returns:
-            ``{id, source_id, path, version, content_hash, user_id}`` rows.
+            ``{id, source_id, path, version, content_hash, user_id, top_generation, top_unsent}`` rows, oldest
+            write first: ``top_generation`` is the last chain's (``None`` without any), ``top_unsent`` whether
+            that chain's claim was never sent.
         """
+        from docsgpt.storage.db.repositories.idempotency import UNSENT_TASK_ID
+
         result = self._conn.execute(
             text(
-                """
-                SELECT p.id, p.source_id, p.path, p.version, p.content_hash, s.user_id
+                f"""
+                SELECT p.id, p.source_id, p.path, p.version, p.content_hash, s.user_id,
+                       c.top_generation, c.top_unsent
                 FROM wiki_pages p
                 JOIN sources s ON s.id = p.source_id
+                LEFT JOIN LATERAL (
+                    SELECT max(g.n) AS top_generation,
+                           bool_or(NOT {WIKI_CHAIN_OVER.format(d="d")}) AS any_live,
+                           (array_agg(d.status = 'pending' AND d.task_id = :unsent AND d.attempt_count = 0
+                                      AND d.lease_expires_at IS NULL ORDER BY g.n DESC))[1] AS top_unsent
+                    FROM generate_series(0, :generations) AS g(n)
+                    -- wiki_reembed_requeue_key
+                    JOIN task_dedup d ON d.idempotency_key = 'reembed-wiki:' || p.id || ':' || p.version || ':'
+                        || p.path || CASE WHEN g.n = 0 THEN '' ELSE ':requeue:' || g.n END
+                ) c ON true
                 WHERE p.embed_status = 'pending'
                   AND p.updated_at < now() - make_interval(mins => :age)
+                  AND NOT COALESCE(c.any_live, false)
                 ORDER BY p.updated_at ASC
                 LIMIT :limit
                 """
             ),
-            {"age": int(age_minutes), "limit": int(limit)},
+            {
+                "age": int(age_minutes), "runs": int(runs), "generations": int(generations),
+                "unsent": UNSENT_TASK_ID, "limit": int(limit),
+            },
         )
         return [row_to_dict(r) for r in result.fetchall()]
 

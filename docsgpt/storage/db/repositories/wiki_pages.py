@@ -120,6 +120,24 @@ def wiki_reembed_key(page: dict) -> str:
     return f"reembed-wiki:{page['id']}:{page['version']}:{page['path']}"
 
 
+def wiki_reembed_requeue_key(page: dict, generation: int) -> str:
+    """The key of a page's re-embed sent again by the reconciler: its own chain, never the budget of the one before.
+
+    Generation 0 is :func:`wiki_reembed_key`; generation ``n`` adds
+    ``:requeue:{n}``. The reconciler's page sweep builds the same keys in SQL
+    (``ReconciliationRepository.find_stale_pending_wiki_pages``).
+
+    Args:
+        page: The page row.
+        generation: How many times the reconciler sent it again.
+
+    Returns:
+        The key.
+    """
+    key = wiki_reembed_key(page)
+    return key if generation == 0 else f"{key}:requeue:{generation}"
+
+
 def wiki_purge_key(source_id: str, path: str) -> str:
     """A key unique to one purge dispatch of ``path``, so a purge never hits the dedup cache.
 
