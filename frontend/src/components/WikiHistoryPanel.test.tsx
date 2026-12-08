@@ -450,6 +450,76 @@ describe('WikiHistoryPanel', () => {
     }
   });
 
+  it('drops a next page refused after the panel closed, and reopens on the list with nothing selected', async () => {
+    let reach!: () => void;
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(cb: IntersectionObserverCallback) {
+          reach = () =>
+            cb(
+              [{ isIntersecting: true } as IntersectionObserverEntry],
+              this as unknown as IntersectionObserver,
+            );
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    let refuse!: () => void;
+    const refused = new Promise<void>((resolve) => (refuse = resolve));
+    let nextPages = 0;
+    service.getDeletedWikiPages.mockImplementation(
+      async (_doc: string, page: { after?: string }) => {
+        if (!page.after) {
+          return respond(200, { pages: tombstones(0, 50), has_more: true });
+        }
+        nextPages += 1;
+        // The first next page is refused only once the panel has closed.
+        if (nextPages === 1) await refused;
+        return respond(409, { success: false });
+      },
+    );
+    service.getWikiRevision.mockImplementation(async (_doc, id: string) =>
+      respond(200, { revision: { id, content: 'Last words' } }),
+    );
+    const deleted = { mode: 'deleted', page: null, content: '' } as const;
+    try {
+      await render(deleted);
+      await act(async () => reach());
+      await click(rows()[3]);
+      expect(document.body.textContent).toContain('history.lastText');
+
+      await render({ ...deleted, open: false });
+      await act(async () => {
+        refuse();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      await render(deleted);
+
+      expect(document.body.textContent).not.toContain('history.lastText');
+      expect(rows()).toHaveLength(50);
+      expect(
+        rows().some((row) => row.getAttribute('aria-current') === 'true'),
+      ).toBe(false);
+      expect(deletedNotice('history.deletedListChangedNotice')).toBeUndefined();
+
+      // A next page refused now reads the list again, as the first one would.
+      await act(async () => reach());
+      expect(service.getDeletedWikiPages.mock.calls.map((c) => c[1])).toEqual([
+        { limit: 50 },
+        { limit: 50, after: 't49' },
+        { limit: 50 },
+        { limit: 50, after: 't49' },
+        { limit: 50 },
+      ]);
+      expect(deletedNotice('history.deletedListChangedNotice')).toBeDefined();
+      expect(document.body.textContent).not.toContain('pagination.olderFailed');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('lists deleted pages and restores one only while it is still deleted', async () => {
     service.getDeletedWikiPages.mockResolvedValue(
       respond(200, {

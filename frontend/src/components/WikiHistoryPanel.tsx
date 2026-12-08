@@ -176,7 +176,8 @@ export default function WikiHistoryPanel({
   });
   const [listAttempt, setListAttempt] = useState(0);
   const [more, setMore] = useState<MoreDeleted>(NO_MORE);
-  // Bumped by each first load, so an older page that lands after a reopen is dropped.
+  // Bumped by each first load and each close, so an older page that lands
+  // after a close or a reopen is dropped.
   const listGeneration = useRef(0);
   const [selected, setSelected] = useState<WikiRevisionNode | null>(null);
   const [lastViewed, setLastViewed] = useState<string | null>(null);
@@ -208,8 +209,13 @@ export default function WikiHistoryPanel({
 
   useEffect(() => {
     // Reset as it opens, not as it closes, so the panel keeps its content
-    // while it slides out.
-    if (!open) return;
+    // while it slides out. Closing ends the list's generation, so a next page
+    // that lands while it is closed is dropped and cannot carry its selection
+    // or notice into the next open.
+    if (!open) {
+      listGeneration.current += 1;
+      return;
+    }
     if (!keepSelection.current) {
       setSelected(null);
       setLastViewed(null);
