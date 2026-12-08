@@ -579,3 +579,20 @@ def screened_values(doc: Dict[str, Any]) -> Iterable[Tuple[str, str]]:
         value = _prompt_path(doc) if key == "path" else _clean(doc.get(key))
         if value:
             yield key, value
+
+
+#: The ``kind`` of a retrieved entry that lists files rather than quotes a passage (the hybrid
+#: retriever's answer to a list question, ``docsgpt.retriever.catalogue``).
+FILE_LIST_KIND = "catalogue"
+
+
+def is_file_list(doc: Any) -> bool:
+    """Whether a retrieved entry is a list of files: shown to the model without a citation number, never a source.
+
+    Args:
+        doc: A retrieved entry.
+
+    Returns:
+        bool: True for a file list.
+    """
+    return isinstance(doc, dict) and doc.get("kind") == FILE_LIST_KIND

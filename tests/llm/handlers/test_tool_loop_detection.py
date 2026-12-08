@@ -11,6 +11,7 @@ from docsgpt.core.settings.agents import AgentSettings
 from docsgpt.llm.handlers.base import (
     _FINALIZE_INSTRUCTION,
     _LOOP_STOP_INSTRUCTION,
+    _LOOP_WARNING,
     MAX_TOOL_ITERATIONS,
     LLMResponse,
     ToolCall,
@@ -24,7 +25,7 @@ from tests.llm.handlers.test_finalize_message_role import (
     _stop_response,
 )
 
-LOOP_WARNING = "repeating"
+LOOP_WARNING = _LOOP_WARNING
 
 
 def _call(name="search", args=None, call_id="c1"):

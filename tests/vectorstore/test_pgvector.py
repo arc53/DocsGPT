@@ -3,6 +3,14 @@ from unittest.mock import MagicMock, Mock, patch
 import pytest
 
 
+def _store_calls(mock_cursor):
+    """The cursor's statements, without the keyword index's own (its savepoint and its table)."""
+    return [
+        call for call in mock_cursor.execute.call_args_list
+        if "SAVEPOINT" not in str(call.args[0]) and "documents_lexical" not in str(call.args[0])
+    ]
+
+
 def _make_store(
     source_id="test-source",
     embeddings_key="key",
@@ -196,6 +204,7 @@ class TestPGVectorStoreKeywordSearch:
 
     def test_ensure_table_exists_creates_fts_index(self):
         store, mock_conn, mock_cursor, _ = _make_store()
+        mock_cursor.fetchall.return_value = [("documents_text_fts_idx",)]  # missing, so created
         store._ensure_table_exists()
 
         executed = " ".join(
@@ -215,7 +224,7 @@ class TestPGVectorStoreAddTexts:
         ids = store.add_texts(["text1", "text2"], [{"a": 1}, {"b": 2}])
 
         assert ids == ["1", "2"]
-        assert mock_cursor.execute.call_count == 2
+        assert len(_store_calls(mock_cursor)) == 2
         mock_conn.commit.assert_called_once()
 
     def test_add_texts_empty_returns_empty(self):
@@ -319,7 +328,7 @@ class TestPGVectorStoreAddChunk:
         store.add_chunk("hello", metadata={"key": "val"})
 
         # Verify source_id is passed as a parameter to the INSERT
-        insert_call = mock_cursor.execute.call_args
+        insert_call = _store_calls(mock_cursor)[-1]
         params = insert_call[0][1]
         # source_id is the 4th param in the insert
         assert params[3] == "src1"
@@ -629,7 +638,7 @@ class TestPGVectorStoreUpdateChunk:
             returned = store.update_chunk("42", "new text", {"key": "val"})
 
         assert returned == "42"
-        sql, params = mock_cursor.execute.call_args[0]
+        sql, params = _store_calls(mock_cursor)[-1][0]
         assert sql.strip().upper().startswith("UPDATE")
         assert "WHERE id = %s AND source_id = %s" in sql
         assert "INSERT" not in sql.upper() and "DELETE" not in sql.upper()
@@ -716,7 +725,7 @@ class TestPGVectorStoreStripsNulBytes:
         with self._jsonb():
             write(store, "he\x00llo", dict(self._METADATA))
 
-        params = mock_cursor.execute.call_args[0][1]
+        params = _store_calls(mock_cursor)[-1][0][1]
         assert params[0] == "hello"
         assert params[2] == ("jsonb", {**self._CLEAN, **stored_extra})
         mock_emb.embed_documents.assert_called_once_with(["hello"])
@@ -915,7 +924,12 @@ class TestPGVectorPromoteStaged:
         mock_cursor.rowcount = 2
 
         assert store.promote_staged("live:staging") == 2
-        assert [call.args[0].split()[0] for call in mock_cursor.execute.call_args_list] == ["DELETE", "UPDATE"]
+        assert [call.args[0].split()[0] for call in _store_calls(mock_cursor)] == ["DELETE", "UPDATE"]
+        # The staged chunks' keyword index rows move with them.
+        lexical = [call.args for call in mock_cursor.execute.call_args_list if "documents_lexical" in call.args[0]]
+        assert lexical == [
+            ("UPDATE documents_lexical SET source_id = %s WHERE source_id = %s;", ("live", "live:staging")),
+        ]
         mock_conn.commit.assert_called_once()
 
     def test_a_short_staging_set_is_refused_and_the_live_chunks_kept(self):
@@ -964,7 +978,7 @@ class TestPGVectorPromoteStaged:
         seen = []
 
         def _catalog(cursor):
-            seen.append((cursor, len(mock_cursor.execute.call_args_list), mock_conn.commit.called))
+            seen.append((cursor, len(_store_calls(mock_cursor)), mock_conn.commit.called))
             cursor.execute("DELETE FROM source_documents ...", {})
 
         assert store.promote_staged("live:staging", expected=3, in_swap=_catalog) == 3

@@ -169,8 +169,8 @@ class TestConfigRoute:
     @pytest.mark.unit
     @pytest.mark.parametrize("store, tier, capabilities", [
         ("pgvector", "full", [
-            "filtered_search", "graphrag", "keyed_lookup", "keyword_search", "metadata_rewrite", "ops_tooling",
-            "score_threshold", "stable_chunk_ids", "staged_rebuild",
+            "filtered_search", "graphrag", "keyed_lookup", "keyword_search", "lexical_index", "metadata_rewrite",
+            "ops_tooling", "score_threshold", "stable_chunk_ids", "staged_rebuild",
         ]),
         ("faiss", "standard", [
             "filtered_search", "keyed_lookup", "metadata_rewrite", "ops_tooling", "stable_chunk_ids", "staged_rebuild",
