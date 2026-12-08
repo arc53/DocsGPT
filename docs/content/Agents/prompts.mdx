@@ -344,7 +344,9 @@ wrote it, as the answer was given them. An answer saved before DocsGPT kept
 these facts with it, or one whose passage lacked one of them, gets them from
 the passage as it is stored today. The details also say when the document was
 last indexed (read again from its source, or a passage of it edited in
-**Knowledge**), marked "after this answer" when that happened since. A document
+**Knowledge**), marked "after this answer" when it is later than the moment the
+question was sent. A document indexed while the answer was being written is
+marked too, though the answer may already have read its new text. A document
 that was in the knowledge before DocsGPT kept document details shows no index
 date until its text is read again.
 
@@ -359,9 +361,11 @@ words, in the cited document first:
   passage it now starts in, keeping the answer's place in the document (an
   answer saved without one shows none: that passage's place is not the cited
   text's).
-- If only the opening words are found, the passage changed after the answer: a
-  warning says the answer may be out of date, and the reader shows the current
-  text with its current details.
+- If only the opening words are found, or the rest of the cited text cannot be
+  checked (the vector store cannot list a document's passages, or reading them
+  fails), the passage may have changed since the answer: a warning says the
+  answer may be out of date, and the reader shows the current text with its
+  current details.
 - If the cited document no longer has the passage but another document in the
   same knowledge has the same text, the reader says so and shows that
   document's copy with only its file, since the other details would describe a
