@@ -45,7 +45,8 @@ When the agent searches its sources through a tool (internal search, or the grap
 - **`policy` reads each search once.** The judge reads a search's hits together, formatted as prefetched documents are, so it costs one model call per search, never one per hit (the graph tool makes one per source whose chunks it cites). A `block` withholds every hit of that search, labels included, and a `flag` is recorded once. Hits a local check already withheld are left out of what it reads.
 - **The rest of the result.** The graph tool's entities and relationships and the notes a search adds (a source's name, the query) are scanned by the local `retrieval` controls that redact or block. A redaction masks that text. A block replaces the whole result with the withheld note. A file listing is left to `tool_result`.
 - **Where it shows.** A redaction or a withheld hit reaches the prompt, the tool call shown in the chat, the answer's sources and the stored conversation. In the answer's sources only a hit's text is masked, not its title, author or location.
-- **A `policy` verdict depends on the search's other hits.** A chunk one search returned clean and a later search withheld keeps one `[n]`, and the answer's sources show it as the model first read it.
+- **A `policy` verdict depends on the search's other hits.** A chunk one search returned and another withheld keeps one `[n]`. The answer's sources show it as the model read it, whichever search came first.
+- **A search that runs on as a [background job](/Tools/background-jobs)** is screened the same way.
 - **`monitor_only`** records what each control would have done as a flag, per hit (`policy` once per search), and changes nothing.
 
 A control at `tool_result` still scans the whole result. Its block gives the model the withheld note, but the hits still appear in the answer's sources.

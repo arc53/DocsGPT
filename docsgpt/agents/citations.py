@@ -78,8 +78,18 @@ def same_citation(key: Tuple[Any, ...], other: Tuple[Any, ...]) -> bool:
     return (key[1] is None) != (other[1] is None) and key[:1] + key[2:] == other[:1] + other[2:]
 
 
+def _withheld(doc: Any) -> bool:
+    """Whether a retrieval control withheld this chunk's text (``"withheld": "policy"``)."""
+    return isinstance(doc, dict) and bool(doc.get("withheld"))
+
+
 def register_citation(registry: Optional[List[Dict]], doc: Dict) -> Optional[int]:
     """Add ``doc`` to the registry if new and return its 1-based number.
+
+    A chunk a retrieval control withheld in one search (``withheld``) and
+    returned as is by a later one was read by the model as is, so the later
+    copy takes its place, under the same number. A withheld copy never
+    replaces one the model read.
 
     Args:
         registry: The answer's shared source list, or ``None`` when the tool
@@ -95,6 +105,8 @@ def register_citation(registry: Optional[List[Dict]], doc: Dict) -> Optional[int
     key = citation_key(doc)
     for index, existing in enumerate(registry):
         if same_citation(citation_key(existing), key):
+            if _withheld(existing) and isinstance(doc, dict) and not _withheld(doc):
+                registry[index] = doc
             return index + 1
     registry.append(doc)
     return len(registry)

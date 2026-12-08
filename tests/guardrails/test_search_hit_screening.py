@@ -312,6 +312,20 @@ class TestJudgePerCall:
         ]
 
 
+    def test_a_chunk_withheld_before_and_read_raw_later_shows_raw_under_its_number(self, judge):
+        run = _Run(_config(_control("policy")))
+
+        first = run.search(_hit("Alpha facts.", "ka"), _hit("A forbidden plan.", "kc"))
+        second = run.search(_hit("Alpha facts.", "ka"), _hit("Beta facts.", "kb"))
+
+        assert "Alpha facts." not in first
+        assert second.startswith("[1] ") and "Alpha facts." in second and "\n\n---\n\n[3] " in second
+        # The model read it raw in the second search, so the answer's first source is that copy.
+        assert [(s["chunk_key"], s["text"], s.get("withheld")) for s in run.sources()] == [
+            ("ka", "Alpha facts.", None), ("kc", WITHHELD, "policy"), ("kb", "Beta facts.", None)
+        ]
+
+
 class TestMonitorMode:
     def test_every_control_records_a_flag_and_nothing_changes(self, judge):
         run = _Run(_config(_control("denylist"), _control("secrets", "redact"), _control("policy"),
