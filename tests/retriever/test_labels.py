@@ -213,6 +213,18 @@ class TestDocumentPath:
         # S3: the object key, never the bucket (left out of the prompt when the location already leads with it).
         ({"path": "reports/q1.pdf", "key": "reports/q1.pdf", "bucket": "acme-private",
           "source": "s3://acme-private/reports/q1.pdf"}, "reports/q1.pdf"),
+        # An upload's own top folder may be named like the old upload folder: only its layout
+        # (user and job folders above the file) says a path is a storage location.
+        ({"path": "inputs/TS-1653-D/setup.md", "source": "inputs/TS-1653-D/setup.md"}, "inputs/TS-1653-D/setup.md"),
+        ({"path": "indexes/TS-1653-D/setup.md", "source": "indexes/TS-1653-D/setup.md"},
+         "indexes/TS-1653-D/setup.md"),
+        ({"path": "application/TS-1653-D/setup.md", "source": "application/TS-1653-D/setup.md"},
+         "application/TS-1653-D/setup.md"),
+        # A wiki page's ``source`` is its tree path, never a storage location, whatever its first folder.
+        ({"path": "data/TS/setup.md", "file_path": "data/TS/setup.md", "source": "/data/TS/setup.md",
+          "page_id": "5d0c3a8e-2f4b-4c6a-9e1d-7b8a9c0d1e2f"}, "data/TS/setup.md"),
+        ({"path": "inputs/a/b/c.md", "source": "inputs/a/b/c.md",
+          "page_id": "5d0c3a8e-2f4b-4c6a-9e1d-7b8a9c0d1e2f"}, "inputs/a/b/c.md"),
     ])
     def test_each_ingest_routes_path(self, metadata, expected):
         assert labels_from_metadata(metadata, "t", "s")["path"] == expected
@@ -233,6 +245,8 @@ class TestDocumentPath:
          "source": "C:\\Users\\worker\\AppData\\Local\\Temp\\tmp1\\plan.docx"},
         {"path": "inputs/local/user-1/job/report.pdf", "source": "inputs/local/user-1/job/report.pdf"},
         {"path": "app/inputs/user-1/job/report.pdf", "source": "/app/inputs/user-1/job/report.pdf"},
+        {"path": "application/inputs/local/job/r.pdf", "source": "application/inputs/local/job/r.pdf"},
+        {"path": "indexes/local/job/r.pdf", "source": "indexes/local/job/r.pdf"},
         {"path": "tmp/tmpab12cd/Report Final.pdf", "source": "/tmp/tmpab12cd/report_final.pdf"},
     ])
     def test_no_path_unless_it_is_one_in_the_source(self, metadata):

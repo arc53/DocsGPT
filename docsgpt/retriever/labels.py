@@ -129,8 +129,9 @@ def document_id_of(metadata: Dict[str, Any]) -> Optional[str]:
 
 
 #: Where an upload's chunks used to say their file was stored: the upload
-#: folder (and the indexes beside it) of the oldest installs, relative to the app.
-_STORAGE_ROOTS = ("inputs", "indexes", "application")
+#: folder (and the indexes beside it) of the oldest installs, relative to the
+#: app (``inputs/<user>/<job>/<file>``), or the same under ``application/``.
+_STORAGE_ROOTS = ("inputs", "indexes")
 
 #: The first folder of an absolute path that is a machine's, not a source's: a
 #: worker's temp directory (``/tmp``, macOS ``/var/folders``) or an install's
@@ -144,13 +145,33 @@ _SYSTEM_ROOTS = frozenset({
 _DRIVE = re.compile(r"^[A-Za-z]:[\\/]")
 
 
+def _legacy_upload_path(parts: List[str]) -> bool:
+    """Whether a relative path's parts have the old upload folder's layout (:data:`_STORAGE_ROOTS`).
+
+    The folder, then at least a user and a job folder above the file
+    (``inputs/<user>/<job>/<file>``), at the top or under ``application/``. A
+    shorter path under a folder of that name is an upload's own folder.
+
+    Args:
+        parts: The normalised path, split on ``/``.
+
+    Returns:
+        bool: True for the old storage layout.
+    """
+    if parts[0] in _STORAGE_ROOTS:
+        return len(parts) >= 4
+    return parts[0] == "application" and len(parts) >= 5 and parts[1] in _STORAGE_ROOTS
+
+
 def _stored_folder(source: Any) -> str:
     """The folder ``source`` names, when it is where a worker stored the file rather than a path in the source.
 
     A path on a drive, under a machine's folder (:data:`_SYSTEM_ROOTS`), or
-    under the old upload folder (:data:`_STORAGE_ROOTS`) is a storage
-    location. Any other path is the file's place in its source, and an
-    address or ``s3://`` key is no folder.
+    in the old upload folder's layout (:func:`_legacy_upload_path`) is a
+    storage location. Any other path is the file's place in its source, and
+    an address or ``s3://`` key is no folder. A wiki page's ``source`` is its
+    tree path, which this cannot tell from a machine path (``/data/…``): a
+    caller with the chunk's metadata skips wiki pages first.
 
     Args:
         source: A chunk's ``source``.
@@ -162,9 +183,9 @@ def _stored_folder(source: Any) -> str:
         return ""
     raw = source.strip()
     stored = normalize_relative_path(raw)
-    first = stored.split("/", 1)[0]
+    parts = stored.split("/")
     absolute = raw.startswith(("/", "\\"))
-    if not (_DRIVE.match(raw) or (absolute and first.lower() in _SYSTEM_ROOTS) or first in _STORAGE_ROOTS):
+    if not (_DRIVE.match(raw) or (absolute and parts[0].lower() in _SYSTEM_ROOTS) or _legacy_upload_path(parts)):
         return ""
     return stored.rpartition("/")[0]
 
@@ -178,7 +199,8 @@ def document_path(metadata: Dict[str, Any]) -> Optional[str]:
     key (never with its bucket), a wiki page's tree path. A web address is no
     path, and neither is a path stamped from where an old upload was stored (a
     worker's temp directory, the upload folder with its user and job ids):
-    those are left out. A legacy chunk, stamped before identity, has none.
+    those are left out, never for a wiki page. A legacy chunk, stamped before
+    identity, has none.
 
     Args:
         metadata: The chunk's metadata.
@@ -192,6 +214,9 @@ def document_path(metadata: Dict[str, Any]) -> Optional[str]:
     path = _clean(normalize_relative_path(value))
     if not path:
         return None
+    if metadata.get("page_id") is not None:
+        # A wiki page: its ``source`` is the page's tree path, never where a file was stored.
+        return path
     stored = _stored_folder(metadata.get("source"))
     if stored and (path == stored or path.startswith(stored + "/")):
         return None
