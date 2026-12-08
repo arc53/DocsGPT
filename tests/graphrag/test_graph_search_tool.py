@@ -517,6 +517,25 @@ class TestResultsCarryIdsAndCitations:
         assert "Acme acquired Globex" not in result
         assert registry[1]["text"] == "[withheld]"
 
+    def test_a_quote_over_a_span_a_retrieval_control_masked_is_dropped(self, monkeypatch):
+        def screen(docs):
+            return [{**doc, "text": doc["text"].replace("ada@example.com", "[EMAIL]")} for doc in docs]
+
+        text = "Acme acquired Globex. Please write to ada@example.com today."
+        store = _StubStore(
+            nodes=[{"id": "n1", "name": "Acme", "type": "org", "distance": 0.1, "description": ""}],
+            evidence={"n1": [{"chunk_id": "7", "evidence": "write to ada@example.com today", "doc_id": None},
+                             {"chunk_id": "7", "evidence": "Acme acquired Globex", "doc_id": None}]},
+            chunks={"7": {"text": text, "metadata": {"title": "deals.md", "source": "deals.md"}}},
+        )
+        tool, _ = self._cited_tool(monkeypatch, store, screen=screen)
+
+        result = tool.execute_action("search_entities", query="acme")
+
+        assert "ada@example.com" not in result
+        # The masked quote's citation stays, without the quote; the other quote is shown.
+        assert 'evidence: [2] deals.md; [2] deals.md: "Acme acquired Globex"' in result
+
     def test_without_a_registry_the_citation_is_named_by_its_file(self, monkeypatch):
         store = _StubStore(
             nodes=[{"id": "n1", "name": "Acme", "type": "org", "distance": 0.1, "description": ""}],

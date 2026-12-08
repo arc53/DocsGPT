@@ -358,6 +358,123 @@ class TestRetrievalStage:
         assert screened == [{"text": child, "source_id": "source-1"}]
 
 
+REDACT_RETRIEVAL = {
+    "enabled": True,
+    "mode": "scan_all",
+    "controls": [
+        {"check": "secrets", "stage": "retrieval", "action": "redact"},
+        {"check": "pii", "stage": "retrieval", "action": "redact", "settings": {"entities": ["EMAIL"]}},
+    ],
+}
+
+
+class _GraphStore:
+    """One entity, named and described by an email address, cited by one chunk with two quotes."""
+
+    def __init__(self, text):
+        self.text = text
+
+    def search_nodes_by_embedding(self, source_id, embedding, k=10):
+        return [{"id": "n1", "name": "ada@example.com", "type": "person", "distance": 0.1,
+                 "description": "Contact ada@example.com"}]
+
+    def evidence_for(self, source_id, node_ids=None, edge_ids=None, per_item=2):
+        return {"n1": [{"chunk_id": "7", "evidence": "write to ada@example.com today", "doc_id": None},
+                       {"chunk_id": "7", "evidence": "Acme acquired Globex", "doc_id": None}]}
+
+    def get_chunk_texts(self, source_id, chunk_ids):
+        return {"7": {"text": self.text, "metadata": {"title": "deals.md", "source": "deals.md"}}}
+
+    def node_aliases(self, source_id, node_ids):
+        return {}
+
+
+@pytest.mark.unit
+@pytest.mark.usefixtures("mock_llm_creator", "mock_llm_handler_creator", "_no_tools", "_no_audit", "_no_floor")
+class TestRetrievalRedactionOnSearchTools:
+    """A retrieval ``redact`` control masks what the search tools read, as it masks prefetched documents."""
+
+    TOKEN = "AKIAIOSFODNN7EXAMPLE"
+
+    def _tools_agent(self, agent_base_params, guardrails=REDACT_RETRIEVAL):
+        agent = _agent(agent_base_params, guardrails)
+        agent._prepare_tools({})
+        return agent
+
+    def test_a_secret_in_a_search_hit_reaches_neither_the_model_nor_the_client(self, agent_base_params):
+        from docsgpt.agents.tools.internal_search import INTERNAL_TOOL_ID, InternalSearchTool
+        from docsgpt.connectors.attribution import client_sources
+
+        child = f"child snippet with {self.TOKEN}"
+        hit = {"text": f"Deploy with key {self.TOKEN}.", "matched_text": child, "title": "Mail ada@example.com",
+               "source": "deploy.md", "source_id": "src-1", "chunk_key": "k1"}
+        agent = self._tools_agent(agent_base_params)
+        executor = agent.tool_executor
+        tool = InternalSearchTool({"source": {}, "retriever_name": "classic", "chunks": 3,
+                                   "retrieval_screen": executor.retrieval_screen})
+        tool._retriever = Mock(search=Mock(return_value=[dict(hit)]))
+        executor._loaded_tools[f"internal_search:{INTERNAL_TOOL_ID}:{agent.user or ''}"] = tool
+
+        # What the model, the timeline and the stored tool call get: the executor's screened result.
+        result = executor._guardrail_tool_result(
+            tool.execute_action("search", query="deploy"), "internal_search", "search"
+        )
+        assert self.TOKEN not in result and "[REDACTED]" in result
+        assert "ada@example.com" not in result  # the hit's header
+        # What the research agent cites.
+        (doc,) = agent._search_tool_docs()
+        assert self.TOKEN not in repr(doc) and child not in repr(doc)
+        # What the stream's sources and the stored turn carry.
+        agent._collect_internal_sources()
+        (source,) = client_sources(agent.retrieved_docs)
+        assert self.TOKEN not in repr(source)
+        assert "[REDACTED]" in source["text"]
+
+    def test_a_redact_only_config_screens_hits_with_no_item_level_control(self, agent_base_params):
+        agent = self._tools_agent(agent_base_params)
+        (hit,) = agent.tool_executor.retrieval_screen([{"text": f"key {self.TOKEN}", "title": "d"}])
+        assert self.TOKEN not in hit["text"] and "[REDACTED]" in hit["text"]
+
+    def test_graph_entities_and_their_cited_chunks_are_redacted(self, agent_base_params, monkeypatch):
+        from docsgpt.agents.tools.graph_search import GraphSearchTool
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "GRAPHRAG_ENABLED", True)
+        monkeypatch.setattr(settings, "VECTOR_STORE", "pgvector")
+        agent = self._tools_agent(agent_base_params)
+        executor = agent.tool_executor
+        tool = GraphSearchTool({"source": {"active_docs": ["src-1"]}, "citation_registry": [],
+                                "retrieval_screen": executor.retrieval_screen})
+        tool._store = _GraphStore("Acme acquired Globex. Please write to ada@example.com today.")
+        monkeypatch.setattr(tool, "_embed", lambda text: [0.0])
+
+        result = executor._guardrail_tool_result(
+            tool.execute_action("search_entities", query="acme"), "graph_search", "search_entities"
+        )
+
+        assert "ada@example.com" not in result  # the entity's name and description, and the quote
+        assert '"write to' not in result  # a quote over a masked span is dropped
+        assert '"Acme acquired Globex"' in result
+        (doc,) = tool.retrieved_docs
+        assert "ada@example.com" not in doc["text"] and "[EMAIL]" in doc["text"]
+
+    def test_a_prefetched_document_is_not_redacted_twice(self, agent_base_params, monkeypatch):
+        from docsgpt.guardrails.engine import GuardrailEngine
+
+        agent = _agent(agent_base_params, REDACT_RETRIEVAL,
+                       retrieved_docs=[{"text": f"key {self.TOKEN}", "title": "d"}])
+        calls = []
+        evaluate = GuardrailEngine.evaluate
+        monkeypatch.setattr(GuardrailEngine, "evaluate",
+                            lambda self, text, stage, **kw: calls.append(stage) or evaluate(self, text, stage, **kw))
+
+        agent._build_messages("system prompt", "q")
+
+        # The whole-text pass, then the document's own redaction: once each.
+        assert calls == [Stage.RETRIEVAL, Stage.RETRIEVAL]
+        assert self.TOKEN not in agent.retrieved_docs[0]["text"]
+
+
 @pytest.mark.unit
 class TestToolResultStage:
     def _executor(self, controls):
@@ -493,6 +610,32 @@ class TestToolResultStage:
         secret = "s3cr3tValue_abcdefghijkl"
         out = executor._guardrail_tool_result({"api_key": secret, "ok": True}, "api_tool", "fetch")
         assert secret not in out
+
+    @pytest.mark.parametrize("tool, action, masked", [
+        ("internal_search", "search", True),
+        ("graph_search", "search_entities", True),
+        ("graph_search", "get_relationships", True),
+        ("graph_search", "read_entity_pages", True),
+        ("internal_search", "list_files", False),
+        ("api_tool", "fetch", False),
+    ])
+    def test_a_retrieval_redact_control_masks_the_search_tools_results(self, tool, action, masked):
+        """Read out of retrieved documents, so retrieval redaction applies; a file listing and other tools are not."""
+        executor = self._executor(
+            [{"check": "pii", "stage": "retrieval", "action": "redact", "settings": {"entities": ["EMAIL"]}}]
+        )
+        out = executor._guardrail_tool_result("Contact ada@example.com", tool, action)
+        assert ("ada@example.com" not in out) is masked
+
+    def test_a_retrieval_redact_control_in_monitor_mode_leaves_the_search_result(self):
+        config = GuardrailsConfig.model_validate({"enabled": True, "mode": "monitor_only", "controls": [
+            {"check": "pii", "stage": "retrieval", "action": "redact", "settings": {"entities": ["EMAIL"]}},
+        ]})
+        executor = ToolExecutor(user="u", decoded_token={"sub": "u"})
+        executor.guardrail_engine = GuardrailEngine(config)
+        assert executor._guardrail_tool_result("Contact ada@example.com", "graph_search", "search_entities") == (
+            "Contact ada@example.com"
+        )
 
 
 @pytest.mark.unit

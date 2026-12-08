@@ -1257,7 +1257,7 @@ class BaseAgent(ABC):
         # and the search tools screen their hits as retrieved documents and
         # the source names their result lists as those documents' names.
         self.tool_executor.guardrail_engine = self.guardrails
-        self.tool_executor.retrieval_screen = self._screen_docs
+        self.tool_executor.retrieval_screen = self._screen_tool_hits
         self.tool_executor.source_name_screen = self._screen_names_one_by_one
         # Question cards are shown to the user as the model wrote them, so
         # they get the output controls an answer gets.
@@ -2061,28 +2061,45 @@ class BaseAgent(ABC):
                 for doc in docs
             ]
             return
+        self.retrieved_docs = self._redact_retrieval_docs(docs)
+
+    def _redact_retrieval_docs(self, docs: List[Dict]) -> List[Dict]:
+        """Mask each document's text with the retrieval stage's redact controls, on its own.
+
+        Only a redacting control can change a document, and a remote judge
+        cannot redact at all — it reports no spans. Narrowing the per-document
+        pass is what keeps an 8-chunk retrieval from turning one stage
+        evaluation into nine, each with its own judge call. Verdicts are cached
+        per text for the run, so a chunk a search tool returns again, or a
+        document block rebuilt by the token-shed loop, is not scanned twice.
+
+        Args:
+            docs: Retrieved documents or search-tool hits.
+
+        Returns:
+            The documents, each one a control masked replaced by a copy with the masked text.
+        """
         engine = self.guardrails
         if engine is None:
-            return
-        # Only a redacting control can change a document, and a remote judge
-        # cannot redact at all — it reports no spans. Narrowing the per-document
-        # pass is what keeps an 8-chunk retrieval from turning one stage
-        # evaluation into nine, each with its own judge call.
+            return docs
         redacting = [
             control
             for control in engine.config.controls_for(Stage.RETRIEVAL)
             if control.action is Action.REDACT
         ]
         if not redacting:
-            return
+            return docs
+        cache = self._guardrail_cache
         scrubbed = []
         for doc in docs:
             if not isinstance(doc, dict) or not doc.get("text"):
                 scrubbed.append(doc)
                 continue
-            per_doc = engine.evaluate(
-                str(doc["text"]), Stage.RETRIEVAL, controls=redacting
-            )
+            text = str(doc["text"])
+            key = (Stage.RETRIEVAL, "redact", text)
+            if key not in cache:
+                cache[key] = engine.evaluate(text, Stage.RETRIEVAL, controls=redacting)
+            per_doc = cache[key]
             guarded = (
                 self._retrieval_doc_with_guarded_text(
                     doc, per_doc.text, preserve_guarded_citation=True
@@ -2091,7 +2108,7 @@ class BaseAgent(ABC):
                 else doc
             )
             scrubbed.append(guarded)
-        self.retrieved_docs = scrubbed
+        return scrubbed
 
     @staticmethod
     def _retrieval_doc_with_guarded_text(
@@ -2132,7 +2149,7 @@ class BaseAgent(ABC):
         ``<document index>``, ``[n]`` citations and the sources list still
         agree. Verdicts are cached per text for the run, so the token-shed loop
         and a search tool returning the same chunk never score it twice. The
-        search tools call this on their hits (``retrieval_screen``).
+        search tools' hits go through this first (``_screen_tool_hits``).
 
         The name of the source a document came from (``source_name``) is any
         owner's text and reaches the prompt as ``<knowledge>``, so it is scored
@@ -2315,6 +2332,30 @@ class BaseAgent(ABC):
         screened = self._screen_retrieval_citations(screened)
         self.retrieved_docs = screened
         return sum(1 for before, after in zip(docs, screened) if after is not before)
+
+    def _screen_tool_hits(self, docs: List[Dict]) -> List[Dict]:
+        """Screen a search tool's hits as this turn's documents are screened; the tools' ``retrieval_screen``.
+
+        Each hit is withheld or stripped of a blocked name or field
+        (``_screen_docs``), its citation snippet is guarded on its own
+        (``_screen_retrieval_citations``), and its text is masked by the
+        retrieval stage's redact controls (``_redact_retrieval_docs``). A
+        prefetched document gets that last step from the whole-text verdict
+        (``_apply_retrieval_decision``); a hit is never part of that text, so it
+        is masked here, before the tool formats it, records it for the sources
+        and numbers it. The rest of a tool's result (a hit's header, the graph's
+        entities and relationships) is masked by the executor
+        (``ToolExecutor._guardrail_tool_result``).
+
+        Args:
+            docs: The hits.
+
+        Returns:
+            The hits as they may reach the model, the client and the stored turn.
+        """
+        screened = self._screen_docs(docs)
+        screened = self._screen_retrieval_citations(screened)
+        return self._redact_retrieval_docs(screened)
 
     def _screen_retrieval_citations(self, docs: List[Dict]) -> List[Dict]:
         """Independently guard citation snippets before they can leave the server.

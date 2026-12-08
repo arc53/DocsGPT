@@ -31,7 +31,7 @@ from docsgpt.agents.tools.report_cannot_complete import REPORT_CANNOT_COMPLETE
 from docsgpt.agents.tools.tool_action_parser import ToolActionParser
 from docsgpt.agents.tools.tool_manager import ToolManager
 from docsgpt.agents.unattended_approvals import TOO_MANY_WAITING
-from docsgpt.guardrails.types import Stage as GuardrailStage, resolve_tool_result
+from docsgpt.guardrails.types import Action as GuardrailAction, Stage as GuardrailStage, resolve_tool_result
 from docsgpt.monitors import secret_refs
 from docsgpt.security.encryption import decrypt_tool_credentials
 from docsgpt.storage.db.base_repository import looks_like_uuid
@@ -80,6 +80,9 @@ CITING_TOOLS = frozenset({"internal_search", "graph_search"})
 # already scored one by one; any other action of those tools (file listings,
 # graph entities) never passed it.
 SCREENED_SEARCH_ACTIONS = frozenset({("internal_search", "search"), ("graph_search", "read_entity_pages")})
+# The search tools' actions whose result is not read out of retrieved documents,
+# so the retrieval stage's redact controls leave it alone: a file listing.
+UNRETRIEVED_SEARCH_ACTIONS = frozenset({("internal_search", "list_files")})
 
 
 def api_tool_action_with_secrets(tool_data: Dict, action_name: str, fallback_owner: Optional[str] = None) -> Dict:
@@ -1505,9 +1508,16 @@ class ToolExecutor:
         one ``path = value`` line per leaf (``_scan_text``). A clean one keeps
         its shape; a redacted one becomes the masked text, so no half-masked
         value survives inside it.
+
+        A search tool's result is read out of retrieved documents, so the
+        retrieval stage's redact controls mask it first
+        (``_redact_search_result``).
         """
         engine = getattr(self, "guardrail_engine", None)
-        if engine is None or not engine.has_stage(GuardrailStage.TOOL_RESULT):
+        if engine is None:
+            return result
+        result = self._redact_search_result(engine, result, tool_name, action_name)
+        if not engine.has_stage(GuardrailStage.TOOL_RESULT):
             return result
         text = _scan_text(result)
         if not text:
@@ -1530,6 +1540,47 @@ class ToolExecutor:
             if is_budget_exhausted(exc):
                 raise
             logger.exception("Tool-result guardrail failed for %s.%s", tool_name, action_name)
+            return result
+        return resolve_tool_result(result, decision)
+
+    def _redact_search_result(self, engine: Any, result: Any, tool_name: str, action_name: str) -> Any:
+        """Mask a search tool's result with the retrieval stage's redact controls.
+
+        The hits in it were masked one by one already (the agent's
+        ``retrieval_screen``), but the result also carries text that is no
+        hit: a hit's header, and the graph's entity names, descriptions,
+        aliases and relationships, all read out of the same documents. A file
+        listing (``UNRETRIEVED_SEARCH_ACTIONS``) and every other tool are left
+        to the ``tool_result`` stage.
+
+        Args:
+            engine: The run's guardrail engine.
+            result: The tool's result, already sanitized.
+            tool_name: The tool.
+            action_name: Its action.
+
+        Returns:
+            The result, the masked text when a control redacted it, or the
+            withheld note when a fail-closed control could not run.
+        """
+        if tool_name not in CITING_TOOLS or (tool_name, action_name) in UNRETRIEVED_SEARCH_ACTIONS:
+            return result
+        redacting = [
+            control
+            for control in engine.config.controls_for(GuardrailStage.RETRIEVAL)
+            if control.action is GuardrailAction.REDACT
+        ]
+        text = _scan_text(result)
+        if not redacting or not text:
+            return result
+        try:
+            engine.context.tool_name = tool_name
+            engine.context.action_name = action_name
+            decision = engine.evaluate(text, GuardrailStage.RETRIEVAL, controls=redacting)
+        except Exception as exc:
+            if is_budget_exhausted(exc):
+                raise
+            logger.exception("Retrieval redaction of a tool result failed for %s.%s", tool_name, action_name)
             return result
         return resolve_tool_result(result, decision)
 

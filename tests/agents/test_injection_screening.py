@@ -336,7 +336,7 @@ class TestSearchTools:
 
     def test_the_executor_hands_the_screen_to_the_search_tools(self, fake):
         agent = self.screen_for(rules())
-        assert agent.tool_executor.retrieval_screen == agent._screen_docs
+        assert agent.tool_executor.retrieval_screen == agent._screen_tool_hits
 
     def test_the_search_result_skips_the_item_check_at_tool_result(self, fake):
         both = {"enabled": True, "mode": "scan_all", "controls": [
