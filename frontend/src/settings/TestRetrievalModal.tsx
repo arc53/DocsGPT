@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
 
 import userService from '../api/services/userService';
+import { labelLocation } from '../components/chunkUtils';
 import { Alert, AlertDescription } from '../components/ui/alert';
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
@@ -79,6 +80,8 @@ export type RetrievedChunk = {
     date?: string;
     author?: string;
     location?: string;
+    // The parts `location` is worded from, for the UI language.
+    loc?: Record<string, unknown>;
   };
 };
 
@@ -359,6 +362,7 @@ export function RetrievedChunkCard({ chunk }: { chunk: RetrievedChunk }) {
   const { t } = useTranslation();
   const name =
     chunk.metadata?.title || chunk.filename || chunk.title || chunk.source;
+  const location = labelLocation(chunk.metadata, t);
   return (
     <Card variant="outline" className="gap-2">
       <div className="flex flex-row items-start justify-between gap-3">
@@ -386,9 +390,7 @@ export function RetrievedChunkCard({ chunk }: { chunk: RetrievedChunk }) {
       {/* The muted 12px type a CardFooter gives a MetaLine elsewhere. */}
       <div className="text-muted-foreground text-xs">
         <MetaLine>
-          {chunk.metadata?.location ? (
-            <MetaItem>{chunk.metadata.location}</MetaItem>
-          ) : null}
+          {location ? <MetaItem>{location}</MetaItem> : null}
           <MetaItem>
             {chunk.tokens} {t('settings.sources.tokensUnit')}
           </MetaItem>

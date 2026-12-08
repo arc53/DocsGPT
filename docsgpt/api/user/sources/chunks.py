@@ -23,7 +23,8 @@ from docsgpt.retriever.labels import (
     author_of,
     chunk_key,
     document_id_of,
-    location_of,
+    location_text,
+    locator_of,
     origin_date,
 )
 from docsgpt.storage.db.document_identity import (
@@ -912,11 +913,13 @@ def _citation_source(doc: dict, access: dict) -> dict:
 
 
 def _citation_labels(metadata: dict) -> dict:
-    """The current chunk's provenance, as retrieval labels it: ``location``, ``date`` (origin) and ``author``.
+    """The current chunk's provenance, as retrieval labels it: ``location`` and its ``loc``, ``date`` and ``author``.
 
     Derived with the retriever's own label functions, so the reader shows what a
     citation made today would carry, and allowlisted: nothing else of the stored
-    metadata is read here.
+    metadata is read here. ``loc`` holds the parts the English ``location`` is
+    worded from (``retriever.labels.locator_of``), which the reader words in
+    the UI language.
 
     Args:
         metadata: The chunk's stored metadata.
@@ -924,7 +927,13 @@ def _citation_labels(metadata: dict) -> dict:
     Returns:
         dict: The labels the chunk knows; an unknown one is left out.
     """
-    labels = {"location": location_of(metadata), "date": origin_date(metadata), "author": author_of(metadata)}
+    locator = locator_of(metadata)
+    labels = {
+        "location": location_text(locator),
+        "loc": locator,
+        "date": origin_date(metadata),
+        "author": author_of(metadata),
+    }
     return {name: value for name, value in labels.items() if value}
 
 
@@ -1000,7 +1009,8 @@ class ChunkByKey(Resource):
             "neither the key nor the excerpt): the chunk's facts are then not the "
             "cited passage's. ``indexed_at`` is when the chunk's "
             "document's current revision was indexed (null for a chunk without a "
-            "document), and ``labels`` the chunk's current location, origin date "
+            "document), and ``labels`` the chunk's current location (``location``, "
+            "in English, and ``loc``, the parts it is worded from), origin date "
             "and author."
         ),
         params={

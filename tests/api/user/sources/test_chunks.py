@@ -2535,6 +2535,7 @@ class TestChunkByKeyProvenance:
         response, _ = _get_by_key(app, pg_conn, src["id"], "u-prov", store=self._store(self.TEXT, metadata))
         assert response.json["labels"] == {
             "location": "p. 14, § 7 Liability › 7.2 Limitation of liability",
+            "loc": {"page_start": 14, "heading_path": ["7 Liability", "7.2 Limitation of liability"]},
             "date": "2026-03-18",
             "author": "Halvorsen Logistik AS",
         }

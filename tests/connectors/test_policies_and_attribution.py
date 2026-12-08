@@ -794,6 +794,27 @@ class TestAttribution:
         assert client_sources(docs) == [{"text": "T", "title": "setup.md", "filename": "setup.md"}]
         assert docs[0]["path"] == "manuals/TS-1653-D/setup.md"
 
+    def test_client_sources_send_the_loc_beside_the_location_it_words(self):
+        from docsgpt.connectors.attribution import client_sources
+
+        loc = {"page_start": 3, "heading_path": ["Setup"]}
+        docs = [{"text": "T", "location": "p. 3, § Setup", "loc": loc}]
+        assert client_sources(docs) == docs
+
+    @pytest.mark.parametrize("doc", [
+        # A screen that masked the location: its parts would say what it hid.
+        {"text": "T", "location": "p. 3, § [REDACTED]", "loc": {"page_start": 3, "heading_path": ["ada@example.com"]}},
+        # One that took the location out altogether.
+        {"text": "T", "loc": {"heading_path": ["ada@example.com"]}},
+        {"text": "T", "location": "p. 3", "loc": "p. 3"},
+    ])
+    def test_client_sources_drop_a_loc_that_does_not_word_the_location(self, doc):
+        from docsgpt.connectors.attribution import client_sources
+
+        [sent] = client_sources([doc])
+        assert "loc" not in sent and "ada@example.com" not in repr(sent)
+        assert sent.get("location") == doc.get("location")
+
     def test_client_sources_leave_out_the_knowledge_name(self):
         from docsgpt.connectors.attribution import client_sources
 

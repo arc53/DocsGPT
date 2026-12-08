@@ -9,6 +9,7 @@ from docsgpt.retriever.labels import (
     SCREENED_FIELDS,
     chunk_key,
     labels_from_metadata,
+    location_text,
     prompt_fields,
     screened_values,
 )
@@ -182,6 +183,61 @@ class TestDocumentLabels:
 
     def test_a_legacy_s3_chunk_shows_its_key_from_source(self):
         assert labels_from_metadata({"source": "s3://bucket/a/b.txt"}, "t", "s")["location"] == "a/b.txt"
+
+
+#: ``(chunk metadata, English location, loc sent beside it)``. The frontend's
+#: ``labelLocation`` words each ``loc`` here back to the same English location
+#: (``frontend/src/components/chunkUtils.test.ts``, "LOCATION_CASES"): keep the two tables alike.
+LOCATION_CASES = [
+    ({"loc": {"page_start": 3, "page_end": 3}}, "p. 3", {"page_start": 3, "page_end": 3}),
+    ({"loc": {"page_start": 3, "page_end": 5}}, "pp. 3–5", {"page_start": 3, "page_end": 5}),
+    ({"loc": {"heading_path": ["Setup", "  Install  now"]}}, "§ Setup › Install now",
+     {"heading_path": ["Setup", "Install now"]}),
+    ({"loc": {"t_start": 724, "t_end": 771}}, "12:04–12:51", {"t_start": 724, "t_end": 771}),
+    ({"loc": {"t_start": 3725.4}}, "1:02:05", {"t_start": 3725.4}),
+    ({"loc": {"sheet": "Q1", "row_start": 2, "row_end": 40}}, "Q1, rows 2–40",
+     {"sheet": "Q1", "row_start": 2, "row_end": 40}),
+    ({"loc": {"row_start": 7}}, "row 7", {"row_start": 7}),
+    ({"loc": {"page_start": 14, "heading_path": ["§ 7 Liability", "7.2 Limitation"], "t_start": 65, "sheet": "Q3",
+              "row_start": 2, "row_end": 2}},
+     "p. 14, § § 7 Liability › 7.2 Limitation, 1:05, Q3, row 2",
+     {"page_start": 14, "heading_path": ["§ 7 Liability", "7.2 Limitation"], "t_start": 65, "sheet": "Q3",
+      "row_start": 2, "row_end": 2}),
+    # A store can hand numbers back as strings; the client gets them as numbers.
+    ({"loc": {"page_start": "14", "page_end": "14.0", "row_start": " 7 "}}, "p. 14, row 7",
+     {"page_start": 14, "page_end": 14, "row_start": 7}),
+    # Only the parts the location shows: the rest of a ``loc`` (writable through the chunk API) stays.
+    ({"loc": {"page_start": 2, "char_start": 10, "note": "secret", "heading_path": [" ", None, 3]}}, "p. 2, § 3",
+     {"page_start": 2, "heading_path": ["3"]}),
+    ({"loc": {"t_start": 60, "t_end": "inf", "sheet": None}}, "1:00", {"t_start": 60}),
+    ({"doc_key": "s3://bucket/reports/q1.pdf", "path": "reports/q1.pdf", "source": "s3://bucket/reports/q1.pdf",
+      "loc": {"page_start": 2, "page_end": 2}}, "reports/q1.pdf, p. 2",
+     {"key": "reports/q1.pdf", "page_start": 2, "page_end": 2}),
+    ({"source": "s3://bucket/a/b.txt"}, "a/b.txt", {"key": "a/b.txt"}),
+    ({"loc": {"page_start": "x", "t_start": -1}}, None, None),
+    ({"loc": "p. 3"}, None, None),
+    ({}, None, None),
+]
+
+
+@pytest.mark.unit
+class TestLocator:
+    """``loc`` goes beside ``location``: the parts a client words in its own language, nothing more."""
+
+    @pytest.mark.parametrize("metadata, location, loc", LOCATION_CASES)
+    def test_loc_words_the_location_it_is_sent_beside(self, metadata, location, loc):
+        labels = labels_from_metadata(metadata, "t", "s")
+        assert labels.get("location") == location
+        assert labels.get("loc") == loc
+        assert location_text(loc) == location
+
+    def test_the_model_is_never_shown_the_loc(self):
+        labels = labels_from_metadata(
+            {"title": "Guide", "loc": {"page_start": 3, "heading_path": ["Setup"]}}, "t", "s"
+        )
+        assert labels["loc"] == {"page_start": 3, "heading_path": ["Setup"]}
+        assert prompt_fields(labels) == [("source", "Guide"), ("location", "p. 3, § Setup")]
+        assert [field for field, _ in screened_values(labels)] == ["title", "location"]
 
 
 #: A product manual whose code is only in its folder (the name-search harness's folder-only family).

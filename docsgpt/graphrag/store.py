@@ -160,21 +160,25 @@ def chunk_labels(metadata: Any) -> Dict[str, Optional[str]]:
         metadata: The chunk's metadata.
 
     Returns:
-        ``{document_title, location, doc_id}``; each is ``None`` when the
-        chunk does not know it. A chunk with neither a title nor a file name
-        gets no title (not the retrievers' English ``"Untitled"``), so the UI
-        shows its own word.
+        ``{document_title, location, loc, doc_id}``; each is ``None`` when the
+        chunk does not know it. ``loc`` holds the parts the English
+        ``location`` is worded from (``retriever.labels.locator_of``), which
+        the UI words in its language. A chunk with neither a title nor a file
+        name gets no title (not the retrievers' English ``"Untitled"``), so the
+        UI shows its own word.
     """
-    from docsgpt.retriever.labels import display_title, document_id_of, file_label, location_of
+    from docsgpt.retriever.labels import display_title, document_id_of, file_label, location_text, locator_of
 
     metadata = metadata if isinstance(metadata, dict) else {}
     named = file_label(metadata) or any(
         isinstance(value, (str, int, float)) and not isinstance(value, bool) and str(value).strip()
         for value in (metadata.get("title"), metadata.get("post_title"))
     )
+    locator = locator_of(metadata)
     return {
         "document_title": display_title(metadata) if named else None,
-        "location": location_of(metadata),
+        "location": location_text(locator),
+        "loc": locator,
         "doc_id": document_id_of(metadata),
     }
 
@@ -2671,8 +2675,8 @@ class GraphStore:
             relationships: [{id, name, type, degree, edge_type, direction,
             edge_description, edge_weight, edge_chunk_ids, edge_id,
             citations: [{chunk_id, quote, doc_id, document_title,
-            location}]}], relationships_total, chunks: [{chunk_id, text,
-            metadata, document_title, location, doc_id}], chunks_total,
+            location, loc}]}], relationships_total, chunks: [{chunk_id, text,
+            metadata, document_title, location, loc, doc_id}], chunks_total,
             documents_total, aliases}`` (``aliases``: the other names chunks
             gave it); ``None`` when the node does not belong to the source or
             the read fails.
@@ -2765,6 +2769,7 @@ class GraphStore:
                     "doc_id": row.get("doc_id") or labels["doc_id"],
                     "document_title": labels["document_title"],
                     "location": labels["location"],
+                    "loc": labels["loc"],
                 })
             rel["citations"] = citations
 

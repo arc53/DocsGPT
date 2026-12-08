@@ -431,6 +431,31 @@ class TestRetrievalRedactionOnSearchTools:
         assert self.TOKEN not in repr(source)
         assert "[REDACTED]" in source["text"]
 
+    def test_a_hits_location_parts_go_to_the_client_alone(self, agent_base_params):
+        from docsgpt.agents.tools.internal_search import INTERNAL_TOOL_ID, InternalSearchTool
+        from docsgpt.connectors.attribution import client_sources
+        from docsgpt.retriever.labels import labels_from_metadata
+
+        text = f"Deploy with key {self.TOKEN}."
+        labels = labels_from_metadata({"title": "Deploy guide", "loc": {"page_start": 4, "heading_path": ["Keys"]}},
+                                      text, "src-1")
+        agent = self._tools_agent(agent_base_params)
+        executor = agent.tool_executor
+        tool = InternalSearchTool({"source": {}, "retriever_name": "classic", "chunks": 3,
+                                   "retrieval_screen": executor.retrieval_screen})
+        tool._retriever = Mock(search=Mock(return_value=[{**labels, "text": text}]))
+        executor._loaded_tools[f"internal_search:{INTERNAL_TOOL_ID}:{agent.user or ''}"] = tool
+
+        result = executor._guardrail_tool_result(
+            tool.execute_action("search", query="deploy"), "internal_search", "search"
+        )
+        assert 'location: "p. 4, § Keys"' in result
+        assert "heading_path" not in result and "page_start" not in result
+        agent._collect_internal_sources()
+        (source,) = client_sources(agent.retrieved_docs)
+        assert self.TOKEN not in source["text"]
+        assert (source["location"], source["loc"]) == ("p. 4, § Keys", {"page_start": 4, "heading_path": ["Keys"]})
+
     def test_a_redact_only_config_screens_hits_with_no_item_level_control(self, agent_base_params):
         agent = self._tools_agent(agent_base_params)
         (hit,) = agent.tool_executor.retrieval_screen([{"text": f"key {self.TOKEN}", "title": "d"}])

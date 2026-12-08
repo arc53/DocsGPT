@@ -3478,7 +3478,7 @@ class SourceGraphChunk(Resource):
         Returns:
             Response: ``{"success", "chunk": {chunk_id, text, metadata
             (allowlisted, ``allowlisted_chunk_metadata``), document_title,
-            location, doc_id}, "facts": [{id, source, type,
+            location, loc, doc_id}, "facts": [{id, source, type,
             target, description, weight, source_node_id, target_node_id}]}``.
         """
         decoded_token = request.decoded_token

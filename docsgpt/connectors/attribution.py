@@ -22,7 +22,7 @@ from typing import Any, Optional
 
 from sqlalchemy import text
 
-from docsgpt.retriever.labels import WITHHELD_FIELDS_KEY, display_title, document_path
+from docsgpt.retriever.labels import WITHHELD_FIELDS_KEY, display_title, document_path, location_text
 from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.session import db_readonly
 from docsgpt.storage.db.source_config import SourceConfig
@@ -110,7 +110,10 @@ def client_sources(docs: Any) -> Any:
 
     Returns:
         A new list of copies without :data:`PROMPT_ONLY_KEYS` or
-        ``matched_text`` and internal guarded-citation metadata. A non-empty
+        ``matched_text`` and internal guarded-citation metadata. A chunk's
+        ``loc`` (the parts its location is worded from) is kept only while it
+        words the ``location`` the copy carries, so a location a screen left
+        out or changed is never sent in parts beside it. A non-empty
         ``matched_text`` becomes client-facing text only when contained in the
         current document. A ``GuardedCitationText`` was screened separately
         and can safely serve as a citation even after its parent was redacted.
@@ -131,6 +134,10 @@ def client_sources(docs: Any) -> Any:
             for key, value in doc.items()
             if key not in PROMPT_ONLY_KEYS and key not in {"matched_text", "_guarded_citation_text"}
         }
+        if "loc" in client_doc and (
+            not isinstance(client_doc["loc"], dict) or location_text(client_doc["loc"]) != client_doc.get("location")
+        ):
+            del client_doc["loc"]
         current_text = doc.get("text")
         if isinstance(guarded_citation, GuardedCitationText):
             client_doc["text"] = str(guarded_citation)

@@ -49,7 +49,7 @@ _AUTHOR_MAX = 200
 
 def labels_from_metadata(
     metadata: Dict[str, Any], text: str, fallback_source: str
-) -> Dict[str, str]:
+) -> Dict[str, Any]:
     """Derive a chunk's citation labels from its metadata.
 
     Used by every retriever and the search tools so citation labels stay
@@ -65,7 +65,10 @@ def labels_from_metadata(
     stamped before document identity) and ``chunk_key`` (see :func:`chunk_key`).
     The allowlisted facts the model and the citation see (D27) follow when the
     chunk knows them: ``date`` (origin date, ``YYYY-MM-DD``), ``author`` and
-    ``location`` (``p. 3``, ``§ Setup › Install``, ``12:04–12:51``). So does
+    ``location`` (``p. 3``, ``§ Setup › Install``, ``12:04–12:51``), with
+    ``loc`` beside it: the parts the English location is worded from
+    (:func:`locator_of`), for a client to word in its own language; the model
+    never sees it (:data:`PROMPT_FIELDS`). So does
     ``path``, the document's path in its source (:func:`document_path`), which
     only the model sees (D54; ``connectors.attribution.PROMPT_ONLY_KEYS``).
     Retrieval drops the raw metadata after this point, so anything a citation
@@ -78,7 +81,7 @@ def labels_from_metadata(
 
     Returns:
         dict: ``title``, ``source``, ``filename``, ``source_id``, ``chunk_key``,
-        and ``doc_id``, ``path``, ``date``, ``author``, ``location`` when known.
+        and ``doc_id``, ``path``, ``date``, ``author``, ``location`` and ``loc`` when known.
     """
     metadata = metadata if isinstance(metadata, dict) else {}
 
@@ -96,11 +99,13 @@ def labels_from_metadata(
     doc_id = document_id_of(metadata)
     if doc_id:
         labels["doc_id"] = doc_id
+    locator = locator_of(metadata)
     for key, value in (
         ("path", document_path(metadata)),
         ("date", origin_date(metadata)),
         ("author", author_of(metadata)),
-        ("location", location_of(metadata)),
+        ("location", location_text(locator)),
+        ("loc", locator),
     ):
         if value:
             labels[key] = value
@@ -401,11 +406,92 @@ def _s3_key(metadata: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+#: The numeric parts of a chunk's ``loc`` its location is worded from.
+_LOC_NUMBERS = ("page_start", "page_end", "t_start", "t_end", "row_start", "row_end")
+
+
+def locator_of(metadata: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The parts :func:`location_of` words a chunk's location from, as data, for a client to word in its language.
+
+    Only what the location shows, each read as :func:`location_of` reads it:
+    the pages, time range and rows as finite, non-negative numbers, the
+    heading trail and the sheet name as one-line text, and an S3 object's
+    ``key``. Nothing else of the stored ``loc`` (writable through the chunk
+    API) is kept, so the client words exactly the location the server would.
+
+    Args:
+        metadata: The chunk's metadata.
+
+    Returns:
+        dict | None: e.g. ``{"key": "reports/q1.pdf", "page_start": 2}``;
+        ``None`` when the chunk has no location.
+    """
+    if not isinstance(metadata, dict):
+        return None
+    locator: Dict[str, Any] = {}
+    key = _s3_key(metadata)
+    if key:
+        locator["key"] = key
+    loc = metadata.get("loc")
+    if isinstance(loc, dict):
+        for name in _LOC_NUMBERS:
+            number = _number(loc.get(name))
+            if number is not None:
+                locator[name] = int(number) if number.is_integer() else number
+        headings = loc.get("heading_path")
+        if isinstance(headings, (list, tuple)):
+            names = [name for name in (_clean(item) for item in headings) if name]
+            if names:
+                locator["heading_path"] = names
+        sheet = _clean(loc.get("sheet"))
+        if sheet:
+            locator["sheet"] = sheet
+    return locator or None
+
+
+def location_text(locator: Any) -> Optional[str]:
+    """The English location a :func:`locator_of` locator words: the S3 key, pages, headings, a time range, a sheet.
+
+    Args:
+        locator: A locator; anything but a dict words nothing.
+
+    Returns:
+        str | None: e.g. ``p. 3``, ``pp. 3–5``, ``§ Setup › Install``,
+        ``12:04–12:51``, ``Q1, rows 2–40``; ``None`` when nothing is known.
+    """
+    if not isinstance(locator, dict):
+        return None
+    parts: List[str] = []
+    key = locator.get("key")
+    if isinstance(key, str) and key:
+        parts.append(key)
+    pages, many = _span(locator.get("page_start"), locator.get("page_end"), _whole)
+    if pages:
+        parts.append(f"pp. {pages}" if many else f"p. {pages}")
+    headings = locator.get("heading_path")
+    if isinstance(headings, (list, tuple)):
+        names = [name for name in (_clean(item) for item in headings) if name]
+        if names:
+            parts.append("§ " + " › ".join(names))
+    times, _ = _span(locator.get("t_start"), locator.get("t_end"), _clock)
+    if times:
+        parts.append(times)
+    sheet = _clean(locator.get("sheet"))
+    if sheet:
+        parts.append(sheet)
+    rows, many = _span(locator.get("row_start"), locator.get("row_end"), _whole)
+    if rows:
+        parts.append(f"rows {rows}" if many else f"row {rows}")
+    return ", ".join(parts) or None
+
+
 def location_of(metadata: Dict[str, Any]) -> Optional[str]:
     """Where in its document the chunk sits, from its ``loc`` (M05): pages, headings, a time range, a sheet.
 
     ``loc`` is read defensively: a missing or malformed one gives no location.
-    An S3 object has no link, so its key leads the location.
+    An S3 object has no link, so its key leads the location. The words are
+    English, for the model; a client words the same parts in its own language
+    from :func:`locator_of`.
 
     Args:
         metadata: The chunk's metadata.
@@ -414,32 +500,7 @@ def location_of(metadata: Dict[str, Any]) -> Optional[str]:
         str | None: e.g. ``p. 3``, ``pp. 3–5``, ``§ Setup › Install``,
         ``12:04–12:51``, ``Q1, rows 2–40``; ``None`` when nothing is known.
     """
-    if not isinstance(metadata, dict):
-        return None
-    parts: List[str] = []
-    key = _s3_key(metadata)
-    if key:
-        parts.append(key)
-    loc = metadata.get("loc")
-    if isinstance(loc, dict):
-        pages, many = _span(loc.get("page_start"), loc.get("page_end"), _whole)
-        if pages:
-            parts.append(f"pp. {pages}" if many else f"p. {pages}")
-        headings = loc.get("heading_path")
-        if isinstance(headings, (list, tuple)):
-            names = [name for name in (_clean(item) for item in headings) if name]
-            if names:
-                parts.append("§ " + " › ".join(names))
-        times, _ = _span(loc.get("t_start"), loc.get("t_end"), _clock)
-        if times:
-            parts.append(times)
-        sheet = _clean(loc.get("sheet"))
-        rows, many = _span(loc.get("row_start"), loc.get("row_end"), _whole)
-        if sheet:
-            parts.append(sheet)
-        if rows:
-            parts.append(f"rows {rows}" if many else f"row {rows}")
-    return ", ".join(parts) or None
+    return location_text(locator_of(metadata))
 
 
 def chunk_key(text: Any) -> str:

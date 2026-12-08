@@ -3051,11 +3051,12 @@ class TestNodeDetailEvidenceLive:
         assert rel["edge_id"] and rel["edge_id"] != rel["id"]
         assert rel["citations"] == [{
             "chunk_id": chunk_id, "quote": "Halvorsen has bought freight from Meridian", "doc_id": self.DOC,
-            "document_title": "Account brief", "location": "§ Commercial",
+            "document_title": "Account brief", "location": "§ Commercial", "loc": {"heading_path": ["Commercial"]},
         }]
         [chunk] = detail["chunks"]
         assert chunk["document_title"] == "Account brief"
         assert chunk["location"] == "§ Commercial"
+        assert chunk["loc"] == {"heading_path": ["Commercial"]}
         assert chunk["doc_id"] == self.DOC
         assert detail["documents_total"] == 1
 
@@ -3069,6 +3070,7 @@ class TestNodeDetailEvidenceLive:
 
         assert rel["citations"] == [{
             "chunk_id": chunk_id, "quote": None, "doc_id": None, "document_title": "ada.md", "location": None,
+            "loc": None,
         }]
 
     def test_documents_total_counts_every_chunk_past_the_cap(self, store, source_id):
@@ -3117,7 +3119,14 @@ class TestChunkLabels:
     def test_a_chunk_that_names_nothing_has_no_title_for_the_ui_to_translate(self, metadata):
         labels = store_module.chunk_labels(metadata)
         assert labels["document_title"] is None
-        assert labels["location"] is None and labels["doc_id"] is None
+        assert labels["location"] is None and labels["loc"] is None and labels["doc_id"] is None
+
+    def test_a_chunk_carries_the_parts_its_location_is_worded_from(self):
+        labels = store_module.chunk_labels(
+            {"title": "Brief", "loc": {"page_start": 3, "heading_path": ["Commercial"], "char_start": 40}}
+        )
+        assert labels["location"] == "p. 3, § Commercial"
+        assert labels["loc"] == {"page_start": 3, "heading_path": ["Commercial"]}
 
     def test_a_document_really_called_untitled_keeps_its_name(self):
         assert store_module.chunk_labels({"title": "Untitled"})["document_title"] == "Untitled"
@@ -3142,7 +3151,7 @@ class TestRelationshipCitationsOmitProvenance:
 
         assert relationships[0]["citations"] == [{
             "chunk_id": "c1", "quote": "Acme acquired Globex", "doc_id": "d1",
-            "document_title": "Account brief", "location": "§ Commercial",
+            "document_title": "Account brief", "location": "§ Commercial", "loc": {"heading_path": ["Commercial"]},
         }]
 
     def test_evidence_reads_no_extraction_model_or_run(self):
