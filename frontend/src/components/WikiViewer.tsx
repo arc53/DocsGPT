@@ -125,6 +125,9 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
   // A path whose page a refresh already read in place: opening it must not
   // load it again behind a loading state.
   const refreshedPath = useRef<string | null>(null);
+  // The open page as of now, for answers that land after another was opened.
+  const selectedPathRef = useRef(selectedPath);
+  selectedPathRef.current = selectedPath;
 
   useEffect(() => {
     let cancelled = false;
@@ -361,6 +364,8 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
           );
         }
       }
+      // Another page was opened meanwhile: this answer is not about it.
+      if (selectedPathRef.current !== path) return 'failed';
       if (response.status === 404) {
         setPage((current) => (current ? { ...current, version: 0 } : current));
         return 'deleted';
@@ -368,7 +373,7 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const data = await response.json();
       const fresh: WikiPageNode | null = data?.page ?? null;
-      if (!fresh) return 'failed';
+      if (!fresh || selectedPathRef.current !== path) return 'failed';
       if (moved) {
         setPages(moved.list);
         refreshedPath.current = moved.path;

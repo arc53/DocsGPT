@@ -592,6 +592,52 @@ describe('WikiViewer', () => {
     ]);
   });
 
+  it('keeps a late reload of a stale page off the page opened meanwhile', async () => {
+    let release: (response: unknown) => void = () => {};
+    let homeLoads = 0;
+    service.getWikiPage.mockImplementation(
+      async (_id: string, path: string) => {
+        if (path !== 'index.md') {
+          return ok({
+            page: { id: 'p2', path, content: 'other page', version: 7 },
+          });
+        }
+        homeLoads += 1;
+        if (homeLoads === 1) {
+          return ok({
+            page: { id: 'p1', path, content: 'v2 text', version: 2 },
+          });
+        }
+        return new Promise((resolve) => {
+          release = resolve;
+        });
+      },
+    );
+    service.getWikiRevisions.mockResolvedValue(ok(HISTORY));
+    service.getWikiRevision.mockResolvedValue(
+      ok({ revision: { id: 'r1', content: 'v1 text' } }),
+    );
+    service.restoreWikiRevision.mockResolvedValue(stale);
+    await render(true, 'index.md');
+    await openReaderMenuItem('settings.sources.wiki.history.menu');
+    await restoreVersion(2);
+    // The reload of the stale page is still out when another page is opened.
+    const other = Array.from(
+      container.querySelectorAll<HTMLElement>('[data-slot="command-item"]'),
+    ).find((el) => el.textContent?.includes('Meeting types'))!;
+    await act(async () => other.click());
+    expect(container.textContent).toContain('other page');
+    await act(async () =>
+      release(
+        ok({ page: { id: 'p1', path: 'index.md', content: 'v3', version: 3 } }),
+      ),
+    );
+
+    expect(container.textContent).toContain('company/meeting-types.md');
+    expect(container.textContent).toContain('other page');
+    expect(container.textContent).not.toContain('v3');
+  });
+
   it('opens a deleted page restored at an older path there, and reloads the page list', async () => {
     let restored = false;
     service.getWikiPages.mockImplementation(async () =>
