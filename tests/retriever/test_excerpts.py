@@ -1,0 +1,156 @@
+"""Excerpt windows inside the top documents (``docsgpt.retriever.excerpts``)."""
+
+import pytest
+
+from docsgpt.retriever import excerpts
+from docsgpt.retriever.excerpts import (
+    best_excerpts,
+    choose_documents,
+    document_lines,
+    document_start,
+    excerpt_of,
+    excerpts_for_source,
+    ordered_chunks,
+    sent_check,
+    topic_terms,
+    windows,
+)
+from docsgpt.retriever.lexical_rank import rank_source
+from tests.retriever.lexical_fakes import FakeLexicalStore, chunk
+
+pytestmark = pytest.mark.unit
+
+
+def _row(row_id, text, doc="d1", title="Report", **meta):
+    return {"doc_id": str(row_id), "text": text, "metadata": {"doc_id": doc, "title": title, **meta}}
+
+
+def _table_report(rows=40, doc="d1", title="Satatya_MODEL1X_IK10_Report"):
+    """A long table report: many near-identical rows, one of which is about the CPU."""
+    lines = [f"Row {n} | Component housing part {n} | Manufacturer Acme | Pass" for n in range(rows)]
+    lines[27] = "Row 27 | CPU processor SSC339G | Manufacturer SigmaStar | Pass"
+    text = "\n".join(lines)
+    half = len(text) // 2
+    cut = text.rfind("\n", 0, half) + 1
+    return [_row(1, text[:cut], doc, title), _row(2, text[cut:], doc, title)]
+
+
+class TestLines:
+    def test_chunks_are_laid_in_document_order(self):
+        chunks = [
+            _row(9, "second", ordinal=1, char_start=6, char_end=12),
+            _row(3, "first", ordinal=0, char_start=0, char_end=5),
+            _row(1, "legacy"),
+        ]
+        assert [line for line, _ in document_lines(ordered_chunks(chunks))] == ["first", "second", "legacy"]
+
+    def test_an_overlap_with_the_chunk_before_is_read_once(self):
+        chunks = [
+            _row(1, "alpha\nbeta\n", ordinal=0, char_start=0, char_end=11),
+            _row(2, "beta\ngamma", ordinal=1, char_start=6, char_end=16),
+        ]
+        assert [line for line, _ in document_lines(chunks)] == ["alpha", "beta", "gamma"]
+
+    def test_small_children_join_back_into_their_text(self):
+        """``parent_child`` children are consecutive cuts a few hundred characters long."""
+        text = "line one\nline two\nline three\n"
+        chunks = [_row(i + 1, piece, ordinal=i, char_start=start, char_end=start + len(piece))
+                  for i, (start, piece) in enumerate([(0, text[:9]), (9, text[9:18]), (18, text[18:])])]
+        assert [line for line, _ in document_lines(chunks)] == ["line one", "line two", "line three"]
+
+    def test_windows_overlap_and_cover_every_line(self):
+        lines = [(f"line {n} " + "x" * 90, 0) for n in range(20)]
+        spans = windows(lines, size=300, step=150)
+        assert spans[0][0] == 0 and spans[-1][1] == 20
+        assert all(b[0] < a[1] for a, b in zip(spans, spans[1:]))
+
+
+class TestTerms:
+    def test_codes_names_digits_and_framing_words_go(self):
+        terms = topic_terms("What are the details of the CPU used in MODEL1X IK10 report 2024?", {"satatya"})
+        assert terms == ["cpu"]
+
+
+class TestBestExcerpts:
+    def test_the_row_asked_about_is_found(self):
+        documents = [("d1", _table_report())]
+        found = best_excerpts("Which CPU is used in MODEL1X?", documents)
+        assert found and "SSC339G" in found[0].text
+        assert found[0].document == "d1"
+
+    def test_context_lines_surround_the_window(self, monkeypatch):
+        monkeypatch.setattr(excerpts, "CONTEXT_BEFORE", 1)
+        monkeypatch.setattr(excerpts, "CONTEXT_AFTER", 1)
+        found = best_excerpts("CPU processor", [("d1", _table_report())], limit=1)
+        assert "Row 26" in found[0].text or "Row 25" in found[0].text
+
+    def test_a_window_only_from_chunks_already_sent_is_dropped(self):
+        report = _table_report()
+        is_sent = sent_check([report[0]["text"], report[1]["text"]])
+        assert best_excerpts("CPU processor", [("d1", report)], is_sent) == []
+
+    def test_a_parent_window_sent_whole_counts_its_children_as_sent(self):
+        is_sent = sent_check(["parent window holding child text and more"])
+        assert is_sent({"text": "child text"}) and not is_sent({"text": "other"})
+
+    def test_no_topic_word_no_excerpt(self):
+        assert best_excerpts("MODEL1X IK10 report", [("d1", _table_report())]) == []
+
+    def test_overlapping_windows_are_kept_once(self):
+        found = best_excerpts("CPU processor SigmaStar", [("d1", _table_report())], limit=4)
+        spans = [excerpt.text for excerpt in found]
+        assert len(spans) == len(set(spans))
+
+    def test_a_long_document_is_read_around_its_best_chunks(self, monkeypatch):
+        monkeypatch.setattr(excerpts, "LONG_DOCUMENT_CHARS", 100)
+        monkeypatch.setattr(excerpts, "LONG_DOCUMENT_KEEP_CHARS", 10)
+        chunks = [_row(i, f"chunk {i} text here") for i in range(1, 11)]
+        kept = excerpts._limit_long(chunks, {"6": 5.0})
+        assert [chunk["doc_id"] for chunk in kept] == ["5", "6", "7"]
+
+
+class TestChooseDocuments:
+    def test_documents_naming_the_code_win(self):
+        chunks = {
+            "a": [_row(1, "text", "a", "Other_Report")],
+            "b": [_row(2, "text", "b", "MODEL1X_Report")],
+            "c": [_row(3, "mentions model1x inside", "c", "Third")],
+        }
+        assert choose_documents(["a", "b", "c"], chunks, ["model1x"]) == ["b"]
+        assert choose_documents(["a", "c"], chunks, ["model1x"]) == ["c"]
+        assert choose_documents(["a", "c"], chunks, []) == ["a", "c"]
+
+
+def test_excerpts_for_a_ranked_source():
+    report_chunks = [
+        chunk(text, "d1", "Satatya_MODEL1X_IK10_Report", ordinal=i)
+        for i, text in enumerate(row["text"] for row in _table_report())
+    ]
+    others = [chunk(f"Unrelated chunk {n} about shipping", f"x{n}", f"Other {n}") for n in range(20)]
+    store = FakeLexicalStore(report_chunks + others)
+    question = "Which CPU is used in MODEL1X?"
+    _, report = rank_source(store, question)
+    found = excerpts_for_source(store, report, question)
+    assert found and "SSC339G" in found[0].text and found[0].chunk["metadata"]["doc_id"] == "d1"
+
+
+class TestExcerptOf:
+    def test_a_short_passage_is_shown_whole(self):
+        assert excerpt_of("short text", "anything") == "short text"
+
+    def test_the_matched_child_is_centred(self):
+        text = "\n".join(f"filler line {n} " + "z" * 60 for n in range(60))
+        child = "filler line 40 " + "z" * 60
+        shown = excerpt_of(text, "query", focus=child, size=400)
+        assert child in shown and shown.startswith("[...]") and shown.endswith("[...]")
+
+    def test_without_a_child_the_best_lines_are_shown(self):
+        text = "\n".join(["header " * 20] * 10 + ["the CPU is SSC339G"] + ["footer " * 20] * 10)
+        shown = excerpt_of(text, "cpu", size=300)
+        assert "SSC339G" in shown and len(shown) < 700
+
+
+def test_document_start():
+    text, first = document_start([_row(1, "a\nb"), _row(2, "c")], size=3)
+    assert text == "a\nb" and first["doc_id"] == "1"
+    assert document_start([]) == ("", None)

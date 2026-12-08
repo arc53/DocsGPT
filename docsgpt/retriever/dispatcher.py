@@ -52,6 +52,9 @@ _CLASSIC_KEYS = frozenset({"classic", "default"})
 # keys are excluded: a future non-ClassicRAG retriever may not accept the kwarg.
 _DEFERRABLE_KEYS = _CLASSIC_KEYS | {"hybrid"}
 
+# Kinds of entries a retriever adds after its chunks (``HybridRetriever``), which stages pass through.
+_EXTRA_KINDS = frozenset({"excerpt", "catalogue"})
+
 # Fields that, when left at their defaults, mean the source did not opt into any
 # per-source retrieval override — so it can flow through the global ClassicRAG
 # path unchanged (byte-identical parity).
@@ -213,6 +216,7 @@ class Dispatcher(BaseRetriever):
                 "retriever": key,
                 "doc_ids": [],
                 "retrievals": {},
+                "configs": {},
                 "relevance": {"mode": mode, "arm": None, "candidate_k": 0, "thresholds": {}},
             }
 
@@ -249,6 +253,7 @@ class Dispatcher(BaseRetriever):
             if doc_id not in group["doc_ids"]:
                 group["doc_ids"].append(doc_id)
                 add(group, doc_id, arm, reranker)
+            group["configs"][doc_id] = retrieval
             # Only record an override when the source opted into a non-default
             # retrieval config; a default classic source stays on the global
             # ClassicRAG path so all-classic output is byte-identical to today.
@@ -350,6 +355,9 @@ class Dispatcher(BaseRetriever):
         # become the top-k of the sources beside it in the group.
         if group["retrievals"]:
             setattr(retriever, "per_source_retrieval", group["retrievals"])
+        # Every source's config, for the options only some retrievers read (excerpts, the file list).
+        if group.get("configs") and hasattr(retriever, "source_retrievals"):
+            setattr(retriever, "source_retrievals", group["configs"])
         setattr(retriever, "base_chunks", self.chunks)
         # The search's document filter (D28) is applied by each group's retriever.
         if self.document_filter is not None:
@@ -395,11 +403,17 @@ class Dispatcher(BaseRetriever):
         A widened pool never leaves unjudged: docs outside the usual selection
         that no relevance stage scored are dropped again.
         """
+        # Excerpt windows and file lists (``kind``) were chosen beside the
+        # chunks, not as candidates: no stage judges or cuts them.
+        extras = [doc for doc in docs if doc.get("kind") in _EXTRA_KINDS]
+        if extras:
+            docs = [doc for doc in docs if doc.get("kind") not in _EXTRA_KINDS]
         for stage in stages:
             try:
                 docs = stage(docs, context)
             except Exception as exc:
                 logger.warning("Retrieval stage failed, skipping: %s", exc)
+        docs = docs + extras
         if any("_base" in doc and not doc["_base"] and "relevance" not in doc for doc in docs):
             docs = [doc for doc in docs if doc.get("_base", True) or "relevance" in doc]
         return docs
@@ -478,6 +492,10 @@ class Dispatcher(BaseRetriever):
             self.last_filter_too_broad = tuple(dict.fromkeys(self._filter_too_broad))
             for doc in docs:
                 doc.pop("_base", None)
+            # File lists go last: the prompt shows them without a citation number, after the numbered documents.
+            docs = [doc for doc in docs if doc.get("kind") != "catalogue"] + [
+                doc for doc in docs if doc.get("kind") == "catalogue"
+            ]
             describe_documents(span, docs)
             return docs
 
@@ -494,7 +512,7 @@ class Dispatcher(BaseRetriever):
         if isinstance(too_broad, (tuple, list)):
             self.__dict__.setdefault("_filter_too_broad", []).extend(too_broad)
         context = self._context(query, retriever, group)
-        context["selection_size"] = len(base_selection(docs))
+        context["selection_size"] = len(base_selection([doc for doc in docs if doc.get("kind") not in _EXTRA_KINDS]))
         self.last_candidate_count += len(docs)
         before = [(doc, doc.get("_base", True)) for doc in docs] if self._record_candidates else []
         docs = self._run_stages(docs, context, self._group_stages(group))

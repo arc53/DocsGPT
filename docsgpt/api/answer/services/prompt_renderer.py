@@ -3,7 +3,7 @@ from typing import Any, Dict, Optional
 
 from docsgpt.retriever.base import quote_source_name
 from docsgpt.retriever.graph_relations import GRAPH_RELATIONS_KEY, format_graph_relations
-from docsgpt.retriever.labels import prompt_fields
+from docsgpt.retriever.labels import is_file_list, prompt_fields
 from docsgpt.templates.namespaces import NamespaceManager
 
 from docsgpt.templates.template_engine import TemplateEngine, TemplateRenderError
@@ -81,11 +81,24 @@ def format_docs_for_prompt(docs: Optional[list]) -> Optional[str]:
     author and location are also scored by the retrieval guardrail first (``_screen_docs``).
     A chunk GraphRAG returned adds a ``<relations>`` subtag with the graph
     relationships it supports, quoted the same way (``format_graph_relations``).
+
+    A file list the hybrid retriever adds for a question asking for one
+    (``kind: catalogue``) is no passage to cite: it follows the documents as a
+    ``<file_list>`` block without an index, so the documents keep the numbers
+    their citations use.
     """
     if not docs:
         return None
     parts = []
-    for i, doc in enumerate(docs, start=1):
+    lists = []
+    i = 0
+    for doc in docs:
+        if is_file_list(doc):
+            knowledge = quote_source_name(doc.get("source_name"))
+            head = f"<knowledge>{knowledge}</knowledge>\n" if knowledge else ""
+            lists.append(f"<file_list>\n{head}<content>\n{doc.get('text', '')}\n</content>\n</file_list>")
+            continue
+        i += 1
         lines = [f'<document index="{i}">']
         knowledge = quote_source_name(doc.get("source_name"))
         if knowledge:
@@ -98,7 +111,7 @@ def format_docs_for_prompt(docs: Optional[list]) -> Optional[str]:
             lines.append(f"<relations>\n{relations}\n</relations>")
         lines.append("</document>")
         parts.append("\n".join(lines))
-    return "\n\n".join(parts)
+    return "\n\n".join(parts + lists)
 
 
 def resolve_prompt_skeleton(

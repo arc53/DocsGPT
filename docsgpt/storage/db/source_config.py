@@ -274,7 +274,7 @@ class RetrievalConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     retriever: str = "classic"  # RetrieverCreator key
-    exposure: str = "prefetch"  # prefetch | agentic_tool (D11)
+    exposure: str = "prefetch"  # prefetch | agentic_tool | prefetch_and_tool (D11)
     chunks: int = 6  # final top-k
     score_threshold: Optional[float] = None  # applied where the store reports cosine (score_kind)
     rephrase_query: bool = True  # toggle ClassicRAG._rephrase_query side-call
@@ -282,6 +282,26 @@ class RetrievalConfig(BaseModel):
     reranker: Optional[dict] = None  # None = relevance off; else RerankerConfig dict
     prescreen: Optional[dict] = None  # None = off; else PreScreenConfig dict (D12)
     graph: GraphRetrievalConfig = GraphRetrievalConfig()  # graphrag retriever only
+    # Hybrid retriever, a source ranked with its word-rarity index: up to four
+    # ~600-character windows of the top documents follow the chunks.
+    excerpts: bool = True
+    # Hybrid retriever: a question asking for a list gets the list of files
+    # whose names match it, from the document catalog.
+    catalogue: bool = True
+    # How the source's file names are built, as a regular expression with named
+    # groups; the groups become fields the file list matches and groups by.
+    name_pattern: Optional[str] = None
+
+    @field_validator("name_pattern")
+    @classmethod
+    def _valid_name_pattern(cls, value: Optional[str]) -> Optional[str]:
+        """Read a blank pattern as none; refuse one that doesn't compile, is too long or names no group."""
+        if value is None or not value.strip():
+            return None
+        from docsgpt.retriever.catalogue import compile_name_pattern
+
+        compile_name_pattern(value)
+        return value
 
     @field_validator("retriever", mode="before")
     @classmethod
