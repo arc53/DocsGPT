@@ -4997,6 +4997,7 @@
           "chunkCount_one": "{{formatted}} fragment",
           "chunkCount_other": "{{formatted}} fragments",
           "chunkFacts": "Faits tirés de ce fragment",
+          "chunkFactsLoadFailed": "Impossible de charger les faits tirés de ce fragment.",
           "chunkLoadFailed": "Impossible de charger ce fragment.",
           "chunkMeta": "{{file}} · {{tokens}} jetons",
           "chunkSaved": "Fragment enregistré",

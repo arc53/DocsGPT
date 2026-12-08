@@ -4767,6 +4767,7 @@
           "chunkCount_one": "{{formatted}}件のチャンク",
           "chunkCount_other": "{{formatted}}件のチャンク",
           "chunkFacts": "このチャンクの事実",
+          "chunkFactsLoadFailed": "このチャンクの事実を読み込めませんでした。",
           "chunkLoadFailed": "このチャンクを読み込めませんでした。",
           "chunkMeta": "{{file}} · {{tokens}} トークン",
           "chunkSaved": "チャンクを保存しました",

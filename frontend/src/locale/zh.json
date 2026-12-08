@@ -4764,6 +4764,7 @@
           "chunkCount_one": "{{formatted}} 个分块",
           "chunkCount_other": "{{formatted}} 个分块",
           "chunkFacts": "此分块中的事实",
+          "chunkFactsLoadFailed": "无法加载此分块中的事实。",
           "chunkLoadFailed": "无法加载此分块。",
           "chunkMeta": "{{file}} · {{tokens}} 个令牌",
           "chunkSaved": "分块已保存",

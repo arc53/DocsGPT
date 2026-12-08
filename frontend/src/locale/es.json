@@ -4997,6 +4997,7 @@
           "chunkCount_one": "{{formatted}} fragmento",
           "chunkCount_other": "{{formatted}} fragmentos",
           "chunkFacts": "Hechos de este fragmento",
+          "chunkFactsLoadFailed": "No se pudieron cargar los hechos de este fragmento.",
           "chunkLoadFailed": "No se pudo cargar este fragmento.",
           "chunkMeta": "{{file}} · {{tokens}} tokens",
           "chunkSaved": "Fragmento guardado",

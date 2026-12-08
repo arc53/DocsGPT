@@ -4810,6 +4810,7 @@
           "chunkCount_one": "{{formatted}} Chunk",
           "chunkCount_other": "{{formatted}} Chunks",
           "chunkFacts": "Fakten aus diesem Chunk",
+          "chunkFactsLoadFailed": "Die Fakten aus diesem Chunk konnten nicht geladen werden.",
           "chunkLoadFailed": "Dieser Chunk konnte nicht geladen werden.",
           "chunkMeta": "{{file}} · {{tokens}} Tokens",
           "chunkSaved": "Chunk gespeichert",

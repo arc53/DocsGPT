@@ -5184,6 +5184,7 @@
           "chunkCount_one": "{{formatted}} фрагменте",
           "chunkCount_other": "{{formatted}} фрагментах",
           "chunkFacts": "Факты из этого фрагмента",
+          "chunkFactsLoadFailed": "Не удалось загрузить факты из этого фрагмента.",
           "chunkLoadFailed": "Не удалось загрузить этот фрагмент.",
           "chunkMeta": "{{file}} · токенов: {{tokens}}",
           "chunkSaved": "Фрагмент сохранён",
