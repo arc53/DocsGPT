@@ -1464,24 +1464,28 @@ def _queued_reingest(key: str) -> Optional[str]:
     return row.get("task_id")
 
 
-#: Why a reingest asked to remove the chunks added by hand went ahead without removing them.
+#: Why a reingest asked to remove the chunks added by hand removed none of them. It goes out with the 200 that
+#: queued the reingest as well as with the 400 and 503 that queued nothing, so it doesn't say which.
 _MANUAL_NOT_REMOVED = (
-    "The chunks added by hand could not be removed (the index could not be opened or listed). The reingest "
-    "was queued anyway and keeps the ones still there; remove them once it finishes."
+    "The chunks added by hand could not be removed (the index could not be opened or listed). A reingest "
+    "keeps the ones still there; remove them once it has run."
 )
 
 
 def _manual_left(left: int) -> str:
-    """Why a reingest asked to remove the chunks added by hand left ``left`` of them (the store deleted fewer)."""
+    """Why a reingest asked to remove the chunks added by hand left ``left`` of them (the store deleted fewer).
+
+    Like ``_MANUAL_NOT_REMOVED`` it goes out whether or not the reingest was queued, so it doesn't say which.
+
+    Args:
+        left: How many of the chunks added by hand are still in the index.
+
+    Returns:
+        The ``manual_chunks_error`` text.
+    """
     if left == 1:
-        return (
-            "1 chunk added by hand could not be removed. The reingest was queued anyway and keeps it; remove it "
-            "once it finishes."
-        )
-    return (
-        f"{left} chunks added by hand could not be removed. The reingest was queued anyway and keeps them; "
-        "remove them once it finishes."
-    )
+        return "1 chunk added by hand could not be removed. A reingest keeps it; remove it once it has run."
+    return f"{left} chunks added by hand could not be removed. A reingest keeps them; remove them once it has run."
 
 
 @sources_ns.route("/sources/reingest")

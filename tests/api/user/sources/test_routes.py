@@ -1551,11 +1551,15 @@ class TestReingestRemovesHandAddedChunks:
         mocks["reingest"].assert_called_once()
         assert "manual_chunks" not in (SourcesRepository(pg_conn).get(str(src["id"]), user)["metadata"] or {})
 
-    def test_a_reingest_that_fails_to_queue_still_reports_the_chunks_it_removed(self, app, pg_conn):
+    @pytest.mark.parametrize("short", [False, True])
+    def test_a_reingest_that_fails_to_queue_still_reports_the_chunks_it_removed(self, app, pg_conn, short):
         """The removal the caller asked for is done before the queueing fails; the answer says so, not just failure."""
-        user = "u-reingest-drop-unqueued"
+        user = f"u-reingest-drop-unqueued-{short}"
         src = _seed_source(pg_conn, user, file_path="inputs/x")
-        store = _ManualStore([_manual("m1"), {"doc_id": "f1", "text": "fetched", "metadata": {"source": "a.md"}}])
+        store = _ManualStore([_manual("m1"), _manual("m2", "gone.md"),
+                              {"doc_id": "f1", "text": "fetched", "metadata": {"source": "a.md"}}])
+        if short:
+            store.delete_chunks = lambda ids: int(store.delete_chunk("m1"))
         mocks = {
             "reingest": MagicMock(side_effect=RuntimeError("broker down")),
             "sync": MagicMock(), "connector": MagicMock(), "task_ids": [],
@@ -1564,8 +1568,16 @@ class TestReingestRemovesHandAddedChunks:
         response, _ = self._run(app, pg_conn, user, src, store, body={"remove_manual": True}, mocks=mocks)
 
         assert response.status_code == 400 and response.json["success"] is False
-        assert response.json["manual_chunks_removed"] == 1
-        assert set(store.chunks) == {"f1"}
+        if short:
+            # Nothing was queued: the error neither says it was nor that it wasn't.
+            assert response.json["manual_chunks_removed"] == 1
+            assert response.json["manual_chunks_error"].startswith("1 chunk added by hand could not be removed")
+            assert "queued" not in response.json["manual_chunks_error"]
+            assert set(store.chunks) == {"m2", "f1"}
+        else:
+            assert response.json["manual_chunks_removed"] == 2
+            assert "manual_chunks_error" not in response.json
+            assert set(store.chunks) == {"f1"}
 
     def test_an_index_that_cannot_be_opened_is_still_reingested_and_the_answer_says_the_chunks_stay(
         self, app, pg_conn,
@@ -1586,6 +1598,7 @@ class TestReingestRemovesHandAddedChunks:
         mocks["reingest"].assert_called_once()
         assert "manual_chunks_removed" not in response.json
         assert "keeps" in response.json["manual_chunks_error"]
+        assert "queued" not in response.json["manual_chunks_error"]
         assert SourcesRepository(pg_conn).get(str(src["id"]), user)["metadata"]["manual_chunks"] == [
             {"source": "a.md"},
         ]
@@ -1911,17 +1924,20 @@ class TestReingestRemovesHandAddedChunks:
             reingest_idempotency_key(user, str(src["id"]), "drop-unread-locked"),
         ) is None
 
+    @pytest.mark.parametrize("short", [False, True])
     @pytest.mark.parametrize("kind", ["files", "website"])
     def test_a_key_that_cannot_be_claimed_once_the_chunks_are_gone_says_so_and_queues_nothing(
-        self, app, pg_conn, kind,
+        self, app, pg_conn, kind, short,
     ):
         """The claim fails after the removal: the 503 reports the chunks removed, nothing is queued."""
         from docsgpt.storage.db.repositories.idempotency import IdempotencyRepository
 
-        user = f"u-reingest-drop-unclaimed-{kind}"
+        user = f"u-reingest-drop-unclaimed-{kind}-{short}"
         src = self._site_or_files(pg_conn, user, kind)
         store = _ManualStore([_manual("m1"), _manual("m2"), {"doc_id": "f1", "text": "fetched",
                                                              "metadata": {"source": "a.md"}}])
+        if short:
+            store.delete_chunks = lambda ids: int(store.delete_chunk("m1"))
         entered, held = [], []
 
         @contextmanager
@@ -1940,9 +1956,16 @@ class TestReingestRemovesHandAddedChunks:
                                         headers={"Idempotency-Key": "drop-unclaimed"})
 
         assert (response.status_code, response.json["code"]) == (503, "idempotency_unavailable")
-        assert response.json["manual_chunks_removed"] == 2
-        assert "manual_chunks_error" not in response.json
-        assert set(store.chunks) == {"f1"}
+        if short:
+            # Nothing was queued: the error neither says it was nor that it wasn't.
+            assert response.json["manual_chunks_removed"] == 1
+            assert response.json["manual_chunks_error"].startswith("1 chunk added by hand could not be removed")
+            assert "queued" not in response.json["manual_chunks_error"]
+            assert set(store.chunks) == {"m2", "f1"}
+        else:
+            assert response.json["manual_chunks_removed"] == 2
+            assert "manual_chunks_error" not in response.json
+            assert set(store.chunks) == {"f1"}
         assert mocks["task_ids"] == [] and not mocks["reingest"].called and not mocks["sync"].called
         assert entered == [str(src["id"])] and held == []
 
