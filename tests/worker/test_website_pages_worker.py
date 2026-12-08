@@ -534,6 +534,14 @@ class TestRemovePages:
         assert pipeline["events"][-1][1]["operation"] == "remove_pages"
         assert pipeline["fetch_calls"] == []
 
+    def test_the_tokens_keep_the_chunks_added_by_hand(self, pg_conn, patch_worker_db, task_self, two_pages, pipeline):
+        SourcesRepository(pg_conn).set_metadata_key(
+            str(two_pages["id"]), USER, "manual_chunks", [{"source": "Docs", "tokens": 6}, {"source": "Docs"}],
+        )
+        run(task_self, two_pages, "remove", pages=[B])
+
+        assert _source_row(pg_conn, two_pages)["tokens"] == 40 + 6
+
     def test_a_folder_goes_in_one_delete(self, pg_conn, patch_worker_db, task_self, two_pages, pipeline):
         store = pipeline["store"]
         calls = []

@@ -2118,7 +2118,7 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                     total_tokens = sum(
                         int(entry.get("token_count") or 0)
                         for entry in _structure_files(directory_structure).values()
-                    )
+                    ) + _manual_tokens(source.get("metadata"))
                     directory_structure = _apply_display_names_to_structure(
                         directory_structure, file_name_map
                     )
@@ -4257,7 +4257,9 @@ def _sync_remote_changes(
             **incremental.structure_files(directory_structure),
             **{path: old_tree[path] for path in kept if path in old_tree},
         })
-    fields = {"directory_structure": directory_structure, "tokens": tokens, "date": now}
+    fields = {
+        "directory_structure": directory_structure, "tokens": tokens + _manual_tokens(row.get("metadata")), "date": now,
+    }
     deleted = added = 0
     if plan.reembeds:
         # Before the index changes: the files about to change lose their
@@ -7636,6 +7638,23 @@ def _json_object(value: Any) -> Dict[str, Any]:
     return dict(value) if isinstance(value, dict) else {}
 
 
+def _manual_tokens(metadata: Any) -> int:
+    """The tokens of the chunks added by hand a source holds (D23), from its ``metadata.manual_chunks`` entries.
+
+    A source total recomputed from the files adds them, as the chunk API
+    added them when it stored each chunk. A mark from before the entries
+    (``true``) and an entry without ``tokens`` count none.
+
+    Args:
+        metadata: The source row's ``metadata``.
+    """
+    entries = _json_object(metadata).get("manual_chunks")
+    return sum(
+        entry["tokens"] for entry in (entries if isinstance(entries, list) else [])
+        if isinstance(entry, dict) and isinstance(entry.get("tokens"), int) and not isinstance(entry["tokens"], bool)
+    )
+
+
 def _save_source_sync_state(
     source_id: str,
     *,
@@ -8978,7 +8997,8 @@ def _apply_connector_plan(
         failed_files=new_failed,
         fingerprint=fingerprint,
         fields={
-            "directory_structure": incremental.structure_from_files(files), "tokens": tokens, "date": now,
+            "directory_structure": incremental.structure_from_files(files),
+            "tokens": tokens + _manual_tokens(row.get("metadata")), "date": now,
             **store_totals(store),
         },
     ):
@@ -10895,7 +10915,7 @@ def _apply_page_changes(structure: Dict[str, Any], changes: List[Dict[str, Any]]
 def _tree_fields(row: Dict[str, Any], structure: Dict[str, Any]) -> Dict[str, Any]:
     """The fields a page change writes with a source's new tree.
 
-    ``tokens`` follows the tree, and so does the page count of the source's
+    ``tokens`` follows the tree (and the chunks added by hand), and so does the page count of the source's
     Website report (``metadata.website.pages``), when it has one.
 
     Args:
@@ -10907,7 +10927,9 @@ def _tree_fields(row: Dict[str, Any], structure: Dict[str, Any]) -> Dict[str, An
     """
     from docsgpt.parser.remote.website_tree import count_pages, total_tokens
 
-    fields: Dict[str, Any] = {"directory_structure": structure, "tokens": str(total_tokens(structure))}
+    fields: Dict[str, Any] = {
+        "directory_structure": structure, "tokens": str(total_tokens(structure) + _manual_tokens(row.get("metadata"))),
+    }
     metadata = row.get("metadata")
     if isinstance(metadata, dict) and isinstance(metadata.get("website"), dict):
         fields["metadata"] = {**metadata, "website": {**metadata["website"], "pages": count_pages(structure)}}

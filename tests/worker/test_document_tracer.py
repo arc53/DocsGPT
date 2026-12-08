@@ -514,6 +514,21 @@ class TestUploadTracer:
         ])
         assert repo.get(SOURCE_ID, OWNER)["directory_structure"]["notes-2.md"]["original_path"] == "notes-2.md"
 
+    def test_a_reingest_counts_the_chunks_added_by_hand_in_the_sources_tokens(
+        self, pg_conn, upload_world, task_self,
+    ):
+        storage, store = upload_world
+        storage.files[f"{BASE}/a.md"] = NOTES
+        worker.ingest_worker(task_self, "inputs", [".md"], "tracer", BASE, "tracer", OWNER, source_id=SOURCE_ID)
+        _hand_entries(pg_conn, 7)
+
+        storage.files[f"{BASE}/b.md"] = CHAPTER
+        assert worker.reingest_source_worker(task_self, SOURCE_ID, OWNER)["status"] == "completed"
+
+        row = SourcesRepository(pg_conn).get(SOURCE_ID, OWNER)
+        files = row["directory_structure"]
+        assert int(row["tokens"]) == files["a.md"]["token_count"] + files["b.md"]["token_count"] + 7
+
 
 # ---------------------------------------------------------------------------
 # Remote origins: website pages, GitHub, S3, Reddit, Linear
@@ -1424,6 +1439,12 @@ def _hand_chunk(world: "RemoteWorld", text: str, doc_key: Optional[str], path: s
     return world.store().add_chunk(text, meta)
 
 
+def _hand_entries(pg, tokens: int) -> None:
+    """The source's mark of two chunks added by hand (D23), ``tokens`` between them, one from before counts."""
+    entries = [{"source": "tracer", "tokens": tokens}, {"source": "tracer"}]
+    assert SourcesRepository(pg).set_metadata_key(SOURCE_ID, OWNER, "manual_chunks", entries)
+
+
 def _texts(world: "RemoteWorld") -> List[str]:
     return [chunk["text"] for chunk in world.store().get_chunks()]
 
@@ -1524,6 +1545,20 @@ class TestFailedFetchesAndHandAddedChunks:
         assert set(remote_world.rows()) == {NOTES_URL}
         hand = [c for c in remote_world.store().get_chunks() if c["metadata"].get("chunk_origin") == "manual"]
         assert {c["text"]: c["metadata"].get("doc_id") for c in hand} == held
+
+    def test_a_sync_counts_the_chunks_added_by_hand_in_the_sources_tokens(self, remote_world, fake_web):
+        sites = {SETUP_URL: _setup_page(), NOTES_URL: _notes_page()}
+        fake_web(sites)
+        remote_world.ingest("website", _site(SETUP_URL, NOTES_URL))
+        _hand_chunk(remote_world, "A note added by hand about the setup page.", SETUP_URL, "guide/setup.md")
+        _hand_entries(remote_world.pg, 9)
+
+        sites[SETUP_URL] = _setup_page("Install the agent on Thursday, then point it at your documents.")
+        assert remote_world.sync("website", _site(SETUP_URL, NOTES_URL))["files_changed"] == 1
+
+        files = SourcesRepository(remote_world.pg).get_remote_files(SOURCE_ID)["files"]
+        indexed = sum(int(record.get("tokens") or 0) for record in files.values())
+        assert int(SourcesRepository(remote_world.pg).get(SOURCE_ID, OWNER)["tokens"]) == indexed + 9
 
 
 # ---------------------------------------------------------------------------
@@ -1854,6 +1889,19 @@ class TestGoogleDriveTracer:
         hand = [c for c in world.store.get_chunks() if c["metadata"].get("chunk_origin") == "manual"]
         assert [c["text"] for c in hand] == ["A hand-written note on the guide."]
         assert set(world.rows()) == {"h1", "n1", "g1"}
+
+    def test_a_sync_counts_the_chunks_added_by_hand_in_the_sources_tokens(self, drive, pg_conn):
+        world, tree = drive
+        world.ingest()
+        _hand_entries(pg_conn, 5)
+
+        tree.items["g1"]["modifiedTime"] = "2"
+        tree.contents["g1"] = GUIDE_EDITED
+        assert world.sync()["files_changed"] == 1
+
+        files = SourcesRepository(pg_conn).get_remote_files(SOURCE_ID)["files"]
+        indexed = sum(int(record.get("tokens") or 0) for record in files.values())
+        assert indexed and int(SourcesRepository(pg_conn).get(SOURCE_ID, OWNER)["tokens"]) == indexed + 5
 
     def test_a_staged_rebuild_makes_its_rows_current_with_its_index_and_a_failed_one_keeps_the_old(
         self, drive, connector_world, pg_conn, monkeypatch,
