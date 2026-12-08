@@ -639,10 +639,14 @@ class S3Loader(BaseRemote):
         """A hash of the bucket listing under the prefix: every object's key, ETag, size and time (D22).
 
         One listing, which the load that follows reuses; no object is read.
+        ``None`` for a listing cut short: it does not show the whole prefix,
+        so it may not vouch for the index nor match the last complete one.
         """
         bucket, prefix = self._open(inputs)
         objects = self.list_objects(bucket, prefix)
         self._listing = (bucket, prefix, objects)
+        if self._listing_cut_short:
+            return None
         listed = [
             [key, str(self.listed.get(key, {}).get("ETag")), str(self.listed.get(key, {}).get("Size")),
              str(self.listed.get(key, {}).get("LastModified"))]

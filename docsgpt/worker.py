@@ -3262,7 +3262,8 @@ def remote_worker(
                         fingerprint=(
                             fingerprint
                             if not carried.failed and not _refused_any(remote_loader)
-                            and not _failed_any(remote_loader) else None
+                            and not _failed_any(remote_loader)
+                            and getattr(remote_loader, "listing_complete", None) is not False else None
                         ),
                     ),
                 )
@@ -3712,7 +3713,8 @@ def _kept_on_rebuild(
     Those whose fetch failed (with why), those the load left out because OCR
     was refused, and those found unchanged upstream without being fetched.
     A load of nothing that reports no failure, nor any page gone, nor a
-    listing read whole (GitHub, S3: ``listing_complete``), keeps them all.
+    listing read whole (GitHub, S3: ``listing_complete``), keeps them all;
+    a listing cut short (``listing_complete`` false) keeps those it did not reach.
 
     Args:
         remote_loader: The loader, after its load.
@@ -3736,6 +3738,12 @@ def _kept_on_rebuild(
         and getattr(remote_loader, "listing_complete", False) is not True
     ):
         unfetched = {path: "The load returned nothing" for path in indexed if path not in refused}
+    if getattr(remote_loader, "listing_complete", None) is False:
+        # An S3 listing whose last page says there is more: the objects it did not reach are not gone.
+        unfetched = {
+            **{path: "The listing was cut short" for path in indexed - refused - set(not_modified)},
+            **unfetched,
+        }
     keep: Dict[str, Optional[str]] = {path: None for path in (refused | set(not_modified)) & indexed}
     keep.update(unfetched)
     return {path: reason for path, reason in keep.items() if path not in loaded}
@@ -4138,6 +4146,17 @@ def _sync_remote_changes(
         # they are kept as failed.
         logging.warning(f"The {loader} load of source {source_id} returned nothing; keeping its indexed files")
         unfetched = {path: "The load returned nothing" for path in manifest if path not in refused}
+    listing_cut = getattr(remote_loader, "listing_complete", None) is False
+    if listing_cut:
+        # An S3 listing whose last page says there is more: the files it did
+        # not reach are kept as failed, not removed.
+        unfetched = {
+            **{
+                path: "The listing was cut short" for path in manifest
+                if path not in content_files and path not in refused and path not in not_modified
+            },
+            **unfetched,
+        }
     # A file whose fetch failed is kept with its record as it is, a pending one
     # (no hash: a sync died part way through it) included, so a later sync
     # that reads it redoes it.
@@ -4187,7 +4206,10 @@ def _sync_remote_changes(
     now = datetime.datetime.now(datetime.timezone.utc)
     new_manifest = incremental.build_manifest(
         "content", key, {**_content_manifest(content_files), **kept},
-        fingerprint=fingerprint if not fetch_failed and not refused and not _failed_any(remote_loader) else None,
+        fingerprint=(
+            fingerprint if not fetch_failed and not refused and not _failed_any(remote_loader) and not listing_cut
+            else None
+        ),
     )
     if kept:
         # Their chunks are still indexed: the source's total counts them as recorded.
