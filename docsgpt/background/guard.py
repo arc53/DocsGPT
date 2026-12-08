@@ -27,7 +27,7 @@ from __future__ import annotations
 import json
 import logging
 from contextlib import nullcontext
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, ContextManager, Dict, Optional, Tuple
 
 from sqlalchemy import text as sql_text
 
@@ -119,7 +119,7 @@ def engine_for(
         tool's result, a local retrieval control that blocks or redacts; else None.
     """
     from docsgpt.agents.tool_executor import search_result_controls
-    from docsgpt.guardrails.runtime import build_engine, resolve_config
+    from docsgpt.guardrails.runtime import resolve_config
 
     row = _agent_row(agent_id)
     config = resolve_config((row or {}).get("config") or {})
@@ -127,8 +127,32 @@ def engine_for(
         config.has_any(Stage.TOOL_RESULT) or search_result_controls(config, tool_name, action_name)
     ):
         return None
+    return engine_for_row(row, config, user_id=user_id, agent_id=agent_id)
+
+
+def engine_for_row(
+    row: Optional[Dict[str, Any]], config: Any, *, user_id: Optional[str], agent_id: Optional[str]
+) -> Any:
+    """The guardrail engine a turn of the agent in ``row`` runs with, for work done with no agent object.
+
+    Args:
+        row: The agent row (``config``, ``key``, ``default_model_id``,
+            ``user_id``, ``access_payer_id``), or None for an agentless run.
+        config: Its resolved guardrails (``runtime.resolve_config``: its own
+            merged with the instance floor).
+        user_id: Who the work runs as.
+        agent_id: The agent.
+
+    Returns:
+        A ``GuardrailEngine`` whose judge bills :func:`_judge_payer` (as
+        ``judge_payer``), or None when no control is active.
+    """
+    from docsgpt.guardrails.runtime import build_engine
+
     owner = _EngineOwner(user_id=str(user_id or ""), agent_id=agent_id, agent_row=row, config=config)
     engine = build_engine(owner)
+    if engine is None:
+        return None
     payer = _judge_payer(user_id, row)
     if payer:
         try:
@@ -136,6 +160,12 @@ def engine_for(
         except AttributeError:
             logger.warning("guardrail engine takes no payer; its judge bills %s", user_id)
     return engine
+
+
+def judge_billing(engine: Any) -> ContextManager[Any]:
+    """The billing a check's model call runs under: the engine's ``judge_payer``, else the run's own."""
+    payer = getattr(engine, "judge_payer", None)
+    return billed_to(payer) if isinstance(payer, str) and payer else nullcontext()
 
 
 def _judge_payer(user_id: Optional[str], row: Optional[Dict[str, Any]]) -> Optional[str]:
@@ -185,8 +215,7 @@ def scan(
         return value
     from docsgpt.agents.tool_executor import screen_search_result
 
-    payer = getattr(engine, "judge_payer", None)
-    billing = billed_to(payer) if isinstance(payer, str) and payer else nullcontext()
+    billing = judge_billing(engine)
     try:
         engine.context.tool_name = tool_name
         engine.context.action_name = action_name

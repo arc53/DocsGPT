@@ -13,16 +13,17 @@ the search formats them, records them for the sources and numbers them:
   costs one call per search, never one per hit; a block withholds every hit
   of the call.
 
-Item-level checks (the injection model) score hits one by one elsewhere
-(``BaseAgent._screen_docs``) and are left out here. Nothing in this module
-needs an agent: a caller brings the run's engine, a dict that caches verdicts
-for the run, and the hits.
+Item-level checks (the injection model) score an agent's hits one by one in
+``BaseAgent._screen_docs``; a caller with no agent (the search API) scores
+them with ``screen_hits_items``. Nothing in this module needs an agent: a
+caller brings the run's engine, a dict that caches verdicts for the run, and
+the hits.
 """
 
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, MutableMapping
+from typing import Any, Dict, List, MutableMapping, Optional
 
 from docsgpt.guardrails.types import Action, Stage
 
@@ -37,6 +38,21 @@ def chunk_ref(doc: Dict) -> str:
     from docsgpt.retriever.labels import chunk_key
 
     return f"chunk:{doc.get('source_id') or ''}:{doc.get('chunk_key') or chunk_key(doc.get('text'))}"
+
+
+def retrieval_hints(docs: List[Dict]) -> Optional[List[Dict]]:
+    """Per document, whether its own source's owner marked the text safe from injection screening."""
+    from docsgpt.core.settings import settings
+
+    if not settings.DECISION_INJECTION_ENABLED:
+        return None
+    from docsgpt.guardrails import injection_scoring
+
+    allowed = injection_scoring.allowed_hashes(d.get("source_id") for d in docs)
+    return [
+        {"allowed": injection_scoring.content_hash(d["text"]) in allowed.get(str(d.get("source_id") or ""), ())}
+        for d in docs
+    ]
 
 
 def guarded_copy(doc: Dict, text: str, *, preserve_guarded_citation: bool = False) -> Dict:
@@ -101,7 +117,7 @@ def _remote(check: str) -> bool:
         return False
 
 
-def screen_hits(engine: Any, cache: MutableMapping, hits: List[Any]) -> List[Any]:
+def screen_hits(engine: Any, cache: MutableMapping, hits: List[Any], *, items: bool = False) -> List[Any]:
     """Screen a search call's hits with the retrieval stage's whole-text controls.
 
     The local controls first, per hit (``screen_hits_locally``), then the
@@ -113,6 +129,8 @@ def screen_hits(engine: Any, cache: MutableMapping, hits: List[Any]) -> List[Any
         engine: The run's ``GuardrailEngine``.
         cache: Verdicts for the run, keyed by what was read.
         hits: The hits, in the order the search returned them.
+        items: Score them with the item-level controls first
+            (``screen_hits_items``), for a caller that has not.
 
     Returns:
         The hits as they may reach the model, the client and the stored turn,
@@ -120,7 +138,8 @@ def screen_hits(engine: Any, cache: MutableMapping, hits: List[Any]) -> List[Any
     """
     from docsgpt.core.run_budget import is_budget_exhausted
 
-    for screen in (screen_hits_locally, judge_hits):
+    passes = (screen_hits_items,) if items else ()
+    for screen in (*passes, screen_hits_locally, judge_hits):
         try:
             hits = screen(engine, cache, hits)
         except Exception as exc:
@@ -128,6 +147,79 @@ def screen_hits(engine: Any, cache: MutableMapping, hits: List[Any]) -> List[Any
                 raise
             logger.exception("Retrieval guardrail on a search call's hits failed")
     return hits
+
+
+def screen_hits_items(engine: Any, cache: MutableMapping, hits: List[Any]) -> List[Any]:
+    """Score each hit with the retrieval stage's item-level controls (the injection model), in one batch.
+
+    What ``BaseAgent._screen_docs`` does for a turn's documents, for a caller
+    with no agent: a hit's text is scored with the hints a chat uses (its
+    source owner's allowances, ``retrieval_hints``), so a chunk an owner
+    allowed is not withheld here either, and a blocked one is withheld
+    (``withheld_copy``). The labels the model would read (``prompt_fields``)
+    are scored in the same batch, and a blocked one is listed under
+    ``prompt_withheld``. Verdicts share ``_screen_docs``' run-cache keys.
+
+    Args:
+        engine: The run's ``GuardrailEngine``.
+        cache: Verdicts for the run.
+        hits: The hits; each one's ``source_id`` keys its allowances.
+
+    Returns:
+        The hits, the blocked ones withheld and the blocked labels listed.
+    """
+    from docsgpt.retriever.labels import PROMPT_FIELDS, WITHHELD_FIELDS_KEY, prompt_fields
+
+    if not engine.config.controls_for(Stage.RETRIEVAL, item_level=True):
+        return hits
+    field_keys = {name: key for key, name in PROMPT_FIELDS}
+
+    def text_key(doc: Dict) -> tuple:
+        # By source too: an owner's allowance makes the text clean for that source only.
+        return (Stage.RETRIEVAL, "item", str(doc.get("source_id") or ""), doc.get("text"))
+
+    def field_key(value: str) -> tuple:
+        return (Stage.RETRIEVAL, "field", value)
+
+    texts: Dict[tuple, Dict] = {}
+    fields: Dict[tuple, tuple] = {}
+    for doc in hits:
+        if not isinstance(doc, dict):
+            continue
+        if not doc.get("withheld") and isinstance(doc.get("text"), str) and doc["text"]:
+            if text_key(doc) not in cache:
+                texts.setdefault(text_key(doc), doc)
+        for _name, value in prompt_fields(doc):
+            if field_key(value) not in cache:
+                fields.setdefault(field_key(value), (value, chunk_ref(doc)))
+    todo = list(texts.values())
+    hints = (retrieval_hints(todo) if todo else None) or [None] * len(todo)
+    keys = [*texts, *fields]
+    if keys:
+        decisions = engine.evaluate_items(
+            [doc["text"] for doc in todo] + [value for value, _ in fields.values()],
+            Stage.RETRIEVAL,
+            [chunk_ref(doc) for doc in todo] + [ref for _, ref in fields.values()],
+            [*hints, *([None] * len(fields))],
+        )
+        cache.update(zip(keys, decisions))
+
+    screened = []
+    for doc in hits:
+        if not isinstance(doc, dict):
+            screened.append(doc)
+            continue
+        decision = cache.get(text_key(doc)) if not doc.get("withheld") else None
+        if decision is not None and decision.blocked:
+            doc = withheld_copy(doc)
+        blocked = tuple(
+            field_keys[name] for name, value in prompt_fields(doc)
+            if (verdict := cache.get(field_key(value))) is not None and verdict.blocked
+        )
+        if blocked:
+            doc = {**doc, WITHHELD_FIELDS_KEY: tuple(dict.fromkeys((*(doc.get(WITHHELD_FIELDS_KEY) or ()), *blocked)))}
+        screened.append(doc)
+    return screened
 
 
 def screen_hits_locally(engine: Any, cache: MutableMapping, hits: List[Any]) -> List[Any]:

@@ -53,6 +53,7 @@ from docsgpt.llm.tool_images import IMAGES_KEY, reads_images, replayed_result, s
 from docsgpt.guardrails.config import DEFAULT_BLOCK_MESSAGE as GUARDRAIL_DEFAULT_MESSAGE
 from docsgpt.guardrails.config import ToolScriptConfig, context_window_limit_of, tool_script_of, tool_search_of
 from docsgpt.guardrails.hits import RETRIEVAL_WITHHELD_TEXT, chunk_ref as _chunk_ref, guarded_copy
+from docsgpt.guardrails.hits import retrieval_hints as _retrieval_hints
 from docsgpt.guardrails.runtime import (
     build_engine as build_guardrail_engine,
     resolve_config as resolve_guardrails_config,
@@ -201,19 +202,6 @@ def _unique_reasoning_items(items: List[Any]) -> List[Any]:
             seen.add(item_id)
         unique.append(item)
     return unique
-
-
-def _retrieval_hints(docs: List[Dict]) -> Optional[List[Dict]]:
-    """Per document, whether its own source's owner marked the text safe from injection screening."""
-    if not settings.DECISION_INJECTION_ENABLED:
-        return None
-    from docsgpt.guardrails import injection_scoring
-
-    allowed = injection_scoring.allowed_hashes(d.get("source_id") for d in docs)
-    return [
-        {"allowed": injection_scoring.content_hash(d["text"]) in allowed.get(str(d.get("source_id") or ""), ())}
-        for d in docs
-    ]
 
 
 def drop_least_relevant(docs: List[Dict]) -> List[Dict]:

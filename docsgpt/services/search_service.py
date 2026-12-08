@@ -163,7 +163,7 @@ def _fetch_sources(
 
 
 def _search_sources(
-    query: str, source_ids: List[str], chunks: int
+    query: str, source_ids: List[str], chunks: int, origins: Optional[List[str]] = None
 ) -> List[Dict[str, Any]]:
     """Search across each source's vectorstore and return up to ``chunks`` hits.
 
@@ -171,6 +171,12 @@ def _search_sources(
     take down the whole search. Results are de-duplicated by content hash.
     A hit's ``source`` follows its source's "Link to the original files" as
     a chat citation does (:func:`_hide_links`).
+
+    Args:
+        query: The query.
+        source_ids: The sources, in order.
+        chunks: Max number of hits.
+        origins: When given, filled with each hit's source id, in the hits' order.
     """
     if chunks <= 0 or not source_ids:
         return []
@@ -222,6 +228,8 @@ def _search_sources(
                     "source": source,
                 }
                 results.append(result)
+                if origins is not None:
+                    origins.append(source_id)
                 if linkless_source(metadata) is not None:
                     addressed.append((result, source_id, metadata))
 
@@ -237,6 +245,95 @@ def _search_sources(
 
     _hide_links(addressed)
     return results[:chunks]
+
+
+def _guard_hits(agent: Dict[str, Any], results: List[Dict[str, Any]], origins: List[str]) -> List[Dict[str, Any]]:
+    """The hits the agent's ``retrieval`` guardrails let a caller read.
+
+    The engine is the one a chat turn of the agent runs with (its own
+    controls merged with the instance floor, the same mode), built only when
+    the stage has a control. Each hit is scored by the item-level controls
+    with its source owner's allowances, read by the local controls on its own,
+    text and title, and the policy judge reads the response once
+    (``hits.screen_hits``). The caller reads every hit, so a hit a control
+    withholds, or whose title or ``source`` a control blocks, is left out; a
+    judge block leaves none. A redaction masks a hit's text; its labels are
+    returned as stored. ``monitor_only`` records and changes nothing. The
+    decisions are recorded against the agent with no message, and a scan that
+    fails lets the hits through, as the stage does.
+
+    Args:
+        agent: The agent row the key resolved to.
+        results: The hits ``_search_sources`` returned.
+        origins: Each hit's source id, aligned with ``results`` (missing ones read as unknown).
+
+    Returns:
+        ``results`` itself when no control applies, else the hits left, in order.
+    """
+    from docsgpt.guardrails.runtime import resolve_config
+    from docsgpt.guardrails.types import Stage
+
+    if not results:
+        return results
+    config = resolve_config(agent.get("config"))
+    if not config.controls_for(Stage.RETRIEVAL):
+        return results
+
+    from docsgpt.background.guard import engine_for_row, judge_billing
+    from docsgpt.guardrails import hits
+    from docsgpt.retriever.labels import WITHHELD_FIELDS_KEY
+
+    agent_id = str(agent["id"]) if agent.get("id") else None
+    try:
+        engine = engine_for_row(agent, config, user_id=agent.get("user_id"), agent_id=agent_id)
+    except Exception:
+        logger.exception("Building the guardrails of agent %s for a search failed; the hits go through", agent_id)
+        return results
+    if engine is None:
+        return results
+    docs = [
+        _screening_doc(result, origins[index] if index < len(origins) else "")
+        for index, result in enumerate(results)
+    ]
+    with judge_billing(engine):
+        screened = hits.screen_hits(engine, {}, docs, items=True)
+    recorder = getattr(engine, "recorder", None)
+    if recorder is not None:
+        recorder.flush(None)
+    kept = []
+    for result, doc in zip(results, screened):
+        if doc.get("withheld") or doc.get(WITHHELD_FIELDS_KEY):
+            continue
+        kept.append(result if doc.get("text") == result.get("text") else {**result, "text": doc["text"]})
+    return kept
+
+
+def _screening_doc(result: Dict[str, Any], source_id: str) -> Dict[str, Any]:
+    """A search hit as the retrieval guardrails read a retrieved document.
+
+    Its ``source`` is the address a chat shows as ``url`` while the source
+    shows links, else the document's path, so a control reads it as the
+    caller does.
+
+    Args:
+        result: The hit (``text``, ``title``, ``source``).
+        source_id: The source it came from, or ``""`` when not known.
+
+    Returns:
+        A new dict; ``result`` is left alone.
+    """
+    from docsgpt.retriever.labels import chunk_key
+
+    doc = {
+        "text": result.get("text") or "",
+        "title": result.get("title"),
+        "source_id": source_id,
+        "chunk_key": chunk_key(result.get("text")),
+    }
+    source = result.get("source")
+    if isinstance(source, str) and source:
+        doc["url" if "://" in source else "path"] = source
+    return doc
 
 
 def _hide_links(addressed: List[Tuple[Dict[str, Any], str, Dict[str, Any]]]) -> None:
@@ -331,8 +428,9 @@ def search(
                 sources=source_ids,
                 **{"docsgpt.top_k": chunks},
             ) as span:
-                results = _search_sources(query, source_ids, chunks)
+                origins: List[str] = []
+                results = _search_sources(query, source_ids, chunks, origins=origins)
                 describe_documents(span, results, query=query)
-            return results
+            return _guard_hits(agent, results, origins)
         finally:
             tracing.flush(trace)
