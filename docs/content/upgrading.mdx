@@ -529,7 +529,8 @@ are. The app never offered **Add chunk** on a wiki. See
 A `retrieval` control that blocks or flags now runs on the hits of an agent's search tools, not only on
 prefetched documents. A local check (`denylist`, `url`, `pii`, `secrets`, `injection`) reads each hit on its own
 and withholds that hit alone; a label it blocks (a title, an author) is left out of what the model reads and the
-hit stays. `policy` reads each search's hits once and withholds all of them. A block on the graph tool's
+hit stays. `policy` reads each search's hits once and withholds all of them; the graph tool's judge reads the
+chunks it cites one source at a time, so a block withholds only that source's chunks. A block on the graph tool's
 entities or a search's notes withholds the whole result. So an agent that searches by tool may start
 withholding hits it used to show. In `monitor_only` mode, and for `flag` controls, these controls now record
 their flags for search hits, one journal row per matching chunk, and for the rest of a search's result. A
@@ -546,9 +547,11 @@ control withholds is left out of the response, and so is one whose title or `sou
 may return fewer passages than before. A `policy` control adds one model call to each search request, billed
 to the agent's owner (to its published-access payer for a team agent) and checked against the limits an answer
 through the agent's key meets: once the payer's allowance or the agent's token limit is used up, every search is
-refused with `429`, as an answer is, whether or not it matched anything. The request waits for the call up to the agent's guardrail timeout
+refused, whether or not it matched anything: `/api/search` answers `429`, as an answer does, and `search_docs`
+raises a permission error with the limit's message. The request waits for the call up to the agent's guardrail timeout
 (`timeout_ms`). An `injection_model` control asks the decision model about passages it has no stored score for.
-If the agent's guardrails cannot be set up, the search fails with `500` instead of returning unscreened passages. Agents with no `retrieval` control,
+If the agent's guardrails cannot be set up, the search fails (`500` from `/api/search`, a tool error from
+`search_docs`) instead of returning unscreened passages. Agents with no `retrieval` control,
 and no floor that adds one, get the same response as before. The decisions are recorded in the agent's
 guardrail journal with no message. See [Guardrails](/Agents/guardrails#how-a-turn-is-scanned).
 
