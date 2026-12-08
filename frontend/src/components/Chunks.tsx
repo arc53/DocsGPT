@@ -607,7 +607,12 @@ const Chunks: React.FC<ChunksProps> = ({
           id: documentId,
           text,
           metadata: {
-            source: path || documentName,
+            // The server attaches a chunk to the file at its `source`, and a
+            // single-file upload is named after its file: a chunk added in
+            // Added by hand names none, so it stays in that group.
+            ...(manual === 'unattached'
+              ? {}
+              : { source: path || documentName }),
             source_id: documentId,
             title: title.trim(),
           },
