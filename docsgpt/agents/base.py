@@ -52,6 +52,7 @@ from docsgpt.llm.handlers.base import (
 from docsgpt.llm.tool_images import IMAGES_KEY, reads_images, replayed_result, split_content
 from docsgpt.guardrails.config import DEFAULT_BLOCK_MESSAGE as GUARDRAIL_DEFAULT_MESSAGE
 from docsgpt.guardrails.config import ToolScriptConfig, context_window_limit_of, tool_script_of, tool_search_of
+from docsgpt.guardrails.hits import RETRIEVAL_WITHHELD_TEXT, chunk_ref as _chunk_ref, guarded_copy
 from docsgpt.guardrails.runtime import (
     build_engine as build_guardrail_engine,
     resolve_config as resolve_guardrails_config,
@@ -200,13 +201,6 @@ def _unique_reasoning_items(items: List[Any]) -> List[Any]:
             seen.add(item_id)
         unique.append(item)
     return unique
-
-
-def _chunk_ref(doc: Dict) -> str:
-    """``chunk:<source_id>:<chunk_key>``, the ref a retrieved document's guardrail verdicts carry."""
-    from docsgpt.retriever.labels import chunk_key
-
-    return f"chunk:{doc.get('source_id') or ''}:{doc.get('chunk_key') or chunk_key(doc.get('text'))}"
 
 
 def _retrieval_hints(docs: List[Dict]) -> Optional[List[Dict]]:
@@ -1828,7 +1822,7 @@ class BaseAgent(ABC):
         "speculate about its contents."
     )
 
-    RETRIEVAL_WITHHELD_TEXT = "[Withheld by a content policy.]"
+    RETRIEVAL_WITHHELD_TEXT = RETRIEVAL_WITHHELD_TEXT
 
     def _build_document_block(self) -> str:
         """Render this turn's retrieved documents for the user message.
@@ -2070,11 +2064,12 @@ class BaseAgent(ABC):
         cannot redact at all — it reports no spans. Narrowing the per-document
         pass is what keeps an 8-chunk retrieval from turning one stage
         evaluation into nine, each with its own judge call. Verdicts are cached
-        per text for the run, so a chunk a search tool returns again, or a
-        document block rebuilt by the token-shed loop, is not scanned twice.
+        per text for the run, so a document block rebuilt by the token-shed
+        loop is not scanned twice. A search tool's hits are screened by
+        ``_screen_tool_hits`` instead.
 
         Args:
-            docs: Retrieved documents or search-tool hits.
+            docs: Retrieved documents.
 
         Returns:
             The documents, each one a control masked replaced by a copy with the masked text.
@@ -2126,12 +2121,7 @@ class BaseAgent(ABC):
             A copy with guarded ``text`` and no stale ``matched_text`` nor the
             graph relationships read from the withheld text.
         """
-        guarded = {**doc, "text": text}
-        guarded.pop("matched_text", None)
-        guarded.pop("graph_relations", None)
-        if not preserve_guarded_citation:
-            guarded.pop("_guarded_citation_text", None)
-        return guarded
+        return guarded_copy(doc, text, preserve_guarded_citation=preserve_guarded_citation)
 
     EMBEDDED_WITHHELD_ERROR = (
         "Retrieved sources were withheld by a content policy and this "
@@ -2336,15 +2326,17 @@ class BaseAgent(ABC):
     def _screen_tool_hits(self, docs: List[Dict]) -> List[Dict]:
         """Screen a search tool's hits as this turn's documents are screened; the tools' ``retrieval_screen``.
 
-        Each hit is withheld or stripped of a blocked name or field
-        (``_screen_docs``), its citation snippet is guarded on its own
-        (``_screen_retrieval_citations``), and its text is masked by the
-        retrieval stage's redact controls (``_redact_retrieval_docs``). A
-        prefetched document gets that last step from the whole-text verdict
-        (``_apply_retrieval_decision``); a hit is never part of that text, so it
-        is masked here, before the tool formats it, records it for the sources
-        and numbers it. The rest of a tool's result (a hit's header, the graph's
-        entities and relationships) is masked by the executor
+        Each hit is withheld or stripped of a blocked name or field by the
+        item-level controls (``_screen_docs``), then read by the stage's
+        whole-text controls (``docsgpt.guardrails.hits.screen_hits``): the
+        local ones per hit (a block withholds that hit, a redaction masks it,
+        its citation snippet and labels included), the remote ones (the policy
+        judge) once over the call's hits. A prefetched document gets those from
+        the whole-text verdict on the formatted documents
+        (``_build_document_block``); a hit is never part of that text, so it is
+        screened here, before the tool formats it, records it for the sources
+        and numbers it. The rest of a tool's result (the graph's entities and
+        relationships, the notes) is screened by the executor
         (``ToolExecutor._guardrail_tool_result``).
 
         Args:
@@ -2353,9 +2345,13 @@ class BaseAgent(ABC):
         Returns:
             The hits as they may reach the model, the client and the stored turn.
         """
+        from docsgpt.guardrails import hits
+
         screened = self._screen_docs(docs)
-        screened = self._screen_retrieval_citations(screened)
-        return self._redact_retrieval_docs(screened)
+        engine = self.guardrails
+        if engine is None:
+            return screened
+        return hits.screen_hits(engine, self._guardrail_cache, screened)
 
     def _screen_retrieval_citations(self, docs: List[Dict]) -> List[Dict]:
         """Independently guard citation snippets before they can leave the server.

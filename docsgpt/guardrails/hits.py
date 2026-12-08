@@ -1,0 +1,266 @@
+"""The retrieval stage's whole-text controls on a search's hits.
+
+Prefetched documents are formatted into one text and every whole-text
+retrieval control reads it once (``BaseAgent._build_document_block``). A
+search's hits are never part of that text, so they are screened here, before
+the search formats them, records them for the sources and numbers them:
+
+* a **local** check (a pattern match: denylist, url, pii, secrets, heuristic
+  injection) reads each hit on its own, its text, citation snippet, labels and
+  graph relationships, and acts on that hit alone;
+* a **remote** check (the policy judge) reads a call's hits once, formatted as
+  prefetched documents are, so it reads what it reads on the prefetch path and
+  costs one call per search, never one per hit; a block withholds every hit
+  of the call.
+
+Item-level checks (the injection model) score hits one by one elsewhere
+(``BaseAgent._screen_docs``) and are left out here. Nothing in this module
+needs an agent: a caller brings the run's engine, a dict that caches verdicts
+for the run, and the hits.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any, Dict, List, MutableMapping
+
+from docsgpt.guardrails.types import Action, Stage
+
+logger = logging.getLogger(__name__)
+
+#: The text a withheld document or hit carries instead of its own.
+RETRIEVAL_WITHHELD_TEXT = "[Withheld by a content policy.]"
+
+
+def chunk_ref(doc: Dict) -> str:
+    """``chunk:<source_id>:<chunk_key>``, the ref a retrieved document's guardrail verdicts carry."""
+    from docsgpt.retriever.labels import chunk_key
+
+    return f"chunk:{doc.get('source_id') or ''}:{doc.get('chunk_key') or chunk_key(doc.get('text'))}"
+
+
+def guarded_copy(doc: Dict, text: str, *, preserve_guarded_citation: bool = False) -> Dict:
+    """Replace a guarded document's text and discard its unscreened child snippet.
+
+    Args:
+        doc: A retrieved document whose text was blocked or redacted.
+        text: The withheld or redacted text to retain.
+        preserve_guarded_citation: Keep a separately screened citation
+            when a parent is redacted. Blocked documents must discard it.
+
+    Returns:
+        A copy with guarded ``text`` and no stale ``matched_text`` nor the
+        graph relationships read from the withheld text.
+    """
+    guarded = {**doc, "text": text}
+    guarded.pop("matched_text", None)
+    guarded.pop("graph_relations", None)
+    if not preserve_guarded_citation:
+        guarded.pop("_guarded_citation_text", None)
+    return guarded
+
+
+def withheld_copy(doc: Dict) -> Dict:
+    """A hit withheld on its own: ``RETRIEVAL_WITHHELD_TEXT``, ``withheld: "policy"``, its place and labels kept.
+
+    The citation identity is pinned to the original text (``chunk_key``), so a
+    chunk one call withholds and another returned raw is one source with one
+    number.
+    """
+    from docsgpt.retriever.labels import chunk_key
+
+    withheld = {**guarded_copy(doc, RETRIEVAL_WITHHELD_TEXT), "withheld": "policy"}
+    withheld.setdefault("chunk_key", chunk_key(doc.get("text")))
+    return withheld
+
+
+def local_controls(config: Any) -> List[Any]:
+    """The retrieval stage's controls whose check reads each hit on its own: neither remote nor item-level.
+
+    Args:
+        config: The run's ``GuardrailsConfig``.
+
+    Returns:
+        The controls, their actions after the agent's mode (``monitor_only``
+        makes each a flag).
+    """
+    return [c for c in config.controls_for(Stage.RETRIEVAL, item_level=False) if not _remote(c.check)]
+
+
+def remote_controls(config: Any) -> List[Any]:
+    """The retrieval stage's whole-text controls whose check makes a remote call (the policy judge)."""
+    return [c for c in config.controls_for(Stage.RETRIEVAL, item_level=False) if _remote(c.check)]
+
+
+def _remote(check: str) -> bool:
+    from docsgpt.guardrails.guardrail_creator import GuardrailCreator
+
+    try:
+        return bool(GuardrailCreator.get(check).remote)
+    except ValueError:
+        return False
+
+
+def screen_hits(engine: Any, cache: MutableMapping, hits: List[Any]) -> List[Any]:
+    """Screen a search call's hits with the retrieval stage's whole-text controls.
+
+    The local controls first, per hit (``screen_hits_locally``), then the
+    remote ones once over the hits still shown (``judge_hits``). A pass that
+    fails is logged and lets the hits through, as the stage does; a run out of
+    time or allowance stops.
+
+    Args:
+        engine: The run's ``GuardrailEngine``.
+        cache: Verdicts for the run, keyed by what was read.
+        hits: The hits, in the order the search returned them.
+
+    Returns:
+        The hits as they may reach the model, the client and the stored turn,
+        one per hit, in order.
+    """
+    from docsgpt.core.run_budget import is_budget_exhausted
+
+    for screen in (screen_hits_locally, judge_hits):
+        try:
+            hits = screen(engine, cache, hits)
+        except Exception as exc:
+            if is_budget_exhausted(exc):
+                raise
+            logger.exception("Retrieval guardrail on a search call's hits failed")
+    return hits
+
+
+def screen_hits_locally(engine: Any, cache: MutableMapping, hits: List[Any]) -> List[Any]:
+    """Run the local retrieval controls on each hit on its own; each verdict is cached by text for the run.
+
+    A hit's text is read with every local control: a block withholds that hit
+    alone (``withheld_copy``), a redaction masks it, a flag is recorded. Its
+    citation snippet (``matched_text``) is read the same way: a block drops it
+    and the graph relationships read from it; when a control redacts, it
+    becomes the screened citation the client shows. A hit already withheld is
+    not read again.
+
+    The labels the model reads in the hit's header (``prompt_fields``: title,
+    path, url, date, author, location), its source's name and its graph
+    relationships are read with the controls that block or flag. A blocked
+    label is listed under ``prompt_withheld`` and left out of the prompt (the
+    client keeps it), a blocked name or relationship is dropped. A redact
+    control masks those where the model reads them, in the search's result
+    (``ToolExecutor._guardrail_tool_result``).
+
+    Verdicts carry the hit's ref (``chunk_ref``; ``source:<id>`` for a
+    source's name), so each hit a control matched is a journal row of its own.
+
+    Args:
+        engine: The run's ``GuardrailEngine``.
+        cache: Verdicts for the run.
+        hits: The hits.
+
+    Returns:
+        The hits, each one a control changed replaced by a changed copy.
+    """
+    from docsgpt.connectors.attribution import GuardedCitationText
+    from docsgpt.retriever.base import one_line
+    from docsgpt.retriever.graph_relations import GRAPH_RELATIONS_KEY, format_graph_relation
+    from docsgpt.retriever.labels import PROMPT_FIELDS, WITHHELD_FIELDS_KEY, prompt_fields
+
+    controls = local_controls(engine.config)
+    if not controls:
+        return hits
+    label_controls = [c for c in controls if c.action is not Action.REDACT]
+    redacts = len(label_controls) < len(controls)
+    field_keys = {name: key for key, name in PROMPT_FIELDS}
+
+    def verdict(text: str, ref: str, subset: List[Any], kind: str):
+        key = (Stage.RETRIEVAL, kind, text)
+        if key not in cache:
+            cache[key] = engine.evaluate(text, Stage.RETRIEVAL, controls=subset, item_ref=ref)
+        return cache[key]
+
+    def blocks(text: str, ref: str) -> bool:
+        return bool(label_controls) and verdict(text, ref, label_controls, "local-label").blocked
+
+    screened = []
+    for doc in hits:
+        if not isinstance(doc, dict):
+            screened.append(doc)
+            continue
+        ref = chunk_ref(doc)
+        text = doc.get("text")
+        decision = None
+        if not doc.get("withheld") and isinstance(text, str) and text:
+            decision = verdict(text, ref, controls, "local")
+        if decision is not None and decision.blocked:
+            doc = withheld_copy(doc)
+        else:
+            matched_text = doc.get("matched_text")
+            if not doc.get("withheld") and isinstance(matched_text, str) and matched_text:
+                child = verdict(matched_text, ref, controls, "local")
+                if child.blocked:
+                    doc = {k: v for k, v in doc.items() if k not in ("matched_text", GRAPH_RELATIONS_KEY)}
+                elif redacts:
+                    doc = {k: v for k, v in doc.items() if k != "matched_text"}
+                    doc["_guarded_citation_text"] = GuardedCitationText(child.text)
+            if decision is not None and decision.redacted:
+                doc = guarded_copy(doc, decision.text, preserve_guarded_citation=True)
+        blocked = tuple(field_keys[name] for name, value in prompt_fields(doc) if blocks(value, ref))
+        if blocked:
+            withheld = tuple(dict.fromkeys((*(doc.get(WITHHELD_FIELDS_KEY) or ()), *blocked)))
+            doc = {**doc, WITHHELD_FIELDS_KEY: withheld}
+        name = one_line(doc.get("source_name"))
+        if name and blocks(name, f"source:{doc.get('source_id') or ''}"):
+            doc = {k: v for k, v in doc.items() if k != "source_name"}
+        relations = doc.get(GRAPH_RELATIONS_KEY)
+        if isinstance(relations, list) and relations:
+            kept = [r for r in relations if not ((line := format_graph_relation(r)) and blocks(line, ref))]
+            if len(kept) < len(relations):
+                doc = {**doc, GRAPH_RELATIONS_KEY: kept} if kept else {
+                    k: v for k, v in doc.items() if k != GRAPH_RELATIONS_KEY
+                }
+        screened.append(doc)
+    return screened
+
+
+def judge_hits(engine: Any, cache: MutableMapping, hits: List[Any]) -> List[Any]:
+    """Run the remote retrieval controls once over a call's hits; a block withholds every hit of the call.
+
+    The hits not withheld already are formatted as prefetched documents are
+    (``format_docs_for_prompt``), labels included, and read in one
+    evaluation, cached by that text for the run, so a repeated call is not
+    judged twice. A block withholds each of those hits and the labels the
+    judge read with it (``prompt_withheld``, the source's name), since a
+    remote check reports no span; a flag is recorded once for the call.
+
+    Args:
+        engine: The run's ``GuardrailEngine``.
+        cache: Verdicts for the run.
+        hits: The hits, after ``screen_hits_locally``.
+
+    Returns:
+        The hits, every shown one withheld when a control blocked.
+    """
+    from docsgpt.api.answer.services.prompt_renderer import format_docs_for_prompt
+    from docsgpt.retriever.labels import PROMPT_FIELDS, WITHHELD_FIELDS_KEY
+
+    controls = remote_controls(engine.config)
+    if not controls:
+        return hits
+    shown = [doc for doc in hits if isinstance(doc, dict) and not doc.get("withheld")]
+    formatted = format_docs_for_prompt(shown)
+    if not formatted:
+        return hits
+    key = (Stage.RETRIEVAL, "judge", formatted)
+    if key not in cache:
+        cache[key] = engine.evaluate(formatted, Stage.RETRIEVAL, controls=controls)
+    if not cache[key].blocked:
+        return hits
+    labels = tuple(key for key, _name in PROMPT_FIELDS)
+    return [
+        {
+            **{k: v for k, v in withheld_copy(doc).items() if k != "source_name"},
+            WITHHELD_FIELDS_KEY: labels,
+        }
+        if isinstance(doc, dict) and not doc.get("withheld")
+        else doc
+        for doc in hits
+    ]

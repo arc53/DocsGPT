@@ -116,15 +116,15 @@ def engine_for(
 
     Returns:
         A ``GuardrailEngine`` with a ``tool_result`` stage or, for a search
-        tool's result, a retrieval control that redacts; else None.
+        tool's result, a local retrieval control that blocks or redacts; else None.
     """
-    from docsgpt.agents.tool_executor import search_redact_controls
+    from docsgpt.agents.tool_executor import search_result_controls
     from docsgpt.guardrails.runtime import build_engine, resolve_config
 
     row = _agent_row(agent_id)
     config = resolve_config((row or {}).get("config") or {})
     if not config.enabled or not (
-        config.has_any(Stage.TOOL_RESULT) or search_redact_controls(config, tool_name, action_name)
+        config.has_any(Stage.TOOL_RESULT) or search_result_controls(config, tool_name, action_name)
     ):
         return None
     owner = _EngineOwner(user_id=str(user_id or ""), agent_id=agent_id, agent_row=row, config=config)
@@ -167,8 +167,8 @@ def scan(
     """Run the ``tool_result`` stage on ``value`` and return what the model may read.
 
     Mirrors ``ToolExecutor._guardrail_tool_result``, a search tool's result
-    masked first by the retrieval stage's redact controls
-    (``redact_search_result``), then records the decision against
+    screened first by the retrieval stage's local block and redact controls
+    (``screen_search_result``), then records the decision against
     ``message_id`` (the turn that started the work).
 
     Args:
@@ -183,7 +183,7 @@ def scan(
     """
     if engine is None or not isinstance(value, str) or not value:
         return value
-    from docsgpt.agents.tool_executor import redact_search_result
+    from docsgpt.agents.tool_executor import screen_search_result
 
     payer = getattr(engine, "judge_payer", None)
     billing = billed_to(payer) if isinstance(payer, str) and payer else nullcontext()
@@ -191,7 +191,7 @@ def scan(
         engine.context.tool_name = tool_name
         engine.context.action_name = action_name
         with billing:
-            value = redact_search_result(engine, value, tool_name, action_name)
+            value = screen_search_result(engine, value, tool_name, action_name)
             decision = engine.evaluate(value, Stage.TOOL_RESULT)
     except Exception:
         logger.exception("Background tool-result guardrail failed for %s.%s", tool_name, action_name)
