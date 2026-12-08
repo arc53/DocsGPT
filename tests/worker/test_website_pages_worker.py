@@ -8,7 +8,11 @@ from docsgpt import worker
 from docsgpt.api.user import tasks
 from docsgpt.core.settings import settings
 from docsgpt.parser.remote import web_loader
+from docsgpt.parser.remote.page_content import document_key
+from docsgpt.parser.remote.remote_documents import remote_identity
 from docsgpt.parser.schema.base import Document
+from docsgpt.storage.db.document_identity import DocumentRecord, url_key
+from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
 from docsgpt.storage.db.repositories.sources import SourcesRepository
 from docsgpt.vectorstore import vector_creator
 from docsgpt.vectorstore.index_lock import SourceBusy
@@ -185,14 +189,20 @@ def _unlist(pg_conn, source, *urls):
 
 
 def _redirecting_loader(monkeypatch, pipeline, redirects):
-    """``WebLoader.load_data`` following ``redirects`` (asked address to final one), as the loader notes them."""
+    """``WebLoader.load_data`` following ``redirects`` (asked address to final one), as the loader notes them.
+
+    Each page carries the identity of the address it answered from, as a fetched page does.
+    """
 
     def load(self, inputs):
         pipeline["fetch_calls"].append((list(inputs), self.keep_links))
         docs = []
         for url in inputs:
             final = redirects.get(url, url)
-            extra = {"source": final, "title": "T", **({"requested_urls": [url]} if final != url else {})}
+            extra = {
+                "source": final, "title": "T", **remote_identity(url_key, final, url=final),
+                **({"requested_urls": [url]} if final != url else {}),
+            }
             docs.append(Document(f"text of {final}", extra_info=extra))
         return docs
 
@@ -843,6 +853,25 @@ class TestTheTreeAndTheChunksAgree:
         store = pipeline["store"]
         assert store.texts_for("https://docs.x.io/a") == []
         assert store.texts_for("https://docs.x.io/new-a") == ["text of https://docs.x.io/new-a"]
+
+    @pytest.mark.parametrize("final", ["https://docs.x.io/guide/b", "https://docs.x.io/guide/b/"])
+    def test_a_refresh_that_redirects_onto_another_stored_page_leaves_nothing_of_its_entry(
+        self, pg_conn, patch_worker_db, task_self, two_pages, pipeline, monkeypatch, final,
+    ):
+        # ``a`` now leads to ``guide/b``, or to an address variant of it: the
+        # page goes on a.md, and guide/b.md's entry, row and chunks all go.
+        source_id = str(two_pages["id"])
+        catalog = SourceDocumentsRepository(pg_conn)
+        catalog.upsert(source_id, [
+            DocumentRecord(doc_key=document_key(page["url"]), path=page["path"], url=page["url"]) for page in (A, B)
+        ])
+        _redirecting_loader(monkeypatch, pipeline, {"https://docs.x.io/a": final})
+
+        run(task_self, two_pages, "refresh", file_path="a.md", url="https://docs.x.io/a")
+
+        assert list(_tree(pg_conn, two_pages)) == ["a.md"]
+        assert [row["path"] for row in catalog.list_for_source(source_id)] == ["a.md"]
+        assert [c["text"] for c in pipeline["store"].chunks.values()] == [f"text of {final}"]
 
 
 @pytest.mark.unit

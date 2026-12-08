@@ -10783,7 +10783,10 @@ def _apply_page_changes(structure: Dict[str, Any], changes: List[Dict[str, Any]]
     included) is removed first, so an address variant or a page that now
     redirects doesn't leave a second entry behind. A removed entry for the
     same fetched page hands its ``requested_urls`` on to the new one: a page
-    two entries redirect to, added one entry at a time, keeps both.
+    two entries redirect to, added one entry at a time, keeps both. Each
+    change gets ``stale_urls``, the addresses of the entries it removed that
+    ``_replace_web_page`` did not list, whose chunks go with its old copy
+    (``_save_page_changes``).
 
     Args:
         structure: ``directory_structure``.
@@ -10809,6 +10812,8 @@ def _apply_page_changes(structure: Dict[str, Any], changes: List[Dict[str, Any]]
         aliases = _page_aliases(url, {"requested_urls": [*kept_aliases, *change.get("requested_urls", ())]})
         leaf = {k: v for k, v in change["leaf"].items() if k != "requested_urls"}
         stale_paths = [path for path, _leaf in stale]
+        listed = {url, change.get("old_url"), *change.get("requested_urls", ())}
+        change["stale_urls"] = [leaf["url"] for _path, leaf in stale if leaf["url"] not in listed]
         remove_pages(structure, stale_paths)
         set_page(structure, change["path"], {**leaf, **_alias_fields(aliases)})
         touched += [*stale_paths, change["path"]]
@@ -10867,7 +10872,9 @@ def _delete_change_chunks(store: Any, change: Dict[str, Any], which: str) -> Non
     ids = change[which]
     if not ids:
         return
-    urls = [change["leaf"]["url"]] + [u for u in (change.get("old_url"), *change.get("requested_urls", ())) if u]
+    urls = [change["leaf"]["url"]] + [
+        u for u in (change.get("old_url"), *change.get("requested_urls", ()), *change.get("stale_urls", ())) if u
+    ]
     try:
         _delete_chunks_checked(store, ids, lambda: store.chunk_ids_by_source_paths(urls))
     except Exception:  # noqa: BLE001 - the tree is settled; the caller reports the rest
@@ -10875,6 +10882,32 @@ def _delete_change_chunks(store: Any, change: Dict[str, Any], which: str) -> Non
             "Could not delete the %s chunks of %s; they stay stored: %s",
             "previous" if which == "old_ids" else "new", change["leaf"]["url"], ids, exc_info=True,
         )
+
+
+def _take_stale_copies(store: Any, change: Dict[str, Any], added: set) -> None:
+    """Add to a page change's ``old_ids`` the chunks of the tree entries it removed, in place.
+
+    An entry for the same page under an address variant (``/b`` for a page
+    now fetched as ``/b/``, after a redirect) holds chunks stored under that
+    address, which ``_replace_web_page`` did not list: they go with the old
+    copy. A failed listing is logged, as a failed delete is: the tree is settled.
+
+    Args:
+        store: The source's vector store.
+        change: A ``_replace_web_page`` result, with its ``stale_urls`` (``_apply_page_changes``).
+        added: The ids of every chunk the run stored, which never go.
+    """
+    urls = [url for url in change.get("stale_urls", ()) if url]
+    if not urls:
+        return
+    try:
+        found = store.chunk_ids_by_source_paths(urls)
+    except Exception:  # noqa: BLE001 - the tree is settled; those chunks stay stored
+        logging.error("Could not list the chunks of %s's previous entries: %s", change["leaf"]["url"], urls,
+                      exc_info=True)
+        return
+    stale = [chunk_id for chunk_id in found if str(chunk_id) not in added]
+    change["old_ids"] = list(dict.fromkeys([*change["old_ids"], *stale]))
 
 
 def _manifest_with_pages(raw: Any, records: Dict[str, Optional[Dict[str, Any]]]) -> Optional[Dict[str, Any]]:
@@ -10993,20 +11026,23 @@ def _save_page_changes(
         for change in changes:
             _delete_change_chunks(store, change, "new_ids")
         raise
+    added = {str(chunk_id) for change in changes for chunk_id in change["new_ids"]}
     for change in changes:
         if gone:
             _delete_change_chunks(store, change, "new_ids")
             continue
+        _take_stale_copies(store, change, added)
         _delete_change_chunks(store, change, "old_ids")
         if change not in kept:
             _delete_change_chunks(store, change, "new_ids")
     if gone:
         raise ValueError("The source was deleted or became a wiki while its pages were fetched; nothing was changed")
-    # A page left out lost both copies' chunks: no row stays at its path either.
+    # A page left out lost both copies' chunks: no row stays at its path
+    # either, nor at the path of an entry the tree dropped for a page.
     _write_page_documents(
         source_id,
         [record for change in kept for record in change.get("documents", [])],
-        {change["path"] for change in changes},
+        {*paths, *(change["path"] for change in changes)},
     )
     _record_index_totals(store, source_id, user)
     return kept, paths
