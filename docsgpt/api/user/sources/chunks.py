@@ -3,7 +3,7 @@
 import math
 import re
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 from flask import current_app, jsonify, make_response, request
 from flask_restx import fields, Namespace, Resource
@@ -17,7 +17,15 @@ from docsgpt.core.settings import settings
 from docsgpt.guardrails import injection_scoring
 from docsgpt.guardrails.checks.model_injection import FLAG_THRESHOLD, THRESHOLD
 from docsgpt.parser import incremental
-from docsgpt.retriever.labels import DATE_KEYS, author_of, chunk_key, document_id_of, location_of, origin_date
+from docsgpt.retriever.labels import (
+    DATE_KEYS,
+    _stored_folder,
+    author_of,
+    chunk_key,
+    document_id_of,
+    location_of,
+    origin_date,
+)
 from docsgpt.storage.db.document_identity import (
     _FILE_FIELDS,
     CHUNK_ORIGIN_FIELD,
@@ -25,6 +33,7 @@ from docsgpt.storage.db.document_identity import (
     _keyed_by_title,
     is_manual_chunk,
     manual_chunk_entry,
+    normalize_relative_path,
 )
 from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
 from docsgpt.storage.db.repositories.sources import AllowlistFull, SourcesRepository
@@ -229,15 +238,7 @@ def tree_file_paths(structure: Any, prefix: str = "") -> set:
 
 def _attached(metadata: dict, tree_paths: set) -> bool:
     """Whether a chunk names a file the tree still holds, matched as ``_chunk_matches_path`` matches one."""
-    for name in _FILE_FIELDS:
-        value = metadata.get(name)
-        if not isinstance(value, str) or not value:
-            continue
-        parts = value.split("/")
-        if any("/".join(parts[i:]) in tree_paths for i in range(len(parts))):
-            return True
-    title = metadata.get("title")
-    return _keyed_by_title(metadata) and isinstance(title, str) and title in tree_paths
+    return any(path in tree_paths for path in _named_paths(metadata))
 
 
 def unattached_manual_chunks(chunks: List[dict], structure: Any) -> List[dict]:
@@ -581,34 +582,80 @@ def _with_token_counts(chunks: list) -> list:
     return chunks
 
 
-def _path_ends_with(value: str, path: str) -> bool:
-    """Return whether ``value`` is ``path`` or ends with it at a ``/`` boundary.
+def _named_paths(metadata: Mapping) -> Dict[str, int]:
+    """The tree paths a chunk names, each with how closely: lower is closer.
 
-    A bare ``endswith`` let a root ``setup.md`` also claim the chunks of
-    ``guides/setup.md`` (and ``a.md`` those of ``data.md``).
+    0: its ``source`` is the path (an upload's chunk names the stored file, as
+    the tree does). 1: another file field (``path``, ``file_path``) is the
+    path, or a field is once normalised (an older wiki chunk's ``/guide/a.md``),
+    or its ``key`` is, or a remote chunk's title is. 2: a field only ends with
+    it at a ``/`` boundary, which is taken only from a value that cannot be a
+    path in the source:
+
+    - where a worker stored the file (``retriever.labels._stored_folder``):
+      the old upload folder's layout, a temp or data directory; never for a
+      wiki page, whose tree path can look like one;
+    - the ``source`` of a chunk with no relative ``path`` or ``file_path``
+      (stamped before document identity);
+    - a link ``source`` of a chunk with no ``path``, ``file_path`` or ``key``.
+
+    A file with a relative path is that file only: a root ``README.md`` never
+    claims ``docs/README.md`` through its GitHub address, nor an S3 root
+    ``a.pdf`` the key ``docs/a.pdf``.
+
+    Args:
+        metadata: The chunk's stored metadata, or a ``manual_chunks`` entry.
+
+    Returns:
+        dict: Each path the chunk names, with its closeness.
     """
-    return bool(value) and (value == path or value.endswith(f"/{path}"))
+    named: Dict[str, int] = {}
+
+    def note(path: Any, rank: int) -> None:
+        if isinstance(path, str) and path and rank < named.get(path, 3):
+            named[path] = rank
+
+    relative = any(
+        isinstance(metadata.get(name), str) and metadata[name] and "://" not in metadata[name]
+        for name in ("path", "file_path")
+    )
+    wiki_page = metadata.get("page_id") is not None
+    for name in _FILE_FIELDS:
+        value = metadata.get(name)
+        if not isinstance(value, str) or not value:
+            continue
+        note(value, 0 if name == "source" else 1)
+        if "://" in value:
+            ends = name == "source" and not (relative or metadata.get("key"))
+        else:
+            note(normalize_relative_path(value), 1)
+            stored = not wiki_page and bool(_stored_folder(value))
+            ends = stored or (name == "source" and not relative)
+        if ends:
+            parts = value.split("/")
+            for start in range(1, len(parts)):
+                note("/".join(parts[start:]), 2)
+    note(metadata.get("key"), 1)
+    if _keyed_by_title(metadata):
+        note(metadata.get("title"), 1)
+    return named
 
 
 def _chunk_matches_path(metadata: dict, path: str) -> bool:
-    """Return whether a chunk belongs to the tree file at ``path``.
+    """Return whether a chunk belongs to the tree file at ``path``, as :func:`_named_paths` names files.
 
     Args:
         metadata: The chunk's stored metadata.
         path: The file's key path in the source's ``directory_structure``.
 
     Returns:
-        True when the chunk's document ``path``, ``source`` or ``file_path``
-        names that file, or when the worker could only have keyed it by
-        title: a remote ingest (web page, Reddit post) whose chunks carry no
-        ``file_path`` or ``key`` (see ``remote_worker``). Sources ingested that
-        way stay browsable without a re-ingest.
+        True when the chunk's document ``path``, ``source``, ``file_path`` or
+        ``key`` names that file, or when the worker could only have keyed it
+        by title: a remote ingest (web page, Reddit post) whose chunks carry
+        no ``file_path`` or ``key`` (see ``remote_worker``). Sources ingested
+        that way stay browsable without a re-ingest.
     """
-    for name in _FILE_FIELDS:
-        value = metadata.get(name)
-        if isinstance(value, str) and _path_ends_with(value, path):
-            return True
-    return _keyed_by_title(metadata) and metadata.get("title") == path
+    return path in _named_paths(metadata)
 
 
 def _injection_level(p) -> str | None:

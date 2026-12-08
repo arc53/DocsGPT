@@ -12,7 +12,7 @@ from docsgpt.api import api
 from docsgpt.api.user.base import get_vector_store
 from docsgpt.api.user.resource_access import AccessDenied
 from docsgpt.api.user.sources.access import denied_response, load_source
-from docsgpt.api.user.sources.chunks import _chunk_matches_path, _keyed_by_title
+from docsgpt.api.user.sources.chunks import _named_paths
 from docsgpt.api.user.sources.routes import sources_ns
 from docsgpt.api.user.utils import error_response
 from docsgpt.parser import incremental
@@ -110,20 +110,14 @@ def public_document(row: Dict[str, Any]) -> Dict[str, Any]:
 def _match_rank(metadata: Dict[str, Any], path: str) -> Optional[int]:
     """How closely a chunk names the tree file at ``path``: lower is closer, None for not at all.
 
-    0: its ``source`` is the path (an upload's chunk names the stored file, as
-    the tree does). 1: another file field is the path, or a remote chunk's
-    title is. 2: a file field only ends with it (a legacy prefixed path), so
-    ``guides/Q3_report.md`` also ends with a root ``Q3_report.md``.
+    The chunk listing's own match (``chunks._named_paths``). 0: its ``source``
+    is the path (an upload's chunk names the stored file, as the tree does).
+    1: another field is the path, or a remote chunk's title is. 2: a field
+    only ends with it (a legacy storage path, or a chunk stamped with no
+    relative path), so ``inputs/u/guides/Q3_report.md`` also ends with a root
+    ``Q3_report.md``.
     """
-    if not _chunk_matches_path(metadata, path):
-        return None
-    if metadata.get("source") == path:
-        return 0
-    if any(metadata.get(name) == path for name in ("path", "file_path")):
-        return 1
-    if _keyed_by_title(metadata) and metadata.get("title") == path:
-        return 1
-    return 2
+    return _named_paths(metadata).get(path)
 
 
 def _upload_row(repo: SourceDocumentsRepository, source: Dict[str, Any], path: str) -> Optional[Dict[str, Any]]:
