@@ -2252,7 +2252,7 @@ class GraphStore:
             conn.rollback()
 
     def relations_for_chunks(
-        self, source_id: str, chunk_ids: List[str], per_chunk: int = 3
+        self, source_id: str, chunk_ids: List[str], per_chunk: int = 3, strict: bool = False
     ) -> Dict[str, List[Dict[str, Any]]]:
         """The strongest relationships each chunk supports, for showing beside it.
 
@@ -2266,11 +2266,17 @@ class GraphStore:
             source_id: The source.
             chunk_ids: The chunks.
             per_chunk: Most relationships per chunk.
+            strict: Raise when the read fails instead of returning empty, for a
+                caller that shows the facts and must not read a failed query as
+                "this chunk supports none".
 
         Returns:
             ``{chunk id: [{id, source, type, target, description, weight,
             source_node_id, target_node_id}]}``, strongest first; a chunk with
-            none is left out. Empty when the read fails.
+            none is left out. Empty when the read fails and not ``strict``.
+
+        Raises:
+            Exception: The underlying query failure, when ``strict`` is set.
         """
         ids = list(dict.fromkeys(str(c) for c in chunk_ids or [] if c))
         if not ids:
@@ -2314,6 +2320,8 @@ class GraphStore:
             return relations
         except Exception as e:
             logging.error(f"Error reading the relationships behind chunks: {e}")
+            if strict:
+                raise
             return {}
         finally:
             cursor.close()
