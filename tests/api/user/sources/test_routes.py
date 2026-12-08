@@ -1764,13 +1764,16 @@ class TestReingestRemovesHandAddedChunks:
             state["thread"] = threading.Thread(target=repeat, daemon=True)
             gate.acquire()
             state["thread"].start()
-            assert waiting.wait(5), "the repeat never waited on the lock"
+            # The gate is let go and the repeat waited for even when this fails, so the repeat's patches never
+            # outlive the test's.
             try:
+                assert waiting.wait(5), "the repeat never waited on the lock"
                 yield
             finally:
                 on_release()
                 gate.release()
                 state["thread"].join(5)
+            assert not state["thread"].is_alive(), "the repeat never finished"
 
         return lock
 
