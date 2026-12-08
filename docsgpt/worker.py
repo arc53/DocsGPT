@@ -640,6 +640,7 @@ def _write_document_changes(
     records: List[DocumentRecord],
     keep_keys: Iterable[str],
     moved: Iterable[DocumentRecord] = (),
+    refreshed: Iterable[Relocation] = (),
 ) -> None:
     """Record a file-by-file change in the catalog, after its chunk writes and deletes (decision D39).
 
@@ -652,12 +653,21 @@ def _write_document_changes(
         keep_keys: The key of every document the index still holds; any other row goes.
         moved: The documents whose chunks only took a new path, name or link
             (a metadata-only rewrite): only those fields of their rows change.
+        refreshed: Connector files whose listed facts alone changed, their
+            chunks left as they were: their rows take the facts (``Relocation.facts_record``).
     """
     moved = list(moved)
+    refreshed = list(refreshed)
     try:
         with db_session() as conn:
             repo = SourceDocumentsRepository(conn)
             repo.upsert(source_id, records)
+            if refreshed:
+                rows = {row["doc_key"]: row for row in repo.list_for_source(source_id)}
+                moved += [
+                    record for record in (move.facts_record(rows.get(connector_key(move.entry))) for move in refreshed)
+                    if record
+                ]
             repo.relocate(source_id, moved)
             repo.prune(source_id, {*keep_keys, *(record.doc_key for record in [*records, *moved])})
     except Exception as e:
@@ -8859,6 +8869,7 @@ def _apply_connector_plan(
         ),
         manifest_document_keys(new_manifest, listed),
         moved=[record for record in (move.record(fetched_at) for move in relocations.values()) if record],
+        refreshed=[relocations[old_path] for old_path in facts_kept],
     )
     new_failed = incremental.record_failures(
         failed, to_download, {**failures, **partly}, listing, parse_key=parse_key,
