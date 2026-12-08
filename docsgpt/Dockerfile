@@ -19,7 +19,7 @@
 # The web UI, built by the same script the Python package build runs. The API
 # serves it from docsgpt/static (docsgpt/ui.py). The output is static files, so
 # this stage runs on the build machine's platform whatever the target is.
-FROM --platform=$BUILDPLATFORM node:22-bookworm-slim@sha256:e9f565d32859f0cbfb52125eafe8be39390f24dac302dc3cdf566e8ba3ab21ee AS ui
+FROM --platform=$BUILDPLATFORM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS ui
 
 WORKDIR /src
 COPY frontend/package.json frontend/package-lock.json frontend/
