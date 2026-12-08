@@ -199,10 +199,27 @@ class TestListDocuments:
         assert [row.id for row in found["rows"]] == ["id5"]
 
 
+def _by_exact_name(rows):
+    """A ``load_rows`` stand-in that answers an exact-name lookup as the SQL does."""
+    import posixpath
+
+    from docsgpt.retriever.filters import normalize_name
+
+    def load(source_id, flt=None, *, exact_name=None, **kwargs):
+        if exact_name is None:
+            return rows, len(rows)
+        def stems(row):
+            return {normalize_name(posixpath.splitext(v)[0]) for v in (row.filename, row.title, row.path) if v}
+
+        return [row for row in rows if exact_name in stems(row)], len(rows)
+
+    return load
+
+
 class TestResolveDocument:
     def test_an_exact_file_name_wins_over_partial_matches(self):
         rows = _rows()
-        with patch.object(catalogue, "load_rows", return_value=(rows, 26)):
+        with patch.object(catalogue, "load_rows", side_effect=_by_exact_name(rows)):
             found = resolve_document([SOURCE], "Matrix_RIDR80FL60CWP_MTBF_Report_2025-01.pdf")
         assert [row.id for row in found] == ["id0"]
 
@@ -372,7 +389,32 @@ class TestReviewFixes:
     def test_an_exact_name_is_found_among_many_partial_matches(self):
         rows = [CatalogueRow(id=f"p{n}", source_id=SOURCE, filename=f"manual_{n}.pdf") for n in range(40)]
         rows.append(CatalogueRow(id="exact", source_id=SOURCE, filename="manual.pdf"))
-        with patch.object(catalogue, "load_rows", return_value=(rows, 41)) as load:
+        with patch.object(catalogue, "load_rows", side_effect=_by_exact_name(rows)):
             found = resolve_document([SOURCE], "manual.pdf", limit=31)
         assert [row.id for row in found] == ["exact"]
-        assert load.call_args.kwargs["limit"] == catalogue.EXACT_NAME_SCAN
+
+
+
+@pytest.mark.usefixtures("_fresh_cache")
+class TestExactNames:
+    def test_an_exact_name_wins_however_long_and_however_many_partial_matches(self, pg_conn):
+        import uuid
+
+        from docsgpt.storage.db.document_identity import DocumentRecord
+        from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        source_id = str(uuid.uuid4())
+        SourcesRepository(pg_conn).create("Minutes", source_id=source_id, user_id="u-cat", type="local")
+        long_name = "Q3 2024 Board Meeting Minutes Final Approved Version Signed Copy.pdf"
+        records = [DocumentRecord(f"a/manual.pdf.backup{n}", path=f"a/manual.pdf.backup{n}",
+                                  filename=f"manual.pdf.backup{n}") for n in range(40)]
+        records += [
+            DocumentRecord("z/manual.pdf", path="z/manual.pdf", filename="manual.pdf"),
+            DocumentRecord(long_name, path=long_name, filename=long_name),
+        ]
+        SourceDocumentsRepository(pg_conn).upsert(source_id, records)
+        with _db(pg_conn):
+            assert [row.filename for row in resolve_document([source_id], "manual.pdf", limit=5)] == ["manual.pdf"]
+            assert [row.filename for row in resolve_document([source_id], long_name)] == [long_name]
+            assert len(resolve_document([source_id], "backup", limit=5)) == 5

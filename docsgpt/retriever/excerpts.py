@@ -139,11 +139,19 @@ def document_lines(
 
     Args:
         chunks: The document's ``{"doc_id", "text", "metadata"}`` rows, in that order.
-        line_max: Characters a line is cut to; None keeps lines whole.
+        line_max: Longest line; a longer one is split into pieces of at most
+            this many characters, none of its text lost. None keeps lines whole.
 
     Returns:
         list: ``(line, chunk index)``.
     """
+    return [(line, owner) for line, owner, _ in _document_lines(chunks, line_max)]
+
+
+def _document_lines(
+    chunks: Sequence[Dict[str, Any]], line_max: Optional[int] = LINE_MAX_CHARS,
+) -> List[Tuple[str, int, Tuple[int, ...]]]:
+    """:func:`document_lines` with, for each line, every chunk its text comes from."""
     text = ""
     starts: List[int] = []
     reached: Optional[int] = None
@@ -158,14 +166,24 @@ def document_lines(
         reached = span[1] if span is not None else None
         starts.append(len(text))
         text += piece
-    lines: List[Tuple[str, int]] = []
+    lines: List[Tuple[str, int, Tuple[int, ...]]] = []
     position = 0
     for raw in text.split("\n"):
         line = raw.strip()
-        if line:
-            begin = position + len(raw) - len(raw.lstrip())
-            owner = bisect_right(starts, begin) - 1
-            lines.append((line[:line_max] if line_max else line, max(owner, 0)))
+        begin = position + len(raw) - len(raw.lstrip())
+        offset = 0
+        while offset < len(line):
+            # A line past ``line_max`` is split at a space where it can be, so nothing of it is dropped.
+            cut = len(line) if not line_max or len(line) - offset <= line_max else offset + line_max
+            if cut < len(line):
+                space = line.rfind(" ", offset + line_max // 2, cut)
+                cut = space + 1 if space > offset else cut
+            piece = line[offset:cut].strip()
+            first = max(bisect_right(starts, begin + offset) - 1, 0)
+            last = max(bisect_right(starts, begin + cut - 1) - 1, first)
+            if piece:
+                lines.append((piece, first, tuple(range(first, last + 1))))
+            offset = cut
         position += len(raw) + 1
     return lines
 
@@ -336,7 +354,8 @@ def best_excerpts(
         key: sum(math.log(len(documents) / name_df[term]) for term in names[key] if term in asked)
         for key, _ in documents
     }
-    lines_of = {key: document_lines(chunks) for key, chunks in documents}
+    parsed = {key: _document_lines(chunks) for key, chunks in documents}
+    lines_of = {key: [(line, owner) for line, owner, _ in rows] for key, rows in parsed.items()}
     found: List[_Window] = []
     for rank, (key, _) in enumerate(documents):
         lines = lines_of[key]
@@ -362,7 +381,8 @@ def best_excerpts(
                for other in kept):
             continue
         lines = lines_of[window.document]
-        parents = {lines[n][1] for n in range(window.start, window.end)}
+        # Every chunk the window's text comes from: one that ran on from a sent chunk may be unsent.
+        parents = {index for n in range(window.start, window.end) for index in parsed[window.document][n][2]}
         chunks = chunks_of[window.document]
         if all(is_sent(chunks[n]) for n in parents):
             continue

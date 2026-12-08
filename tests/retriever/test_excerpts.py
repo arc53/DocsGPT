@@ -224,3 +224,27 @@ class TestReviewFixes:
         )
         found = excerpts_for_source(store, report, "CPU processor")
         assert {excerpt.document for excerpt in found} == {"d2"}
+
+
+
+class TestSecondReview:
+    def test_a_joined_line_longer_than_the_cap_keeps_all_its_text(self):
+        first, second = "a " * 500, "b " * 250 + "the CPU is SSC339G " + "c " * 200
+        chunks = [
+            _row(1, first, ordinal=0, char_start=0, char_end=len(first)),
+            _row(2, second, ordinal=1, char_start=len(first), char_end=len(first) + len(second)),
+        ]
+        lines = document_lines(chunks)
+        assert all(len(line) <= excerpts.LINE_MAX_CHARS for line, _ in lines)
+        assert any("SSC339G" in line for line, _ in lines)
+        found = best_excerpts("CPU", [("d1", chunks)], keep_codes=True)
+        assert found and "SSC339G" in found[0].text
+
+    def test_a_window_running_on_into_an_unsent_chunk_is_kept(self):
+        first, second = "Row header " * 10, " continues with the CPU SSC339G row"
+        chunks = [
+            _row(1, first, ordinal=0, char_start=0, char_end=len(first)),
+            _row(2, second, ordinal=1, char_start=len(first), char_end=len(first) + len(second)),
+        ]
+        found = best_excerpts("CPU", [("d1", chunks)], sent_check([first]))
+        assert found and "SSC339G" in found[0].text and found[0].chunk["doc_id"] == "1"

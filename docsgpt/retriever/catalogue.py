@@ -32,9 +32,12 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from docsgpt.retriever.filters import (
+    MAX_NAME_WORDS,
+    NAME_SEPARATORS,
     DocumentFilter,
     _catalog_complete,
     _repair_pending,
+    _sql_string,
     name_clause,
     name_has_words,
 )
@@ -85,9 +88,6 @@ NAME_WEIGHT, FOLDER_WEIGHT, PATTERN_WEIGHT = 1.0, 1.0, 1.5
 LIST_WORDS = frozenset(
     "list lists listed count number total table tabular which what many all every available have has".split()
 )
-
-#: Rows of partial name matches ``resolve_document`` reads to find an exact one among them.
-EXACT_NAME_SCAN = 1000
 
 #: Most rows ``list_documents`` reads, and its page sizes.
 LIST_MAX_ROWS = 5000
@@ -215,6 +215,7 @@ def load_rows(
     words: Sequence[str] = (),
     limit: Optional[int] = None,
     require_complete: bool = True,
+    exact_name: Optional[str] = None,
 ) -> Optional[Tuple[List[CatalogueRow], int]]:
     """The source's catalog rows, and how many documents it has.
 
@@ -229,6 +230,8 @@ def load_rows(
         words: The question's words, for the prefilter.
         limit: Most rows read.
         require_complete: Answer only when the catalog covers every chunk.
+        exact_name: Only documents whose file name, title or path, without its
+            extension and compared as a name filter compares (``normalize_name``), is this.
 
     Returns:
         tuple | None: ``(rows, documents in the source)``; None when the
@@ -241,7 +244,7 @@ def load_rows(
     sid = _source_uuid(source_id)
     if sid is None:
         return None
-    cacheable = flt is None and limit is None and require_complete
+    cacheable = flt is None and limit is None and require_complete and exact_name is None
     if cacheable:
         with _ROWS_LOCK:
             hit = _ROWS_CACHE.get(sid)
@@ -249,6 +252,14 @@ def load_rows(
                 return list(hit[1]), len(hit[1])
     params: Dict[str, Any] = {"sid": sid}
     where = ["source_id = CAST(:sid AS uuid)"]
+    if exact_name is not None:
+        separators = _sql_string(NAME_SEPARATORS)
+        stem = "translate(lower(regexp_replace(coalesce({0}, ''), '\\.[^./\\\\]*$', '')), {1}, '')"
+        where.append(
+            "(" + " OR ".join(f"{stem.format(column, separators)} = :exact" for column in ("filename", "title", "path"))
+            + ")"
+        )
+        params["exact"] = exact_name
     if flt is not None:
         if flt.doc_ids:
             where.append("id = ANY(CAST(:doc_ids AS uuid[]))")
@@ -615,22 +626,24 @@ def resolve_document(source_ids: Sequence[str], file: str, limit: int = 30) -> L
     wanted = (file or "").strip()
     if not wanted:
         return []
+    # The exact name first, whatever its length or how many names hold it.
+    target = normalize_name(posixpath.splitext(wanted)[0])
+    if target:
+        exact: List[CatalogueRow] = []
+        for source_id in source_ids:
+            loaded = load_rows(source_id, limit=limit + 1, require_complete=False, exact_name=target)
+            if loaded:
+                exact += loaded[0]
+        if exact:
+            return exact[:limit]
+    # Else every word of the name, at most a name filter's number of them.
     try:
-        flt = DocumentFilter.parse(name_contains=wanted[:200])
+        flt = DocumentFilter.parse(name_contains=" ".join(wanted[:200].split()[:MAX_NAME_WORDS]))
     except ValueError:
         return []
-    target = normalize_name(posixpath.splitext(wanted)[0])
-
-    def is_exact(row: CatalogueRow) -> bool:
-        names = (row.filename, row.title, row.path)
-        return bool(target) and target in {normalize_name(posixpath.splitext(value)[0]) for value in names if value}
-
     rows: List[CatalogueRow] = []
-    exact: List[CatalogueRow] = []
     for source_id in source_ids:
-        # Read past the limit to find an exact name among many partial matches; the limit is for those.
-        loaded = load_rows(source_id, flt, limit=EXACT_NAME_SCAN, require_complete=False)
+        loaded = load_rows(source_id, flt, limit=limit + 1, require_complete=False)
         if loaded:
-            exact += [row for row in loaded[0] if is_exact(row)]
             rows += loaded[0]
-    return (exact or rows)[:limit]
+    return rows[:limit]
