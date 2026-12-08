@@ -408,4 +408,36 @@ describe('WikiHistoryPanel', () => {
     );
     expect(onRestored).toHaveBeenCalledWith({ path: '/old/notes.md' });
   });
+  it('reads the deleted pages again when a restore is refused, and says why above the list', async () => {
+    const notes = {
+      id: 't1',
+      page_id: 'p9',
+      path: '/old/notes.md',
+      title: 'Old notes',
+      version: 5,
+      action: 'delete',
+    };
+    service.getDeletedWikiPages
+      .mockResolvedValueOnce(respond(200, { pages: [notes] }))
+      .mockResolvedValueOnce(respond(200, { pages: [] }));
+    service.getWikiRevision.mockResolvedValue(
+      respond(200, { revision: { id: 't1', content: 'Last words' } }),
+    );
+    service.restoreWikiRevision.mockResolvedValue(respond(409));
+    await render({ mode: 'deleted', page: null, content: '' });
+    await click(rows()[0]);
+    await click(buttonByText('history.restore'));
+    await click(buttonByText('history.confirmSubmit'));
+    // The confirm closes, the list is read again, and the notice explains.
+    expect(buttonByText('history.confirmSubmit')).toBeUndefined();
+    expect(service.getDeletedWikiPages).toHaveBeenCalledTimes(2);
+    expect(rows()).toHaveLength(0);
+    const notice = Array.from(
+      document.body.querySelectorAll('[data-slot="alert"]'),
+    ).find((el) => el.textContent?.includes('history.deletedConflictNotice'));
+    expect(notice).toBeDefined();
+    expect(document.body.textContent).toContain('history.deletedEmpty');
+    expect(onRestored).not.toHaveBeenCalled();
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
+  });
 });

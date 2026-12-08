@@ -182,6 +182,9 @@ export default function WikiHistoryPanel({
   const [confirming, setConfirming] = useState(false);
   // A restore was refused because the page changed since it was read.
   const [changedNotice, setChangedNotice] = useState(false);
+  // A deleted page's restore was refused: another page took its path, or it
+  // was restored meanwhile. Said above the list, read again.
+  const [deletedConflict, setDeletedConflict] = useState(false);
   // Bumped to read the list again after a refusal, keeping the version open.
   const [listRefresh, setListRefresh] = useState(0);
   const keepSelection = useRef(false);
@@ -202,6 +205,7 @@ export default function WikiHistoryPanel({
       setLastViewed(null);
       setConfirming(false);
       setChangedNotice(false);
+      setDeletedConflict(false);
     }
     keepSelection.current = false;
     let cancelled = false;
@@ -354,6 +358,7 @@ export default function WikiHistoryPanel({
     versionTitle !== (page?.title?.trim() || null);
 
   const openRevision = (revision: WikiRevisionNode) => {
+    setDeletedConflict(false);
     setSelected(revision);
     setLastViewed(revision.id);
   };
@@ -382,17 +387,23 @@ export default function WikiHistoryPanel({
         return;
       }
     }
+    // A deleted page refused: back to the list, read again, and say why
+    // above it; nothing was written.
+    if (outcome.status === 'conflict' && mode === 'deleted') {
+      setDeletedConflict(true);
+      setConfirming(false);
+      setSelected(null);
+      keepSelection.current = true;
+      setListRefresh((n) => n + 1);
+      return;
+    }
     if (outcome.status !== 'restored') throw outcome.status;
     if (outcome.page) onRestored(outcome.page);
     onOpenChange(false);
   };
 
   const restoreError = (reason: unknown) => {
-    if (reason === 'conflict') {
-      return mode === 'deleted'
-        ? t(`${KEY}.conflictDeleted`)
-        : t(`${KEY}.conflict`);
-    }
+    if (reason === 'conflict') return t(`${KEY}.conflict`);
     if (reason === 'forbidden') return t('settings.sources.wiki.forbidden');
     return t('common.actionFailed');
   };
@@ -702,7 +713,20 @@ export default function WikiHistoryPanel({
       <SidePanel open={open} onOpenChange={onOpenChange}>
         {selected ? versionHeader(selected) : listHeader}
         <PanelBody>
-          {selected ? renderVersion(selected) : renderList()}
+          {selected ? (
+            renderVersion(selected)
+          ) : (
+            <>
+              {deletedConflict ? (
+                <Alert variant="warning">
+                  <AlertDescription>
+                    {t(`${KEY}.deletedConflictNotice`)}
+                  </AlertDescription>
+                </Alert>
+              ) : null}
+              {renderList()}
+            </>
+          )}
         </PanelBody>
         {canRestore ? (
           <PanelFooter>
