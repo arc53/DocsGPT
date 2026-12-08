@@ -543,9 +543,12 @@ the stored conversation too, not only in the prompt; its location (`source`, lin
 `retrieval` controls, with the instance floor and the agent's mode, on the passages they return. A passage a
 control withholds is left out of the response, and so is one whose title or `source` a block control matches; a
 `policy` block returns an empty list. A redaction masks a passage's text and title, not its `source`. So a search
-may return fewer passages than before. A `policy` control adds one model call to each search request, counted
-as guardrail usage of the agent's owner (of its published-access payer for a team agent), and the request waits
-for it up to the agent's guardrail timeout (`timeout_ms`). Agents with no `retrieval` control,
+may return fewer passages than before. A `policy` control adds one model call to each search request, billed
+to the agent's owner (to its published-access payer for a team agent) and checked against the limits an answer
+through the agent's key meets: once the payer's allowance or the agent's token limit is used up, the search is
+refused with `429`, as an answer is. The request waits for the call up to the agent's guardrail timeout
+(`timeout_ms`). An `injection_model` control asks the decision model about passages it has no stored score for.
+If the agent's guardrails cannot be set up, the search fails with `500` instead of returning unscreened passages. Agents with no `retrieval` control,
 and no floor that adds one, get the same response as before. The decisions are recorded in the agent's
 guardrail journal with no message. See [Guardrails](/Agents/guardrails#how-a-turn-is-scanned).
 

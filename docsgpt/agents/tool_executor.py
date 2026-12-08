@@ -376,10 +376,20 @@ def search_result_controls(config: Any, tool_name: str, action_name: str) -> Lis
     return local_controls(config)
 
 
-def _without(text: str, parts: Iterable[str]) -> str:
-    """``text`` with each occurrence of each of ``parts`` cut out, the longest first."""
+def _without(text: str, parts: Iterable[str], *, whole_lines: bool = False) -> str:
+    """``text`` with each occurrence of each of ``parts`` cut out, the longest first.
+
+    Args:
+        text: The text.
+        parts: What to cut.
+        whole_lines: Cut a part only where it fills whole lines (a hit's text
+            under its header), never inside other text.
+    """
     for part in sorted({p for p in parts if isinstance(p, str) and p}, key=len, reverse=True):
-        text = text.replace(part, "")
+        if whole_lines:
+            text = re.sub(rf"(?:(?<=\n)|^){re.escape(part)}(?=\n|$)", "", text)
+        else:
+            text = text.replace(part, "")
     return text
 
 
@@ -396,8 +406,10 @@ def screen_search_result(
     the withheld note; it does not read the withheld hits' placeholder
     (``RETRIEVAL_WITHHELD_TEXT``), so a banned word in it does not withhold
     the rest. A flag (and every control in ``monitor_only`` mode) is recorded
-    and changes nothing; it reads neither the placeholder nor the hits' own
-    texts (``screened_texts``), which the hits' screen recorded per hit. The
+    and changes nothing; it reads neither the placeholder nor this call's hits'
+    texts where they stand whole (``screened_texts``), which the hits' screen
+    recorded per hit. A hit's labels in its header are read again, so a label
+    a control matched is recorded once more, without a hit's ref. The
     policy judge is left to its one read of the call's hits. A file listing
     (``UNRETRIEVED_SEARCH_ACTIONS``) and every other tool are left to the
     ``tool_result`` stage. Used for a foreground call
@@ -409,8 +421,9 @@ def screen_search_result(
         result: The tool's result, already sanitized.
         tool_name: The tool.
         action_name: Its action.
-        screened_texts: The hits' texts as the hits' screen returned them; a
-            background job, which has none, records a flag on a hit's text again.
+        screened_texts: This call's hits' texts as the hits' screen returned
+            them; a background job, which has none, records a flag on a hit's
+            text again.
 
     Returns:
         The result, the masked text when a control redacted it, or the
@@ -437,7 +450,7 @@ def screen_search_result(
     scaffolding = (RETRIEVAL_WITHHELD_TEXT, TOOL_RESULT_BLOCKED_NOTE)
     if by_action[GuardrailAction.FLAG]:
         engine.evaluate(
-            _without(text, (*scaffolding, *screened_texts)), GuardrailStage.RETRIEVAL,
+            _without(_without(text, screened_texts, whole_lines=True), scaffolding), GuardrailStage.RETRIEVAL,
             controls=by_action[GuardrailAction.FLAG],
         )
     if by_action[GuardrailAction.BLOCK]:
@@ -948,9 +961,10 @@ class ToolExecutor:
         # handed to the search tools so each hit is screened as a retrieved
         # document before it is formatted into their result.
         self.retrieval_screen: Optional[Callable[[List[Dict]], List[Dict]]] = None
-        # The hits' texts as ``retrieval_screen`` returned them this run: the
-        # search result's flag pass leaves them out, since the hits' screen
-        # recorded them per hit (``screen_search_result``).
+        # The hits' texts ``retrieval_screen`` returned for the call in
+        # progress: its result's flag pass leaves them out, since the hits'
+        # screen recorded them per hit (``screen_search_result``); emptied
+        # once the call's result is screened.
         self.screened_hit_texts: set = set()
         # The agent's per-name screen (``BaseAgent._screen_names_one_by_one``)
         # for the source names a search tool's result lists that are not hits
@@ -1662,6 +1676,8 @@ class ToolExecutor:
                 raise
             logger.exception("Retrieval screen of a tool result failed for %s.%s", tool_name, action_name)
             return result
+        finally:
+            self.screened_hit_texts.clear()
 
     def _resolve_connection(self, tool_data: Dict):
         """The connection a connection-backed tool runs with this turn, or None."""

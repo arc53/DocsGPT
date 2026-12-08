@@ -8,7 +8,8 @@ MCP error responses, etc.).
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Optional, Tuple
+from contextlib import nullcontext
+from typing import Any, ContextManager, Dict, List, Optional, Tuple
 
 from docsgpt import tracing
 from docsgpt.api.owner_pause import AgentPausedError, refuse_if_owner_deactivated
@@ -259,9 +260,12 @@ def _guard_hits(agent: Dict[str, Any], results: List[Dict[str, Any]], origins: L
     withholds, or whose title or ``source`` a control blocks, is left out; a
     judge block leaves none. A redaction masks a hit's text and its title
     (``REDACTED_FIELDS``); its ``source`` is returned as stored, as the link the
-    caller follows. ``monitor_only`` records and changes nothing. The
-    decisions are recorded against the agent with no message, and a scan that
-    fails lets the hits through, as the stage does.
+    caller follows. Labels are read whole, as the caller gets them.
+    ``monitor_only`` records and changes nothing. The decisions are recorded
+    against the agent with no message. A scan that fails lets the hits
+    through, as the stage does; an engine that cannot be built fails the
+    search, as it fails a chat turn. The judge's model call runs under the
+    billing and limits of the agent's outside traffic (:func:`_judge_run`).
 
     Args:
         agent: The agent row the key resolved to.
@@ -270,6 +274,11 @@ def _guard_hits(agent: Dict[str, Any], results: List[Dict[str, Any]], origins: L
 
     Returns:
         ``results`` itself when no control applies, else the hits left, in order.
+
+    Raises:
+        SearchFailed: The engine could not be built.
+        AgentNoPayerError: A judge would run and nobody pays for the agent's outside traffic.
+        RunLimitReached: A judge would run, or ran, past the payer's allowance or the agent's limit.
     """
     from docsgpt.guardrails.runtime import resolve_config
     from docsgpt.guardrails.types import Stage
@@ -280,27 +289,33 @@ def _guard_hits(agent: Dict[str, Any], results: List[Dict[str, Any]], origins: L
     if not config.controls_for(Stage.RETRIEVAL):
         return results
 
-    from docsgpt.background.guard import engine_for_row, judge_billing
+    from docsgpt.background.guard import engine_for_row
     from docsgpt.guardrails import hits
+    from docsgpt.quotas.run_limits import limits_stop
     from docsgpt.retriever.labels import REDACTED_FIELDS, WITHHELD_FIELDS_KEY
 
     agent_id = str(agent["id"]) if agent.get("id") else None
     try:
         engine = engine_for_row(agent, config, user_id=agent.get("user_id"), agent_id=agent_id)
-    except Exception:
-        logger.exception("Building the guardrails of agent %s for a search failed; the hits go through", agent_id)
-        return results
+    except Exception as e:
+        raise SearchFailed("the agent's guardrails could not be built") from e
     if engine is None:
         return results
     docs = [
         _screening_doc(result, origins[index] if index < len(origins) else "")
         for index, result in enumerate(results)
     ]
-    with judge_billing(engine):
-        screened = hits.screen_hits(engine, {}, docs, items=True)
-    recorder = getattr(engine, "recorder", None)
-    if recorder is not None:
-        recorder.flush(None)
+    try:
+        with _judge_run(agent, config):
+            screened = hits.screen_hits(engine, {}, docs, items=True, whole_labels=True)
+            # The judge's own call may have been refused and swallowed as "not evaluated".
+            stop = limits_stop()
+    finally:
+        recorder = getattr(engine, "recorder", None)
+        if recorder is not None:
+            recorder.flush(None)
+    if stop is not None:
+        raise stop
     kept = []
     for result, doc in zip(results, screened):
         if doc.get("withheld") or doc.get(WITHHELD_FIELDS_KEY):
@@ -311,6 +326,51 @@ def _guard_hits(agent: Dict[str, Any], results: List[Dict[str, Any]], origins: L
         }
         kept.append({**result, **masked} if masked else result)
     return kept
+
+
+def _judge_run(agent: Dict[str, Any], config: Any) -> ContextManager[Any]:
+    """The billing the policy judge's model call runs under, as for a chat turn through the agent's key.
+
+    It bills the agent's published-access payer, as outside traffic, against
+    the limits that traffic meets (the payer's allowance, the agent's own
+    token limit), checked before the call: a used-up limit refuses the search
+    as it refuses an answer. Only a remote whole-text control (the judge)
+    calls a model this path pays for; without one, nothing is read or checked.
+
+    Args:
+        agent: The agent row.
+        config: Its resolved guardrails.
+
+    Returns:
+        The billing context, or a no-op one when no judge runs.
+
+    Raises:
+        AgentNoPayerError: Nobody pays for the agent's outside traffic.
+        RunLimitReached: A limit is used up.
+    """
+    from docsgpt.guardrails.hits import remote_controls
+
+    if not remote_controls(config):
+        return nullcontext()
+    from docsgpt.api.owner_pause import AgentNoPayerError
+    from docsgpt.quotas.payer import billed_to, published_access_payer
+    from docsgpt.quotas.run_limits import RunLimits
+    from docsgpt.quotas.service import NoPayerError
+    from docsgpt.workspaces.principal import team_of_principal
+
+    payer = published_access_payer(agent)
+    if not payer:
+        raise AgentNoPayerError()
+    try:
+        limits = RunLimits.start(
+            payer, bucket="agent", agent=agent, agent_id=str(agent["id"]) if agent.get("id") else None,
+            api_key=agent.get("key"), outside=True,
+        )
+    except NoPayerError as e:
+        raise AgentNoPayerError() from e
+    if limits is not None:
+        limits.check_call()
+    return billed_to(payer, kind="published", team_id=team_of_principal(agent.get("user_id")), limits=limits)
 
 
 def _screening_doc(result: Dict[str, Any], source_id: str) -> Dict[str, Any]:
@@ -330,7 +390,7 @@ def _screening_doc(result: Dict[str, Any], source_id: str) -> Dict[str, Any]:
     from docsgpt.retriever.labels import chunk_key
 
     doc = {
-        "text": result.get("text") or "",
+        "text": result.get("text"),
         "title": result.get("title"),
         "source_id": source_id,
         "chunk_key": chunk_key(result.get("text")),

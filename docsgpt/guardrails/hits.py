@@ -23,7 +23,7 @@ the hits.
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, MutableMapping, Optional
+from typing import Any, Dict, List, MutableMapping, Optional, Tuple
 
 from docsgpt.guardrails.types import Action, Stage
 
@@ -117,7 +117,9 @@ def _remote(check: str) -> bool:
         return False
 
 
-def screen_hits(engine: Any, cache: MutableMapping, hits: List[Any], *, items: bool = False) -> List[Any]:
+def screen_hits(
+    engine: Any, cache: MutableMapping, hits: List[Any], *, items: bool = False, whole_labels: bool = False
+) -> List[Any]:
     """Screen a search call's hits with the retrieval stage's whole-text controls.
 
     The local controls first, per hit (``screen_hits_locally``), then the
@@ -131,6 +133,8 @@ def screen_hits(engine: Any, cache: MutableMapping, hits: List[Any], *, items: b
         hits: The hits, in the order the search returned them.
         items: Score them with the item-level controls first
             (``screen_hits_items``), for a caller that has not.
+        whole_labels: Read each label whole (``label_values``), for a caller
+            whose reader gets the labels as stored, not as the prompt cuts them.
 
     Returns:
         The hits as they may reach the model, the client and the stored turn,
@@ -138,10 +142,15 @@ def screen_hits(engine: Any, cache: MutableMapping, hits: List[Any], *, items: b
     """
     from docsgpt.core.run_budget import is_budget_exhausted
 
-    passes = (screen_hits_items,) if items else ()
-    for screen in (*passes, screen_hits_locally, judge_hits):
+    passes: List[Any] = [
+        lambda found: screen_hits_locally(engine, cache, found, whole_labels=whole_labels),
+        lambda found: judge_hits(engine, cache, found),
+    ]
+    if items:
+        passes.insert(0, lambda found: screen_hits_items(engine, cache, found, whole_labels=whole_labels))
+    for screen in passes:
         try:
-            hits = screen(engine, cache, hits)
+            hits = screen(hits)
         except Exception as exc:
             if is_budget_exhausted(exc):
                 raise
@@ -149,31 +158,27 @@ def screen_hits(engine: Any, cache: MutableMapping, hits: List[Any], *, items: b
     return hits
 
 
-def shown_texts(hits: List[Any]) -> List[str]:
-    """What the hits show the model, as the hits' screen read it: each text, label and source name.
-
-    The search result's flag pass leaves these out (``screen_search_result``):
-    the hits' screen recorded them already, against each hit.
+def label_values(doc: Dict, *, whole: bool = False) -> List[Tuple[str, str]]:
+    """``(field, value)`` of each label a reader of the hit reads.
 
     Args:
-        hits: The hits, as ``screen_hits`` returned them.
+        doc: A retrieved document or hit.
+        whole: The value as stored, for a reader that gets it so (the search
+            API's caller); else as the prompt shows it (``prompt_fields``: one
+            line, cut at its limit).
 
     Returns:
-        The texts, unordered, without repeats.
+        The pairs, in ``PROMPT_FIELDS`` order.
     """
-    from docsgpt.retriever.base import one_line
-    from docsgpt.retriever.labels import prompt_fields
+    from docsgpt.retriever.labels import PROMPT_FIELDS, prompt_fields
 
-    shown = set()
-    for doc in hits:
-        if not isinstance(doc, dict):
-            continue
-        if isinstance(doc.get("text"), str):
-            shown.add(doc["text"])
-        shown.update(value for _name, value in prompt_fields(doc))
-        shown.add(one_line(doc.get("source_name")))
-    shown.discard("")
-    return list(shown)
+    if not whole:
+        keys = {name: key for key, name in PROMPT_FIELDS}
+        return [(keys[name], value) for name, value in prompt_fields(doc)]
+    return [
+        (key, doc[key].strip()) for key, _name in PROMPT_FIELDS
+        if isinstance(doc.get(key), str) and doc[key].strip()
+    ]
 
 
 def redact_labels(
@@ -224,7 +229,9 @@ def redact_labels(
     return masked
 
 
-def screen_hits_items(engine: Any, cache: MutableMapping, hits: List[Any]) -> List[Any]:
+def screen_hits_items(
+    engine: Any, cache: MutableMapping, hits: List[Any], *, whole_labels: bool = False
+) -> List[Any]:
     """Score each hit with the retrieval stage's item-level controls (the injection model), in one batch.
 
     What ``BaseAgent._screen_docs`` does for a turn's documents, for a caller
@@ -239,15 +246,15 @@ def screen_hits_items(engine: Any, cache: MutableMapping, hits: List[Any]) -> Li
         engine: The run's ``GuardrailEngine``.
         cache: Verdicts for the run.
         hits: The hits; each one's ``source_id`` keys its allowances.
+        whole_labels: Read each label whole (``label_values``).
 
     Returns:
         The hits, the blocked ones withheld and the blocked labels listed.
     """
-    from docsgpt.retriever.labels import PROMPT_FIELDS, WITHHELD_FIELDS_KEY, prompt_fields
+    from docsgpt.retriever.labels import WITHHELD_FIELDS_KEY
 
     if not engine.config.controls_for(Stage.RETRIEVAL, item_level=True):
         return hits
-    field_keys = {name: key for key, name in PROMPT_FIELDS}
 
     def text_key(doc: Dict) -> tuple:
         # By source too: an owner's allowance makes the text clean for that source only.
@@ -264,7 +271,7 @@ def screen_hits_items(engine: Any, cache: MutableMapping, hits: List[Any]) -> Li
         if not doc.get("withheld") and isinstance(doc.get("text"), str) and doc["text"]:
             if text_key(doc) not in cache:
                 texts.setdefault(text_key(doc), doc)
-        for _name, value in prompt_fields(doc):
+        for _field, value in label_values(doc, whole=whole_labels):
             if field_key(value) not in cache:
                 fields.setdefault(field_key(value), (value, chunk_ref(doc)))
     todo = list(texts.values())
@@ -288,7 +295,7 @@ def screen_hits_items(engine: Any, cache: MutableMapping, hits: List[Any]) -> Li
         if decision is not None and decision.blocked:
             doc = withheld_copy(doc)
         blocked = tuple(
-            field_keys[name] for name, value in prompt_fields(doc)
+            field for field, value in label_values(doc, whole=whole_labels)
             if (verdict := cache.get(field_key(value))) is not None and verdict.blocked
         )
         if blocked:
@@ -297,7 +304,9 @@ def screen_hits_items(engine: Any, cache: MutableMapping, hits: List[Any]) -> Li
     return screened
 
 
-def screen_hits_locally(engine: Any, cache: MutableMapping, hits: List[Any]) -> List[Any]:
+def screen_hits_locally(
+    engine: Any, cache: MutableMapping, hits: List[Any], *, whole_labels: bool = False
+) -> List[Any]:
     """Run the local retrieval controls on each hit on its own; each verdict is cached for the run.
 
     A hit's text is read with every local control: a block withholds that hit
@@ -334,14 +343,13 @@ def screen_hits_locally(engine: Any, cache: MutableMapping, hits: List[Any]) -> 
     from docsgpt.connectors.attribution import GuardedCitationText
     from docsgpt.retriever.base import one_line
     from docsgpt.retriever.graph_relations import GRAPH_RELATIONS_KEY, format_graph_relation
-    from docsgpt.retriever.labels import PROMPT_FIELDS, WITHHELD_FIELDS_KEY, prompt_fields
+    from docsgpt.retriever.labels import WITHHELD_FIELDS_KEY
 
     controls = local_controls(engine.config)
     if not controls:
         return hits
     label_controls = [c for c in controls if c.action is not Action.REDACT]
     redacts = len(label_controls) < len(controls)
-    field_keys = {name: key for key, name in PROMPT_FIELDS}
 
     def verdict(text: str, ref: str, subset: List[Any], kind: str, *, per_chunk: bool = True):
         # A hit's text by its chunk too, so each chunk a control matches is a row of its own; a label by its value
@@ -377,7 +385,7 @@ def screen_hits_locally(engine: Any, cache: MutableMapping, hits: List[Any]) -> 
                     doc["_guarded_citation_text"] = GuardedCitationText(child.text)
             if decision is not None and decision.redacted:
                 doc = guarded_copy(doc, decision.text, preserve_guarded_citation=True)
-        blocked = tuple(field_keys[name] for name, value in prompt_fields(doc) if blocks(value, ref))
+        blocked = tuple(field for field, value in label_values(doc, whole=whole_labels) if blocks(value, ref))
         if blocked:
             withheld = tuple(dict.fromkeys((*(doc.get(WITHHELD_FIELDS_KEY) or ()), *blocked)))
             doc = {**doc, WITHHELD_FIELDS_KEY: withheld}

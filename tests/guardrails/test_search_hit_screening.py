@@ -208,7 +208,8 @@ class TestLocalChecksPerHit:
         run.search(_hit("Alpha facts.", "ka", title="The forbidden plan"),
                    _hit("Beta facts.", "kb", title="The forbidden plan"))
 
-        assert run.rows() == [("denylist", "flag", "chunk:src-1:ka")]
+        # The hits' screen, once for the title; the result's flag pass reads the headers again, with no ref.
+        assert run.rows() == [("denylist", "flag", "chunk:src-1:ka"), ("denylist", "flag", None)]
 
     def test_the_same_hit_from_two_calls_is_scanned_once(self, monkeypatch):
         run = _Run(_config(_control("denylist", "flag"), _control("secrets", "redact")))
@@ -260,7 +261,7 @@ class TestLabels:
         result = run.search(_hit("Alpha facts.", title="The forbidden plan"))
 
         assert '"The forbidden plan"' in result
-        assert run.rows() == [("denylist", "flag", REF)]
+        assert run.rows() == [("denylist", "flag", REF), ("denylist", "flag", None)]
 
 
 class TestJudgePerCall:
@@ -352,8 +353,9 @@ class TestMonitorMode:
         assert TEXT in result and '"The forbidden plan"' in result
         (source,) = run.sources()
         assert source["text"] == TEXT
+        # The title is read again in the result's header, with no ref; the hit's text is not.
         assert sorted(run.rows(), key=str) == sorted([
-            ("denylist", "flag", REF), ("secrets", "flag", REF), ("policy", "flag", None),
+            ("denylist", "flag", REF), ("secrets", "flag", REF), ("policy", "flag", None), ("denylist", "flag", None),
         ], key=str)
 
 
@@ -405,6 +407,22 @@ class TestTheRestOfTheResult:
 
         assert "forbidden archive" in result
         assert run.rows() == [("denylist", "flag", None)]
+
+    @pytest.mark.parametrize("mode", ["monitor_only", "scan_all"])
+    def test_an_earlier_hits_title_never_hides_a_later_results_text(self, monkeypatch, mode):
+        control = _control("denylist") if mode == "monitor_only" else _control("denylist", "flag")
+        run = _Run(_config(control, mode=mode))
+        run.search(_hit("Alpha facts.", "ka", title="forbidden"))
+        read = []
+        evaluate = GuardrailEngine.evaluate
+        monkeypatch.setattr(GuardrailEngine, "evaluate", lambda self, text, stage, **kw: (
+            read.append(text) if [c.action.value for c in kw.get("controls") or ()] == ["flag"] else None
+        ) or evaluate(self, text, stage, **kw))
+
+        self._graph(run, monkeypatch, "The forbidden plan's owner")
+
+        assert any("The forbidden plan's owner" in text for text in read)
+        assert ("denylist", "flag", None) in run.rows()
 
     def test_monitor_mode_records_a_hits_match_once(self):
         run = _Run(_config(_control("denylist"), _control("secrets", "redact"), mode="monitor_only"))
@@ -656,7 +674,7 @@ class TestRedactedLabels:
 
         assert f"Termination - {EMAIL}" in result
         assert [s["title"] for s in run.sources()] == [LABELS["title"]] * 2
-        assert run.rows() == [("pii", "flag", "chunk:src-1:ka")]
+        assert run.rows() == [("pii", "flag", "chunk:src-1:ka"), ("pii", "flag", None)]
 
     def test_two_titles_that_mask_alike_stay_two_sources(self):
         run = _Run(_config(PII))

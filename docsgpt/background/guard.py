@@ -39,17 +39,14 @@ logger = logging.getLogger(__name__)
 
 
 class _EngineOwner:
-    """The agent attributes ``build_engine`` and its judge factory read, for a run with no agent object."""
+    """The agent attributes ``build_engine`` and its judge factory read, for a run with no agent object.
+
+    The judge's model (``model_id``, ``llm_name``, ``api_key``) is resolved on
+    first read, which only the judge factory does: an engine whose controls
+    call no model never depends on that lookup.
+    """
 
     def __init__(self, *, user_id: str, agent_id: Optional[str], agent_row: Optional[Dict[str, Any]], config: Any):
-        from docsgpt.core.model_utils import (
-            get_api_key_for_provider,
-            get_default_model_id,
-            get_provider_from_model_id,
-            validate_model_id,
-        )
-        from docsgpt.core.settings import settings
-
         self.guardrails_config = config
         self.user = user_id
         self.agent_id = agent_id
@@ -57,19 +54,50 @@ class _EngineOwner:
         self.request_id = None
         self.retrieved_docs: list = []
         self.decoded_token = {"sub": user_id}
-        # A judge check calls a model: the agent's default one, as a headless run of this agent would.
-        candidate = (agent_row or {}).get("default_model_id") or ""
-        self.model_user_id: Optional[str] = None
-        if candidate and validate_model_id(candidate, user_id=user_id):
-            model_id = candidate
-            self.model_user_id = user_id
-        else:
-            model_id = get_default_model_id()
-        self.model_id = model_id
-        self.llm_name = (
-            get_provider_from_model_id(model_id, user_id=user_id) if model_id else None
-        ) or settings.LLM_PROVIDER
-        self.api_key = get_api_key_for_provider(self.llm_name)
+        self._agent_row = agent_row
+        self._model: Optional[Tuple[str, Optional[str], Optional[str], Any]] = None
+
+    def _resolved(self) -> Tuple[str, Optional[str], Optional[str], Any]:
+        """``(model_id, model_user_id, llm_name, api_key)`` of the judge, looked up once."""
+        if self._model is None:
+            from docsgpt.core.model_utils import (
+                get_api_key_for_provider,
+                get_default_model_id,
+                get_provider_from_model_id,
+                validate_model_id,
+            )
+            from docsgpt.core.settings import settings
+
+            user_id = self.user
+            # A judge check calls a model: the agent's default one, as a headless run of this agent would.
+            candidate = (self._agent_row or {}).get("default_model_id") or ""
+            model_user_id: Optional[str] = None
+            if candidate and validate_model_id(candidate, user_id=user_id):
+                model_id = candidate
+                model_user_id = user_id
+            else:
+                model_id = get_default_model_id()
+            llm_name = (
+                get_provider_from_model_id(model_id, user_id=user_id) if model_id else None
+            ) or settings.LLM_PROVIDER
+            self._model = (model_id, model_user_id, llm_name, get_api_key_for_provider(llm_name))
+        return self._model
+
+    @property
+    def model_id(self) -> str:
+        return self._resolved()[0]
+
+    @property
+    def model_user_id(self) -> Optional[str]:
+        return self._resolved()[1]
+
+    @property
+    def llm_name(self) -> Optional[str]:
+        return self._resolved()[2]
+
+    @property
+    def api_key(self) -> Any:
+        return self._resolved()[3]
 
 
 def _agent_row(agent_id: Optional[str]) -> Optional[Dict[str, Any]]:

@@ -2365,7 +2365,9 @@ class BaseAgent(ABC):
         screened = hits.screen_hits(engine, self._guardrail_cache, screened)
         executor = getattr(self, "tool_executor", None)
         if executor is not None:
-            executor.screened_hit_texts.update(hits.shown_texts(screened))
+            executor.screened_hit_texts.update(
+                doc["text"] for doc in screened if isinstance(doc, dict) and isinstance(doc.get("text"), str)
+            )
         return screened
 
     def _screen_retrieval_citations(self, docs: List[Dict]) -> List[Dict]:

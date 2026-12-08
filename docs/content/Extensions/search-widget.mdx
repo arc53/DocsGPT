@@ -146,7 +146,7 @@ Both work the same way inside:
 
 *   **Full Customization:** Every property listed in the table can be customized. Override the defaults to create a Search Bar Widget that perfectly matches your branding and application context.
 *   **API Key Handling:** The search bar needs the API key of a published agent; `/api/search` rejects requests without one. See [Agent API keys](/API/agent-keys). If you leave `apiKey` out, the search bar falls back to a built-in key for a public DocsGPT demo agent: on DocsGPT Cloud it searches that demo agent's knowledge instead of yours, and on a self-hosted instance the key is invalid and searches fail. `apiHost` for DocsGPT Cloud is `https://gptcloud.arc53.com`.
-*   **Guardrails:** The agent's `retrieval` [guardrails](/Agents/guardrails) run on every search, so a passage a control withholds does not show in the results. A `policy` control adds a model call to each search as the user types.
+*   **Guardrails:** The agent's `retrieval` [guardrails](/Agents/guardrails) run on every search, so a passage a control withholds does not show in the results. A `policy` control adds a model call to each search as the user types, counted against the agent's usage limits; once they are used up, searches are refused until they reset.
 
 ## Explore and Customize Further
 

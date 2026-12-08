@@ -240,11 +240,25 @@ class TestFailure:
 
         assert run() == [hit for _, hit in HITS]
 
-    def test_an_engine_that_cannot_be_built_lets_the_hits_through(self, monkeypatch):
-        monkeypatch.setattr("docsgpt.background.guard.engine_for_row", Mock(side_effect=RuntimeError("no model")))
+    def test_an_engine_that_cannot_be_built_fails_the_search(self, monkeypatch):
+        monkeypatch.setattr("docsgpt.background.guard.engine_for_row", Mock(side_effect=RuntimeError("broken")))
         run = _Search(monkeypatch, _guardrails(_control("denylist")))
 
-        assert run() == [hit for _, hit in HITS]
+        with pytest.raises(search_service.SearchFailed):
+            run()
+
+    def test_local_controls_do_not_need_the_judges_model(self, monkeypatch):
+        monkeypatch.setattr("docsgpt.core.model_utils.get_default_model_id", Mock(side_effect=RuntimeError("down")))
+        monkeypatch.setattr("docsgpt.core.model_utils.validate_model_id", Mock(side_effect=RuntimeError("down")))
+        run = _Search(monkeypatch, _guardrails(_control("denylist")))
+
+        assert _texts(run()) == ["Alpha facts.", "Gamma facts."]
+
+    def test_a_hit_with_no_text_comes_back_as_stored(self, monkeypatch):
+        hit = {"text": None, "title": "t", "source": "t"}
+        run = _Search(monkeypatch, _guardrails(_control("secrets", "redact")), hits=[("src-1", hit)])
+
+        assert run() == [hit]
 
 
 class TestNameLookupOrder:
@@ -307,3 +321,164 @@ class TestRedactedLabels:
         run = _Search(monkeypatch, _guardrails(_control("secrets")), hits=[("src-1", hit)])
 
         assert run() == [hit]
+
+
+class TestWholeLabels:
+    """The caller reads a hit's whole title and source, so the controls read them whole."""
+
+    @pytest.mark.parametrize("hit", [
+        {"text": "Clean.", "title": "x" * 320 + " forbidden", "source": "t.md"},
+        {"text": "Clean.", "title": "Plan", "source": "docs/" + "x" * 320 + "/forbidden.md"},
+    ], ids=["title", "source"])
+    def test_a_block_term_past_the_prompts_cut_leaves_the_hit_out(self, monkeypatch, hit):
+        run = _Search(monkeypatch, _guardrails(_control("denylist")), hits=[HITS[0], ("src-1", hit)])
+
+        assert _texts(run()) == ["Alpha facts."]
+
+
+def _reached(outside=True):
+    import datetime
+
+    from docsgpt.quotas.run_limits import RunLimitReached
+    from docsgpt.quotas.service import QuotaExceeded
+
+    exceeded = QuotaExceeded(
+        user_id="owner", bucket="agent", budget="tokens", usage=10, limit=10, source="user", source_id=None,
+        resets_at=datetime.datetime(2030, 1, 1, tzinfo=datetime.timezone.utc),
+    )
+    return RunLimitReached(exceeded, outside=outside)
+
+
+class _Limits:
+    """A run's limits: ``check_call`` refuses once ``reached`` is set."""
+
+    def __init__(self, reached=None):
+        self.reached = reached
+
+    def check_call(self):
+        if self.reached is not None:
+            raise self.reached
+
+
+class TestJudgeLimits:
+    """The judge's model call on a search is checked against the limits a chat turn of the agent gets."""
+
+    @pytest.fixture
+    def limits(self, monkeypatch):
+        from docsgpt.quotas.run_limits import RunLimits
+
+        started = []
+        current = _Limits()
+
+        def start(cls, payer, **kwargs):
+            started.append((payer, kwargs))
+            return current
+
+        monkeypatch.setattr(RunLimits, "start", classmethod(start))
+        current.started = started
+        return current
+
+    def test_the_judge_runs_billed_to_the_payer_under_the_agents_limits(self, monkeypatch, limits):
+        from docsgpt.quotas.payer import current_run_billing
+
+        seen = []
+        monkeypatch.setattr("docsgpt.guardrails.checks.judge.PolicyCheck.scan",
+                            lambda self, text, stage, context: seen.append(current_run_billing())
+                            or CheckOutcome.clean())
+        run = _Search(monkeypatch, _guardrails(_control("policy", "flag")))
+
+        assert run() == [hit for _, hit in HITS]
+        ((payer, kwargs),) = limits.started
+        assert payer == "owner" and kwargs["bucket"] == "agent" and kwargs["outside"] is True
+        assert (seen[0].payer, seen[0].kind, seen[0].limits) == ("owner", "published", limits)
+
+    def test_a_used_up_limit_refuses_the_search_before_the_judge(self, monkeypatch, limits, judge):
+        from docsgpt.quotas.run_limits import RunLimitReached
+
+        limits.reached = _reached()
+        run = _Search(monkeypatch, _guardrails(_control("policy", "flag")))
+
+        with pytest.raises(RunLimitReached):
+            run()
+        assert judge == []
+
+    def test_a_limit_that_stops_the_judge_returns_no_unjudged_hits(self, monkeypatch, limits, judge):
+        from docsgpt.quotas.run_limits import RunLimitReached
+
+        def scan(self, text, stage, context):
+            limits.reached = _reached()
+            raise limits.reached
+
+        monkeypatch.setattr("docsgpt.guardrails.checks.judge.PolicyCheck.scan", scan)
+        run = _Search(monkeypatch, _guardrails(_control("policy", "flag")))
+
+        with pytest.raises(RunLimitReached):
+            run()
+
+    def test_a_team_agent_nobody_pays_for_is_refused_before_the_judge(self, monkeypatch, limits, judge):
+        from docsgpt.api.owner_pause import AgentNoPayerError
+
+        run = _Search(monkeypatch, _guardrails(_control("policy", "flag")))
+        run.agent["user_id"] = "__team__t1"
+
+        with pytest.raises(AgentNoPayerError):
+            run()
+        assert judge == [] and limits.started == []
+
+    def test_limits_that_find_no_payer_refuse_the_search_as_the_key_does(self, monkeypatch, judge):
+        from docsgpt.api.owner_pause import AgentNoPayerError
+        from docsgpt.quotas.run_limits import RunLimits
+        from docsgpt.quotas.service import NoPayerError
+
+        monkeypatch.setattr(RunLimits, "start", classmethod(lambda cls, payer, **kw: (_ for _ in ()).throw(
+            NoPayerError(payer))))
+        run = _Search(monkeypatch, _guardrails(_control("policy", "flag")))
+
+        with pytest.raises(AgentNoPayerError):
+            run()
+        assert judge == []
+
+    def test_an_agent_without_a_judge_starts_no_limits(self, monkeypatch, limits):
+        limits.reached = _reached()
+        run = _Search(monkeypatch, _guardrails(_control("denylist")))
+
+        assert _texts(run()) == ["Alpha facts.", "Gamma facts."]
+        assert limits.started == []
+
+    def test_the_route_answers_a_used_up_limit_as_an_answer_request_does(self, monkeypatch, flask_app, limits, judge):
+        from docsgpt.api.answer.routes.search import SearchResource
+        from docsgpt.api.owner_pause import PAUSED_CODE
+
+        limits.reached = _reached()
+        run = _Search(monkeypatch, _guardrails(_control("policy", "flag")))
+        with _fake_db_readonly(run.agent), flask_app.app_context(), flask_app.test_request_context(
+            json={"question": "q", "api_key": "k"}
+        ):
+            response = SearchResource().post()
+
+        assert response.status_code == 429 and response.json["code"] == PAUSED_CODE
+
+    def test_the_route_answers_an_engine_failure_with_its_failure(self, monkeypatch, flask_app):
+        from docsgpt.api.answer.routes.search import SearchResource
+
+        monkeypatch.setattr("docsgpt.background.guard.engine_for_row", Mock(side_effect=RuntimeError("broken")))
+        run = _Search(monkeypatch, _guardrails(_control("denylist")))
+        with _fake_db_readonly(run.agent), flask_app.app_context(), flask_app.test_request_context(
+            json={"question": "q", "api_key": "k"}
+        ):
+            response = SearchResource().post()
+
+        assert response.status_code == 500
+
+    @pytest.mark.asyncio
+    async def test_search_docs_raises_the_paused_error(self, monkeypatch, limits, judge):
+        from docsgpt.api.owner_pause import PAUSED_MESSAGE
+        from docsgpt.mcp_server import search_docs
+
+        limits.reached = _reached()
+        run = _Search(monkeypatch, _guardrails(_control("policy", "flag")))
+        with _fake_db_readonly(run.agent), patch(
+            "docsgpt.mcp_server.get_http_headers", return_value={"authorization": "Bearer k"}
+        ), patch("docsgpt.mcp_server.origin_refusal", return_value=None):
+            with pytest.raises(PermissionError, match=PAUSED_MESSAGE):
+                await search_docs(query="q")

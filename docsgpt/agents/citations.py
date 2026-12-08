@@ -87,9 +87,12 @@ def register_citation(registry: Optional[List[Dict]], doc: Dict) -> Optional[int
     """Add ``doc`` to the registry if new and return its 1-based number.
 
     A chunk a retrieval control withheld in one search (``withheld``) and
-    returned as is by a later one was read by the model as is, so the later
-    copy takes its place, under the same number. A withheld copy never
-    replaces one the model read.
+    returned as is by a later one takes the later copy's place in the
+    registry, under the same number; a withheld copy never replaces one
+    returned as is. Only the registry changes: a prefetched document keeps its
+    own copy in the answer's sources (``_collect_internal_sources`` lists the
+    turn's documents first), and a ``tool_result`` control that withholds the
+    later search's result from the model leaves this copy in place.
 
     Args:
         registry: The answer's shared source list, or ``None`` when the tool
