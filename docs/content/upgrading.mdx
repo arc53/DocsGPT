@@ -515,6 +515,15 @@ the removal of a deleted or renamed page's old text from search when that remova
 five-minute window in Redis (`CACHE_REDIS_URL`): while Redis can't be reached they don't run. See
 [Periodic tasks](/Deploying/Background-Jobs#periodic-tasks).
 
+#### Chunks can't be added to a wiki by hand
+
+`POST /api/add_chunk` (and the API tool's `add_chunk` action) on a wiki source now answers 409 with code
+`wiki` and stores nothing. A wiki's chunks are made from its pages, and a page's change replaced a chunk added
+at its path, so such a chunk was lost after the add had answered success. Add the text to a page with
+`PUT /api/sources/<source_id>/wiki/page` instead. Chunks added to a wiki before the upgrade are left as they
+are. The app never offered **Add chunk** on a wiki. See
+[Reading and editing pages directly](/Sources/Wiki-sources#reading-and-editing-pages-directly).
+
 ### Upgrading to 1.2.0
 
 These apply to 1.2.0.

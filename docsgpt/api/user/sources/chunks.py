@@ -85,6 +85,38 @@ def _resolve_source(doc_id: str, user: str, action: str = "use") -> dict:
 
 #: The code of a chunk write refused because the source's index was built by another embedding model.
 MODEL_MISMATCH = "embedding_model_mismatch"
+#: The code of a chunk add refused because the source is a wiki, as a sync of one is refused.
+WIKI_SOURCE = "wiki"
+
+
+def _is_wiki_source(doc: dict) -> bool:
+    """Whether a source row is a wiki: made as one, or converted into one (its config's ``kind``)."""
+    return doc.get("type") == "wiki" or SourceConfig.parse(doc.get("config")).kind == "wiki"
+
+
+def _wiki_add_refusal(doc: dict):
+    """The 409 for a chunk added by hand to a wiki source, or ``None`` for any other source.
+
+    A wiki's chunks are cut from its pages: a page's change purges the
+    chunks at its path and embeds the page again, and a model rebuild
+    re-embeds the pages only. A chunk added by hand would answer success
+    and then be deleted, or be left out of the rebuild in the old model's
+    space. Its text belongs in a page, which the wiki page route writes.
+
+    Args:
+        doc: The source row.
+
+    Returns:
+        Optional[Response]: The refusal (code ``wiki``), or ``None``.
+    """
+    if not _is_wiki_source(doc):
+        return None
+    return error_response(
+        "A wiki's chunks are made from its pages and are replaced when a page changes, so chunks can't be added "
+        "to a wiki by hand. Add the text to a wiki page instead (PUT /api/sources/<source_id>/wiki/page).",
+        409,
+        code=WIKI_SOURCE,
+    )
 
 
 def _model_refusal(doc: dict):
@@ -95,7 +127,8 @@ def _model_refusal(doc: dict):
     be assumed loadable after a switch: the source has to be re-ingested.
     A wiki can't be: its first page edit re-embeds every page, as
     ``docsgpt reembed`` does. A delete embeds nothing and is not refused; a
-    wiki page edit takes its own route.
+    wiki page edit takes its own route, and an add to a wiki is refused
+    before this (:func:`_wiki_add_refusal`).
 
     Args:
         doc: The source row.
@@ -106,7 +139,7 @@ def _model_refusal(doc: dict):
     built_with = source_model(doc)
     if same_model(built_with, settings.EMBEDDINGS_NAME):
         return None
-    if doc.get("type") == "wiki" or SourceConfig.parse(doc.get("config")).kind == "wiki":
+    if _is_wiki_source(doc):
         remedy = "To re-embed it with the current model, edit one of its pages or run docsgpt reembed."
     else:
         remedy = "Re-ingest it to edit its chunks."
@@ -1115,7 +1148,8 @@ class AddChunk(Resource):
     )
     @api.doc(
         description="Adds a new chunk to the document. 400 when ``metadata`` is not an object or its title or "
-        "file fields are not text." + _BUSY_NOTE + _MODEL_NOTE,
+        "file fields are not text. 409 (code wiki) on a wiki source, whose chunks are made from its pages: "
+        "write the text to a page with PUT /api/sources/{source_id}/wiki/page." + _BUSY_NOTE + _MODEL_NOTE,
     )
     def post(self):
         decoded_token = request.decoded_token
@@ -1145,7 +1179,9 @@ class AddChunk(Resource):
         except Exception as e:
             current_app.logger.error(f"Error resolving source: {e}", exc_info=True)
             return make_response(jsonify({"error": "Invalid doc_id"}), 400)
-        refusal = _model_refusal(doc)
+        refusal = _wiki_add_refusal(doc)
+        if refusal is None:
+            refusal = _model_refusal(doc)
         if refusal is not None:
             return refusal
         try:

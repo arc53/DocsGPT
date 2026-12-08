@@ -1183,6 +1183,36 @@ class TestAddChunk:
         assert response.status_code == 201
         assert response.json["chunk_id"] == "chunk-id-1"
 
+    @pytest.mark.parametrize(
+        "fields",
+        [{"type": "wiki"}, {"config": {"kind": "wiki"}}],
+        ids=["wiki-type", "converted-wiki-config"],
+    )
+    def test_a_wiki_source_refuses_the_add_and_writes_nothing(self, app, pg_conn, fields):
+        """A wiki's chunks are cut from its pages, and a page's next re-embed purges a chunk at its path."""
+        from docsgpt.api.user.sources.chunks import AddChunk
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-add-wiki"
+        repo = SourcesRepository(pg_conn)
+        src = repo.create("wiki", user_id=user, **fields)
+        fake_store = MagicMock()
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.sources.chunks.get_vector_store", return_value=fake_store,
+        ), app.test_request_context(
+            "/api/add_chunk", method="POST",
+            json={"id": str(src["id"]), "text": "by hand", "metadata": {"source": "index.md"}},
+        ):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            response = AddChunk().post()
+
+        assert response.status_code == 409
+        assert response.json["code"] == "wiki"
+        assert "wiki page" in response.json["error"]
+        fake_store.add_chunk.assert_not_called()
+        assert "manual_chunks" not in (repo.get(str(src["id"]), user).get("metadata") or {})
+
     def test_null_metadata_is_read_as_empty(self, app, pg_conn):
         from docsgpt.api.user.sources.chunks import AddChunk
 
