@@ -49,7 +49,8 @@ WIKI_PENDING_WINDOW = 500
 #: How many chains after the first a page's re-embed or a purge is sent again
 #: in, each with its own attempt budget, before it is given up.
 WIKI_REQUEUE_GENERATIONS = 5
-#: A wiki chain with no lease this long after its claim is over: its message,
+#: A wiki chain with no lease this long after its claim (or the reconciler's
+#: resend of a claim whose send failed, which restarts it) is over: its message,
 #: queued or a retry, is taken as lost by the broker. Longer than a large
 #: wiki conversion's backlog; short enough that the newest row of a page or a
 #: purge is always resent long before the dedup cleanup (24 hours after a
@@ -638,8 +639,10 @@ def _send_wiki_task(
     """Send a wiki re-embed or purge under the task id its claim was written with.
 
     A send that fails marks the claim unsent (``mark_task_unsent``), so the
-    next window sends it again under the same key; if that write fails too,
-    the claim reads sent until ``WIKI_CHAIN_IDLE_HOURS`` end its chain.
+    first window ``WIKI_PENDING_AGE_MINUTES`` after this try (taking the
+    claim restarted its clock) sends it again under the same key; if that
+    write fails too, the claim reads sent until ``WIKI_CHAIN_IDLE_HOURS``
+    end its chain.
 
     Args:
         engine: The database engine.

@@ -16,7 +16,8 @@ from docsgpt.storage.db.base_repository import looks_like_uuid, row_to_dict
 # claim); or idle: no lease :idle hours after its claim, its message (queued,
 # or a retry) presumed lost by the broker, as no backlog runs that long. A row
 # sent and not yet started, or waiting out a retry, is not over before that.
-# The table keeps no time of a row's last run: the claim's is the clock.
+# The table keeps no time of a row's last run: the claim's is the clock, and
+# the reconciler's resend of an unsent claim restarts it (``take_unsent_task``).
 # Never NULL.
 WIKI_CHAIN_OVER = """(
     {d}.status = 'failed'

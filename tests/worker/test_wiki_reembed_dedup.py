@@ -509,3 +509,147 @@ class TestAPurgeTheBrokerLost:
         # Still possibly queued at two hours; over once idle past the limit.
         assert sent == [0, 1]
         assert wiki.store.indexed() == set()
+
+
+def _set_claims_age(pg_conn, prefix: str, *, minutes: int) -> None:
+    """Make the ``task_dedup`` rows whose key starts with ``prefix`` claimed ``minutes`` ago."""
+    from sqlalchemy import text
+
+    pg_conn.execute(
+        text("UPDATE task_dedup SET created_at = clock_timestamp() - make_interval(mins => :m) "
+             "WHERE idempotency_key LIKE :prefix || '%'"),
+        {"m": minutes, "prefix": prefix},
+    )
+
+
+def _shift_claims(pg_conn, prefix: str, *, minutes: int) -> None:
+    """Move the ``task_dedup`` rows whose key starts with ``prefix`` ``minutes`` into the past."""
+    from sqlalchemy import text
+
+    pg_conn.execute(
+        text("UPDATE task_dedup SET created_at = created_at - make_interval(mins => :m) "
+             "WHERE idempotency_key LIKE :prefix || '%'"),
+        {"m": minutes, "prefix": prefix},
+    )
+
+
+def _claim_keys(pg_conn, prefix: str) -> list:
+    from sqlalchemy import text
+
+    return [tuple(row) for row in pg_conn.execute(
+        text("SELECT idempotency_key, status, task_id FROM task_dedup WHERE idempotency_key LIKE :prefix || '%' "
+             "ORDER BY idempotency_key"),
+        {"prefix": prefix},
+    ).fetchall()]
+
+
+@pytest.mark.unit
+class TestAClaimSentAgainAfterItsSendFailed:
+    """The reconciler's resend of an unsent claim restarts the claim's clock: the chain it starts is judged
+    from the resend, not from a claim the broker never took."""
+
+    @staticmethod
+    def _broker_down(*args, **kwargs):
+        raise ConnectionError("broker unavailable")
+
+    def test_a_purge_unsent_past_the_idle_limit_is_sent_once_while_its_message_waits(
+        self, wiki, reconcile, pg_conn, monkeypatch,
+    ):
+        import docsgpt.cache as cache
+        from docsgpt.api.user import tasks
+        from docsgpt.api.user.reconciliation import WIKI_CHAIN_IDLE_HOURS
+
+        wiki.execute_action("wiki_create", path="/a.md", content="alpha")
+        monkeypatch.setattr(tasks.reembed_wiki_page, "delay", self._broker_down)
+        wiki.execute_action("wiki_delete", path="/a.md")
+        _set_claims_age(pg_conn, "purge-wiki:", minutes=(WIKI_CHAIN_IDLE_HOURS + 1) * 60)
+
+        queued = []
+        monkeypatch.setattr(tasks.reembed_wiki_page, "delay", lambda *a, **kw: queued.append(kw["idempotency_key"]))
+        assert reconcile()["wiki_purges_requeued"] == 1
+        # Five minutes on, the message still waits in the queue.
+        cache._redis_instance.keys.clear()
+        assert reconcile()["wiki_purges_requeued"] == 0
+
+        assert len(queued) == 1
+        [(key, status, task_id)] = _claim_keys(pg_conn, "purge-wiki:")
+        assert (key, status) == (queued[0], "pending") and task_id != "unsent"
+
+    def test_a_page_whose_resend_stayed_unsent_past_the_idle_limit_is_sent_once_while_its_message_waits(
+        self, wiki, reconcile, pg_conn, monkeypatch,
+    ):
+        import docsgpt.cache as cache
+        from docsgpt.api.user import tasks
+        from docsgpt.api.user.reconciliation import WIKI_CHAIN_IDLE_HOURS
+
+        monkeypatch.setattr(tasks.reembed_wiki_page, "delay", self._broker_down)
+        wiki.execute_action("wiki_create", path="/a.md", content="alpha")
+        _age_pages(pg_conn)
+        # The sweep claims the page's re-embed, and its send fails too.
+        assert reconcile()["wiki_pages_requeued"] == 0
+        [(_key, _status, task_id)] = _claim_keys(pg_conn, "reembed-wiki:")
+        assert task_id == "unsent"
+        _set_claims_age(pg_conn, "reembed-wiki:", minutes=(WIKI_CHAIN_IDLE_HOURS + 1) * 60)
+
+        queued = []
+        monkeypatch.setattr(tasks.reembed_wiki_page, "delay", lambda *a, **kw: queued.append(kw["idempotency_key"]))
+        cache._redis_instance.keys.clear()
+        assert reconcile()["wiki_pages_requeued"] == 1
+        cache._redis_instance.keys.clear()
+        assert reconcile()["wiki_pages_requeued"] == 0
+
+        assert len(queued) == 1
+        assert [row[0] for row in _claim_keys(pg_conn, "reembed-wiki:")] == queued
+
+    def test_a_purge_unsent_through_a_day_long_broker_outage_is_kept_and_sent_once_the_broker_is_back(
+        self, wiki, reconcile, pg_conn, monkeypatch,
+    ):
+        import docsgpt.cache as cache
+        from docsgpt.api.user import tasks
+        from docsgpt.storage.db.repositories.idempotency import IdempotencyRepository
+
+        wiki.execute_action("wiki_create", path="/a.md", content="alpha")
+        tries = []
+
+        def broker_down(*args, **kwargs):
+            tries.append(kwargs["idempotency_key"])
+            raise ConnectionError("broker unavailable")
+
+        run_now = tasks.reembed_wiki_page.delay
+        monkeypatch.setattr(tasks.reembed_wiki_page, "delay", broker_down)
+        wiki.execute_action("wiki_delete", path="/a.md")
+        assert len(tries) == 1
+
+        # Five hours between sweeps, 25 hours in all: each sweep tries once, and the one right after waits.
+        for _ in range(5):
+            _shift_claims(pg_conn, "purge-wiki:", minutes=5 * 60)
+            cache._redis_instance.keys.clear()
+            assert reconcile()["wiki_purges_requeued"] == 0
+            cache._redis_instance.keys.clear()
+            assert reconcile()["wiki_purges_requeued"] == 0
+            IdempotencyRepository(pg_conn).cleanup_expired()
+        assert len(tries) == 6
+        [(key, status, task_id)] = _claim_keys(pg_conn, "purge-wiki:")
+        assert (status, task_id) == ("pending", "unsent")
+
+        monkeypatch.setattr(tasks.reembed_wiki_page, "delay", run_now)
+        _shift_claims(pg_conn, "purge-wiki:", minutes=16)
+        cache._redis_instance.keys.clear()
+        assert reconcile()["wiki_purges_requeued"] == 1
+        assert wiki.store.indexed() == set() == wiki.pages()
+        assert _claim_keys(pg_conn, "purge-wiki:")[0][:2] == (key, "completed")
+
+    def test_a_claim_no_sweep_takes_is_still_cleaned_up_after_the_dedup_window(self, wiki, pg_conn, monkeypatch):
+        from docsgpt.api.user import tasks
+        from docsgpt.storage.db.repositories.idempotency import IdempotencyRepository
+
+        wiki.execute_action("wiki_create", path="/a.md", content="alpha")
+        monkeypatch.setattr(tasks.reembed_wiki_page, "delay", self._broker_down)
+        wiki.execute_action("wiki_delete", path="/a.md")
+        _set_claims_age(pg_conn, "purge-wiki:", minutes=23 * 60)
+        IdempotencyRepository(pg_conn).cleanup_expired()
+        assert len(_claim_keys(pg_conn, "purge-wiki:")) == 1
+
+        _set_claims_age(pg_conn, "purge-wiki:", minutes=24 * 60 + 1)
+        IdempotencyRepository(pg_conn).cleanup_expired()
+        assert _claim_keys(pg_conn, "purge-wiki:") == []

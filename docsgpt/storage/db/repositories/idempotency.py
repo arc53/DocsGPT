@@ -484,6 +484,10 @@ class IdempotencyRepository:
         """Take a claim whose send failed (:data:`UNSENT_TASK_ID`) to send it again, under ``task_id``.
 
         Written before the send, so a second sender reads the claim as sent.
+        ``created_at`` restarts with it: the chain it sends starts now, so its
+        idle limit counts from this send, not from a claim the broker never
+        took, and a claim whose sends keep failing (and that
+        :meth:`mark_task_unsent` puts back) stays inside the dedup TTL.
 
         Args:
             key: The task's idempotency key.
@@ -494,7 +498,7 @@ class IdempotencyRepository:
         """
         result = self._conn.execute(
             text(
-                "UPDATE task_dedup SET task_id = :task_id "
+                "UPDATE task_dedup SET task_id = :task_id, created_at = now() "
                 "WHERE idempotency_key = :key AND task_id = :unsent AND status = 'pending'"
             ),
             {"key": key, "task_id": task_id, "unsent": UNSENT_TASK_ID},
