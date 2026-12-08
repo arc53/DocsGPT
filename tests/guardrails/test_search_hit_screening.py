@@ -697,6 +697,29 @@ class TestRedactedLabels:
         for source in (*client_sources(prefetched.retrieved_docs), *run.sources()):
             assert source["title"] == "x" * 350 + " [EMAIL]"
 
+    def test_a_path_the_title_repeated_stays_hidden_once_both_are_masked(self):
+        from docsgpt.api.answer.services.prompt_renderer import format_docs_for_prompt
+
+        hit = _hit("Clean facts.", title=EMAIL, filename=EMAIL, path=f"{EMAIL}.md")
+        run = _Run(_config(PII))
+        # The tool's own result, before the executor's pass over it.
+        run.tool._retriever.search.return_value = [dict(hit)]
+        raw = run.tool.execute_action("search", query="q")
+        prefetched = _agent(_config(PII), retrieved_docs=[dict(hit)])
+        prefetched._build_messages("system prompt", "q")
+
+        assert EMAIL not in raw and "path:" not in raw
+        assert EMAIL not in format_docs_for_prompt(prefetched.retrieved_docs)
+
+    def test_a_path_of_its_own_reaches_the_model_masked(self):
+        hit = _hit("Clean facts.", title="Notes", path=f"people/{EMAIL}/notes.md")
+        run = _Run(_config(PII))
+        run.tool._retriever.search.return_value = [dict(hit)]
+
+        raw = run.tool.execute_action("search", query="q")
+
+        assert EMAIL not in raw and 'path: "people/[EMAIL]/notes.md"' in raw
+
     def test_without_a_redact_control_the_labels_stay_as_stored(self):
         run = _Run(_config(_control("secrets"), _control("denylist", "flag")))
 

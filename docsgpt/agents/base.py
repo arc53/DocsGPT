@@ -2056,7 +2056,7 @@ class BaseAgent(ABC):
         self.retrieved_docs = self._redact_retrieval_docs(docs)
 
     def _redact_retrieval_labels(self, docs: List[Dict]) -> List[Dict]:
-        """Mask each document's title, author and file name with the retrieval redact controls (``hits.redact_labels``).
+        """Mask each document's names and path with the retrieval redact controls (``hits.redact_labels``).
 
         Masked on the document, whole, so the answer's sources and the stored
         turn carry what the prompt read; its location stays as stored.

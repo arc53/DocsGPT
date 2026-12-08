@@ -184,7 +184,7 @@ def label_values(doc: Dict, *, whole: bool = False) -> List[Tuple[str, str]]:
 def redact_labels(
     engine: Any, cache: MutableMapping, docs: List[Any], controls: Optional[List[Any]] = None
 ) -> List[Any]:
-    """Mask each document's names (``REDACTED_FIELDS``: title, author, file name) with the redact controls.
+    """Mask each document's names (``REDACTED_FIELDS``: title, author, file name, path) with the redact controls.
 
     The same mask the controls put in a document's text, on the document
     itself, so the prompt, the tool result, the answer's sources and the

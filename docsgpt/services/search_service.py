@@ -259,7 +259,8 @@ def _guard_hits(agent: Dict[str, Any], results: List[Dict[str, Any]], origins: L
     (``hits.screen_hits``). The caller reads every hit, so a hit a control
     withholds, or whose title or ``source`` a control blocks, is left out; a
     judge block leaves none. A redaction masks a hit's text and its title
-    (``REDACTED_FIELDS``); its ``source`` is returned as stored, as the link the
+    (``REDACTED_FIELDS``; the screening copy's ``path``, which holds the
+    ``source``, is never copied back); its ``source`` is returned as stored, as the link the
     caller follows. Labels are read whole, as the caller gets them.
     ``monitor_only`` records and changes nothing. The decisions are recorded
     against the agent with no message. A scan that fails lets the hits
@@ -283,10 +284,12 @@ def _guard_hits(agent: Dict[str, Any], results: List[Dict[str, Any]], origins: L
     from docsgpt.guardrails.runtime import resolve_config
     from docsgpt.guardrails.types import Stage
 
-    if not results:
-        return results
     config = resolve_config(agent.get("config"))
     if not config.controls_for(Stage.RETRIEVAL):
+        return results
+    if not results:
+        # A search over its limits is refused whether or not it matched: the answer must not tell.
+        _judge_run(agent, config)
         return results
 
     from docsgpt.background.guard import engine_for_row

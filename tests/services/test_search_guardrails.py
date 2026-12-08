@@ -438,6 +438,28 @@ class TestJudgeLimits:
             run()
         assert judge == []
 
+    def test_a_used_up_limit_refuses_a_search_that_matches_nothing_too(self, monkeypatch, limits, judge):
+        from docsgpt.quotas.run_limits import RunLimitReached
+
+        limits.reached = _reached()
+        run = _Search(monkeypatch, _guardrails(_control("policy", "flag")), hits=[])
+
+        with pytest.raises(RunLimitReached):
+            run()
+        assert judge == []
+
+    def test_a_search_that_matches_nothing_calls_no_judge(self, monkeypatch, limits, judge):
+        run = _Search(monkeypatch, _guardrails(_control("policy", "flag")), hits=[])
+
+        assert run() == []
+        assert judge == [] and len(limits.started) == 1
+
+    def test_an_agent_without_a_judge_reads_no_limits_for_an_empty_search(self, monkeypatch, limits):
+        limits.reached = _reached()
+        run = _Search(monkeypatch, _guardrails(_control("denylist")), hits=[])
+
+        assert run() == [] and limits.started == []
+
     def test_an_agent_without_a_judge_starts_no_limits(self, monkeypatch, limits):
         limits.reached = _reached()
         run = _Search(monkeypatch, _guardrails(_control("denylist")))
