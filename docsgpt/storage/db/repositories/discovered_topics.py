@@ -33,7 +33,7 @@ _WEEK_SECONDS = 7 * 24 * 3600
 
 def prompt_hash(prompt: str) -> str:
     """The md5 of a question's text as read for embedding; equal to Postgres ``md5()`` of the same text."""
-    return hashlib.md5(prompt.encode("utf-8")).hexdigest()
+    return hashlib.md5(prompt.encode("utf-8"), usedforsecurity=False).hexdigest()
 
 
 def vector_literal(values: Iterable[float]) -> str:
