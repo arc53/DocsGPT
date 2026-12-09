@@ -784,9 +784,21 @@ the focus ring, and a muted `text-xs` line under the groups says so.
   `info`, each `bg-<tone>/10 text-<tone>`. End is never `destructive`.
 - **Selected node**: `border-primary ring-3 ring-ring/50`, the focus-ring
   look, with no scale (the Note node: `border-warning ring-3
-ring-warning/50`). Node meta is translated and muted (the agent type · the
-  model's display name, from `WorkflowModelsContext`); an output variable is
+ring-warning/50`). Node meta is translated and muted; an output variable is
   an `ArrowRight` then the name in `font-mono`.
+- **AI Agent card**: three lines under the title, each truncating. The
+  prompt first, since it tells two steps apart: a saved prompt's name after
+  a 12px `FileText` (named as the panel names it, `stepPromptLabel` over
+  `WorkflowPromptNamesContext`: the caller's list, then `ref_details.prompts`,
+  then a preset's id), or "Written for this step" (the panel picker's term)
+  after a `PencilLine` for the step's own text, or "No prompt" after a
+  `TriangleAlert` in `text-warning` while it has neither, since publishing
+  needs one. Then the model's display name (from `WorkflowModelsContext`)
+  with the knowledge count (sources and folders, `BookOpen`) and the tool
+  count (`Wrench`), each shown only above zero, leaving out the tools and
+  sources `resource_states` marks deleted (`WorkflowDeletedResourcesContext`),
+  and named in full for the tooltip and screen readers. Then the output
+  variable. The agent type stays in the panel.
 - **Canvas controls**: one `bg-card border rounded-full p-1` strip at the
   bottom left (`CanvasControls.tsx`, no shadow): Undo, Redo, a vertical
   `Separator`, Zoom out, the zoom level, Zoom in and Fit view, each
@@ -797,13 +809,34 @@ ring-warning/50`). Node meta is translated and muted (the agent type · the
   (see DESIGN.md › Side panels). The header's `leading` is the type's `size-8 rounded-md`
   icon square; the description is the type's name, then the id in `font-mono
 text-xs` with a `CopyButton`; `actions` is an `ActionMenu size="toolbar"`
-  (Duplicate, Delete node; none on Start). Start and End have no Title field:
+  (Duplicate, Delete node; none on Start; an AI Agent step leads with Copy
+  from agent…). Start and End have no Title field:
   their body is one muted `text-sm` line saying what the node does. Its fields pass
   `labelSurface="background"` and its row boxes (a condition case, a state
   assignment) are `Card variant="subtle" padding="sm"`. The agent node's
-  fields are grouped by `SectionHeader size="xs" as="h3"` (Model, Prompt,
-  Knowledge, Output) with an Advanced settings `CollapsibleTrigger` that
-  opens on its own when one of its settings is set. The column is narrow, so
+  fields follow the agent form's order and names, grouped by `SectionHeader
+size="xs" as="h3"`: Knowledge and behaviour (Knowledge, Tools, Prompt),
+  Model, then the step's own Input and output (Message, Output variable,
+  Stream output), with an Advanced settings `CollapsibleTrigger` that
+  opens on its own when one of its settings is set. The Prompt is the agent
+  form's `PromptPicker` led by "Write a prompt for this step" (the step's own
+  text, in the Message's variables editor, with Save as prompt) and with a
+  preview card under it; a saved prompt opens in the panel's body
+  (`usePromptView`, a crumb back to the step), widened to half
+  (`atLeast`), warning who else a change reaches. Leaving that view with
+  unsaved text asks first (`usePromptView`'s question), from its crumb and
+  also when the panel closes (X, Escape, the canvas) or another node opens
+  (`AgentPanel leaveRef`, `leave(false, then)`). A step with no prompt, knowledge, tools or schema opens with "Start
+  from an agent" above its Title (`components/StartFromAgent`, a `subtle`
+  Card with an `xs` SectionHeader and an `add`-mode Combobox of the
+  workspace's classic agents, each row naming the agent's own type, its
+  prompt and counts);
+  Copy from agent… shows it on any step, its list open. Picking copies the
+  agent's prompt (by reference), knowledge, tools, agent type, model and
+  JSON schema as values, after a confirm when the step has settings to
+  replace; what the caller can't use here (a prompt they can't attach,
+  sources, folders or tools) is left out and named in a `warning` Alert
+  under the box. The column is narrow, so
   every field stacks at full width (`flex flex-col gap-5`), Agent type and
   Model included; no two-up grids. A row box's title is `SectionHeader
 size="xs" as="h4"`. In an If / Else case's Simple mode, the operator Select
@@ -989,10 +1022,10 @@ counts are an `sr-only` span the icon button names with `aria-describedby`.
 `useActivitySummary` is the one count for the row and the Now page.
 
 A Now row's leading icon is the `Avatar variant="icon" size="sm"
-shape="square"` tile; in Needs you a waiting row's tile is `bg-warning/10
-text-warning` and a failed one's `bg-destructive/10 text-destructive`, the
-same `size-8 rounded-md` square (Avatar has no status tone). Running rows end
-in an `info` Badge.
+shape="square"` tile; in Needs you a waiting row's tile is `Avatar
+variant="warning"` and a failed one's `variant="destructive"`, the same 32px
+square in Badge's status tints (`activity/Now.tsx` `KindIcon`; DESIGN.md ›
+Avatar). Running rows end in an `info` Badge.
 
 Calendar events take their look from `calendar/layout.ts`, never inline
 classes: `STATE_CLASS` per run state and `SYNC_CLASS` for a knowledge sync,

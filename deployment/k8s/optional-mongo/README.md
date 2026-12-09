@@ -7,7 +7,7 @@ They run a single in-cluster MongoDB, which you might want in two cases:
 
 - As the source for a one-shot `scripts/db/backfill.py` migration of an
   old Mongo-based install into Postgres. The script needs
-  `pip install 'pymongo>=4.6'`; see
+  the `mongodb` extra (`pip install -r docsgpt/requirements-mongodb.txt`); see
   [PostgreSQL for User Data](https://docs.docsgpt.cloud/Deploying/Postgres-Migration).
 - For the MongoDB vector store (`VECTOR_STORE=mongodb`). That store searches
   with Atlas `$vectorSearch`, which the plain `mongo` image deployed here

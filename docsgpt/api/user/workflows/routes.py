@@ -152,14 +152,17 @@ def _workflow_access(conn, workflow_id: str, user_id: str, action: str):
 
 
 def _node_refs(nodes: List[Dict]) -> List[Tuple[str, str]]:
-    """The ``(type, id)`` tools and sources a workflow's agent nodes reference.
+    """The ``(type, id)`` tools, sources and saved prompts a workflow's agent nodes reference.
+
+    A node's prompt (``prompt_id``) is a ref like an agent's: a preset name
+    counts too, and the checks that take these pairs pass presets as nobody's.
 
     Args:
         nodes: Nodes as the builder sends them (config under ``data`` or
             ``data.config``, like the engine reads it).
 
     Returns:
-        list: ``("tool", id)`` and ``("source", id)`` pairs.
+        list: ``("tool", id)``, ``("source", id)`` and ``("prompt", id)`` pairs, node by node.
     """
     refs: List[Tuple[str, str]] = []
     for node in nodes or []:
@@ -172,6 +175,9 @@ def _node_refs(nodes: List[Dict]) -> List[Tuple[str, str]]:
             if isinstance(values, (str, int)):
                 values = [values]
             refs.extend((resource_type, str(v)) for v in values if v)
+        prompt_id = cfg.get("prompt_id")
+        if isinstance(prompt_id, str) and prompt_id.strip():
+            refs.append(("prompt", prompt_id.strip()))
     return refs
 
 
@@ -209,13 +215,13 @@ def _node_ref_details(
     viewer: Optional[str] = None,
     workflow: Optional[Dict] = None,
 ) -> Dict[str, List[Dict]]:
-    """Names of the tools and sources the graph's agent nodes reference.
+    """Names of the tools, sources and saved prompts the graph's agent nodes reference.
 
     Looked up by id whoever owns them, so an editor's node pickers can show
-    (and remove) the owner's private tools and sources. Builtin tool ids
-    always resolve; any other id only when its ``"<type>:<id>"`` key is in
-    ``visible`` (see ``resource_access.named_ref_keys``), so a node naming
-    someone else's resource never reveals its name.
+    (and remove) the owner's private tools, sources and prompts. Builtin tool
+    ids and prompt presets always resolve; any other id only when its
+    ``"<type>:<id>"`` key is in ``visible`` (see ``resource_access.named_ref_keys``),
+    so a node naming someone else's resource never reveals its name.
 
     Knowledge folders (``config.folders``) are named whoever owns them, as on
     an agent (``folder_knowledge.folder_details``).
@@ -227,30 +233,41 @@ def _node_ref_details(
         workflow: The workflow row the nodes belong to (a teammate's folder stops with their edit access).
 
     Returns:
-        dict: ``tools`` as ``[{id, name, display_name}]``, ``sources`` as
-        ``[{id, name}]`` and ``folders`` as ``[{id, name, owner_id?, owner_name?, source_count}]``,
-        each id once.
+        dict: ``tools`` as ``[{id, name, display_name}]``, ``sources`` and
+        ``prompts`` as ``[{id, name}]`` (a preset by its label, a deleted prompt
+        with ``name`` None) and ``folders`` as
+        ``[{id, name, owner_id?, owner_name?, source_count}]``, each id once.
     """
     from docsgpt.agents.default_tools import is_synthesized_tool_id
-    from docsgpt.api.user.base import resolve_source_details, resolve_tool_details
+    from docsgpt.api.user.base import (
+        is_prompt_preset,
+        resolve_prompt_details,
+        resolve_source_details,
+        resolve_tool_details,
+    )
 
-    tool_ids: List[str] = []
-    source_ids: List[str] = []
+    def _nobodys(resource_type: str, resource_id: str) -> bool:
+        if resource_type == "tool":
+            return is_synthesized_tool_id(resource_id)
+        return resource_type == "prompt" and is_prompt_preset(resource_id)
+
+    buckets: Dict[str, List[str]] = {"tool": [], "source": [], "prompt": []}
     for resource_type, resource_id in _node_refs(nodes):
         if (
             visible is not None
-            and not (resource_type == "tool" and is_synthesized_tool_id(resource_id))
+            and not _nobodys(resource_type, resource_id)
             and f"{resource_type}:{resource_id.lower()}" not in visible
         ):
             continue
-        bucket = tool_ids if resource_type == "tool" else source_ids
+        bucket = buckets[resource_type]
         if resource_id not in bucket:
             bucket.append(resource_id)
     from docsgpt.api.user.folder_knowledge import resolve_folder_details
 
     return {
-        "tools": resolve_tool_details(tool_ids),
-        "sources": resolve_source_details(source_ids),
+        "tools": resolve_tool_details(buckets["tool"]),
+        "sources": resolve_source_details(buckets["source"]),
+        "prompts": resolve_prompt_details(buckets["prompt"]),
         "folders": resolve_folder_details(
             _node_folder_refs(nodes), viewer, "workflow" if workflow else None, workflow
         ),
@@ -260,12 +277,12 @@ def _node_ref_details(
 def _new_node_ref_denied(
     conn, previous_nodes: List[Dict], new_nodes: List[Dict], caller: str, owner_id: Optional[str] = None
 ) -> Optional[AccessDenied]:
-    """403 for the first node tool/source ``caller`` newly adds but can't use.
+    """403 for the first node tool, source or prompt ``caller`` newly adds but can't use.
 
     A workflow runs as its owner, so an editor saving the owner's graph must
-    not reference the owner's private tools or sources: the caller's own
-    access counts (``use_in_own`` for a tool, ``use`` for a source), not the
-    owner's. The owner's own saves are checked the same way, so no graph
+    not reference the owner's private tools, sources or prompts: the caller's
+    own access counts (``use_in_own`` for a tool, ``use`` for a source or a
+    prompt), not the owner's. Prompt presets pass. The owner's own saves are checked the same way, so no graph
     names a resource its owner never could use. Refs already in the stored
     graph stay, like an agent's.
 
@@ -470,6 +487,9 @@ def workflow_graph_shape_errors(nodes: Any, edges: Any) -> List[str]:
                 not isinstance(folders, list) or not all(isinstance(f, str) and looks_like_uuid(f) for f in folders)
             ):
                 errors.append(f"Node {node_id} folders must be a list of folder ids")
+            prompt_id = settings_.get("prompt_id")
+            if prompt_id is not None and not isinstance(prompt_id, str):
+                errors.append(f"Node {node_id} prompt_id must be a prompt id or a preset name")
         for key in ("title", "description"):
             if node.get(key) is not None and not isinstance(node.get(key), str):
                 errors.append(f"Node {node_id} {key} must be text")
@@ -1749,7 +1769,7 @@ class WorkflowDetail(Resource):
             ref_details = (
                 _node_ref_details(serialized_nodes, visible, user_id, workflow)
                 if visible is not None
-                else {"tools": [], "sources": [], "folders": []}
+                else {"tools": [], "sources": [], "prompts": [], "folders": []}
             )
         except Exception as err:
             return _workflow_error_response("Failed to fetch workflow", err)

@@ -194,6 +194,12 @@ def replayed_result(tool_call: Dict[str, Any]) -> str:
             f"{text}\n[Images shown with this result are not kept in the history: "
             f"{_listed(str(label) for label in labels)}. View them again to look at them.]"
         )
+    ref = tool_call.get("result_ref")
+    if isinstance(ref, str) and ref:
+        text = (
+            f"{text}\n[This result was too large for the context and is stored whole as ref {ref}; "
+            "read it with query_tool_result.]"
+        )
     return text
 
 

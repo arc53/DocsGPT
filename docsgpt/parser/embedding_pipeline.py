@@ -337,12 +337,14 @@ def embed_and_store_documents(
 
     total_docs = len(docs)
     index_id = str(index_id) if index_id else str(source_id)
-    # FAISS keeps a partial index only in the dead task's temp dir, so a new
-    # task can never continue one: it gets no fingerprint. A staged run's
-    # fingerprint is its own, so it never continues chunks stored in place
-    # (which its swap would delete), nor an in-place run staged ones.
+    # A store that builds index files (FAISS) keeps a partial index only in
+    # the dead task's temp dir, so a new task can never continue one: it gets
+    # no fingerprint. A staged run's fingerprint is its own, so it never
+    # continues chunks stored in place (which its swap would delete), nor an
+    # in-place run staged ones.
+    builds_index_files = VectorCreator.store_class(settings.VECTOR_STORE).builds_index_files()
     fingerprint = None
-    if settings.VECTOR_STORE != "faiss":
+    if not builds_index_files:
         fingerprint = chunk_fingerprint(docs)
         if index_id != str(source_id):
             fingerprint = hashlib.sha256(f"{index_id}\n{fingerprint}".encode("utf-8")).hexdigest()
@@ -359,7 +361,7 @@ def embed_and_store_documents(
     is_resume = resume_index > 0
 
     # Initialize vector store
-    if settings.VECTOR_STORE == "faiss":
+    if builds_index_files:
         if is_resume:
             # Load the existing FAISS index from storage so chunks
             # already embedded by the prior attempt survive the
@@ -504,8 +506,8 @@ def embed_and_store_documents(
                 # Continue without breaking to attempt final save
             break
 
-    # Save the vector store
-    if settings.VECTOR_STORE == "faiss":
+    # Save the vector store: a build of index files is written out whole.
+    if builds_index_files:
         try:
             store.save_local(folder_name)
             logging.info("Vector store saved successfully.")

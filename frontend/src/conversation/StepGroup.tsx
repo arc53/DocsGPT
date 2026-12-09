@@ -24,7 +24,7 @@ import {
   isToolCallRunning,
 } from '../utils/streamingStatusUtils';
 import { GroupEntry } from './answerLayout';
-import { shownArguments, ToolCallsType } from './types';
+import { scriptCode, shownArguments, ToolCallsType } from './types';
 import { cn, focusRing } from '@/lib/utils';
 
 // The step column is one muted weight: a tool whose bundled icon is a brand
@@ -108,7 +108,8 @@ export function ToolCallDetail({
 }) {
   const { t } = useTranslation();
   const isRunning = isToolCallRunning(toolCall);
-  const args = JSON.stringify(shownArguments(toolCall), null, 2);
+  const args =
+    scriptCode(toolCall) ?? JSON.stringify(shownArguments(toolCall), null, 2);
   // A tool that reports failure in its result (a 401 in ``status_code``) has
   // no ``error`` text; its result is what explains the failure.
   const failure =

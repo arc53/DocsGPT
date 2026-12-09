@@ -770,9 +770,9 @@ labels and wires it (see FormField).
 - A server-searched list passes `shouldFilter={false}` with `search` /
   `onSearchChange`, and `valueOption` when the picked option isn't in the
   current results.
-- A row's only action opens the item (`rowAction`: the agent form's Prompt
-  picker has Edit, `Pencil`, or View, `Eye`, for a prompt the role can't
-  change). It is a `ghost icon-sm` at the row's end, shown while the row is
+- A row's only action opens the item (`rowAction`: the Prompt picker,
+  `prompts/PromptPicker`, has Edit, `Pencil`, or View, `Eye`, for a prompt
+  the role can't change). It is a `ghost icon-sm` at the row's end, shown while the row is
   hovered or highlighted and always on touch (`pointer-coarse:`, as
   SuggestionRows), follows a `renderItem` body too, closes the picker and
   doesn't pick the row. Only the
@@ -955,7 +955,10 @@ and `showIcon={false}` drops the leading clock. Never a native
 `<input type="time">`, which ignores dark mode.
 
 `Calendar` is react-day-picker styled with the theme tokens, its days `ghost`
-Buttons; open it in a `Popover` from a field (ScheduleFormModal's date). Its
+Buttons; open it in a `Popover` from a field (ScheduleFormModal's date). Give
+it `locale={calendarLocale(i18n.language)}` (`ui/calendar-locale.ts`) so its
+month and weekday names, first weekday and screen-reader labels follow the UI
+language, English reading en-GB as `headingLocale()` does. Its
 day button carries the one approved lint exception in the file (see Approved
 exceptions).
 
@@ -1410,6 +1413,53 @@ resources); never hand-place a close button in an Alert. Replaces the hand-rolle
 
 A failed chat answer and the rows in an answer's step column are chat recipes:
 see PATTERNS.md › Chat answer column.
+
+### Status marks (`ui/status-mark.tsx`, `ui/status-level.ts`)
+
+One level picks the colour and the icon; the surface picks the form. The
+levels and their glyphs live in `ui/status-level.ts` (`STATUS_LEVELS`,
+`TONE_ICONS`), and Alert reads the same icons, so a row's icon, its tag and
+its page Alert always match.
+
+| Level      | Row, tree item, navigator item | Opened object, tile     | Sentence                                              | For                                                                                                                |
+| ---------- | ------------------------------ | ----------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `danger`   | `CircleAlert`, destructive     | `destructive` tag       | `Alert variant="destructive"`                         | failed, timed out, lost, couldn't index, blocked, paused itself after failures                                     |
+| `warning`  | `TriangleAlert`, warning       | `warning` tag           | `Alert variant="warning"`                             | needs you (approval, question, reconnect), degraded (couldn't fetch 5+ times, partly indexed, OCR skipped), missed |
+| `progress` | `Spinner size="xs"`, muted     | `info` tag, pulsing dot | none: progress is not a notice (`LoadingState label`) | running, indexing, building graph, pending, waiting on someone else                                                |
+| `info`     | `Info`, info                   | `info` tag              | `Alert variant="info"` (`role="note"` when static)    | worth knowing, nothing to do yet: a fetch that failed 1–4 times                                                    |
+| `success`  | `CircleCheck`, success         | `success` tag           | `Alert variant="success"`                             | done, healthy: only where a list mixes states (run steps, a test result)                                           |
+| `neutral`  | no mark                        | `neutral` tag, no icon  | `Alert variant="info" role="note"`                    | a person's choice, no problem: paused by you, cancelled, skipped, draft                                            |
+
+- **Rows** (a table row, a tree or navigator item, a step row):
+  `<StatusMark level label hint? />`, a 16px icon right after the name
+  (`shrink-0`, so a cut-off name never hides it) in a focusable Tooltip
+  trigger. Its accessible name is the tag's word (`label`); the tooltip is
+  `hint`, the word plus the detail (since when, the last error). Inside a
+  list that is one tab stop itself (a cmdk navigator) pass
+  `focusable={false}`. The leading slot stays the kind (file, folder, hand),
+  so kind icons line up and the status reads as a property of the name.
+- **One mark per row, worst first**: danger › warning › in progress › info
+  (`worstStatus`). The tooltip names every state the row is in.
+- **A container** (a folder, a group, a section row) carries its worst
+  child's mark, and its tooltip counts them ("1 file couldn't be fetched").
+- **Opened objects and tiles** (an item bar, a panel header, a reader's
+  meta, a tile's pill row): `<StatusTag level label />`, a Badge with the same
+  icon and the word; the icon in the tag teaches the glyph seen in the rows.
+  On a tile a Badge is a state (see Badge).
+- **A sentence** (why, since when, what to do) is an Alert of the same level
+  in the opened view or page, never coloured text. A tile's status sentence
+  becomes a tag on the tile, and the sentence moves to the page's Alert.
+- **Kinds are not statuses.** Added by hand, Graph, a source's provider: a
+  leading icon or a `MetaItem`, never a pill or a colour.
+- **Nav dots stay.** A dot means "something in here needs you" and points
+  elsewhere: sidebar chats (`ConversationMark`), the Activity row, the
+  Connectors nav, the team switcher. Their colours follow the levels. Unread
+  (primary) and watching (a ring) are not statuses and keep their own marks.
+
+The file tree is the first user (`components/tree/FetchMarks.tsx`: couldn't
+fetch is `warning`, retrying is `info`). Older status sites (schedule and job
+pills, step rows, source tiles) still mix forms; move one to this convention
+when you change it, not by a sweep.
 
 ### Breadcrumb (`ui/breadcrumb.tsx`)
 
@@ -1889,8 +1939,10 @@ compact). A docked panel can be
 `expandable="<surface>"` (the types refuse it on a modal one): Expand in its header steps compact,
 half of the host (never narrower than compact) and full (covering the host,
 the page keeping its scroll underneath), then back, and the last width is
-remembered per surface (the artifact, a workflow node, a graph entity). A
-modal panel never expands. Below `lg` both variants are the same full-width
+remembered per surface (the artifact, a workflow node, a graph entity).
+`atLeast="half"` widens it for a second level that needs room (an AI Agent
+step's prompt view, its crumb back to the step) without changing the width
+it remembers. A modal panel never expands. Below `lg` both variants are the same full-width
 right sheet; a docked panel's sheet opens on the panel, without a ring on
 its first control.
 

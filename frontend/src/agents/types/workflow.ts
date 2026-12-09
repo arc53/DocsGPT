@@ -26,6 +26,8 @@ export interface RetryConfig {
 
 /** An agent node's config; only the fields read by type are listed. */
 export interface AgentNodeConfig {
+  /** A saved prompt (preset name or id) run instead of `system_prompt`. */
+  prompt_id?: string | null;
   output_variable?: string;
   json_schema?: Record<string, unknown>;
   retry?: RetryConfig;

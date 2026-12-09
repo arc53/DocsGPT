@@ -28,6 +28,7 @@ import reducer, {
   selectSelectedFolders,
   selectSelectedModel,
   selectTtsAvailable,
+  selectVectorStore,
   setAnalyticsAvailability,
   setAuthRequired,
   setAvailableModels,
@@ -37,6 +38,8 @@ import reducer, {
   setSourceDocs,
   setSpeechAvailability,
   setToken,
+  setVectorStore,
+  vectorStoreInfo,
 } from './preferenceSlice';
 import { switchWorkspace } from '../workspace/workspaceSlice';
 
@@ -413,5 +416,35 @@ describe('model pick across a workspace switch', () => {
     expect(
       JSON.parse(localStorage.getItem('DocsGPTSelectedModel') ?? 'null')?.id,
     ).toBe('gpt');
+  });
+});
+
+describe('vector store (/api/config vector_store)', () => {
+  const pgvector = {
+    name: 'pgvector',
+    tier: 'full',
+    capabilities: ['graphrag', 'keyword_search', 'score_threshold'],
+  };
+
+  it('reads the store, its tier and capabilities', () => {
+    expect(vectorStoreInfo({ vector_store: pgvector })).toEqual(pgvector);
+  });
+
+  it('is unknown for a backend that does not send it, or sends it malformed', () => {
+    expect(vectorStoreInfo({})).toBeNull();
+    expect(vectorStoreInfo(null)).toBeNull();
+    expect(vectorStoreInfo({ vector_store: { name: 'faiss' } })).toBeNull();
+    expect(
+      vectorStoreInfo({
+        vector_store: { name: 'faiss', tier: 'standard', capabilities: [1] },
+      }),
+    ).toBeNull();
+  });
+
+  it('is kept in the preference state, unknown until the config loads', () => {
+    const store = configureStore({ reducer: { preference: reducer } });
+    expect(selectVectorStore(store.getState() as RootState)).toBeNull();
+    store.dispatch(setVectorStore(pgvector));
+    expect(selectVectorStore(store.getState() as RootState)).toEqual(pgvector);
   });
 });

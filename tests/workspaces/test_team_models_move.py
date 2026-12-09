@@ -198,7 +198,7 @@ def _extraction_model(conn, source_id):
 
 def _graph_source(conn, owner, model_id) -> str:
     return source(conn, owner, "Graph", config={"kind": "graphrag", "graph": {"extraction_model": model_id,
-                                                                               "gleanings": 1}})
+                                                                               "max_chunks": 7}})
 
 
 class TestSourceExtractionModel:
@@ -215,7 +215,7 @@ class TestSourceExtractionModel:
         apply(pg_conn, "eddie", body(tid, [("source", src)]))
         assert _extraction_model(pg_conn, src) == theirs
         cfg = pg_conn.execute(text("SELECT config FROM sources WHERE id = CAST(:i AS uuid)"), {"i": src}).scalar()
-        assert cfg["graph"]["gleanings"] == 1 and cfg["kind"] == "graphrag"
+        assert cfg["graph"]["max_chunks"] == 7 and cfg["kind"] == "graphrag"
 
     def test_moving_in_without_a_match_it_is_listed_and_cleared(self, pg_conn):
         tid, _ = team(pg_conn)

@@ -64,6 +64,18 @@ jobs:
       # the docling extra so its parser tests run, and the dev group.
       - name: Install dependencies
         run: uv sync --frozen --extra docling
+      # pgvector for the Postgres that pytest-postgresql runs (the binaries `pg_config --bindir`
+      # names), so the live pgvector tests (vector store, graph store, re-embed) run instead of
+      # skipping. From the PostgreSQL apt repository, which has the current pgvector release.
+      - name: Install pgvector for the test cluster
+        run: |
+          set -euo pipefail
+          bindir="$(pg_config --bindir)"
+          major="$(basename "$(dirname "$bindir")")"
+          "$bindir/postgres" --version
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y --no-install-recommends "postgresql-${major}-pgvector"
+          test -f "/usr/share/postgresql/${major}/extension/vector.control"
       - name: Test with pytest and generate coverage report
         env:
           SHARD: ${{ matrix.shard }}/${{ matrix.shards }}

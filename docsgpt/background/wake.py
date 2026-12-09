@@ -193,7 +193,7 @@ def job_event(job: Dict[str, Any], *, files_on_reply: bool = True) -> Dict[str, 
     Returns:
         Keyword arguments for :func:`wake_conversation` (minus routing fields).
     """
-    view = final_view(job, max_chars=int(settings.AUTO_RESUME_MAX_RESULT_CHARS))
+    view = final_view(job, max_chars=int(settings.AUTO_RESUME_MAX_RESULT_CHARS), by_ref=True)
     tool = view["tool"]
     status = view["status"]
     if job.get("status") == "lost":
@@ -213,6 +213,11 @@ def job_event(job: Dict[str, Any], *, files_on_reply: bool = True) -> Dict[str, 
         lines = [f"Background job {view['job_id']} ({tool}) ended: {status}."]
         if view.get("error"):
             lines.append(f"Error: {view['error']}")
+        if view.get("result_ref"):
+            lines.append(
+                f"Its result is too long to show whole; it is stored as ref {view['result_ref']}, which "
+                "query_tool_result reads (the data below has its shape and a preview)."
+            )
         script_error = _retryable_script_error(job)
         if script_error:
             # Only the exception's name: its message is the script's output, untrusted, and stays fenced below.

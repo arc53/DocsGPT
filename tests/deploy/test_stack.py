@@ -52,6 +52,14 @@ class TestFirstInstall:
         updates = _first_install(fresh_database=False)
         assert "POSTGRES_PASSWORD" not in updates
 
+    def test_a_new_database_stores_vectors_in_pgvector(self):
+        """The stack's Postgres image carries the extension, so a first install starts on the full tier."""
+        assert _first_install()["VECTOR_STORE"] == "pgvector"
+
+    def test_an_existing_database_keeps_the_vector_store_it_has(self):
+        """Without VECTOR_STORE it has run FAISS, the code default, and its sources live there."""
+        assert "VECTOR_STORE" not in _first_install(fresh_database=False)
+
 
 class TestRerun:
     def test_secrets_and_settings_are_left_alone(self):
@@ -74,6 +82,10 @@ class TestRerun:
         existing = {"INTERNAL_KEY": "k", "JWT_SECRET_KEY": "j", "ENCRYPTION_SECRET_KEY": "e"}
         updates = stack.plan(existing, image_tag="x", fresh_database=True, secret=_secrets())
         assert "ENCRYPTION_SECRET_KEY" not in updates
+
+    def test_a_chosen_vector_store_is_kept_on_a_new_database(self):
+        existing = {"INTERNAL_KEY": "k", "JWT_SECRET_KEY": "j", "VECTOR_STORE": "qdrant"}
+        assert "VECTOR_STORE" not in stack.plan(existing, image_tag="x", fresh_database=True, secret=_secrets())
 
     def test_a_missing_password_is_not_invented_for_an_existing_database(self):
         updates = stack.plan({"INTERNAL_KEY": "k", "JWT_SECRET_KEY": "j"}, image_tag="x", fresh_database=False)

@@ -49,7 +49,7 @@ class TestScheduledSyncDispatch:
     def test_each_remote_source_is_enqueued_and_none_runs_inline(
         self, pg_conn, patch_worker_db, task_self, dispatched,
     ):
-        site = _seed(pg_conn, "Docs", type="website", remote_data=SITE, retriever="classic")
+        site = _seed(pg_conn, "Docs", type="website", remote_data=SITE)
         url = _seed(pg_conn, "Feed", type="url", remote_data={"url": "http://example.com"})
         task_self.request.id = "tick-1"
 

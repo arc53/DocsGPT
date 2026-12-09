@@ -119,6 +119,15 @@ class TestHeadlessAgenticSources:
         assert _ids(config["sources"]) == ["s2"]
         assert config["source"] == {"active_docs": ["s2"]}
 
+    def test_prefetch_and_tool_source_alone_is_prefetched_and_searchable(self, monkeypatch):
+        seen = _run(monkeypatch, "agentic", [_source("s1", "prefetch_and_tool")])
+
+        assert seen["searches"] == [QUERY]
+        assert _ids(seen["dispatchers"][-1]["sources"]) == ["s1"]
+        config = seen["agent_kwargs"]["retriever_config"]
+        assert _ids(config["sources"]) == ["s1"]
+        assert config["source"] == {"active_docs": ["s1"]}
+
 
 @pytest.mark.unit
 class TestHeadlessClassicSources:
@@ -136,6 +145,17 @@ class TestHeadlessClassicSources:
         assert seen["searches"] == [QUERY]
         assert _ids(seen["dispatchers"][-1]["sources"]) == ["s1"]
         assert _ids(seen["agent_kwargs"]["retriever_config"]["sources"]) == ["s2"]
+
+    def test_prefetch_and_tool_sources_are_prefetched_and_searchable(self, monkeypatch):
+        seen = _run(
+            monkeypatch,
+            "classic",
+            [_source("s1"), _source("s2", "agentic_tool"), _source("s3", "prefetch_and_tool")],
+        )
+
+        assert seen["searches"] == [QUERY]
+        assert _ids(seen["dispatchers"][-1]["sources"]) == ["s1", "s3"]
+        assert _ids(seen["agent_kwargs"]["retriever_config"]["sources"]) == ["s2", "s3"]
 
     def test_the_conversation_keys_the_rerank_arm(self, monkeypatch):
         # Every turn of a conversation lands in the same rerank rollout arm, run headless or not.
@@ -207,6 +227,7 @@ class TestHeadlessSearchOutcome:
         seen = _run(monkeypatch, "classic", [_source("s1"), _source("s2")], retriever=retriever)
 
         assert seen["agent_kwargs"]["search_outcome"] == SearchOutcome(("s1", "s2"), ("s2",))
+        assert seen["agent_kwargs"]["sources_were_searched"] is True
 
     def test_a_retrieval_that_raises_fails_every_prefetched_source(self, monkeypatch):
         from docsgpt.retriever.base import SearchOutcome
@@ -224,3 +245,5 @@ class TestHeadlessSearchOutcome:
         seen = _run(monkeypatch, "agentic", [_source("s1")])
 
         assert seen["agent_kwargs"]["search_outcome"] is None
+        # Having sources is not a search: the agent searches them itself.
+        assert seen["agent_kwargs"]["sources_were_searched"] is False

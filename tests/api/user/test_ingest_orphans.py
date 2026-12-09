@@ -175,12 +175,31 @@ class TestPurgeVectors:
         from docsgpt.api.user import ingest_orphans
         from docsgpt.core.settings import settings
 
-        monkeypatch.setattr(settings, "VECTOR_STORE", "qdrant", raising=False)
+        monkeypatch.setattr(settings, "VECTOR_STORE", "milvus", raising=False)
         store = MagicMock()
         store.purge_index.return_value = 4
         with patch("docsgpt.vectorstore.vector_creator.VectorCreator.create_vectorstore", return_value=store) as made:
             assert ingest_orphans._purge_vectors("s-1") == 4
         assert [call.kwargs["source_id"] for call in made.call_args_list] == ["s-1"]
+
+    def test_qdrant_purges_the_source_and_its_staged_rebuild_and_counts_them(self, monkeypatch):
+        from qdrant_client import QdrantClient
+
+        from docsgpt.api.user import ingest_orphans
+        from docsgpt.core.settings import settings
+        from tests.vectorstore.test_qdrant import _store_for
+
+        monkeypatch.setattr(settings, "VECTOR_STORE", "qdrant", raising=False)
+        client = QdrantClient(location=":memory:")
+        _store_for("s-1", client).add_texts(["a", "b"])
+        _store_for("s-1:staging", client).add_texts(["c"])
+        _store_for("kept", client).add_texts(["d"])
+        with patch(
+            "docsgpt.vectorstore.vector_creator.VectorCreator.create_vectorstore",
+            side_effect=lambda *args, **kwargs: _store_for(kwargs["source_id"], client),
+        ):
+            assert ingest_orphans._purge_vectors("s-1") == 3
+        assert [c["text"] for c in _store_for("kept", client).get_chunks()] == ["d"]
 
     def test_faiss_has_nothing_to_purge(self, monkeypatch):
         from docsgpt.api.user import ingest_orphans
@@ -234,11 +253,27 @@ class TestOrphanReport:
         assert report[f"{stalled}:staging"]["vectors"] == 7
         assert report[f"{stalled}:staging"]["swept"] is True
 
+    def test_qdrant_counts_vectors_without_a_source(self, pg_conn, monkeypatch):
+        from docsgpt.api.user import ingest_orphans
+        from docsgpt.core.settings import settings
+        from docsgpt.vectorstore.qdrant import QdrantStore
+
+        monkeypatch.setattr(settings, "VECTOR_STORE", "qdrant", raising=False)
+        stalled = _seed_progress(pg_conn, source_id="7a000000-0000-0000-0000-000000000041")
+        kept = "7a000000-0000-0000-0000-000000000042"
+        _seed_source(pg_conn, kept)
+        counts = {stalled: 9, kept: 4}
+
+        with patch.object(QdrantStore, "chunk_counts_by_source", return_value=counts):
+            report = ingest_orphans.orphan_report(pg_conn)
+
+        assert [(r["source_id"], r["vectors"], r["swept"]) for r in report] == [(stalled, 9, True)]
+
     def test_other_stores_list_the_rows_without_counts(self, pg_conn, monkeypatch):
         from docsgpt.api.user import ingest_orphans
         from docsgpt.core.settings import settings
 
-        monkeypatch.setattr(settings, "VECTOR_STORE", "qdrant", raising=False)
+        monkeypatch.setattr(settings, "VECTOR_STORE", "milvus", raising=False)
         stalled = _seed_progress(pg_conn, source_id="7a000000-0000-0000-0000-000000000021")
 
         report = ingest_orphans.orphan_report(pg_conn)

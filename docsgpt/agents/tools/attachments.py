@@ -33,6 +33,7 @@ from docsgpt.agents.attachment_budget import (
     assign_refs,
 )
 from docsgpt.agents.attachment_context import UNTRUSTED_NOTE, fence_file, sanitize_filename
+from docsgpt.agents.tools.action_contracts import contract, scalar
 from docsgpt.agents.tools.base import Tool
 from docsgpt.agents.turn_capabilities import ATTACHMENTS_TOOL_NAME, TurnCapabilities
 from docsgpt.attachment_full_text import full_text_location, load_full_text
@@ -754,6 +755,21 @@ class AttachmentsTool(Tool):
             logger.exception("attachments tool: %s failed", action)
             return "Error: the attachments could not be read right now."
         return f"Unknown action: {action_name}"
+
+    action_contracts = {
+        "attachments_list": contract(
+            scalar("string", "The attached files, one per line with ref, name, size and status."),
+            read_only=True,
+        ),
+        "attachments_read": contract(
+            scalar("string", "The part of the file that was read, fenced, or why it could not be."),
+            read_only=True,
+        ),
+        "attachments_search": contract(
+            scalar("string", "The matching passages with their file refs, or why none were found."),
+            read_only=True,
+        ),
+    }
 
     def get_actions_metadata(self) -> List[Dict[str, Any]]:
         return [

@@ -2,6 +2,7 @@ from typing import Any, Dict, List, Optional
 import logging
 import uuid
 
+from .action_contracts import contract, scalar
 from .base import Tool
 from .path_utils import validate_tool_path
 from docsgpt.storage.db.repositories.memories import MemoriesRepository
@@ -133,6 +134,33 @@ class MemoryTool(Tool):
             )
 
         return f"Unknown action: {action_name}"
+
+    action_contracts = {
+        "memory_view": contract(
+            scalar("string", "The directory listing or the file's numbered lines, or an error."),
+            read_only=True,
+        ),
+        "memory_create": contract(
+            scalar("string", "What was done, or an error."),
+            read_only=False,
+        ),
+        "memory_str_replace": contract(
+            scalar("string", "What was done, or an error."),
+            read_only=False,
+        ),
+        "memory_insert": contract(
+            scalar("string", "What was done, or an error."),
+            read_only=False,
+        ),
+        "memory_delete": contract(
+            scalar("string", "What was done, or an error."),
+            read_only=False,
+        ),
+        "memory_rename": contract(
+            scalar("string", "What was done, or an error."),
+            read_only=False,
+        ),
+    }
 
     def get_actions_metadata(self) -> List[Dict[str, Any]]:
         """Return JSON metadata describing supported actions for tool schemas."""

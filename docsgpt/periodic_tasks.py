@@ -21,6 +21,10 @@ _ANALYTICS_TASKS = "docsgpt.analytics.tasks."
 
 #: How often the person-request expiry sweep runs.
 PERSON_REQUEST_SWEEP_SECONDS = 60
+#: How often the stamp pass takes its next few sources (``stamp-documents``).
+STAMP_TICK_SECONDS = 600
+#: How often the keyword index backfill takes its next few sources (``index-lexical``).
+LEXICAL_TICK_SECONDS = 900
 
 
 def _entry(task: str, every: timedelta, *args: Any, **options: Any) -> dict[str, Any]:
@@ -96,8 +100,22 @@ def beat_schedule() -> dict[str, dict[str, Any]]:
         # Vectors of ingests that ended without a source, once they are
         # INGEST_ORPHAN_TTL_HOURS old.
         "cleanup-orphaned-ingests": _entry(_TASKS + "cleanup_orphaned_ingests", timedelta(hours=1)),
+        # Graph rows of deleted sources, and chunk tombstones past 30 days (GraphRAG only).
+        "cleanup-orphaned-graphs": _entry(_TASKS + "cleanup_orphaned_graphs", timedelta(hours=24)),
         # Stored parses of source files unused for PARSE_CACHE_TTL_DAYS.
         "cleanup-parsed-files": _entry(_TASKS + "cleanup_parsed_files", timedelta(hours=24)),
+        # Large tool results stored for query_tool_result, past TOOL_RESULT_REF_RETENTION_DAYS.
+        "cleanup-tool-results": _entry(_TASKS + "cleanup_tool_results", timedelta(hours=24)),
+        # Document identity onto chunks indexed before it, a few sources a tick until every one is
+        # stamped (``docsgpt stamp-documents`` runs it at once). ``expires`` drops a backlog of stale ticks.
+        "stamp-documents": _entry(
+            _TASKS + "stamp_documents", timedelta(seconds=STAMP_TICK_SECONDS), expires=STAMP_TICK_SECONDS
+        ),
+        # The word-rarity keyword index of chunks written before it, a few sources a tick until every
+        # one is indexed (``docsgpt lexical-index`` runs it at once). Nothing on a store without one.
+        "index-lexical": _entry(
+            _TASKS + "index_lexical", timedelta(seconds=LEXICAL_TICK_SECONDS), expires=LEXICAL_TICK_SECONDS
+        ),
         # Person requests past their deadline: expired, and their runs go on down No answer. A request's
         # shortest wait is an hour, so a minute late is fine; ``expires`` drops a backlog of stale ticks.
         "expire-person-requests": _entry(

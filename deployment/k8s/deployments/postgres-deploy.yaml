@@ -33,7 +33,7 @@ spec:
       # The password is set only when the volume is first initialized, so never
       # initialize it with the placeholder from docsgpt-secrets.yaml.
       - name: check-password
-        image: pgvector/pgvector:0.8.6-pg16
+        image: arc53/docsgpt-postgres:16-0.8.7
         env:
         - name: POSTGRES_PASSWORD
           valueFrom:
@@ -58,8 +58,11 @@ spec:
             esac
       containers:
       - name: postgres
-        # Postgres 16 with the pgvector extension, which VECTOR_STORE=pgvector needs.
-        image: pgvector/pgvector:0.8.6-pg16
+        # postgres:16-alpine with the pgvector extension, which VECTOR_STORE=pgvector
+        # needs (deployment/postgres, rebuilt weekly). Up to 1.2.0 this ran the Debian
+        # pgvector/pgvector image; the first migration Job on this one rebuilds the
+        # text indexes that image wrote, because the two sort text differently.
+        image: arc53/docsgpt-postgres:16-0.8.7
         ports:
         - containerPort: 5432
         env:

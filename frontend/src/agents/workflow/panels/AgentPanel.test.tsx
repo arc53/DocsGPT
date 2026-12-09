@@ -1,5 +1,6 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { MemoryRouter } from 'react-router-dom';
 import { type Node } from 'reactflow';
 
 vi.mock('../../../modals/AddToolModal', () => ({ default: () => null }));
@@ -65,20 +66,22 @@ describe('AgentPanel', () => {
     const onUpdate = vi.fn();
     act(() => {
       root.render(
-        <AgentPanel
-          node={node}
-          onUpdate={onUpdate}
-          nodes={[node]}
-          edges={[]}
-          availableModels={[]}
-          availableTools={availableTools}
-          documentOptions={[]}
-          jsonSchemaText={jsonSchemaText}
-          jsonSchemaError={null}
-          modelSupportsStructuredOutput
-          onJsonSchemaChange={vi.fn()}
-          onReloadTools={vi.fn(async () => [])}
-        />,
+        <MemoryRouter>
+          <AgentPanel
+            node={node}
+            onUpdate={onUpdate}
+            nodes={[node]}
+            edges={[]}
+            availableModels={[]}
+            availableTools={availableTools}
+            documentOptions={[]}
+            jsonSchemaText={jsonSchemaText}
+            jsonSchemaError={null}
+            modelSupportsStructuredOutput
+            onJsonSchemaChange={vi.fn()}
+            onReloadTools={vi.fn(async () => [])}
+          />
+        </MemoryRouter>,
       );
     });
     return { onUpdate };
@@ -89,22 +92,35 @@ describe('AgentPanel', () => {
       b.textContent?.includes('agents.workflow.builder.advancedSettings'),
     ) as HTMLButtonElement;
 
-  it('groups the fields under Model, Prompt, Knowledge and Output', () => {
+  // The agent form's order and names, then the step's own input and output.
+  it('groups the fields like the agent form, then Input and output', () => {
     render(makeNode());
     const headings = Array.from(container.querySelectorAll('h3')).map(
       (h) => h.textContent,
     );
     expect(headings).toEqual([
+      'agents.form.sections.knowledge',
       'agents.form.sections.model',
-      'agents.form.sections.prompt',
-      'agents.workflow.builder.knowledge',
-      'agents.workflow.builder.output',
+      'agents.workflow.builder.inputOutput',
     ]);
+  });
+
+  it("labels its fields in sentence case with the agent form's names", () => {
+    render(makeNode());
+    const text = container.textContent ?? '';
+    expect(text).toContain('agents.form.sections.agentType');
+    expect(text).toContain('agents.form.sections.prompt');
+    expect(text).not.toContain('agents.workflow.builder.agentType');
+    const labels = Array.from(container.querySelectorAll('label')).map(
+      (label) => label.textContent,
+    );
+    expect(labels).toContain('agents.form.sections.model');
+    expect(labels).not.toContain('agents.workflow.builder.model');
   });
 
   it('stacks Agent type and Model at full width in the narrow panel', () => {
     render(makeNode());
-    const modelSection = container.querySelector('section')!;
+    const modelSection = container.querySelectorAll('section')[1];
     expect(modelSection.querySelector('.grid')).toBeNull();
     const triggers = modelSection.querySelectorAll('[role="combobox"]');
     expect(triggers).toHaveLength(2);

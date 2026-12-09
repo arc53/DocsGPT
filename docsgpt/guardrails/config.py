@@ -10,7 +10,17 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, StrictInt, TypeAdapter, ValidationError, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    TypeAdapter,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from docsgpt.agents.workflows.schemas import DEFAULT_WAIT, AskMode, WaitChoice
 from docsgpt.analytics.config import AnalyticsConfig
@@ -42,6 +52,15 @@ MAX_CONTEXT_WINDOW_LIMIT = 10_000_000
 # Floor of ``AgentConfig.history_token_limit``. Below it a single turn with a
 # tool call or two passes the limit, summarizing on nearly every message.
 MIN_HISTORY_TOKEN_LIMIT = 4000
+# Ceiling of ``AgentConfig.tool_search.threshold``.
+MAX_TOOL_SEARCH_THRESHOLD = 1000
+# Bounds of ``AgentConfig.max_tool_rounds``, as of ``MAX_TOOL_ITERATIONS``.
+MIN_TOOL_ROUNDS = 1
+MAX_TOOL_ROUNDS = 200
+# Ceiling of ``AgentConfig.turn_deadline_seconds`` (one day); 0 sets no deadline.
+MAX_TURN_DEADLINE_SECONDS = 86_400
+# Ceiling of ``AgentConfig.max_search_calls``; 0 sets no limit.
+MAX_SEARCH_CALLS = 1000
 
 
 def _item_level(check: str) -> bool:
@@ -279,6 +298,23 @@ class UnattendedApprovals(BaseModel):
     wait: WaitChoice = DEFAULT_WAIT
 
 
+class ToolSearchConfig(BaseModel):
+    """An agent's own tool search choice; an unset field keeps the instance setting."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: Optional[StrictBool] = None
+    threshold: Optional[StrictInt] = Field(default=None, ge=1, le=MAX_TOOL_SEARCH_THRESHOLD)
+
+
+class ToolScriptConfig(BaseModel):
+    """An agent's own choice of offering ``run_tool_script``; unset keeps the instance setting."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: Optional[StrictBool] = None
+
+
 class AgentConfig(BaseModel):
     """Per-agent behavior contract stored in ``agents.config``."""
 
@@ -343,6 +379,49 @@ class AgentConfig(BaseModel):
     # A tool call that needs approval in a scheduled, webhook or API run:
     # denied (None, or ``mode: deny``) or asked in Activity. ``docsgpt.agents.unattended_approvals``.
     unattended_approvals: Optional[UnattendedApprovals] = None
+    # Tool search for this agent (``docsgpt.agents.tool_search``); None keeps
+    # the instance's TOOL_SEARCH_ENABLED and TOOL_SEARCH_THRESHOLD. No UI.
+    tool_search: Optional[ToolSearchConfig] = None
+    # Tool scripts for this agent (``docsgpt.agents.tool_scripts``); None keeps
+    # the instance's TOOL_SCRIPT_ENABLED. No UI.
+    tool_script: Optional[ToolScriptConfig] = None
+    # Tool-call rounds one turn of this agent may run before it answers
+    # without tools; None keeps the instance's MAX_TOOL_ITERATIONS. No UI.
+    max_tool_rounds: Optional[StrictInt] = None
+    # Wall-clock seconds one turn's tool loop may run before it answers
+    # without tools; 0 sets no deadline, None keeps the instance's
+    # AGENT_TURN_DEADLINE_SECONDS. No UI.
+    turn_deadline_seconds: Optional[StrictInt] = None
+    # internal_search calls one turn of this agent may run; 0 sets no limit,
+    # None keeps the instance's INTERNAL_SEARCH_MAX_CALLS. No UI.
+    max_search_calls: Optional[StrictInt] = None
+
+    @field_validator("max_search_calls")
+    @classmethod
+    def _bounded_max_search_calls(cls, value: Optional[int]) -> Optional[int]:
+        if value is None:
+            return None
+        if value < 0 or value > MAX_SEARCH_CALLS:
+            raise ValueError(f"max_search_calls must be between 0 and {MAX_SEARCH_CALLS:,}")
+        return value
+
+    @field_validator("max_tool_rounds")
+    @classmethod
+    def _bounded_max_tool_rounds(cls, value: Optional[int]) -> Optional[int]:
+        if value is None:
+            return None
+        if value < MIN_TOOL_ROUNDS or value > MAX_TOOL_ROUNDS:
+            raise ValueError(f"max_tool_rounds must be between {MIN_TOOL_ROUNDS} and {MAX_TOOL_ROUNDS}")
+        return value
+
+    @field_validator("turn_deadline_seconds")
+    @classmethod
+    def _bounded_turn_deadline_seconds(cls, value: Optional[int]) -> Optional[int]:
+        if value is None:
+            return None
+        if value < 0 or value > MAX_TURN_DEADLINE_SECONDS:
+            raise ValueError(f"turn_deadline_seconds must be between 0 and {MAX_TURN_DEADLINE_SECONDS:,}")
+        return value
 
     @field_validator("context_window_limit")
     @classmethod
@@ -412,6 +491,11 @@ class AgentConfig(BaseModel):
                 context_window_limit=context_window_limit_of(raw),
                 history_token_limit=history_token_limit_of(raw),
                 unattended_approvals=unattended_approvals_of(raw),
+                tool_search=tool_search_of(raw),
+                tool_script=tool_script_of(raw),
+                max_tool_rounds=max_tool_rounds_of(raw),
+                turn_deadline_seconds=turn_deadline_seconds_of(raw),
+                max_search_calls=max_search_calls_of(raw),
             )
 
 
@@ -488,6 +572,88 @@ def unattended_approvals_of(raw: Optional[dict]) -> Optional[UnattendedApprovals
         return None
     try:
         return UnattendedApprovals.model_validate(raw["unattended_approvals"])
+    except Exception:
+        return None
+
+
+def tool_search_of(raw: Optional[dict]) -> Optional[ToolSearchConfig]:
+    """The tool search choice in a stored ``agents.config``, or None when missing or invalid."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("tool_search"), dict):
+        return None
+    try:
+        return ToolSearchConfig.model_validate(raw["tool_search"])
+    except Exception:
+        return None
+
+
+def tool_script_of(raw: Optional[dict]) -> Optional[ToolScriptConfig]:
+    """The tool script choice in a stored ``agents.config``, or None when missing or invalid."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("tool_script"), dict):
+        return None
+    try:
+        return ToolScriptConfig.model_validate(raw["tool_script"])
+    except Exception:
+        return None
+
+
+def max_tool_rounds_of(raw: Optional[dict]) -> Optional[int]:
+    """The tool round cap in a stored ``agents.config``, without validating the rest.
+
+    Lenient like ``context_window_limit_of``: a missing or invalid value is
+    None, which keeps the instance's ``MAX_TOOL_ITERATIONS``.
+
+    Args:
+        raw: The agent's stored ``config``.
+
+    Returns:
+        The cap in rounds, or None.
+    """
+    if not isinstance(raw, dict):
+        return None
+    try:
+        return AgentConfig.model_validate({"max_tool_rounds": raw.get("max_tool_rounds")}).max_tool_rounds
+    except Exception:
+        return None
+
+
+def turn_deadline_seconds_of(raw: Optional[dict]) -> Optional[int]:
+    """The turn deadline in a stored ``agents.config``, without validating the rest.
+
+    Lenient like ``context_window_limit_of``: a missing or invalid value is
+    None, which keeps the instance's ``AGENT_TURN_DEADLINE_SECONDS``.
+
+    Args:
+        raw: The agent's stored ``config``.
+
+    Returns:
+        The deadline in seconds (0 for none), or None.
+    """
+    if not isinstance(raw, dict):
+        return None
+    try:
+        return AgentConfig.model_validate(
+            {"turn_deadline_seconds": raw.get("turn_deadline_seconds")}
+        ).turn_deadline_seconds
+    except Exception:
+        return None
+
+
+def max_search_calls_of(raw: Optional[dict]) -> Optional[int]:
+    """The search call limit in a stored ``agents.config``, without validating the rest.
+
+    Lenient like ``context_window_limit_of``: a missing or invalid value is
+    None, which keeps the instance's ``INTERNAL_SEARCH_MAX_CALLS``.
+
+    Args:
+        raw: The agent's stored ``config``.
+
+    Returns:
+        The limit in calls (0 for none), or None.
+    """
+    if not isinstance(raw, dict):
+        return None
+    try:
+        return AgentConfig.model_validate({"max_search_calls": raw.get("max_search_calls")}).max_search_calls
     except Exception:
         return None
 

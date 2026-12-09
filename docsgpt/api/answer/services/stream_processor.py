@@ -66,6 +66,7 @@ from docsgpt.api.owner_pause import AgentPausedError, refuse_if_owner_deactivate
 from docsgpt.storage.db.repositories.users import UsersRepository
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.storage.db.source_config import SourceConfig
+from docsgpt.storage.db.source_record import configured_retriever
 from docsgpt.retriever.base import SearchOutcome, search_outcome_of
 from docsgpt.retriever.dispatcher import build_dispatcher
 from docsgpt.retriever.retriever_creator import RetrieverCreator
@@ -249,19 +250,23 @@ _PROMPT_PRESETS_WITHOUT_ROW = ("reduce",)
 _LIVE_APPROVAL_TOOLS = frozenset({"remote_device", "code_executor"})
 
 
-def authorized_prompt_id(prompt_id: Any, principal: Optional[str], agent: Optional[dict] = None) -> Any:
-    """``prompt_id`` if ``principal`` (or the agent's sponsor) may use it, else ``"default"``.
+def authorized_prompt_id(
+    prompt_id: Any, principal: Optional[str], agent: Optional[dict] = None, *, holder_type: str = "agent"
+) -> Any:
+    """``prompt_id`` if ``principal`` (or the holder's sponsor) may use it, else ``"default"``.
 
     Presets pass through. A custom prompt must be owned by ``principal`` or
     reach them through a team grant with ``use`` (checked live). On an agent
     run, a prompt the owner can't use still renders while the editor who
-    attached it (its sponsor) qualifies. A revoked, deleted or foreign prompt
-    falls back to the default prompt.
+    attached it (its sponsor) qualifies; a workflow step's prompt is checked
+    the same way against the workflow row. A revoked, deleted or foreign
+    prompt falls back to the default prompt.
 
     Args:
         prompt_id: The configured prompt (preset name, UUID or legacy id).
-        principal: The agent owner for an agent run, else the caller.
-        agent: The agent row on an agent run, for its ``resource_sponsors``.
+        principal: The holder's owner for an agent or workflow run, else the caller.
+        agent: The holder row (an agent, or a workflow for a step), for its ``resource_sponsors``.
+        holder_type: ``agent`` or ``workflow``: what ``agent`` is.
 
     Returns:
         The prompt id to render.
@@ -282,14 +287,14 @@ def authorized_prompt_id(prompt_id: Any, principal: Optional[str], agent: Option
     holder = {**agent, "user_id": principal} if agent and agent.get("id") else {"user_id": principal}
     try:
         with db_readonly() as conn:
-            access = ref_access(conn, "agent", holder, "prompt", pid) if principal else None
+            access = ref_access(conn, holder_type, holder, "prompt", pid) if principal else None
     except Exception:
         logger.exception("Prompt access check failed for %s", pid)
         access = None
     if access is not None and access.principal:
         return prompt_id
     log_stopped(
-        "agent" if agent else "chat", holder, "prompt", pid,
+        holder_type if agent else "chat", holder, "prompt", pid,
         access.reason if access is not None else REASON_OWNER_LOST_ACCESS,
     )
     return "default"
@@ -342,6 +347,9 @@ def authorized_agent_sources(conn: Any, agent: dict) -> Tuple[Optional[dict], Li
 #: Agent types whose model searches sources on demand instead of reading a
 #: pre-fetched document block.
 SEARCHING_AGENT_TYPES = ("agentic", "research")
+#: Agent types that take a ``retriever_config`` and so can carry the ``internal_search`` tool
+#: (``react`` runs as a classic agent).
+SEARCH_TOOL_AGENT_TYPES = ("classic", "react") + SEARCHING_AGENT_TYPES
 
 
 def agent_prompt_id(prompt_id: Any, agent_type: Optional[str]) -> Any:
@@ -357,12 +365,38 @@ def agent_prompt_id(prompt_id: Any, agent_type: Optional[str]) -> Any:
     return prompt_id
 
 
+#: A source's exposure values (D11): pre-fetched into the prompt, searched
+#: through the ``internal_search`` tool, or both.
+PREFETCH = "prefetch"
+AGENTIC_TOOL = "agentic_tool"
+PREFETCH_AND_TOOL = "prefetch_and_tool"
+
+
 def source_exposure(retrieval: Any) -> str:
     """A source's exposure, defaulting to ``prefetch`` (D11)."""
     value = getattr(retrieval, "exposure", None)
     if value is None and isinstance(retrieval, dict):
         value = retrieval.get("exposure")
-    return value or "prefetch"
+    return value or PREFETCH
+
+
+def exposure_includes(exposure: str, wanted: str) -> bool:
+    """Whether a source at ``exposure`` belongs to the ``wanted`` subset.
+
+    A ``prefetch_and_tool`` source is in both the ``prefetch`` and the
+    ``agentic_tool`` subset: its top chunks are pre-fetched and the search
+    tool covers it too.
+
+    Args:
+        exposure: The source's exposure (``source_exposure``).
+        wanted: The subset asked for.
+
+    Returns:
+        True when the source belongs to the subset.
+    """
+    if exposure == wanted:
+        return True
+    return exposure == PREFETCH_AND_TOOL and wanted in (PREFETCH, AGENTIC_TOOL)
 
 
 def per_source_list(all_sources: Optional[List[Dict[str, Any]]], exposure: Optional[str] = None) -> list:
@@ -370,8 +404,9 @@ def per_source_list(all_sources: Optional[List[Dict[str, Any]]], exposure: Optio
 
     Args:
         all_sources: Source entries carrying ``id`` and ``retrieval``.
-        exposure: ``prefetch`` or ``agentic_tool`` to keep only matching
-            sources; None keeps them all.
+        exposure: ``prefetch`` or ``agentic_tool`` to keep only the sources in
+            that subset (``prefetch_and_tool`` ones are in both, see
+            ``exposure_includes``); None keeps them all.
     """
     entries = []
     for entry in all_sources or []:
@@ -379,7 +414,7 @@ def per_source_list(all_sources: Optional[List[Dict[str, Any]]], exposure: Optio
         if not sid or sid == "default":
             continue
         retrieval = entry.get("retrieval")
-        if exposure is not None and source_exposure(retrieval) != exposure:
+        if exposure is not None and not exposure_includes(source_exposure(retrieval), exposure):
             continue
         entries.append({"id": str(sid), "retrieval": retrieval})
     return entries
@@ -407,15 +442,24 @@ class SourceUse(NamedTuple):
 
 
 def plan_source_use(agent_type: Optional[str], agentic_sources: list) -> SourceUse:
-    """Decide pre-fetch and the search tool's scope from the ``agentic_tool`` sources (D11).
+    """Decide pre-fetch and the search tool's scope from the tool-exposed sources (D11).
 
-    With no source opted into ``agentic_tool``, agentic and research agents
-    pre-fetch nothing and search every source on demand, while classic
-    agents pre-fetch every source and get no search tool. Otherwise both
-    pre-fetch the ``prefetch`` subset and search the ``agentic_tool`` subset.
+    With no source opted into the search tool (``agentic_tool`` or
+    ``prefetch_and_tool``), agentic and research agents pre-fetch nothing and
+    search every source on demand, while classic agents pre-fetch every
+    source and get no search tool. Otherwise both pre-fetch the ``prefetch``
+    subset and search the ``agentic_tool`` subset; a ``prefetch_and_tool``
+    source is in both.
+
+    Args:
+        agent_type: The agent's type.
+        agentic_sources: ``per_source_list(..., "agentic_tool")``.
+
+    Returns:
+        The run's ``SourceUse``.
     """
     if agentic_sources:
-        return SourceUse(True, "prefetch", agentic_sources)
+        return SourceUse(True, PREFETCH, agentic_sources)
     if agent_type in SEARCHING_AGENT_TYPES:
         return SourceUse(False, None, None)
     return SourceUse(True, None, None)
@@ -438,7 +482,16 @@ def internal_search_config(
             covers every source.
         **settings_: Retriever, model and identity fields passed through to
             the tool (``retriever_name``, ``chunks``, ``agent_id``, ...).
+
+    Returns:
+        The config, or None for an agent type that takes no search tool (a
+        workflow agent, whatever its sources' exposure) or a classic agent
+        with no source exposed to the tool.
     """
+    # Agent types are matched as ``AgentCreator`` matches them: trimmed and lowercased.
+    agent_type = agent_type.strip().lower() if isinstance(agent_type, str) else agent_type
+    if agent_type not in SEARCH_TOOL_AGENT_TYPES:
+        return None
     if agent_type not in SEARCHING_AGENT_TYPES and not agentic_sources:
         return None
     if agentic_sources is not None:
@@ -473,6 +526,7 @@ def wiki_tool_config(
     *,
     outside_caller: bool = False,
     approval_required: bool = False,
+    channel: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """The WikiTool config for the first wiki source the caller may edit, or None.
 
@@ -489,6 +543,9 @@ def wiki_tool_config(
             (API key, widget, webhook); it edits only when the wiki's owner
             allows outside edits, otherwise it gets only ``wiki_view``.
         approval_required: Every write waits for the caller's approval.
+        channel: What the run's writes are labelled as (D30): ``widget`` or
+            ``api_key`` for an outside caller, ``agent`` otherwise; ``None``
+            picks ``api_key`` for an outside caller and ``agent`` for the rest.
     """
     caller = (decoded_token or {}).get("sub")
     if not caller:
@@ -512,6 +569,7 @@ def wiki_tool_config(
             "outside_caller": outside_caller,
             "writes_allowed": not outside_caller or outside_edits_allowed(source_doc),
             "approval_required": approval_required,
+            "channel": channel or ("api_key" if outside_caller else "agent"),
         }
     return None
 
@@ -1782,19 +1840,19 @@ class StreamProcessor:
         # so the primary must appear in the union too — not only in
         # the legacy ``data["source"]`` slot.
         primary, source_docs = authorized_agent_sources(conn, agent)
-        # ``sources`` row may have NULL ``retriever``/``chunks`` — fall back to
-        # the agent's value (``dict.get`` returns None even when the key
-        # exists with value None). The primary's own values win for the agent.
+        # The primary's own values win for the agent: the retriever its
+        # config names (GraphRAG enable writes only that), else the agent's;
+        # a row without ``chunks`` falls back to the agent's value
+        # (``dict.get`` returns None even when the key exists with value None).
         data["source"] = str(primary["id"]) if primary else None
         if primary:
-            if primary.get("retriever"):
-                data["retriever"] = primary["retriever"]
+            data["retriever"] = configured_retriever(primary.get("config")) or data.get("retriever")
             if primary.get("chunks") is not None:
                 data["chunks"] = primary["chunks"]
         sources_list: list = [
             {
                 "id": str(source_doc["id"]),
-                "retriever": source_doc.get("retriever") or "classic",
+                "retriever": SourceConfig.parse(source_doc.get("config")).retrieval.retriever,
                 "chunks": (
                     source_doc["chunks"] if source_doc.get("chunks") is not None
                     else data.get("chunks", "6")
@@ -2457,7 +2515,7 @@ class StreamProcessor:
 
         Args:
             exposure: When set (``prefetch`` / ``agentic_tool``), include only
-                sources whose resolved ``retrieval.exposure`` matches; a missing
+                sources in that subset (``exposure_includes``); a missing
                 config defaults to ``prefetch``. When None, include all sources.
         """
         return per_source_list(self.all_sources, exposure)
@@ -2489,6 +2547,11 @@ class StreamProcessor:
         outside_caller = bool(
             run_config.get("external_api_caller") or getattr(self, "external_caller", False)
         )
+        # The embeddable widget streams with the agent's key; ``/api/answer``
+        # and ``/v1`` are API clients. The label only, never a permission.
+        channel = None
+        if outside_caller:
+            channel = "widget" if getattr(self, "trace_source", None) == "stream" else "api_key"
         try:
             with db_readonly() as conn:
                 return wiki_tool_config(
@@ -2497,6 +2560,7 @@ class StreamProcessor:
                     self.decoded_token,
                     outside_caller=outside_caller,
                     approval_required=bool(run_config.get("public_link_caller")),
+                    channel=channel,
                 )
         except Exception:
             logger.exception("Failed to resolve wiki tool config")
@@ -2509,11 +2573,12 @@ class StreamProcessor:
     def _exposure_partition(self) -> tuple[list, list]:
         """Split the per-source list into (prefetch, agentic_tool) subsets.
 
-        Honored only by the agentic/research path (D11). When no source carries
-        a config, every source defaults to ``prefetch`` so behavior is unchanged.
+        See ``plan_source_use`` (D11). When no source carries a config, every
+        source defaults to ``prefetch`` so behavior is unchanged. A
+        ``prefetch_and_tool`` source is in both subsets.
         """
-        prefetch = self._build_per_source_list(exposure="prefetch")
-        agentic = self._build_per_source_list(exposure="agentic_tool")
+        prefetch = self._build_per_source_list(exposure=PREFETCH)
+        agentic = self._build_per_source_list(exposure=AGENTIC_TOOL)
         return prefetch, agentic
 
     def create_retriever(self, exposure: Optional[str] = None):
@@ -3161,6 +3226,14 @@ class StreamProcessor:
         tool_executor.questions_asked = bool(agent_config.get("questions_asked")) or any(
             is_awaiting_answer(call) for call in pending_tool_calls or []
         )
+        # The script calls the paused turn made still count against its allowance.
+        saved_script_calls = agent_config.get("script_calls")
+        if isinstance(saved_script_calls, int) and not isinstance(saved_script_calls, bool) and saved_script_calls > 0:
+            tool_executor.script_calls = saved_script_calls
+        # So do its searches, against the turn's search limit.
+        saved_search_calls = agent_config.get("search_calls")
+        if isinstance(saved_search_calls, int) and not isinstance(saved_search_calls, bool) and saved_search_calls > 0:
+            tool_executor.search_calls = saved_search_calls
         # Restore client tools so they stay available for subsequent LLM calls
         saved_client_tools = state.get("client_tools")
         if saved_client_tools:
@@ -3219,8 +3292,20 @@ class StreamProcessor:
         # A resumed turn is still the same turn: rebuild it with the guardrails
         # config captured at pause, floor already applied.
         saved_guardrails = agent_config.get("guardrails")
+        resumed_config: Dict[str, Any] = {}
         if saved_guardrails:
-            agent_kwargs["agent_config"] = {"guardrails": saved_guardrails}
+            resumed_config["guardrails"] = saved_guardrails
+        # And with the agent's own tool script choice, so an agent that turned scripts off isn't offered them.
+        if isinstance(agent_config.get("tool_script"), dict):
+            resumed_config["tool_script"] = agent_config["tool_script"]
+        # And with its own tool round cap, turn deadline and search limit (read leniently on the agent).
+        saved_limits = agent_config.get("loop_limits")
+        if isinstance(saved_limits, dict):
+            for key in ("max_tool_rounds", "turn_deadline_seconds", "max_search_calls"):
+                if key in saved_limits:
+                    resumed_config[key] = saved_limits[key]
+        if resumed_config:
+            agent_kwargs["agent_config"] = resumed_config
         # And with the context limit it paused under.
         agent_kwargs["context_window_limit"] = agent_config.get("context_window_limit")
         agent_kwargs["request_id"] = agent_config.get("request_id")
@@ -3538,6 +3623,7 @@ class StreamProcessor:
             else None
         )
 
+        search_outcome = getattr(self, "search_outcome", None)
         agent_kwargs = {
             "endpoint": "stream",
             "llm_name": provider or settings.LLM_PROVIDER,
@@ -3547,6 +3633,8 @@ class StreamProcessor:
             "agent_id": self.agent_id,
             "user_api_key": self.agent_config["user_api_key"],
             "prompt": rendered_prompt,
+            # Tool search keeps the actions the agent's own template names listed.
+            "prompt_template": None if override_used else raw_prompt,
             "chat_history": self.history,
             "retrieved_docs": self.retrieved_docs,
             "prompt_embeds_documents": (
@@ -3557,8 +3645,11 @@ class StreamProcessor:
             "prompt_cites_sources": (
                 False if override_used else prompt_requests_citations(raw_prompt)
             ),
-            "sources_were_searched": self._has_active_docs(),
-            "search_outcome": getattr(self, "search_outcome", None),
+            # Whether a pre-fetch searched a source, not whether sources are
+            # attached: an agent that searches on demand had no search yet, and
+            # "searched, nothing found" kept it from calling its search tool.
+            "sources_were_searched": bool(search_outcome and search_outcome.searched),
+            "search_outcome": search_outcome,
             "decoded_token": self.decoded_token,
             "attachments": self.attachments,
             "json_schema": self.agent_config.get("json_schema"),

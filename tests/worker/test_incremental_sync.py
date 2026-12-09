@@ -124,7 +124,8 @@ class FakeDriveLoader(BaseConnectorLoader):
         return SelectionListing(
             entries=[
                 FileEntry(
-                    id=fid, path=f["path"], version=f["version"], url=f"https://drive/{fid}", size=f.get("size"),
+                    id=fid, path=f["path"], version=f["version"], url=f.get("url", f"https://drive/{fid}"),
+                    size=f.get("size"),
                 )
                 for fid, f in self.files.items()
                 if fid not in hidden
@@ -279,7 +280,7 @@ def harness(pg_conn, patch_worker_db, task_self, published, monkeypatch):
 
     monkeypatch.setattr(worker, "upload_index", _upload)
     src = SourcesRepository(pg_conn).create(
-        "drive", user_id="dave", type="connector:file", retriever="classic", sync_frequency="daily",
+        "drive", user_id="dave", type="connector:file", sync_frequency="daily",
         remote_data={"provider": "google_drive", "folder_ids": ["root"], "file_ids": [], "recursive": True},
     )
 
@@ -348,9 +349,8 @@ class TestConnectorListingPreflight:
         assert payload["reason"] == "too_big_estimated" and payload["limit"] == 1000
         assert payload["estimate"] == {"files": 5, "bytes": 200_000, "unknown_size_files": 0, "tokens": 50_000}
         assert "about 50K tokens" in payload["error"]
-        # The estimate is on the source, for whoever shows why it stopped.
-        stored = harness.row()["metadata"]["estimate"]
-        assert stored["tokens"] == 50_000 and stored["files"] == 5 and stored["at"]
+        # The event carries it; the source keeps no copy nothing reads.
+        assert "estimate" not in harness.row()["metadata"]
 
     def test_an_estimate_near_the_cap_is_left_to_the_exact_count(self, harness, monkeypatch):
         from docsgpt.core.settings import settings
@@ -366,7 +366,6 @@ class TestConnectorListingPreflight:
         assert result["status"] == "complete" and "ingest_limit" not in result
         assert harness.loader.full_downloads == 0
         assert harness.loader.single_downloads == [[f"id{i}" for i in range(5)]]
-        assert harness.row()["metadata"]["estimate"]["tokens"] == 50_000
         assert "ingest_limit" not in harness.row()["metadata"]
 
     def test_too_many_listed_files_fail_before_any_download(self, harness, monkeypatch):
@@ -399,7 +398,6 @@ class TestConnectorListingPreflight:
 
         unchanged = harness.sync()
         assert unchanged["status"] == "unchanged"
-        assert harness.row()["metadata"]["estimate"]["tokens"] == 50_000
 
     def test_a_cap_of_zero_never_refuses(self, harness, monkeypatch):
         from docsgpt.core.settings import settings
@@ -460,18 +458,6 @@ class TestConnectorListingPreflight:
 
         assert harness.loader.full_downloads == 0
 
-    def test_a_listing_that_read_nothing_keeps_the_stored_estimate(self, harness):
-        _sized(harness, 400)
-        harness.sync()
-        assert harness.row()["metadata"]["estimate"]["files"] == 5
-        # An outage: no folder could be read, so the listing is empty and says so.
-        harness.loader.hidden = set(harness.loader.files)
-
-        with pytest.raises(worker.ConnectorDownloadError):
-            harness.sync()
-
-        assert harness.row()["metadata"]["estimate"]["files"] == 5
-
     def test_a_first_ingest_clearly_over_the_cap_fails_before_any_download(
         self, harness, task_self, monkeypatch,
     ):
@@ -491,30 +477,6 @@ class TestConnectorListingPreflight:
         kind, payload = harness.events[-1]
         assert kind == "source.ingest.failed" and payload["reason"] == "too_big_estimated"
         assert payload["estimate"]["tokens"] == 50_000
-
-    def test_a_first_ingest_stores_its_estimate_on_the_new_source(self, harness, task_self, monkeypatch):
-        import uuid
-
-        _sized(harness, 400)
-        new_id = str(uuid.uuid4())
-
-        def _create(full_path, file_data):
-            SourcesRepository(harness.pg).create(
-                file_data["name"], source_id=file_data["id"], user_id=file_data["user"], type="connector:file",
-                remote_data=json.loads(file_data["remote_data"]),
-            )
-            return {"status": "ok"}
-
-        monkeypatch.setattr(worker, "upload_index", _create)
-
-        result = worker.ingest_connector(
-            task_self, "drive", "dave", "google_drive", session_token="tok", folder_ids=["root"],
-            operation_mode="upload", source_id=new_id,
-        )
-
-        assert result["status"] == "complete"
-        stored = SourcesRepository(harness.pg).get(new_id, "dave")["metadata"]["estimate"]
-        assert (stored["files"], stored["bytes"], stored["tokens"]) == (5, 2000, 500)
 
 
 # ---------------------------------------------------------------------------
@@ -2150,6 +2112,7 @@ class TestIncrementalSyncOverTheBudget:
         # No room at all: the new file was not even downloaded.
         assert harness.loader.single_downloads == [] and harness.parser.parsed == []
         assert _indexed_paths(harness) == before and int(harness.row()["tokens"]) == each * 5
+        assert harness.row()["chunk_count"] == len(harness.store.get_chunks())
 
     def test_a_changed_file_that_no_longer_fits_keeps_its_old_version(self, harness, monkeypatch):
         each = _file_tokens(harness)
@@ -2182,39 +2145,14 @@ class TestIncrementalSyncOverTheBudget:
 @pytest.mark.unit
 class TestListingSkipsOnTheSource:
 
-    def test_what_the_filter_skipped_is_kept_on_the_source_and_cleared_when_nothing_is(self, harness):
+    def test_what_the_filter_skipped_is_reported_and_not_kept_on_the_source(self, harness):
         harness.loader.skipped = {"excluded_dir": 2, "excluded_type": 40}
 
-        harness.sync()
+        result = harness.sync()
 
-        stored = harness.row()["metadata"]["listing_skipped"]
-        assert {k: v for k, v in stored.items() if k != "at"} == {"excluded_dir": 2, "excluded_type": 40}
-        assert stored["at"]
-        harness.loader.skipped = {}
-        harness.sync()
+        # The result and its event say it; the source keeps no copy nothing reads.
+        assert result["skipped"] == {"excluded_dir": 2, "excluded_type": 40}
         assert "listing_skipped" not in harness.row()["metadata"]
-
-    def test_a_new_source_gets_them_once_it_exists(self, harness, task_self, monkeypatch):
-        import uuid
-
-        harness.loader.skipped = {"file_too_big": 1}
-        new_id = str(uuid.uuid4())
-
-        def _create(full_path, file_data):
-            SourcesRepository(harness.pg).create(
-                file_data["name"], source_id=file_data["id"], user_id=file_data["user"], type="connector:file",
-            )
-            return {"status": "ok"}
-
-        monkeypatch.setattr(worker, "upload_index", _create)
-
-        worker.ingest_connector(
-            task_self, "drive", "dave", "google_drive", session_token="tok", folder_ids=["root"],
-            operation_mode="upload", source_id=new_id,
-        )
-
-        metadata = SourcesRepository(harness.pg).get(new_id, "dave")["metadata"]
-        assert metadata["listing_skipped"]["file_too_big"] == 1
 
 
 # ---------------------------------------------------------------------------
@@ -2440,6 +2378,29 @@ class TestConnectorIncrementalSync:
         assert all("fresh" in text for text in harness.store.embedded)
         structure = incremental.structure_files(harness.row()["directory_structure"])
         assert renamed in structure and os.path.join("Docs", "doc0.md") not in structure
+
+    def test_a_new_link_alone_updates_the_chunks_without_a_download(self, harness):
+        """Finding 5: same id, path and version, a new link: the chunks' link follows, nothing is embedded."""
+        harness.sync()
+        path = os.path.join("Docs", "doc1.md")
+        before = harness.store.by_source()
+        for cid in before[path]:
+            harness.store.chunks[cid]["metadata"]["title"] = "A title the parser found"
+        harness.loader.files["id1"]["url"] = "https://drive/id1/new"
+        harness.reset()
+
+        result = harness.sync()
+
+        assert harness.loader.single_downloads == [] and harness.loader.full_downloads == 0
+        assert harness.store.embedded == [] and harness.store.by_source() == before
+        for cid in before[path]:
+            meta = harness.store.chunks[cid]["metadata"]
+            assert meta["url"] == "https://drive/id1/new"
+            assert (meta["source"], meta["title"]) == (path, "A title the parser found")
+        assert harness.row()["remote_files"]["files"]["id1"]["url"] == "https://drive/id1/new"
+        assert (result["files_changed"], result["files_moved"]) == (0, 1)
+        # Recorded: the next sync has nothing to change.
+        assert harness.sync()["status"] == "unchanged"
 
     def test_a_settings_change_syncs_in_full_once_then_incrementally_again(self, harness):
         harness.sync()
@@ -2684,24 +2645,6 @@ class TestConnectorFailedFiles:
 @pytest.mark.unit
 class TestIncrementalSafety:
 
-    def test_a_store_that_cannot_edit_chunks_syncs_in_full(self, harness, monkeypatch):
-        harness.sync()
-        monkeypatch.setattr(
-            "docsgpt.vectorstore.vector_creator.VectorCreator.supports_chunk_edits", lambda type_: False,
-        )
-        harness.reset()
-        # Nothing changed: kept as it is, whatever the store.
-        assert harness.sync()["status"] == "unchanged"
-        assert harness.loader.full_downloads == 0
-
-        harness.loader.files["id2"]["version"] = "v2"
-        harness.sync()
-        harness.sync()
-
-        # The change rebuilds the index once; the sync after it finds nothing to do.
-        assert harness.loader.full_downloads == 1
-        assert harness.loader.single_downloads == []
-
     def test_a_failed_chunk_listing_changes_nothing_and_the_next_sync_redoes_it(self, harness):
         harness.sync()
         path = os.path.join("Docs", "doc2.md")
@@ -2747,6 +2690,29 @@ class TestIncrementalSafety:
     def test_another_embedding_model_rebuilds_the_index(self, harness, monkeypatch):
         harness.sync()
         SourcesRepository(harness.pg).update(harness.source_id, "dave", {"model": "old-model"})
+        monkeypatch.setattr(worker.settings, "EMBEDDINGS_NAME", "new-model")
+        harness.reset()
+
+        harness.sync()
+
+        assert harness.loader.full_downloads == 1
+
+    def test_no_recorded_model_reads_as_the_legacy_model(self, monkeypatch):
+        """A row without a model pre-dates the column, so the legacy model (mpnet) built it."""
+        monkeypatch.setattr(worker.settings, "EMBEDDINGS_NAME", "ibm-granite/granite-embedding-311m-multilingual-r2")
+        assert not worker._can_edit_index_in_place({"model": None})
+
+        monkeypatch.setattr(worker.settings, "EMBEDDINGS_NAME", "huggingface_sentence-transformers/all-mpnet-base-v2")
+        assert worker._can_edit_index_in_place({"model": None})
+
+    def test_an_alias_of_the_configured_model_edits_in_place(self, monkeypatch):
+        monkeypatch.setattr(worker.settings, "EMBEDDINGS_NAME", "huggingface_sentence-transformers/all-mpnet-base-v2")
+        assert worker._can_edit_index_in_place({"model": "all-mpnet-base-v2"})
+        assert not worker._can_edit_index_in_place({"model": "granite-311m"})
+
+    def test_a_connector_source_without_a_model_rebuilds_on_another_install_model(self, harness, monkeypatch):
+        harness.sync()
+        SourcesRepository(harness.pg).update(harness.source_id, "dave", {"model": None})
         monkeypatch.setattr(worker.settings, "EMBEDDINGS_NAME", "new-model")
         harness.reset()
 
@@ -3086,10 +3052,14 @@ class FakeRemoteLoader:
     def __init__(self, pages: Dict[str, str]):
         self.pages = pages
         self.report = {}
+        # Extra metadata per path, on top of what every page carries.
+        self.extra: Dict[str, Dict[str, Any]] = {}
 
     def load_data(self, inputs):
         return [
-            Document(text=text, extra_info={"file_path": path, "title": path, "source": f"https://x/{path}"})
+            Document(text=text, extra_info={
+                "file_path": path, "title": path, "source": f"https://x/{path}", **self.extra.get(path, {}),
+            })
             for path, text in self.pages.items()
         ]
 
@@ -3114,7 +3084,7 @@ def remote(pg_conn, patch_worker_db, task_self, published, monkeypatch, tmp_path
     monkeypatch.setattr(worker, "assert_index_complete", lambda source_id: None)
     monkeypatch.setattr(worker, "upload_index", lambda full_path, file_data: {"status": "ok"})
     src = SourcesRepository(pg_conn).create(
-        "crawl", user_id="dave", type="crawler", retriever="classic", sync_frequency="daily",
+        "crawl", user_id="dave", type="crawler", sync_frequency="daily",
         remote_data="https://x",
     )
     source_id = str(src["id"])
@@ -3200,10 +3170,252 @@ class TestRemoteIncrementalSync:
         assert "p2.md" in remote.row()["directory_structure"]["guide"]
         # Its chunks are still indexed, so the source's total still counts them.
         assert int(remote.row()["tokens"]) == sum(entry["tokens"] for entry in files.values())
+        # And its chunk totals are what the index holds now.
+        chunks = remote.store.get_chunks()
+        assert remote.row()["chunk_count"] == len(chunks)
+        assert remote.row()["byte_size"] == sum(len(c["text"].encode()) for c in chunks)
         # OCR runs on the next sync: the scan is read again, and unchanged.
         remote.loader.pages["guide/p2.md"] = scan
         remote.loader.ocr_refused = {}
         assert remote.sync()["files_changed"] == 0
+
+    def test_a_page_whose_fetch_failed_keeps_its_chunks_and_is_reported(self, remote):
+        """D1: a failed fetch is not a removal; only a later sync that finds the page gone removes it."""
+        remote.sync()
+        # An incremental sync, which stores the tree (the harness's full one does not).
+        remote.sync()
+        before = remote.store.by_source()
+        record = remote.row()["remote_files"]["files"]["guide/p2.md"]
+        page = remote.loader.pages.pop("guide/p2.md")
+        remote.loader.fetch_failed = {"https://x/guide/p2.md": "503 Server Error"}
+        del remote.loader.pages["guide/p3.md"]
+
+        result = remote.sync()
+
+        assert result["incremental"] is True
+        assert (result["files_removed"], result["files_failed"]) == (1, 1)
+        assert remote.events[-1][1]["files_failed"] == 1
+        after = remote.store.by_source()
+        assert after["guide/p2.md"] == before["guide/p2.md"] and "guide/p3.md" not in after
+        assert remote.row()["remote_files"]["files"]["guide/p2.md"] == record
+        assert "p2.md" in remote.row()["directory_structure"]["guide"]
+        failures = remote.row()["metadata"]["fetch_failures"]
+        assert list(failures) == ["guide/p2.md"]
+        assert (failures["guide/p2.md"]["failures"], failures["guide/p2.md"]["error"]) == (1, "503 Server Error")
+
+        # Failing again counts a second sync in a row.
+        assert remote.sync()["files_failed"] == 1
+        assert remote.row()["metadata"]["fetch_failures"]["guide/p2.md"]["failures"] == 2
+
+        # Fetched again: nothing changed, and the count is gone.
+        remote.loader.pages["guide/p2.md"] = page
+        remote.loader.fetch_failed = {}
+        result = remote.sync()
+        assert result["files_changed"] == 0 and "files_failed" not in result
+        assert "fetch_failures" not in remote.row()["metadata"]
+
+    def test_a_file_failed_by_path_is_kept_and_removed_once_confirmed_gone(self, remote):
+        # GitHub reports a failed file by its path, as the tree names it.
+        remote.sync()
+        remote.loader.pages.pop("guide/p1.md")
+        remote.loader.fetch_failed = {"guide/p1.md": "connection reset"}
+
+        assert remote.sync()["files_removed"] == 0
+        assert "guide/p1.md" in remote.store.by_source()
+
+        remote.loader.fetch_failed = {}
+        result = remote.sync()
+
+        assert result["files_removed"] == 1 and "guide/p1.md" not in remote.store.by_source()
+        assert "fetch_failures" not in remote.row()["metadata"]
+
+    def test_pages_of_a_site_that_could_not_be_listed_whole_are_kept(self, remote):
+        remote.sync()
+        remote.sync()
+        for path in ("guide/p2.md", "guide/p3.md"):
+            remote.loader.pages.pop(path)
+        remote.loader.incomplete_scopes = [lambda url: url.startswith("https://x/guide/p3")]
+
+        result = remote.sync()
+
+        assert (result["files_removed"], result["files_failed"]) == (1, 1)
+        after = remote.store.by_source()
+        assert "guide/p3.md" in after and "guide/p2.md" not in after
+
+    def test_a_load_that_returns_nothing_and_reports_no_failure_keeps_every_page(self, remote):
+        remote.sync()
+        remote.sync()
+        before = remote.store.by_source()
+        remote.loader.pages.clear()
+
+        result = remote.sync()
+
+        assert (result["files_removed"], result["files_failed"]) == (0, 4)
+        assert remote.store.by_source() == before
+        assert set(remote.row()["remote_files"]["files"]) == set(before)
+
+    def test_a_load_of_nothing_whose_pages_answered_404_removes_them(self, remote):
+        remote.sync()
+        remote.sync()
+        remote.loader.gone = {f"https://x/{path}" for path in remote.loader.pages}
+        remote.loader.pages.clear()
+
+        assert remote.sync()["files_removed"] == 4
+        assert remote.store.by_source() == {}
+
+    def test_a_complete_listing_of_nothing_removes_every_file(self, remote):
+        # GitHub and S3 report no file as gone: a listing they read whole is the proof.
+        remote.sync()
+        remote.sync()
+        remote.loader.listing_complete = True
+        remote.loader.pages.clear()
+
+        result = remote.sync()
+
+        assert (result["files_removed"], result.get("files_failed")) == (4, None)
+        assert remote.store.by_source() == {}
+
+    @staticmethod
+    def _two_file_tree() -> Dict[str, Any]:
+        return {"guide": {
+            "a.md": {"type": "md", "size_bytes": 1}, "b.md": {"type": "md", "size_bytes": 1},
+        }}
+
+    def test_a_rebuild_from_a_load_of_nothing_keeps_every_file(self):
+        out = worker._kept_on_rebuild(FakeRemoteLoader({}), self._two_file_tree(), [])
+
+        assert set(out) == {"guide/a.md", "guide/b.md"}
+
+    def test_a_rebuild_from_a_load_whose_one_chunk_names_no_file_is_no_load_of_nothing(self):
+        # Two documents: a.md, and one that names no file. b.md was not loaded, nor did its fetch fail.
+        out = worker._kept_on_rebuild(FakeRemoteLoader({}), self._two_file_tree(), ["guide/a.md"], documents=2)
+
+        assert out == {}
+
+    def test_a_rebuild_from_a_complete_listing_of_nothing_keeps_no_file(self):
+        # The full rebuild takes the same proof as a file-by-file sync: a listing read whole.
+        loader = FakeRemoteLoader({})
+        loader.listing_complete = True
+
+        assert worker._kept_on_rebuild(loader, self._two_file_tree(), []) == {}
+
+    def test_a_rebuild_from_a_complete_listing_still_keeps_a_file_whose_fetch_failed(self):
+        loader = FakeRemoteLoader({})
+        loader.listing_complete = True
+        loader.fetch_failed = {"guide/a.md": "503 Server Error"}
+
+        assert worker._kept_on_rebuild(loader, self._two_file_tree(), []) == {"guide/a.md": "503 Server Error"}
+
+    def test_a_pending_page_whose_fetch_fails_keeps_its_chunks_and_no_hash(self, remote):
+        remote.sync()
+        remote.sync()
+        before = remote.store.by_source()
+        # A sync that died after marking p2 pending (no hash), before touching the index.
+        remote.loader.pages["guide/p2.md"] = "edited page two " * 30
+        remote.store.listing_broken = True
+        with pytest.raises(Exception):
+            remote.sync()
+        remote.store.listing_broken = False
+        assert remote.row()["remote_files"]["files"]["guide/p2.md"]["text_sha"] is None
+        page = remote.loader.pages.pop("guide/p2.md")
+        remote.loader.fetch_failed = {"https://x/guide/p2.md": "503 Server Error"}
+
+        result = remote.sync()
+
+        assert (result["files_removed"], result["files_failed"]) == (0, 1)
+        assert remote.store.by_source()["guide/p2.md"] == before["guide/p2.md"]
+        assert remote.row()["remote_files"]["files"]["guide/p2.md"]["text_sha"] is None
+        # Read again: its new text replaces the old.
+        remote.loader.pages["guide/p2.md"] = page
+        remote.loader.fetch_failed = {}
+        assert remote.sync()["files_changed"] == 1
+        assert remote.row()["remote_files"]["files"]["guide/p2.md"]["text_sha"]
+
+    def test_a_sync_with_nothing_to_change_fills_in_missing_totals(self, remote):
+        from sqlalchemy import text
+
+        remote.sync()
+        remote.sync()
+        remote.pg.execute(
+            text("UPDATE sources SET chunk_count = NULL, byte_size = NULL WHERE id = :id"),
+            {"id": str(remote.row()["id"])},
+        )
+
+        assert remote.sync()["files_changed"] == 0
+
+        row = remote.row()
+        assert row["chunk_count"] == len(remote.store.chunks)
+        assert row["byte_size"] == sum(len(c["text"].encode()) for c in remote.store.chunks.values())
+
+    def test_legacy_text_metadata_does_not_fail_a_saved_sync(self, remote):
+        from sqlalchemy import text
+
+        remote.sync()
+        remote.sync()
+        remote.pg.execute(
+            text("UPDATE sources SET metadata = to_jsonb(CAST(:m AS text)) WHERE id = :id"),
+            {"m": json.dumps({"x": 1}), "id": str(remote.row()["id"])},
+        )
+        remote.loader.pages["guide/p1.md"] = "changed " * 30
+
+        assert remote.sync()["files_changed"] == 1
+        assert remote.row()["remote_files"]["files"]["guide/p1.md"]["text_sha"]
+
+    def test_a_page_confirmed_gone_is_removed_though_its_site_could_not_be_listed_whole(self, remote):
+        remote.sync()
+        remote.sync()
+        remote.loader.pages.pop("guide/p2.md")
+        remote.loader.pages.pop("guide/p3.md")
+        remote.loader.gone = {"https://x/guide/p2.md"}
+        remote.loader.fetch_failed = {"https://x/guide/p3.md": "503 Server Error"}
+        remote.loader.incomplete_scopes = [lambda url: url.startswith("https://x/")]
+
+        result = remote.sync()
+
+        assert (result["files_removed"], result["files_failed"]) == (1, 1)
+        after = remote.store.by_source()
+        assert "guide/p2.md" not in after and "guide/p3.md" in after
+
+    @staticmethod
+    def _redirected_guide_tree() -> Dict[str, Any]:
+        leaf = {"type": "md", "size_bytes": 1, "url": "https://x/guide", "requested_urls": ["https://x/old-guide"]}
+        return {"guide.md": leaf, "other.md": {"type": "md", "size_bytes": 1, "url": "https://x/other"}}
+
+    def test_a_404_on_an_old_address_keeps_a_page_its_unfinished_site_did_not_reach(self):
+        loader = FakeRemoteLoader({})
+        loader.gone = {"https://x/old-guide"}
+        loader.incomplete_scopes = [lambda url: url.startswith("https://x/")]
+
+        out = worker._fetch_failed_paths(loader, ["guide.md", "other.md"], self._redirected_guide_tree())
+
+        assert set(out) == {"guide.md", "other.md"}
+
+    def test_a_404_on_a_page_s_own_address_still_removes_it_from_an_unfinished_site(self):
+        loader = FakeRemoteLoader({})
+        loader.gone = {"https://x/guide"}
+        loader.incomplete_scopes = [lambda url: url.startswith("https://x/")]
+
+        out = worker._fetch_failed_paths(loader, ["guide.md", "other.md"], self._redirected_guide_tree())
+
+        assert set(out) == {"other.md"}
+
+    def test_a_failed_old_address_does_not_keep_a_page_whose_own_address_is_gone(self):
+        loader = FakeRemoteLoader({})
+        loader.gone = {"https://x/guide"}
+        loader.fetch_failed = {"https://x/old-guide": "503 Server Error"}
+
+        out = worker._fetch_failed_paths(loader, ["guide.md", "other.md"], self._redirected_guide_tree())
+
+        assert out == {}
+
+    def test_a_page_outside_every_unfinished_site_is_not_kept_for_it(self):
+        loader = FakeRemoteLoader({})
+        loader.gone = {"https://x/old-guide"}
+        loader.incomplete_scopes = [lambda url: url.startswith("https://x/other")]
+
+        out = worker._fetch_failed_paths(loader, ["guide.md", "other.md"], self._redirected_guide_tree())
+
+        assert set(out) == {"other.md"}
 
     def test_a_retrieval_edit_keeps_the_sync_incremental(self, remote):
         remote.sync()
@@ -3323,7 +3535,7 @@ class TestReingestParsesOnlyChangedFiles:
         import hashlib
 
         src = SourcesRepository(pg_conn).create(
-            "docs", user_id="dave", type="local", retriever="classic", file_path="inputs/dave/docs",
+            "docs", user_id="dave", type="local", file_path="inputs/dave/docs",
             directory_structure={
                 "a.md": {"type": "text/markdown", "size_bytes": 300, "token_count": 51,
                          "sha256": hashlib.sha256(files["a.md"]).hexdigest()},
@@ -3338,6 +3550,42 @@ class TestReingestParsesOnlyChangedFiles:
         structure = SourcesRepository(pg_conn).get(str(src["id"]), "dave")["directory_structure"]
         assert structure["a.md"]["token_count"] == 51
         assert all("bravo" in text for text in store.embedded)
+
+    def test_an_edited_nested_file_keeps_its_path_so_the_next_edit_replaces_it(
+        self, pg_conn, patch_worker_db, task_self, published, monkeypatch,
+    ):
+        from io import BytesIO
+        import hashlib
+
+        store = MemoryStore()
+        files = {"docs/notes.md": b"version one " * 50}
+        storage = MagicMock(name="storage")
+        storage.is_directory.side_effect = lambda p: p == "inputs/dave/src"
+        storage.list_files.side_effect = lambda p: [f"inputs/dave/src/{n}" for n in files]
+        storage.get_file.side_effect = lambda p: BytesIO(files[p[len("inputs/dave/src/"):]])
+        monkeypatch.setattr(worker.StorageCreator, "get_storage", lambda: storage)
+        monkeypatch.setattr(
+            "docsgpt.vectorstore.vector_creator.VectorCreator.create_vectorstore", lambda *a, **kw: store,
+        )
+        monkeypatch.setattr(
+            worker, "SimpleDirectoryReader",
+            functools.partial(worker.SimpleDirectoryReader, file_extractor={".md": FlakyParser()}),
+        )
+        store.add_texts(["version one"], [{"source": "docs/notes.md", "file_path": "docs/notes.md"}])
+        src = SourcesRepository(pg_conn).create(
+            "docs", user_id="dave", type="local", file_path="inputs/dave/src",
+            directory_structure={"docs": {"notes.md": {
+                "type": "text/markdown", "size_bytes": 1, "token_count": 1,
+                "sha256": hashlib.sha256(files["docs/notes.md"]).hexdigest(),
+            }}},
+        )
+
+        for version in (b"version two ", b"version three "):
+            files["docs/notes.md"] = version * 50
+            worker.reingest_source_worker(task_self, str(src["id"]), "dave")
+
+        assert set(store.by_source()) == {"docs/notes.md"}
+        assert all("three" in chunk["text"] for chunk in store.chunks.values())
 
 
 # ---------------------------------------------------------------------------
@@ -3424,6 +3672,202 @@ class TestConnectorEdges:
             assert all(f"{name} text" in harness.store.chunks[c]["text"] for c in by_path[path])
 
 
+class FakeRedditLoader:
+    """Posts as ``RedditPostsLoaderRemote`` emits them: named by title, with a score that moves every sync."""
+
+    def __init__(self) -> None:
+        self.report = {}
+        self.posts = {
+            f"p{i}": {"title": f"Post {i}", "text": f"post {i} body " * 30, "score": i} for i in range(3)
+        }
+
+    def load_data(self, inputs):
+        return [
+            Document(text=post["text"], extra_info={
+                "post_subreddit": "r/docs", "post_category": "hot", "title": post["title"],
+                "post_score": post["score"], "post_id": pid, "source": f"https://reddit/{pid}", "post_author": "a",
+            })
+            for pid, post in self.posts.items()
+        ]
+
+
+def _rewrites(store) -> List[Dict[str, Any]]:
+    """Record every metadata rewrite the store is asked for."""
+    calls: List[Dict[str, Any]] = []
+    rewrite = store.update_chunks_metadata
+
+    def recording(updates):
+        calls.append(dict(updates))
+        return rewrite(updates)
+
+    store.update_chunks_metadata = recording
+    return calls
+
+
+@pytest.mark.unit
+class TestRemoteChangeHashes:
+    """D21: a text hash and a stable-metadata hash per file; three outcomes per file."""
+
+    def test_a_reddit_score_change_alone_embeds_and_writes_nothing(self, remote, monkeypatch):
+        reddit = FakeRedditLoader()
+        monkeypatch.setattr(worker.RemoteCreator, "create_loader", staticmethod(lambda kind: reddit))
+        remote.sync()
+        remote.sync()
+        before = {cid: dict(chunk["metadata"]) for cid, chunk in remote.store.chunks.items()}
+        remote.store.embedded.clear()
+        rewrites = _rewrites(remote.store)
+        deletes = remote.store.delete_calls
+        for post in reddit.posts.values():
+            post["score"] += 10
+
+        result = remote.sync()
+
+        assert remote.store.embedded == [] and rewrites == [] and remote.store.delete_calls == deletes
+        assert {cid: chunk["metadata"] for cid, chunk in remote.store.chunks.items()} == before
+        assert result["files_changed"] == 0 and remote.events[-1][1]["no_changes"] is True
+
+    def test_a_new_stable_key_rewrites_metadata_without_embedding(self, remote):
+        remote.sync()
+        remote.sync()
+        ids = remote.store.by_source()
+        remote.store.embedded.clear()
+        rewrites = _rewrites(remote.store)
+        for path in remote.loader.pages:
+            remote.loader.extra[path] = {"updated_at": "2026-12-01T00:00:00Z"}
+
+        result = remote.sync()
+
+        assert remote.store.embedded == [] and len(rewrites) == 1
+        assert remote.store.by_source() == ids
+        assert all(c["metadata"]["updated_at"] == "2026-12-01T00:00:00Z" for c in remote.store.chunks.values())
+        assert (result["files_changed"], result["files_metadata_updated"]) == (0, 4)
+        assert remote.events[-1][1]["files_metadata_updated"] == 4 and "no_changes" not in remote.events[-1][1]
+        # Recorded: the next sync has nothing to do.
+        assert remote.sync().get("files_metadata_updated") is None and remote.events[-1][1]["no_changes"] is True
+
+    def test_text_and_metadata_changes_in_one_sync_each_take_their_path(self, remote):
+        remote.sync()
+        remote.sync()
+        remote.store.embedded.clear()
+        remote.loader.pages["guide/p1.md"] = "rewritten page one " * 30
+        remote.loader.extra["guide/p2.md"] = {"title": "Page two"}
+        kept = remote.store.by_source()["guide/p2.md"]
+
+        result = remote.sync()
+
+        assert (result["files_changed"], result["files_metadata_updated"]) == (1, 1)
+        assert remote.store.embedded and all("rewritten" in text for text in remote.store.embedded)
+        stored = [remote.store.chunks[cid]["text"] for cid in remote.store.by_source()["guide/p1.md"]]
+        assert stored and any("rewritten page one" in text for text in stored)
+        assert not any("page 1 text" in text for text in stored)
+        assert remote.store.by_source()["guide/p2.md"] == kept
+        assert remote.store.chunks[kept[0]]["metadata"]["title"] == "Page two"
+
+    def test_a_volatile_key_changing_alongside_a_stable_one_is_written_too(self, remote):
+        """A rewrite writes what a re-embed would have: the file's whole new metadata."""
+        remote.loader.extra = {path: {"fetched_at": "t1"} for path in remote.loader.pages}
+        remote.sync()
+        remote.sync()
+        remote.loader.extra["guide/p0.md"] = {"fetched_at": "t2", "title": "Zero"}
+
+        remote.sync()
+
+        [cid] = remote.store.by_source()["guide/p0.md"][:1]
+        assert remote.store.chunks[cid]["metadata"]["fetched_at"] == "t2"
+
+    def _legacy(self, remote, pending=()) -> None:
+        """Store the manifest as written before D21: one combined hash per file, no ``meta_keys``."""
+        from sqlalchemy import text
+
+        manifest = remote.row()["remote_files"]
+        manifest.pop("meta_keys", None)
+        manifest["files"] = {
+            path: {"sha256": None if path in pending else "combined", "tokens": record["tokens"]}
+            for path, record in manifest["files"].items()
+        }
+        remote.pg.execute(
+            text("UPDATE sources SET remote_files = CAST(:m AS jsonb) WHERE id = :id"),
+            {"m": json.dumps(manifest), "id": str(remote.row()["id"])},
+        )
+
+    def test_an_old_single_hash_manifest_switches_without_embedding(self, remote):
+        remote.sync()
+        remote.sync()
+        self._legacy(remote)
+        remote.store.embedded.clear()
+        rewrites = _rewrites(remote.store)
+
+        result = remote.sync()
+
+        assert result["incremental"] is True and remote.store.embedded == [] and rewrites == []
+        assert result["files_changed"] == 0 and remote.full_embeds == [4]
+        manifest = remote.row()["remote_files"]
+        assert manifest["meta_keys"] == incremental.stable_keys_tag()
+        assert all("sha256" not in r and r["text_sha"] and r["meta_sha"] for r in manifest["files"].values())
+
+    def test_an_old_manifest_still_finds_what_changed(self, remote):
+        remote.sync()
+        remote.sync()
+        self._legacy(remote, pending={"guide/p3.md"})
+        remote.store.embedded.clear()
+        remote.loader.pages["guide/p1.md"] = "rewritten page one " * 30
+        remote.loader.extra["guide/p2.md"] = {"title": "Page two"}
+
+        result = remote.sync()
+
+        # p1's text changed; p3 was pending when the old sync died, so it is redone; p2 only relabelled.
+        assert (result["files_changed"], result["files_metadata_updated"]) == (2, 1)
+        assert {t.split(" ")[0] for t in remote.store.embedded} == {"rewritten", "page"}
+
+    def test_an_old_manifest_on_a_store_that_cannot_list_embeds_as_before(self, remote):
+        remote.sync()
+        remote.sync()
+        self._legacy(remote)
+        remote.store.embedded.clear()
+        listing = remote.store._scan_chunks
+        calls = []
+
+        def _first_listing_fails():
+            calls.append(1)
+            if len(calls) == 1:
+                raise RuntimeError("statement timeout")
+            return listing()
+
+        remote.store._scan_chunks = _first_listing_fails
+
+        result = remote.sync()
+
+        assert result["files_changed"] == 4 and len(remote.store.embedded) == 4
+
+    def test_a_longer_allowlist_rewrites_only_files_whose_value_differs(self, remote, monkeypatch):
+        """A later step adds a key loaders already emit: the stored chunks already carry it, so nothing is written."""
+        remote.loader.extra = {path: {"language": "en"} for path in remote.loader.pages}
+        remote.sync()
+        remote.sync()
+        rewrites = _rewrites(remote.store)
+        remote.store.embedded.clear()
+        monkeypatch.setattr(incremental, "STABLE_METADATA_KEYS", (*incremental.STABLE_METADATA_KEYS, "language"))
+
+        result = remote.sync()
+
+        assert rewrites == [] and remote.store.embedded == []
+        assert result["files_changed"] == 0 and result.get("files_metadata_updated") is None
+        assert remote.row()["remote_files"]["meta_keys"] == incremental.stable_keys_tag()
+
+    def test_a_file_whose_chunks_do_not_pair_up_is_re_embedded(self, remote):
+        """Its text hash matched, but the store holds it in other rows (a store that splits long texts)."""
+        remote.sync()
+        remote.sync()
+        remote.store._put("a second row of page zero", {"file_path": "guide/p0.md"})
+        remote.loader.extra["guide/p0.md"] = {"title": "Zero"}
+        remote.store.embedded.clear()
+
+        result = remote.sync()
+
+        assert (result["files_changed"], result.get("files_metadata_updated")) == (1, None)
+        assert len(remote.store.embedded) == 1 and len(remote.store.by_source()["guide/p0.md"]) == 1
+
+
 @pytest.mark.unit
 class TestRemoteEdges:
 
@@ -3459,7 +3903,10 @@ class TestRemoteEdges:
         source_id = remote.row()["id"]
         key = incremental.settings_key(None, worker._REMOTE_INGEST_VERSION, worker.settings.EMBEDDINGS_NAME)
         manifest = remote.row()["remote_files"]["files"]
-        unchanged = {path: {"docs": [], "sha256": record["sha256"], "tokens": 0} for path, record in manifest.items()}
+        unchanged = {
+            path: {"docs": [], "text_sha": record["text_sha"], "meta_sha": record["meta_sha"], "tokens": 0}
+            for path, record in manifest.items()
+        }
         result = worker._sync_remote_changes(
             MagicMock(), user="dave", actor_id=None, name_job="crawl", loader="website", source_id=str(source_id),
             docs=[], content_files=unchanged, key=key, cfg=MagicMock(), tokens=0, directory_structure={},
@@ -3535,6 +3982,71 @@ class TableView(MemoryStore):
         return len(staged)
 
 
+def _upload_through_the_api(pg_conn, monkeypatch) -> None:
+    """Send the worker's uploads to the real ``/api/upload_index`` route, on the test's database."""
+    from contextlib import contextmanager
+
+    from flask import Flask
+
+    from docsgpt.api.internal import routes
+
+    @contextmanager
+    def _session():
+        yield pg_conn
+
+    app = Flask(__name__)
+    app.register_blueprint(routes.internal)
+    monkeypatch.setattr(routes, "db_session", _session)
+    monkeypatch.setattr(routes.StorageCreator, "get_storage", staticmethod(lambda: MagicMock()))
+    monkeypatch.setattr(worker.settings, "INTERNAL_KEY", "k")
+
+    def _upload(full_path, file_data):
+        form = {key: str(value) for key, value in file_data.items() if value is not None}
+        with app.test_client() as client:
+            response = client.post("/api/upload_index", headers={"X-Internal-Key": "k"}, data=form)
+        # The worker reads anything but a "skipped" answer as stored; some refusals answer 200.
+        assert response.status_code == 200 and response.json == {"status": "ok"}, (response.status_code, response.json)
+        return response.json
+
+    monkeypatch.setattr(worker, "upload_index", _upload)
+
+
+def _an_index_of_another_model(pg_conn, source_id: str, live: int) -> Dict[str, Any]:
+    """Mark a source's live index as embedded with an old model, with its totals; returns them."""
+    fields = {
+        "model": "old-model", "tokens": 7, "chunk_count": live, "byte_size": 9,
+        "directory_structure": {"old.md": {"type": "md", "size_bytes": 9, "token_count": 7}},
+    }
+    SourcesRepository(pg_conn).update(source_id, "dave", fields)
+    return fields
+
+
+def _described(row: Dict[str, Any]) -> Dict[str, Any]:
+    return {key: row[key] for key in ("model", "tokens", "chunk_count", "byte_size", "directory_structure")}
+
+
+def _promote_fails(monkeypatch) -> None:
+    def _fails(source_id, staged_id, expected, documents=None, legacy=None):
+        raise RuntimeError("deadlock")
+
+    monkeypatch.setattr(worker, "promote_staged_index", _fails)
+
+
+def _publish_fails_once(monkeypatch) -> Dict[str, int]:
+    """Fail the first write of a swapped-in index's model and totals; returns the failure count."""
+    real = worker._save_source_sync_state
+    failed = {"count": 0}
+
+    def _save(source_id, *args, fields=None, **kwargs):
+        if fields and "model" in fields and not failed["count"]:
+            failed["count"] += 1
+            raise RuntimeError("connection reset")
+        return real(source_id, *args, fields=fields, **kwargs)
+
+    monkeypatch.setattr(worker, "_save_source_sync_state", _save)
+    return failed
+
+
 @pytest.fixture
 def staged(harness, monkeypatch):
     """The connector harness on a store that stages full rebuilds (pgvector), with the live index seeded."""
@@ -3565,6 +4077,8 @@ def staged(harness, monkeypatch):
         return upload(full_path, file_data)
 
     monkeypatch.setattr(worker, "upload_index", _upload)
+    # The swap writes the catalog through its own session: keep it in the test's transaction.
+    monkeypatch.setattr("docsgpt.vectorstore.staged_rebuild.db_session", worker.db_session)
     table.view(harness.source_id).add_texts(["old chunk"], [{"source_id": harness.source_id}])
     harness.table, harness.seen = table, seen
     harness.staging = f"{harness.source_id}:staging"
@@ -3585,6 +4099,16 @@ class TestStagedFullRebuild:
         assert "old chunk" not in live and len(live) >= 5
         assert staged.table.texts(staged.staging) == []
         assert {row["metadata"]["source_id"] for row in staged.table.rows.values()} == {staged.source_id}
+
+    def test_a_swapped_in_rebuild_writes_its_catalog_rows(self, staged, pg_conn):
+        """The swap makes the rebuild's documents the source's catalog (D39)."""
+        from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
+
+        result = staged.sync()
+
+        assert result["status"] == "complete"
+        rows = SourceDocumentsRepository(pg_conn).list_for_source(staged.source_id)
+        assert {row["upstream_id"] for row in rows} == {f"id{i}" for i in range(5)}
 
     def test_a_rebuild_cut_at_the_token_limit_is_swapped_in_whole(self, staged, monkeypatch):
         each = _file_tokens(staged)
@@ -3685,7 +4209,6 @@ class TestStagedFullRebuild:
             return len(docs) + 1
 
         monkeypatch.setattr(worker, "embed_and_store_documents", _embed)
-        monkeypatch.setattr("docsgpt.vectorstore.staged_rebuild.db_session", worker.db_session)
 
         with pytest.raises(StagedIndexIncomplete):
             staged.sync()
@@ -3711,7 +4234,7 @@ class TestStagedFullRebuild:
     def test_a_fingerprint_is_stored_only_once_the_new_index_is_swapped_in(self, staged, unlisted, monkeypatch):
         seen = {}
 
-        def _fails(source_id, staged_id, expected):
+        def _fails(source_id, staged_id, expected, documents=None, legacy=None):
             seen["remote_data"] = SourcesRepository(staged.pg).get(staged.source_id, "dave")["remote_data"]
             raise RuntimeError("deadlock")
 
@@ -3735,8 +4258,61 @@ class TestStagedFullRebuild:
         assert staged.sync()["status"] == "unchanged"
         unlisted.download_to_directory.assert_not_called()
 
+    @pytest.mark.parametrize("drop", ["tokens", "user"])
+    def test_the_api_upload_fails_the_test_when_the_route_rejects_it(self, staged, monkeypatch, drop):
+        """A rejected upload changes nothing, which the failed-swap tests would read as the row kept."""
+        _upload_through_the_api(staged.pg, monkeypatch)
+        form = {"user": "dave", "name": "drive", "tokens": "1", "id": staged.source_id, "type": "connector:file"}
+        del form[drop]
+
+        with pytest.raises(AssertionError):
+            worker.upload_index("", form)
+
+    def test_a_failed_swap_leaves_the_row_describing_the_live_index(self, staged, monkeypatch):
+        _upload_through_the_api(staged.pg, monkeypatch)
+        before = _an_index_of_another_model(staged.pg, staged.source_id, live=1)
+        _promote_fails(monkeypatch)
+
+        with pytest.raises(RuntimeError, match="deadlock"):
+            staged.sync()
+
+        row = staged.row()
+        assert staged.table.texts(staged.source_id) == ["old chunk"]
+        assert _described(row) == before
+        # So a page edit still rebuilds rather than add new-model vectors beside the old ones.
+        assert not worker._can_edit_index_in_place(row)
+
+    def test_a_swapped_in_index_gets_its_model_and_totals(self, staged, monkeypatch):
+        _upload_through_the_api(staged.pg, monkeypatch)
+        _an_index_of_another_model(staged.pg, staged.source_id, live=1)
+
+        assert staged.sync()["status"] == "complete"
+
+        row = staged.row()
+        live = staged.table.texts(staged.source_id)
+        assert row["model"] == worker.settings.EMBEDDINGS_NAME and worker._can_edit_index_in_place(row)
+        assert (row["chunk_count"], row["byte_size"]) == (len(live), sum(len(t.encode()) for t in live))
+        assert row["tokens"] > 7 and "old.md" not in row["directory_structure"]
+
+    def test_a_swapped_in_index_left_unrecorded_is_rebuilt_by_the_next_sync(self, staged, monkeypatch):
+        """With the old totals on the row and a fingerprint saved, the next sync would find nothing changed."""
+        _upload_through_the_api(staged.pg, monkeypatch)
+        stale = _an_index_of_another_model(staged.pg, staged.source_id, live=1)
+        SourcesRepository(staged.pg).update(staged.source_id, "dave", {"model": worker.settings.EMBEDDINGS_NAME})
+        failed = _publish_fails_once(monkeypatch)
+
+        assert staged.sync()["status"] == "complete"
+
+        assert failed["count"] == 1
+        assert staged.row()["remote_files"] is None
+        assert staged.sync()["status"] == "complete"
+        row = staged.row()
+        live = staged.table.texts(staged.source_id)
+        assert (row["chunk_count"], row["tokens"]) != (stale["chunk_count"], stale["tokens"])
+        assert row["chunk_count"] == len(live) and "old.md" not in row["directory_structure"]
+
     def test_a_store_that_cannot_swap_rebuilds_in_place(self, staged, monkeypatch):
-        monkeypatch.setattr(worker.settings, "VECTOR_STORE", "qdrant")
+        monkeypatch.setattr(worker.settings, "VECTOR_STORE", "milvus")
 
         staged.sync()
 
@@ -3802,6 +4378,50 @@ class TestStagedRemoteRebuild:
 
         assert staged_remote.table.texts(staged_remote.source_id) == ["old page"]
         assert staged_remote.table.texts(staged_remote.staging) == []
+
+    def test_a_failed_swap_leaves_the_row_describing_the_live_index(self, staged_remote, monkeypatch):
+        _upload_through_the_api(staged_remote.pg, monkeypatch)
+        before = _an_index_of_another_model(staged_remote.pg, staged_remote.source_id, live=1)
+        _promote_fails(monkeypatch)
+
+        with pytest.raises(RuntimeError, match="deadlock"):
+            staged_remote.sync()
+
+        row = staged_remote.row()
+        assert staged_remote.table.texts(staged_remote.source_id) == ["old page"]
+        assert _described(row) == before
+        assert not worker._can_edit_index_in_place(row)
+
+    def test_a_swapped_in_index_gets_its_model_and_totals(self, staged_remote, monkeypatch):
+        _upload_through_the_api(staged_remote.pg, monkeypatch)
+        _an_index_of_another_model(staged_remote.pg, staged_remote.source_id, live=1)
+
+        staged_remote.sync()
+
+        row = staged_remote.row()
+        live = staged_remote.table.texts(staged_remote.source_id)
+        assert row["model"] == worker.settings.EMBEDDINGS_NAME and worker._can_edit_index_in_place(row)
+        assert (row["chunk_count"], row["byte_size"]) == (len(live), sum(len(t.encode()) for t in live))
+        assert row["tokens"] > 7 and set(row["directory_structure"]) == {"guide"}
+
+    def test_a_swapped_in_index_left_unrecorded_gets_no_manifest(self, staged_remote, monkeypatch):
+        """A manifest would let the next sync find nothing changed and keep the old chunk count."""
+        _upload_through_the_api(staged_remote.pg, monkeypatch)
+        _an_index_of_another_model(staged_remote.pg, staged_remote.source_id, live=1)
+        SourcesRepository(staged_remote.pg).update(
+            staged_remote.source_id, "dave", {"model": worker.settings.EMBEDDINGS_NAME},
+        )
+        failed = _publish_fails_once(monkeypatch)
+
+        staged_remote.sync()
+
+        assert failed["count"] == 1
+        assert staged_remote.row()["remote_files"] is None
+        staged_remote.sync()
+        row = staged_remote.row()
+        assert staged_remote.seen["index_ids"] == [staged_remote.staging, staged_remote.staging]
+        assert row["chunk_count"] == len(staged_remote.table.texts(staged_remote.source_id))
+        assert row["remote_files"]["kind"] == "content"
 
     def test_a_first_ingest_is_never_staged(self, staged_remote, task_self, tmp_path):
         worker.remote_worker(

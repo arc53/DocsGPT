@@ -9,8 +9,9 @@ import io
 import logging
 import math
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Union
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
+from docsgpt.parser.chunk_locators import LAYOUT_KEY
 from docsgpt.parser.file.base_parser import BaseParser, DocumentParseError
 
 logger = logging.getLogger(__name__)
@@ -197,6 +198,186 @@ def _row_to_texts(row: Any) -> List[str]:
     return [cell_to_text(v) for v in row.tolist()]
 
 
+#: One line of a table's text, and the spreadsheet row it is (None for a repeated header line).
+_Line = Tuple[str, Optional[int]]
+
+
+#: Where the default read finds the header row and the first data row of a sheet.
+_DEFAULT_ROWS: Tuple[Optional[int], Optional[int]] = (1, 2)
+
+
+def _source_rows(options: Mapping[str, Any], header_default: Any = 0) -> Tuple[Optional[int], Optional[int]]:
+    """Which rows of the sheet a read took its header and first data row from (1-based).
+
+    Args:
+        options: The ``read_excel`` / ``read_csv`` options.
+        header_default: The reader's default ``header`` (``"infer"`` for ``read_csv``).
+
+    Returns:
+        ``(header_row, first_row)``; ``header_row`` None when the read takes no
+        header row. Both None when the options hide which rows were read (rows
+        skipped by a list or a callable, a header of several rows, comment
+        lines): no row is numbered rather than one numbered wrongly.
+    """
+    skip = options.get("skiprows")
+    if skip is None:
+        skip = 0
+    elif not _is_position(skip) or skip < 0:
+        return None, None
+    if options.get("comment") is not None:
+        return None, None
+    header = options.get("header", header_default)
+    if header == "infer":
+        header = None if options.get("names") is not None else 0
+    if header is None:
+        return None, skip + 1
+    if not _is_position(header) or header < 0:
+        return None, None
+    return skip + header + 1, skip + header + 2
+
+
+def _last_line(file: Path, encoding: Optional[str]) -> Optional[int]:
+    """The number of a text file's last line that is not empty (1-based); ``None`` when it can't be read.
+
+    A line ends at a line feed, a carriage return or the two together, as ``pandas.read_csv`` reads them.
+
+    Args:
+        file: The file.
+        encoding: Its encoding (UTF-8 when ``None``).
+    """
+    last = 0
+    try:
+        with open(file, "r", encoding=encoding or "utf-8", errors="replace") as fp:
+            for number, line in enumerate(fp, 1):
+                if line.strip("\r\n"):
+                    last = number
+    except (OSError, LookupError):
+        return None
+    return last
+
+
+def _table_lines(
+    df: Any,
+    col_joiner: str,
+    header_period: int,
+    header_prefix: str,
+    rows: Tuple[Optional[int], Optional[int]] = _DEFAULT_ROWS,
+) -> List[_Line]:
+    """A DataFrame as text lines: the header line, then each data row.
+
+    ``header_period`` repeats the header: 0 only at the top, 1 after every
+    row, N > 1 before every N-th row.
+
+    Args:
+        df: The table.
+        col_joiner: Joins a row's cells.
+        header_period: How often the header line repeats.
+        header_prefix: Starts a header line.
+        rows: The sheet's rows the header and the first data row were read
+            from (:func:`_source_rows`); a None leaves those lines unnumbered.
+
+    Returns:
+        ``(line, sheet row or None)`` per line.
+    """
+    header_number, first_number = rows
+    headers = [cell_to_text(h) for h in df.columns.tolist()]
+    header_row = f"{header_prefix}{col_joiner.join(headers)}"
+    lines: List[_Line] = []
+    if header_period != 1:
+        lines.append((header_row, header_number))
+    # ``df.iterrows()`` yields the DataFrame's index *label*, which is a row
+    # number only under the default ``RangeIndex``. With ``index_col`` (a
+    # documented ``pandas_config`` option) the label is a data value, so
+    # ``label % header_period`` either raises on a string index or repeats
+    # the headers beside whichever rows carry a divisible value. Enumerate
+    # for the row's position and ignore the label.
+    for position, (_, row) in enumerate(df.iterrows()):
+        if header_period > 1 and position > 0 and position % header_period == 0:
+            lines.append((header_row, None))
+        number = None if first_number is None else first_number + position
+        lines.append((col_joiner.join(_row_to_texts(row)), number))
+        if header_period == 1 and position < len(df) - 1:
+            lines.append((header_row, None))
+    return lines
+
+
+def _joined_with_rows(
+    sheets: Sequence[Tuple[Optional[str], List[_Line]]], row_joiner: str, sheet_joiner: str = "\n\n",
+) -> Tuple[str, List[list]]:
+    """The text of one or more sheets' lines, and the row span of each line that is a row.
+
+    With more than one sheet, each sheet's lines follow a ``## <name>`` line.
+
+    Returns:
+        ``(text, [[start, end, [sheet, row]], ...])`` (``chunk_locators`` rows).
+    """
+    parts: List[str] = []
+    spans: List[list] = []
+    cursor = 0
+    named = len(sheets) > 1
+    for index, (name, lines) in enumerate(sheets):
+        if index:
+            parts.append(sheet_joiner)
+            cursor += len(sheet_joiner)
+        if named:
+            title = f"## {name}\n"
+            parts.append(title)
+            cursor += len(title)
+        for line_index, (line, row) in enumerate(lines):
+            if line_index:
+                parts.append(row_joiner)
+                cursor += len(row_joiner)
+            if row is not None and line:
+                spans.append([cursor, cursor + len(line), [name, row]])
+            parts.append(line)
+            cursor += len(line)
+    return "".join(parts), spans
+
+
+def _is_position(selector: Any) -> bool:
+    """Whether a ``sheet_name`` selector is a sheet's position rather than its name."""
+    return isinstance(selector, int) and not isinstance(selector, bool)
+
+
+def _sheet_names(file: Path, options: Mapping[str, Any]) -> List[str]:
+    """The workbook's sheet names, in order; ``[]`` when they cannot be read.
+
+    Args:
+        file: The workbook.
+        options: The ``read_excel`` options it was read with (their ``engine``).
+
+    Returns:
+        The names, so a sheet selected by position is named by its name.
+    """
+    import pandas as pd
+
+    try:
+        with pd.ExcelFile(file, engine=options.get("engine"), engine_kwargs=options.get("engine_kwargs")) as book:
+            return [str(name) for name in book.sheet_names]
+    except Exception:  # noqa: BLE001 - the rows stand without their sheet's name
+        logger.debug("Could not read the sheet names of %s", Path(file).name, exc_info=True)
+        return []
+
+
+def _hidden_sheets(file: Path) -> List[str]:
+    """The names of the workbook's hidden and very hidden sheets; ``[]`` when they cannot be read.
+
+    Args:
+        file: The workbook.
+
+    Returns:
+        The names, so a read of every sheet can leave them out, as anydoc does.
+    """
+    try:
+        from python_calamine import CalamineWorkbook, SheetVisibleEnum
+
+        book = CalamineWorkbook.from_path(str(file))
+        return [meta.name for meta in book.sheets_metadata if meta.visible != SheetVisibleEnum.Visible]
+    except Exception:  # noqa: BLE001 - every sheet is read, as before visibility was checked
+        logger.debug("Could not read which sheets of %s are hidden", Path(file).name, exc_info=True)
+        return []
+
+
 class CSVParser(BaseParser):
     """CSV parser.
 
@@ -234,9 +415,16 @@ class CSVParser(BaseParser):
             for row in csv_reader:
                 text_list.append(", ".join(row))
         if self._concat_rows:
-            return "\n".join(text_list)
+            text, spans = _joined_with_rows([(None, [(line, index + 1) for index, line in enumerate(text_list)])], "\n")
+            self._last_layout = (Path(file), {"rows": spans})
+            return text
         else:
             return text_list
+
+    def get_file_metadata(self, file: Path) -> Dict:
+        """The row layout of the file just parsed (row 1 is its first line)."""
+        last = getattr(self, "_last_layout", None)
+        return {LAYOUT_KEY: last[1]} if last is not None and last[0] == Path(file) else {}
 
 
 class PandasCSVParser(BaseParser):
@@ -310,32 +498,32 @@ class PandasCSVParser(BaseParser):
             pandas_config["sep"] = detect_file_separator(file, pandas_config.get("encoding"), dialect)
 
         df = pd.read_csv(file, **pandas_config)
-        headers = [cell_to_text(h) for h in df.columns.tolist()]
-        header_row = f"{self._header_prefix}{self._col_joiner.join(headers)}"
+        self._last_layout = None
 
         if not self._concat_rows:
             return df.apply(
                 lambda row: (self._col_joiner).join(_row_to_texts(row)), axis=1
             ).tolist()
 
-        text_list = []
-        if self._header_period != 1:
-            text_list.append(header_row)
+        rows = _source_rows(pandas_config, header_default="infer")
+        # A record's position is its line only when every record is one line and
+        # no line was skipped (pandas drops blank lines and reads a quoted record
+        # across lines). Each takes at least one line, so the file's last line is
+        # then exactly the last row's number; otherwise no row is numbered.
+        if rows[1] is not None and (
+            "lineterminator" in pandas_config
+            or _last_line(file, pandas_config.get("encoding")) != rows[1] + len(df) - 1
+        ):
+            rows = (None, None)
+        lines = _table_lines(df, self._col_joiner, self._header_period, self._header_prefix, rows)
+        text, spans = _joined_with_rows([(None, lines)], self._row_joiner)
+        self._last_layout = (Path(file), {"rows": spans})
+        return text
 
-        # ``df.iterrows()`` yields the DataFrame's index *label*, which is a row
-        # number only under the default ``RangeIndex``. With ``index_col`` (a
-        # documented ``pandas_config`` option) the label is a data value, so
-        # ``label % header_period`` either raises on a string index or repeats
-        # the headers beside whichever rows carry a divisible value. Enumerate
-        # for the row's position and ignore the label.
-        for position, (_, row) in enumerate(df.iterrows()):
-            if (self._header_period > 1 and position > 0 and position % self._header_period == 0):
-                text_list.append(header_row)
-            text_list.append(self._col_joiner.join(_row_to_texts(row)))
-            if self._header_period == 1 and position < len(df) - 1:
-                text_list.append(header_row)
-
-        return self._row_joiner.join(text_list)
+    def get_file_metadata(self, file: Path) -> Dict:
+        """The row layout of the file just parsed: each line's row in the file (none where the options hide it)."""
+        last = getattr(self, "_last_layout", None)
+        return {LAYOUT_KEY: last[1]} if last is not None and last[0] == Path(file) else {}
 
 
 class ExcelParser(BaseParser):
@@ -345,6 +533,10 @@ class ExcelParser(BaseParser):
     through calamine, the others through pandas' default engine (openpyxl).
     If special parameters are required, use the `pandas_config` dict; an
     `engine` given there is used as is.
+
+    Every sheet is read; with more than one, each sheet's rows follow a
+    ``## <sheet name>`` line. A ``sheet_name`` in ``pandas_config`` reads that
+    sheet only.
 
     Args:
         concat_rows (bool): whether to concatenate all rows into one document.
@@ -371,6 +563,9 @@ class ExcelParser(BaseParser):
             
         header_prefix (str): Prefix for header rows. Default is "HEADERS: ".
     """
+
+    #: Its output for the same bytes changed (every sheet, not the first): the parse cache reads it again.
+    parse_version = 2
 
     def __init__(
             self,
@@ -409,11 +604,12 @@ class ExcelParser(BaseParser):
         except ImportError:
             raise ValueError("pandas module is required to read Excel files.")
 
-        options = {**_KEEP_LITERAL_NA, **self._pandas_config}
+        options = {**_KEEP_LITERAL_NA, "sheet_name": None, **self._pandas_config}
         if "engine" not in options and Path(file).suffix.lower() in _CALAMINE_SUFFIXES:
             options["engine"] = "calamine"
+        self._last_layout = None
         try:
-            df = pd.read_excel(file, **options)
+            read = pd.read_excel(file, **options)
         except ImportError as exc:
             # pandas imports the reader for the file's format only now, so this
             # is that reader missing, not pandas: the same on every attempt.
@@ -421,28 +617,42 @@ class ExcelParser(BaseParser):
             raise DocumentParseError(
                 f"Failed to parse {Path(file).name}: the reader for this workbook format is not installed ({exc})"
             ) from exc
-        headers = [cell_to_text(h) for h in df.columns.tolist()]
-        header_row = f"{self._header_prefix}{self._col_joiner.join(headers)}"
+        # Every sheet (``sheet_name=None`` gives them by name); a ``sheet_name``
+        # in ``pandas_config`` that names one gives a single DataFrame, and a
+        # position (or a list holding one) is resolved to the sheet's name.
+        sheets = list(read.items()) if isinstance(read, dict) else [(options.get("sheet_name"), read)]
+        if options.get("sheet_name") is None:
+            # Every sheet a person sees: hidden and very hidden ones stay out, as
+            # anydoc leaves them out. A sheet named in ``pandas_config`` is read.
+            hidden = set(_hidden_sheets(file))
+            sheets = [(name, df) for name, df in sheets if str(name) not in hidden]
+        if any(_is_position(name) for name, _ in sheets):
+            names = _sheet_names(file, options)
+            sheets = [
+                ((names[name] if 0 <= name < len(names) else None) if _is_position(name) else name, df)
+                for name, df in sheets
+            ]
 
         if not self._concat_rows:
-            return df.apply(
-                lambda row: (self._col_joiner).join(_row_to_texts(row)), axis=1
-            ).tolist()
+            return [
+                text
+                for _, df in sheets
+                for text in df.apply(lambda row: (self._col_joiner).join(_row_to_texts(row)), axis=1).tolist()
+            ]
 
-        text_list = []
-        if self._header_period != 1:
-            text_list.append(header_row)
+        rows = _source_rows(options)
+        text, spans = _joined_with_rows(
+            [
+                (None if name is None else str(name),
+                 _table_lines(df, self._col_joiner, self._header_period, self._header_prefix, rows))
+                for name, df in sheets
+            ],
+            self._row_joiner,
+        )
+        self._last_layout = (Path(file), {"rows": spans})
+        return text
 
-        # ``df.iterrows()`` yields the DataFrame's index *label*, which is a row
-        # number only under the default ``RangeIndex``. With ``index_col`` (a
-        # documented ``pandas_config`` option) the label is a data value, so
-        # ``label % header_period`` either raises on a string index or repeats
-        # the headers beside whichever rows carry a divisible value. Enumerate
-        # for the row's position and ignore the label.
-        for position, (_, row) in enumerate(df.iterrows()):
-            if (self._header_period > 1 and position > 0 and position % self._header_period == 0):
-                text_list.append(header_row)
-            text_list.append(self._col_joiner.join(_row_to_texts(row)))
-            if self._header_period == 1 and position < len(df) - 1:
-                text_list.append(header_row)
-        return self._row_joiner.join(text_list)
+    def get_file_metadata(self, file: Path) -> Dict:
+        """The row layout of the workbook just parsed: each row's sheet and its number there (see ``_source_rows``)."""
+        last = getattr(self, "_last_layout", None)
+        return {LAYOUT_KEY: last[1]} if last is not None and last[0] == Path(file) else {}
