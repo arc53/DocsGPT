@@ -626,7 +626,9 @@ class TestNameOnACLocaleDatabase:
         return sorted(self.NAMES[ids.index(doc_id)] for doc_id in found.ids)
 
     def test_the_database_lowers_ascii_only(self, conn):
-        assert conn.execute(text("SELECT current_setting('lc_ctype'), lower('ÉCOLE')")).one() == ("C", "École")
+        # PostgreSQL 16 dropped the lc_ctype setting; the database's row keeps it.
+        ctype = text("SELECT datctype, lower('ÉCOLE') FROM pg_database WHERE datname = current_database()")
+        assert conn.execute(ctype).one() == ("C", "École")
 
     def test_a_name_typed_in_capitals_finds_the_name_written_so(self, conn):
         source_id, ids = self._source(conn)
