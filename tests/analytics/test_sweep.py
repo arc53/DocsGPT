@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 from sqlalchemy import text
 
-from docsgpt.analytics import schema, states, tasks
+from docsgpt.analytics import digest, schema, states, tasks
 from docsgpt.analytics.states import TERMINATED_RESPONSE_PLACEHOLDER
 from docsgpt.core.settings import settings
 from docsgpt.decisions import Budget
@@ -64,6 +64,7 @@ def db(pg_conn, monkeypatch):
 
     monkeypatch.setattr(tasks, "db_readonly", readonly)
     monkeypatch.setattr(tasks, "db_session", session)
+    monkeypatch.setattr(digest, "db_readonly", readonly)
     monkeypatch.setattr(settings, "DECISION_ANALYTICS_ENABLED", True)
     monkeypatch.setattr(settings, "POSTGRES_URI", settings.POSTGRES_URI or "postgresql://test")
     return pg_conn
@@ -769,14 +770,15 @@ class TestPendingAndRetention:
         tasks.sweep()
         db.execute(text("UPDATE conversation_labels SET occurred_at = now() - interval '100 days' "
                         "WHERE label = 'goal_met'"))
-        assert tasks.cleanup_conversation_labels.run() == {"deleted": 1, "ttl_days": 90}
+        report = tasks.cleanup_conversation_labels.run()
+        assert (report["deleted"], report["ttl_days"]) == (1, 90)
         assert (None, "goal_met") not in _labels(db, cid)
 
 
 @pytest.mark.unit
 class TestDigestAndBackfill:
     def test_the_digest_names_the_top_gap_topics(self, db, fake, monkeypatch):
-        agent = _agent(db, topics=TOPICS, digest=True)
+        agent = _agent(db, topics=TOPICS)  # the summary is on unless saved off
         quiet = _agent(db, enabled=True, digest=False)
         for _ in range(2):
             _two_turns(db, agent_id=str(agent["id"]))
@@ -784,12 +786,13 @@ class TestDigestAndBackfill:
         tasks.sweep()
         sent = []
         monkeypatch.setattr("docsgpt.notifications.notify.notify_user", lambda **kwargs: sent.append(kwargs))
-        assert tasks.gap_digest() == {"sent": 1}
+        assert tasks.gap_digest() == {"sent": 1, "agents": 1}
         (note,) = sent
-        assert note["user_id"] == "owner" and note["kind"] == "docs_gaps" and note["title"] == "Docs bot"
+        assert note["user_id"] == "owner" and note["kind"] == "insights_digest" and note["title"] == "Docs bot"
         assert note["url"] == f"/agents/manage/insights/{agent['id']}#docs-gaps"
+        assert note["subject"] == str(agent["id"])
         # four turns, each 0.56 docs missing, 70% of it about install
-        assert note["body"].startswith("install 1.6")
+        assert note["body"].startswith("⚠ install 1.6")
 
     def test_backfill_estimate_counts_without_labelling(self, db, fake):
         _two_turns(db)

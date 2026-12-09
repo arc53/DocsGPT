@@ -1,0 +1,543 @@
+"""Repository for topic discovery: ``discovered_questions``, ``discovered_topics`` and ``discovery_runs``.
+
+The tables need pgvector (migration 0075 leaves them out without it), so every caller checks :meth:`available`
+first. Vectors go in as pgvector's text form (``'[0.1,0.2]'``) cast to the column's own type, read from the catalog
+so an extension kept in another schema works, and come back as ``real[]``; no psycopg type registration is needed.
+The similarity maths runs in numpy (``docsgpt.analytics.discovery``). Rows hold message ids, not text: the
+questions are read from ``conversation_messages`` when they are shown or named.
+
+These tables are not in ``docsgpt/storage/db/models.py``: they exist only where pgvector does, and nothing builds
+them from the metadata.
+"""
+
+from __future__ import annotations
+
+import datetime
+from typing import Any, Dict, Iterable, List, Optional, Sequence
+
+from sqlalchemy import Connection, text
+
+from docsgpt.analytics.topics import CONTINUATIONS
+
+#: A reply this likely to continue the turn before it, or to only thank, is not a question of its own.
+NOT_A_QUESTION_P = 0.5
+#: Reactions that make a message no question of its own: the follow-ups ``topic_effective`` reads plus thanks.
+NOT_A_QUESTION_REACTIONS = (*CONTINUATIONS, "thanks or confirmation")
+#: ``answer_status`` options that count a turn as not (fully) answered.
+NOT_ANSWERED = ("partially answered", "declined, no information", "asked a clarifying question")
+#: Characters of a question read for an example or a name.
+EXAMPLE_CHARS = 300
+_WEEK_SECONDS = 7 * 24 * 3600
+
+
+def vector_literal(values: Iterable[float]) -> str:
+    """pgvector's text form of ``values``: ``[0.1,0.2]``."""
+    return "[" + ",".join(repr(float(v)) for v in values) + "]"
+
+
+class DiscoveredTopicsRepository:
+    def __init__(self, conn: Connection) -> None:
+        self._conn = conn
+        self._vector: Optional[str] = None
+
+    # ---- schema ------------------------------------------------------------------------------------------------
+
+    def available(self) -> bool:
+        """Whether migration 0075 created the tables (it does only where pgvector is)."""
+        return bool(self._conn.execute(text("SELECT to_regclass('discovered_questions') IS NOT NULL")).scalar())
+
+    def _vector_type(self) -> str:
+        """The embedding column's type as SQL, schema-qualified when the extension is off the search path."""
+        if self._vector is None:
+            self._vector = self._conn.execute(
+                text(
+                    "SELECT format_type(atttypid, atttypmod) FROM pg_attribute "
+                    "WHERE attrelid = 'discovered_questions'::regclass AND attname = 'embedding'"
+                )
+            ).scalar()
+        return self._vector
+
+    # ---- what to embed -----------------------------------------------------------------------------------------
+
+    def candidates(self, model: str, since: datetime.datetime, limit: int, chars: int) -> List[dict]:
+        """Labelled user questions of agents with analytics on, not yet embedded with ``model``, newest first.
+
+        A turn counts once the sweep labelled it (``answer_status``) and is a request (``not a request`` under
+        ``NOT_A_QUESTION_P``); a reply that mostly continues the turn before it (a follow-up, a re-ask, a
+        correction, a clarification) or only thanks is left out, as is chit-chat (``request_type``). A row embedded
+        with another model is a candidate again.
+
+        Args:
+            model: The discovery model.
+            since: The oldest message time read.
+            limit: Most rows.
+            chars: Characters of each question returned.
+
+        Returns:
+            ``message_id``, ``conversation_id``, ``agent_id``, ``prompt``, ``occurred_at``.
+        """
+        result = self._conn.execute(
+            text(
+                """
+                SELECT CAST(a.message_id AS text) AS message_id, CAST(a.conversation_id AS text) AS conversation_id,
+                       CAST(a.agent_id AS text) AS agent_id, LEFT(m.prompt, :chars) AS prompt, a.occurred_at
+                FROM conversation_labels a
+                JOIN conversation_messages m ON m.id = a.message_id
+                JOIN agents ag ON ag.id = a.agent_id
+                WHERE a.label = 'answer_status' AND a.agent_id IS NOT NULL AND a.occurred_at >= :since
+                  AND COALESCE((a.probabilities->>'not a request')::float8, 0) < :p
+                  AND COALESCE(ag.config->'analytics'->>'enabled', 'true') <> 'false'
+                  AND btrim(COALESCE(m.prompt, '')) <> ''
+                  AND NOT EXISTS (
+                      SELECT 1 FROM discovered_questions d WHERE d.message_id = a.message_id AND d.model = :model
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM conversation_labels r
+                      WHERE r.reply_message_id = a.message_id AND r.label = 'reaction'
+                        AND (SELECT COALESCE(SUM(v.value::float8), 0)
+                             FROM jsonb_each_text(r.probabilities) AS v(key, value)
+                             WHERE v.key = ANY(CAST(:reactions AS text[]))) >= :p
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM conversation_labels t
+                      WHERE t.message_id = a.message_id AND t.label = 'request_type' AND t.top = 'chit-chat'
+                        AND t.p_top >= :p
+                  )
+                ORDER BY a.occurred_at DESC, a.message_id
+                LIMIT :limit
+                """
+            ),
+            {"model": model, "since": since, "limit": int(limit), "chars": int(chars), "p": NOT_A_QUESTION_P,
+             "reactions": list(NOT_A_QUESTION_REACTIONS)},
+        )
+        return [dict(row._mapping) for row in result.fetchall()]
+
+    def add_questions(self, model: str, rows: Sequence[Dict[str, Any]]) -> int:
+        """Store embedded questions, replacing a row of another model.
+
+        Args:
+            model: The model that embedded them.
+            rows: ``message_id``, ``conversation_id``, ``agent_id``, ``occurred_at``, ``embedding`` (floats),
+                ``topic_id`` (or None) and ``similarity`` (or None).
+
+        Returns:
+            Rows written.
+        """
+        if not rows:
+            return 0
+        vector = self._vector_type()
+        self._conn.execute(
+            text(
+                f"""
+                INSERT INTO discovered_questions
+                    (message_id, conversation_id, agent_id, model, embedding, topic_id, similarity, occurred_at)
+                VALUES (CAST(:message_id AS uuid), CAST(:conversation_id AS uuid), CAST(:agent_id AS uuid), :model,
+                        CAST(:embedding AS {vector}), CAST(:topic_id AS uuid), :similarity, :occurred_at)
+                ON CONFLICT (message_id) DO UPDATE SET
+                    conversation_id = EXCLUDED.conversation_id, agent_id = EXCLUDED.agent_id,
+                    model = EXCLUDED.model, embedding = EXCLUDED.embedding, topic_id = EXCLUDED.topic_id,
+                    similarity = EXCLUDED.similarity, occurred_at = EXCLUDED.occurred_at, created_at = now()
+                """
+            ),
+            [
+                {"message_id": r["message_id"], "conversation_id": r["conversation_id"], "agent_id": r["agent_id"],
+                 "model": model, "embedding": vector_literal(r["embedding"]), "topic_id": r.get("topic_id"),
+                 "similarity": r.get("similarity"), "occurred_at": r["occurred_at"]}
+                for r in rows
+            ],
+        )
+        return len(rows)
+
+    # ---- grouping ----------------------------------------------------------------------------------------------
+
+    def agents_due(self, model: str, grouped_before: datetime.datetime) -> List[str]:
+        """Agents with questions under ``model`` never grouped with it, or last grouped before ``grouped_before``."""
+        result = self._conn.execute(
+            text(
+                """
+                SELECT CAST(q.agent_id AS text) AS agent_id
+                FROM (SELECT DISTINCT agent_id FROM discovered_questions WHERE model = :model) q
+                LEFT JOIN discovery_runs r ON r.agent_id = q.agent_id
+                WHERE r.agent_id IS NULL OR r.model <> :model OR r.grouped_at < :before
+                ORDER BY r.grouped_at NULLS FIRST, q.agent_id
+                """
+            ),
+            {"model": model, "before": grouped_before},
+        )
+        return [row.agent_id for row in result.fetchall()]
+
+    def count_conversations(self, agent_id: str, model: str, since: datetime.datetime) -> int:
+        """Distinct conversations among the agent's questions under ``model`` since ``since``."""
+        return int(self._conn.execute(
+            text(
+                "SELECT COUNT(DISTINCT conversation_id) FROM discovered_questions "
+                "WHERE agent_id = CAST(:a AS uuid) AND model = :model AND occurred_at >= :since"
+            ),
+            {"a": agent_id, "model": model, "since": since},
+        ).scalar() or 0)
+
+    def questions(self, agent_id: str, model: str, since: datetime.datetime,
+                  limit: Optional[int] = None, *, until: Optional[datetime.datetime] = None,
+                  unassigned: bool = False, offset: int = 0) -> List[dict]:
+        """The agent's embedded questions under ``model`` in ``[since, until)``, newest first.
+
+        Args:
+            unassigned: Only those in no topic.
+            offset: Rows to skip, in that order.
+
+        Returns:
+            ``message_id``, ``conversation_id``, ``embedding`` (a list of floats), ``topic_id``.
+        """
+        extra = (" AND occurred_at < :until" if until is not None else "") + (
+            " AND topic_id IS NULL" if unassigned else "")
+        result = self._conn.execute(
+            text(
+                f"""
+                SELECT CAST(message_id AS text) AS message_id, CAST(conversation_id AS text) AS conversation_id,
+                       CAST(embedding AS real[]) AS embedding, CAST(topic_id AS text) AS topic_id
+                FROM discovered_questions
+                WHERE agent_id = CAST(:a AS uuid) AND model = :model AND occurred_at >= :since{extra}
+                ORDER BY occurred_at DESC, message_id
+                LIMIT :limit OFFSET :offset
+                """
+            ),
+            {"a": agent_id, "model": model, "since": since, "until": until,
+             "limit": int(limit) if limit else None, "offset": int(offset)},
+        )
+        return [dict(row._mapping) for row in result.fetchall()]
+
+    def centroids(self, agent_ids: Iterable[str], model: str) -> Dict[str, Dict[str, List[float]]]:
+        """Each agent's topic centres under ``model``: ``{agent_id: {topic_id: centroid}}``."""
+        ids = list(dict.fromkeys(agent_ids))
+        if not ids:
+            return {}
+        result = self._conn.execute(
+            text(
+                """
+                SELECT CAST(agent_id AS text) AS agent_id, CAST(id AS text) AS id,
+                       CAST(centroid AS real[]) AS centroid
+                FROM discovered_topics
+                WHERE agent_id = ANY(CAST(:ids AS uuid[])) AND model = :model
+                ORDER BY id
+                """
+            ),
+            {"ids": ids, "model": model},
+        )
+        out: Dict[str, Dict[str, List[float]]] = {}
+        for row in result.fetchall():
+            out.setdefault(row.agent_id, {})[row.id] = list(row.centroid)
+        return out
+
+    def save_grouping(self, agent_id: str, model: str, groups: Sequence[Dict[str, Any]],
+                      now: datetime.datetime, questions: int) -> List[str]:
+        """Write one grouping: matched topics updated, new ones added, the agent's topics of another model dropped.
+
+        Args:
+            agent_id: The agent.
+            model: The model the grouping used.
+            groups: Per group ``id`` (the stored topic it kept, or None for a new one), ``centroid``, ``questions``
+                and ``conversations``.
+            now: The grouping's time (``last_seen``, and ``first_seen`` of a new topic).
+            questions: Questions the grouping read, for ``discovery_runs``.
+
+        Returns:
+            Each group's topic id, in order.
+        """
+        vector = self._vector_type()
+        self._conn.execute(
+            text("DELETE FROM discovered_topics WHERE agent_id = CAST(:a AS uuid) AND model <> :model"),
+            {"a": agent_id, "model": model},
+        )
+        ids: List[str] = []
+        for g in groups:
+            params = {"a": agent_id, "model": model, "c": vector_literal(g["centroid"]), "q": int(g["questions"]),
+                      "n": int(g["conversations"]), "now": now, "id": g.get("id")}
+            if g.get("id"):
+                self._conn.execute(
+                    text(
+                        f"""
+                        UPDATE discovered_topics SET centroid = CAST(:c AS {vector}), questions = :q,
+                               conversations = :n, last_seen = :now, updated_at = now()
+                        WHERE id = CAST(:id AS uuid) AND agent_id = CAST(:a AS uuid)
+                        """
+                    ),
+                    params,
+                )
+                ids.append(str(g["id"]))
+            else:
+                ids.append(str(self._conn.execute(
+                    text(
+                        f"""
+                        INSERT INTO discovered_topics
+                            (agent_id, model, centroid, questions, conversations, first_seen, last_seen)
+                        VALUES (CAST(:a AS uuid), :model, CAST(:c AS {vector}), :q, :n, :now, :now)
+                        RETURNING id
+                        """
+                    ),
+                    params,
+                ).scalar()))
+        self._conn.execute(
+            text(
+                """
+                INSERT INTO discovery_runs (agent_id, model, grouped_at, questions)
+                VALUES (CAST(:a AS uuid), :model, :now, :q)
+                ON CONFLICT (agent_id) DO UPDATE SET model = EXCLUDED.model, grouped_at = EXCLUDED.grouped_at,
+                    questions = EXCLUDED.questions
+                """
+            ),
+            {"a": agent_id, "model": model, "now": now, "q": int(questions)},
+        )
+        return ids
+
+    def settle_first_seen(self, agent_id: str, model: str) -> None:
+        """Date each of the agent's topics by its earliest question, when that is earlier than recorded.
+
+        A topic is first seen when its first question was asked, not when a grouping found it: on an agent
+        with weeks of traffic, the first grouping's topics are not all new.
+        """
+        self._conn.execute(
+            text(
+                """
+                UPDATE discovered_topics t SET first_seen = q.first
+                FROM (SELECT topic_id, MIN(occurred_at) AS first FROM discovered_questions
+                      WHERE agent_id = CAST(:a AS uuid) AND model = :model AND topic_id IS NOT NULL
+                      GROUP BY topic_id) q
+                WHERE t.id = q.topic_id AND q.first < t.first_seen
+                """
+            ),
+            {"a": agent_id, "model": model},
+        )
+
+    def set_topics(self, assignments: Sequence[tuple[str, Optional[str], Optional[float]]]) -> int:
+        """Put questions in topics: ``(message_id, topic_id or None, similarity or None)`` each."""
+        if not assignments:
+            return 0
+        ids, topics, sims = zip(*assignments)
+        result = self._conn.execute(
+            text(
+                """
+                UPDATE discovered_questions d SET topic_id = u.topic_id, similarity = u.similarity
+                FROM unnest(CAST(:ids AS uuid[]), CAST(:topics AS uuid[]), CAST(:sims AS real[]))
+                    AS u(message_id, topic_id, similarity)
+                WHERE d.message_id = u.message_id
+                """
+            ),
+            {"ids": list(ids), "topics": list(topics), "sims": [None if s is None else float(s) for s in sims]},
+        )
+        return int(result.rowcount or 0)
+
+    # ---- naming ------------------------------------------------------------------------------------------------
+
+    def unnamed(self, model: str, min_conversations: int, max_attempts: int) -> List[dict]:
+        """Topics waiting for a name, with their agent's owner and name, oldest agent first.
+
+        Returns:
+            ``id``, ``agent_id``, ``owner`` (the agent's ``user_id``) and ``agent_name``.
+        """
+        result = self._conn.execute(
+            text(
+                """
+                SELECT CAST(t.id AS text) AS id, CAST(t.agent_id AS text) AS agent_id, a.user_id AS owner,
+                       a.name AS agent_name
+                FROM discovered_topics t JOIN agents a ON a.id = t.agent_id
+                WHERE t.model = :model AND t.name IS NULL AND t.conversations >= :min
+                  AND t.name_attempts < :attempts
+                ORDER BY a.created_at, t.agent_id, t.questions DESC, t.id
+                """
+            ),
+            {"model": model, "min": int(min_conversations), "attempts": int(max_attempts)},
+        )
+        return [dict(row._mapping) for row in result.fetchall()]
+
+    def examples(self, topic_ids: Iterable[str], per_topic: int, chars: int = EXAMPLE_CHARS) -> Dict[str, List[str]]:
+        """The questions closest to each topic's centre, distinct, closest first: ``{topic_id: [question]}``."""
+        ids = list(dict.fromkeys(topic_ids))
+        if not ids:
+            return {}
+        result = self._conn.execute(
+            text(
+                """
+                SELECT topic_id, prompt FROM (
+                    SELECT CAST(x.topic_id AS text) AS topic_id, x.prompt,
+                           ROW_NUMBER() OVER (PARTITION BY x.topic_id ORDER BY x.similarity DESC, x.message_id) AS n
+                    FROM (
+                        SELECT DISTINCT ON (d.topic_id, lower(btrim(m.prompt)))
+                               d.topic_id, d.message_id, d.similarity, LEFT(btrim(m.prompt), :chars) AS prompt
+                        FROM discovered_questions d JOIN conversation_messages m ON m.id = d.message_id
+                        WHERE d.topic_id = ANY(CAST(:ids AS uuid[]))
+                        ORDER BY d.topic_id, lower(btrim(m.prompt)), d.similarity DESC
+                    ) x
+                ) ranked
+                WHERE n <= :per
+                ORDER BY topic_id, n
+                """
+            ),
+            {"ids": ids, "per": int(per_topic), "chars": int(chars)},
+        )
+        out: Dict[str, List[str]] = {}
+        for row in result.fetchall():
+            out.setdefault(row.topic_id, []).append(row.prompt)
+        return out
+
+    def names(self, agent_id: str, model: str) -> List[str]:
+        """The agent's discovered topic names given so far."""
+        result = self._conn.execute(
+            text("SELECT name FROM discovered_topics WHERE agent_id = CAST(:a AS uuid) AND model = :model "
+                 "AND name IS NOT NULL ORDER BY name"),
+            {"a": agent_id, "model": model},
+        )
+        return [row.name for row in result.fetchall()]
+
+    def set_name(self, topic_id: str, name: str, description: str) -> None:
+        self._conn.execute(
+            text("UPDATE discovered_topics SET name = :name, description = :d, named_at = now(), "
+                 "name_attempts = name_attempts + 1, updated_at = now() WHERE id = CAST(:id AS uuid)"),
+            {"id": topic_id, "name": name, "d": description},
+        )
+
+    def name_failed(self, topic_ids: Iterable[str]) -> None:
+        ids = list(topic_ids)
+        if ids:
+            self._conn.execute(
+                text("UPDATE discovered_topics SET name_attempts = name_attempts + 1, updated_at = now() "
+                     "WHERE id = ANY(CAST(:ids AS uuid[]))"),
+                {"ids": ids},
+            )
+
+    # ---- reads for Insights and the digest ---------------------------------------------------------------------
+
+    def topics(self, agent_id: str, model: str) -> List[dict]:
+        """The agent's discovered topics under ``model``.
+
+        Returns:
+            ``id``, ``name``, ``description``, ``questions``, ``conversations``, ``first_seen``, ``last_seen``,
+            ``promoted_topic_id``, ``promoted_at``.
+        """
+        result = self._conn.execute(
+            text(
+                """
+                SELECT CAST(id AS text) AS id, name, description, questions, conversations, first_seen, last_seen,
+                       promoted_topic_id, promoted_at
+                FROM discovered_topics WHERE agent_id = CAST(:a AS uuid) AND model = :model
+                ORDER BY questions DESC, id
+                """
+            ),
+            {"a": agent_id, "model": model},
+        )
+        return [dict(row._mapping) for row in result.fetchall()]
+
+    def grouped_at(self, agent_id: str, model: str) -> Optional[datetime.datetime]:
+        """When the agent's questions were last grouped with ``model``; None before the first grouping."""
+        return self._conn.execute(
+            text("SELECT grouped_at FROM discovery_runs WHERE agent_id = CAST(:a AS uuid) AND model = :model"),
+            {"a": agent_id, "model": model},
+        ).scalar()
+
+    def topic(self, topic_id: str) -> Optional[dict]:
+        """One topic: ``id``, ``agent_id``, ``model``, ``name``, ``description``, ``promoted_topic_id``."""
+        row = self._conn.execute(
+            text(
+                "SELECT CAST(id AS text) AS id, CAST(agent_id AS text) AS agent_id, model, name, description, "
+                "promoted_topic_id FROM discovered_topics WHERE id = CAST(:id AS uuid)"
+            ),
+            {"id": topic_id},
+        ).first()
+        return dict(row._mapping) if row else None
+
+    def weekly_counts(self, agent_id: str, model: str, now: datetime.datetime, weeks: int) -> Dict[str, Any]:
+        """Questions per topic per week, week 0 being the 7 days up to ``now``, and how far back data goes.
+
+        Returns:
+            ``{"topics": {topic_id: [week 0, week 1, ...]}, "total": [...], "unassigned": [...],
+            "oldest": datetime or None}``, each list ``weeks + 1`` long.
+        """
+        params = {"a": agent_id, "model": model, "now": now, "span": (weeks + 1) * _WEEK_SECONDS,
+                  "week": _WEEK_SECONDS}
+        result = self._conn.execute(
+            text(
+                """
+                SELECT CAST(topic_id AS text) AS topic_id,
+                       FLOOR(EXTRACT(EPOCH FROM (:now - occurred_at)) / :week)::int AS week, COUNT(*) AS n
+                FROM discovered_questions
+                WHERE agent_id = CAST(:a AS uuid) AND model = :model AND occurred_at <= :now
+                  AND occurred_at > :now - make_interval(secs => :span)
+                GROUP BY 1, 2
+                """
+            ),
+            params,
+        )
+        size = weeks + 1
+        topics: Dict[str, List[int]] = {}
+        total = [0] * size
+        unassigned = [0] * size
+        for row in result.fetchall():
+            if not 0 <= row.week < size:
+                continue
+            total[row.week] += int(row.n)
+            if row.topic_id is None:
+                unassigned[row.week] += int(row.n)
+            else:
+                topics.setdefault(row.topic_id, [0] * size)[row.week] += int(row.n)
+        oldest = self._conn.execute(
+            text("SELECT MIN(occurred_at) FROM discovered_questions WHERE agent_id = CAST(:a AS uuid) "
+                 "AND model = :model"),
+            params,
+        ).scalar()
+        return {"topics": topics, "total": total, "unassigned": unassigned, "oldest": oldest}
+
+    def not_answered(self, agent_id: str, model: str, since: datetime.datetime,
+                     schema_hash: str) -> Dict[str, Dict[str, float]]:
+        """Per topic, the expected not-answered turns among its questions since ``since``, and how many were labelled.
+
+        Returns:
+            ``{topic_id: {"expected": float, "labelled": int}}``.
+        """
+        result = self._conn.execute(
+            text(
+                """
+                SELECT CAST(d.topic_id AS text) AS topic_id, COUNT(*) AS labelled,
+                       SUM((SELECT COALESCE(SUM(v.value::float8), 0)
+                            FROM jsonb_each_text(l.probabilities) AS v(key, value)
+                            WHERE v.key = ANY(CAST(:options AS text[])))) AS expected
+                FROM discovered_questions d
+                JOIN conversation_labels l
+                    ON l.message_id = d.message_id AND l.label = 'answer_status' AND l.schema_hash = :schema_hash
+                WHERE d.agent_id = CAST(:a AS uuid) AND d.model = :model AND d.topic_id IS NOT NULL
+                  AND d.occurred_at >= :since
+                GROUP BY d.topic_id
+                """
+            ),
+            {"a": agent_id, "model": model, "since": since, "schema_hash": schema_hash,
+             "options": list(NOT_ANSWERED)},
+        )
+        return {row.topic_id: {"expected": float(row.expected or 0), "labelled": int(row.labelled)}
+                for row in result.fetchall()}
+
+    def promote(self, topic_id: str, owner_topic_id: str) -> None:
+        """Record that ``topic_id`` became the agent's own topic ``owner_topic_id``."""
+        self._conn.execute(
+            text("UPDATE discovered_topics SET promoted_topic_id = :p, promoted_at = now(), updated_at = now() "
+                 "WHERE id = CAST(:id AS uuid)"),
+            {"id": topic_id, "p": owner_topic_id},
+        )
+
+    # ---- retention ---------------------------------------------------------------------------------------------
+
+    def purge_older_than(self, days: int) -> Dict[str, int]:
+        """Delete questions older than ``days`` by message time, then topics not seen since, with none left."""
+        cutoff = {"days": int(days)}
+        questions = self._conn.execute(
+            text("DELETE FROM discovered_questions WHERE occurred_at < now() - make_interval(days => :days)"),
+            cutoff,
+        ).rowcount
+        topics = self._conn.execute(
+            text(
+                """
+                DELETE FROM discovered_topics t
+                WHERE t.last_seen < now() - make_interval(days => :days)
+                  AND NOT EXISTS (SELECT 1 FROM discovered_questions d WHERE d.topic_id = t.id)
+                """
+            ),
+            cutoff,
+        ).rowcount
+        return {"questions": int(questions or 0), "topics": int(topics or 0)}

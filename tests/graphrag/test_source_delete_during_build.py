@@ -6,8 +6,10 @@ write locks graph rows first and reaches the source row only through a key
 check. The delete takes the graph's per-source advisory lock first, so the two
 take turns instead of deadlocking.
 
-The live tests run without the pgvector extension: ``vector`` is a plain
-``float8[]`` domain, which nothing exercised here reads as a vector.
+The live tests run without needing the pgvector extension: where the database
+has no ``vector`` type (migration 0075 creates the extension when the server
+has it), ``vector`` is a plain ``float8[]`` domain, which nothing exercised here
+reads as a vector.
 """
 
 from __future__ import annotations
@@ -99,7 +101,9 @@ def linked(postgresql):
     with engine.begin() as conn:
         SourcesRepository(conn).create("Delete race", source_id=source_id, user_id=OWNER)
     with psycopg.connect(dsn) as conn:
-        conn.execute("CREATE DOMAIN vector AS float8[];")
+        conn.execute(
+            "DO $$ BEGIN IF to_regtype('vector') IS NULL THEN CREATE DOMAIN vector AS float8[]; END IF; END $$;"
+        )
         GraphStore.create_schema(_Conn(conn), dimension=8, link_sources=True)
         conn.commit()
     store = GraphStore(connection_string=dsn)

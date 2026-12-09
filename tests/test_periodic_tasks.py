@@ -35,7 +35,7 @@ print(json.dumps({
 }))
 """
 
-ANALYTICS_ONLY = {"analytics-sweep", "analytics-gap-digest"}
+ANALYTICS_ONLY = {"analytics-sweep", "analytics-gap-digest", "analytics-discover-topics"}
 # The keyword index backfill reads and writes up to 50k chunks a run, so it goes with the ingests.
 INGEST_LANE = {"index-lexical"}
 
@@ -170,6 +170,12 @@ class TestBeatSchedule:
                 {"expires": 24 * 3600},
             ),
             "analytics-gap-digest": (analytics + "analytics_gap_digest", timedelta(weeks=1), (), {"expires": 6 * 3600}),
+            "analytics-discover-topics": (
+                analytics + "analytics_discover_topics",
+                timedelta(seconds=3600),
+                (),
+                {"expires": 3600},
+            ),
         }
         assert list(schedule) == list(expected)
         for name, (task, every, args, options) in expected.items():
@@ -256,7 +262,7 @@ class TestScheduleReachesEveryProcess:
 
         assert seen["imported_app"] is False
         assert seen["imported_tasks"] is False
-        assert len(seen["names"]) == (29 if analytics else 27)
+        assert len(seen["names"]) == (30 if analytics else 27)
         assert ANALYTICS_ONLY <= set(seen["names"]) if analytics else not ANALYTICS_ONLY & set(seen["names"])
         assert {name for name, queue in seen["queues"].items() if queue != "docsgpt"} == (
             (ANALYTICS_ONLY if analytics else set()) | INGEST_LANE

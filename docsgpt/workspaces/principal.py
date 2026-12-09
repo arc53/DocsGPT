@@ -22,7 +22,7 @@ PRINCIPAL_PREFIX = "__team__"
 #: and a source whose sync paused itself included; anything else with no actor is dropped.
 ADMIN_NOTICE_KINDS = frozenset(
     {
-        "schedule_failed", "schedule_paused", "docs_gaps", "sync_failed", "source.ingest.failed", "payer_left",
+        "schedule_failed", "schedule_paused", "docs_gaps", "insights_digest", "sync_failed", "source.ingest.failed", "payer_left",
         "connection.reconnect_needed", "source_paused",
     }
 )
