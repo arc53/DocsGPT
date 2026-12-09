@@ -1,0 +1,146 @@
+"""Wiki edits, deletes and renames end with the vector store matching the page table.
+
+Runs the real wiki tool, page repository, idempotency guard (``task_dedup``)
+and re-embed worker against the ephemeral database; only the vector store is
+an in-memory fake and the chunker passes each page through whole. Every
+dispatched re-embed runs at once, in order, as a worker would run it.
+"""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+from typing import Dict, List, Optional, Tuple
+
+import pytest
+
+from docsgpt.parser.schema.base import Document
+from docsgpt.storage.db.repositories.sources import SourcesRepository
+from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+
+class _MemoryStore:
+    """The chunk calls the re-embed worker makes, over a dict."""
+
+    def __init__(self) -> None:
+        self.chunks: Dict[int, Tuple[str, dict]] = {}
+        self._next = 0
+
+    def chunk_ids_by_source_paths(self, paths: List[str]) -> List[str]:
+        wanted = set(paths)
+        return [str(cid) for cid, (_text, meta) in self.chunks.items() if meta.get("source") in wanted]
+
+    def delete_chunks(self, chunk_ids: List[str]) -> int:
+        gone = [int(cid) for cid in chunk_ids if int(cid) in self.chunks]
+        for cid in gone:
+            del self.chunks[cid]
+        return len(gone)
+
+    def add_chunks(self, texts: List[str], metadatas: Optional[List[dict]] = None) -> List[str]:
+        ids = []
+        for text, meta in zip(texts, metadatas or [{} for _ in texts]):
+            self._next += 1
+            self.chunks[self._next] = (text, dict(meta))
+            ids.append(str(self._next))
+        return ids
+
+    def indexed(self) -> set:
+        """``(page path, text)`` of every chunk; a chunk names its page by its tree path (no leading slash)."""
+        assert not any(meta["source"].startswith("/") for _text, meta in self.chunks.values())
+        return {("/" + meta["source"], text) for text, meta in self.chunks.values()}
+
+
+class _WholePageChunker:
+    def chunk(self, documents):
+        return [Document(text=doc.text, extra_info=dict(doc.extra_info or {})) for doc in documents]
+
+
+@pytest.fixture
+def wiki(pg_conn, patch_worker_db, held_lock, monkeypatch):
+    """A wiki tool on a real source whose re-embeds run synchronously into an in-memory store."""
+    from docsgpt.agents.tools.wiki import WikiTool
+    from docsgpt.api.user import tasks
+
+    @contextmanager
+    def _use_pg_conn():
+        yield pg_conn
+
+    for module in ("docsgpt.api.user.idempotency", "docsgpt.agents.tools.wiki"):
+        monkeypatch.setattr(f"{module}.db_session", _use_pg_conn)
+        monkeypatch.setattr(f"{module}.db_readonly", _use_pg_conn)
+    monkeypatch.setattr(WikiTool, "_write_denied", lambda self: None)
+
+    store = _MemoryStore()
+    monkeypatch.setattr(
+        "docsgpt.vectorstore.vector_creator.VectorCreator.create_vectorstore", lambda *a, **kw: store,
+    )
+    monkeypatch.setattr(
+        "docsgpt.worker.ChunkerCreator.create_chunker", staticmethod(lambda *a, **kw: _WholePageChunker()),
+    )
+    monkeypatch.setattr(tasks.reembed_wiki_page, "delay", lambda *a, **kw: tasks.reembed_wiki_page(*a, **kw))
+
+    source_id = str(
+        SourcesRepository(pg_conn).create("wiki", user_id="alice", type="wiki", config={"kind": "wiki"})["id"]
+    )
+    tool = WikiTool(
+        {"source_id": source_id, "source_owner_id": "alice", "decoded_token": {"sub": "alice"}, "user": "alice"}
+    )
+
+    def pages() -> set:
+        return {(row["path"], row["content"]) for row in WikiPagesRepository(pg_conn).list_for_source(source_id)}
+
+    def statuses() -> set:
+        return {row["embed_status"] for row in WikiPagesRepository(pg_conn).list_for_source(source_id)}
+
+    tool.store, tool.pages, tool.statuses = store, pages, statuses
+    return tool
+
+
+@pytest.mark.unit
+class TestTheStoreFollowsThePages:
+    def test_a_deleted_page_leaves_search(self, wiki):
+        wiki.execute_action("wiki_create", path="/a.md", content="alpha")
+        assert wiki.store.indexed() == {("/a.md", "alpha")}
+
+        assert "Deleted" in wiki.execute_action("wiki_delete", path="/a.md")
+
+        assert wiki.pages() == set()
+        assert wiki.store.indexed() == set()
+
+    def test_a_deleted_directory_leaves_search(self, wiki):
+        wiki.execute_action("wiki_create", path="/docs/a.md", content="alpha")
+        wiki.execute_action("wiki_create", path="/docs/b.md", content="beta")
+
+        wiki.execute_action("wiki_delete", path="/docs/")
+
+        assert wiki.store.indexed() == set()
+
+    def test_a_renamed_page_is_found_under_its_new_path_only(self, wiki):
+        wiki.execute_action("wiki_create", path="/old.md", content="alpha")
+
+        assert "Renamed" in wiki.execute_action("wiki_rename", old_path="/old.md", new_path="/new.md")
+
+        assert wiki.store.indexed() == {("/new.md", "alpha")} == wiki.pages()
+        assert wiki.statuses() == {"embedded"}
+
+    def test_a_page_renamed_and_renamed_back_stays_indexed(self, wiki):
+        wiki.execute_action("wiki_create", path="/a.md", content="alpha")
+        wiki.execute_action("wiki_rename", old_path="/a.md", new_path="/b.md")
+        wiki.execute_action("wiki_rename", old_path="/b.md", new_path="/a.md")
+
+        assert wiki.store.indexed() == {("/a.md", "alpha")} == wiki.pages()
+        assert wiki.statuses() == {"embedded"}
+
+    def test_an_edit_reverted_within_the_day_is_indexed_and_embedded(self, wiki):
+        wiki.execute_action("wiki_create", path="/a.md", content="first")
+        wiki.execute_action("wiki_str_replace", path="/a.md", old_str="first", new_str="second")
+        wiki.execute_action("wiki_str_replace", path="/a.md", old_str="second", new_str="first")
+
+        assert wiki.store.indexed() == {("/a.md", "first")} == wiki.pages()
+        assert wiki.statuses() == {"embedded"}
+
+    def test_a_page_deleted_and_recreated_is_indexed(self, wiki):
+        wiki.execute_action("wiki_create", path="/a.md", content="alpha")
+        wiki.execute_action("wiki_delete", path="/a.md")
+        wiki.execute_action("wiki_create", path="/a.md", content="alpha")
+
+        assert wiki.store.indexed() == {("/a.md", "alpha")} == wiki.pages()

@@ -28,6 +28,14 @@ def _patch_db(conn):
         yield
 
 
+def _yield_conn(conn):
+    @contextmanager
+    def _yield():
+        yield conn
+
+    return _yield
+
+
 def _seed_source(pg_conn, user, **kwargs):
     from docsgpt.storage.db.repositories.sources import SourcesRepository
     return SourcesRepository(pg_conn).create(
@@ -127,6 +135,22 @@ class TestCombinedJson:
         assert rows["flat"]["website"] is None
         assert rows["flat"]["files"] is None
 
+    def test_a_source_with_no_files_says_it_is_blank(self, app, pg_conn):
+        # A blank source converts to a wiki in place, which an editor of a shared one may do.
+        from docsgpt.api.user.sources.routes import CombinedJson
+
+        user = "u-list-blank"
+        _seed_source(pg_conn, user, name="filled", directory_structure={"a.md": {"type": "text/markdown"}})
+        _seed_source(pg_conn, user, name="blank", type="local")
+
+        with _patch_db(pg_conn), app.test_request_context("/api/sources"):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            response = CombinedJson().get()
+
+        rows = {row["name"]: row for row in response.json}
+        assert (rows["filled"]["blank"], rows["blank"]["blank"]) == (False, True)
+
     def test_returns_empty_list_when_user_has_no_sources(self, app, pg_conn):
         from docsgpt.api.user.sources.routes import CombinedJson
 
@@ -208,6 +232,8 @@ class TestPaginatedSources:
         by_name = {d["name"]: d for d in response.json["paginated"]}
         assert by_name["bucket"]["files"] == 2
         assert by_name["flat"]["files"] is None
+        # A blank source converts to a wiki in place, which an editor of a shared one may do.
+        assert (by_name["bucket"]["blank"], by_name["flat"]["blank"]) == (False, True)
 
     def test_search_filter(self, app, pg_conn):
         from docsgpt.api.user.sources.routes import PaginatedSources
@@ -546,6 +572,65 @@ class TestDeleteOldIndexes:
         assert response.status_code == 200
         assert discarded == [str(src["id"])]
 
+    @pytest.mark.parametrize("graph_fails", [False, True])
+    def test_deleting_a_source_deletes_its_graph(self, app, pg_conn, graph_fails):
+        from docsgpt.api.user.sources.routes import DeleteOldIndexes
+
+        user = "u-del-graph"
+        src = _seed_source(pg_conn, user, name="graph-src")
+        fake_storage = MagicMock()
+        fake_storage.is_directory.return_value = False
+        graph = MagicMock()
+        if graph_fails:
+            graph.delete_by_source.side_effect = RuntimeError("graph db down")
+
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.sources.routes.settings.VECTOR_STORE", "pgvector",
+        ), patch(
+            "docsgpt.api.user.sources.routes.settings.GRAPHRAG_ENABLED", True,
+        ), patch(
+            "docsgpt.api.user.sources.routes.StorageCreator.get_storage", return_value=fake_storage,
+        ), patch(
+            "docsgpt.api.user.sources.routes.VectorCreator.create_vectorstore", return_value=MagicMock(),
+        ), patch(
+            "docsgpt.api.user.sources.routes.discard_staged_index",
+        ), patch(
+            "docsgpt.graphrag.store.GraphStore", return_value=graph,
+        ), app.test_request_context(
+            f"/api/delete_old?source_id={src['id']}"
+        ):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            response = DeleteOldIndexes().get()
+
+        # A graph that could not be deleted is left to the orphan sweep; the source still goes.
+        assert response.status_code == 200
+        graph.delete_by_source.assert_called_once_with(str(src["id"]), keep_tombstones=False)
+
+    def test_a_source_without_graphrag_touches_no_graph(self, app, pg_conn):
+        from docsgpt.api.user.sources.routes import DeleteOldIndexes
+
+        user = "u-del-nograph"
+        src = _seed_source(pg_conn, user, name="plain-src")
+        fake_storage = MagicMock()
+        fake_storage.is_directory.return_value = False
+
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.sources.routes.settings.VECTOR_STORE", "milvus",
+        ), patch(
+            "docsgpt.api.user.sources.routes.StorageCreator.get_storage", return_value=fake_storage,
+        ), patch(
+            "docsgpt.api.user.sources.routes.VectorCreator.create_vectorstore", return_value=MagicMock(),
+        ), patch("docsgpt.graphrag.store.GraphStore") as graph_store, app.test_request_context(
+            f"/api/delete_old?source_id={src['id']}"
+        ):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            response = DeleteOldIndexes().get()
+
+        assert response.status_code == 200
+        graph_store.assert_not_called()
+
     def test_deletes_faiss_source(self, app, pg_conn):
         from docsgpt.api.user.sources.routes import DeleteOldIndexes
 
@@ -602,6 +687,92 @@ class TestDeleteOldIndexes:
             request.decoded_token = {"sub": user}
             response = DeleteOldIndexes().get()
         assert response.status_code == 200
+
+
+class TestDeleteMovesWaitingAgents:
+    """Deleting a source makes the agent moves its wiki copies wait on, before ``ON DELETE SET NULL`` empties them."""
+
+    def _delete(self, app, pg_conn, user, source_id, **patches):
+        from docsgpt.api.user.sources.routes import DeleteOldIndexes
+
+        storage = MagicMock()
+        storage.is_directory.return_value = False
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.sources.routes.settings.VECTOR_STORE", "milvus",
+        ), patch(
+            "docsgpt.api.user.sources.routes.StorageCreator.get_storage", return_value=storage,
+        ), patch(
+            "docsgpt.api.user.sources.routes.VectorCreator.create_vectorstore", return_value=MagicMock(),
+        ), app.test_request_context(f"/api/delete_old?source_id={source_id}"):
+            from flask import request
+
+            request.decoded_token = {"sub": user}
+            if patches:
+                with patch.multiple("docsgpt.worker", **patches):
+                    return DeleteOldIndexes().get()
+            return DeleteOldIndexes().get()
+
+    def _copy(self, pg_conn, owner, original_id, actor):
+        return str(_seed_source(
+            pg_conn, owner, name="orig (wiki)", type="wiki", config={"kind": "wiki"},
+            metadata={"agents_move_pending": {"from": original_id, "actor": actor}},
+        )["id"])
+
+    def _pending(self, pg_conn, copy_id, owner):
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+        from docsgpt.storage.db.source_record import SourceOperationalState
+
+        row = SourcesRepository(pg_conn).get_any(copy_id, owner)
+        return SourceOperationalState.parse(row["metadata"]).agents_move_pending
+
+    def test_the_waiting_agents_move_to_the_copy(self, app, pg_conn):
+        from docsgpt.storage.db.repositories.agents import AgentsRepository
+
+        user = "u-del-pending-move"
+        original = str(_seed_source(pg_conn, user, name="orig")["id"])
+        other = str(_seed_source(pg_conn, user, name="other")["id"])
+        copy_id = self._copy(pg_conn, user, original, user)
+        agents = AgentsRepository(pg_conn)
+        primary = agents.create(user, "primary", "published", source_id=original)
+        extra = agents.create(user, "extra", "published", source_id=other, extra_source_ids=[original])
+
+        response = self._delete(app, pg_conn, user, original)
+
+        assert response.status_code == 200
+        assert str(agents.get_any(str(primary["id"]), user)["source_id"]) == copy_id
+        assert [str(s) for s in agents.get_any(str(extra["id"]), user)["extra_source_ids"]] == [copy_id]
+        assert self._pending(pg_conn, copy_id, user) is None
+
+    def test_an_agent_the_person_who_asked_may_not_edit_stays(self, app, pg_conn):
+        # The move runs as the person who asked for it, not as whoever deletes the original.
+        from docsgpt.storage.db.repositories.agents import AgentsRepository
+
+        user = "u-del-pending-actor"
+        original = str(_seed_source(pg_conn, user, name="orig")["id"])
+        copy_id = self._copy(pg_conn, user, original, "someone-else")
+        agents = AgentsRepository(pg_conn)
+        agent = agents.create(user, "private", "published", source_id=original)
+
+        response = self._delete(app, pg_conn, user, original)
+
+        assert response.status_code == 200
+        assert agents.get_any(str(agent["id"]), user)["source_id"] is None
+        assert self._pending(pg_conn, copy_id, user) is None
+
+    def test_a_failed_move_still_deletes_the_source(self, app, pg_conn):
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-del-pending-fail"
+        original = str(_seed_source(pg_conn, user, name="orig")["id"])
+        copy_id = self._copy(pg_conn, user, original, user)
+
+        response = self._delete(
+            app, pg_conn, user, original, _move_agents_to_copy=MagicMock(side_effect=RuntimeError("db down")),
+        )
+
+        assert response.status_code == 200
+        assert SourcesRepository(pg_conn).get_any(original, user) is None
+        assert SourcesRepository(pg_conn).get_any(copy_id, user) is not None
 
 
 class TestDeleteUnderTheIndexLock:
@@ -1254,7 +1425,7 @@ class TestReingestSource:
         assert response.status_code == 400
 
 
-def _reingest(app, pg_conn, user, source_id, headers=None, mocks=None, **patches):
+def _reingest(app, pg_conn, user, source_id, headers=None, mocks=None, body=None, **patches):
     """POST /api/sources/reingest with the sync and reingest tasks stubbed; returns (response, mocks).
 
     ``mocks["sync"]`` and ``mocks["connector"]`` are called with each queued
@@ -1295,7 +1466,7 @@ def _reingest(app, pg_conn, user, source_id, headers=None, mocks=None, **patches
     ), patch(
         "docsgpt.connectors.service.owner_sync_connection", patches.get("connection", MagicMock(return_value=None)),
     ), app.test_request_context(
-        "/api/sources/reingest", method="POST", json={"source_id": source_id}, headers=headers or {},
+        "/api/sources/reingest", method="POST", json={"source_id": source_id, **(body or {})}, headers=headers or {},
     ):
         from flask import request
         request.decoded_token = {"sub": user}
@@ -1316,6 +1487,167 @@ def _connection(pg_conn, user, provider="google_drive", source=None):
             {"c": connection, "s": str(source["id"])},
         )
     return connection
+
+
+class _ManualStore:
+    """A store holding fetched chunks and chunks added by hand (D23)."""
+
+    def __init__(self, chunks):
+        self.chunks = {c["doc_id"]: c for c in chunks}
+
+    def get_chunks(self):
+        return list(self.chunks.values())
+
+    def delete_chunk(self, chunk_id):
+        return self.chunks.pop(chunk_id, None) is not None
+
+    def delete_chunks(self, chunk_ids):
+        return sum(1 for chunk_id in chunk_ids if self.delete_chunk(chunk_id))
+
+
+def _manual(cid, path="a.md"):
+    return {"doc_id": cid, "text": f"hand {cid}", "metadata": {"source": path, "chunk_origin": "manual"}}
+
+
+class TestReingestRemovesHandAddedChunks:
+    """D23: "Also remove chunks added by hand" on the re-ingest dialog; off by default."""
+
+    def _run(self, app, pg_conn, user, src, store, **kwargs):
+        with patch("docsgpt.api.user.sources.chunks.get_vector_store", return_value=store), patch(
+            "docsgpt.api.user.sources.chunks.db_session", _yield_conn(pg_conn),
+        ):
+            return _reingest(app, pg_conn, user, str(src["id"]), **kwargs)
+
+    def test_by_default_the_hand_added_chunks_stay(self, app, pg_conn):
+        user = "u-reingest-keep"
+        src = _seed_source(pg_conn, user, file_path="inputs/x")
+        store = _ManualStore([_manual("m1"), {"doc_id": "f1", "text": "fetched", "metadata": {"source": "a.md"}}])
+
+        response, mocks = self._run(app, pg_conn, user, src, store)
+
+        assert response.status_code == 200 and set(store.chunks) == {"m1", "f1"}
+        mocks["reingest"].assert_called_once()
+
+    def test_asked_to_it_removes_them_before_queueing_the_reingest(self, app, pg_conn):
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-reingest-drop"
+        src = _seed_source(pg_conn, user, file_path="inputs/x")
+        SourcesRepository(pg_conn).set_metadata_key(str(src["id"]), user, "manual_chunks", True)
+        store = _ManualStore([
+            _manual("m1"), _manual("m2", "gone.md"),
+            {"doc_id": "f1", "text": "fetched", "metadata": {"source": "a.md"}},
+        ])
+
+        response, mocks = self._run(app, pg_conn, user, src, store, body={"remove_manual": True})
+
+        assert response.status_code == 200
+        assert response.json["manual_chunks_removed"] == 2
+        assert set(store.chunks) == {"f1"}
+        mocks["reingest"].assert_called_once()
+        assert "manual_chunks" not in (SourcesRepository(pg_conn).get(str(src["id"]), user)["metadata"] or {})
+
+    def test_a_reingest_that_fails_to_queue_still_reports_the_chunks_it_removed(self, app, pg_conn):
+        """The removal the caller asked for is done before the queueing fails; the answer says so, not just failure."""
+        user = "u-reingest-drop-unqueued"
+        src = _seed_source(pg_conn, user, file_path="inputs/x")
+        store = _ManualStore([_manual("m1"), {"doc_id": "f1", "text": "fetched", "metadata": {"source": "a.md"}}])
+        mocks = {
+            "reingest": MagicMock(side_effect=RuntimeError("broker down")),
+            "sync": MagicMock(), "connector": MagicMock(), "task_ids": [],
+        }
+
+        response, _ = self._run(app, pg_conn, user, src, store, body={"remove_manual": True}, mocks=mocks)
+
+        assert response.status_code == 400 and response.json["success"] is False
+        assert response.json["manual_chunks_removed"] == 1
+        assert set(store.chunks) == {"f1"}
+
+    def test_an_index_that_cannot_be_opened_is_still_reingested_and_the_answer_says_the_chunks_stay(
+        self, app, pg_conn,
+    ):
+        """An index that can't be read is a reason to re-ingest: the removal failing doesn't stop it."""
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-reingest-drop-unopened"
+        src = _seed_source(pg_conn, user, file_path="inputs/x")
+        SourcesRepository(pg_conn).set_metadata_key(str(src["id"]), user, "manual_chunks", [{"source": "a.md"}])
+
+        with patch(
+            "docsgpt.api.user.sources.chunks.get_vector_store", side_effect=FileNotFoundError("index.faiss"),
+        ), patch("docsgpt.api.user.sources.chunks.db_session", _yield_conn(pg_conn)):
+            response, mocks = _reingest(app, pg_conn, user, str(src["id"]), body={"remove_manual": True})
+
+        assert response.status_code == 200 and response.json["success"] is True
+        mocks["reingest"].assert_called_once()
+        assert "manual_chunks_removed" not in response.json
+        assert "keeps" in response.json["manual_chunks_error"]
+        assert SourcesRepository(pg_conn).get(str(src["id"]), user)["metadata"]["manual_chunks"] == [
+            {"source": "a.md"},
+        ]
+
+    def test_a_repeat_with_the_same_key_removes_nothing_again(self, app, pg_conn):
+        """The first request's reingest holds its key: a repeat answers with its task and keeps chunks added since."""
+        from docsgpt.api.user.sources.upload import reingest_idempotency_key
+        from docsgpt.storage.db.repositories.idempotency import IdempotencyRepository
+
+        user = "u-reingest-drop-repeat"
+        src = _seed_source(pg_conn, user, file_path="inputs/x")
+        store = _ManualStore([_manual("m1"), {"doc_id": "f1", "text": "fetched", "metadata": {"source": "a.md"}}])
+        headers = {"Idempotency-Key": "drop-once"}
+        body = {"remove_manual": True}
+
+        first, mocks = self._run(app, pg_conn, user, src, store, body=body, headers=headers)
+        # What the worker writes when it takes the queued task.
+        IdempotencyRepository(pg_conn).claim_task(
+            reingest_idempotency_key(user, str(src["id"]), "drop-once"), "reingest_source_task", "first-task",
+        )
+        store.chunks["m2"] = _manual("m2")
+        repeat, _ = self._run(app, pg_conn, user, src, store, body=body, headers=headers, mocks=mocks)
+
+        assert first.json["manual_chunks_removed"] == 1
+        assert (repeat.status_code, repeat.json["task_id"]) == (200, "first-task")
+        assert "manual_chunks_removed" not in repeat.json
+        assert set(store.chunks) == {"f1", "m2"}
+        mocks["reingest"].assert_called_once()
+
+    def test_a_repeat_of_a_reingest_that_failed_runs_again(self, app, pg_conn):
+        from docsgpt.api.user.sources.upload import reingest_idempotency_key
+        from docsgpt.storage.db.repositories.idempotency import IdempotencyRepository
+
+        user = "u-reingest-drop-retry"
+        src = _seed_source(pg_conn, user, file_path="inputs/x")
+        store = _ManualStore([_manual("m1")])
+        key = reingest_idempotency_key(user, str(src["id"]), "drop-retry")
+        dedup = IdempotencyRepository(pg_conn)
+        dedup.claim_task(key, "reingest_source_task", "failed-task")
+        dedup.finalize_task(key, result_json=None, status="failed")
+
+        response, mocks = self._run(
+            app, pg_conn, user, src, store, body={"remove_manual": True}, headers={"Idempotency-Key": "drop-retry"},
+        )
+
+        assert (response.status_code, response.json["manual_chunks_removed"]) == (200, 1)
+        mocks["reingest"].assert_called_once()
+
+    def test_a_busy_source_is_refused_and_nothing_queued(self, app, pg_conn):
+        from docsgpt.vectorstore.index_lock import SourceBusy
+
+        user = "u-reingest-busy"
+        src = _seed_source(pg_conn, user, file_path="inputs/x")
+        store = _ManualStore([_manual("m1")])
+
+        @contextmanager
+        def _busy(source_id, **kwargs):
+            raise SourceBusy(source_id)
+            yield
+
+        with patch("docsgpt.api.user.sources.chunks.edit_lock", _busy):
+            response, mocks = self._run(app, pg_conn, user, src, store, body={"remove_manual": True})
+
+        assert response.status_code == 409 and response.json["code"] == "source_busy"
+        assert set(store.chunks) == {"m1"}
+        mocks["reingest"].assert_not_called()
 
 
 class TestReingestARemoteSource:
@@ -1599,6 +1931,95 @@ class TestDirectoryStructure:
             response = DirectoryStructure().get()
         assert response.status_code == 404
 
+    def _get(self, app, pg_conn, user, src, store=None):
+        from docsgpt.api.user.sources.routes import DirectoryStructure
+
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.sources.routes.get_vector_store", return_value=store,
+        ), app.test_request_context(f"/api/directory_structure?id={src['id']}"):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            response = DirectoryStructure().get()
+        assert response.status_code == 200
+        return response.json
+
+    def test_a_document_failing_its_fetches_is_marked_and_stale_after_five(self, app, pg_conn):
+        """D1 (M06b): the tree marks a file whose last syncs could not fetch it, stale from the fifth."""
+        import datetime
+
+        from docsgpt.storage.db.document_identity import DocumentRecord
+        from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-dir-stale"
+        tree = {"a.md": {"type": "text/markdown"}, "b.md": {"type": "text/markdown"}, "c.md": {"type": "text/plain"}}
+        src = _seed_source(pg_conn, user, directory_structure=tree)
+        since = datetime.datetime(2026, 12, 1, tzinfo=datetime.timezone.utc)
+        SourceDocumentsRepository(pg_conn).upsert(src["id"], [
+            DocumentRecord(doc_key="ka", path="a.md"), DocumentRecord(doc_key="kb", path="b.md"),
+        ])
+        SourceDocumentsRepository(pg_conn).record_fetch_failures(src["id"], {
+            "a.md": (5, "read timed out", since), "b.md": (2, "reset", since),
+        })
+        # A legacy file with no row: its count is read from the source's own record.
+        SourcesRepository(pg_conn).set_metadata_key(str(src["id"]), user, "fetch_failures", {
+            "c.md": {"failures": 6, "error": "gone dark", "since": since.isoformat()},
+        })
+
+        data = self._get(app, pg_conn, user, src)
+
+        failing = data["fetch_failures"]
+        assert set(failing) == {"a.md", "b.md", "c.md"}
+        assert (failing["a.md"]["failures"], failing["a.md"]["error"], failing["a.md"]["stale"]) == (
+            5, "read timed out", True,
+        )
+        assert failing["b.md"]["stale"] is False and failing["c.md"]["stale"] is True
+        assert failing["a.md"]["since"].startswith("2026-12-01")
+        assert "manual_chunks" not in data
+
+    def test_hand_added_chunks_whose_document_is_gone_are_counted(self, app, pg_conn):
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-dir-manual"
+        src = _seed_source(pg_conn, user, directory_structure={"docs": {"a.md": {"type": "text/markdown"}}})
+        SourcesRepository(pg_conn).set_metadata_key(str(src["id"]), user, "manual_chunks", True)
+        store = _ManualStore([
+            _manual("m1", "docs/a.md"), _manual("m2", "gone.md"), _manual("m3", "src"),
+            {"doc_id": "f1", "text": "x", "metadata": {"source": "gone.md"}},
+        ])
+
+        data = self._get(app, pg_conn, user, src, store)
+
+        # m2 and m3 ("hand m2", "hand m3") have no file: three tokens each.
+        assert data["manual_chunks"] == {"total": 3, "unattached": 2, "unattached_tokens": 6}
+
+    def test_hand_added_chunks_all_tied_to_a_file_are_counted_with_none_unattached(self, app, pg_conn):
+        """The re-ingest prompt reads the total: a source whose hand-added chunks all have a file still says so."""
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-dir-manual-attached"
+        src = _seed_source(pg_conn, user, directory_structure={"a.md": {"type": "text/markdown"}})
+        SourcesRepository(pg_conn).set_metadata_key(str(src["id"]), user, "manual_chunks", True)
+        store = _ManualStore([_manual("m1", "a.md")])
+
+        data = self._get(app, pg_conn, user, src, store)
+
+        assert data["manual_chunks"] == {"total": 1, "unattached": 0, "unattached_tokens": 0}
+
+    def test_a_stored_token_count_is_used_for_the_group_total(self, app, pg_conn):
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-dir-manual-tokens"
+        src = _seed_source(pg_conn, user, directory_structure={})
+        SourcesRepository(pg_conn).set_metadata_key(str(src["id"]), user, "manual_chunks", True)
+        chunk = _manual("m1", "gone.md")
+        chunk["metadata"]["token_count"] = 41
+        store = _ManualStore([chunk])
+
+        data = self._get(app, pg_conn, user, src, store)
+
+        assert data["manual_chunks"]["unattached_tokens"] == 41
+
     def test_returns_structure(self, app, pg_conn):
         from docsgpt.api.user.sources.routes import DirectoryStructure
 
@@ -1694,6 +2115,26 @@ class TestSourceConfigResource:
             response = SourceConfigResource().patch(str(src["id"]))
         assert response.status_code == 400
 
+    def test_an_unknown_retriever_is_refused(self, app, pg_conn):
+        from docsgpt.api.user.sources.routes import SourceConfigResource
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-cfg-unknown"
+        src = _seed_source(pg_conn, user, name="cfg-unknown", type="file")
+
+        with _patch_db(pg_conn), app.test_request_context(
+            f"/api/sources/{src['id']}/config",
+            method="PATCH",
+            json={"retrieval": {"retriever": "bogus"}},
+        ):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            response = SourceConfigResource().patch(str(src["id"]))
+        assert response.status_code == 400
+        assert response.json["message"] == "Unknown retriever 'bogus'."
+        got = SourcesRepository(pg_conn).get_any(str(src["id"]), user)
+        assert (got.get("config") or {}).get("retrieval", {}).get("retriever", "classic") == "classic"
+
     def test_owner_updates_retrieval_no_reingest(self, app, pg_conn):
         from docsgpt.api.user.sources.routes import SourceConfigResource
         from docsgpt.storage.db.repositories.sources import SourcesRepository
@@ -1752,7 +2193,8 @@ class TestSourceConfigResource:
             response = SourceConfigResource().patch(str(src["id"]))
         assert response.status_code == 200 and response.json["requires_reingest"] is False
         got = SourcesRepository(pg_conn).get_any(str(src["id"]), user)["config"]
-        assert got["chunking"]["max_tokens"] == 800 and got["graph"]["gleanings"] == 1
+        # The retired ``gleanings`` key goes; the rest of the saved config stays.
+        assert got["chunking"]["max_tokens"] == 800 and "gleanings" not in got["graph"]
         assert got["retrieval"]["reranker"] == reranker
 
     def _patch(self, app, pg_conn, src, user, body):
@@ -1872,6 +2314,75 @@ class TestSourceConfigResource:
         from docsgpt.storage.db.repositories.sources import SourcesRepository
         row = SourcesRepository(pg_conn).get_any(str(src["id"]), user)
         assert row["metadata"]["rechunk_pending"] is True
+
+    def _patch_config(self, app, pg_conn, user, src, body, store=None):
+        from docsgpt.api.user.sources.routes import SourceConfigResource
+
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.sources.routes.get_vector_store", return_value=store,
+        ), app.test_request_context(f"/api/sources/{src['id']}/config", method="PATCH", json=body):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            return SourceConfigResource().patch(str(src["id"]))
+
+    def test_a_reingest_prompt_carries_the_hand_added_chunk_counts(self, app, pg_conn):
+        """D23: the prompt offers "Also remove N chunks added by hand" only for a source that holds some."""
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-cfg-manual"
+        src = _seed_source(
+            pg_conn, user, name="cfg-manual", type="file", file_path="inputs/u-cfg-manual/x",
+            directory_structure={"a.md": {"type": "text/markdown"}},
+        )
+        # Counted from the source's mark, which lists them; the save never reads the index.
+        SourcesRepository(pg_conn).set_metadata_key(
+            str(src["id"]), user, "manual_chunks", [{"source": "a.md"}, {"source": "gone.md"}],
+        )
+
+        response = self._patch_config(app, pg_conn, user, src, {"chunking": {"max_tokens": 800}}, store=None)
+
+        assert response.status_code == 200
+        assert response.json["requires_reingest"] is True
+        assert response.json["manual_chunks"] == {"total": 2, "unattached": 1}
+
+    def test_a_reingest_prompt_for_a_source_without_hand_added_chunks_counts_none(self, app, pg_conn):
+        user = "u-cfg-no-manual"
+        src = _seed_source(pg_conn, user, name="cfg-no-manual", type="file", file_path="inputs/u-cfg-no-manual/x")
+
+        # The store is never listed: the source's mark says it holds none.
+        response = self._patch_config(app, pg_conn, user, src, {"chunking": {"max_tokens": 800}}, store=None)
+
+        assert response.json["manual_chunks"] == {"total": 0, "unattached": 0}
+
+    def test_a_save_that_needs_no_reingest_carries_no_counts(self, app, pg_conn):
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-cfg-manual-live"
+        src = _seed_source(pg_conn, user, name="cfg-manual-live", type="file", file_path="inputs/u-cfg-manual-live/x")
+        SourcesRepository(pg_conn).set_metadata_key(str(src["id"]), user, "manual_chunks", True)
+        store = _ManualStore([_manual("m1")])
+
+        response = self._patch_config(app, pg_conn, user, src, {"retrieval": {"chunks": 4}}, store)
+
+        assert response.json["requires_reingest"] is False
+        assert "manual_chunks" not in response.json
+
+    def test_hand_added_chunks_that_cannot_be_listed_leave_the_counts_out(self, app, pg_conn):
+        """Unknown is not none: the prompt then offers the checkbox without a count."""
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        class _Broken:
+            def get_chunks(self):
+                raise RuntimeError("store down")
+
+        user = "u-cfg-manual-broken"
+        src = _seed_source(pg_conn, user, name="cfg-manual-broken", type="file", file_path="inputs/u-cfg-mb/x")
+        SourcesRepository(pg_conn).set_metadata_key(str(src["id"]), user, "manual_chunks", True)
+
+        response = self._patch_config(app, pg_conn, user, src, {"chunking": {"max_tokens": 800}}, _Broken())
+
+        assert response.status_code == 200
+        assert "manual_chunks" not in response.json
 
     def test_chunking_change_on_a_source_without_files_sets_no_flag(self, app, pg_conn):
         # Its reingest is a sync, which re-chunks everything anyway.

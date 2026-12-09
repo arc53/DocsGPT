@@ -13,6 +13,7 @@ export default {
     'cli',
     '---Configure---',
     'DocsGPT-Settings',
+    'Vector-Stores',
     'Settings-Reference',
     '---Secure & administer---',
     'Security',

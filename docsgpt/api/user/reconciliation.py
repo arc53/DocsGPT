@@ -264,7 +264,8 @@ def _run_sweeps(engine: Engine, summary: Dict[str, Any], events: list[tuple]) ->
                 if not dedup.reset_for_resume(key, task_id) and dedup.get_task(key) is not None:
                     # A worker took the lease since the check above: it runs.
                     continue
-                repo.mark_ingest_resumed(source_id, restart=settings.VECTOR_STORE == "faiss")
+                # A build of index files can't continue: its partial files died with the task.
+                repo.mark_ingest_resumed(source_id, restart=_builds_index_files())
                 resumes.append((dispatch, task_id, source_id))
                 summary["ingests_resumed"] += 1
                 logger.warning(
@@ -497,6 +498,13 @@ def _run_sweeps(engine: Engine, summary: Dict[str, Any], events: list[tuple]) ->
 
 
 _INGEST_STALLED = "Indexing stopped after a stall."
+
+
+def _builds_index_files() -> bool:
+    """Whether the configured store builds a source's index as local files (FAISS), so a build can't resume."""
+    from docsgpt.vectorstore.vector_creator import VectorCreator
+
+    return VectorCreator.store_class(settings.VECTOR_STORE).builds_index_files()
 
 
 def _ingest_resume_refusal(

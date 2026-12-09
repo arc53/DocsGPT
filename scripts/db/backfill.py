@@ -26,10 +26,10 @@ uses: run it with the ``DOCSGPT_HOME`` / storage settings of the install
 being migrated.
 
 This script imports ``pymongo`` directly. ``pymongo`` is not part of the
-base ``docsgpt/requirements.txt`` post-migration — install it
-directly before running::
+base ``docsgpt/requirements.txt`` post-migration; it is the ``mongodb``
+extra. Install it before running::
 
-    pip install 'pymongo>=4.6'
+    pip install -r docsgpt/requirements-mongodb.txt   # or: uv sync --extra mongodb
 
 Usage::
 
@@ -66,6 +66,7 @@ from docsgpt.core.settings import settings  # noqa: E402
 from docsgpt.storage.db.bootstrap import ensure_database_ready  # noqa: E402
 from docsgpt.storage.db.engine import get_engine  # noqa: E402
 from docsgpt.storage.db.repositories.agents import STORED_PROMPT_PRESETS  # noqa: E402
+from docsgpt.storage.db.source_record import coerce_count  # noqa: E402
 
 
 # The backfill tool is the one remaining consumer of MongoDB in this repo.
@@ -743,17 +744,17 @@ def _backfill_sources(
         """
         INSERT INTO sources (
             user_id, name, type, metadata,
-            retriever, sync_frequency, tokens, file_path,
+            sync_frequency, tokens, file_path,
             remote_data, directory_structure, file_name_map,
-            language, model, date, created_at, updated_at, legacy_mongo_id
+            model, date, created_at, updated_at, legacy_mongo_id
         )
         VALUES (
             :user_id, :name, :type, CAST(:metadata AS jsonb),
-            :retriever, :sync_frequency, :tokens, :file_path,
+            :sync_frequency, :tokens, :file_path,
             CAST(:remote_data AS jsonb),
             CAST(:directory_structure AS jsonb),
             CAST(:file_name_map AS jsonb),
-            :language, :model,
+            :model,
             COALESCE(:date, now()),
             COALESCE(:created_at, now()),
             COALESCE(:updated_at, now()),
@@ -764,14 +765,12 @@ def _backfill_sources(
             name = EXCLUDED.name,
             type = EXCLUDED.type,
             metadata = EXCLUDED.metadata,
-            retriever = EXCLUDED.retriever,
             sync_frequency = EXCLUDED.sync_frequency,
             tokens = EXCLUDED.tokens,
             file_path = EXCLUDED.file_path,
             remote_data = EXCLUDED.remote_data,
             directory_structure = EXCLUDED.directory_structure,
             file_name_map = EXCLUDED.file_name_map,
-            language = EXCLUDED.language,
             model = EXCLUDED.model,
             date = EXCLUDED.date,
             updated_at = EXCLUDED.updated_at
@@ -824,15 +823,14 @@ def _backfill_sources(
                 else:
                     existing_legacy = extras
                 clean_meta["legacy_fields"] = existing_legacy
-            tokens_val = doc.get("tokens")
-            if tokens_val is not None and not isinstance(tokens_val, str):
-                tokens_val = str(tokens_val)
+            # ``language`` held the job name and ``retriever`` copied the
+            # config's: neither is carried over (migration 0072).
+            tokens_val = coerce_count(doc.get("tokens"))
             batch.append({
                 "user_id": _normalize_system_user(doc.get("user")),
                 "name": doc.get("name", ""),
                 "type": doc.get("type"),
                 "metadata": json.dumps(clean_meta, default=str),
-                "retriever": doc.get("retriever"),
                 "sync_frequency": doc.get("sync_frequency"),
                 "tokens": tokens_val,
                 "file_path": doc.get("file_path"),
@@ -841,7 +839,6 @@ def _backfill_sources(
                     doc.get("directory_structure")
                 ),
                 "file_name_map": _normalize_mongo_jsonb(doc.get("file_name_map")),
-                "language": doc.get("language"),
                 "model": doc.get("model"),
                 "date": doc.get("date"),
                 "created_at": doc.get("date") or doc.get("created_at"),
@@ -2662,10 +2659,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     try:
         from pymongo import MongoClient
     except ImportError:
-        logger.error(
-            "pymongo is not installed. Install it to run the "
-            "backfill: pip install 'pymongo>=4.6'"
-        )
+        from docsgpt.core.optional_deps import missing_message
+
+        logger.error(missing_message("pymongo", "the backfill reads the legacy MongoDB"))
         return 1
 
     mongo = MongoClient(settings.MONGO_URI)

@@ -152,9 +152,10 @@ class TestSourceFromAttachments:
         base_path = kwargs["kwargs"]["file_path"]
         # The worker copies the originals, not the request.
         assert sorted(storage.files) == sorted([a_path, b_path])
+        # Each copy names the attachment it comes from: the document's lineage (M04).
         assert kwargs["kwargs"]["copy_files"] == [
-            {"from": a_path, "to": f"{base_path}/report.pdf"},
-            {"from": b_path, "to": f"{base_path}/data.csv"},
+            {"from": a_path, "to": f"{base_path}/report.pdf", "attachment_id": str(a["id"])},
+            {"from": b_path, "to": f"{base_path}/data.csv", "attachment_id": str(b["id"])},
         ]
         assert kwargs["kwargs"]["file_name_map"] == {
             "report.pdf": "report.pdf",
@@ -240,9 +241,33 @@ class TestSourceFromAttachments:
         copies = apply_async.call_args.kwargs["kwargs"]["copy_files"]
         # Same member name twice: both kept, the second renamed.
         assert copies == [
-            {"from": m1_path, "to": f"{base_path}/a.txt"},
-            {"from": m2_path, "to": f"{base_path}/a-2.txt"},
+            {"from": m1_path, "to": f"{base_path}/a.txt", "attachment_id": str(m1["id"])},
+            {"from": m2_path, "to": f"{base_path}/a-2.txt", "attachment_id": str(m2["id"])},
         ]
+
+    def test_each_copy_names_the_conversation_its_attachment_was_sent_in(self, app, pg_conn):
+        from sqlalchemy import text
+
+        a, a_path, a_bytes = _attachment(pg_conn, "alice", "report.pdf")
+        pg_conn.execute(text("UPDATE attachments SET mime_type = 'application/pdf' WHERE id = :id"), {"id": a["id"]})
+        conversation = str(pg_conn.execute(
+            text("INSERT INTO conversations (user_id, name) VALUES ('alice', 'chat') RETURNING id"),
+        ).scalar())
+        pg_conn.execute(
+            text("INSERT INTO conversation_messages (conversation_id, user_id, position, attachments) "
+                 "VALUES (CAST(:c AS uuid), 'alice', 0, ARRAY[CAST(:a AS uuid)])"),
+            {"c": conversation, "a": str(a["id"])},
+        )
+        storage = FakeStorage({a_path: a_bytes})
+
+        with _patched(pg_conn, storage) as apply_async:
+            response = _post(app, {"attachment_ids": [str(a["id"])]}, "alice")
+
+        assert response.status_code == 200, response.json
+        (copy,) = apply_async.call_args.kwargs["kwargs"]["copy_files"]
+        assert (copy["attachment_id"], copy["conversation_id"], copy["media_type"]) == (
+            str(a["id"]), conversation, "application/pdf",
+        )
 
     def test_records_the_source_on_each_attachment(self, app, pg_conn):
         a, a_path, a_bytes = _attachment(pg_conn, "alice", "report.pdf", metadata={"pages": 3})

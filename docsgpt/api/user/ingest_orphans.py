@@ -28,9 +28,9 @@ PURGE_BATCH_SIZE = 1000
 def _purge_vectors(source_id: str) -> int:
     """Delete a source's vectors through the store; return how many, when the store says.
 
-    FAISS writes an index to storage only with the source itself, so an
-    orphan has none there. A store that stages full rebuilds also loses what
-    one left under the source's staging id.
+    A store that builds index files (FAISS) stores them only with the
+    source itself, so an orphan has none. A store that stages full rebuilds
+    also loses what one left under the source's staging id.
 
     Args:
         source_id: The orphaned source id.
@@ -38,10 +38,11 @@ def _purge_vectors(source_id: str) -> int:
     Returns:
         Vectors deleted (``0`` when unknown or none).
     """
-    if settings.VECTOR_STORE == "faiss":
-        return 0
     from docsgpt.vectorstore.staged_rebuild import staged_index_id
     from docsgpt.vectorstore.vector_creator import VectorCreator
+
+    if VectorCreator.store_class(settings.VECTOR_STORE).builds_index_files():
+        return 0
 
     deleted = 0
     for index_id in filter(None, (source_id, staged_index_id(source_id))):
@@ -141,11 +142,11 @@ def _report_row(source_id: str, vectors: Optional[int], progress: Optional[dict]
 def orphan_report(conn: Connection) -> List[Dict[str, Any]]:
     """Sources with vectors but no ``sources`` row, and whether the sweep will delete them.
 
-    On pgvector, every source id in the vectors table that no source owns,
-    with its chunk count: those without a progress row are never swept and
-    need deleting by hand. A staged rebuild (``<source id>:staging``) counts
-    as its source's. On other stores, counting is not cheap, so only
-    the progress rows without a source are listed, with no count.
+    On a store that counts its chunks by source cheaply (pgvector, Qdrant), every
+    source id in the store that no source owns, with its chunk count: those
+    without a progress row are never swept and need deleting by hand. A
+    staged rebuild (``<source id>:staging``) counts as its source's. On other
+    stores, only the progress rows without a source are listed, with no count.
 
     Args:
         conn: A connection to the application database.
@@ -155,13 +156,12 @@ def orphan_report(conn: Connection) -> List[Dict[str, Any]]:
     """
     ttl = int(settings.INGEST_ORPHAN_TTL_HOURS)
     repo = IngestChunkProgressRepository(conn)
-    if settings.VECTOR_STORE != "pgvector":
-        return [_report_row(str(row["source_id"]), None, row) for row in repo.without_source(ttl)]
-
-    from docsgpt.vectorstore import pgvector
     from docsgpt.vectorstore.staged_rebuild import owner_of
+    from docsgpt.vectorstore.vector_creator import VectorCreator
 
-    counts = pgvector.chunk_counts_by_source()
+    counts = VectorCreator.store_class(settings.VECTOR_STORE).chunk_counts_by_source()
+    if counts is None:
+        return [_report_row(str(row["source_id"]), None, row) for row in repo.without_source(ttl)]
     # A staged rebuild's vectors belong to the source it rebuilds, and are swept with it.
     owners = {index_id: owner_of(index_id) for index_id in counts}
     known = _known_source_ids(conn, sorted(set(owners.values())))

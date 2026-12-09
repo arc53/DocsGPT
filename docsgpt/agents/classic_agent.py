@@ -15,7 +15,8 @@ class ClassicAgent(BaseAgent):
 
     Pre-fetches ``prefetch`` sources into the prompt and, when a
     ``retriever_config`` is supplied, also exposes ``agentic_tool`` sources
-    via the internal_search tool. With no ``retriever_config`` (every source
+    via the internal_search tool. A ``prefetch_and_tool`` source is both
+    pre-fetched and searchable. With no ``retriever_config`` (every source
     at the default ``prefetch`` exposure) no search tool is added and behavior
     is identical to plain pre-fetch.
     """

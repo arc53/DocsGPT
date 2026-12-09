@@ -85,7 +85,7 @@ describe('sourceDetailLine', () => {
   // The same day, minutes apart and the same size: only the time tells
   // them apart.
   it('an upload: its date with the time, and its tokens', () => {
-    const line = sourceDetailLine(t, doc({ tokens: '13080' }));
+    const line = sourceDetailLine(t, doc({ tokens: 13080 }));
     expect(line).toBe('23/10/2026, 13:36 · 13.08k tokens');
   });
 
@@ -96,14 +96,18 @@ describe('sourceDetailLine', () => {
         doc({
           type: 'connector:confluence',
           syncFrequency: 'weekly',
-          tokens: '2470000',
+          tokens: 2470000,
         }),
       ),
     ).toBe('Weekly · 2.47m tokens');
   });
 
   it('leaves out what it does not know', () => {
-    expect(sourceDetailLine(t, doc({ date: '', tokens: '' }))).toBe('');
+    expect(sourceDetailLine(t, doc({ date: '', tokens: null }))).toBe('');
+  });
+
+  it('shows a counted zero, unlike an unknown count', () => {
+    expect(sourceDetailLine(t, doc({ date: '', tokens: 0 }))).toBe('0 tokens');
   });
 });
 
@@ -124,7 +128,7 @@ describe('sourceCardLine', () => {
     const line = sourceCardLine(t, {
       ...base,
       date: '2026-10-23 13:36',
-      tokens: '224',
+      tokens: 224,
     });
     expect(line).toBe('23/10/2026, 13:36');
   });

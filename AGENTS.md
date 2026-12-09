@@ -17,9 +17,9 @@ For feature work, do **not** assume the environment needs to be recreated.
 > MongoDB is **not** required for the default install. It is only needed if
 > the user opts into the Mongo vector-store backend (`VECTOR_STORE=mongodb`)
 > or is running the one-shot `scripts/db/backfill.py` to migrate existing
-> user data from the legacy Mongo-based install. `pymongo` is not a
-> dependency or an extra: install it separately with
-> `uv pip install 'pymongo>=4.6'` (a later `uv sync` removes it again).
+> user data from the legacy Mongo-based install. `pymongo` is the `mongodb`
+> extra: `uv sync --extra mongodb` (pip: `pip install -r docsgpt/requirements-mongodb.txt`).
+> The Elasticsearch store's client is the `elasticsearch` extra the same way.
 > The vector store needs Atlas `$vectorSearch`, not a plain `mongo` container.
 
 ## Normal local development commands
@@ -34,7 +34,7 @@ source .venv/bin/activate  # macOS/Linux
 # pip instead: pip install -r tests/requirements.txt && pip install -e .   (core + docling + test tools)
 # Optional extras (not installed by default); name every extra you want, `uv sync` removes the others:
 # uv sync --extra docling   # docling parser engine (OCR backend, structured output)
-# uv sync --extra milvus    # VECTOR_STORE=milvus
+# uv sync --extra milvus    # VECTOR_STORE=milvus (also: --extra elasticsearch, --extra mongodb)
 # pip: pip install -r docsgpt/requirements-docling.txt (or requirements-milvus.txt); each file = core + the extra.
 # `uv pip install -r docsgpt/requirements-docling.txt` needs UV_INDEX_STRATEGY=unsafe-best-match
 # (the file adds the PyTorch CPU index; prefer `uv sync --extra docling`).

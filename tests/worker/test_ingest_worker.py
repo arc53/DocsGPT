@@ -155,8 +155,9 @@ class TestIngestWorker:
         payload = captured[0]
         assert payload["user"] == "eve"
         assert payload["name"] == "job1"
-        assert payload["retriever"] == "classic"
         assert payload["type"] == "local"
+        # The index's totals: one chunk of "hello body".
+        assert (payload["chunk_count"], payload["byte_size"]) == (1, len("hello body"))
         # A fresh source UUID is minted for the backend /upload_index route.
         assert payload["id"]
 
@@ -355,7 +356,6 @@ class TestIngestWorkerDeterministicSourceId:
                     source_id=file_data["id"],
                     user_id=file_data["user"],
                     type=file_data["type"],
-                    retriever=file_data["retriever"],
                     tokens=file_data["tokens"],
                 )
 

@@ -1,6 +1,6 @@
 import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { MemoryRouter, useLocation } from 'react-router-dom';
+import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 
 const {
   dispatch,
@@ -15,7 +15,10 @@ const {
   viewProps,
   changeModals,
   folderState,
+  mounts,
 } = vi.hoisted(() => ({
+  // Counts view mounts: each view instance carries its number.
+  mounts: { count: 0 },
   // The workspace's folder tree (`folders.tree`); undefined is unloaded.
   folderState: {
     items: undefined as unknown[] | undefined,
@@ -33,6 +36,7 @@ const {
       modalState: string;
       onSaved: (patch: Record<string, unknown>) => void;
       syncing?: boolean;
+      document?: { id?: string } | null;
     },
   },
   // The last props each view was given.
@@ -71,9 +75,11 @@ const {
         headerMenu,
       } = props;
       viewProps[testId] = props;
+      const [mount] = useState(() => ++mounts.count);
       return (
         <div
           data-testid={testId}
+          data-mount={mount}
           data-can-edit={String(canEdit)}
           data-linked={
             linkedChunk ? `${linkedChunk.id}|${linkedChunk.search}` : ''
@@ -435,6 +441,7 @@ describe('Sources access', () => {
     expect(dialog!.textContent).toContain('settings.sources.errors.forbidden');
   });
 
+  const DETAILS = 'settings.sources.details.action';
   const VIEW = 'settings.sources.view';
   const TEST = 'settings.sources.testRetrieval.action';
   const CONVERT = 'settings.sources.wiki.convert.action';
@@ -442,7 +449,7 @@ describe('Sources access', () => {
   const DELETE = 'settings.sources.delete';
   const EDIT_CONFIG = 'settings.sources.editConfig';
   const VIEW_CONFIG = 'settings.sources.viewConfig';
-  const FULL = [VIEW, EDIT_CONFIG, TEST, CONVERT, SHARE, DELETE];
+  const FULL = [DETAILS, VIEW, EDIT_CONFIG, TEST, CONVERT, SHARE, DELETE];
 
   // `eye`: whether the config item carries the Eye icon, as every View
   // label does.
@@ -453,15 +460,31 @@ describe('Sources access', () => {
       FULL,
       false,
     ],
+    // Converting copies the source into a new one of the owner's, which an
+    // editor of a shared source could not open: no Convert for them.
     [
-      'editor: edits but cannot share or delete',
+      'editor: edits but cannot share, delete or convert',
       {
         access: 'editor',
         ownership: 'team',
         team_access: 'editor',
         allowed_actions: EDITOR,
       },
-      [VIEW, EDIT_CONFIG, TEST, CONVERT],
+      [DETAILS, VIEW, EDIT_CONFIG, TEST],
+      false,
+    ],
+    // A blank source is turned into a wiki in place, not copied, which its
+    // editors may do.
+    [
+      'editor of a blank source: converts it in place',
+      {
+        access: 'editor',
+        ownership: 'team',
+        team_access: 'editor',
+        allowed_actions: EDITOR,
+        blank: true,
+      },
+      [DETAILS, VIEW, EDIT_CONFIG, TEST, CONVERT],
       false,
     ],
     [
@@ -471,7 +494,18 @@ describe('Sources access', () => {
         ownership: 'team',
         allowed_actions: [...EDITOR, 'share', 'delete'],
       },
-      FULL,
+      [DETAILS, VIEW, EDIT_CONFIG, TEST, SHARE, DELETE],
+      false,
+    ],
+    [
+      "a team's editor converts the team's source",
+      {
+        access: 'editor',
+        origin: 'team',
+        workspace: { kind: 'team', team_id: 't-1' },
+        allowed_actions: EDITOR,
+      },
+      [DETAILS, VIEW, EDIT_CONFIG, TEST, CONVERT, SHARE],
       false,
     ],
     [
@@ -482,20 +516,29 @@ describe('Sources access', () => {
         team_access: 'viewer',
         allowed_actions: VIEWER,
       },
-      [VIEW, VIEW_CONFIG, TEST],
+      [DETAILS, VIEW, VIEW_CONFIG, TEST],
       true,
     ],
     [
       'viewer without view_config: no config item',
       { access: 'viewer', ownership: 'team', allowed_actions: ['use'] },
-      [VIEW, TEST],
+      [DETAILS, VIEW, TEST],
       null,
     ],
     // No access fields: the caller's own, filed like any.
     [
       'no access fields',
       {},
-      [VIEW, EDIT_CONFIG, TEST, CONVERT, SHARE, 'folders.moveToFolder', DELETE],
+      [
+        DETAILS,
+        VIEW,
+        EDIT_CONFIG,
+        TEST,
+        CONVERT,
+        SHARE,
+        'folders.moveToFolder',
+        DELETE,
+      ],
       false,
     ],
   ])('the card menu of %s', async (_, fields, expected, eye) => {
@@ -505,6 +548,102 @@ describe('Sources access', () => {
       expect(
         menuIcon(eye ? VIEW_CONFIG : EDIT_CONFIG).includes('lucide-eye'),
       ).toBe(eye);
+  });
+
+  const detailsPanel = () =>
+    document.querySelector<HTMLElement>('[role="dialog"]');
+
+  it('Details shows the dates, the index and an older model, and the pencil opens Source settings', async () => {
+    await render(
+      doc({
+        access: 'editor',
+        allowed_actions: EDITOR,
+        created_at: '2026-09-08T07:23:00Z',
+        last_synced_at: '2026-09-08T07:23:00Z',
+        updated_at: '2026-09-08T07:23:00Z',
+        model: 'huggingface_sentence-transformers/all-mpnet-base-v2',
+        model_current: false,
+        tokens: 41280,
+        chunk_count: null,
+        byte_size: null,
+      }),
+    );
+    await menuItems();
+    await clickItem(DETAILS);
+    const panel = detailsPanel()!;
+    expect(panel.querySelector('h2')?.textContent).toBe('Contracts');
+    expect(
+      Array.from(panel.querySelectorAll('dt')).map((dt) => dt.textContent),
+    ).toEqual([
+      'settings.sources.details.added',
+      'settings.sources.details.indexed',
+      'settings.sources.details.changed',
+      'settings.sources.tokens',
+      'settings.sources.chunks',
+      'settings.sources.details.indexedText',
+      'settings.sources.details.model',
+    ]);
+    expect(panel.textContent).toContain('all-mpnet-base-v2');
+    expect(panel.textContent).toContain('settings.sources.details.olderModel');
+    expect(panel.textContent).toContain('settings.sources.details.notCounted');
+    // Counts not known yet keep their rows, as a dash.
+    const dd = Array.from(panel.querySelectorAll('dd')).map(
+      (el) => el.textContent,
+    );
+    expect(dd[4]).toBe('—');
+    expect(dd[5]).toBe('—');
+    expect(panel.textContent).toContain(
+      'settings.sources.details.noDescription',
+    );
+
+    const pencil = panel.querySelector<HTMLButtonElement>(
+      'button[aria-label="settings.sources.editConfig"]',
+    )!;
+    await act(async () => pencil.click());
+    expect(configModal.props?.modalState).toBe('ACTIVE');
+    expect(configModal.props?.document?.id).toBe('src-1');
+  });
+
+  it('a viewer reads the details with no pencil and no Add one', async () => {
+    await render(
+      doc({
+        access: 'viewer',
+        ownership: 'team',
+        allowed_actions: VIEWER,
+        description: 'Carrier contracts, signed copies only.',
+        model_current: true,
+      }),
+    );
+    await menuItems();
+    await clickItem(DETAILS);
+    const panel = detailsPanel()!;
+    expect(panel.textContent).toContain(
+      'Carrier contracts, signed copies only.',
+    );
+    expect(panel.textContent).not.toContain('olderModel');
+    expect(
+      panel.querySelector('button[aria-label="settings.sources.editConfig"]'),
+    ).toBeNull();
+  });
+
+  // A wiki is never re-ingested: its next page edit re-embeds every page.
+  it('Details of a wiki on an older model says a page edit re-embeds it, not to re-ingest', async () => {
+    await render(
+      doc({
+        type: 'wiki',
+        access: 'owner',
+        allowed_actions: OWNER,
+        model: 'huggingface_sentence-transformers/all-mpnet-base-v2',
+        model_current: false,
+      }),
+    );
+    await menuItems();
+    await clickItem(DETAILS);
+    const panel = detailsPanel()!;
+    expect(panel.textContent).toContain(
+      'settings.sources.details.olderModelWiki',
+    );
+    expect(panel.textContent).not.toMatch(/olderModel(?!Wiki)/);
   });
 
   // The connection is managed on the Connectors page; a synced source's
@@ -739,6 +878,7 @@ describe('Sources access', () => {
       }),
     );
     expect(await menuItems()).toEqual([
+      'settings.sources.details.action',
       'settings.sources.view',
       'settings.sources.syncNow',
       'settings.sources.editConfig',
@@ -876,6 +1016,7 @@ describe('Sources access', () => {
       'source-view-menu',
     );
     expect(await viewMenu()).toEqual([
+      'settings.sources.details.action',
       'settings.sources.editConfig',
       'settings.sources.wiki.convert.action',
       'settings.sources.shareWithTeam',
@@ -1454,7 +1595,7 @@ describe('Sources citation link', () => {
 
   it('finds a source off this page in the knowledge list, folders included', async () => {
     knowledge.docs = [
-      { ...doc({ id: 'src-9', name: 'Handbook' }), is_nested: true },
+      { ...doc({ id: 'src-9', name: 'Handbook' }), isNested: true },
     ];
     await render(
       '/settings/knowledge?source=src-9&chunk=c1&q=Leave&path=hr%2Fleave.md',
@@ -1464,12 +1605,56 @@ describe('Sources citation link', () => {
     expect(tree?.dataset.linked).toBe('c1|Leave');
   });
 
+  // A link to another source while one is open swaps the source under the
+  // view; a tree of its own keeps no read or state of the last one.
+  it.each([
+    ['file-tree', {}],
+    ['connector-tree', { syncFrequency: 'daily' }],
+  ] as const)(
+    'a link to another folder source opens a new %s',
+    async (testId, fields) => {
+      knowledge.docs = [
+        { ...doc({ id: 'src-8', name: 'A', ...fields }), isNested: true },
+        { ...doc({ id: 'src-9', name: 'B', ...fields }), isNested: true },
+      ];
+      let go: (to: string) => void = () => undefined;
+      const Go = () => {
+        go = useNavigate();
+        return null;
+      };
+      await act(async () => {
+        root.render(
+          <MemoryRouter initialEntries={['/settings/knowledge?source=src-8']}>
+            <Sources paginatedDocuments={[]} handleDeleteDocument={vi.fn()} />
+            <Go />
+          </MemoryRouter>,
+        );
+      });
+      const first = viewOf(testId)?.dataset.mount;
+      expect(first).toBeDefined();
+      await act(async () => go('/settings/knowledge?source=src-9'));
+      expect(viewProps[testId].docId).toBe('src-9');
+      expect(viewOf(testId)?.dataset.mount).not.toBe(first);
+    },
+  );
+
+  // A backend from before the listings agreed on `isNested` says `is_nested`.
+  it('reads the legacy folder flag of a source off this page', async () => {
+    knowledge.docs = [
+      { ...doc({ id: 'src-9', name: 'Handbook' }), is_nested: true } as Doc,
+    ];
+    await render(
+      '/settings/knowledge?source=src-9&chunk=c1&q=Leave&path=hr%2Fleave.md',
+    );
+    expect(viewOf('file-tree')?.dataset.initialPath).toBe('hr/leave.md');
+  });
+
   // The knowledge list (/api/sources) carries `website` and `files` too.
   it('opens a website source found only in the knowledge list in its page view', async () => {
     knowledge.docs = [
       {
         ...doc({ id: 'src-9', name: 'Docs site', type: 'website' }),
-        is_nested: true,
+        isNested: true,
         website: { hosts: ['docs.x.io'], pages: 12 },
         files: 12,
       },
@@ -1619,7 +1804,7 @@ describe('Sources citation link', () => {
       // the source opens from it; the link is spent.
       const fresh = {
         ...doc({ id: 'src-new', name: 'Handbook' }),
-        is_nested: true,
+        isNested: true,
       };
       vi.mocked(getDocs).mockResolvedValue([fresh] as never);
       connectors.events = [ingest('source.ingest.completed')];
@@ -1677,7 +1862,7 @@ describe('Sources citation link', () => {
     };
     const fresh = {
       ...doc({ id: 'src-new', name: 'Handbook' }),
-      is_nested: true,
+      isNested: true,
     };
     const ingest = (type: string) => ({
       id: `evt-${type}`,
@@ -2048,7 +2233,7 @@ describe('Sources filters and usage', () => {
       name: 'Graph',
       access: 'viewer',
       ownership: 'team',
-      tokens: '0',
+      tokens: 0,
       config: { kind: 'graphrag' },
       ingestStatus: 'failed',
     } as Partial<Doc>);

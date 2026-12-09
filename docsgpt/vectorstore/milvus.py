@@ -29,6 +29,34 @@ def _without_milvus_uri_env():
             os.environ["MILVUS_URI"] = previous
 
 
+#: The ``text`` field's ``max_length``: Milvus' VARCHAR ceiling, counted here in
+#: UTF-8 bytes (never more than the characters Milvus may count instead).
+TEXT_MAX_BYTES = 65535
+
+
+def _split_text(text: str, limit: int = TEXT_MAX_BYTES) -> List[str]:
+    """Cut ``text`` into pieces of at most ``limit`` UTF-8 bytes, on character boundaries.
+
+    Args:
+        text: The chunk text.
+        limit: The most bytes a piece may hold.
+
+    Returns:
+        ``[text]`` when it fits, else its consecutive pieces; joined, they are ``text``.
+    """
+    data = text.encode("utf-8")
+    if len(data) <= limit:
+        return [text]
+    pieces, start = [], 0
+    while start < len(data):
+        end = min(start + limit, len(data))
+        while end < len(data) and (data[end] & 0xC0) == 0x80:
+            end -= 1  # not inside a multi-byte character
+        pieces.append(data[start:end].decode("utf-8"))
+        start = end
+    return pieces
+
+
 def _quote(value: str) -> str:
     """A Milvus expression string literal for ``value``, its backslashes and quotes escaped."""
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
@@ -43,6 +71,9 @@ class MilvusStore(BaseVectorStore):
     """
 
     score_kind = "cosine_similarity"
+
+    tier = "basic"
+    _capabilities = frozenset({"score_threshold"})
 
     def __init__(self, source_id: str = "", embeddings_key: Optional[str] = None):
         super().__init__()
@@ -62,8 +93,7 @@ class MilvusStore(BaseVectorStore):
     @property
     def _filter(self) -> str:
         """Boolean expression scoping every read to this source."""
-        escaped = self._source_id.replace('"', '\\"')
-        return f'source_id == "{escaped}"'
+        return f"source_id == {_quote(self._source_id)}"
 
     def _dimension(self) -> int:
         """Resolve the embedding width, probing the model when unset."""
@@ -80,7 +110,7 @@ class MilvusStore(BaseVectorStore):
         schema = self._client.create_schema(auto_id=False, enable_dynamic_field=True)
         schema.add_field("id", DataType.VARCHAR, is_primary=True, max_length=64)
         schema.add_field("vector", DataType.FLOAT_VECTOR, dim=self._dimension())
-        schema.add_field("text", DataType.VARCHAR, max_length=65535)
+        schema.add_field("text", DataType.VARCHAR, max_length=TEXT_MAX_BYTES)
         schema.add_field("source_id", DataType.VARCHAR, max_length=512)
         schema.add_field("metadata", DataType.JSON, nullable=True)
 
@@ -106,10 +136,6 @@ class MilvusStore(BaseVectorStore):
             page_content=row.get("text") or "",
             metadata=row.get("metadata") or {},
         )
-
-    def search(self, question: str, k: int = 2, *args, **kwargs) -> List[Document]:
-        """Return the ``k`` nearest chunks for ``question``."""
-        return [doc for doc, _ in self.search_with_scores(question, k, *args, **kwargs)]
 
     def search_with_scores(
         self,
@@ -151,11 +177,28 @@ class MilvusStore(BaseVectorStore):
         *args,
         **kwargs,
     ) -> List[str]:
-        """Embed and insert ``texts``, stamping each with the source id."""
-        texts = list(texts)
-        if not texts:
+        """Embed and insert ``texts``, stamping each with the source id.
+
+        A text over the ``text`` field's cap (:data:`TEXT_MAX_BYTES`) is
+        stored as several rows, each with the text's metadata, instead of
+        failing the whole insert.
+
+        Returns:
+            One id per row written: more than ``texts`` when one was split.
+        """
+        pieces: List[Tuple[str, Dict[str, Any]]] = []
+        given = list(texts)
+        if not given:
             return []
-        metadatas = list(metadatas or [{} for _ in texts])
+        for text, metadata in zip(given, list(metadatas or [{} for _ in given])):
+            split = _split_text(text or "")
+            if len(split) > 1:
+                logging.warning(
+                    "Splitting a %d-character chunk into %d rows to fit Milvus' text field", len(text), len(split)
+                )
+            pieces.extend((piece, metadata) for piece in split)
+        texts = [piece for piece, _ in pieces]
+        metadatas = [metadata for _, metadata in pieces]
         vectors = self._embeddings.embed_documents(texts)
 
         rows, ids = [], []
@@ -176,6 +219,17 @@ class MilvusStore(BaseVectorStore):
         self._client.insert(collection_name=self._collection, data=rows)
         return ids
 
+    def rows_for(self, texts: List[str]) -> int:
+        """How many rows (and ids) :meth:`add_texts` writes for ``texts``, counting each split text's pieces.
+
+        Args:
+            texts: The texts about to be added.
+
+        Returns:
+            The number of rows a complete write gives back.
+        """
+        return sum(len(_split_text(text or "")) for text in texts)
+
     def save_local(self, *args, **kwargs):
         """No-op: Milvus persists server-side."""
         pass
@@ -189,14 +243,6 @@ class MilvusStore(BaseVectorStore):
         except Exception as e:
             logging.error("Error deleting index: %s", e, exc_info=True)
             return None
-
-    def get_chunks(self) -> List[Dict[str, Any]]:
-        """Return every chunk stored for this source."""
-        try:
-            return self._scan_chunks()
-        except Exception as e:
-            logging.error("Error getting chunks: %s", e, exc_info=True)
-            return []
 
     def _scan_chunks(self) -> List[Dict[str, Any]]:
         """Every chunk of this source; a client error raises."""
@@ -215,12 +261,33 @@ class MilvusStore(BaseVectorStore):
         ]
 
     def add_chunk(self, text: str, metadata: Optional[Dict[str, Any]] = None) -> str:
-        """Add one chunk and return its id."""
+        """Add one chunk and return its id.
+
+        Raises:
+            ValueError: The text is over the ``text`` field's cap; one chunk
+                can't be split and still be one id.
+        """
+        if len((text or "").encode("utf-8")) > TEXT_MAX_BYTES:
+            raise ValueError(f"Chunk text is over Milvus' {TEXT_MAX_BYTES:,}-byte text field")
         ids = self.add_texts([text], [metadata or {}])
         return ids[0]
 
     def clear_parent_text(self, chunk_ids: Iterable[str]) -> List[Tuple[str, str]]:
-        """Remove parent metadata while preserving stored vectors and chunk IDs."""
+        """Remove the parent window from this source's chunks, keeping their stored vectors and ids.
+
+        Each row is read with its vector and upserted without ``parent_text``,
+        so nothing is embedded again (the base fallback would re-embed with
+        the current model, under new ids).
+
+        Args:
+            chunk_ids: Ids of the chunks to clear; other sources' are skipped.
+
+        Returns:
+            ``(id, id)`` for each chunk that held a parent window.
+
+        Raises:
+            RuntimeError: Milvus reported an incomplete upsert.
+        """
         ids = list(dict.fromkeys(str(chunk_id) for chunk_id in chunk_ids))
         if not ids:
             return []
@@ -245,15 +312,6 @@ class MilvusStore(BaseVectorStore):
                 if error_code not in (None, 0, "0", "Success") or count not in (None, len(updates)):
                     raise RuntimeError("Milvus parent metadata update was incomplete")
         return [(str(row["id"]), str(row["id"])) for row in updates]
-
-    def delete_chunk(self, chunk_id: str) -> bool:
-        """Delete one of this source's chunks by id.
-
-        Returns:
-            False when this source has no such chunk (another source's id
-            included) or the delete failed (logged).
-        """
-        return self.delete_chunks([chunk_id]) == 1
 
     def delete_chunks(self, chunk_ids: Iterable[str]) -> int:
         """Delete several of this source's chunks in one call.

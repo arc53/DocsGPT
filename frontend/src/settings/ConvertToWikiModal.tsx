@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
 
@@ -7,8 +7,11 @@ import { LoadingState } from '@/components/ui/loading-state';
 import { Alert, AlertDescription } from '../components/ui/alert';
 import { Button } from '../components/ui/button';
 import { Modal, ModalActions } from '../components/ui/modal';
+import { SettingRow, SettingRows } from '../components/ui/setting-row';
+import { Switch } from '../components/ui/switch';
 import { ActiveState, Doc } from '../models/misc';
 import { selectToken } from '../preferences/preferenceSlice';
+import { newIdempotencyKey } from '../utils/idempotency';
 
 import {
   ConvertSummary,
@@ -39,7 +42,15 @@ export default function ConvertToWikiModal({
   const [phase, setPhase] = useState<Phase>('confirm');
   const [error, setError] = useState<string | null>(null);
   const [summary, setSummary] = useState<ConvertSummary | null>(null);
+  const [moveAgents, setMoveAgents] = useState(false);
+  const moveAgentsId = useId();
   const pollTimer = useRef<number | null>(null);
+  // One key per opening: a repeat of this conversion reuses its copy.
+  const idempotencyKey = useRef(newIdempotencyKey());
+  // A blank source becomes a wiki in place: no copy, no kept original, and
+  // its agents already use it. The server refuses move_agents to an editor
+  // of someone else's source, so the switch is never shown here.
+  const inPlace = Boolean(document?.blank);
   const isActiveRef = useRef(true);
 
   const clearPoll = () => {
@@ -60,6 +71,8 @@ export default function ConvertToWikiModal({
       setPhase('confirm');
       setError(null);
       setSummary(null);
+      setMoveAgents(false);
+      idempotencyKey.current = newIdempotencyKey();
     }
     return stopPolling;
   }, [modalState, document]);
@@ -103,9 +116,17 @@ export default function ConvertToWikiModal({
     if (!document?.id) return;
     setPhase('converting');
     setError(null);
-    const start = await startWikiConversion(userService, document.id, token);
+    const start = await startWikiConversion(userService, document.id, token, {
+      moveAgents: moveAgents && !inPlace,
+      idempotencyKey: idempotencyKey.current,
+    });
     if (start.status === 'enabled') {
-      setSummary({ pagesCreated: 0, skipped: [] });
+      setSummary({
+        pagesCreated: 0,
+        skipped: [],
+        agentsMoved: 0,
+        agentsMovePending: false,
+      });
       setPhase('summary');
       onConverted();
       return;
@@ -116,10 +137,6 @@ export default function ConvertToWikiModal({
     }
     if (start.status === 'forbidden') {
       fail(t('settings.sources.wiki.convert.errors.forbidden'));
-      return;
-    }
-    if (start.status === 'unsupported') {
-      fail(t('settings.sources.wiki.unsupported'));
       return;
     }
     if (start.status === 'conflict') {
@@ -167,10 +184,17 @@ export default function ConvertToWikiModal({
       description={
         phase === 'confirm'
           ? document?.name
-            ? t('settings.sources.wiki.convert.intro', {
-                name: document.name,
-              })
-            : t('settings.sources.wiki.convert.introGeneric')
+            ? t(
+                inPlace
+                  ? 'settings.sources.wiki.convert.introInPlace'
+                  : 'settings.sources.wiki.convert.intro',
+                { name: document.name, interpolation: { escapeValue: false } },
+              )
+            : t(
+                inPlace
+                  ? 'settings.sources.wiki.convert.introInPlaceGeneric'
+                  : 'settings.sources.wiki.convert.introGeneric',
+              )
           : undefined
       }
       footer={footer}
@@ -178,12 +202,30 @@ export default function ConvertToWikiModal({
       isPerformingTask={phase === 'converting'}
     >
       <div className="flex flex-col gap-5">
-        {phase === 'confirm' && (
-          <ul className="text-muted-foreground list-disc space-y-1.5 pl-5 text-sm">
-            <li>{t('settings.sources.wiki.convert.costReparse')}</li>
-            <li>{t('settings.sources.wiki.convert.costSkipped')}</li>
-            <li>{t('settings.sources.wiki.convert.costIrreversible')}</li>
-          </ul>
+        {phase === 'confirm' && !inPlace && (
+          <>
+            <ul className="text-muted-foreground list-disc space-y-1.5 pl-5 text-sm">
+              <li>{t('settings.sources.wiki.convert.costReparse')}</li>
+              <li>{t('settings.sources.wiki.convert.costSkipped')}</li>
+              <li>{t('settings.sources.wiki.convert.costOriginal')}</li>
+            </ul>
+            <SettingRows>
+              <SettingRow
+                htmlFor={moveAgentsId}
+                alignStart
+                label={t('settings.sources.wiki.convert.moveAgents.label')}
+                description={t(
+                  'settings.sources.wiki.convert.moveAgents.description',
+                )}
+              >
+                <Switch
+                  id={moveAgentsId}
+                  checked={moveAgents}
+                  onCheckedChange={setMoveAgents}
+                />
+              </SettingRow>
+            </SettingRows>
+          </>
         )}
 
         {phase === 'converting' && (
@@ -204,7 +246,20 @@ export default function ConvertToWikiModal({
                   t('settings.sources.wiki.convert.summarySkipped', {
                     count: summary.skipped.length,
                   }),
+                  ...(summary.agentsMoved > 0
+                    ? [
+                        t('settings.sources.wiki.convert.summaryAgents', {
+                          count: summary.agentsMoved,
+                        }),
+                      ]
+                    : []),
                 ].join(' · ')}
+                {summary.sourceId
+                  ? ` ${t('settings.sources.wiki.convert.summaryCopy')}`
+                  : ''}
+                {summary.agentsMovePending
+                  ? ` ${t('settings.sources.wiki.convert.summaryAgentsPending')}`
+                  : ''}
               </AlertDescription>
             </Alert>
             {summary.skipped.length > 0 && (

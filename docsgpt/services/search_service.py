@@ -14,6 +14,7 @@ from docsgpt import tracing
 from docsgpt.api.owner_pause import AgentPausedError, refuse_if_owner_deactivated
 from docsgpt.core.settings import settings
 from docsgpt.retriever.fanout import fetch_per_source
+from docsgpt.retriever.labels import display_title
 from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.session import db_readonly
 from docsgpt.tracing.retrieval import describe_documents, start_retrieval_span
@@ -194,16 +195,9 @@ def _search_sources(
                     continue
                 seen_texts.add(text_hash)
 
-                title = metadata.get("title", metadata.get("post_title", ""))
-                if not isinstance(title, str):
-                    title = str(title) if title else ""
-
-                if title:
-                    title = title.split("/")[-1]
-                else:
-                    title = metadata.get("filename", page_content[:50] + "...")
-
-                source = metadata.get("source", source_id)
+                # The document's title, whole; else its file name, else "Untitled".
+                title = display_title(metadata)
+                source = (metadata or {}).get("source", source_id)
 
                 results.append(
                     {

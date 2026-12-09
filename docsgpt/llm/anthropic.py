@@ -207,6 +207,8 @@ class AnthropicLLM(BaseLLM):
     provider_name = "anthropic"
     # Internal gen kwarg; ``_build_request`` sends it as ``output_config.format``.
     structured_output_kwarg = "output_format"
+    # The Messages API requires ``max_tokens``; a call that names none gets this.
+    default_max_tokens = DEFAULT_MAX_TOKENS
 
     def __init__(self, api_key=None, user_api_key=None, base_url=None, *args, **kwargs):
 

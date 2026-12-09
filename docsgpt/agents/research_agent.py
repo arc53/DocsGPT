@@ -17,6 +17,7 @@ from docsgpt.agents.tools.think import THINK_TOOL_ENTRY, THINK_TOOL_ID
 from docsgpt.agents.tool_search import activate_called
 from docsgpt.llm.handlers.base import ToolCall, bound_tool_result_for_llm, take_tool_images
 from docsgpt.logging import LogContext
+from docsgpt.retriever.labels import UNTITLED, title_withheld
 
 logger = logging.getLogger(__name__)
 
@@ -89,20 +90,26 @@ class CitationManager:
         mapping_lines = []
         for doc in docs:
             num = self.add(doc)
-            title = doc.get("title", "Untitled")
+            title = UNTITLED if title_withheld(doc) else doc.get("title", UNTITLED)
             mapping_lines.append(f"[{num}] {title}")
         return "\n".join(mapping_lines)
 
     def format_references(self) -> str:
-        """Generate [N] -> source mapping for report footer."""
+        """Generate [N] -> source mapping for report footer.
+
+        The footer goes into the synthesis prompt, so a title a retrieval
+        control withheld is shown as ``"Untitled"``, file-name label included
+        (it repeats the title when the chunk names no file).
+        """
         if not self.citations:
             return "No sources found."
         lines = []
         for num, doc in sorted(self.citations.items()):
-            title = doc.get("title", "Untitled")
             source = doc.get("source", "Unknown")
-            filename = doc.get("filename", "")
-            display = filename or title
+            if title_withheld(doc):
+                display = UNTITLED
+            else:
+                display = doc.get("filename", "") or doc.get("title", UNTITLED)
             lines.append(f"[{num}] {display} — {source}")
         return "\n".join(lines)
 

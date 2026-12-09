@@ -57,6 +57,24 @@ class TestAgentRunData:
         assert data["models"] == ["m"]
         assert data["prompt_id"] == "creative"
 
+    def test_primary_source_retriever_comes_from_its_config(self):
+        """GraphRAG enable writes only ``config``; the run must send the graph retriever."""
+        graph = {"id": "s1", "config": {"kind": "graphrag", "retrieval": {"retriever": "graphrag"}}}
+        plain = {"id": "s2", "config": {}}
+        sp = StreamProcessor(request_data={}, decoded_token={"sub": "owner"})
+        with patch(f"{SP}.authorized_agent_sources", return_value=(graph, [graph, plain])):
+            data = sp._agent_run_data(MagicMock(), _row(source_id="s1", retriever="classic"))
+        assert data["retriever"] == "graphrag"
+        assert [entry["retriever"] for entry in data["sources"]] == ["graphrag", "classic"]
+
+    def test_a_primary_whose_config_names_no_retriever_keeps_the_agents(self):
+        legacy = {"id": "s1", "config": {}}
+        named = {"id": "s1", "config": {"retrieval": {"retriever": "classic"}}}
+        sp = StreamProcessor(request_data={}, decoded_token={"sub": "owner"})
+        with patch(f"{SP}.authorized_agent_sources", return_value=(legacy, [legacy])):
+            assert sp._agent_run_data(MagicMock(), _row(source_id="s1", retriever="hybrid"))["retriever"] == "hybrid"
+        with patch(f"{SP}.authorized_agent_sources", return_value=(named, [named])):
+            assert sp._agent_run_data(MagicMock(), _row(source_id="s1", retriever="hybrid"))["retriever"] == "classic"
 
 @pytest.mark.unit
 class TestConfigureAgent:

@@ -8,6 +8,9 @@
 #   uv lock                      # or: uv lock --upgrade-package <name>
 #   bash scripts/export_requirements.sh
 #
+# Export with the uv that CI pins (the setup-uv `version` in .github/workflows/lint.yml):
+#   uvx --from uv==<that version> bash scripts/export_requirements.sh
+#
 # Each exported file is a complete environment (core plus the named extra),
 # so `pip install -r docsgpt/requirements-docling.txt` on its own works,
 # and installing it on top of requirements.txt only adds the extra's packages.
@@ -55,6 +58,8 @@ export_file docsgpt/requirements.txt \
 "Core runtime. Optional extras live in requirements-<extra>.txt:
   docling          DOC_PARSER_ENGINE=docling, docling OCR backend, read_document structured output
   milvus           VECTOR_STORE=milvus
+  elasticsearch    VECTOR_STORE=elasticsearch
+  mongodb          VECTOR_STORE=mongodb, scripts/db/backfill.py
   decisions-torch  docsgpt decide-server --device mps|cuda (native installs only)" \
   --no-dev
 
@@ -89,6 +94,19 @@ export_file docsgpt/requirements-milvus.txt \
 embedded milvus-lite server, which pulls pyarrow.
 Docker: --build-arg EXTRAS=milvus" \
   --no-dev --extra milvus
+
+export_file docsgpt/requirements-elasticsearch.txt \
+"Core runtime plus the elasticsearch extra (VECTOR_STORE=elasticsearch): the
+8.x Elasticsearch client, which works with Elasticsearch 8.x and 9.x servers.
+Docker: --build-arg EXTRAS=elasticsearch" \
+  --no-dev --extra elasticsearch
+
+export_file docsgpt/requirements-mongodb.txt \
+"Core runtime plus the mongodb extra: pymongo, for VECTOR_STORE=mongodb (Atlas
+\$vectorSearch) and for scripts/db/backfill.py, which copies user data out of a
+legacy MongoDB install.
+Docker: --build-arg EXTRAS=mongodb" \
+  --no-dev --extra mongodb
 
 INDEX_URL=https://download.pytorch.org/whl/cpu export_file tests/requirements.txt \
 "Test environment: core runtime, the docling extra (so its parser tests run)

@@ -21,7 +21,7 @@ whether it was kept, so the model's choice can be read against the retriever's.
 import logging
 import math
 import time
-from typing import Optional
+from typing import Any, Optional
 
 from flask import jsonify, make_response, request
 from flask_restx import fields, Namespace, Resource
@@ -34,7 +34,8 @@ from docsgpt.core.model_utils import get_default_model_id
 from docsgpt.core.settings import settings
 from docsgpt.decisions import record
 from docsgpt.retriever.dispatcher import Dispatcher
-from docsgpt.retriever.retriever_creator import RetrieverCreator
+from docsgpt.retriever.filters import MAX_NAME_DOCUMENTS, MAX_NAME_LENGTH, MAX_NAME_WORDS, DocumentFilter
+from docsgpt.retriever.labels import PROMPT_FIELDS
 from docsgpt.retriever.stages.relevance import relevance_enabled
 from docsgpt.storage.db.session import db_readonly
 from docsgpt.storage.db.source_config import RetrievalConfig, SourceConfig, validation_message
@@ -60,6 +61,13 @@ USAGE_SOURCE = "retrieval_test"
 # Ceiling on the prescreen LLM calls a single test may trigger.
 MAX_PRESCREEN_BATCHES = 20
 
+# What a test's ``filter`` may name (``retriever.filters.DocumentFilter``).
+_FILTER_FIELDS = ("doc_ids", "name_contains", "path_prefix", "date_from", "date_to")
+
+# The allowlisted facts the model is shown with each chunk (D27), as the test returns them. The path (D54) is
+# prompt-only (``connectors.attribution.PROMPT_ONLY_KEYS``), so the test returns what it did before.
+_METADATA_FIELDS = tuple(key for key, _ in PROMPT_FIELDS if key != "path")
+
 
 @sources_search_ns.route("/sources/<string:source_id>/search")
 class SourceSearch(Resource):
@@ -79,6 +87,20 @@ class SourceSearch(Resource):
                 description="Also return `candidates`: every chunk the stages "
                 "received, in retriever order, with its relevance and whether "
                 "it was kept.",
+            ),
+            "filter": fields.Raw(
+                required=False,
+                description="Narrow the search to documents: `doc_ids` (list), "
+                "`name_contains` (words that must all be in the document's title, "
+                "file name or path, in any order; case and the separators "
+                f"space - _ . / \\ are ignored; at most {MAX_NAME_LENGTH} characters and {MAX_NAME_WORDS} words), "
+                "`path_prefix` (a path in the source; ending in / names a folder), "
+                "`date_from` / `date_to` (YYYY-MM-DD, the document's origin date). "
+                "The response's `filter.applied` says whether the store applied it "
+                "in the search or it ran after the search on a wider pool, and "
+                "`filter.matched_documents` how many documents it resolved to "
+                f"(null when not known). A name that matches more than {MAX_NAME_DOCUMENTS} "
+                "documents is refused with 400.",
             ),
         },
     )
@@ -154,20 +176,6 @@ class SourceSearch(Resource):
         # expensive could never be tested at all (see the ceiling below).
         ad_hoc = retrieval != saved
 
-        # RetrievalConfig.retriever is a free string, so an unknown key would
-        # only blow up inside RetrieverCreator — a caller's typo must be a 400,
-        # not a 500.
-        if retrieval.retriever not in RetrieverCreator.retrievers:
-            return make_response(
-                jsonify(
-                    {
-                        "success": False,
-                        "message": f"Unknown retriever '{retrieval.retriever}'.",
-                    }
-                ),
-                400,
-            )
-
         # Prescreen screens candidate_k candidates in batches of batch_size, one
         # synchronous LLM call each, so candidate_k=500 / batch_size=1 is 500
         # provider calls in one request; RetrievalConfig bounds each field but
@@ -214,6 +222,18 @@ class SourceSearch(Resource):
                     400,
                 )
 
+        raw_filter = body.get("filter")
+        if raw_filter is not None and not isinstance(raw_filter, dict):
+            return make_response(jsonify({"success": False, "message": "filter must be an object"}), 400)
+        try:
+            raw_filter = raw_filter or {}
+            unknown = set(raw_filter) - set(_FILTER_FIELDS)
+            if unknown:
+                raise ValueError(f"filter has unknown fields: {', '.join(sorted(unknown))}")
+            document_filter = DocumentFilter.parse(**raw_filter)
+        except (TypeError, ValueError) as err:
+            return make_response(jsonify({"success": False, "message": f"Invalid filter: {err}"}), 400)
+
         # A test has no chat behind it, so no model was requested. Resolve the
         # same instance default the answer path falls back to: with a bogus id
         # the prescreen stage would call the provider, fail, and silently keep
@@ -248,6 +268,8 @@ class SourceSearch(Resource):
                 record_candidates=compare,
                 **dispatcher_kwargs,
             )
+            if document_filter.active:
+                retriever.document_filter = document_filter
             with record.activate(decisions_seen):
                 docs = retriever.search(query) or []
             latency_ms = int((time.monotonic() - started) * 1000)
@@ -255,6 +277,15 @@ class SourceSearch(Resource):
             logger.error(f"Retrieval test failed: {e}", exc_info=True)
             return make_response(
                 jsonify({"success": False, "message": "Retrieval failed"}), 500
+            )
+
+        # A name that matches too many documents picks none, so the retriever
+        # left the source unsearched (D46). Only the search knows that, so it
+        # is answered here rather than with the other filter errors above.
+        too_broad = getattr(retriever, "last_filter_too_broad", ())
+        if isinstance(too_broad, (tuple, list)) and too_broad:
+            return make_response(
+                jsonify({"success": False, "message": _too_broad_message(document_filter.name_contains)}), 400
             )
 
         chunks = [_chunk(d, rank=idx) for idx, d in enumerate(docs, start=1)]
@@ -267,6 +298,11 @@ class SourceSearch(Resource):
             "latency_ms": latency_ms,
             "chunks": chunks,
             "relevance": _relevance_summary(decisions_seen),
+            "filter": _filter_summary(
+                document_filter,
+                getattr(retriever, "last_filter_after", ()),
+                _matched_documents(getattr(retriever, "last_filter_documents", None), resolved_id),
+            ),
         }
         if compare:
             ranks = {id(d): idx for idx, d in enumerate(docs, start=1)}
@@ -284,19 +320,102 @@ class SourceSearch(Resource):
         return make_response(jsonify(payload), 200)
 
 
+def _too_broad_message(name: str) -> str:
+    """What a test is told when its name matches too many documents to pick one (D46).
+
+    Args:
+        name: The filter's ``name_contains``.
+
+    Returns:
+        str: The message, asking for more of the name.
+    """
+    return (
+        f"More than {MAX_NAME_DOCUMENTS} documents have '{name}' in their title, file name or path. "
+        "Give more of the name."
+    )
+
+
+def _matched_documents(documents: Any, source_id: str) -> Optional[int]:
+    """How many documents the filter resolved to in ``source_id``; ``None`` when not known.
+
+    The retriever reports a count only for a source whose catalog covers every
+    chunk (``last_filter_documents``); a source it leaves out is not known,
+    which is not the same as zero.
+
+    Args:
+        documents: The retriever's ``last_filter_documents``, ``{source_id: count}``.
+        source_id: The source the test searched.
+
+    Returns:
+        int | None: The count, or ``None``.
+    """
+    if not isinstance(documents, dict):
+        return None
+    count = documents.get(source_id)
+    return count if isinstance(count, int) and not isinstance(count, bool) else None
+
+
+def _filter_summary(
+    document_filter: DocumentFilter, filtered_after: Any, matched_documents: Optional[int] = None,
+) -> Optional[dict]:
+    """The filter the test ran with and how it was applied, or ``None`` without one.
+
+    ``applied`` is ``in_search`` when the store searched only the filtered
+    documents, ``after_search`` when the filter ran after a wider search
+    (a store without ``filtered_search``, or a source with no document
+    catalog yet). ``matched_documents`` is how many documents the filter
+    resolved to, or ``None`` when that is not known.
+
+    Args:
+        document_filter: The filter the test ran with.
+        filtered_after: The retriever's ``last_filter_after``.
+        matched_documents: The count from :func:`_matched_documents`.
+
+    Returns:
+        dict | None: The summary.
+    """
+    if not document_filter.active:
+        return None
+    after = isinstance(filtered_after, (tuple, list)) and bool(filtered_after)
+    return {
+        "doc_ids": sorted(document_filter.doc_ids),
+        "name_contains": document_filter.name_contains or None,
+        "path_prefix": document_filter.path_prefix or None,
+        "date_from": document_filter.date_from.isoformat() if document_filter.date_from else None,
+        "date_to": document_filter.date_to.isoformat() if document_filter.date_to else None,
+        "matched_documents": matched_documents,
+        "applied": "after_search" if after else "in_search",
+    }
+
+
 def _chunk(doc: dict, *, rank: Optional[int]) -> dict:
     """One retrieved chunk as the test returns it.
+
+    Besides the text and score it carries the chunk's identity (``doc_id``,
+    its document; ``chunk_key``, what a citation finds it by; ``source_id``),
+    the allowlisted ``metadata`` the model is shown with it (D27),
+    ``parent_expanded``: whether a parent window replaced the chunk that
+    matched (``matched_text``), ``name_match``: whether the automatic
+    name lookup found it (D48), and ``kind`` for an entry the hybrid
+    retriever added after the chunks (``excerpt``, ``catalogue``).
 
     Args:
         doc: A retrieved doc.
         rank: Its 1-based place in the result, or ``None`` when it was not kept.
     """
-    return {
+    matched = doc.get("matched_text")
+    expanded = isinstance(matched, str) and bool(matched)
+    chunk = {
         "rank": rank,
         "text": doc.get("text", ""),
         "title": doc.get("title"),
         "filename": doc.get("filename"),
         "source": doc.get("source"),
+        "source_id": doc.get("source_id"),
+        "doc_id": doc.get("doc_id"),
+        "chunk_key": doc.get("chunk_key"),
+        "metadata": {key: doc[key] for key in _METADATA_FIELDS if doc.get(key)},
+        "parent_expanded": expanded,
         "tokens": num_tokens_from_string(doc.get("text", "")),
         # None for retrievers/stores that produce no comparable score
         # (graphrag's PPR ranking, stores without a score seam).
@@ -305,7 +424,15 @@ def _chunk(doc: dict, *, rank: Optional[int]) -> dict:
         # The decision model's p(relevant), when a relevance stage ordered the
         # result by it.
         "relevance": doc.get("relevance"),
+        # Found by the automatic name lookup (D48): the question names its document by a code.
+        "name_match": bool(doc.get("name_match")),
     }
+    if expanded:
+        chunk["matched_text"] = matched
+    # What the hybrid retriever added after the chunks: an ``excerpt`` window or a ``catalogue`` file list.
+    if doc.get("kind"):
+        chunk["kind"] = doc["kind"]
+    return chunk
 
 
 def _relevance_summary(rec: record.DecisionRecord) -> Optional[dict]:

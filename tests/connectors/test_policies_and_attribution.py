@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from contextlib import contextmanager
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from flask import Flask
@@ -516,6 +516,8 @@ class TestAttribution:
             labels = connector_labels([source, upload, "not-a-uuid"])
         assert labels == {
             source: {"connector_key": "google_drive", "connector_name": "Google Drive", "show_links": True},
+            # Not from a connection: no connector, but its own link switch (M08: links per source).
+            upload: {"show_links": True},
         }
 
     def test_citations_follow_the_sources_link_switch(self, pg_conn):
@@ -553,6 +555,47 @@ class TestAttribution:
         with patch("docsgpt.connectors.attribution.connector_labels", return_value={}), \
                 patch("docsgpt.connectors.attribution.source_names", return_value={}):
             assert ConnectorLabelCache().for_source("s1", {"url": "https://example.com/x"}) == {}
+
+    @pytest.mark.parametrize("show_links", [True, False])
+    def test_a_crawled_pages_url_reaches_the_prefetch_prompt_while_links_are_on(self, pg_conn, show_links):
+        """G11: the model sees a crawled page's address, and only while its source shows links."""
+        from docsgpt.api.answer.services.prompt_renderer import format_docs_for_prompt
+        from docsgpt.retriever.classic_rag import ClassicRAG
+        from docsgpt.vectorstore.document_class import Document
+
+        source = str(pg_conn.execute(text(
+            "INSERT INTO sources (user_id, name, type, config) VALUES ('alice', 'Docs site', 'website', "
+            "CAST(:cfg AS jsonb)) RETURNING id"
+        ), {"cfg": json.dumps({"retrieval": {"show_links": show_links}})}).scalar())
+        page = Document(page_content="Install with pip.", metadata={
+            "title": "Install guide", "url": "https://docs.example.com/install", "path": "install.md",
+            "source": "https://docs.example.com/install",
+        })
+        store = MagicMock()
+        store.search.return_value = [page]
+        with _db(pg_conn), patch("docsgpt.retriever.classic_rag.VectorCreator") as vc, patch(
+            "docsgpt.retriever.classic_rag.LLMCreator.create_llm", return_value=MagicMock(),
+        ):
+            vc.create_vectorstore.return_value = store
+            docs = ClassicRAG(source={"question": "install", "active_docs": [source]}, chunks=2).search()
+
+        prompt = format_docs_for_prompt(docs)
+        assert '<source>"Install guide"</source>' in prompt
+        assert ('<url>"https://docs.example.com/install"</url>' in prompt) is show_links
+
+    @pytest.mark.parametrize("metadata, expected", [
+        ({"url": "https://docs.example.com/a"}, "https://docs.example.com/a"),
+        # A page crawled before chunks carried ``url``: its address is its ``source``.
+        ({"source": "https://docs.example.com/b"}, "https://docs.example.com/b"),
+        ({"source": "docs/b.md"}, None),
+        ({"source": "s3://bucket/key.txt"}, None),
+    ])
+    def test_a_chunks_link_comes_from_the_chunk(self, metadata, expected):
+        from docsgpt.connectors.attribution import ConnectorLabelCache
+
+        with patch("docsgpt.connectors.attribution.connector_labels", return_value={"s1": {"show_links": True}}), \
+                patch("docsgpt.connectors.attribution.source_names", return_value={}):
+            assert ConnectorLabelCache().for_source("s1", metadata).get("url") == expected
 
     def test_source_names_cover_uploads_and_synced_sources(self, pg_conn):
         from docsgpt.connectors.attribution import source_names
@@ -610,6 +653,14 @@ class TestAttribution:
                 patch("docsgpt.connectors.attribution.source_names", return_value={"s1": "test-1"}):
             # A failed prefetch caches nothing, so the per-source lookup still runs.
             assert cache.for_source("s1") == {"source_name": "test-1"}
+
+    def test_client_sources_leave_out_the_path_the_model_sees(self):
+        # D54: the document's path is shown to the model; what leaves the server is unchanged.
+        from docsgpt.connectors.attribution import client_sources
+
+        docs = [{"text": "T", "title": "setup.md", "filename": "setup.md", "path": "manuals/TS-1653-D/setup.md"}]
+        assert client_sources(docs) == [{"text": "T", "title": "setup.md", "filename": "setup.md"}]
+        assert docs[0]["path"] == "manuals/TS-1653-D/setup.md"
 
     def test_client_sources_leave_out_the_knowledge_name(self):
         from docsgpt.connectors.attribution import client_sources

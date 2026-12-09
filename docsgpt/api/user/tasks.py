@@ -245,11 +245,27 @@ def reembed_wiki_page(
 
 @celery.task(**DURABLE_TASK)
 @with_idempotency(task_name="convert_source_to_wiki")
-def convert_source_to_wiki(self, source_id, user, idempotency_key=None, actor_id=None):
+def convert_source_to_wiki(
+    self, source_id, user, idempotency_key=None, actor_id=None, copy_id=None, move_agents=False,
+):
+    """Copy a source into a new wiki source (``convert_source_to_wiki_worker``)."""
     from docsgpt.worker import convert_source_to_wiki_worker
 
-    resp = convert_source_to_wiki_worker(self, source_id, user, actor_id=actor_id)
+    resp = convert_source_to_wiki_worker(
+        self, source_id, user, actor_id=actor_id, copy_id=copy_id, move_agents=bool(move_agents),
+    )
     return resp
+
+
+@celery.task(**DURABLE_TASK)
+def finish_wiki_agent_move(self, copy_id, user):
+    """Retry a converted wiki's agent move that failed (``finish_wiki_agent_move_worker``).
+
+    No idempotency key: a move already made is a no-op.
+    """
+    from docsgpt.worker import finish_wiki_agent_move_worker
+
+    return finish_wiki_agent_move_worker(copy_id, user)
 
 
 def _emit_graph_poison_event(task_name, bound):
@@ -1204,6 +1220,14 @@ def cleanup_orphaned_ingests(self):
 
 
 @celery.task(bind=True, acks_late=False)
+def cleanup_orphaned_graphs(self):
+    """Delete the graph rows of deleted sources and chunk tombstones older than 30 days."""
+    from docsgpt.graphrag.sweep import sweep_orphaned_graphs
+
+    return sweep_orphaned_graphs()
+
+
+@celery.task(bind=True, acks_late=False)
 def reconciliation_task(self):
     """Sweep stuck durability rows and escalate them to terminal status + alert.
 
@@ -1345,6 +1369,38 @@ def cleanup_parsed_files(self):
     from docsgpt.parser.parse_cache import cleanup_stale_parses
 
     return cleanup_stale_parses(settings.PARSE_CACHE_TTL_DAYS)
+
+
+@celery.task(bind=True, acks_late=False)
+def stamp_documents(self):
+    """Stamp document identity on a few sources indexed before it (``worker.stamp_pending_sources``, D12).
+
+    Low priority and bounded: ``STAMP_SOURCES_PER_TICK`` sources a tick, never
+    waiting for a source a sync holds, and nothing at all on a store that
+    would embed again to rewrite metadata.
+    """
+    from docsgpt.core.settings import settings
+    if not settings.POSTGRES_URI:
+        return {"sources": [], "skipped": "POSTGRES_URI not set"}
+
+    from docsgpt.worker import stamp_pending_sources
+
+    return stamp_pending_sources()
+
+
+@celery.task(bind=True, acks_late=False)
+def index_lexical(self):
+    """Write the word-rarity index of a few sources' older chunks (``lexical_backfill.index_pending_sources``).
+
+    Bounded: ``SOURCES_PER_TICK`` sources and ``CHUNKS_PER_TICK`` chunks a
+    tick, nothing at all on a store that keeps no such index. Routed to the
+    ingest queue with the other whole-source jobs. First builds the index that
+    reads a document's chunks by key, concurrently, if it is missing.
+    """
+    from docsgpt.vectorstore.lexical_backfill import ensure_lookup_index, index_pending_sources
+
+    ensure_lookup_index()
+    return index_pending_sources()
 
 
 @celery.task(bind=True, acks_late=False)
