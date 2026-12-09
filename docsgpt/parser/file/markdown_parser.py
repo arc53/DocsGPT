@@ -64,6 +64,16 @@ _FENCE_OPEN = re.compile(r"^ {0,3}(?:(`{3,})[^`]*|(~{3,}).*)$")
 _FENCE_CLOSE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t\r]*$")
 
 
+# The leading hashes and an optional closing run of hashes (CommonMark ATX) are not part of the title.
+# A closing run follows a space or tab, so "C#" keeps its "#".
+_ATX_MARKS = re.compile(r"^#+|[ \t]#+[ \t\r]*$")
+
+
+def _header_text(line: str) -> str:
+    """Return the title of a heading line, keeping any "#" inside it (C#, [#anchor])."""
+    return _ATX_MARKS.sub("", line).strip()
+
+
 class MarkdownParser(BaseParser):
     """Markdown parser.
 
@@ -166,7 +176,7 @@ class MarkdownParser(BaseParser):
 
         if current_header is not None:
             markdown_tups = [
-                (None if key is None else re.sub(r"#", "", key).strip(), _strip_html(value))
+                (None if key is None else _header_text(key), _strip_html(value))
                 for key, value in markdown_tups
             ]
         else:
