@@ -15,9 +15,12 @@ The engine is rebuilt here from the agent row (its ``config.guardrails``
 merged with the instance floor), the way a turn of that agent builds it, and
 its decisions are recorded against the message the data belongs to. As in
 the foreground, a control that raises during the scan lets the text through
-and logs. An engine that cannot be built for a job's texts withholds them
-(each becomes the "withheld" note) and logs: a failed build cannot tell
-whether the agent has controls at all, and a foreground turn fails there.
+and logs. With ``GUARDRAILS_ENABLED`` off no row is read and nothing is
+scanned. The agent row is read again after a short pause when the read
+fails, so a database hiccup does not cost a job its result; an engine that
+still cannot be built for a job's texts withholds them (each becomes the
+"withheld" note) and logs: a failed build cannot tell whether the agent has
+controls at all, and a foreground turn fails there.
 
 A judge check calls a model. It bills the payer of the run the data belongs
 to: the run in progress when it set one, else the person the data belongs to,
@@ -29,16 +32,47 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from contextlib import nullcontext
-from typing import Any, ContextManager, Dict, Optional, Tuple
+from typing import Any, Callable, ContextManager, Dict, Optional, Tuple, TypeVar
 
 from sqlalchemy import text as sql_text
 
+from docsgpt.core.settings import settings
 from docsgpt.guardrails.types import TOOL_RESULT_BLOCKED_NOTE, Stage, resolve_tool_result
 from docsgpt.quotas.payer import billed_to, current_run_billing, published_access_payer
 from docsgpt.workspaces.principal import is_principal_id
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
+
+#: Tries at a read the scan needs before its failure stands.
+READ_ATTEMPTS = 3
+#: Seconds before the second try; each later try waits this much longer.
+READ_BACKOFF_SECONDS = 0.2
+
+
+def read_retried(read: Callable[[], _T], what: str) -> _T:
+    """``read()``, tried again after a short pause when it raises, so a database hiccup does not decide the scan.
+
+    Args:
+        read: The read.
+        what: What it reads, for the log.
+
+    Returns:
+        What ``read`` returned; the last try's exception propagates.
+    """
+    attempt = 1
+    while True:
+        try:
+            return read()
+        except Exception:
+            if attempt >= READ_ATTEMPTS:
+                raise
+            logger.warning("reading %s for a guardrail scan failed (try %d of %d)", what, attempt, READ_ATTEMPTS)
+            time.sleep(READ_BACKOFF_SECONDS * attempt)
+            attempt += 1
 
 
 class _EngineOwner:
@@ -149,10 +183,12 @@ def engine_for(
         A ``GuardrailEngine`` with a ``tool_result`` stage or, for a search
         tool's result, a local retrieval control that blocks or redacts; else None.
     """
+    if not settings.GUARDRAILS_ENABLED:
+        return None
     from docsgpt.agents.tool_executor import search_result_controls
     from docsgpt.guardrails.runtime import resolve_config
 
-    row = _agent_row(agent_id)
+    row = read_retried(lambda: _agent_row(agent_id), "the agent row")
     config = resolve_config((row or {}).get("config") or {})
     if not config.enabled or not (
         config.has_any(Stage.TOOL_RESULT) or search_result_controls(config, tool_name, action_name)

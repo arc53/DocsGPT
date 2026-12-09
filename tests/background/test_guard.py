@@ -262,10 +262,14 @@ class TestJobResults:
 
     def test_an_unreadable_job_withholds_its_result(self, bg_db, conversation, monkeypatch, block_floor):
         # Without the job row there is no telling which agent's controls apply.
+        attempts = []
+
         def broken():
+            attempts.append(1)
             raise RuntimeError("db down")
 
         monkeypatch.setattr(jobs, "db_readonly", broken)
+        monkeypatch.setattr(guard.time, "sleep", lambda s: None)
         result, tail = jobs._guard_final(
             "00000000-0000-0000-0000-000000000000",
             {"text": "raven", "status": "failed", "script_error": "raven"},
@@ -273,6 +277,33 @@ class TestJobResults:
         )
         assert result == {"text": TOOL_RESULT_BLOCKED_NOTE, "status": "failed"}
         assert tail == TOOL_RESULT_BLOCKED_NOTE
+        assert len(attempts) == guard.READ_ATTEMPTS
+
+    def test_a_job_read_hiccup_keeps_the_result(self, bg_db, conversation, monkeypatch, no_delivery):
+        # The agent has no controls: a read that fails once must not cost the job its result.
+        row = _new_job(*conversation)
+        real = jobs.db_readonly
+        failures = [RuntimeError("db hiccup")]
+
+        def flaky():
+            if failures:
+                raise failures.pop()
+            return real()
+
+        monkeypatch.setattr(jobs, "db_readonly", flaky)
+        monkeypatch.setattr(guard.time, "sleep", lambda s: None)
+        done = jobs.finalize(row["id"], status="completed", result={"text": "raven", "status": "completed"},
+                             output_tail="the raven")
+        assert done["result"]["text"] == "raven"
+        assert done["output_tail"] == "the raven"
+
+    def test_guardrails_switched_off_read_nothing(self, monkeypatch, block_floor):
+        monkeypatch.setattr(jobs.settings, "GUARDRAILS_ENABLED", False)
+        monkeypatch.setattr(jobs, "db_readonly", lambda: pytest.fail("read the job"))
+        assert jobs._guard_final("j", {"text": "raven", "status": "completed"}, "the raven") == (
+            {"text": "raven", "status": "completed"},
+            "the raven",
+        )
 
     def test_an_unreadable_job_with_nothing_to_scan_keeps_its_result(self, monkeypatch):
         monkeypatch.setattr(jobs, "db_readonly", lambda: pytest.fail("read the job"))
@@ -421,6 +452,37 @@ class TestGuardHelpers:
         monkeypatch.setattr(guard, "engine_for", broken)
         assert guard.guard_job_texts({"id": "j"}, "raven", None, "") == (TOOL_RESULT_BLOCKED_NOTE, None, "")
         assert "building the guardrail engine failed" in caplog.text
+
+    def test_an_agent_row_hiccup_is_read_again(self, monkeypatch):
+        reads = []
+
+        def flaky(agent_id):
+            reads.append(agent_id)
+            if len(reads) == 1:
+                raise RuntimeError("db hiccup")
+            return {"config": {}}
+
+        monkeypatch.setattr(guard, "_agent_row", flaky)
+        monkeypatch.setattr(guard.time, "sleep", lambda s: None)
+        assert guard.guard_job_texts({"id": "j", "agent_id": "a1"}, "raven", "the raven") == ("raven", "the raven")
+        assert reads == ["a1", "a1"]
+
+    def test_an_agent_row_that_stays_unreadable_withholds_job_texts(self, monkeypatch):
+        reads = []
+
+        def broken(agent_id):
+            reads.append(agent_id)
+            raise RuntimeError("db down")
+
+        monkeypatch.setattr(guard, "_agent_row", broken)
+        monkeypatch.setattr(guard.time, "sleep", lambda s: None)
+        assert guard.guard_job_texts({"id": "j", "agent_id": "a1"}, "raven") == (TOOL_RESULT_BLOCKED_NOTE,)
+        assert len(reads) == guard.READ_ATTEMPTS
+
+    def test_guardrails_switched_off_build_no_engine(self, monkeypatch):
+        monkeypatch.setattr(guard.settings, "GUARDRAILS_ENABLED", False)
+        monkeypatch.setattr(guard, "_agent_row", lambda agent_id: pytest.fail("read the agent"))
+        assert guard.engine_for(user_id="u1", agent_id="a1") is None
 
     def test_no_engine_lets_job_texts_through(self, monkeypatch):
         monkeypatch.setattr(guard, "engine_for", lambda **kw: None)
