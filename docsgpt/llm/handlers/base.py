@@ -5,6 +5,7 @@ import time
 import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any, Callable, Dict, Generator, Iterable, List, Optional, Union
 
 from docsgpt.core.run_budget import is_budget_exhausted
@@ -273,6 +274,19 @@ class ToolLoopDetector:
 _JSON_TRIM_MIN_STRING_CHARS = 1000
 
 
+def _exact_float(text: str) -> float:
+    """Parse a JSON number, refusing one a float cannot hold exactly.
+
+    Raises:
+        ValueError: The number has more digits than a float keeps, so
+            re-encoding it would change the value the tool returned.
+    """
+    value = float(text)
+    if Decimal(text) != Decimal(repr(value)):
+        raise ValueError("number needs more precision than a float keeps")
+    return value
+
+
 def _parse_json_result(tool_response: Any) -> Any:
     """Return the JSON value of a tool result.
 
@@ -281,13 +295,14 @@ def _parse_json_result(tool_response: Any) -> Any:
 
     Returns:
         The result with PG-native values made JSON-safe, the parsed value of
-        text holding a JSON object or array, or ``None`` for anything else.
+        text holding a JSON object or array, or ``None`` for anything else
+        (including text with a number a float cannot hold exactly).
     """
     if isinstance(tool_response, str):
         if tool_response.lstrip()[:1] not in ("{", "["):
             return None
         try:
-            return json.loads(tool_response)
+            return json.loads(tool_response, parse_float=_exact_float)
         except (ValueError, RecursionError):
             return None
     if isinstance(tool_response, (dict, list, tuple)):
@@ -355,7 +370,13 @@ def _largest_fitting(low: int, high: int, fits: Callable[[int], bool]) -> int:
     return low
 
 
-def _trim_json_for_llm(tool_response: Any, tokens: int, max_tokens: int, chars_per_token: float) -> Optional[str]:
+def _trim_json_for_llm(
+    tool_response: Any,
+    tokens: int,
+    max_tokens: int,
+    chars_per_token: float,
+    redact: Optional[Callable[[Any], Any]] = None,
+) -> Optional[str]:
     """Shorten a JSON tool result to ``max_tokens`` and keep it valid JSON.
 
     Long strings are shortened first, down to ``_JSON_TRIM_MIN_STRING_CHARS``
@@ -369,18 +390,29 @@ def _trim_json_for_llm(tool_response: Any, tokens: int, max_tokens: int, chars_p
         tokens: Its token count.
         max_tokens: The per-result token limit.
         chars_per_token: Characters per token measured on the result.
+        redact: Applied to the parsed value before it is re-encoded, so a
+            secret the tool echoed in escaped form is still caught.
 
     Returns:
         The JSON text and its note, or ``None`` when the result is not a JSON
         object or array, or does not fit with every list emptied and every
         long string shortened (a wide dict of short values, a cap smaller
-        than the note). ``NaN`` and infinite numbers, which JSON has no
-        form for, raise ``ValueError``.
+        than the note), or holds a lone surrogate or a number a float cannot
+        keep exactly. ``NaN`` and infinite numbers, which JSON has no form
+        for, raise ``ValueError``.
     """
     from docsgpt.utils import num_tokens_from_string
 
     value = _parse_json_result(tool_response)
     if value is None:
+        return None
+    if redact is not None:
+        value = redact(value)
+    try:
+        # A lone surrogate escape (half an emoji) has no UTF-8 form, and the
+        # request would fail to encode; the text cut keeps the escape instead.
+        json.dumps(value, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError:
         return None
     longest_list, longest_string = _longest_list_and_string(value)
 
@@ -481,7 +513,13 @@ def _measure_tool_response(tool_response: Any) -> tuple[str, int]:
     return text, num_tokens_from_string(text)
 
 
-def _cut_tool_response(text: str, tokens: int, max_tokens: int, tool_response: Any = None) -> str:
+def _cut_tool_response(
+    text: str,
+    tokens: int,
+    max_tokens: int,
+    tool_response: Any = None,
+    redact: Optional[Callable[[Any], Any]] = None,
+) -> str:
     """``text`` cut to its start and end, with a marker in between.
 
     A JSON ``tool_response`` is shortened as JSON instead, so the model still
@@ -492,8 +530,10 @@ def _cut_tool_response(text: str, tokens: int, max_tokens: int, tool_response: A
     chars_per_token = len(text) / tokens if tokens > 0 else 4
     if tool_response is not None:
         try:
-            trimmed = _trim_json_for_llm(tool_response, tokens, max_tokens, chars_per_token)
-        except Exception:
+            trimmed = _trim_json_for_llm(tool_response, tokens, max_tokens, chars_per_token, redact)
+        except Exception as exc:
+            if is_budget_exhausted(exc):
+                raise
             # The tool already ran: a result this cannot walk (too deep,
             # cyclic) gets the plain cut below rather than failing the call.
             logger.warning("JSON-aware trimming failed; cutting the tool result as text", exc_info=True)
@@ -582,12 +622,28 @@ def bound_tool_result_for_llm(
                 raise
             logger.warning("Storing a large tool result failed; cutting it instead", exc_info=True)
     if offloaded is None:
-        return _cut_tool_response(text, tokens, max_tokens, tool_response)
+        return _cut_tool_response(text, tokens, max_tokens, tool_response, _secret_redactor(executor))
     if entry is not None:
         entry["result_ref"] = offloaded.ref
     activate_query_tool(agent, tools_dict, executor)
     logger.info("Tool result of %s tokens stored as %s", tokens, offloaded.ref)
     return offloaded.text
+
+
+def _secret_redactor(executor: Any) -> Optional[Callable[[Any], Any]]:
+    """Redact the secrets the executor filled into a tool's parameters, or ``None`` when it has none to know."""
+    exposed = getattr(executor, "exposed_secrets", None)
+    filled = getattr(executor, "secret_values", None)
+    if not (callable(exposed) or isinstance(filled, dict)):
+        return None
+    from docsgpt.monitors import secret_refs
+
+    def redact(value: Any) -> Any:
+        # Looked up inside the call: a failure falls back to the text cut in the caller.
+        secrets = {**(filled if isinstance(filled, dict) else {}), **(exposed() if callable(exposed) else {})}
+        return secret_refs.redact(value, secrets)
+
+    return redact
 
 
 def _offer_query_for_job_ref(

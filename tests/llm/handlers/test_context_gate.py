@@ -20,6 +20,9 @@ from docsgpt.llm.handlers.base import (
     LLMResponse,
     ToolCall,
     _bound_tool_response_for_llm,
+    _cut_tool_response,
+    _secret_redactor,
+    _trim_json_for_llm,
 )
 from docsgpt.utils import num_tokens_from_string
 
@@ -427,3 +430,61 @@ class TestJsonAwareBound:
         assert trimmed["status_code"] == 200
         assert kept == result["data"]["items"][: len(kept)]
         assert num_tokens_from_string(bounded) <= 500
+
+
+def _escaped_records(count, note):
+    """A JSON object whose records carry ``note`` as written, escapes and all."""
+    records = ",".join(f'{{"id": {i}, "note": "{note}"}}' for i in range(count))
+    return '{"items": [' + records + "]}"
+
+
+@pytest.mark.unit
+class TestJsonTrimSafety:
+    def test_a_secret_escaped_in_the_raw_text_is_redacted_before_the_trim(self):
+        raw = _escaped_records(200, "\\u0073ecret123 filler filler filler")
+        tokens = num_tokens_from_string(raw)
+        executor = type("Executor", (), {"secret_values": {"secret123": "{{vault.token}}"}})()
+
+        # Without the redaction the decoded secret reaches the model.
+        assert "secret123" in _cut_tool_response(raw, tokens, 300, raw)
+
+        bounded = _cut_tool_response(raw, tokens, 300, raw, _secret_redactor(executor))
+        assert "secret123" not in bounded
+        assert "{{vault.token}}" in bounded
+        trimmed, _ = _split(bounded)
+        assert trimmed["items"][0]["id"] == 0
+
+    def test_a_lone_surrogate_escape_gets_the_text_cut_not_a_failed_encode(self):
+        raw = _escaped_records(200, "\\ud83d filler filler filler")
+        tokens = num_tokens_from_string(raw)
+
+        assert _trim_json_for_llm(raw, tokens, 300, len(raw) / tokens) is None
+        bounded = _cut_tool_response(raw, tokens, 300, raw)
+        bounded.encode("utf-8")
+        assert "\\ud83d" in bounded
+
+    def test_a_number_a_float_cannot_hold_gets_the_text_cut(self):
+        raw = '{"price": 0.12345678901234567890, "items": [' + ",".join(
+            f'"{"filler " * 20}"' for _ in range(200)
+        ) + "]}"
+        tokens = num_tokens_from_string(raw)
+
+        assert _trim_json_for_llm(raw, tokens, 300, len(raw) / tokens) is None
+        assert "0.12345678901234567890" in _cut_tool_response(raw, tokens, 300, raw)
+
+    def test_a_plain_number_still_trims_as_json(self):
+        raw = '{"price": 0.5, "items": [' + ",".join(f'{{"id": {i}}}' for i in range(300)) + "]}"
+        tokens = num_tokens_from_string(raw)
+
+        trimmed, _ = _split(_cut_tool_response(raw, tokens, 300, raw))
+        assert trimmed["price"] == 0.5
+
+    def test_budget_exhaustion_escapes_the_trim(self):
+        class Stopped(Exception):
+            stops_run = True
+
+        raw = _escaped_records(200, "filler filler")
+        tokens = num_tokens_from_string(raw)
+        with patch("docsgpt.llm.handlers.base._trim_json_for_llm", side_effect=Stopped()):
+            with pytest.raises(Stopped):
+                _cut_tool_response(raw, tokens, 300, raw)
