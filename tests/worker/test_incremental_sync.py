@@ -3292,6 +3292,9 @@ class TestRemoteIncrementalSync:
 
         assert out == {}
 
+    def test_a_rebuild_from_a_load_whose_only_chunk_names_no_file_is_no_load_of_nothing(self):
+        assert worker._kept_on_rebuild(FakeRemoteLoader({}), self._two_file_tree(), [], documents=1) == {}
+
     def test_a_rebuild_from_a_complete_listing_of_nothing_keeps_no_file(self):
         # The full rebuild takes the same proof as a file-by-file sync: a listing read whole.
         loader = FakeRemoteLoader({})

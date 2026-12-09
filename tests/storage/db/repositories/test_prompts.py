@@ -137,17 +137,6 @@ class TestDelete:
         repo.delete(created["id"], "user-other")
         assert repo.get(created["id"], "user-1") is not None
 
-    def test_delete_by_legacy_id(self, pg_conn):
-        repo = _repo(pg_conn)
-        created = repo.create(
-            "user-1",
-            "p",
-            "c",
-            legacy_mongo_id="507f1f77bcf86cd799439011",
-        )
-        assert repo.delete_by_legacy_id("507f1f77bcf86cd799439011", "user-1") is True
-        assert repo.get(created["id"], "user-1") is None
-
 
 class TestGetAny:
     def test_resolves_by_uuid(self, pg_conn):

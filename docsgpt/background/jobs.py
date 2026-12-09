@@ -343,7 +343,10 @@ def _guard_final(
     a fold into the user's next message, ``check_job``, the job card), so it
     is scanned once, here, as a foreground result is scanned before it fans
     out. A job that is no longer running is left alone: the write below
-    finds nothing to finish.
+    finds nothing to finish. A job row that still cannot be read after a
+    retry names no agent whose controls apply, so its texts are withheld
+    rather than stored raw, unless ``GUARDRAILS_ENABLED`` is off. With it off
+    the row is read only for a whole result, which ``_guard_whole`` may store.
 
     Args:
         job_id: The job.
@@ -358,21 +361,30 @@ def _guard_final(
     text_value = result.get("text") if isinstance(result, dict) else None
     if not (isinstance(text_value, str) and text_value) and not output_tail:
         return result, output_tail
-    from docsgpt.background.guard import guard_job_texts
+    if not settings.GUARDRAILS_ENABLED and (whole is None or not isinstance(result, dict)):
+        # Nothing to scan and nothing to store whole: the row would not change a thing.
+        return result, output_tail
+    from docsgpt.background.guard import guard_job_texts, read_retried, withheld
+
+    def read_job() -> Optional[Dict[str, Any]]:
+        with db_readonly() as conn:
+            return BackgroundJobsRepository(conn).get(job_id)
 
     try:
-        with db_readonly() as conn:
-            job = BackgroundJobsRepository(conn).get(job_id)
+        job = read_retried(read_job, f"background job {job_id}")
     except Exception:
         logger.exception("background job %s: reading the job for its guardrail scan failed", job_id)
-        return result, output_tail
-    if job is None or job.get("status") != "working":
-        return result, output_tail
-    # Scanned as it would be stored: an MCP block's JSON text decoded, filled secrets put back.
-    whole_text = result_text(_decoded(whole, secrets)) if whole is not None and isinstance(result, dict) else None
-    if whole_text is not None and _stores_whole(job, whole_text):
-        return _guard_whole(job, result, whole, whole_text, output_tail, secrets)
-    guarded_text, guarded_tail = guard_job_texts(job, text_value, output_tail)
+        if not settings.GUARDRAILS_ENABLED:
+            return result, output_tail
+        guarded_text, guarded_tail = withheld(text_value, output_tail)
+    else:
+        if job is None or job.get("status") != "working":
+            return result, output_tail
+        # Scanned as it would be stored: an MCP block's JSON text decoded, filled secrets put back.
+        whole_text = result_text(_decoded(whole, secrets)) if whole is not None and isinstance(result, dict) else None
+        if whole_text is not None and _stores_whole(job, whole_text):
+            return _guard_whole(job, result, whole, whole_text, output_tail, secrets)
+        guarded_text, guarded_tail = guard_job_texts(job, text_value, output_tail)
     if guarded_text != text_value:
         # A result the guardrails changed is not offered for a re-run.
         result = {**{k: v for k, v in result.items() if k != "script_error"}, "text": guarded_text}

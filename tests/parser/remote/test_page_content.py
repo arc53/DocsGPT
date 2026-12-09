@@ -844,25 +844,43 @@ class TestPageFacts:
         doc = page_document(_page(f"<main>{ARTICLE}</main>", head=head).encode(), "text/html", URL)
         assert doc.text and "origin_created_at" not in doc.extra_info
 
-    def test_a_validator_that_cannot_be_sent_back_is_not_kept(self):
-        """Request headers go out as latin-1: an ``ETag`` whose UTF-8 bytes read as ``€`` could never be sent."""
-        from docsgpt.parser.remote.page_content import _page_facts
+    @pytest.mark.parametrize("sent", [
+        b'W/"abc123"',
+        '"v1-é"'.encode("utf-8"),
+        '"v1-€"'.encode("utf-8"),
+        '"v1-é"'.encode("latin-1"),  # one byte, not UTF-8
+    ], ids=["ascii", "utf-8", "utf-8-three-bytes", "single-byte"])
+    def test_a_validator_goes_back_as_the_bytes_the_server_sent(self, sent):
+        """``http.client`` reads header bytes as latin-1 and sends them so: the bytes go back unchanged, whatever
+        their encoding, so the server can answer ``304``."""
+        import http.client
 
-        received = '"v1-€"'.encode("utf-8").decode("latin-1")  # what http.client hands over
-        facts = _page_facts("text/html", {"ETag": received, "Last-Modified": "Tue, 05 Mar 2024 10:00:00 GMT"})
+        from docsgpt.parser.remote.page_content import _page_facts, conditional_headers
 
-        assert "http_etag" not in facts
-        assert facts["http_last_modified"] == "Tue, 05 Mar 2024 10:00:00 GMT"
+        received = http.client.parse_headers(io.BytesIO(
+            b"ETag: " + sent + b"\r\nLast-Modified: " + sent + b"\r\n\r\n",
+        ))
+        facts = _page_facts("text/html", {"ETag": received["ETag"], "Last-Modified": received["Last-Modified"]})
+        headers = conditional_headers(facts)
 
-    def test_a_kept_validator_that_cannot_be_sent_is_left_out_of_the_request(self):
+        assert headers["If-None-Match"].encode("latin-1") == sent
+        assert headers["If-Modified-Since"].encode("latin-1") == sent
+        # As a request sends them.
+        prepared = requests.Request("GET", "https://x.io/docs", headers=headers).prepare()
+        assert prepared.headers["If-None-Match"].encode("latin-1") == sent
+
+    @pytest.mark.parametrize("etag", ['"v1-€"', '"v1"\r\nX-Injected: 1', ' "v1"'],
+                             ids=["not-latin-1", "line-break", "leading-space"])
+    def test_a_validator_that_cannot_go_back_is_left_out_not_sent(self, etag):
+        """A value no request can carry (one kept decoded, say) is left out: the page is fetched whole."""
         from docsgpt.parser.remote.page_content import conditional_headers
 
-        assert conditional_headers({"http_etag": '"v1-€"'}) is None
-        headers = conditional_headers({"http_etag": '"v1-€"', "http_last_modified": "Tue, 05 Mar 2024 10:00:00 GMT"})
+        headers = conditional_headers({"http_etag": etag, "http_last_modified": "Tue, 05 Mar 2024 10:00:00 GMT"})
+
         assert "If-None-Match" not in headers
         assert headers["If-Modified-Since"] == "Tue, 05 Mar 2024 10:00:00 GMT"
-        for value in headers.values():
-            value.encode("latin-1")
+        requests.Request("GET", "https://x.io/docs", headers=headers).prepare()
+        assert conditional_headers({"http_etag": etag}) is None
 
     def test_an_author_given_as_an_address_is_no_name_and_a_non_web_canonical_is_dropped(self):
         head = (

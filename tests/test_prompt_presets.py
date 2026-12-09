@@ -19,6 +19,7 @@ from docsgpt.prompts.composer import (
 from docsgpt.api.answer.services.prompt_renderer import (
     PromptRenderer,
     format_docs_for_prompt,
+    relabeled_heads,
 )
 
 CLASSIC_PRESETS = ["default", "creative", "strict"]
@@ -255,3 +256,17 @@ class TestFormatDocsForPrompt:
     def test_empty_returns_none(self):
         assert format_docs_for_prompt([]) is None
         assert format_docs_for_prompt(None) is None
+
+    def test_relabeled_heads_find_each_head_after_a_file_list_moves_to_the_end(self):
+        scanned = [
+            {"text": "a", "title": "A", "source_name": "Secret"},
+            {"text": "list", "kind": "catalogue", "source_name": "Secret"},
+            {"text": "b", "title": "B", "source_name": "Secret"},
+        ]
+        masked = [{**doc, "source_name": "[REDACTED]"} for doc in scanned]
+        text = format_docs_for_prompt(scanned)
+        swaps = relabeled_heads(scanned, masked)
+        assert len(swaps) == 3
+        for start, end, head in reversed(swaps):
+            text = text[:start] + head + text[end:]
+        assert text == format_docs_for_prompt(masked)

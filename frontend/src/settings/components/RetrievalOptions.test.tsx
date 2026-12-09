@@ -203,12 +203,25 @@ describe('round-trip configToOptions(optionsToConfig(x)) == x', () => {
     expect(optionsToConfig(off).retrieval?.show_links).toBe(false);
   });
 
-  it('offers file links only for services whose files have them', () => {
-    expect(sourceHasFileLinks('google_drive')).toBe(true);
-    expect(sourceHasFileLinks('share_point')).toBe(true);
-    expect(sourceHasFileLinks('confluence')).toBe(true);
-    expect(sourceHasFileLinks('github')).toBe(false);
-    expect(sourceHasFileLinks(undefined)).toBe(false);
+  it('offers file links only for source types whose chunks carry one', () => {
+    for (const linked of [
+      'website',
+      'url',
+      'crawler',
+      'sitemap',
+      'github',
+      'reddit',
+      'linear',
+      'google_drive',
+      'share_point',
+      'confluence',
+    ]) {
+      expect(sourceHasFileLinks(linked)).toBe(true);
+    }
+    // A bucket's key, an uploaded file and a wiki page have no web link.
+    for (const unlinked of ['s3', 'local', 'local_file', 'wiki', undefined]) {
+      expect(sourceHasFileLinks(unlinked)).toBe(false);
+    }
   });
 
   it('round-trips a custom relevance filter', () => {
@@ -551,6 +564,7 @@ describe('parsing.ocr (read scanned pages and images)', () => {
     ['connector:file', true],
     ['s3', true],
     [undefined, true],
+    ['website', false],
     ['crawler', false],
     ['github', false],
     ['url', false],

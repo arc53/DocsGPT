@@ -8,6 +8,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 from psycopg.types.json import Jsonb
 
 from docsgpt.core.settings import settings
+from docsgpt.storage.db.document_identity import CHUNK_ORIGIN_FIELD, MANUAL_ORIGIN
 from docsgpt.utils import strip_null_bytes
 from docsgpt.vectorstore import pgconn
 from docsgpt.vectorstore.base import CAPABILITIES, BaseVectorStore, StagedIndexIncomplete, document_field_of
@@ -1690,7 +1691,7 @@ class PGVectorStore(BaseVectorStore):
             self._index_changed()
         return deleted
 
-    def _ids_where(self, sql_expr: str, paths: Iterable[str]) -> List[str]:
+    def _ids_where(self, sql_expr: str, paths: Iterable[str], manual: bool = True) -> List[str]:
         """Ids of this source's chunks whose ``sql_expr`` is one of ``paths``, lowest first.
 
         One targeted ``SELECT``; unlike :meth:`get_chunks`, an error is raised
@@ -1700,6 +1701,7 @@ class PGVectorStore(BaseVectorStore):
         Args:
             sql_expr: The SQL expression over the metadata column to match.
             paths: The values to match; none runs no query.
+            manual: False leaves out the chunks added by hand (D23).
 
         Returns:
             The ids.
@@ -1707,26 +1709,41 @@ class PGVectorStore(BaseVectorStore):
         wanted = list(dict.fromkeys(paths))
         if not wanted:
             return []
+        params: Tuple[Any, ...] = (self._source_id, wanted)
+        not_manual = ""
+        if not manual:
+            not_manual = f" AND COALESCE({self._metadata_column}->>'{CHUNK_ORIGIN_FIELD}', '') <> %s"
+            params += (MANUAL_ORIGIN,)
         rows = self._run_statement(
-            f"SELECT id FROM {self._table_name} WHERE source_id = %s AND {sql_expr} = ANY(%s) ORDER BY id;",
-            (self._source_id, wanted),
+            f"SELECT id FROM {self._table_name} WHERE source_id = %s AND {sql_expr} = ANY(%s){not_manual} ORDER BY id;",
+            params,
             fetch=True,
         )
         return [str(row[0]) for row in rows]
 
-    def chunk_ids_by_source_paths(self, paths: Iterable[str]) -> List[str]:
-        """Ids of this source's chunks whose ``metadata.source`` is one of ``paths``."""
-        return self._ids_where(f"{self._metadata_column}->>'source'", paths)
+    def chunk_ids_by_source_paths(self, paths: Iterable[str], manual: bool = True) -> List[str]:
+        """Ids of this source's chunks whose ``metadata.source`` is one of ``paths``.
 
-    def chunk_ids_by_file_paths(self, paths: Iterable[str]) -> List[str]:
+        Args:
+            paths: The ``source`` values to match.
+            manual: False leaves out the chunks added by hand (D23).
+        """
+        return self._ids_where(f"{self._metadata_column}->>'source'", paths, manual=manual)
+
+    def chunk_ids_by_file_paths(self, paths: Iterable[str], manual: bool = True) -> List[str]:
         """Ids of this source's chunks whose ``metadata.file_path`` (else ``key``, else ``title``) is in ``paths``.
 
         The fallback is :func:`~docsgpt.vectorstore.base.legacy_path_key`'s, for chunks with no ``file_path``.
+
+        Args:
+            paths: The tree paths to match.
+            manual: False leaves out the chunks added by hand (D23).
         """
         meta = self._metadata_column
         return self._ids_where(
             f"COALESCE(NULLIF({meta}->>'file_path', ''), NULLIF({meta}->>'key', ''), NULLIF({meta}->>'title', ''))",
             paths,
+            manual=manual,
         )
 
     def delete_chunks(self, chunk_ids: Iterable[str]) -> int:

@@ -706,6 +706,16 @@ class TestListFilesPaging:
         result = _tree_tool({"docs": {"readme.md": {"type": "md"}}}).execute_action("list_files", path="docs/readme.md")
         assert result == "'docs/readme.md' is a file, not a directory."
 
+    @pytest.mark.parametrize("folder", ["type", "size_bytes", "token_count"])
+    def test_a_folder_named_like_a_file_key_is_a_folder(self, folder):
+        # A file's metadata keys hold plain values; a dict under one of those names is a folder.
+        tool = _tree_tool({"docs": {folder: {"a.md": {"type": "md"}}, "b.md": {"type": "md"}}})
+        assert tool.execute_action("list_files") == "File structure at '/':\n\nFolders:\n  docs/ (2 items)"
+        assert tool.execute_action("list_files", path=f"docs/{folder}") == (
+            f"File structure at 'docs/{folder}':\n\nFiles:\n  a.md (md)"
+        )
+        assert _entries(tool.execute_action("list_files", name_contains="a")) == [f"docs/{folder}/a.md (md)"]
+
 
 @pytest.mark.unit
 class TestListFilesSchema:
@@ -713,7 +723,8 @@ class TestListFilesSchema:
         tool = InternalSearchTool({"source": {}, "has_directory_structure": True})
         from_tool = next(a for a in tool.get_actions_metadata() if a["name"] == "list_files")
         from_entry = next(a for a in build_internal_tool_entry(True)["actions"] if a["name"] == "list_files")
-        assert from_entry.pop("active") is True
+        active = from_entry.pop("active")
+        assert active is True
         assert from_entry == from_tool
         properties = from_tool["parameters"]["properties"]
         assert list(properties) == ["path", "name_contains", "offset"]

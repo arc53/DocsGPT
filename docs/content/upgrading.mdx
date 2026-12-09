@@ -479,6 +479,82 @@ question, `path:` in search-tool results), so a code that is only in a folder na
 costs about 15 tokens per passage and is left out when it is only the title or the file name. Nothing the
 API or the chat returns changes.
 
+#### The search API puts documents named by a code first
+
+`POST /api/search`, which the search widget and the MCP server's `search_docs` tool call, now runs the
+[automatic name lookup](/Sources/Per-source-configuration#the-automatic-name-lookup) as an answer does. When
+the query holds a code-like term such as `X1241241` or `KD-4410-B`, the passages of the documents whose title,
+file name or path holds that code lead each source's results on pgvector, FAISS and Qdrant, followed by the
+usual results. The response's shape is unchanged. `RETRIEVAL_NAME_LOOKUP_ENABLED=false` keeps the previous
+order, for answers too.
+
+#### Link to the original files hides web addresses too
+
+The **Link to the original files** switch (`retrieval.show_links`) now covers Website (and the older web
+sources), GitHub, Reddit and Linear sources too, not only Google Drive, SharePoint and Confluence. While it is
+off, a chunk carries no `url`, and a chunk whose `source` is a web address carries its document's path in the
+source there instead (its title when it was stored without one): in an answer's sources, in `POST /api/search`
+and in the MCP server's `search_docs`. Every source keeps the setting it had, on by default. See
+[Retrieval configuration](/Sources/Per-source-configuration#retrieval-configuration).
+
+#### Wiki pages name their authors only to the wiki's owners
+
+A wiki page's `updated_by` (and the new `created_by`), in `GET /wiki/pages`, `GET` and `PUT /wiki/page` and a
+restore's answer, is sent to the wiki's owner, or for a team's wiki to its members. Someone the wiki is shared
+with now gets an id only when it is their own, and `null` otherwise. See
+[Reading and editing pages directly](/Sources/Wiki-sources#reading-and-editing-pages-directly).
+
+#### Wiki pages left waiting to be indexed are queued again
+
+The `reconciliation` task now looks every five minutes for wiki pages still waiting to be indexed 15 minutes
+after their last change and queues them again, oldest first and up to 50 at a time, each logged as a warning. A
+page whose first task is still waiting in the queue is indexed once all the same. A page still waiting after
+six tries is marked failed. Pages left
+waiting by an earlier release are picked up on the first runs after the upgrade. The task also sends again
+the removal of a deleted or renamed page's old text from search when that removal was lost. Both keep their
+five-minute window in Redis (`CACHE_REDIS_URL`): while Redis can't be reached they don't run. See
+[Periodic tasks](/Deploying/Background-Jobs#periodic-tasks).
+
+#### Chunks can't be added to a wiki by hand
+
+`POST /api/add_chunk` (and the API tool's `add_chunk` action) on a wiki source now answers 409 with code
+`wiki` and stores nothing. A wiki's chunks are made from its pages, and a page's change replaced a chunk added
+at its path, so such a chunk was lost after the add had answered success. Add the text to a page with
+`PUT /api/sources/<source_id>/wiki/page` instead. Chunks added to a wiki before the upgrade are left as they
+are. The app never offered **Add chunk** on a wiki. See
+[Reading and editing pages directly](/Sources/Wiki-sources#reading-and-editing-pages-directly).
+
+#### Retrieval guardrails that block or flag run on search tools
+
+A `retrieval` control that blocks or flags now runs on the hits of an agent's search tools, not only on
+prefetched documents. A local check (`denylist`, `url`, `pii`, `secrets`, `injection`) reads each hit on its own
+and withholds that hit alone; a label it blocks (a title, an author) is left out of what the model reads and the
+hit stays. `policy` reads each search's hits once and withholds all of them; the graph tool's judge reads the
+chunks it cites one source at a time, so a block withholds only that source's chunks. A block on the graph tool's
+entities or a search's notes withholds the whole result. So an agent that searches by tool may start
+withholding hits it used to show. In `monitor_only` mode, and for `flag` controls, these controls now record
+their flags for search hits, one journal row per matching chunk, and for the rest of a search's result. A
+`retrieval` control that redacts now masks a document's title, author and file name in the answer's sources and
+the stored conversation too, not only in the prompt; its location (`source`, link, page) is left as stored. See
+[Search tools](/Agents/guardrails#search-tools).
+
+#### The search API and search_docs run the retrieval guardrails
+
+`POST /api/search`, which the search widget calls, and the MCP server's `search_docs` tool now run the agent's
+`retrieval` controls, with the instance floor and the agent's mode, on the passages they return. A passage a
+control withholds is left out of the response, and so is one whose title or `source` a block control matches; a
+`policy` block returns an empty list. A redaction masks a passage's text and title, not its `source`. So a search
+may return fewer passages than before. A `policy` control adds one model call to each search request, billed
+to the agent's owner (to its published-access payer for a team agent) and checked against the limits an answer
+through the agent's key meets: once the payer's allowance or the agent's token limit is used up, every search is
+refused, whether or not it matched anything: `/api/search` answers `429`, as an answer does, and `search_docs`
+raises a permission error with the limit's message. The request waits for the call up to the agent's guardrail timeout
+(`timeout_ms`). An `injection_model` control asks the decision model about passages it has no stored score for.
+If the agent's guardrails cannot be set up, the search fails (`500` from `/api/search`, a tool error from
+`search_docs`) instead of returning unscreened passages. Agents with no `retrieval` control,
+and no floor that adds one, get the same response as before. The decisions are recorded in the agent's
+guardrail journal with no message. See [Guardrails](/Agents/guardrails#how-a-turn-is-scanned).
+
 #### The hybrid retriever ranks by word rarity, with a keyword index on pgvector
 
 On pgvector the `hybrid` retriever now ranks with a keyword index of each chunk's text and its document's

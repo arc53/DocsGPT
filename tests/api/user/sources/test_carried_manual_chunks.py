@@ -250,27 +250,50 @@ class TestTheChunkWrites:
 
 
 class TestARecordWriteThatFails:
-    def test_a_delete_still_succeeds(self, app, pg_conn):
+    """The record goes first: a chunk deleted or edited while it still carries the old one would come back."""
+
+    def test_a_delete_fails_and_deletes_nothing(self, app, pg_conn):
         user = "u-carry-delete-fails"
         m1 = _hand("m1")
         src = _source(pg_conn, user, _carry(m1))
         store = _Store(str(src["id"]), [m1])
 
         with _record_write_fails():
-            assert _delete(app, pg_conn, user, src, store, "m1").status_code == 200
+            assert _delete(app, pg_conn, user, src, store, "m1").status_code == 500
 
-        assert store.chunks == {}
+        assert list(store.chunks) == ["m1"]
+        assert _remote_files(pg_conn, src) == _carry(m1)
+        # Once the database is back, the same delete takes it out of both.
+        assert _delete(app, pg_conn, user, src, store, "m1").status_code == 200
+        assert store.chunks == {} and _remote_files(pg_conn, src)["manual"] == []
 
-    def test_an_edit_still_succeeds(self, app, pg_conn):
+    def test_an_edit_fails_and_changes_nothing(self, app, pg_conn):
         user = "u-carry-edit-fails"
         m1 = _hand("m1")
         src = _source(pg_conn, user, _carry(m1))
         store = _Store(str(src["id"]), [m1])
 
         with _record_write_fails():
-            assert _edit(app, pg_conn, user, src, store, "m1", "edited").status_code == 200
+            assert _edit(app, pg_conn, user, src, store, "m1", "edited").status_code == 500
 
-        assert store.chunks["m1"]["text"] == "edited"
+        assert store.chunks["m1"]["text"] == "hand m1"
+        assert _remote_files(pg_conn, src) == _carry(m1)
+
+    def test_an_edit_the_store_fails_puts_the_chunk_back_in_the_record(self, app, pg_conn):
+        """A store that edits by deleting and adding again can lose the chunk: the record keeps its old self."""
+        user = "u-carry-edit-store-fails"
+        m1, m2 = _hand("m1"), _hand("m2")
+        src = _source(pg_conn, user, _carry(m1, m2))
+        store = _Store(str(src["id"]), [m1])
+
+        def _lost(chunk_id, text, metadata):
+            store.chunks.pop(chunk_id)
+            raise RuntimeError("add failed")
+
+        store.update_chunk = _lost
+        assert _edit(app, pg_conn, user, src, store, "m1", "edited").status_code == 500
+
+        assert sorted(c["text"] for c in _remote_files(pg_conn, src)["manual"]) == ["hand m1", "hand m2"]
 
     def test_a_removal_raises_and_deletes_nothing(self, app, pg_conn):
         user = "u-carry-remove-fails"

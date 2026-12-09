@@ -47,6 +47,13 @@ class StreamDeadlines(NamedTuple):
 # matching for half the providers — the retry just never fires.
 _STREAM_RETRYABLE_TRANSPORT_ERRORS = RETRYABLE_TRANSPORT_ERRORS + (openai.APIConnectionError,)
 
+# Private gen kwarg: the output tokens a caller wants room for, mapped to
+# ``max_tokens`` through the model that answers, the fallback included
+# (``_with_output_limit``). ``_execute_with_fallback`` pops it before any
+# provider call, and the usage decorators drop it too, so it never reaches
+# a provider SDK that forwards kwargs verbatim.
+OUTPUT_TOKENS_WANTED = "_output_tokens_wanted"
+
 
 def _check_run_limits() -> None:
     """Refuse the next model call of the run in progress when one of its limits is used up.
@@ -114,6 +121,31 @@ def optional_int(value) -> Optional[int]:
         return int(value)
     except (TypeError, ValueError):
         return None
+
+
+def _with_output_limit(llm: Any, kwargs: Dict, wanted: Optional[int]) -> Dict:
+    """``kwargs`` with the ``max_tokens`` that ``llm`` should get for ``wanted`` output tokens.
+
+    The limit is asked of the model that will answer (``output_token_limit``),
+    since providers differ: one that applies a default limit gets ``wanted``
+    lowered to its cap, one that sends none gets none, whatever the primary got.
+
+    Args:
+        llm: The LLM about to be called, primary or fallback.
+        kwargs: The call's kwargs.
+        wanted: The output tokens the caller wants room for, or None when it named none.
+
+    Returns:
+        ``kwargs`` itself when ``wanted`` is None, else a copy whose ``max_tokens`` is the
+        model's limit, or absent when the model sends none.
+    """
+    if wanted is None:
+        return kwargs
+    mapped = {key: value for key, value in kwargs.items() if key != "max_tokens"}
+    limit = llm.output_token_limit(wanted)
+    if limit is not None:
+        mapped["max_tokens"] = limit
+    return mapped
 
 
 def _clear_finish(llm: Any) -> None:
@@ -732,8 +764,11 @@ class BaseLLM(ABC):
             method_name: Name of the raw method ('_raw_gen' or '_raw_gen_stream')
             decorators: List of decorators to apply
             *args: Positional arguments
-            **kwargs: Keyword arguments
+            **kwargs: Keyword arguments. ``OUTPUT_TOKENS_WANTED`` is popped
+                here and becomes each model's own ``max_tokens``.
         """
+        wanted = kwargs.pop(OUTPUT_TOKENS_WANTED, None)
+        kwargs = _with_output_limit(self, kwargs, wanted)
 
         check_round()
         # The run's limits, before the primary and again before a retry or a
@@ -751,7 +786,7 @@ class BaseLLM(ABC):
 
         if is_stream:
             return self._stream_with_fallback(
-                decorated_method, method_name, decorators, *args, **kwargs
+                decorated_method, method_name, decorators, *args, output_tokens_wanted=wanted, **kwargs
             )
 
         self._responding_provider = self.provider_name
@@ -769,6 +804,7 @@ class BaseLLM(ABC):
             fallback_kwargs = self._fallback_request(fallback, kwargs, e)
             if fallback_kwargs is None:
                 raise
+            fallback_kwargs = _with_output_limit(fallback, fallback_kwargs, wanted)
             # The primary may have recorded usage before it failed.
             _check_run_limits()
             self._responding_provider = fallback.provider_name
@@ -915,7 +951,7 @@ class BaseLLM(ABC):
             raise StreamLengthNoAnswerError("The output-token limit was reached before the answer started.")
 
     def _stream_with_fallback(
-        self, decorated_method, method_name, decorators, *args, **kwargs
+        self, decorated_method, method_name, decorators, *args, output_tokens_wanted=None, **kwargs
     ):
         """
         Wrapper generator that catches mid-stream errors and falls back.
@@ -932,6 +968,10 @@ class BaseLLM(ABC):
         idempotent. Once we've yielded anything, retrying would duplicate
         delivered content; those errors go straight to the fallback path
         as before.
+
+        ``output_tokens_wanted`` is the ``OUTPUT_TOKENS_WANTED`` value
+        ``_execute_with_fallback`` popped: the fallback's ``max_tokens`` is
+        mapped from it, not copied from the primary's.
         """
         self._responding_provider = self.provider_name
         # A finish signal belongs to the call that received it. Adapters clear
@@ -1035,6 +1075,7 @@ class BaseLLM(ABC):
             fallback_kwargs = self._fallback_request(fallback, kwargs, e)
             if fallback_kwargs is None:
                 raise
+            fallback_kwargs = _with_output_limit(fallback, fallback_kwargs, output_tokens_wanted)
             # The primary may have recorded usage before it failed.
             _check_run_limits()
             self._responding_provider = fallback.provider_name

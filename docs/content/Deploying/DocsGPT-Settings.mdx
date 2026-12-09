@@ -613,7 +613,7 @@ See [Access Control, Roles & Teams](/Deploying/Access-Control) for the full mode
 DocsGPT keeps LLM answers in Redis (`CACHE_REDIS_URL`) and replays a cached answer when an identical request comes in: same model, same messages, same generation parameters. This holds at any temperature, so an identical request gets the identical answer while the entry lives.
 
 - **What is cached**: the text of calls made without tools. Ordinary chat passes the [default chat tools](/Tools/basics#default-chat-tools), so it mostly bypasses the cache; tool-less agents, models without tool support, and helper calls such as query rephrasing, compression and guardrail checks are cached.
-- **Never cached**: calls that pass tools, calls chained to provider-side state (`previous_response_id`), streams that produced no text, and [Draft with DocsGPT](/Agents/draft-with-docsgpt)'s model calls, even on a model without tool support, so its **Try again** asks the model again.
+- **Never cached**: calls that pass tools, calls chained to provider-side state (`previous_response_id`), streams that produced no text or were cut off at the model's output limit, and [Draft with DocsGPT](/Agents/draft-with-docsgpt)'s model calls, even on a model without tool support, so its **Try again** asks the model again.
 - **How long**: `LLM_CACHE_TTL` seconds (default `1800`, 30 minutes), then Redis drops the entry.
 - **Privacy**: cached entries hold answer text in Redis for that long, so protect Redis like the database.
 

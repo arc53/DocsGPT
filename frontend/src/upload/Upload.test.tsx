@@ -1023,6 +1023,36 @@ describe('Upload source-type tiles', () => {
     });
   });
 
+  const openRetrieval = () =>
+    act(async () =>
+      Array.from(document.body.querySelectorAll('button'))
+        .find(
+          (b) => b.textContent === 'settings.sources.retrievalOptions.title',
+        )!
+        .click(),
+    );
+  const linksSwitch = () =>
+    document.body.querySelector<HTMLButtonElement>('#retrieval-show-links');
+
+  it('offers the file-link switch for a website, on, and sends it', async () => {
+    const sent = stubXhr();
+    await openType('website');
+    await openRetrieval();
+    expect(linksSwitch()!.getAttribute('aria-checked')).toBe('true');
+    await act(async () => linksSwitch()!.click());
+    await typeInto(nameInput(), 'Docs site');
+    await typeInto(urlInput(), 'https://docs.example.com');
+    await act(async () => trainButton().click());
+    const config = JSON.parse(String(sent[0].body.get('config')));
+    expect(config.retrieval.show_links).toBe(false);
+  });
+
+  it('offers no file-link switch for uploaded files', async () => {
+    await openType('local_file');
+    await openRetrieval();
+    expect(linksSwitch()).toBeNull();
+  });
+
   it('leaves the disabled Train button on the default variant', async () => {
     await openType('website');
     const train = trainButton();
@@ -1052,6 +1082,63 @@ describe('Upload source-type tiles', () => {
     expect(hint?.textContent).toBe(
       'modals.uploadDoc.fields.initialContentHint',
     );
+  });
+
+  const typeContent = async (value: string) => {
+    const textarea = document.body.querySelector('textarea')!;
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      'value',
+    )!.set!;
+    await act(async () => {
+      setter.call(textarea, value);
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    return textarea;
+  };
+
+  // The server refuses a page over 1,000,000 UTF-8 bytes, so the field
+  // counts bytes, not characters.
+  it('blocks a wiki whose first page is over 1 MB, and says so at the field', async () => {
+    await openType('wiki');
+    await typeInto(nameInput(), 'Handbook');
+    const content = await typeContent('é'.repeat(500_001));
+    expect(trainButton().disabled).toBe(true);
+    expect(content.getAttribute('aria-invalid')).toBe('true');
+    const error = document.body.querySelector('[role="alert"]');
+    expect(error?.textContent).toBe(
+      'modals.uploadDoc.fields.initialContentTooLarge',
+    );
+    await typeContent('é'.repeat(500_000));
+    expect(trainButton().disabled).toBe(false);
+    expect(content.getAttribute('aria-invalid')).toBeNull();
+  });
+
+  it("says a wiki's first page was too long when the server answers 413, JSON or not", async () => {
+    createWiki.mockResolvedValue({
+      ok: false,
+      status: 413,
+      json: async () => {
+        throw new SyntaxError('Unexpected token <');
+      },
+    });
+    const dispatch = vi.spyOn(fakeStore, 'dispatch');
+    try {
+      await openType('wiki');
+      await typeInto(nameInput(), 'Handbook');
+      await act(async () => trainButton().click());
+      const failed = dispatch.mock.calls
+        .map(
+          ([action]) =>
+            action as { payload?: { updates?: Record<string, unknown> } },
+        )
+        .find((action) => action.payload?.updates?.status === 'failed');
+      expect(failed?.payload?.updates?.errorMessage).toBe(
+        'modals.uploadDoc.fields.initialContentTooLarge',
+      );
+    } finally {
+      dispatch.mockRestore();
+    }
   });
 
   it('marks the name required without a native required (no browser tooltip)', async () => {

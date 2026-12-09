@@ -10,6 +10,7 @@ import {
   UNKNOWN_TOKEN_COUNT,
   chunkSaveError,
   formatChunkTokens,
+  labelLocation,
 } from '../chunkUtils';
 import SourceMarkdown from '../SourceMarkdown';
 import SourceEditSheet from '../tree/SourceEditSheet';
@@ -109,7 +110,9 @@ export default function GraphChunkReader({
   const tokenText = hasTokens
     ? t('settings.sources.graphrag.view.chunkTokens', { tokens })
     : '';
-  const location = (chunk.location ?? '').trim();
+  // Worded in the UI language from its parts; an older API sends only the
+  // English location.
+  const location = labelLocation(chunk, t) ?? '';
   const located = [location, tokenText].filter(Boolean).join(' · ');
   const title =
     documentTitle ||

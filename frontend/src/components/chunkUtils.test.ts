@@ -13,6 +13,7 @@ import {
   chunkPreviewText,
   chunkTitle,
   formatChunkTokens,
+  labelLocation,
   UNKNOWN_TOKEN_COUNT,
 } from './chunkUtils';
 
@@ -150,6 +151,92 @@ describe('chunkLocation', () => {
         loc: { page_start: 'inf', heading_path: [' ', null], t_start: -1 },
       }),
     ).toBeNull();
+  });
+});
+
+/**
+ * `[loc the server sends, its English location]`: the `loc` and `location`
+ * columns of `LOCATION_CASES` in `tests/retriever/test_labels.py`, which checks
+ * the server words each `loc` to the same string. Keep the two tables alike.
+ */
+const LOCATION_CASES: [Record<string, unknown>, string][] = [
+  [{ page_start: 3, page_end: 3 }, 'p. 3'],
+  [{ page_start: 3, page_end: 5 }, 'pp. 3–5'],
+  [{ heading_path: ['Setup', 'Install now'] }, '§ Setup › Install now'],
+  [{ t_start: 724, t_end: 771 }, '12:04–12:51'],
+  [{ t_start: 3725.4 }, '1:02:05'],
+  [{ sheet: 'Q1', row_start: 2, row_end: 40 }, 'Q1, rows 2–40'],
+  [{ row_start: 7 }, 'row 7'],
+  [
+    {
+      page_start: 14,
+      heading_path: ['§ 7 Liability', '7.2 Limitation'],
+      t_start: 65,
+      sheet: 'Q3',
+      row_start: 2,
+      row_end: 2,
+    },
+    'p. 14, § § 7 Liability › 7.2 Limitation, 1:05, Q3, row 2',
+  ],
+  [{ page_start: 14, page_end: 14, row_start: 7 }, 'p. 14, row 7'],
+  [{ page_start: 2, heading_path: ['3'] }, 'p. 2, § 3'],
+  [{ t_start: 60 }, '1:00'],
+  [
+    { key: 'reports/q1.pdf', page_start: 2, page_end: 2 },
+    'reports/q1.pdf, p. 2',
+  ],
+  [{ key: 'a/b.txt' }, 'a/b.txt'],
+];
+
+describe('labelLocation', () => {
+  afterEach(async () => {
+    await i18n.changeLanguage('en');
+  });
+
+  it.each(LOCATION_CASES)(
+    'words %j in English as the server does',
+    (loc, location) => {
+      expect(labelLocation({ loc, location: 'stored' })).toBe(location);
+    },
+  );
+
+  it('words the parts in the app language; numbers, keys and headings stay', async () => {
+    await i18n.changeLanguage('de');
+    expect(
+      labelLocation({
+        loc: { key: 'r/q1.xlsx', sheet: 'Q1', row_start: 2, row_end: 40 },
+        location: 'r/q1.xlsx, Q1, rows 2–40',
+      }),
+    ).toBe('r/q1.xlsx, Q1, Zeilen 2–40');
+    expect(
+      labelLocation({
+        loc: { page_start: 3, page_end: 5, heading_path: ['A'] },
+      }),
+    ).toBe('S. 3–5, § A');
+  });
+
+  it('falls back to the stored location without a loc this client can word', () => {
+    // An answer stored before the loc was sent.
+    expect(labelLocation({ location: ' p. 3, § Setup ' })).toBe(
+      'p. 3, § Setup',
+    );
+    // A part a later server words that this client does not know.
+    expect(
+      labelLocation({
+        loc: { page_start: 3, paragraph: 4 },
+        location: 'p. 3, ¶ 4',
+      }),
+    ).toBe('p. 3, ¶ 4');
+    expect(labelLocation({ loc: 'p. 3', location: 'p. 3' })).toBe('p. 3');
+    expect(labelLocation({ loc: { page_start: 'x' }, location: 'p. 3' })).toBe(
+      'p. 3',
+    );
+  });
+
+  it('is null with neither a loc nor a location', () => {
+    expect(labelLocation({})).toBeNull();
+    expect(labelLocation(undefined)).toBeNull();
+    expect(labelLocation({ loc: null, location: '  ' })).toBeNull();
   });
 });
 

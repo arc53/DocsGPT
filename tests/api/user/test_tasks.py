@@ -2,6 +2,8 @@ from contextlib import contextmanager
 from unittest.mock import ANY, MagicMock, patch
 
 import pytest
+from celery import chain
+from celery.app.task import Context
 
 
 @contextmanager
@@ -253,6 +255,73 @@ class TestSyncSourceTask:
         sync_source({"data": 1}, "job1", "user1", "s3", "daily", "classic", "doc1", connection_id="c-1")
 
         assert mock_sync.call_args.kwargs["connection_id"] == "c-1"
+
+
+# ``retriever`` is no longer sent (a source has none): a message queued before
+# the upgrade still carries it, positionally or by keyword, and both run.
+SYNC_KWARGS = {
+    "source_data": {"data": 1}, "job_name": "job1", "user": "user1", "loader": "web",
+    "sync_frequency": "daily", "doc_id": "doc1",
+}
+SYNC_SHAPES = {
+    "without a retriever": ((), SYNC_KWARGS),
+    "positional, from before": (({"data": 1}, "job1", "user1", "web", "daily", "classic", "doc1"), {}),
+    "by keyword, from before": ((), {**SYNC_KWARGS, "retriever": "classic"}),
+    "a scheduled one from before": ((), {**SYNC_KWARGS, "retriever": None}),
+}
+
+
+@pytest.mark.unit
+class TestSyncSourceMessageShapes:
+    @pytest.mark.parametrize("args, kwargs", SYNC_SHAPES.values(), ids=SYNC_SHAPES.keys())
+    def test_a_queued_sync_runs_with_or_without_a_retriever(self, args, kwargs):
+        from docsgpt.api.user.tasks import sync_source
+
+        with patch("docsgpt.api.user.tasks.sync", return_value={"status": "ok"}) as run:
+            assert sync_source.run(*args, **kwargs) == {"status": "ok"}
+
+        # ``sync`` takes it positionally: the source and the rest land in their places.
+        assert run.call_args.args[1:6] == ({"data": 1}, "job1", "user1", "web", "daily")
+        assert run.call_args.args[7] == "doc1"
+
+    @pytest.mark.parametrize("send", [
+        lambda task, args, kwargs: task.delay(*args, **kwargs),
+        lambda task, args, kwargs: task.apply_async(args=args, kwargs=kwargs),
+        lambda task, args, kwargs: task.signature(args, kwargs).apply_async(),
+        lambda task, args, kwargs: task.s(*args, **kwargs).delay(),
+        lambda task, args, kwargs: chain(task.si(*args, **kwargs)).apply_async(),
+        # A task over the per-user ingest cap is published again from its own request.
+        lambda task, args, kwargs: task.signature_from_request(
+            Context(args=args, kwargs=kwargs, delivery_info={}), countdown=5,
+        ).apply_async(),
+    ], ids=["delay", "apply_async", "signature", "s", "chain", "requeue"])
+    @pytest.mark.parametrize("args, kwargs", SYNC_SHAPES.values(), ids=SYNC_SHAPES.keys())
+    def test_every_way_of_queueing_it_reaches_the_worker(self, send, args, kwargs):
+        from docsgpt.api.user.tasks import sync_source
+
+        with patch.object(sync_source.app, "send_task") as publish:
+            send(sync_source, args, kwargs)
+        [(name, sent_args, sent_kwargs, *_rest)] = [call.args for call in publish.call_args_list]
+        assert name == sync_source.name
+
+        with patch("docsgpt.api.user.tasks.sync", return_value={"status": "ok"}) as run:
+            sync_source.run(*(sent_args or ()), **(sent_kwargs or {}))
+        assert run.call_args.args[7] == "doc1"
+
+    @pytest.mark.parametrize("args, kwargs", SYNC_SHAPES.values(), ids=SYNC_SHAPES.keys())
+    def test_a_resumed_sync_is_stored_and_runs_again(self, args, kwargs):
+        from docsgpt.api.user.tasks import sync_source
+        from docsgpt.parser.ingest_resume import dispatch_of
+
+        task = MagicMock(run=sync_source.run)
+        task.request.task = sync_source.name
+        task.request.args, task.request.kwargs = list(args), dict(kwargs)
+
+        dispatch = dispatch_of(task, "doc1")
+
+        with patch("docsgpt.api.user.tasks.sync", return_value={"status": "ok"}) as run:
+            sync_source.run(**dispatch["kwargs"])
+        assert run.call_args.args[7] == "doc1"
 
 
 EDITOR = "editor-1"
