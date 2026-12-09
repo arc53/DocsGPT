@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2] / "docsgpt"
-STORES = r"(?:faiss|pgvector|qdrant|milvus|elasticsearch|mongodb)"
+STORES = r"(?:faiss|pgvector|qdrant|milvus|elasticsearch|mongodb|oceanbase)"
 PATTERNS = [
     re.compile(r"VECTOR_STORE\b[^\n]*?(?:==|!=|\bnot\s+in\b|\bin\b)"),
     re.compile(rf"(?:==|!=)\s*[\"']{STORES}[\"']", re.IGNORECASE),

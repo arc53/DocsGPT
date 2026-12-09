@@ -4,17 +4,20 @@ pgvector runs against the test cluster with the ``vector`` extension (skipped
 when the cluster has none; CI installs it), FAISS in process on local storage,
 Qdrant in the client's local mode (``:memory:``), Milvus on Milvus Lite when
 its extra is installed, and Elasticsearch and MongoDB against the in-memory
-clients in ``fakes``. Every store embeds through :class:`CountingEmbeddings`.
+clients in ``fakes``. OceanBase uses a disposable table when
+``DOCSGPT_TEST_OCEANBASE_URI`` names a local test database. Every store embeds through :class:`CountingEmbeddings`.
 """
 
 from __future__ import annotations
 
 import hashlib
 import math
+import os
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from typing import Any, Callable, ContextManager, Iterator, List
 from unittest.mock import patch
+from uuid import uuid4
 
 import pytest
 
@@ -201,6 +204,23 @@ def _pgvector(stack: ExitStack, request, monkeypatch) -> Backend:
     return Backend("pgvector", PGVectorStore, make, _staged_rebuild_that_fails(make), _scan_forbidden)
 
 
+def _oceanbase(stack: ExitStack, monkeypatch) -> Backend:
+    """Exercise the native indexes on an opt-in OceanBase server using a unique table."""
+    uri = os.environ.get("DOCSGPT_TEST_OCEANBASE_URI")
+    if not uri:
+        pytest.skip("set DOCSGPT_TEST_OCEANBASE_URI to run against a local OceanBase MySQL tenant")
+    from docsgpt.vectorstore.oceanbase import OceanBaseStore
+
+    monkeypatch.setattr(OceanBaseStore, "_table_name", f"docsgpt_test_{uuid4().hex}")
+
+    def make(source_id: str) -> OceanBaseStore:
+        return OceanBaseStore(source_id, connection_string=uri)
+
+    store = make("test")
+    stack.callback(store._table.drop, store._db, checkfirst=True)
+    return Backend("oceanbase", OceanBaseStore, make, _in_place_rebuild_that_fails(make), _scan_forbidden)
+
+
 def _milvus(stack: ExitStack, tmp_path) -> Backend:
     pytest.importorskip("milvus_lite", reason="Milvus Lite (the milvus extra) is not installed")
     from docsgpt.vectorstore.milvus import MilvusStore
@@ -259,6 +279,7 @@ def embeddings() -> CountingEmbeddings:
     "faiss",
     "qdrant",
     "milvus",
+    pytest.param("oceanbase", marks=pytest.mark.integration),
     "elasticsearch",
     "mongodb",
 ])
@@ -275,6 +296,8 @@ def backend(request, embeddings, tmp_path, monkeypatch) -> Iterator[Backend]:
             yield _qdrant(stack)
         elif name == "pgvector":
             yield _pgvector(stack, request, monkeypatch)
+        elif name == "oceanbase":
+            yield _oceanbase(stack, monkeypatch)
         elif name == "milvus":
             yield _milvus(stack, tmp_path)
         elif name == "elasticsearch":

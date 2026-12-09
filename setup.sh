@@ -248,12 +248,13 @@ configure_vector_store() {
     echo -e "${YELLOW}4) Milvus${NC}"
     echo -e "${YELLOW}5) Elasticsearch${NC}"
     echo -e "${YELLOW}6) MongoDB (Atlas Vector Search)${NC}"
+    echo -e "${YELLOW}7) OceanBase (MySQL mode)${NC}"
     echo -e "${YELLOW}b) Back${NC}"
     echo
-    read -rp "$(echo -e "${DEFAULT_FG}Choose option (1-6, or b): ${NC}")" vs_choice
+    read -rp "$(echo -e "${DEFAULT_FG}Choose option (1-7, or b): ${NC}")" vs_choice
 
     case "$vs_choice" in
-        1|2|3|4|5|6) remove_env_keys VECTOR_STORE ;;
+        1|2|3|4|5|6|7) remove_env_keys VECTOR_STORE ;;
     esac
     case "$vs_choice" in
         1)
@@ -313,6 +314,13 @@ configure_vector_store() {
             [ -n "$mongo_uri" ] && write_env MONGO_URI "$mongo_uri"
             use_store_extra mongodb
             echo -e "${GREEN}Vector store set to MongoDB.${NC}"
+            ;;
+        7)
+            write_env VECTOR_STORE "oceanbase"
+            remove_env_keys OCEANBASE_URI
+            read -rp "$(echo -e "${DEFAULT_FG}Enter OceanBase URI (mysql://user:password@host:port/database): ${NC}")" ob_uri
+            [ -n "$ob_uri" ] && write_env OCEANBASE_URI "$ob_uri"
+            use_store_extra oceanbase
             ;;
         b|B) return ;;
         *) echo -e "\n${RED}Invalid choice.${NC}" ; sleep 1 ;;
@@ -1099,7 +1107,7 @@ if [ -f "$ENV_FILE" ] && [ -s "$ENV_FILE" ]; then
     PREVIOUS_API_URL=$(read_env_value API_URL)
     # Kept: the sources are in that store.
     PREVIOUS_VECTOR_STORE=$(read_env_value VECTOR_STORE)
-    PREVIOUS_STORE_SETTINGS=$(grep -E '^(QDRANT_[A-Z0-9_]+|PGVECTOR_[A-Z0-9_]+|MILVUS_[A-Z0-9_]+|ELASTIC_[A-Z0-9_]+|MONGO_URI|EXTRAS)=' "$ENV_FILE")
+    PREVIOUS_STORE_SETTINGS=$(grep -E '^(QDRANT_[A-Z0-9_]+|PGVECTOR_[A-Z0-9_]+|MILVUS_[A-Z0-9_]+|ELASTIC_[A-Z0-9_]+|MONGO_URI|OCEANBASE_URI|EXTRAS)=' "$ENV_FILE")
     echo -e "\n${YELLOW}${BOLD}Warning:${NC}${YELLOW} An existing .env file was found with the following settings:${NC}"
     head -3 "$ENV_FILE" | while IFS= read -r line; do echo -e "${DEFAULT_FG}  $line${NC}"; done
     total_lines=$(wc -l < "$ENV_FILE")

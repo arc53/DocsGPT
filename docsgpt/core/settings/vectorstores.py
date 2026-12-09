@@ -60,6 +60,10 @@ class VectorStoreSettings(SettingsGroup):
         description="IVFFlat probes; unset derives sqrt(lists) from the index. Higher means better recall, more scan.",
     )
 
+    OCEANBASE_URI: Optional[str] = Field(
+        default=None, description="MySQL-mode OceanBase URI, including the database and direct or proxy port."
+    )
+
     # Milvus.
     MILVUS_COLLECTION_NAME: str = Field(default="docsgpt", description="Milvus collection name.")
     MILVUS_URI: Optional[str] = Field(
