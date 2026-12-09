@@ -2,7 +2,6 @@ import { Plug } from 'lucide-react';
 import * as React from 'react';
 
 import { cn } from '@/lib/utils';
-import ComposioIconUrl from '../assets/connectors/composio.svg';
 import ConfluenceIcon from '../assets/confluence.svg?react';
 import DriveIcon from '../assets/drive.svg?react';
 import RedditIcon from '../assets/reddit.svg?react';
@@ -58,19 +57,7 @@ export default function ConnectorIcon({
   className,
   title,
 }: ConnectorIconProps) {
-  if (icon === 'composio') {
-    const a11y = title
-      ? { role: 'img' as const, 'aria-label': title }
-      : { 'aria-hidden': true as const };
-    return (
-      <img
-        src={ComposioIconUrl}
-        className={cn('size-6 object-contain', className)}
-        {...a11y}
-      />
-    );
-  }
-
+  
   const Icon = ICONS[icon];
   const a11y = title
     ? { role: 'img' as const, 'aria-label': title }
