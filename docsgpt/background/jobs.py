@@ -345,8 +345,8 @@ def _guard_final(
     out. A job that is no longer running is left alone: the write below
     finds nothing to finish. A job row that still cannot be read after a
     retry names no agent whose controls apply, so its texts are withheld
-    rather than stored raw, unless ``GUARDRAILS_ENABLED`` is off. The row is
-    read either way: a long result is stored whole by ``_guard_whole``.
+    rather than stored raw, unless ``GUARDRAILS_ENABLED`` is off. With it off
+    the row is read only for a whole result, which ``_guard_whole`` may store.
 
     Args:
         job_id: The job.
@@ -360,6 +360,9 @@ def _guard_final(
     """
     text_value = result.get("text") if isinstance(result, dict) else None
     if not (isinstance(text_value, str) and text_value) and not output_tail:
+        return result, output_tail
+    if not settings.GUARDRAILS_ENABLED and (whole is None or not isinstance(result, dict)):
+        # Nothing to scan and nothing to store whole: the row would not change a thing.
         return result, output_tail
     from docsgpt.background.guard import guard_job_texts, read_retried, withheld
 

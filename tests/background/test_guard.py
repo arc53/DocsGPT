@@ -297,6 +297,14 @@ class TestJobResults:
         assert done["result"]["text"] == "raven"
         assert done["output_tail"] == "the raven"
 
+    def test_guardrails_switched_off_read_nothing_without_a_whole_result(self, monkeypatch, block_floor):
+        monkeypatch.setattr(jobs.settings, "GUARDRAILS_ENABLED", False)
+        monkeypatch.setattr(jobs, "db_readonly", lambda: pytest.fail("read the job"))
+        assert jobs._guard_final("j", {"text": "raven", "status": "completed"}, "the raven") == (
+            {"text": "raven", "status": "completed"},
+            "the raven",
+        )
+
     def test_guardrails_switched_off_keep_the_result_of_an_unreadable_job(self, monkeypatch, block_floor):
         def broken():
             raise RuntimeError("db down")
@@ -304,7 +312,8 @@ class TestJobResults:
         monkeypatch.setattr(jobs.settings, "GUARDRAILS_ENABLED", False)
         monkeypatch.setattr(jobs, "db_readonly", broken)
         monkeypatch.setattr(guard.time, "sleep", lambda s: None)
-        assert jobs._guard_final("j", {"text": "raven", "status": "completed"}, "the raven") == (
+        # A whole result could be stored behind a ref, so the row is read; it fails and the texts stay.
+        assert jobs._guard_final("j", {"text": "raven", "status": "completed"}, "the raven", whole="raven") == (
             {"text": "raven", "status": "completed"},
             "the raven",
         )
