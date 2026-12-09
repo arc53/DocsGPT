@@ -27,6 +27,7 @@ from docsgpt.retriever.filters import (
     normalize_name,
     resolve_document_ids,
 )
+from docsgpt.retriever.catalogue import load_rows
 from docsgpt.storage.db.document_identity import DocumentRecord, document_id
 from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
 from docsgpt.storage.db.repositories.sources import SourcesRepository
@@ -572,7 +573,8 @@ def c_locale_engine(postgresql_proc):
             conn.execute(text("CREATE TABLE sources (id uuid PRIMARY KEY, metadata jsonb)"))
             conn.execute(text(
                 "CREATE TABLE source_documents (id uuid PRIMARY KEY, source_id uuid NOT NULL, title text, "
-                "filename text, path text, origin_modified_at timestamptz, origin_created_at timestamptz)"
+                "filename text, path text, media_type text, origin_modified_at timestamptz, "
+                "origin_created_at timestamptz)"
             ))
             trgm = conn.execute(text("SELECT EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'pg_trgm')"))
             if trgm.scalar():
@@ -638,6 +640,12 @@ class TestNameOnACLocaleDatabase:
         # ASCII capitals are lowered alike on both sides, next to non-ASCII letters too.
         assert self._found(conn, source_id, ids, "Größe-x1241241") == ["Größe-X1241241.md"]
         assert self._found(conn, source_id, ids, "größe-X1241241") == ["Größe-X1241241.md"]
+
+    def test_the_catalogue_finds_a_name_typed_in_capitals(self, conn):
+        source_id, ids = self._source(conn)
+        with _db(conn):
+            rows, _ = load_rows(source_id, DocumentFilter.parse(name_contains="ÉCOLE"))
+        assert sorted(row.filename for row in rows) == ["ÉCOLE-2024.pdf", "école-2024.pdf"]
 
     def test_the_automatic_lookup_finds_a_code_typed_in_capitals(self, conn):
         source_id, ids = self._source(conn)
