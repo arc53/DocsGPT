@@ -10,7 +10,8 @@ owner text and numbers behind language-free marks, so it reads in any language:
   against the weeks before (``docsgpt.analytics.trends``);
 * ``⚠ install 1.6``: the topics with the most expected docs gaps, or the agent's total without topics.
 
-Open goes to the agent's Insights page, at its discovered topics when the summary names one, else at its docs gaps.
+Open goes to the agent's Insights page, at its discovered topics when the summary names one, else at its docs gaps
+when it names them.
 A week with nothing to say sends nothing. Recipients are everyone who may edit the agent: its owner, every team
 editor its owner shared it with, or, for a team's agent, the team's editors, admins and owner; each is checked
 with ``resource_access.resolve`` as the page itself would be.
@@ -54,8 +55,9 @@ def editor_ids(conn: Connection, agent: dict) -> List[str]:
     """Everyone who may edit ``agent`` right now, sorted.
 
     Candidates are its owner and the editors of the teams it is shared with as ``editor`` (or, for a team's agent,
-    the team's editors and up); each is kept only if :func:`docsgpt.api.user.resource_access.resolve` lets them
-    edit it, which also leaves out a deactivated account and a grant that stopped counting.
+    the team's editors and up), less deactivated accounts; each is kept only if
+    :func:`docsgpt.api.user.resource_access.resolve` lets them edit it, which leaves out a grant that stopped
+    counting.
     """
     from docsgpt.api.user.resource_access import resolve
     from docsgpt.storage.db.repositories.team_scope import live_grant_sql
@@ -80,8 +82,13 @@ def editor_ids(conn: Connection, agent: dict) -> List[str]:
             {"id": agent_id},
         ).fetchall()
         candidates = {owner} | {str(row[0]) for row in rows}
+    from docsgpt.storage.db.repositories.users import UsersRepository
+
+    # A deactivated account keeps its team role, which ``resolve`` reads, and its push subscriptions.
+    candidates = {c for c in candidates if c}
+    candidates -= UsersRepository(conn).deactivated_among(candidates)
     out = []
-    for user_id in sorted(c for c in candidates if c):
+    for user_id in sorted(candidates):
         try:
             access = resolve(conn, "agent", agent_id, user_id)
         except Exception:  # noqa: BLE001 - one unreadable account is left out, not the whole summary
@@ -119,7 +126,8 @@ def summary(conn: Connection, agent: dict, now: datetime.datetime) -> Optional[t
         parts.append(f"{GAP_MARK} {_count(gaps['expected'])}")
     if not parts:
         return None
-    discovered_named = bool(new) or any(name in {t["name"] for t in named} for _, name, _ in rising)
+    discovered_names = {t["name"] for t in named}
+    discovered_named = bool(new) or any(name in discovered_names for _, name, _ in (*rising, *falling))
     anchor = "#discovered-topics" if discovered_named else ("#docs-gaps" if gaps["expected"] >= 0.5 else "")
     return " · ".join(parts), f"/agents/manage/insights/{agent_id}{anchor}"
 

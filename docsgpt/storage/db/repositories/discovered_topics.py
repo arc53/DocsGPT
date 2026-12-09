@@ -13,6 +13,7 @@ them from the metadata.
 from __future__ import annotations
 
 import datetime
+import hashlib
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 from sqlalchemy import Connection, text
@@ -28,6 +29,11 @@ NOT_ANSWERED = ("partially answered", "declined, no information", "asked a clari
 #: Characters of a question read for an example or a name.
 EXAMPLE_CHARS = 300
 _WEEK_SECONDS = 7 * 24 * 3600
+
+
+def prompt_hash(prompt: str) -> str:
+    """The md5 of a question's text as read for embedding; equal to Postgres ``md5()`` of the same text."""
+    return hashlib.md5(prompt.encode("utf-8")).hexdigest()
 
 
 def vector_literal(values: Iterable[float]) -> str:
@@ -65,7 +71,8 @@ class DiscoveredTopicsRepository:
         A turn counts once the sweep labelled it (``answer_status``) and is a request (``not a request`` under
         ``NOT_A_QUESTION_P``); a reply that mostly continues the turn before it (a follow-up, a re-ask, a
         correction, a clarification) or only thanks is left out, as is chit-chat (``request_type``). A row embedded
-        with another model is a candidate again.
+        with another model, or from text since rewritten in place (its ``prompt_hash`` no longer matches), is a
+        candidate again.
 
         Args:
             model: The discovery model.
@@ -89,7 +96,9 @@ class DiscoveredTopicsRepository:
                   AND COALESCE(ag.config->'analytics'->>'enabled', 'true') <> 'false'
                   AND btrim(COALESCE(m.prompt, '')) <> ''
                   AND NOT EXISTS (
-                      SELECT 1 FROM discovered_questions d WHERE d.message_id = a.message_id AND d.model = :model
+                      SELECT 1 FROM discovered_questions d
+                      WHERE d.message_id = a.message_id AND d.model = :model
+                        AND d.prompt_hash = md5(LEFT(m.prompt, :chars))
                   )
                   AND NOT EXISTS (
                       SELECT 1 FROM conversation_labels r
@@ -117,32 +126,37 @@ class DiscoveredTopicsRepository:
 
         Args:
             model: The model that embedded them.
-            rows: ``message_id``, ``conversation_id``, ``agent_id``, ``occurred_at``, ``embedding`` (floats),
-                ``topic_id`` (or None) and ``similarity`` (or None).
+            rows: ``message_id``, ``agent_id``, ``occurred_at``, ``prompt`` (the text embedded), ``embedding``
+                (floats), ``topic_id`` (or None) and ``similarity`` (or None).
 
         Returns:
-            Rows written.
+            Rows handed in (a message deleted meanwhile is skipped).
         """
         if not rows:
             return 0
         vector = self._vector_type()
+        # Read from the message, so one deleted while it was embedded (an edit drops a turn and those after it)
+        # is skipped rather than failing the batch on its foreign key.
         self._conn.execute(
             text(
                 f"""
                 INSERT INTO discovered_questions
-                    (message_id, conversation_id, agent_id, model, embedding, topic_id, similarity, occurred_at)
-                VALUES (CAST(:message_id AS uuid), CAST(:conversation_id AS uuid), CAST(:agent_id AS uuid), :model,
-                        CAST(:embedding AS {vector}), CAST(:topic_id AS uuid), :similarity, :occurred_at)
+                    (message_id, conversation_id, agent_id, model, embedding, prompt_hash, topic_id, similarity,
+                     occurred_at)
+                SELECT m.id, m.conversation_id, CAST(:agent_id AS uuid), :model, CAST(:embedding AS {vector}),
+                       :prompt_hash, CAST(:topic_id AS uuid), :similarity, :occurred_at
+                FROM conversation_messages m WHERE m.id = CAST(:message_id AS uuid)
                 ON CONFLICT (message_id) DO UPDATE SET
                     conversation_id = EXCLUDED.conversation_id, agent_id = EXCLUDED.agent_id,
-                    model = EXCLUDED.model, embedding = EXCLUDED.embedding, topic_id = EXCLUDED.topic_id,
-                    similarity = EXCLUDED.similarity, occurred_at = EXCLUDED.occurred_at, created_at = now()
+                    model = EXCLUDED.model, embedding = EXCLUDED.embedding, prompt_hash = EXCLUDED.prompt_hash,
+                    topic_id = EXCLUDED.topic_id, similarity = EXCLUDED.similarity,
+                    occurred_at = EXCLUDED.occurred_at, created_at = now()
                 """
             ),
             [
-                {"message_id": r["message_id"], "conversation_id": r["conversation_id"], "agent_id": r["agent_id"],
-                 "model": model, "embedding": vector_literal(r["embedding"]), "topic_id": r.get("topic_id"),
-                 "similarity": r.get("similarity"), "occurred_at": r["occurred_at"]}
+                {"message_id": r["message_id"], "agent_id": r["agent_id"], "model": model,
+                 "embedding": vector_literal(r["embedding"]), "prompt_hash": prompt_hash(r.get("prompt") or ""),
+                 "topic_id": r.get("topic_id"), "similarity": r.get("similarity"), "occurred_at": r["occurred_at"]}
                 for r in rows
             ],
         )
@@ -151,14 +165,17 @@ class DiscoveredTopicsRepository:
     # ---- grouping ----------------------------------------------------------------------------------------------
 
     def agents_due(self, model: str, grouped_before: datetime.datetime) -> List[str]:
-        """Agents with questions under ``model`` never grouped with it, or last grouped before ``grouped_before``."""
+        """Agents with analytics on and questions under ``model`` never grouped with it, or last grouped before
+        ``grouped_before``. An agent turned off keeps its topics, but is not grouped again."""
         result = self._conn.execute(
             text(
                 """
                 SELECT CAST(q.agent_id AS text) AS agent_id
                 FROM (SELECT DISTINCT agent_id FROM discovered_questions WHERE model = :model) q
+                JOIN agents ag ON ag.id = q.agent_id
                 LEFT JOIN discovery_runs r ON r.agent_id = q.agent_id
-                WHERE r.agent_id IS NULL OR r.model <> :model OR r.grouped_at < :before
+                WHERE COALESCE(ag.config->'analytics'->>'enabled', 'true') <> 'false'
+                  AND (r.agent_id IS NULL OR r.model <> :model OR r.grouped_at < :before)
                 ORDER BY r.grouped_at NULLS FIRST, q.agent_id
                 """
             ),
@@ -329,7 +346,7 @@ class DiscoveredTopicsRepository:
     # ---- naming ------------------------------------------------------------------------------------------------
 
     def unnamed(self, model: str, min_conversations: int, max_attempts: int) -> List[dict]:
-        """Topics waiting for a name, with their agent's owner and name, oldest agent first.
+        """Topics waiting for a name, of agents with analytics on, with the agent's owner and name, oldest agent first.
 
         Returns:
             ``id``, ``agent_id``, ``owner`` (the agent's ``user_id``) and ``agent_name``.
@@ -342,6 +359,7 @@ class DiscoveredTopicsRepository:
                 FROM discovered_topics t JOIN agents a ON a.id = t.agent_id
                 WHERE t.model = :model AND t.name IS NULL AND t.conversations >= :min
                   AND t.name_attempts < :attempts
+                  AND COALESCE(a.config->'analytics'->>'enabled', 'true') <> 'false'
                 ORDER BY a.created_at, t.agent_id, t.questions DESC, t.id
                 """
             ),
@@ -484,6 +502,24 @@ class DiscoveredTopicsRepository:
             params,
         ).scalar()
         return {"topics": topics, "total": total, "unassigned": unassigned, "oldest": oldest}
+
+    def live_conversations(self, agent_id: str, model: str) -> Dict[str, int]:
+        """Distinct conversations each of the agent's topics still has questions from: ``{topic_id: n}``.
+
+        The stored ``conversations`` is as of the last grouping; conversations deleted since leave this count.
+        """
+        result = self._conn.execute(
+            text(
+                """
+                SELECT CAST(topic_id AS text) AS topic_id, COUNT(DISTINCT conversation_id) AS n
+                FROM discovered_questions
+                WHERE agent_id = CAST(:a AS uuid) AND model = :model AND topic_id IS NOT NULL
+                GROUP BY topic_id
+                """
+            ),
+            {"a": agent_id, "model": model},
+        )
+        return {row.topic_id: int(row.n) for row in result.fetchall()}
 
     def not_answered(self, agent_id: str, model: str, since: datetime.datetime,
                      schema_hash: str) -> Dict[str, Dict[str, float]]:

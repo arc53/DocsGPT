@@ -86,8 +86,12 @@ export default function DiscoveredTopics({
   const navigate = useNavigate();
   const sectionRef = useRef<HTMLDivElement>(null);
   const [openId, setOpenId] = useState<string | null>(null);
-  const [promoting, setPromoting] = useState(false);
-  const [error, setError] = useState<PromoteError | null>(null);
+  // Both belong to the topic they were started from, so another topic's panel never shows them.
+  const [promoting, setPromoting] = useState<string | null>(null);
+  const [error, setError] = useState<{
+    topicId: string;
+    code: PromoteError;
+  } | null>(null);
   const canEdit = Boolean(agent) && canAgent(agent, 'edit');
   const { status, data } = topics;
 
@@ -122,7 +126,7 @@ export default function DiscoveredTopics({
   };
 
   const promote = async (row: DiscoveredTopic) => {
-    setPromoting(true);
+    setPromoting(row.id);
     setError(null);
     try {
       const response = await userService.promoteDiscoveredTopic(
@@ -136,18 +140,20 @@ export default function DiscoveredTopics({
         onTopicPromoted?.();
       } else {
         const code = body?.code;
-        setError(
-          code === 'topic_limit' ||
+        setError({
+          topicId: row.id,
+          code:
+            code === 'topic_limit' ||
             code === 'name_taken' ||
             code === 'stale_write'
-            ? code
-            : 'failed',
-        );
+              ? code
+              : 'failed',
+        });
       }
     } catch {
-      setError('failed');
+      setError({ topicId: row.id, code: 'failed' });
     } finally {
-      setPromoting(false);
+      setPromoting(null);
     }
   };
 
@@ -402,7 +408,7 @@ export default function DiscoveredTopics({
                           variant="outline"
                           size="sm"
                           shape="pill"
-                          disabled={promoting || !open.name}
+                          disabled={promoting === open.id || !open.name}
                           onClick={() => promote(open)}
                         >
                           <Plus />
@@ -411,10 +417,10 @@ export default function DiscoveredTopics({
                       </div>
                     </>
                   )}
-                  {error && (
+                  {error?.topicId === open.id && (
                     <Alert variant="destructive">
                       <AlertDescription>
-                        {t(k(`promote.errors.${error}`))}
+                        {t(k(`promote.errors.${error.code}`))}
                       </AlertDescription>
                     </Alert>
                   )}

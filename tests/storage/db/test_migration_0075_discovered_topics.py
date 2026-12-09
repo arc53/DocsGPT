@@ -96,8 +96,8 @@ class TestWithPgvector:
                 "INSERT INTO discovered_topics (agent_id, model, centroid) VALUES (:a, 'm', '[1,0]') RETURNING id"
             ), {"a": agent}).scalar()
             conn.execute(text(
-                "INSERT INTO discovered_questions (message_id, conversation_id, agent_id, model, embedding, topic_id, "
-                "occurred_at) VALUES (:m, :c, :a, 'm', '[1,0]', :t, now())"
+                "INSERT INTO discovered_questions (message_id, conversation_id, agent_id, model, embedding, prompt_hash, "
+                "topic_id, occurred_at) VALUES (:m, :c, :a, 'm', '[1,0]', 'h', :t, now())"
             ), {"m": message, "c": conv, "a": agent, "t": topic})
             conn.execute(text("DELETE FROM discovered_topics WHERE id = :t"), {"t": topic})
             assert conn.execute(text("SELECT topic_id FROM discovered_questions")).scalar() is None

@@ -52,6 +52,9 @@ def _in_fresh_interpreter(tmp_path: Path, analytics: bool) -> dict:
         **os.environ,
         "DOCSGPT_HOME": str(tmp_path),  # no .env there: the child reads its settings from this environment
         "DECISION_ANALYTICS_ENABLED": "true" if analytics else "false",
+        # The discovery entry's own switch and interval, whatever the developer's environment says.
+        "ANALYTICS_DISCOVERY_ENABLED": "true",
+        "ANALYTICS_DISCOVERY_SECONDS": "3600",
     }
     done = subprocess.run(
         [sys.executable, "-c", CHILD],
@@ -121,6 +124,8 @@ class TestBeatSchedule:
 
     def test_entries_and_intervals(self, monkeypatch):
         monkeypatch.setattr(settings, "DECISION_ANALYTICS_ENABLED", True)
+        monkeypatch.setattr(settings, "ANALYTICS_DISCOVERY_ENABLED", True)
+        monkeypatch.setattr(settings, "ANALYTICS_DISCOVERY_SECONDS", 3600)
         monkeypatch.setattr(settings, "ANALYTICS_SWEEP_SECONDS", 300)
         monkeypatch.setattr(settings, "SCHEDULE_DISPATCHER_INTERVAL", 30)
         monkeypatch.setattr(settings, "BACKGROUND_RECONCILE_INTERVAL_SECONDS", 60)
@@ -185,6 +190,8 @@ class TestBeatSchedule:
         monkeypatch.setattr(settings, "SCHEDULE_DISPATCHER_INTERVAL", 1)
         monkeypatch.setattr(settings, "BACKGROUND_RECONCILE_INTERVAL_SECONDS", 1)
         monkeypatch.setattr(settings, "DECISION_ANALYTICS_ENABLED", True)
+        monkeypatch.setattr(settings, "ANALYTICS_DISCOVERY_ENABLED", True)
+        monkeypatch.setattr(settings, "ANALYTICS_DISCOVERY_SECONDS", 3600)
         monkeypatch.setattr(settings, "ANALYTICS_SWEEP_SECONDS", 1)
 
         schedule = periodic_tasks.beat_schedule()
@@ -213,6 +220,8 @@ class TestBeatSchedule:
         import docsgpt.api.user.tasks  # noqa: F401
 
         monkeypatch.setattr(settings, "DECISION_ANALYTICS_ENABLED", True)
+        monkeypatch.setattr(settings, "ANALYTICS_DISCOVERY_ENABLED", True)
+        monkeypatch.setattr(settings, "ANALYTICS_DISCOVERY_SECONDS", 3600)
         registered = _celery().tasks
 
         unknown = {entry["task"] for entry in periodic_tasks.beat_schedule().values()} - set(registered)
@@ -221,6 +230,8 @@ class TestBeatSchedule:
 
     def test_only_analytics_and_ingest_entries_leave_the_default_queue(self, monkeypatch):
         monkeypatch.setattr(settings, "DECISION_ANALYTICS_ENABLED", True)
+        monkeypatch.setattr(settings, "ANALYTICS_DISCOVERY_ENABLED", True)
+        monkeypatch.setattr(settings, "ANALYTICS_DISCOVERY_SECONDS", 3600)
         router = _celery().amqp.router
 
         queues = {

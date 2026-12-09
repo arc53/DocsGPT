@@ -3591,8 +3591,8 @@
         "openRow": "Afficher les exemples de {{name}}",
         "promote": {
           "button": "Ajouter aux sujets",
-          "description": "Ajoutez-le aux sujets de l'agent : chaque nouvelle question y sera classée, avec ses propres chiffres et lacunes de la doc.",
-          "done": "Ajouté aux sujets de l'agent. Les nouvelles questions y sont classées désormais.",
+          "description": "Ajoutez-le aux sujets de l'agent : les nouvelles questions qui y correspondent y seront classées, avec ses propres chiffres et lacunes de la doc.",
+          "done": "Ajouté aux sujets de l'agent. Les nouvelles questions qui y correspondent y sont classées désormais.",
           "errors": {
             "failed": "Impossible d'ajouter le sujet. Réessayez.",
             "name_taken": "L'agent a déjà un sujet portant ce nom.",

@@ -212,6 +212,30 @@ describe('DiscoveredTopics', () => {
     expect(text()).toContain(`${K}.promote.errors.topic_limit`);
   });
 
+  it('keeps a refused promotion with its own topic', async () => {
+    service.promoteDiscoveredTopic.mockResolvedValue({
+      ok: false,
+      json: async () => ({ success: false, code: 'name_taken' }),
+    });
+    render(data({ topics: [topic(), topic({ id: 't3', name: 'Billing' })] }));
+    const open = (name: string) =>
+      act(() =>
+        (
+          container.querySelector(
+            `[aria-label="${K}.openRow(${name})"]`,
+          ) as HTMLElement
+        ).click(),
+      );
+    open('SSO setup');
+    const add = Array.from(document.body.querySelectorAll('button')).find(
+      (button) => button.textContent?.includes(`${K}.promote.button`),
+    ) as HTMLButtonElement;
+    await act(async () => add.click());
+    expect(text()).toContain(`${K}.promote.errors.name_taken`);
+    open('Billing');
+    expect(text()).not.toContain(`${K}.promote.errors.name_taken`);
+  });
+
   it('offers no promotion to someone who cannot edit the agent', () => {
     render(data(), {
       agent: { ...editor, access: 'viewer' } as unknown as Agent,

@@ -108,8 +108,11 @@ def discovered(conn: Connection, agent: dict, now: datetime.datetime) -> Dict[st
     out["weeks"] = available
     out["week"] = {"questions": counts["total"][0], "unassigned": counts["unassigned"][0]}
     out["grouped_at"] = repo.grouped_at(agent_id, model)
+    # The floor reads the conversations each topic still has questions from: deleting conversations takes a topic
+    # under it, whatever its last grouping counted.
+    live = repo.live_conversations(agent_id, model)
     rows = [t for t in repo.topics(agent_id, model)
-            if t["conversations"] >= settings.ANALYTICS_DISCOVERY_MIN_CONVERSATIONS
+            if live.get(t["id"], 0) >= settings.ANALYTICS_DISCOVERY_MIN_CONVERSATIONS
             and any(counts["topics"].get(t["id"], []))]
     if not rows:
         return out

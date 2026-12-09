@@ -3483,8 +3483,8 @@
         "openRow": "Show examples for {{name}}",
         "promote": {
           "button": "Add to topics",
-          "description": "Add it to the agent's own topics: every new question is then sorted into it, and it gets its own figures and docs gaps.",
-          "done": "Added to the agent's topics. New questions are sorted into it from now on.",
+          "description": "Add it to the agent's own topics: new questions that fit it are then sorted into it, and it gets its own figures and docs gaps.",
+          "done": "Added to the agent's topics. New questions that fit it are sorted into it from now on.",
           "errors": {
             "failed": "Could not add the topic. Try again.",
             "name_taken": "The agent already has a topic with this name.",

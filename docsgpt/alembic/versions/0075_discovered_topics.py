@@ -3,8 +3,9 @@
 The analytics discovery task (``docsgpt/analytics/discover.py``) embeds each real user question of an agent with
 analytics on, groups similar ones every few days and keeps each group's id from one grouping to the next:
 
-* ``discovered_questions``: one row per embedded user message (``embedding``, a pgvector ``vector``), with the topic
-  it was put in (``topic_id``, NULL for none) and how close it was (``similarity``). ``occurred_at`` is the
+* ``discovered_questions``: one row per embedded user message (``embedding``, a pgvector ``vector``, and
+  ``prompt_hash``, the md5 of the text it was made from, so a question rewritten in place is embedded again), with
+  the topic it was put in (``topic_id``, NULL for none) and how close it was (``similarity``). ``occurred_at`` is the
   message's time; the weekly counts and the retention cleanup read it. Deleting the message, its conversation or the
   agent deletes the row; deleting a topic leaves its questions without one.
 * ``discovered_topics``: one row per group: its centre (``centroid``), the name and description the drafting model
@@ -122,6 +123,7 @@ def upgrade() -> None:
             agent_id        uuid NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
             model           text NOT NULL,
             embedding       {vector} NOT NULL,
+            prompt_hash     text NOT NULL,
             topic_id        uuid REFERENCES discovered_topics(id) ON DELETE SET NULL,
             similarity      real,
             occurred_at     timestamptz NOT NULL,

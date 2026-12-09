@@ -3462,8 +3462,8 @@
         "openRow": "Beispiele für {{name}} anzeigen",
         "promote": {
           "button": "Zu den Themen hinzufügen",
-          "description": "Füge es den eigenen Themen des Agenten hinzu: Jede neue Frage wird dann ihm zugeordnet, und es bekommt eigene Zahlen und Doku-Lücken.",
-          "done": "Zu den Themen des Agenten hinzugefügt. Neue Fragen werden ab jetzt ihm zugeordnet.",
+          "description": "Füge es den eigenen Themen des Agenten hinzu: Neue Fragen, die dazu passen, werden dann ihm zugeordnet, und es bekommt eigene Zahlen und Doku-Lücken.",
+          "done": "Zu den Themen des Agenten hinzugefügt. Neue Fragen, die dazu passen, werden ab jetzt ihm zugeordnet.",
           "errors": {
             "failed": "Das Thema konnte nicht hinzugefügt werden. Versuche es erneut.",
             "name_taken": "Der Agent hat bereits ein Thema mit diesem Namen.",

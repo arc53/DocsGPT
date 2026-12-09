@@ -178,6 +178,14 @@ def embed_new(model: Model, now: datetime.datetime, keep_going: Callable[[], boo
         with db_session() as conn:
             DiscoveredTopicsRepository(conn).add_questions(model.name, out)
         done += len(chunk)
+    # A backlog worked off over several runs puts older questions in topics found since: date each topic by its
+    # first question again.
+    joined = sorted({r["agent_id"] for r in rows[:done] if stored.get(r["agent_id"])})
+    if joined:
+        with db_session() as conn:
+            repo = DiscoveredTopicsRepository(conn)
+            for agent_id in joined:
+                repo.settle_first_seen(agent_id, model.name)
     return done
 
 
@@ -213,18 +221,18 @@ def regroup_agent(model: Model, agent_id: str, now: datetime.datetime) -> Option
         repo.save_grouping(agent_id, model.name, payload, now, len(rows))
         stored = repo.centroids([agent_id], model.name).get(agent_id, {})
         repo.set_topics(_assignments([r["message_id"] for r in rows], centred, stored))
-    # Older questions the trends read but the grouping didn't, still in no topic (embedded before there was one
-    # for them), join the closest topic now, a page at a time, up to HISTORY_MAX; then each topic is dated by its
-    # first question. A page's questions that join a topic leave the unsorted set, so the next page starts after
-    # the ones left unsorted.
+    # Questions the trends read that are still in no topic (older than the grouping's window, past its sample cap,
+    # or embedded before there was a topic for them) join the closest topic now, a page at a time, up to
+    # HISTORY_MAX; then each topic is dated by its first question. A page's questions that join a topic leave the
+    # unsorted set, so the next page starts after the ones left unsorted.
     history_since = now - datetime.timedelta(days=history_days())
     left = 0
     for _ in range(HISTORY_MAX // HISTORY_PAGE):
-        if history_since >= since or not stored:
+        if not stored:
             break
         with db_readonly() as conn:
             older = DiscoveredTopicsRepository(conn).questions(
-                agent_id, model.name, history_since, HISTORY_PAGE, until=since, unassigned=True, offset=left)
+                agent_id, model.name, history_since, HISTORY_PAGE, unassigned=True, offset=left)
         if not older:
             break
         vectors = discovery.centre(np.asarray([r["embedding"] for r in older], dtype=np.float32), model.mean)
@@ -414,10 +422,19 @@ def run(now: Optional[datetime.datetime] = None) -> dict:
     now = _now(now)
     name = settings.ANALYTICS_DISCOVERY_MODEL
     report: dict[str, Any]
+    held = [True]
+
+    def keep_going() -> bool:
+        """Whether the run still holds its lock; once it lost it, every later phase stops too."""
+        held[0] = held[0] and lock.refresh()
+        return held[0]
+
     try:
         model = load_model(name)
-        report = {"embedded": embed_new(model, now, lock.refresh), "grouped": regroup(model, now, lock.refresh)}
-        report["named"] = name_new(name, lock.refresh)
+        report = {"embedded": embed_new(model, now, keep_going), "grouped": regroup(model, now, keep_going)}
+        report["named"] = name_new(name, keep_going)
+        if not held[0]:
+            report["lock_lost"] = True
     except DiscoveryError as exc:
         logger.error("Topic discovery skipped: %s", exc)
         report = {"error": str(exc)}

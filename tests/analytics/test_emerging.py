@@ -155,6 +155,25 @@ class TestDiscovered:
         assert body == "✦ SSO setup 4 · ↑ Install trouble +319% · ⚠ install 1.6"
         assert url == f"/agents/manage/insights/{aid}#discovered-topics"
 
+    def test_deleting_conversations_takes_a_topic_under_the_floor(self, pg_conn, on):
+        agent = _agent(pg_conn)
+        aid = str(agent["id"])
+        tid = self._topic(pg_conn, aid, first_seen=_weeks_ago(5))
+        self._questions(pg_conn, aid, tid, [(0, 3)])
+        assert [t["id"] for t in emerging.discovered(pg_conn, agent, NOW)["topics"]] == [tid]
+        pg_conn.execute(text("DELETE FROM conversations WHERE id IN (SELECT conversation_id FROM "
+                             "discovered_questions LIMIT 1)"))
+        assert emerging.discovered(pg_conn, agent, NOW)["topics"] == []
+
+    def test_a_summary_naming_only_a_falling_topic_opens_the_discovered_topics(self, pg_conn, on, monkeypatch):
+        agent = _agent(pg_conn)
+        aid = str(agent["id"])
+        tid = self._topic(pg_conn, aid, first_seen=_weeks_ago(6), name="Webhooks")
+        self._questions(pg_conn, aid, tid, [(5, 1), (4, 10), (3, 11), (2, 10), (1, 10), (0, 1)])
+        body, url = digest.summary(pg_conn, agent, NOW)
+        assert body.startswith("↓ Webhooks -9")
+        assert url.endswith("#discovered-topics")
+
     def test_a_quiet_week_says_nothing(self, pg_conn, on):
         assert digest.summary(pg_conn, _agent(pg_conn), NOW) is None
 
@@ -176,6 +195,13 @@ class TestRecipients:
                      target_user_id="eddie")
         grants.grant(team, "agent", str(agent["id"]), "owner", "owner", access_level="viewer")
         assert digest.editor_ids(pg_conn, agent) == ["eddie", "owner"]
+        # a deactivated editor keeps the team role, but not the summary
+        from docsgpt.storage.db.repositories.users import UsersRepository
+
+        users = UsersRepository(pg_conn)
+        row = users.upsert("eddie")
+        users.set_active(str(row["id"]), False)
+        assert digest.editor_ids(pg_conn, agent) == ["owner"]
 
 
 # ---- routes ------------------------------------------------------------------------------------------------------
@@ -226,9 +252,11 @@ def _promote(app, conn, user, topic_id, body):
 @pytest.mark.usefixtures("requires_pgvector")
 class TestRoutes:
     def _topic(self, conn, aid, name="SSO setup"):
+        # The route reads the real clock, so the topic is found now, not at NOW.
         repo = DiscoveredTopicsRepository(conn)
         (tid,) = repo.save_grouping(aid, MODEL, [{"id": None, "centroid": [1.0, 0.0], "questions": 5,
-                                                  "conversations": 5}], NOW, 5)
+                                                  "conversations": 5}],
+                                    datetime.datetime.now(datetime.timezone.utc), 5)
         repo.set_name(tid, name, "Single sign-on with Okta and Azure AD.")
         return tid
 
@@ -236,10 +264,12 @@ class TestRoutes:
         agent = _agent(pg_conn)
         aid = str(agent["id"])
         tid = self._topic(pg_conn, aid)
-        cid, mid = _message(pg_conn, aid, "sso login", when=datetime.datetime.now(datetime.timezone.utc))
-        DiscoveredTopicsRepository(pg_conn).add_questions(MODEL, [{
-            "message_id": mid, "conversation_id": cid, "agent_id": aid, "occurred_at": datetime.datetime.now(
-                datetime.timezone.utc), "embedding": [1.0, 0.0], "topic_id": tid, "similarity": 0.9}])
+        now = datetime.datetime.now(datetime.timezone.utc)
+        for _ in range(3):  # three conversations: the floor in these tests
+            cid, mid = _message(pg_conn, aid, "sso login", when=now)
+            DiscoveredTopicsRepository(pg_conn).add_questions(MODEL, [{
+                "message_id": mid, "agent_id": aid, "prompt": "sso login", "occurred_at": now,
+                "embedding": [1.0, 0.0], "topic_id": tid, "similarity": 0.9}])
         response = _get(app, pg_conn, "owner", aid)
         assert response.status_code == 200
         body = response.json
@@ -289,3 +319,39 @@ class TestRoutes:
         tid = self._topic(pg_conn, str(theirs["id"]))
         assert _promote(app, pg_conn, "owner", tid, {"agent_id": str(mine["id"])}).status_code == 404
         assert _promote(app, pg_conn, "owner", "not-a-uuid", {"agent_id": str(mine["id"])}).status_code == 400
+
+
+@pytest.mark.usefixtures("requires_pgvector")
+class TestRouteEdges:
+    def test_reads_need_a_token_and_an_agent(self, app, pg_conn, on):
+        from flask import request
+
+        from docsgpt.api.user.analytics.routes import GetDiscoveredTopics, PromoteDiscoveredTopic
+
+        with _db(pg_conn), app.test_request_context("/api/analytics/discovered_topics"):
+            request.decoded_token = None
+            assert GetDiscoveredTopics().get().status_code == 401
+            request.decoded_token = {"sub": "owner"}
+            assert GetDiscoveredTopics().get().status_code == 400
+        with _db(pg_conn), app.test_request_context("/x", method="POST", json={}):
+            request.decoded_token = None
+            assert PromoteDiscoveredTopic().post(str(uuid.uuid4())).status_code == 401
+
+    def test_a_read_that_fails_answers_400(self, app, pg_conn, on, monkeypatch):
+        monkeypatch.setattr(emerging, "discovered", lambda *a: 1 / 0)
+        assert _get(app, pg_conn, "owner", str(_agent(pg_conn)["id"])).status_code == 400
+
+    def test_promote_refuses_an_unnamed_topic_and_a_stale_agent(self, app, pg_conn, on, monkeypatch):
+        agent = _agent(pg_conn)
+        aid = str(agent["id"])
+        repo = DiscoveredTopicsRepository(pg_conn)
+        (unnamed,) = repo.save_grouping(aid, MODEL, [{"id": None, "centroid": [1.0, 0.0], "questions": 5,
+                                                      "conversations": 5}], NOW, 5)
+        assert _promote(app, pg_conn, "owner", unnamed, {"agent_id": aid}).status_code == 400
+        named = _promote(app, pg_conn, "owner", unnamed, {"agent_id": aid, "name": "x" * 61})
+        assert named.status_code == 400  # the topic would not validate
+        monkeypatch.setattr(AgentsRepository, "update_by_id", lambda self, *a, **k: None)
+        stale = _promote(app, pg_conn, "owner", unnamed, {"agent_id": aid, "name": "Sign-on"})
+        assert stale.status_code == 409 and stale.json["code"] == "stale_write"
+        monkeypatch.setattr(AgentsRepository, "update_by_id", lambda self, *a, **k: 1 / 0)
+        assert _promote(app, pg_conn, "owner", unnamed, {"agent_id": aid, "name": "Sign-on"}).status_code == 400

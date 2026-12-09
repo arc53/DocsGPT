@@ -173,7 +173,7 @@ export default function ConversationInsights({
 }: ConversationInsightsProps) {
   const { t } = useTranslation();
   const canEditAgent = Boolean(agent) && canAgent(agent, 'edit');
-  const discovered = useDiscoveredTopics(agentId);
+  const discovered = useDiscoveredTopics(agentId, agent?.updated_at);
 
   // Off on the server: nothing to show, and nothing the page can change.
   if (state === 'serverOff') return null;

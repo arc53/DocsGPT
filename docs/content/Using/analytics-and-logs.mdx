@@ -180,7 +180,7 @@ On an agent's Insights page, below the figures, **Discovered topics** lists grou
 | **Vs. weeks before** | This week against the average of the weeks before, as a percentage. **—** for a new topic. |
 | **Not answered** | The share of its answers from the last 28 days that were partially answered, said they didn't know or asked for details. **—** under 10 analyzed answers. |
 
-New topics come first, then rising ones, then the rest by their questions this week. Select a row for its figures, when it was first seen and its example questions. Someone who can edit the agent gets **Add to topics** there: it adds the topic, with its name and description, to the agent's own topics that sort questions (**One per question**), so every new question is sorted into it and it gets its own figures and docs gaps. The agent's 15 places (`ANALYTICS_MAX_TOPICS`) still apply: with all of them taken, remove one in the [insights settings](#analytics-settings-for-an-agent) first. A name the agent already has is refused too. The discovered topic stays in the list, marked **In your topics**.
+New topics come first, then rising ones, then the rest by their questions this week. Select a row for its figures, when it was first seen and its example questions. Someone who can edit the agent gets **Add to topics** there: it adds the topic, with its name and description, to the agent's own topics that sort questions (**One per question**), so new questions that fit it are sorted into it and it gets its own figures and docs gaps. The agent's 15 places (`ANALYTICS_MAX_TOPICS`) still apply: with all of them taken, remove one in the [insights settings](#analytics-settings-for-an-agent) first. A name the agent already has is refused too. The discovered topic stays in the list, marked **In your topics**.
 
 ### How topics are found
 
@@ -249,6 +249,8 @@ Each topic either sorts questions or can overlap:
 If an administrator lowers either limit below what an agent already has, its topics stay: the first ones added, up to the new limit, are used, and a note under the list says so. The agent still saves, but no more of that kind can be added until some are removed. At `0`, the switch still shows on a topic that can overlap, so you can turn it off and keep the topic for sorting questions.
 
 Once a topic can overlap, the list splits into **One per question** and **Can overlap**, the same halves as the Topics panel on Insights. Changing a topic from one kind to the other starts its figures over, and the dialog says so. A workflow has no sources of its own, so its list starts empty.
+
+<a id="weekly-docs-gap-summary"></a>
 
 ### Weekly Insights summary
 

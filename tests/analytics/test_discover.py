@@ -253,3 +253,157 @@ class TestHistory:
         assigned = db.execute(text("SELECT COUNT(*) FROM discovered_questions WHERE topic_id IS NOT NULL")).scalar()
         assert assigned == 10
         assert topic["first_seen"] < datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=30)
+
+
+class TestReviewFixes:
+    def test_a_question_rewritten_in_place_is_embedded_again(self, db, embedder, names):
+        agent = _agent(db, topics=TOPICS)
+        aid = str(agent["id"])
+        _ask(db, aid, [f"install trouble {i}" for i in range(6)])
+        _label(db)
+        discover.run()
+        mid = db.execute(text("SELECT CAST(message_id AS text) FROM discovered_questions LIMIT 1")).scalar()
+        db.execute(text("UPDATE conversation_messages SET prompt = 'Where is my invoice?' WHERE id = :m"), {"m": mid})
+        assert discover.run()["embedded"] == 1
+        assert discover.run()["embedded"] == 0
+
+    def test_a_message_deleted_while_it_was_embedded_is_skipped(self, db):
+        agent = _agent(db)
+        cid = _conversation(db, agent_id=str(agent["id"]))
+        mid = _message(db, cid, 0, "gone soon")
+        db.execute(text("DELETE FROM conversation_messages WHERE id = :m"), {"m": mid})
+        repo = DiscoveredTopicsRepository(db)
+        repo.add_questions("fake-model", [{"message_id": mid, "agent_id": str(agent["id"]), "prompt": "gone soon",
+                                           "occurred_at": datetime.datetime.now(datetime.timezone.utc),
+                                           "embedding": [1.0, 0.0]}])
+        assert db.execute(text("SELECT COUNT(*) FROM discovered_questions")).scalar() == 0
+
+    def test_an_agent_turned_off_is_not_grouped_or_named(self, db, embedder, monkeypatch):
+        agent = _agent(db, topics=TOPICS)
+        aid = str(agent["id"])
+        _ask(db, aid, [f"install {i}" for i in range(6)])
+        _label(db)
+        monkeypatch.setattr(discover, "ask_names", lambda *a: None)
+        discover.run()
+        db.execute(text("UPDATE agents SET config = jsonb_set(config, '{analytics,enabled}', 'false') "
+                        "WHERE id = :id"), {"id": agent["id"]})
+        db.execute(text("DELETE FROM discovery_runs"))
+        repo = DiscoveredTopicsRepository(db)
+        assert repo.agents_due("fake-model", datetime.datetime.now(datetime.timezone.utc)) == []
+        assert repo.unnamed("fake-model", 1, 3) == []
+
+    def test_a_lost_lock_stops_every_later_phase(self, db, embedder, names, monkeypatch):
+        agent = _agent(db, topics=TOPICS)
+        _ask(db, str(agent["id"]), [f"install {i}" for i in range(6)])
+        _label(db)
+        answers = iter([False])
+        monkeypatch.setattr(tasks._Lock, "refresh", lambda self: next(answers, True))
+        report = discover.run()
+        assert report["embedded"] == 0 and report["grouped"] == 0 and report["named"] == 0
+        assert report["lock_lost"] is True
+
+    def test_questions_past_the_grouping_cap_still_join_their_topic(self, db, embedder, names, monkeypatch):
+        monkeypatch.setattr(settings, "ANALYTICS_DISCOVERY_MAX_QUESTIONS", 6)
+        agent = _agent(db, topics=TOPICS)
+        _ask(db, str(agent["id"]), [f"install trouble {i}" for i in range(9)])
+        _label(db)
+        discover.run()
+        (topic,) = _topics(db, str(agent["id"]))
+        assert topic["questions"] == 6  # what the grouping read
+        assert db.execute(text("SELECT COUNT(*) FROM discovered_questions WHERE topic_id IS NULL")).scalar() == 0
+
+    def test_older_questions_embedded_later_date_their_topic(self, db, embedder, names, monkeypatch):
+        agent = _agent(db, topics=TOPICS)
+        aid = str(agent["id"])
+        _ask(db, aid, [f"install trouble {i}" for i in range(6)])
+        _label(db)
+        discover.run()
+        (before,) = _topics(db, aid)
+        # a backlog run: an older question about the same thing is embedded after the topic exists
+        cid = _conversation(db, agent_id=aid)
+        old = _message(db, cid, 0, "install trouble from long ago")
+        db.execute(text("UPDATE conversation_messages SET timestamp = now() - interval '30 days' WHERE id = :m"),
+                   {"m": old})
+        db.execute(text(
+            "INSERT INTO conversation_labels (conversation_id, message_id, user_id, agent_id, level, label, top, "
+            "p_top, probabilities, schema_hash, model_version, occurred_at) VALUES (CAST(:c AS uuid), "
+            "CAST(:m AS uuid), 'owner', CAST(:a AS uuid), 'turn', 'answer_status', 'fully answered', 1.0, "
+            "'{\"fully answered\": 1.0}'::jsonb, 'h', 'v', now() - interval '30 days')"
+        ), {"c": cid, "m": old, "a": aid})
+        assert discover.run()["embedded"] == 1
+        (after,) = _topics(db, aid)
+        assert after["id"] == before["id"]
+        assert after["first_seen"] < before["first_seen"] - datetime.timedelta(days=20)
+
+
+class TestEdges:
+    def test_ask_names_bills_the_agents_payer_and_calls_the_task_model(self, db, monkeypatch):
+        from contextlib import contextmanager
+
+        calls = {}
+
+        class LLM:
+            model_id = "upstream-model"
+
+            def gen(self, model, messages):
+                calls["gen"] = (model, messages)
+                return '{"topics": []}'
+
+        @contextmanager
+        def billed(payer, **kwargs):
+            calls["billed"] = (payer, kwargs["kind"])
+            yield
+
+        monkeypatch.setattr("docsgpt.drafter.model.drafter_model_id", lambda owner: "task-model")
+        monkeypatch.setattr("docsgpt.quotas.payer.payer_for", lambda owner, agent_id: "payer")
+        monkeypatch.setattr("docsgpt.quotas.payer.agent_payer_and_team", lambda agent_id: ("payer", None))
+        monkeypatch.setattr("docsgpt.quotas.payer.billed_to", billed)
+        monkeypatch.setattr("docsgpt.quotas.service.QuotaService.check", staticmethod(lambda payer, bucket: None))
+        monkeypatch.setattr("docsgpt.quotas.run_limits.RunLimits.start", staticmethod(lambda payer, bucket: None))
+        created = {}
+
+        def create(model_id, owner, *, source, request_id):
+            created.update(model_id=model_id, owner=owner, source=source, request_id=request_id)
+            return LLM(), model_id
+
+        monkeypatch.setattr("docsgpt.llm.llm_creator.create_stateless_llm", create)
+        assert discover.ask_names("owner", "agent-1", [{"role": "user", "content": "x"}]) == '{"topics": []}'
+        assert calls["billed"] == ("payer", "drafter")
+        assert created == {"model_id": "task-model", "owner": "owner", "source": "insights_topics",
+                           "request_id": "insights-topics:agent-1"}
+        assert calls["gen"][0] == "upstream-model"
+        # no model, or nobody to pay: not called, and not an attempt
+        monkeypatch.setattr("docsgpt.quotas.payer.payer_for", lambda owner, agent_id: None)
+        assert discover.ask_names("owner", "agent-1", []) is None
+
+    def test_one_agents_failure_does_not_stop_the_others(self, db, embedder, names, monkeypatch):
+        first = _agent(db, topics=TOPICS)
+        second = _agent(db, topics=TOPICS)
+        for agent in (first, second):
+            _ask(db, str(agent["id"]), [f"install {i}" for i in range(6)])
+        _label(db)
+        real = discover.regroup_agent
+
+        def flaky(model, agent_id, now):
+            if agent_id == str(first["id"]):
+                raise RuntimeError("boom")
+            return real(model, agent_id, now)
+
+        monkeypatch.setattr(discover, "regroup_agent", flaky)
+        assert discover.run()["grouped"] == 1
+
+    def test_a_run_holding_no_lock_or_database_does_nothing(self, db, embedder, monkeypatch):
+        monkeypatch.setattr(tasks._Lock, "acquire", lambda self: False)
+        assert discover.run() == {"skipped": "locked"}
+        monkeypatch.setattr(settings, "POSTGRES_URI", None)
+        assert discover.run() == {"skipped": "POSTGRES_URI not set"}
+        assert embedder.calls == 0
+
+    def test_the_model_is_dropped_after_a_run_unless_it_is_the_instances(self, monkeypatch):
+        from docsgpt.vectorstore.base import EmbeddingsSingleton
+
+        monkeypatch.setattr(EmbeddingsSingleton, "_instances", {"fake-model": object(), "own": object()})
+        monkeypatch.setattr(settings, "EMBEDDINGS_NAME", "own")
+        discover.release_model("own")
+        discover.release_model("fake-model")
+        assert list(EmbeddingsSingleton._instances) == ["own"]
