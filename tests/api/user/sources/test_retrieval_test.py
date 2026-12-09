@@ -862,3 +862,11 @@ def test_threshold_warning_follows_the_store_score_kind(monkeypatch, store, warn
     config = SimpleNamespace(retrieval=SimpleNamespace(score_threshold=0.5, retriever="classic"))
     warnings = routes._unsupported_retrieval_warnings(config)
     assert bool(warnings) is warned
+
+
+@pytest.mark.unit
+def test_an_entry_added_after_the_chunks_says_what_it_is():
+    from docsgpt.api.user.sources.retrieval_test import _chunk
+
+    assert _chunk({"text": "window", "kind": "excerpt"}, rank=3)["kind"] == "excerpt"
+    assert "kind" not in _chunk({"text": "chunk"}, rank=1)

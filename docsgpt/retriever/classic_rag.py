@@ -110,6 +110,10 @@ class ClassicRAG(BaseRetriever):
         # Per-source retrieval overrides ({doc_id: RetrievalConfig}); set by the
         # Dispatcher. Empty → global behaviour, byte-identical to today.
         self.per_source_retrieval = {}
+        # Every source's retrieval config, overridden or not ({doc_id: RetrievalConfig}),
+        # for the options only a subclass reads (the hybrid retriever's excerpts
+        # and file list). Set by the Dispatcher; empty → each option's default.
+        self.source_retrievals = {}
         # Rephrased query is computed lazily when deferred so a source with
         # rephrase_query=False can skip the LLM side-call entirely. The default
         # path (defer_rephrase=False) rephrases eagerly, exactly as before.
@@ -355,18 +359,7 @@ class ClassicRAG(BaseRetriever):
             if scope is not None and (scope.empty or scope.too_broad):
                 docs_temp = []
             else:
-                docs_temp = self._fetch_candidates(
-                    docsearch,
-                    plan["question"],
-                    plan["src_k"],
-                    plan["score_threshold"],
-                    query_vector=query_vector,
-                    **pool,
-                )
-            # A search that a filter already narrows is left alone (D48).
-            if scope is None and FILTERED_SEARCH in capabilities:
-                name_hits = self._name_hits(docsearch, plan, query_vector)
-                docs_temp, plan["name_hits"] = lead_with_name_hits(name_hits, docs_temp, plan["src_k"])
+                docs_temp = self._source_candidates(docsearch, plan, query_vector, pool, capabilities)
             score_kind = self._score_kind(docsearch) if self.include_scores else None
             try:
                 candidates = len(docs_temp)
@@ -380,6 +373,63 @@ class ClassicRAG(BaseRetriever):
                 f"Error searching vectorstore {plan['id']}: {e}", exc_info=True
             )
             return None
+
+    def _source_candidates(
+        self,
+        docsearch: Any,
+        plan: Dict[str, Any],
+        query_vector: Optional[List[float]],
+        pool: Dict[str, Any],
+        capabilities: Any,
+    ) -> Any:
+        """One source's ranked candidates: its search, led by the documents the question names (D48).
+
+        A subclass that ranks another way overrides this; ``plan`` is where it
+        leaves what its ranking found for :meth:`_extra_entries`.
+
+        Args:
+            docsearch: The source's store.
+            plan: The source's plan (``_resolve_source``).
+            query_vector: The retrieval's query embedding, if any.
+            pool: ``candidate_k`` and ``scope`` when set, for ``_fetch_candidates``.
+            capabilities: What the store declares.
+
+        Returns:
+            The hits, as ``_fetch_candidates`` returns them.
+        """
+        docs_temp = self._fetch_candidates(
+            docsearch,
+            plan["question"],
+            plan["src_k"],
+            plan["score_threshold"],
+            query_vector=query_vector,
+            **pool,
+        )
+        # A search that a filter already narrows is left alone (D48).
+        if pool.get("scope") is None and FILTERED_SEARCH in capabilities:
+            name_hits = self._name_hits(docsearch, plan, query_vector)
+            docs_temp, plan["name_hits"] = lead_with_name_hits(name_hits, docs_temp, plan["src_k"])
+        return docs_temp
+
+    def _extra_entries(
+        self, plans: List[Dict[str, Any]], docs: List[Dict[str, Any]], token_room: int,
+    ) -> List[Dict[str, Any]]:
+        """Entries added after the selected chunks, within ``token_room`` tokens; none here.
+
+        The hybrid retriever adds excerpt windows and a file list
+        (``HybridRetriever._extra_entries``). Entries carry a ``kind``
+        (``excerpt`` or ``catalogue``) so the stages after the retrieval pass
+        them through.
+
+        Args:
+            plans: The searched sources' plans.
+            docs: The selected entries.
+            token_room: Tokens left of the retrieval's budget.
+
+        Returns:
+            list: The entries to append.
+        """
+        return []
 
     def _name_hits(self, docsearch, plan: Dict[str, Any], query_vector: Optional[List[float]]) -> List[Any]:
         """The hits of the documents the question names by a code (D48, automatic name lookup).
@@ -603,6 +653,14 @@ class ClassicRAG(BaseRetriever):
                 len(all_docs), ceiling, base_chunks, len(self.vectorstores),
             )
             all_docs = all_docs[:ceiling]
+
+        searched = [plan for plan, result in zip(plans, results) if result is not None]
+        extras = self._extra_entries(searched, all_docs, token_budget - cumulative_tokens) if searched else []
+        if extras:
+            if pooled:
+                for entry in extras:
+                    entry["_base"] = True
+            all_docs = all_docs + extras
 
         self.last_outcome = SearchOutcome.of(self.vectorstores, failed)
         self.last_filter_after = tuple(dict.fromkeys(self._filtered_after))

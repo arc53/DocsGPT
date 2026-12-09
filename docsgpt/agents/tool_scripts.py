@@ -857,6 +857,12 @@ class ScriptRun:
             record.outcome = f"refused: {reason}"
             self._note_refusal(function, call, arguments, pause, reason)
             return _raised("PermissionError", reason)
+        # A script's searches count against the turn's search limit, as the model's own do.
+        from docsgpt.agents.tool_executor import SEARCH_LIMIT_RESULT, SEARCH_TOOLS, take_search_call
+
+        if function.tool_name in SEARCH_TOOLS and not take_search_call(executor):
+            record.outcome = "not run: the search limit for this turn was reached"
+            return _raised("RuntimeError", SEARCH_LIMIT_RESULT)
         before = len(executor.tool_calls)
         try:
             result, _call_id = _drive(executor.execute(self.tools_dict, call, _LLM_CLASS, activate_deferred=False))

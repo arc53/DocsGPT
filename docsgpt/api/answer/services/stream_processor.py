@@ -347,6 +347,9 @@ def authorized_agent_sources(conn: Any, agent: dict) -> Tuple[Optional[dict], Li
 #: Agent types whose model searches sources on demand instead of reading a
 #: pre-fetched document block.
 SEARCHING_AGENT_TYPES = ("agentic", "research")
+#: Agent types that take a ``retriever_config`` and so can carry the ``internal_search`` tool
+#: (``react`` runs as a classic agent).
+SEARCH_TOOL_AGENT_TYPES = ("classic", "react") + SEARCHING_AGENT_TYPES
 
 
 def agent_prompt_id(prompt_id: Any, agent_type: Optional[str]) -> Any:
@@ -362,12 +365,38 @@ def agent_prompt_id(prompt_id: Any, agent_type: Optional[str]) -> Any:
     return prompt_id
 
 
+#: A source's exposure values (D11): pre-fetched into the prompt, searched
+#: through the ``internal_search`` tool, or both.
+PREFETCH = "prefetch"
+AGENTIC_TOOL = "agentic_tool"
+PREFETCH_AND_TOOL = "prefetch_and_tool"
+
+
 def source_exposure(retrieval: Any) -> str:
     """A source's exposure, defaulting to ``prefetch`` (D11)."""
     value = getattr(retrieval, "exposure", None)
     if value is None and isinstance(retrieval, dict):
         value = retrieval.get("exposure")
-    return value or "prefetch"
+    return value or PREFETCH
+
+
+def exposure_includes(exposure: str, wanted: str) -> bool:
+    """Whether a source at ``exposure`` belongs to the ``wanted`` subset.
+
+    A ``prefetch_and_tool`` source is in both the ``prefetch`` and the
+    ``agentic_tool`` subset: its top chunks are pre-fetched and the search
+    tool covers it too.
+
+    Args:
+        exposure: The source's exposure (``source_exposure``).
+        wanted: The subset asked for.
+
+    Returns:
+        True when the source belongs to the subset.
+    """
+    if exposure == wanted:
+        return True
+    return exposure == PREFETCH_AND_TOOL and wanted in (PREFETCH, AGENTIC_TOOL)
 
 
 def per_source_list(all_sources: Optional[List[Dict[str, Any]]], exposure: Optional[str] = None) -> list:
@@ -375,8 +404,9 @@ def per_source_list(all_sources: Optional[List[Dict[str, Any]]], exposure: Optio
 
     Args:
         all_sources: Source entries carrying ``id`` and ``retrieval``.
-        exposure: ``prefetch`` or ``agentic_tool`` to keep only matching
-            sources; None keeps them all.
+        exposure: ``prefetch`` or ``agentic_tool`` to keep only the sources in
+            that subset (``prefetch_and_tool`` ones are in both, see
+            ``exposure_includes``); None keeps them all.
     """
     entries = []
     for entry in all_sources or []:
@@ -384,7 +414,7 @@ def per_source_list(all_sources: Optional[List[Dict[str, Any]]], exposure: Optio
         if not sid or sid == "default":
             continue
         retrieval = entry.get("retrieval")
-        if exposure is not None and source_exposure(retrieval) != exposure:
+        if exposure is not None and not exposure_includes(source_exposure(retrieval), exposure):
             continue
         entries.append({"id": str(sid), "retrieval": retrieval})
     return entries
@@ -412,15 +442,24 @@ class SourceUse(NamedTuple):
 
 
 def plan_source_use(agent_type: Optional[str], agentic_sources: list) -> SourceUse:
-    """Decide pre-fetch and the search tool's scope from the ``agentic_tool`` sources (D11).
+    """Decide pre-fetch and the search tool's scope from the tool-exposed sources (D11).
 
-    With no source opted into ``agentic_tool``, agentic and research agents
-    pre-fetch nothing and search every source on demand, while classic
-    agents pre-fetch every source and get no search tool. Otherwise both
-    pre-fetch the ``prefetch`` subset and search the ``agentic_tool`` subset.
+    With no source opted into the search tool (``agentic_tool`` or
+    ``prefetch_and_tool``), agentic and research agents pre-fetch nothing and
+    search every source on demand, while classic agents pre-fetch every
+    source and get no search tool. Otherwise both pre-fetch the ``prefetch``
+    subset and search the ``agentic_tool`` subset; a ``prefetch_and_tool``
+    source is in both.
+
+    Args:
+        agent_type: The agent's type.
+        agentic_sources: ``per_source_list(..., "agentic_tool")``.
+
+    Returns:
+        The run's ``SourceUse``.
     """
     if agentic_sources:
-        return SourceUse(True, "prefetch", agentic_sources)
+        return SourceUse(True, PREFETCH, agentic_sources)
     if agent_type in SEARCHING_AGENT_TYPES:
         return SourceUse(False, None, None)
     return SourceUse(True, None, None)
@@ -443,7 +482,16 @@ def internal_search_config(
             covers every source.
         **settings_: Retriever, model and identity fields passed through to
             the tool (``retriever_name``, ``chunks``, ``agent_id``, ...).
+
+    Returns:
+        The config, or None for an agent type that takes no search tool (a
+        workflow agent, whatever its sources' exposure) or a classic agent
+        with no source exposed to the tool.
     """
+    # Agent types are matched as ``AgentCreator`` matches them: trimmed and lowercased.
+    agent_type = agent_type.strip().lower() if isinstance(agent_type, str) else agent_type
+    if agent_type not in SEARCH_TOOL_AGENT_TYPES:
+        return None
     if agent_type not in SEARCHING_AGENT_TYPES and not agentic_sources:
         return None
     if agentic_sources is not None:
@@ -2467,7 +2515,7 @@ class StreamProcessor:
 
         Args:
             exposure: When set (``prefetch`` / ``agentic_tool``), include only
-                sources whose resolved ``retrieval.exposure`` matches; a missing
+                sources in that subset (``exposure_includes``); a missing
                 config defaults to ``prefetch``. When None, include all sources.
         """
         return per_source_list(self.all_sources, exposure)
@@ -2525,11 +2573,12 @@ class StreamProcessor:
     def _exposure_partition(self) -> tuple[list, list]:
         """Split the per-source list into (prefetch, agentic_tool) subsets.
 
-        Honored only by the agentic/research path (D11). When no source carries
-        a config, every source defaults to ``prefetch`` so behavior is unchanged.
+        See ``plan_source_use`` (D11). When no source carries a config, every
+        source defaults to ``prefetch`` so behavior is unchanged. A
+        ``prefetch_and_tool`` source is in both subsets.
         """
-        prefetch = self._build_per_source_list(exposure="prefetch")
-        agentic = self._build_per_source_list(exposure="agentic_tool")
+        prefetch = self._build_per_source_list(exposure=PREFETCH)
+        agentic = self._build_per_source_list(exposure=AGENTIC_TOOL)
         return prefetch, agentic
 
     def create_retriever(self, exposure: Optional[str] = None):
@@ -3181,6 +3230,10 @@ class StreamProcessor:
         saved_script_calls = agent_config.get("script_calls")
         if isinstance(saved_script_calls, int) and not isinstance(saved_script_calls, bool) and saved_script_calls > 0:
             tool_executor.script_calls = saved_script_calls
+        # So do its searches, against the turn's search limit.
+        saved_search_calls = agent_config.get("search_calls")
+        if isinstance(saved_search_calls, int) and not isinstance(saved_search_calls, bool) and saved_search_calls > 0:
+            tool_executor.search_calls = saved_search_calls
         # Restore client tools so they stay available for subsequent LLM calls
         saved_client_tools = state.get("client_tools")
         if saved_client_tools:
@@ -3245,6 +3298,12 @@ class StreamProcessor:
         # And with the agent's own tool script choice, so an agent that turned scripts off isn't offered them.
         if isinstance(agent_config.get("tool_script"), dict):
             resumed_config["tool_script"] = agent_config["tool_script"]
+        # And with its own tool round cap, turn deadline and search limit (read leniently on the agent).
+        saved_limits = agent_config.get("loop_limits")
+        if isinstance(saved_limits, dict):
+            for key in ("max_tool_rounds", "turn_deadline_seconds", "max_search_calls"):
+                if key in saved_limits:
+                    resumed_config[key] = saved_limits[key]
         if resumed_config:
             agent_kwargs["agent_config"] = resumed_config
         # And with the context limit it paused under.

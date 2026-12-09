@@ -482,8 +482,9 @@ def add_graph_search_tool(tools_dict: Dict, retriever_config: Dict) -> None:
     No setting of its own: ``retriever_config`` already carries exactly the
     sources the agent may *search* — the ones a source owner exposed as a
     search tool, or every source for an agentic/research agent — so the graph
-    tool follows that same per-source exposure choice. A graph source left at
-    ``prefetch`` in a classic agent is used for ranking only. Only sources set
+    tool follows that same per-source exposure choice (``agentic_tool`` or
+    ``prefetch_and_tool``). A graph source left at ``prefetch`` in a classic
+    agent is used for ranking only. Only sources set
     to graph retrieval count (``_graph_source_scope``), and of those only
     ones with nodes.
     """

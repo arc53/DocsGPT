@@ -117,15 +117,21 @@ def client_sources(docs: Any) -> Any:
         ``matched_text`` becomes client-facing text only when contained in the
         current document. A ``GuardedCitationText`` was screened separately
         and can safely serve as a citation even after its parent was redacted.
-        The caller's chunks keep their original text for the prompt. Anything
-        but a list is returned as is.
+        The caller's chunks keep their original text for the prompt. A file
+        list (``labels.is_file_list``) is left out. Anything but a list is
+        returned as is.
     """
     if not isinstance(docs, list):
         return docs
+    from docsgpt.retriever.labels import is_file_list
+
     client_docs = []
     for doc in docs:
         if not isinstance(doc, dict):
             client_docs.append(doc)
+            continue
+        # A file list (the hybrid retriever's answer to a list question) is no source to show or cite.
+        if is_file_list(doc):
             continue
         matched = doc.get("matched_text")
         guarded_citation = doc.get("_guarded_citation_text")

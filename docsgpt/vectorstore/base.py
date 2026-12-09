@@ -546,6 +546,12 @@ CAPABILITIES: FrozenSet[str] = frozenset({
     "filtered_search",
     # Graph sources and the graph tool.
     "graphrag",
+    # A word-rarity keyword index over each chunk's text and its document's
+    # names (``docsgpt.vectorstore.lexical``), kept beside the vectors and
+    # written with them: ``lexical_status``, ``lexical_df``, ``lexical_rank``,
+    # ``lexical_dense`` and ``index_lexical_batch``. The hybrid retriever
+    # ranks with it (``docsgpt.retriever.lexical_rank``).
+    "lexical_index",
     # The re-embed script, the orphan sweep and the boot dimension check.
     "ops_tooling",
 })
@@ -1189,6 +1195,42 @@ class BaseVectorStore(ABC):
         if not field:
             return [chunk]
         return [c for c in self._scan_chunks() if (c.get("metadata") or {}).get(field) == value]
+
+    def chunks_of_documents(self, doc_keys: Iterable[str], limit: int = 5000) -> List[dict]:
+        """The chunks of several documents, each named by its ``doc_id`` (else its ``source``), in document order.
+
+        The default filters :meth:`_scan_chunks`; a store that can filter
+        where the chunks live overrides it.
+
+        Args:
+            doc_keys: The documents' keys (``docsgpt.vectorstore.lexical.document_key``).
+            limit: Most chunks returned.
+
+        Returns:
+            list[dict]: ``{"doc_id", "text", "metadata"}`` rows.
+        """
+        from docsgpt.vectorstore.lexical import document_key
+
+        wanted = {str(key) for key in doc_keys if key}
+        if not wanted:
+            return []
+        rows = [chunk for chunk in self._scan_chunks() if document_key(chunk.get("metadata") or {}) in wanted]
+
+        def document_order(chunk: dict) -> Tuple[int, float, int, int, str]:
+            # The chunk's ordinal where it has one, then its id: numeric ids by value, any other id
+            # (a UUID, an ObjectId) after them as text, so a document's start is read before the limit.
+            ordinal = (chunk.get("metadata") or {}).get("ordinal")
+            placed = isinstance(ordinal, (int, float)) and not isinstance(ordinal, bool)
+            chunk_id = str(chunk.get("doc_id", ""))
+            numeric = chunk_id.isdigit()
+            return (0 if placed else 1, ordinal if placed else 0, 0 if numeric else 1, int(chunk_id) if numeric else 0,
+                    "" if numeric else chunk_id)
+
+        return sorted(rows, key=document_order)[:limit]
+
+    def lexical_status(self) -> Any:
+        """How far the source's word-rarity index is written (``lexical_index`` stores only)."""
+        raise NotImplementedError(f"{type(self).__name__} keeps no lexical index")
 
     def is_azure_configured(self):
         """Kept for compatibility; delegates to the module-level check."""

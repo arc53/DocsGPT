@@ -1324,6 +1324,8 @@ INGEST_LANE_TASKS = (
     "docsgpt.api.user.tasks.convert_source_to_wiki",
     # Up to WEB_MAX_PAGES fetches of up to 30 seconds each.
     "docsgpt.api.user.tasks.website_pages",
+    # The keyword index backfill reads and writes up to 50k chunks a run.
+    "docsgpt.api.user.tasks.index_lexical",
 )
 
 # Work a user or the scheduler is waiting on; it must never queue behind an ingest.

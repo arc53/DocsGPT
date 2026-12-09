@@ -51,7 +51,15 @@ from docsgpt.llm.handlers.base import (
 )
 from docsgpt.llm.tool_images import IMAGES_KEY, reads_images, replayed_result, split_content
 from docsgpt.guardrails.config import DEFAULT_BLOCK_MESSAGE as GUARDRAIL_DEFAULT_MESSAGE
-from docsgpt.guardrails.config import ToolScriptConfig, context_window_limit_of, tool_script_of, tool_search_of
+from docsgpt.guardrails.config import (
+    ToolScriptConfig,
+    context_window_limit_of,
+    max_search_calls_of,
+    max_tool_rounds_of,
+    tool_script_of,
+    tool_search_of,
+    turn_deadline_seconds_of,
+)
 from docsgpt.guardrails.hits import RETRIEVAL_WITHHELD_TEXT, chunk_ref as _chunk_ref, guarded_copy
 from docsgpt.guardrails.hits import retrieval_hints as _retrieval_hints
 from docsgpt.guardrails.runtime import (
@@ -439,6 +447,12 @@ class BaseAgent(ABC):
         self.tool_search_config = tool_search_of(agent_config)
         # The agent's own tool script choice (``config.tool_script``); None keeps the instance's.
         self.tool_script_config = tool_script_of(agent_config)
+        # The agent's own tool round cap, turn deadline and search call limit
+        # (``config.max_tool_rounds``, ``config.turn_deadline_seconds``,
+        # ``config.max_search_calls``); None keeps the instance's settings.
+        self.max_tool_rounds = max_tool_rounds_of(agent_config)
+        self.turn_deadline_seconds = turn_deadline_seconds_of(agent_config)
+        self.max_search_calls = max_search_calls_of(agent_config)
         # The agent's cap on the context a request fills (``get_context_budget``).
         # Callers without the agent's config (workflow nodes, a resumed turn)
         # pass it on explicitly.
@@ -2507,7 +2521,10 @@ class BaseAgent(ABC):
         executor = getattr(self, "tool_executor", None)
         if executor is None:
             return
-        executor.citation_registry = list(self.retrieved_docs or [])
+        from docsgpt.retriever.labels import is_file_list
+
+        # A file list has no ``<document index>`` (``format_docs_for_prompt``), so it takes no number.
+        executor.citation_registry = [doc for doc in self.retrieved_docs or [] if not is_file_list(doc)]
 
     def _collect_internal_sources(self) -> None:
         """Merge the search tools' docs into ``retrieved_docs``, deduped,
@@ -3004,8 +3021,10 @@ class BaseAgent(ABC):
             keeps out of every tool), ``last_compression_at``,
             ``backup_models``, ``decisions`` (None when nothing was
             recorded), ``context_window_limit``, ``questions`` (whether the
-            turn offers questions) and ``questions_asked``;
-            all JSON-safe.
+            turn offers questions), ``questions_asked``, ``script_calls``,
+            ``search_calls``, ``tool_script`` and ``loop_limits`` (the agent's
+            own ``max_tool_rounds``, ``turn_deadline_seconds`` and
+            ``max_search_calls``, None when it sets none); all JSON-safe.
         """
         current = [_attachment_id(a) for a in (self.attachments or []) if isinstance(a, dict)]
         earlier = [
@@ -3048,6 +3067,15 @@ class BaseAgent(ABC):
             "questions_asked": getattr(executor, "questions_asked", False) is True,
             # Tool calls the turn's scripts made: the per-turn allowance spans its pauses.
             "script_calls": _int_or_none(getattr(executor, "script_calls", None)) or 0,
+            # Search calls the turn ran: the per-turn search limit spans its pauses too.
+            "search_calls": _int_or_none(getattr(executor, "search_calls", None)) or 0,
+            # The agent's own loop limits: the resume has no stored config to read them from.
+            "loop_limits": {
+                key: getattr(self, key, None)
+                for key in ("max_tool_rounds", "turn_deadline_seconds", "max_search_calls")
+                if isinstance(getattr(self, key, None), int)
+            }
+            or None,
             # The agent's own ``tool_script`` choice: the resume has no stored config to read it from.
             "tool_script": (
                 script_config.model_dump(mode="json") if isinstance(script_config, ToolScriptConfig) else None
