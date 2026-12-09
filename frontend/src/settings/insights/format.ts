@@ -271,6 +271,8 @@ export type BarRow = {
   rate?: number;
   /** Colours the bar by meaning; without one it is the brand colour. */
   tone?: MixTone;
+  /** The topic's questions rose or fell this week against the weeks before. */
+  trend?: 'rising' | 'falling';
 };
 
 /**

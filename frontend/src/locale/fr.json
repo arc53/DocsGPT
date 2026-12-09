@@ -443,8 +443,8 @@
       "analytics": {
         "addTopic": "Ajouter un sujet",
         "countOf": "{{count}} sur {{max}}",
-        "digest": "Synthèse hebdomadaire des lacunes de la doc",
-        "digestDescription": "Une fois par semaine, le propriétaire de l’agent reçoit une notification listant les principales lacunes de la doc.",
+        "digest": "Synthèse hebdomadaire d'Insights",
+        "digestDescription": "Une fois par semaine, toutes les personnes qui peuvent modifier l'agent reçoivent une notification avec ses sujets nouveaux ou en évolution et ses principales lacunes de la doc.",
         "edit": "Modifier",
         "empty": {
           "allHidden": "Tous les dossiers des sources de cet agent sont masqués, les questions ne sont donc pas classées.",
@@ -1546,6 +1546,7 @@
         "continuation": "Conversation poursuivie",
         "default": "Nouvelle réponse",
         "docs_gaps": "Synthèse hebdomadaire des lacunes de la doc",
+        "insights_digest": "Synthèse hebdomadaire d'Insights",
         "job": "Tâche en arrière-plan terminée",
         "lost": "Tâche en arrière-plan interrompue",
         "monitor": "Moniteur déclenché",
@@ -3565,6 +3566,52 @@
     },
     "analytics": {
       "completed": "Terminées",
+      "discovered": {
+        "columns": {
+          "change": "Vs semaines précédentes",
+          "notAnswered": "Sans réponse",
+          "open": "Exemples",
+          "questions": "Cette semaine",
+          "status": "Statut",
+          "topic": "Sujet"
+        },
+        "description": "Des groupes de questions semblables posées par les utilisateurs de l'agent, trouvés sans que personne ait à les nommer d'abord. Les questions sont regroupées chaque semaine ; les chiffres couvrent les 7 derniers jours.",
+        "empty": {
+          "description": "Un sujet apparaît dès que des questions d'au moins 10 conversations portent sur la même chose. Les questions sont regroupées chaque semaine.",
+          "title": "Aucun sujet trouvé pour l'instant"
+        },
+        "examples": "Exemples de questions",
+        "firstSeen": "Vu pour la première fois",
+        "heading": "Sujets découverts",
+        "loadError": "Impossible de charger les sujets découverts.",
+        "noPgvector": {
+          "description": "Ils ont besoin de l'extension pgvector dans la base de données de DocsGPT. Un administrateur peut l'ajouter, comme l'expliquent les notes de mise à niveau.",
+          "title": "Les sujets découverts sont désactivés sur ce serveur"
+        },
+        "openRow": "Afficher les exemples de {{name}}",
+        "promote": {
+          "button": "Ajouter aux sujets",
+          "description": "Ajoutez-le aux sujets de l'agent : chaque nouvelle question y sera classée, avec ses propres chiffres et lacunes de la doc.",
+          "done": "Ajouté aux sujets de l'agent. Les nouvelles questions y sont classées désormais.",
+          "errors": {
+            "failed": "Impossible d'ajouter le sujet. Réessayez.",
+            "name_taken": "L'agent a déjà un sujet portant ce nom.",
+            "stale_write": "Quelqu'un d'autre a modifié l'agent entre-temps. Rechargez la page et réessayez.",
+            "topic_limit": "L'agent a déjà autant de sujets qu'il peut en avoir. Supprimez-en un d'abord dans les réglages d'Insights."
+          }
+        },
+        "promoted": "Dans vos sujets",
+        "questionsThisWeek_many": "{{formatted}} questions cette semaine",
+        "questionsThisWeek_one": "{{formatted}} question cette semaine",
+        "questionsThisWeek_other": "{{formatted}} questions cette semaine",
+        "status": {
+          "falling": "En baisse",
+          "new": "Nouveau",
+          "rising": "En hausse",
+          "steady": "Stable"
+        },
+        "unnamed": "Sujet sans nom"
+      },
       "failed": "Échecs",
       "filterOptions": {
         "hour": "Heure",

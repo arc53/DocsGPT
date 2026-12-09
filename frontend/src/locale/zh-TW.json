@@ -424,8 +424,8 @@
       "analytics": {
         "addTopic": "新增主題",
         "countOf": "{{count}}/{{max}}",
-        "digest": "每週文件缺口摘要",
-        "digestDescription": "每週一次，代理的擁有者會收到一則通知，列出主要的文件缺口。",
+        "digest": "每週 Insights 摘要",
+        "digestDescription": "每週一次，所有可以編輯該代理程式的人都會收到一則通知，列出其新出現與變化中的主題以及主要文件缺口。",
         "edit": "編輯",
         "empty": {
           "allHidden": "此代理來源中的資料夾已全部隱藏，因此問題不會被分類。",
@@ -1495,6 +1495,7 @@
         "continuation": "對話已繼續",
         "default": "新回覆",
         "docs_gaps": "每週文件缺口摘要",
+        "insights_digest": "每週 Insights 摘要",
         "job": "背景工作已完成",
         "lost": "背景工作已中斷",
         "monitor": "監控條件已觸發",
@@ -3400,6 +3401,51 @@
     },
     "analytics": {
       "completed": "已完成",
+      "discovered": {
+        "columns": {
+          "change": "對比前幾週",
+          "notAnswered": "未回答",
+          "open": "範例",
+          "questions": "本週",
+          "status": "狀態",
+          "topic": "主題"
+        },
+        "description": "代理程式的使用者提出的相似問題分組，無需任何人事先命名即可找到。問題每週分組一次；計數涵蓋最近 7 天。",
+        "empty": {
+          "description": "當至少 10 個對話中的問題詢問同一件事時，就會出現一個主題。問題每週分組一次。",
+          "title": "尚未發現主題"
+        },
+        "examples": "範例問題",
+        "firstSeen": "首次出現",
+        "heading": "發現的主題",
+        "loadError": "無法載入發現的主題。",
+        "noPgvector": {
+          "description": "它們需要 DocsGPT 資料庫中的 pgvector 擴充功能。管理員可以依照升級說明新增它。",
+          "title": "此伺服器上已關閉發現的主題"
+        },
+        "openRow": "顯示 {{name}} 的範例",
+        "promote": {
+          "button": "加入主題",
+          "description": "將其加入代理程式自己的主題：此後每個新問題都會歸入其中，並擁有自己的數據與文件缺口。",
+          "done": "已加入代理程式的主題。從現在起，新問題會歸入其中。",
+          "errors": {
+            "failed": "無法加入主題。請再試一次。",
+            "name_taken": "代理程式已有同名主題。",
+            "stale_write": "在此期間其他人修改了代理程式。請重新整理頁面後再試一次。",
+            "topic_limit": "代理程式的主題已達上限。請先在 Insights 設定中刪除一個。"
+          }
+        },
+        "promoted": "已在你的主題中",
+        "questionsThisWeek_one": "本週 {{formatted}} 個問題",
+        "questionsThisWeek_other": "本週 {{formatted}} 個問題",
+        "status": {
+          "falling": "下降",
+          "new": "新",
+          "rising": "上升",
+          "steady": "平穩"
+        },
+        "unnamed": "未命名主題"
+      },
       "failed": "失敗",
       "filterOptions": {
         "hour": "小時",

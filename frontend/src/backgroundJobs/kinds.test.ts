@@ -51,6 +51,7 @@ describe('notification kinds', () => {
       'schedule_paused',
       'schedule_failed',
       'docs_gaps',
+      'insights_digest',
       'payer_left',
       'source_paused',
       'source_partial',

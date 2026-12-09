@@ -446,8 +446,8 @@
       "analytics": {
         "addTopic": "Add topic",
         "countOf": "{{count}} of {{max}}",
-        "digest": "Weekly docs-gap summary",
-        "digestDescription": "Once a week, the agent's owner gets a notification listing the top docs gaps.",
+        "digest": "Weekly Insights summary",
+        "digestDescription": "Once a week, everyone who can edit the agent gets a notification with its new and changing topics and its top docs gaps.",
         "edit": "Edit",
         "empty": {
           "allHidden": "Every folder of this agent's sources is hidden, so questions aren't sorted.",
@@ -1525,6 +1525,7 @@
         "continuation": "Conversation continued",
         "default": "New reply",
         "docs_gaps": "Weekly docs-gap summary",
+        "insights_digest": "Weekly Insights summary",
         "job": "Background job finished",
         "lost": "Background job interrupted",
         "monitor": "Monitor matched",
@@ -3457,6 +3458,51 @@
     },
     "analytics": {
       "completed": "Completed",
+      "discovered": {
+        "columns": {
+          "change": "Vs. weeks before",
+          "notAnswered": "Not answered",
+          "open": "Examples",
+          "questions": "This week",
+          "status": "Status",
+          "topic": "Topic"
+        },
+        "description": "Groups of similar questions the agent's users asked, found without anyone naming them first. Questions are grouped every week; counts cover the last 7 days.",
+        "empty": {
+          "description": "A topic appears once questions from at least 10 conversations ask about the same thing. Questions are grouped every week.",
+          "title": "No topics found yet"
+        },
+        "examples": "Example questions",
+        "firstSeen": "First seen",
+        "heading": "Discovered topics",
+        "loadError": "Could not load discovered topics.",
+        "noPgvector": {
+          "description": "They need the pgvector extension in the DocsGPT database. An administrator can add it, as the upgrade notes describe.",
+          "title": "Discovered topics are off on this server"
+        },
+        "openRow": "Show examples for {{name}}",
+        "promote": {
+          "button": "Add to topics",
+          "description": "Add it to the agent's own topics: every new question is then sorted into it, and it gets its own figures and docs gaps.",
+          "done": "Added to the agent's topics. New questions are sorted into it from now on.",
+          "errors": {
+            "failed": "Could not add the topic. Try again.",
+            "name_taken": "The agent already has a topic with this name.",
+            "stale_write": "Someone else changed the agent meanwhile. Reload the page and try again.",
+            "topic_limit": "The agent already has as many topics as it can. Remove one in the insights settings first."
+          }
+        },
+        "promoted": "In your topics",
+        "questionsThisWeek_one": "{{formatted}} question this week",
+        "questionsThisWeek_other": "{{formatted}} questions this week",
+        "status": {
+          "falling": "Falling",
+          "new": "New",
+          "rising": "Rising",
+          "steady": "Steady"
+        },
+        "unnamed": "Unnamed topic"
+      },
       "failed": "Failed",
       "filterOptions": {
         "hour": "Hour",

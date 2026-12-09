@@ -35,7 +35,7 @@ export const DEFAULT_ANALYTICS: AnalyticsConfig = {
   enabled: true,
   topics: [],
   hidden_folders: [],
-  digest: false,
+  digest: true,
 };
 
 /**
@@ -107,14 +107,14 @@ export function configToSave(
   return { ...config, analytics: analyticsOf(config.analytics) };
 }
 
-/** True when nothing differs from the defaults (no topics, nothing hidden, no digest, and on). */
+/** True when nothing differs from the defaults (no topics, nothing hidden, the weekly summary and insights on). */
 export function isDefaultAnalytics(value?: AnalyticsConfig | null): boolean {
   const config = analyticsOf(value);
   return (
     config.enabled &&
     config.topics.length === 0 &&
     config.hidden_folders.length === 0 &&
-    !config.digest
+    config.digest
   );
 }
 

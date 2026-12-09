@@ -54,7 +54,8 @@ describe('defaults', () => {
     expect(isDefaultAnalytics({ ...DEFAULT_ANALYTICS, enabled: false })).toBe(
       false,
     );
-    expect(isDefaultAnalytics({ ...DEFAULT_ANALYTICS, digest: true })).toBe(
+    // The weekly summary is on by default: turning it off is a setting.
+    expect(isDefaultAnalytics({ ...DEFAULT_ANALYTICS, digest: false })).toBe(
       false,
     );
     expect(

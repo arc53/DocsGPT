@@ -88,6 +88,7 @@ export default function AgentInsights() {
             onRetry={insights.retry}
             onTurnOn={canEdit ? () => openSettings(true) : undefined}
             onSetUpTopics={canEdit ? () => openSettings(false) : undefined}
+            onTopicPromoted={reload}
           />
         )
       )}

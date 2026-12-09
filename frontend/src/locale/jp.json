@@ -424,8 +424,8 @@
       "analytics": {
         "addTopic": "トピックを追加",
         "countOf": "{{count}} / {{max}}",
-        "digest": "ドキュメントの不足の週次サマリー",
-        "digestDescription": "週に 1 回、エージェントの所有者に、主なドキュメントの不足を一覧にした通知が届きます。",
+        "digest": "Insights の週次サマリー",
+        "digestDescription": "週に 1 回、エージェントを編集できる全員に、新しいトピックや変化しているトピックと主なドキュメントの不足を知らせる通知が届きます。",
         "edit": "編集",
         "empty": {
           "allHidden": "このエージェントのソースのフォルダーはすべて非表示のため、質問は振り分けられません。",
@@ -1495,6 +1495,7 @@
         "continuation": "会話を再開しました",
         "default": "新しい返信",
         "docs_gaps": "ドキュメントの不足の週次サマリー",
+        "insights_digest": "Insights の週次サマリー",
         "job": "バックグラウンドジョブが完了しました",
         "lost": "バックグラウンドジョブが中断されました",
         "monitor": "モニターが条件に一致しました",
@@ -3400,6 +3401,51 @@
     },
     "analytics": {
       "completed": "完了",
+      "discovered": {
+        "columns": {
+          "change": "前の週との比較",
+          "notAnswered": "未回答",
+          "open": "例",
+          "questions": "今週",
+          "status": "状態",
+          "topic": "トピック"
+        },
+        "description": "エージェントのユーザーが尋ねた似た質問のグループです。誰かが事前に名前を付けなくても見つかります。質問は毎週グループ化され、件数は直近 7 日間のものです。",
+        "empty": {
+          "description": "10 件以上の会話の質問が同じことを尋ねると、トピックとして表示されます。質問は毎週グループ化されます。",
+          "title": "まだトピックは見つかっていません"
+        },
+        "examples": "質問の例",
+        "firstSeen": "最初に確認",
+        "heading": "発見されたトピック",
+        "loadError": "発見されたトピックを読み込めませんでした。",
+        "noPgvector": {
+          "description": "DocsGPT のデータベースに pgvector 拡張機能が必要です。アップグレードノートの手順で管理者が追加できます。",
+          "title": "このサーバーでは発見されたトピックがオフです"
+        },
+        "openRow": "{{name}} の例を表示",
+        "promote": {
+          "button": "トピックに追加",
+          "description": "エージェント自身のトピックに追加します。以降の新しい質問はこのトピックに分類され、独自の数値とドキュメントの不足が表示されます。",
+          "done": "エージェントのトピックに追加しました。今後の新しい質問はこのトピックに分類されます。",
+          "errors": {
+            "failed": "トピックを追加できませんでした。もう一度お試しください。",
+            "name_taken": "エージェントにはすでにこの名前のトピックがあります。",
+            "stale_write": "その間に別の人がエージェントを変更しました。ページを再読み込みして、もう一度お試しください。",
+            "topic_limit": "エージェントのトピックはすでに上限です。先に Insights の設定で 1 つ削除してください。"
+          }
+        },
+        "promoted": "トピックに追加済み",
+        "questionsThisWeek_one": "今週 {{formatted}} 件の質問",
+        "questionsThisWeek_other": "今週 {{formatted}} 件の質問",
+        "status": {
+          "falling": "減少",
+          "new": "新規",
+          "rising": "増加",
+          "steady": "横ばい"
+        },
+        "unnamed": "名前のないトピック"
+      },
       "failed": "失敗",
       "filterOptions": {
         "hour": "時間",

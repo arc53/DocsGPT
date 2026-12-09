@@ -1,6 +1,7 @@
 import type { CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
 import { cn } from '@/lib/utils';
 
@@ -64,12 +65,21 @@ export default function ShareBars({
             key={row.key}
             className="flex flex-col gap-1 sm:min-h-7 sm:flex-row sm:items-center sm:gap-3"
           >
-            <span className="sr-only">{rowLabel}</span>
+            <span className="sr-only">
+              {rowLabel}
+              {row.trend &&
+                ` (${t(`settings.analytics.discovered.status.${row.trend}`)})`}
+            </span>
             <span
               aria-hidden="true"
-              className="text-xs wrap-break-word sm:w-40 sm:shrink-0"
+              className="flex flex-wrap items-center gap-1.5 text-xs wrap-break-word sm:w-40 sm:shrink-0"
             >
               {row.label}
+              {row.trend && (
+                <Badge variant={row.trend === 'rising' ? 'warning' : 'neutral'}>
+                  {t(`settings.analytics.discovered.status.${row.trend}`)}
+                </Badge>
+              )}
             </span>
             <span
               aria-hidden="true"
