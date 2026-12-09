@@ -3,6 +3,7 @@ SharePoint/OneDrive loader for DocsGPT.
 Loads documents from SharePoint/OneDrive using Microsoft Graph API.
 """
 
+import json
 import logging
 import os
 from dataclasses import dataclass
@@ -24,6 +25,13 @@ from docsgpt.parser.schema.base import Document
 
 
 DownloadStatus = Literal['downloaded', 'skipped', 'failed']
+
+
+def _selection_key(config: Dict[str, Any]) -> str:
+    """A selection's identity, to tell whether a listing was made for it."""
+    return json.dumps(
+        {key: config.get(key) for key in ("file_ids", "folder_ids", "recursive")}, sort_keys=True, default=str,
+    )
 
 
 @dataclass
@@ -97,6 +105,8 @@ class SharePointLoader(BaseConnectorLoader):
         self._file_urls: Dict[str, str] = {}
         # The last listed selection's files by id, for ``download_files``.
         self._listed: Dict[str, FileEntry] = {}
+        # ``(selection, listing)`` of the last listing, which ``sync_fingerprint`` reuses.
+        self._listing: Optional[Tuple[str, SelectionListing]] = None
         # What a listing or a download leaves out before download; each walk starts a new one.
         self._filter = ListingFilter.from_settings()
 
@@ -682,6 +692,7 @@ class SharePointLoader(BaseConnectorLoader):
             return None
         if mime_type not in self.SUPPORTED_MIME_TYPES:
             return None
+        parent = item.get('parentReference') if isinstance(item.get('parentReference'), dict) else {}
         return FileEntry(
             id=str(item_ref),
             path=os.path.join(rel_dir, name) if rel_dir else name,
@@ -689,6 +700,17 @@ class SharePointLoader(BaseConnectorLoader):
             url=item.get('webUrl'),
             size=listed_size(item.get('size')),
             mime_type=mime_type,
+            # The listed item's own facts (D17): no request of their own.
+            created_at=item.get('createdDateTime'),
+            modified_at=item.get('lastModifiedDateTime'),
+            author=_user_name(item.get('createdBy')),
+            origin={
+                'item_id': item.get('id'),
+                'drive_id': parent.get('driveId'),
+                'parent_id': parent.get('id'),
+                'ctag': item.get('cTag'),
+                'etag': item.get('eTag'),
+            },
         )
 
     def _list_folder(self, folder_ref: str, rel_dir: str, recursive: bool, listing: SelectionListing) -> None:
@@ -781,7 +803,18 @@ class SharePointLoader(BaseConnectorLoader):
         listing.skipped = self._filter.counts()
         listing = listing.deduplicated()
         self._listed = listing.by_id()
+        self._listing = (_selection_key(config), listing)
         return listing
+
+    def sync_fingerprint(self, source_config: Dict[str, Any]) -> Optional[str]:
+        """The selection's listing, hashed (``listing_fingerprint``): changes when a file is added, removed,
+        moved or gets a new version. ``None`` when part of it could not be listed. The listing this
+        loader just made for the same selection is reused (the one a sync downloaded from).
+        """
+        config = source_config or {}
+        if self._listing is not None and self._listing[0] == _selection_key(config):
+            return self.listing_fingerprint(self._listing[1])
+        return self.listing_fingerprint(self.list_selection(config))
 
     def download_files(self, local_dir: str, file_ids) -> Dict[str, Any]:
         """Download the given files of the last listed selection, each to its listed path.
@@ -921,3 +954,10 @@ class SharePointLoader(BaseConnectorLoader):
     def _relative_file_urls(self, local_dir: str) -> Dict[str, str]:
         """The downloaded files' links, keyed by their path under ``local_dir``."""
         return {os.path.relpath(path, local_dir): url for path, url in self._file_urls.items()}
+
+
+def _user_name(identity: Any) -> Optional[str]:
+    """The user's display name in a Graph ``identitySet`` (``createdBy``), or ``None``."""
+    user = identity.get('user') if isinstance(identity, dict) else None
+    name = user.get('displayName') if isinstance(user, dict) else None
+    return name if isinstance(name, str) and name.strip() else None

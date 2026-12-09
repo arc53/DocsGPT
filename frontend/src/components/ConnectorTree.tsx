@@ -20,6 +20,7 @@ import {
 import type { Crumb } from './tree/PathHeader';
 import TreeBrowser from './tree/TreeBrowser';
 import type { TreeBrowserController } from './tree/types';
+import { providerLabel } from './tree/providerLabel';
 import { useReingestSseWaiter } from './tree/useReingestWait';
 import type { LinkedChunk } from './chunkUtils';
 
@@ -68,26 +69,7 @@ interface ConnectorTreeProps {
   canSync?: boolean;
 }
 
-// Provider names are brand names, so they are not translated.
-const PROVIDER_LABELS: Record<string, string> = {
-  google_drive: 'Google Drive',
-  share_point: 'SharePoint',
-  confluence: 'Confluence',
-};
-
-/**
- * The display name of a connector provider: a known brand name, else the raw
- * id with underscores as spaces, title-cased ("box_sync" → "Box Sync").
- */
-export function providerLabel(provider: string): string {
-  const known = PROVIDER_LABELS[provider.toLowerCase()];
-  if (known) return known;
-  return provider
-    .split('_')
-    .filter(Boolean)
-    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
-    .join(' ');
-}
+export { providerLabel };
 
 /**
  * Why the worker skipped or failed a queued sync, by its failed event's

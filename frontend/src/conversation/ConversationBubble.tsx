@@ -108,6 +108,8 @@ const ConversationBubble = forwardRef<
     handleFeedback?: (feedback: FEEDBACK) => void;
     thought?: string;
     sources?: AnswerSource[];
+    /** When the answer was saved, so its sources can tell a later re-index. */
+    answeredAt?: string;
     toolCalls?: ToolCallsType[];
     /** Arrival order of the answer's parts; drives inline rendering. */
     segments?: AnswerSegment[];
@@ -178,6 +180,7 @@ const ConversationBubble = forwardRef<
     handleFeedback,
     thought,
     sources,
+    answeredAt,
     toolCalls,
     segments,
     workflowRunId,
@@ -229,13 +232,13 @@ const ConversationBubble = forwardRef<
   const openSources = useCallback(
     (index?: number) => {
       if (companion?.openSources && sources)
-        companion.openSources(sources, index);
+        companion.openSources(sources, index, answeredAt);
       else {
         setOpenSourceIndex(index ?? null);
         setIsSidebarOpen(true);
       }
     },
-    [companion, sources],
+    [companion, sources, answeredAt],
   );
   const editableQueryRef = useRef<HTMLDivElement>(null);
   const [isQuestionCollapsed, setIsQuestionCollapsed] = useState(true);
@@ -862,6 +865,7 @@ const ConversationBubble = forwardRef<
           <SidePanel open={isSidebarOpen} onOpenChange={setIsSidebarOpen}>
             <SourcesPanel
               sources={sources}
+              answeredAt={answeredAt}
               openIndex={openSourceIndex}
               onOpenIndexChange={setOpenSourceIndex}
             />

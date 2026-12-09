@@ -142,8 +142,9 @@ class TestFinalize:
         assert entry["job_started_at"] and entry["job_finished_at"] >= entry["job_started_at"]
         assert entry["job_notices"] == []
 
+    @pytest.mark.parametrize("guardrails", [True, False])
     def test_a_result_too_long_to_show_is_stored_whole_for_the_conversation(
-        self, bg_db, conversation, monkeypatch, tmp_path
+        self, bg_db, conversation, monkeypatch, tmp_path, guardrails
     ):
         from types import SimpleNamespace
 
@@ -154,6 +155,8 @@ class TestFinalize:
         store = LocalStorage(base_dir=str(tmp_path))
         monkeypatch.setattr(tool_result_refs, "_storage", lambda: store)
         monkeypatch.setattr(jobs, "_deliver", lambda row: None)
+        # Switching guardrails off skips the scan, not the whole result's storage.
+        monkeypatch.setattr(jobs.settings, "GUARDRAILS_ENABLED", guardrails)
         conversation_id, message_id = conversation
         row, _ = jobs.create_job(
             _context(conversation_id, message_id), tool_name="mcp_tool", action_name="list_orders",

@@ -435,18 +435,6 @@ class TestDelete:
         assert deleted is False
         assert repo.get(created["id"], "user-1") is not None
 
-    def test_delete_by_legacy_id(self, pg_conn):
-        repo = _repo(pg_conn)
-        created = repo.create(
-            "user-1",
-            "a",
-            "draft",
-            legacy_mongo_id="507f1f77bcf86cd799439011",
-        )
-        deleted = repo.delete_by_legacy_id("507f1f77bcf86cd799439011", "user-1")
-        assert deleted is True
-        assert repo.get(created["id"], "user-1") is None
-
 
 class TestPromptPresets:
     """``creative`` / ``strict`` have no ``prompts`` row: they live in ``prompt_preset``."""

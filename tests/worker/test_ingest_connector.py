@@ -37,7 +37,6 @@ class TestIngestConnectorSyncUpdatesDate:
             "gdrive-folder",
             user_id="dave",
             type="connector:file",
-            retriever="classic",
             sync_frequency="weekly",
             remote_data={"provider": "google_drive"},
             date=old_date,
@@ -139,7 +138,6 @@ def _gdrive_source(pg_conn, remote_data):
         "gdrive-folder",
         user_id="dave",
         type="connector:file",
-        retriever="classic",
         sync_frequency="daily",
         remote_data={"provider": "google_drive", "folder_ids": ["root"], **remote_data},
         date=dt.datetime(2019, 6, 1, tzinfo=dt.timezone.utc),
@@ -350,7 +348,7 @@ class TestConnectorSyncFingerprint:
             {"retrieval": {"exposure": "agentic_tool", "rephrase_query": False}},
             {"retrieval": {"reranker": {"type": "decision", "min_relevance": 0.3}}},
             {"retrieval": {"graph": {"seed_strategy": "relationships"}}},
-            {"graph": {"extraction_model": "other", "gleanings": 1}},
+            {"graph": {"extraction_model": "other", "max_chunks": 10}},
         ],
     )
     def test_a_retrieval_edit_does_not_force_a_reingest(self, edit):

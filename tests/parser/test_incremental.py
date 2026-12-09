@@ -10,8 +10,8 @@ from docsgpt.parser import incremental
 from docsgpt.parser.connectors.base import FileEntry, SelectionListing
 
 
-def _entry(fid, path, version="v1"):
-    return FileEntry(id=fid, path=path, version=version, url=f"u/{fid}")
+def _entry(fid, path, version="v1", url=None):
+    return FileEntry(id=fid, path=path, version=version, url=url)
 
 
 def _record(path, version="v1", tokens=5):
@@ -54,7 +54,7 @@ class TestSettingsKey:
     def test_graph_extraction_settings_do_not_change_it(self):
         # A graph is carried over by chunk content after any sync, full or not.
         base = {"kind": "graphrag", "chunking": {"max_tokens": 1000}}
-        edited = {**base, "graph": {"extraction_model": "other", "gleanings": 2, "max_chunks": 10}}
+        edited = {**base, "graph": {"extraction_model": "other", "max_chunks": 10}}
         assert incremental.settings_key(base, 1) == incremental.settings_key(edited, 1)
 
     def test_kind_and_embeddings_change_it(self):
@@ -159,6 +159,21 @@ class TestPlanConnectorSync:
         )
         assert [e.id for _, e in plan.changed] == ["a"]
 
+    def test_a_new_link_alone_rewrites_metadata_without_a_download(self):
+        """Finding 5: a link that changed while the version did not is not left stale."""
+        manifest = {"a": {**_record("a.md"), "url": "https://old/a"}, "b": {**_record("b.md"), "url": "https://b"}}
+        listing = SelectionListing([_entry("a", "a.md", url="https://new/a"), _entry("b", "b.md", url="https://b")])
+        plan = incremental.plan_connector_sync(manifest, listing, {})
+        assert [(r["url"], e.url) for r, e in plan.moved] == [("https://old/a", "https://new/a")]
+        assert plan.to_download() == [] and plan.unchanged == 1
+
+    def test_a_new_link_on_a_skipped_file_is_rewritten_too(self):
+        manifest = {"a": {**_record("a.md"), "url": "https://old/a"}}
+        skipped = {"a": incremental.SkippedFile(id="a", path="a.md", version="v1", reason=incremental.OVER_LIMIT)}
+        listing = SelectionListing([_entry("a", "a.md", url="https://new/a")])
+        plan = incremental.plan_connector_sync(manifest, listing, {}, skipped=skipped, token_limit=1)
+        assert [e.url for _, e in plan.moved] == ["https://new/a"] and plan.to_download() == []
+
     def test_a_failed_file_due_a_retry_is_added_again(self):
         failed = {"a": incremental.FailedFile(id="a", path="a.md", version="v1", attempts=1)}
         plan = incremental.plan_connector_sync({}, SelectionListing([_entry("a", "a.md")]), failed)
@@ -207,20 +222,197 @@ class TestRecordFailures:
         assert incremental.load_failed_files([{"no": "id"}, "junk"]) == {}
 
 
+def _hashes(text, meta="m"):
+    return {"text_sha": text, "meta_sha": meta}
+
+
 @pytest.mark.unit
 class TestPlanContentSync:
     def test_classifies_by_hash(self):
         plan = incremental.plan_content_sync(
-            {"a": {"sha256": "1"}, "b": {"sha256": "2"}, "c": {"sha256": "3"}, "p": {"sha256": None}},
-            {"a": "1", "b": "changed", "d": "4", "p": "5"},
+            {
+                "a": _hashes("1"), "b": _hashes("2"), "c": _hashes("3"), "p": {"text_sha": None},
+                "m": _hashes("6", "old"),
+            },
+            {"a": _hashes("1"), "b": _hashes("changed"), "d": _hashes("4"), "p": _hashes("5"), "m": _hashes("6", "new")},
         )
         assert (plan.added, sorted(plan.changed), plan.removed, plan.unchanged) == (["d"], ["b", "p"], ["c"], 1)
+        assert plan.metadata_changed == ["m"] and not plan.empty and plan.reembeds
 
-    def test_content_hash_follows_text_and_metadata(self):
-        base = incremental.content_hash(["x"], [{"a": 1}])
-        assert base == incremental.content_hash(["x"], [{"a": 1}])
-        assert base != incremental.content_hash(["y"], [{"a": 1}])
-        assert base != incremental.content_hash(["x"], [{"a": 2}])
+    def test_a_metadata_only_change_embeds_nothing(self):
+        plan = incremental.plan_content_sync({"m": _hashes("6", "old")}, {"m": _hashes("6", "new")})
+        assert plan.metadata_changed == ["m"] and not plan.reembeds and not plan.empty
+
+    def test_a_record_with_only_the_old_combined_hash_counts_as_changed(self):
+        """Until its hashes are taken from the store (``rehash_paths``), it can't be compared."""
+        plan = incremental.plan_content_sync({"a": {"sha256": "x"}}, {"a": _hashes("1")})
+        assert plan.changed == ["a"]
+
+
+@pytest.mark.unit
+class TestFileHashes:
+    def test_text_hash_follows_the_text_not_the_order(self):
+        base = incremental.file_hashes(["x", "y"], [{}, {}])
+        assert base["text_sha"] == incremental.file_hashes(["y", "x"], [{}, {}])["text_sha"]
+        assert base["text_sha"] != incremental.file_hashes(["x", "z"], [{}, {}])["text_sha"]
+
+    def test_blank_chunks_and_nul_are_left_out_as_the_store_leaves_them(self):
+        assert incremental.file_hashes(["x", "  "], [{}, {}]) == incremental.file_hashes(["x\x00"], [{}])
+
+    def test_volatile_fields_are_in_neither_hash(self):
+        """Reddit's score, a fetch time: stored on the chunk, but a change of them changes nothing."""
+        meta = {"title": "Post", "source": "https://r/1", "post_score": 3}
+        base = incremental.file_hashes(["x"], [meta])
+        assert base == incremental.file_hashes(["x"], [{**meta, "post_score": 99, "fetched_at": "now"}])
+
+    def test_chunk_positions_are_in_neither_hash(self):
+        """A chunk's place (M05) follows its file's text: a source synced before it existed re-embeds nothing.
+
+        Chunks stored without ``ordinal``/``char_start``/``char_end``/``parent_id``/``loc`` hash the
+        same as the same text chunked now, so the next sync finds the file unchanged (no embedding, no
+        metadata rewrite); the chunks gain their places when their file's text or stable metadata changes.
+        """
+        from docsgpt.parser.chunk_locators import CHUNK_POSITION_FIELDS
+
+        old = {"title": "Guide", "source": "guide.md", "doc_id": "d", "doc_key": "guide.md"}
+        new = {**old, "ordinal": 0, "char_start": 0, "char_end": 1, "parent_id": "p",
+               "loc": {"heading_path": ["Guide"], "page_start": 1, "page_end": 1}}
+        assert set(CHUNK_POSITION_FIELDS).isdisjoint(incremental.STABLE_METADATA_KEYS)
+        assert incremental.file_hashes(["x"], [old]) == incremental.file_hashes(["x"], [new])
+
+    @pytest.mark.parametrize("key", incremental.STABLE_METADATA_KEYS)
+    def test_each_stable_field_is_in_the_metadata_hash_only(self, key):
+        base = incremental.file_hashes(["x"], [{}])
+        changed = incremental.file_hashes(["x"], [{key: "v"}])
+        assert changed["text_sha"] == base["text_sha"] and changed["meta_sha"] != base["meta_sha"]
+
+    def test_the_allowlist_covers_identity_location_and_upstream_dates(self):
+        for key in ("title", "url", "source", "file_path", "filename", "doc_id", "doc_key", "updated_at", "version"):
+            assert key in incremental.STABLE_METADATA_KEYS
+
+    def test_the_upstream_facts_are_stable_and_scores_are_not(self):
+        """M04: every ``document_facts`` key is stable; a Reddit score or comment count stays volatile."""
+        from docsgpt.storage.db.document_identity import FACT_FIELDS, ORIGIN_FIELD
+
+        assert set(FACT_FIELDS) | {ORIGIN_FIELD} <= set(incremental.STABLE_METADATA_KEYS)
+        for key in ("post_score", "post_num_comments", "fetched_at"):
+            assert key not in incremental.STABLE_METADATA_KEYS
+
+    def test_a_new_revision_alone_changes_neither_hash(self):
+        """A GitHub file whose blob is unchanged keeps its hashes when only the pinned commit moved."""
+        def meta(commit):
+            url = f"https://github.com/o/r/blob/{commit}/a.md"
+            return {"url": url, "source": url, "version": "blob1", "revision": commit}
+
+        assert incremental.file_hashes(["x"], [meta("a" * 40)]) == incremental.file_hashes(["x"], [meta("b" * 40)])
+        changed = {**meta("b" * 40), "version": "blob2"}
+        assert incremental.file_hashes(["x"], [meta("a" * 40)])["meta_sha"] != incremental.file_hashes(
+            ["x"], [changed])["meta_sha"]
+
+    def test_a_short_revision_is_not_taken_out(self):
+        assert incremental.stable_metadata({"title": "abc", "revision": "abc"}) == {"title": "abc"}
+
+    def test_web_validators_are_volatile(self):
+        meta = {"title": "Page", "url": "https://x/p", "http_etag": '"1"', "http_last_modified": "Mon"}
+        assert incremental.file_hashes(["x"], [meta]) == incremental.file_hashes(
+            ["x"], [{**meta, "http_etag": '"2"', "http_last_modified": "Tue"}])
+
+    def test_a_null_value_reads_as_absent(self):
+        assert incremental.file_hashes(["x"], [{"title": None}]) == incremental.file_hashes(["x"], [{}])
+
+    def test_the_tag_follows_the_allowlist(self, monkeypatch):
+        tag = incremental.stable_keys_tag()
+        monkeypatch.setattr(incremental, "STABLE_METADATA_KEYS", (*incremental.STABLE_METADATA_KEYS, "language"))
+        assert incremental.stable_keys_tag() != tag
+
+    def test_a_content_manifest_names_the_allowlist_it_was_hashed_under(self):
+        manifest = incremental.build_manifest("content", "k", {})
+        assert incremental.manifest_meta_keys(manifest) == incremental.stable_keys_tag()
+        assert incremental.manifest_meta_keys(json.dumps(manifest)) == incremental.stable_keys_tag()
+        assert "meta_keys" not in incremental.build_manifest("connector", "k", {})
+
+
+@pytest.mark.unit
+class TestRehash:
+    """Records a sync can't compare as they are get their hashes from the chunks the store holds."""
+
+    def test_which_records_are_rehashed(self):
+        manifest = {
+            "legacy": {"sha256": "x", "tokens": 1},
+            "pending_legacy": {"sha256": None},
+            "pending": {"text_sha": None, "meta_sha": "m"},
+            "current": _hashes("1"),
+            "gone": {"sha256": "x"},
+        }
+        loaded = ["legacy", "pending_legacy", "pending", "current", "new"]
+        assert incremental.rehash_paths(manifest, loaded, same_keys=True) == ["legacy"]
+        assert incremental.rehash_paths(manifest, loaded, same_keys=False) == ["legacy", "current"]
+
+    def test_hashes_come_from_the_chunks_grouped_by_path(self):
+        store = MagicMock(spec=["get_chunks"])
+        store.get_chunks.return_value = [
+            {"doc_id": "1", "text": "b", "metadata": {"source": "a", "title": "A", "source_id": "s"}},
+            {"doc_id": "2", "text": "a", "metadata": {"source": "a", "title": "A", "source_id": "s"}},
+            {"doc_id": "3", "text": "c", "metadata": {"source": "z"}},
+        ]
+        held = incremental.chunks_by_path(store)
+        manifest = {"a": {"sha256": "x", "tokens": 4}, "missing": {"sha256": "y"}}
+
+        out = incremental.rehashed(manifest, ["a", "missing"], held)
+
+        assert out["a"] == {"tokens": 4, **incremental.file_hashes(["a", "b"], [{"source": "a", "title": "A"}] * 2)}
+        # No chunks to go by: left as it was, so it counts as changed.
+        assert out["missing"] == {"sha256": "y"}
+        assert manifest["a"] == {"sha256": "x", "tokens": 4}
+
+    def test_a_pending_record_drops_the_old_hash(self):
+        assert incremental.pending_content_record({"sha256": "x", "tokens": 3}) == {"text_sha": None, "tokens": 3}
+
+
+@pytest.mark.unit
+class TestMetadataUpdates:
+    def _held(self, *chunks):
+        return {"a": [{"doc_id": cid, "text": text, "metadata": meta} for cid, text, meta in chunks]}
+
+    def test_each_chunk_takes_the_metadata_of_the_new_chunk_with_its_text(self):
+        held = self._held(("1", "one", {"source": "a", "title": "Old"}), ("2", "two", {"source": "a", "title": "Old"}))
+        updates, unmatched = incremental.metadata_updates(
+            held, {"a": [("two", {"source": "a", "title": "New", "n": 2}), ("one", {"source": "a", "title": "New"})]},
+            source_id="s",
+        )
+        assert unmatched == set()
+        assert updates == {
+            "1": {"source": "a", "title": "New", "source_id": "s"},
+            "2": {"source": "a", "title": "New", "n": 2, "source_id": "s"},
+        }
+
+    def test_a_chunk_whose_metadata_is_already_right_is_not_written(self):
+        held = self._held(("1", "one", {"source": "a", "source_id": "s"}))
+        updates, unmatched = incremental.metadata_updates(held, {"a": [("one", {"source": "a"})]}, source_id="s")
+        assert (updates, unmatched) == ({}, set())
+
+    @pytest.mark.parametrize("new", [
+        [("one", {}), ("other", {})],
+        [("other", {})],
+        [],
+    ], ids=["more-chunks", "other-text", "none"])
+    def test_a_file_whose_chunks_do_not_pair_up_is_unmatched(self, new):
+        """Its text hash matched, but the store keeps it in other rows (a store that splits long texts)."""
+        held = self._held(("1", "one", {}))
+        updates, unmatched = incremental.metadata_updates(held, {"a": new})
+        assert (updates, unmatched) == ({}, {"a"})
+
+    def test_a_rewrite_goes_through_the_stores_own_rewrite_and_checks_the_count(self):
+        store = _Store.make()
+        store.add_texts(["t"], [{"source": "a"}])
+        with pytest.raises(RuntimeError, match="0 of 1"):
+            incremental.rewrite_chunks_metadata(store, {"1": {"source": "a", "title": "x"}})
+
+    def test_a_stand_in_store_goes_through_update_chunk(self):
+        store = MagicMock(spec=["get_chunks", "update_chunk"])
+        store.get_chunks.return_value = [{"doc_id": "1", "text": "t", "metadata": {"source": "a"}}]
+        assert incremental.rewrite_chunks_metadata(store, {"1": {"source": "a", "title": "x"}}) == 1
+        store.update_chunk.assert_called_once_with("1", "t", {"source": "a", "title": "x"})
 
 
 @pytest.mark.unit
@@ -253,6 +445,17 @@ class TestChunkEdits:
         assert incremental.chunk_ids_by_path(store, ["a", "x"]) == {"a": ["1", "3"]}
         store.get_chunks.assert_called_once()
 
+    def test_a_chunk_added_by_hand_is_never_one_of_its_files_chunks(self):
+        """D23: a sync or re-ingest deletes a file's chunks by path; one added by hand stays."""
+        hand = {"source": "a", "file_path": "a", "chunk_origin": "manual"}
+        store = self._store([
+            {"doc_id": "1", "metadata": {"source": "a", "file_path": "a"}},
+            {"doc_id": "2", "metadata": hand},
+        ])
+        assert incremental.chunk_ids_by_path(store, ["a"]) == {"a": ["1"]}
+        assert [c["doc_id"] for c in incremental.chunks_by_path(store)["a"]] == ["1"]
+        assert incremental.manual_chunks(store) == [{"doc_id": "2", "metadata": hand}]
+
     def test_a_store_that_cannot_list_raises(self):
         with pytest.raises(NotImplementedError):
             incremental.chunk_ids_by_path(self._store(None), ["a"])
@@ -269,12 +472,63 @@ class TestChunkEdits:
         assert count == 1
         store.update_chunk.assert_called_once_with("1", "t", {"source": "b", "x": 1})
 
+    def test_changes_can_be_worked_out_from_each_chunks_metadata(self):
+        store = self._store([
+            {"doc_id": "1", "text": "t", "metadata": {"source": "a", "title": "Own"}},
+            {"doc_id": "2", "text": "u", "metadata": {"source": "a", "title": "a"}},
+        ])
+        seen = []
+
+        def changes(meta):
+            seen.append(dict(meta))
+            return {"source": "b", "title": meta["title"] if meta["title"] != "a" else "b"}
+
+        assert incremental.rewrite_chunk_paths(store, {"a": (["1", "2"], changes)}) == 2
+        assert [call.args for call in store.update_chunk.call_args_list] == [
+            ("1", "t", {"source": "b", "title": "Own"}), ("2", "u", {"source": "b", "title": "b"}),
+        ]
+        assert [meta["source"] for meta in seen] == ["a", "a"]
+
+
+class TestConnectorRecord:
+    def test_a_file_with_a_key_of_its_own_keeps_it_in_its_record(self):
+        from docsgpt.parser.connectors.base import FileEntry
+
+        assert incremental.connector_record(FileEntry(id="page:1", path="P.html", key="c:S:1"), 3) == {
+            "path": "P.html", "version": None, "url": None, "tokens": 3, "key": "c:S:1",
+            "facts": incremental.NO_FACTS_TAG,
+        }
+        assert "key" not in incremental.connector_record(FileEntry(id="f1", path="a.md"))
+
+
+@pytest.mark.unit
+class TestListedFacts:
+    """Step 9a's note (M06b): an unchanged file whose listed facts differ from its record's is refreshed."""
+
+    def test_new_facts_at_the_same_version_are_a_metadata_only_move(self):
+        entry = FileEntry(id="a", path="a.md", version="v1", author="Ada", mime_type="text/markdown")
+        plan = incremental.plan_connector_sync({"a": _record("a.md")}, SelectionListing([entry]), {})
+        assert [(r["path"], e.path) for r, e in plan.moved] == [("a.md", "a.md")]
+        assert incremental.facts_only(*plan.moved[0]) and plan.to_download() == []
+
+    def test_a_record_with_the_listed_facts_is_unchanged(self):
+        entry = FileEntry(id="a", path="a.md", version="v1", author="Ada")
+        plan = incremental.plan_connector_sync(
+            {"a": incremental.connector_record(entry, 5)}, SelectionListing([entry]), {},
+        )
+        assert plan.empty and plan.unchanged == 1
+
+    def test_a_file_listed_with_no_facts_needs_no_refresh_from_an_old_record(self):
+        plan = incremental.plan_connector_sync({"a": _record("a.md")}, SelectionListing([_entry("a", "a.md")]), {})
+        assert plan.empty
+
 
 class _Store:
     """A real ``BaseVectorStore`` subclass held in a dict, built lazily so the import stays local."""
 
     @staticmethod
-    def make(add_failures=0, overrides_add_chunks=False):
+    def make(add_failures=0, overrides_add_chunks=False, split_over=None):
+        """A store; with ``split_over``, a text longer than that is written as two rows, as Milvus does."""
         from docsgpt.vectorstore.base import BaseVectorStore
 
         class Store(BaseVectorStore):
@@ -294,9 +548,11 @@ class _Store:
                 self.writes.append(len(texts))
                 ids = []
                 for text, meta in zip(texts, metadatas):
-                    cid = str(len(self.chunks) + 1)
-                    self.chunks[cid] = {"doc_id": cid, "text": text, "metadata": dict(meta)}
-                    ids.append(cid)
+                    halves = [text[: split_over], text[split_over:]] if split_over and len(text) > split_over else [text]
+                    for half in halves:
+                        cid = str(len(self.chunks) + 1)
+                        self.chunks[cid] = {"doc_id": cid, "text": half, "metadata": dict(meta)}
+                        ids.append(cid)
                 return ids
 
             def get_chunks(self, *a, **k):
@@ -310,6 +566,8 @@ class _Store:
 
         if overrides_add_chunks:
             Store.add_chunks = lambda self, texts, metadatas=None: self.add_texts(texts, metadatas)
+        if split_over:
+            Store.rows_for = lambda self, texts: sum(2 if len(t) > split_over else 1 for t in texts)
         return Store()
 
 
@@ -337,6 +595,31 @@ class TestBatchedWrites:
         monkeypatch.setattr(incremental, "_sleep", lambda s: None)
         with pytest.raises(RuntimeError):
             incremental.add_chunks(_Store.make(add_failures=incremental.ADD_TRIES), [("t", {})])
+
+    def test_a_text_the_store_splits_into_rows_is_a_complete_write(self, monkeypatch):
+        monkeypatch.setattr(incremental, "_sleep", lambda s: None)
+        store = _Store.make(split_over=5)
+        chunks = [("long text", {"source": "a"}), ("short", {"source": "b"}), ("tiny", {"source": "c"})]
+
+        assert incremental.add_chunks(store, chunks, batch=2) == 3
+
+        assert store.writes == [2, 1]
+        assert sorted(c["text"] for c in store.chunks.values()) == ["long ", "short", "text", "tiny"]
+
+    def test_a_write_short_of_its_rows_raises_and_removes_what_it_left(self, monkeypatch):
+        monkeypatch.setattr(incremental, "_sleep", lambda s: None)
+        store = _Store.make(split_over=5)
+        store.add_texts(["kept"], [{"source": "z"}])
+        real = store.add_texts
+
+        def short(texts, metadatas=None, *a, **k):
+            return real(texts, metadatas)[:-1]  # one row's id missing from the reply
+
+        monkeypatch.setattr(store, "add_texts", short)
+        with pytest.raises(RuntimeError, match="added 1 of 2"):
+            incremental.add_chunks(store, [("long text", {"source": "a"})])
+
+        assert [c["text"] for c in store.chunks.values()] == ["kept"]
 
     def test_a_short_delete_names_the_paths_left(self, monkeypatch):
         store = _Store.make()
@@ -521,7 +804,11 @@ class TestSkippedFiles:
 class TestPlanWithSkippedFiles:
     """A file left out as over the token limit is not planned again until something changes."""
 
-    MANIFEST = {"a": _record("a.txt", tokens=60), "b": _record("b.txt", tokens=30)}
+    # Recorded as listed (``connector_record``): the facts a listing gives match, so nothing is refreshed.
+    MANIFEST = {
+        "a": incremental.connector_record(_sized("a", "a.txt"), 60),
+        "b": incremental.connector_record(_sized("b", "b.txt"), 30),
+    }
 
     def _plan(self, entries, skipped, limit=100, manifest=None, complete=True, failed=None, retry_reasons=()):
         listing = SelectionListing(entries=entries, complete=complete)
@@ -630,7 +917,10 @@ class TestPlanWithSkippedFiles:
         assert incremental.stored_skipped_files(manifest) == skipped
 
     def test_no_room_at_all_reads_nothing(self):
-        manifest = {"a": _record("a.txt", tokens=60), "b": _record("b.txt", tokens=40)}
+        manifest = {
+            "a": incremental.connector_record(_sized("a", "a.txt"), 60),
+            "b": incremental.connector_record(_sized("b", "b.txt"), 40),
+        }
         plan = self._plan(
             self._entries(_sized("small", "small.txt", size=20)), {"small": _over("small", "small.txt")},
             manifest=manifest,

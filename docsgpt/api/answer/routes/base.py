@@ -1048,6 +1048,8 @@ class BaseAnswerResource:
         # mid-stream still leaves the question queryable. Continuations
         # reuse the original placeholder.
         reserved_message_id: Optional[str] = None
+        # The reserved row's ``timestamp``, which the conversation API returns for the turn.
+        reserved_timestamp: Optional[str] = None
         # Intentional: a continuation round reserves no new WAL row, so on the
         # stateless ``/v1`` path the intermediate tool rounds aren't persisted
         # (only the first turn + the final answer turn are). Accepted as-is.
@@ -1091,6 +1093,7 @@ class BaseAnswerResource:
                 )
                 conversation_id = reservation["conversation_id"]
                 reserved_message_id = reservation["message_id"]
+                reserved_timestamp = reservation.get("timestamp")
             except Exception as e:
                 logger.error(
                     f"Failed to reserve message row before stream: {e}",
@@ -1416,6 +1419,9 @@ class BaseAnswerResource:
                             str(conversation_id) if conversation_id else None
                         ),
                         "request_id": request_id,
+                        # A resumed turn reserves no row here; its client
+                        # already has the timestamp from the first stream.
+                        **({"timestamp": reserved_timestamp} if reserved_timestamp else {}),
                     }
                 )
 

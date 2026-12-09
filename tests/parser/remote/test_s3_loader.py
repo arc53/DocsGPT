@@ -475,6 +475,9 @@ class TestLoadData:
         assert docs[0].extra_info["bucket"] == "test-bucket"
         assert docs[0].extra_info["key"] == "readme.md"
         assert docs[0].extra_info["source"] == "s3://test-bucket/readme.md"
+        # Keyed by bucket and object key; an ``s3://`` address is no back-link.
+        assert docs[0].extra_info["doc_key"] == "s3://test-bucket/readme.md"
+        assert "url" not in docs[0].extra_info
 
     def test_load_data_from_json_string(self, s3_loader, mock_boto3):
         """Should load documents from JSON string input."""
@@ -654,6 +657,55 @@ class TestLoadData:
         assert docs[0].extra_info["bucket"] == "mybucket"
 
 
+class TestLoadDataListingComplete:
+    """``listing_complete`` lets a sync read an empty load as a prefix emptied of its objects."""
+
+    INPUT = {"aws_access_key_id": "key", "aws_secret_access_key": "secret", "bucket": "bucket"}
+
+    def _client(self, mock_boto3, pages):
+        client = MagicMock()
+        mock_boto3.client.return_value = client
+        client.get_paginator.return_value.paginate.return_value = pages
+        return client
+
+    def test_a_prefix_listed_whole_is_complete_even_when_empty(self, s3_loader, mock_boto3):
+        assert s3_loader.listing_complete is False
+        self._client(mock_boto3, [{"KeyCount": 0}])
+
+        assert s3_loader.load_data(self.INPUT) == []
+        assert s3_loader.listing_complete is True
+
+    def test_a_listing_cut_short_is_not_complete(self, s3_loader, mock_boto3):
+        def pages():
+            yield {"Contents": [{"Key": "a.txt"}]}
+            raise ClientError({"Error": {"Code": "SlowDown", "Message": "Reduce your rate"}}, "ListObjectsV2")
+
+        s3_loader.listing_complete = True
+        self._client(mock_boto3, pages())
+
+        with pytest.raises(Exception, match="SlowDown"):
+            s3_loader.load_data(self.INPUT)
+        assert s3_loader.listing_complete is False
+
+    def test_a_read_that_raises_part_way_is_not_complete(self, s3_loader, mock_boto3):
+        from botocore.exceptions import EndpointConnectionError
+
+        s3_loader.listing_complete = True
+        client = self._client(mock_boto3, [{"Contents": [{"Key": "a.txt"}]}])
+        client.get_object.side_effect = EndpointConnectionError(endpoint_url="https://s3")
+
+        with pytest.raises(EndpointConnectionError):
+            s3_loader.load_data(self.INPUT)
+        assert s3_loader.listing_complete is False
+
+    def test_a_listing_whose_last_page_says_there_is_more_is_not_complete(self, s3_loader, mock_boto3):
+        # botocore ends a listing without an error when a truncated page names no continuation token.
+        self._client(mock_boto3, [{"KeyCount": 0, "IsTruncated": True}])
+
+        assert s3_loader.load_data(self.INPUT) == []
+        assert s3_loader.listing_complete is False
+
+
 class TestProcessDocument:
     """Test document processing."""
 
@@ -716,6 +768,16 @@ class TestProcessDocument:
 
         assert result is None
         assert s3_loader.ocr_refused == {"scans/invoice.pdf": "budget"}
+
+    def test_an_object_whose_parse_fails_is_recorded_as_a_failed_fetch(self, s3_loader):
+        """A parser timeout or crash: the object is there, so a sync keeps what it had of it and looks again."""
+        with patch("docsgpt.parser.file.bulk.SimpleDirectoryReader") as mock_reader_class:
+            mock_reader_class.return_value.load_data.side_effect = RuntimeError("parser timeout")
+            result = s3_loader._process_document(b"%PDF broken", "reports/q1.pdf")
+
+        assert result is None
+        assert "parser timeout" in s3_loader.fetch_failed["reports/q1.pdf"]
+        assert s3_loader.ocr_refused == {}
 
     def test_process_document_cleans_up_temp_file(self, s3_loader):
         """Should clean up temporary file after processing."""
@@ -810,6 +872,44 @@ class TestGetObjectContentAdditional:
 
         result = s3_loader.get_object_content("bucket", "file.txt")
         assert result is None
+
+    @pytest.mark.parametrize("code, status", [("SlowDown", 503), ("InternalError", 500), ("AccessDenied", 403)])
+    def test_an_object_that_fails_to_download_is_reported_not_dropped(self, s3_loader, code, status):
+        # Throttling or a 5xx is not a deleted object: a sync keeps what the file has indexed.
+        s3_loader.s3_client = MagicMock()
+        s3_loader.s3_client.get_object.side_effect = ClientError(
+            {"Error": {"Code": code, "Message": "Please reduce your request rate."},
+             "ResponseMetadata": {"HTTPStatusCode": status}},
+            "GetObject",
+        )
+
+        assert s3_loader.get_object_content("bucket", "docs/file.txt") is None
+        assert list(s3_loader.fetch_failed) == ["docs/file.txt"]
+        assert code in s3_loader.fetch_failed["docs/file.txt"]
+
+    def test_an_object_deleted_since_the_listing_is_not_a_failure(self, s3_loader):
+        s3_loader.s3_client = MagicMock()
+        s3_loader.s3_client.get_object.side_effect = ClientError(
+            {"Error": {"Code": "NoSuchKey", "Message": "The specified key does not exist."},
+             "ResponseMetadata": {"HTTPStatusCode": 404}},
+            "GetObject",
+        )
+
+        assert s3_loader.get_object_content("bucket", "docs/file.txt") is None
+        assert s3_loader.fetch_failed == {}
+
+    def test_each_load_reports_only_its_own_failures(self, s3_loader, mock_boto3):
+        client = MagicMock()
+        mock_boto3.client.return_value = client
+        client.get_paginator.return_value.paginate.return_value = [{"Contents": [{"Key": "a.txt"}]}]
+        body = MagicMock()
+        body.read.return_value = b"text"
+        client.get_object.return_value = {"Body": body}
+        s3_loader.fetch_failed = {"old.txt": "SlowDown"}
+
+        s3_loader.load_data({"aws_access_key_id": "key", "aws_secret_access_key": "secret", "bucket": "bucket"})
+
+        assert s3_loader.fetch_failed == {}
 
     def test_get_object_text_empty_returns_none(self, s3_loader):
         """Cover line 293/303-304: empty text content returns None."""
@@ -962,3 +1062,48 @@ class TestLoadDataFileCap:
         with pytest.raises(IngestTooLarge):
             s3_loader.load_data({"aws_access_key_id": "k", "aws_secret_access_key": "s", "bucket": "b"})
         mock_client.get_object.assert_not_called()
+
+
+@pytest.mark.unit
+class TestObjectFactsAndParserMetadata:
+    """M04 and finding 6: what ``GetObject`` and the parser say, kept on the object's document."""
+
+    def test_a_files_own_parser_metadata_is_carried_and_a_parts_is_not(self):
+        from docsgpt.parser.remote.s3_loader import carried_parser_metadata
+        from docsgpt.parser.schema.base import Document
+
+        pages = [
+            Document(text="one", extra_info={"title": "tmp1.pdf", "source": "tmp1.pdf", "token_count": 3,
+                                             "parse_engine": "pdfium", "pdf_pages": 2, "page": 1}),
+            Document(text="two", extra_info={"title": "tmp1.pdf", "source": "tmp1.pdf", "token_count": 3,
+                                             "parse_engine": "pdfium", "pdf_pages": 2, "page": 2}),
+        ]
+        assert carried_parser_metadata(pages, "tmp1.pdf") == {"parse_engine": "pdfium", "pdf_pages": 2}
+
+    def test_a_parsers_own_title_is_carried(self):
+        from docsgpt.parser.remote.s3_loader import carried_parser_metadata
+        from docsgpt.parser.schema.base import Document
+
+        page = Document(text="x", extra_info={"title": "Quarterly report", "source": "tmp1.html"})
+        assert carried_parser_metadata([page], "tmp1.html") == {"title": "Quarterly report"}
+        assert carried_parser_metadata([Document(text="x")], "tmp1.html") == {}
+
+    def test_object_facts_come_from_the_get_object_response(self):
+        import datetime
+
+        from docsgpt.parser.remote.s3_loader import object_facts
+
+        facts = object_facts({
+            "ETag": '"abc"', "VersionId": "null", "ContentType": "binary/octet-stream", "ContentLength": 12,
+            "LastModified": datetime.datetime(2024, 1, 2, tzinfo=datetime.timezone.utc), "Metadata": {},
+        })
+        # An unversioned bucket's "null" version and S3's default content type say nothing.
+        assert facts == {
+            "version": '"abc"', "origin_modified_at": "2024-01-02T00:00:00+00:00", "origin": {"size": 12},
+        }
+
+    def test_user_metadata_is_kept_as_name_value_pairs(self):
+        from docsgpt.parser.remote.s3_loader import object_facts
+
+        facts = object_facts({"Metadata": {"team": "ops", "author": "ada"}})
+        assert facts["origin"]["metadata"] == [{"name": "author", "value": "ada"}, {"name": "team", "value": "ops"}]

@@ -4,9 +4,24 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge, badgeVariantNames } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { CodeBlock } from '@/components/ui/code-block';
+import {
+  STATUS_LEVEL_ORDER,
+  type StatusLevel,
+} from '@/components/ui/status-level';
+import { StatusMark, StatusTag } from '@/components/ui/status-mark';
 
 import { Example, Section } from '../shared';
 import ToastStackDemo from './recipes/ToastStackDemo';
+
+/** A real word per level, as a row or an opened object would say it. */
+const STATUS_WORDS: Record<StatusLevel, string> = {
+  danger: 'Indexing failed',
+  warning: "Couldn't fetch",
+  progress: 'Indexing…',
+  info: 'Retrying',
+  success: 'Connected',
+  neutral: 'Paused',
+};
 
 export default function BadgeSection() {
   const [noticeOpen, setNoticeOpen] = useState(true);
@@ -28,6 +43,22 @@ export default function BadgeSection() {
             <Check />
             With icon
           </Badge>
+        </div>
+      </Example>
+      <Example
+        title="Status marks"
+        code="<StatusMark level label hint? /> after a row name (16px icon, focusable tooltip, named by its word) · <StatusTag level label /> once opened · neutral draws no row mark"
+      >
+        <div className="flex flex-col gap-2">
+          {STATUS_LEVEL_ORDER.map((level) => (
+            <div key={level} className="flex flex-wrap items-center gap-6">
+              <span className="flex w-56 min-w-0 items-center gap-2 text-sm">
+                <span className="truncate">Claims Handling Procedure.pdf</span>
+                <StatusMark level={level} label={STATUS_WORDS[level]} />
+              </span>
+              <StatusTag level={level} label={STATUS_WORDS[level]} />
+            </div>
+          ))}
         </div>
       </Example>
       <Example

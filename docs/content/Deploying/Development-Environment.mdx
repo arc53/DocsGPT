@@ -2,7 +2,7 @@
 title: Setting Up a Development Environment
 sidebarTitle: 🛠️ Development Environment
 description: "Set up a DocsGPT development environment: Postgres and Redis, the backend API and Celery worker, the Vite frontend, the docsgpt dev loop and troubleshooting."
-lastUpdated: 2026-11-25
+lastUpdated: 2026-12-08
 ---
 
 # Setting Up a Development Environment
@@ -30,9 +30,8 @@ You can find the `docker-compose-dev.yaml` file [here](https://github.com/arc53/
 <Callout type="info">
   MongoDB is not needed for a default DocsGPT install. The MongoDB vector store (`VECTOR_STORE=mongodb`)
   runs its searches with Atlas `$vectorSearch`, so `MONGO_URI` must point at MongoDB Atlas (or a local
-  Atlas deployment with search); a plain `mongo` container does not provide it. The client library is not
-  part of the dependencies: install it with `pip install 'pymongo>=4.6'` (`uv pip install` in a uv
-  environment, where a later `uv sync` removes it again). For migrating an existing
+  Atlas deployment with search); a plain `mongo` container does not provide it. The client library is the
+  `mongodb` extra: `uv sync --extra mongodb`, or `pip install -r docsgpt/requirements-mongodb.txt`. For migrating an existing
   Mongo-based install to Postgres, see [PostgreSQL for User Data](/Deploying/Postgres-Migration).
 </Callout>
 
@@ -66,6 +65,8 @@ To run the DocsGPT backend locally, you'll need to set up a Python environment a
     ```
 
     `POSTGRES_URI` is commented out in the template, and without it the backend skips its database setup.
+    The template also sets `VECTOR_STORE=pgvector`, which needs the pgvector extension in that Postgres: the
+    `docker-compose-dev.yaml` one has it. For a Postgres without it, set `VECTOR_STORE=faiss`.
     `INTERNAL_KEY` is how the worker hands a finished index back to the API, so without it every upload fails
     after parsing. The API and the worker read the same `.env`, so they share the key.
 
@@ -122,6 +123,8 @@ To run the DocsGPT backend locally, you'll need to set up a Python environment a
     # or with pip:
     pip install -r docsgpt/requirements-docling.txt   # docling parser engine: OCR backend, read_document structured output
     pip install -r docsgpt/requirements-milvus.txt    # VECTOR_STORE=milvus
+    pip install -r docsgpt/requirements-elasticsearch.txt  # VECTOR_STORE=elasticsearch
+    pip install -r docsgpt/requirements-mongodb.txt   # VECTOR_STORE=mongodb, scripts/db/backfill.py
     ```
 
     The docling file adds the PyTorch CPU index; pip handles that as-is, while

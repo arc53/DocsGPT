@@ -1354,6 +1354,27 @@ class TestListSelection:
         ]
 
     @pytest.mark.unit
+    def test_the_fingerprint_is_the_listing_and_reuses_the_one_just_made(self, loader):
+        """M06b: a hash of every listed file's path, id, version and link; no second walk of the same selection."""
+        config = {"folder_ids": ["folder"], "file_ids": ["one"], "recursive": True}
+        tree = self._tree()
+        graph, calls = self._graph(tree)
+        with graph:
+            listing = loader.list_selection(config)
+            listed = len(calls)
+            fingerprint = loader.sync_fingerprint(config)
+        assert len(calls) == listed
+        assert fingerprint == loader.listing_fingerprint(listing) and len(fingerprint) == 64
+
+        from docsgpt.parser.connectors.share_point.loader import SharePointLoader
+
+        fresh = _make_loader()
+        graph, calls = self._graph(tree)
+        with graph:
+            assert fresh.sync_fingerprint(config) == fingerprint
+        assert calls and isinstance(fresh, SharePointLoader)
+
+    @pytest.mark.unit
     def test_paths_match_the_full_download(self, loader, tmp_path):
         tree = self._tree()
         graph, _ = self._graph(tree)

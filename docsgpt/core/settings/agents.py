@@ -54,6 +54,43 @@ class AgentSettings(SettingsGroup):
         ge=0,
         description="Cap on one tool result entering the LLM context (0 disables); journal and DB keep it whole.",
     )
+    MAX_TOOL_ITERATIONS: int = Field(
+        default=25,
+        ge=1,
+        le=200,
+        description=(
+            "Tool-call rounds one turn may run before the model must answer without tools. A turn repeating the "
+            "same calls is warned once and then wrapped up early, whatever this cap. An agent's "
+            "config.max_tool_rounds overrides this."
+        ),
+    )
+    AGENT_TURN_DEADLINE_SECONDS: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Wall-clock seconds an agent's tool loop may run before the model must answer without tools, counted "
+            "from the turn's first model response (or from the resume after an approval). Checked between tool "
+            "rounds, so a running tool is never cut. 0 sets no deadline. An agent's config.turn_deadline_seconds "
+            "overrides this."
+        ),
+    )
+    INTERNAL_SEARCH_TIMEOUT_SECONDS: int = Field(
+        default=60,
+        ge=0,
+        description=(
+            "Seconds one internal_search call (search, list or read of the agent's sources) may take before it "
+            "returns an error result to the model instead. 0 sets no limit."
+        ),
+    )
+    INTERNAL_SEARCH_MAX_CALLS: int = Field(
+        default=20,
+        ge=0,
+        description=(
+            "internal_search calls one agent turn may run. A search past it is not run, and the model answers "
+            "without tools from the results it has. A repeated call answered from an earlier identical one does "
+            "not count. 0 sets no limit. An agent's config.max_search_calls overrides this."
+        ),
+    )
     TOOL_RESULT_REFS_ENABLED: bool = Field(
         default=True,
         description=(

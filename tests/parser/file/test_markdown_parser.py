@@ -168,6 +168,18 @@ def test_markdown_fence_closes_with_crlf_line_endings():
     assert "run it" in tups[1][1]
 
 
+def test_markdown_header_keeps_a_hash_inside_its_title():
+    content = "## Using C# and F#\nbody\n## Entra [#entra-id]\nmore\n"
+    tups = MarkdownParser().markdown_to_tups(content)
+    assert [h for h, _ in tups] == ["Using C# and F#", "Entra [#entra-id]"]
+
+
+def test_markdown_header_drops_its_closing_hashes():
+    content = "## Install ##\nrun it\n## Tabs\t#\nmore\n## Windows ##\r\nlast\r\n"
+    tups = MarkdownParser().markdown_to_tups(content)
+    assert [h for h, _ in tups] == ["Install", "Tabs", "Windows"]
+
+
 def test_markdown_text_before_first_heading_is_kept():
     content = "Intro paragraph.\n\n# Install\nrun it\n"
     tups = MarkdownParser().markdown_to_tups(content)

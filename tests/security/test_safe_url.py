@@ -16,6 +16,7 @@ import requests
 
 from docsgpt.security.safe_url import (
     ResponseTooLargeError,
+    UnresolvableHostError,
     UnsafeUserUrlError,
     _GuardedAsyncTransport,
     _PinnedHTTPSTransport,
@@ -275,8 +276,10 @@ def test_rejects_hostname_when_dns_fails():
         "socket.getaddrinfo",
         side_effect=socket.gaierror("nodename nor servname provided"),
     ):
-        with pytest.raises(UnsafeUserUrlError, match="could not resolve"):
+        with pytest.raises(UnsafeUserUrlError, match="could not resolve") as raised:
             validate_user_base_url("https://nonexistent.invalid/v1")
+    # Told apart from a refusal: the lookup failed, the address was not found unsafe.
+    assert isinstance(raised.value, UnresolvableHostError)
 
 
 @pytest.mark.unit

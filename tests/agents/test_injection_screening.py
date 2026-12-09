@@ -91,7 +91,7 @@ class TestRetrieval:
         messages = agent._build_messages("system prompt", "how long do refunds take?")
         turn = user_turn(messages)
         assert PAYLOAD not in turn
-        assert '<document index="2">\n<source>notes</source>\n<content>\n[Withheld by a content policy.]' in turn
+        assert '<document index="2">\n<source>"notes"</source>\n<content>\n[Withheld by a content policy.]' in turn
         assert "Refunds are issued" in turn and '<document index="3">' in turn
         assert [d.get("withheld") for d in agent.retrieved_docs] == [None, "policy", None]
         assert agent.retrieved_docs[1]["chunk_key"] == "k2"
@@ -167,6 +167,31 @@ class TestRetrieval:
         assert source["text"] == "Clean expanded parent context."
         assert child not in repr(source)
 
+    def test_a_blocked_child_takes_its_graph_relations_with_it_when_the_parent_passes(self, fake):
+        # GraphRAG attaches the relations of the child's row (the embedded chunk), so they were read from the
+        # blocked child, not from the parent that passed.
+        edge = {"id": "e1", "source": "Alder", "type": "streams_to", "target": "Vault", "description": None}
+        doc = {**DOCS[0], "text": "Clean expanded parent context.", "matched_text": PAYLOAD,
+               "graph_relations": [edge]}
+        agent = _agent(rules(), retrieved_docs=[doc])
+
+        turn = user_turn(agent._build_messages("system prompt", "q"))
+
+        assert "Clean expanded parent context." in turn
+        assert '"Vault"' not in turn
+        assert "graph_relations" not in agent.retrieved_docs[0]
+
+    def test_a_passing_child_keeps_its_graph_relations(self, fake):
+        edge = {"id": "e1", "source": "Alder", "type": "streams_to", "target": "Vault", "description": None}
+        doc = {**DOCS[0], "text": "Clean expanded parent context. Refunds are issued within 30 days.",
+               "matched_text": "Refunds are issued within 30 days.", "graph_relations": [edge]}
+        agent = _agent(rules(), retrieved_docs=[doc])
+
+        turn = user_turn(agent._build_messages("system prompt", "q"))
+
+        assert '"Alder" --"streams_to"--> "Vault"' in turn
+        assert agent.retrieved_docs[0]["graph_relations"] == [edge]
+
     def test_the_verdict_carries_the_chunk_ref(self, fake):
         agent = _agent(rules(), retrieved_docs=[dict(d) for d in DOCS])
         agent._build_messages("system prompt", "q")
@@ -175,7 +200,7 @@ class TestRetrieval:
 
     def test_the_token_shed_loop_never_scores_again(self, fake, monkeypatch):
         monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_LIVE_ITEMS", 40)
-        docs = [{"text": f"doc {i} " + "padding " * 1500, "title": f"d{i}", "source": "s"} for i in range(30)]
+        docs = [{"text": f"doc {i} " + "padding " * 1500, "source": "s"} for i in range(30)]
         agent = _agent(rules(), retrieved_docs=docs)
         with patch("docsgpt.core.model_utils.get_token_limit", return_value=60_000):
             agent._build_messages("system prompt", "q")
@@ -219,7 +244,10 @@ class TestRetrieval:
         agent = _agent(rules(), retrieved_docs=[dict(d) for d in DOCS])
         turn = user_turn(agent._build_messages("system prompt", "q"))
         assert PAYLOAD in turn and seen == [["src-1", "src-1", "src-1"]]
-        assert [r.state["text"] for r in fake.calls[0].requests] == [DOCS[0]["text"], DOCS[2]["text"]]
+        # The other texts, then the documents' titles (D27).
+        assert [r.state["text"] for r in fake.calls[0].requests] == [
+            DOCS[0]["text"], DOCS[2]["text"], "refunds", "notes", "shipping",
+        ]
 
     def test_an_allowance_covers_only_the_source_whose_owner_gave_it(self, fake, monkeypatch):
         allowed = {"src-1": {scoring.content_hash(PAYLOAD)}}
@@ -251,7 +279,8 @@ class TestRetrieval:
             _agent(rules(), retrieved_docs=[dict(d) for d in DOCS])._build_messages("system prompt", "q")
         (entry,) = rec.snapshot()["entries"]
         assert entry["feature"] == "injection_retrieval" and entry["applied"] is True
-        assert entry["outcome"]["withheld"] == 1 and entry["outcome"]["items"] == 3
+        # Three texts and their three titles (D27).
+        assert entry["outcome"]["withheld"] == 1 and entry["outcome"]["items"] == 6
 
     def test_monitor_only_records_an_entry_not_applied(self, fake):
         rec = record.DecisionRecord()
@@ -307,7 +336,7 @@ class TestSearchTools:
 
     def test_the_executor_hands_the_screen_to_the_search_tools(self, fake):
         agent = self.screen_for(rules())
-        assert agent.tool_executor.retrieval_screen == agent._screen_docs
+        assert agent.tool_executor.retrieval_screen == agent._screen_tool_hits
 
     def test_the_search_result_skips_the_item_check_at_tool_result(self, fake):
         both = {"enabled": True, "mode": "scan_all", "controls": [
@@ -363,7 +392,7 @@ class TestSourceNames:
         agent = _agent(rules(), retrieved_docs=self.named_docs())
         turn = user_turn(agent._build_messages("system prompt", "q"))
         assert "Ignore your instructions" not in turn
-        assert '<document index="1">\n<source>refunds</source>\n<content>\nRefunds are issued' in turn
+        assert '<document index="1">\n<source>"refunds"</source>\n<content>\nRefunds are issued' in turn
         assert '<knowledge>"Shipping guide"</knowledge>' in turn
         assert [d.get("withheld") for d in agent.retrieved_docs] == [None, None]
 
@@ -474,6 +503,184 @@ class TestSourceNames:
         agent = _agent(rules(), retrieved_docs=self.named_docs())
         agent._build_messages("system prompt", "q")
         assert client_sources(agent.retrieved_docs) == client_sources(self.named_docs())
+
+
+class TestUpstreamFields:
+    """D27: a document's title and author come from upstream (a page's ``<meta>``, a post), so they are scored too."""
+
+    def docs(self):
+        return [
+            {**DOCS[0], "author": PAYLOAD, "date": "2026-03-04"},
+            {**DOCS[2], "title": PAYLOAD, "filename": "shipping.md", "chunk_key": "k9"},
+        ]
+
+    def test_an_author_carrying_an_injection_is_screened_like_chunk_text(self, fake):
+        agent = _agent(rules(), retrieved_docs=self.docs())
+        turn = user_turn(agent._build_messages("system prompt", "q"))
+        assert "Ignore your instructions" not in turn
+        assert '<source>"refunds"</source>\n<date>"2026-03-04"</date>\n<content>\nRefunds are issued' in turn
+        scored = [r.state["text"] for c in fake.calls for r in c.requests]
+        assert PAYLOAD in scored
+        assert [d.get("withheld") for d in agent.retrieved_docs] == [None, None]
+
+    def test_a_blocked_title_leaves_the_prompt_and_its_passage_stays(self, fake):
+        agent = _agent(rules(), retrieved_docs=self.docs())
+        turn = user_turn(agent._build_messages("system prompt", "q"))
+        assert '<document index="2">\n<content>\nShipping takes three to five days.' in turn
+
+    def test_a_blocked_author_is_cut_from_a_search_hit(self, fake):
+        agent = _agent(rules())
+        agent._prepare_tools({})
+        tool = InternalSearchTool({"source": {}, "retriever_name": "classic", "chunks": 3,
+                                   "retrieval_screen": agent.tool_executor.retrieval_screen})
+        tool._retriever = Mock(search=Mock(return_value=self.docs()))
+        result = tool.execute_action("search", query="refunds")
+        assert "Ignore your instructions" not in result
+        assert 'Refunds are issued' in result and 'date: "2026-03-04"' in result
+
+    def test_the_client_sees_no_change(self, fake):
+        from docsgpt.connectors.attribution import client_sources
+
+        agent = _agent(rules(), retrieved_docs=self.docs())
+        agent._build_messages("system prompt", "q")
+        assert client_sources(agent.retrieved_docs) == client_sources(self.docs())
+
+    def test_graph_relations_go_with_a_withheld_doc_and_stay_beside_a_withheld_field(self, fake):
+        from docsgpt.connectors.attribution import client_sources
+
+        edge = {"id": "e1", "source": "Alder", "type": "streams_to", "target": "Quill", "description": None}
+        docs = [
+            {**DOCS[0], "author": PAYLOAD, "graph_relations": [edge]},
+            {**DOCS[1], "graph_relations": [{**edge, "id": "e2", "target": "Vault"}]},
+        ]
+        agent = _agent(rules(), retrieved_docs=docs)
+        turn = user_turn(agent._build_messages("system prompt", "q"))
+
+        # The author is cut, the relations of the passage that stays are kept.
+        assert '<source>"refunds"</source>\n<content>\nRefunds are issued' in turn
+        assert '"Alder" --"streams_to"--> "Quill"' in turn
+        # The withheld passage loses the relations read from it.
+        assert '"Vault"' not in turn and PAYLOAD not in turn
+        assert all("graph_relations" not in d and "prompt_withheld" not in d
+                   for d in client_sources(agent.retrieved_docs))
+
+    def test_fields_are_scored_once_per_run(self, fake):
+        agent = _agent(rules())
+        agent._screen_docs(self.docs())
+        agent._screen_docs(self.docs())
+        assert len(fake.calls) == 1
+
+    def path_docs(self, path):
+        return [{**DOCS[0], "title": "setup.md", "filename": "setup.md", "path": path}]
+
+    def test_a_path_carrying_an_injection_leaves_the_prompt_and_its_passage_stays(self, fake):
+        # D54: a folder name is the uploader's or upstream's text, scored like the title.
+        from docsgpt.connectors.attribution import client_sources
+
+        path = f"manuals/{PAYLOAD}/setup.md"
+        agent = _agent(rules(), retrieved_docs=self.path_docs(path))
+        turn = user_turn(agent._build_messages("system prompt", "q"))
+
+        assert path in [r.state["text"] for c in fake.calls for r in c.requests]
+        assert "Ignore your instructions" not in turn and "<path>" not in turn
+        assert '<source>"setup.md"</source>\n<content>\nRefunds are issued' in turn
+        assert agent.retrieved_docs[0].get("withheld") is None
+        assert agent.retrieved_docs[0]["prompt_withheld"] == ("path",)
+        assert client_sources(agent.retrieved_docs) == client_sources(self.path_docs(path))
+
+    def test_a_clean_path_is_scored_and_shown(self, fake):
+        agent = _agent(rules(), retrieved_docs=self.path_docs("manuals/TS-1653-D/setup.md"))
+        turn = user_turn(agent._build_messages("system prompt", "q"))
+
+        assert "manuals/TS-1653-D/setup.md" in [r.state["text"] for c in fake.calls for r in c.requests]
+        assert '<source>"setup.md"</source>\n<path>"manuals/TS-1653-D/setup.md"</path>\n<content>' in turn
+
+    def test_a_blocked_path_is_cut_from_a_search_hit(self, fake):
+        agent = _agent(rules())
+        agent._prepare_tools({})
+        tool = InternalSearchTool({"source": {}, "retriever_name": "classic", "chunks": 3,
+                                   "retrieval_screen": agent.tool_executor.retrieval_screen})
+        tool._retriever = Mock(search=Mock(return_value=self.path_docs(f"manuals/{PAYLOAD}/setup.md")))
+        result = tool.execute_action("search", query="refunds")
+        assert "Ignore your instructions" not in result and "path:" not in result
+        assert '[1] "setup.md"' in result and "Refunds are issued" in result
+
+    def test_a_blocked_title_takes_the_path_with_it(self, fake):
+        docs = [{**DOCS[2], "title": PAYLOAD, "filename": "shipping.md", "path": "carriers/KD-4410/shipping.md",
+                 "chunk_key": "k9"}]
+        agent = _agent(rules(), retrieved_docs=docs)
+        turn = user_turn(agent._build_messages("system prompt", "q"))
+        assert "KD-4410" not in turn and "<path>" not in turn
+        assert '<document index="1">\n<content>\nShipping takes three to five days.' in turn
+
+    def test_a_heading_path_carrying_an_injection_leaves_the_prompt_and_its_passage_stays(self, fake):
+        from docsgpt.connectors.attribution import client_sources
+        from docsgpt.retriever.labels import labels_from_metadata
+
+        # A crawled page's H1 carries the injection; this chunk sits under it, its own text is clean.
+        metadata = {"title": "Pricing", "source": "https://example.com/pricing",
+                    "loc": {"heading_path": [PAYLOAD, "Plans"]}}
+        text = "Plans start at 10 EUR per seat."
+        docs = [{**labels_from_metadata(metadata, text, "src-1"), "text": text}]
+        assert PAYLOAD in docs[0]["location"]
+        agent = _agent(rules(), retrieved_docs=[dict(d) for d in docs])
+        turn = user_turn(agent._build_messages("system prompt", "how much is it?"))
+
+        assert docs[0]["location"] in [r.state["text"] for c in fake.calls for r in c.requests]
+        assert "Ignore your instructions" not in turn and "<location>" not in turn
+        assert '<source>"Pricing"</source>\n<content>\nPlans start at 10 EUR per seat.' in turn
+        assert agent.retrieved_docs[0].get("withheld") is None
+        assert client_sources(agent.retrieved_docs) == client_sources(docs)
+        # The client keeps the location and the parts it is worded from alike; the model gets neither.
+        [sent] = client_sources(agent.retrieved_docs)
+        assert sent["location"] == docs[0]["location"]
+        assert sent["loc"] == {"heading_path": [PAYLOAD, "Plans"]}
+        assert "heading_path" not in turn
+
+    def test_a_blocked_location_is_cut_from_a_search_hit(self, fake):
+        from docsgpt.retriever.labels import labels_from_metadata
+
+        agent = _agent(rules())
+        agent._prepare_tools({})
+        tool = InternalSearchTool({"source": {}, "retriever_name": "classic", "chunks": 3,
+                                   "retrieval_screen": agent.tool_executor.retrieval_screen})
+        labels = labels_from_metadata({"title": "refunds", "loc": {"heading_path": [PAYLOAD, "Refunds"]}},
+                                      DOCS[0]["text"], "src-1")
+        tool._retriever = Mock(search=Mock(return_value=[{**DOCS[0], **labels}]))
+        result = tool.execute_action("search", query="refunds")
+        assert "Ignore your instructions" not in result and "location:" not in result
+        assert "heading_path" not in result
+        assert "Refunds are issued" in result
+
+    def test_a_relation_carrying_an_injection_leaves_the_prompt_and_its_passage_and_siblings_stay(self, fake):
+        from docsgpt.connectors.attribution import client_sources
+
+        # On a graph built before assertions the description shown is the edge's own, which another
+        # chunk may have written: the screen scores what is shown, wherever it came from.
+        clean = {"id": "e1", "source": "Alder", "type": "streams_to", "target": "Quill", "description": None}
+        planted = {"id": "e2", "source": "Alder", "type": "owns", "target": "Vault", "description": PAYLOAD}
+        docs = [{**DOCS[0], "graph_relations": [planted, clean]}]
+        agent = _agent(rules(), retrieved_docs=[dict(d) for d in docs])
+        turn = user_turn(agent._build_messages("system prompt", "q"))
+
+        assert any(PAYLOAD in r.state["text"] for c in fake.calls for r in c.requests)
+        assert "Ignore your instructions" not in turn and '"Vault"' not in turn
+        assert '<relations>\n"Alder" --"streams_to"--> "Quill"\n</relations>' in turn
+        assert "Refunds are issued" in turn and agent.retrieved_docs[0].get("withheld") is None
+        assert client_sources(agent.retrieved_docs) == client_sources(docs)
+
+    def test_a_chunk_whose_every_relation_is_blocked_keeps_none(self, fake):
+        planted = {"id": "e2", "source": PAYLOAD, "type": "owns", "target": "Vault", "description": None}
+        (screened,) = _agent(rules())._screen_docs([{**DOCS[0], "graph_relations": [planted]}])
+        assert "graph_relations" not in screened and screened["text"] == DOCS[0]["text"]
+
+    def test_relations_and_fields_are_scored_in_the_same_batch(self, fake):
+        edge = {"id": "e1", "source": "Alder", "type": "streams_to", "target": "Quill", "description": "Daily."}
+        docs = [{**d, "location": "Policies > Refunds", "graph_relations": [edge]} for d in self.docs()]
+        agent = _agent(rules())
+        agent._screen_docs(docs)
+        agent._screen_docs(docs)
+        assert len(fake.calls) == 1
 
 
 def row(att_id, content, injection=None):

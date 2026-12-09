@@ -22,10 +22,10 @@ from sqlalchemy import text
 from docsgpt.core.settings import settings
 from docsgpt.storage.db.repositories.app_metadata import AppMetadataRepository
 from docsgpt.storage.db.session import db_session
+from docsgpt.storage.db.source_record import same_model
 from docsgpt.vectorstore.model_registry import (
     DEFAULT_LEGACY,
     DEFAULT_NEW_INSTALL,
-    resolve,
 )
 
 logger = logging.getLogger(__name__)
@@ -116,7 +116,6 @@ def warn_on_source_model_mismatch(log: Optional[logging.Logger] = None) -> None:
         log: Logger to warn on; module logger when omitted.
     """
     out = log or logger
-    active = resolve(settings.EMBEDDINGS_NAME)
     try:
         with db_session() as conn:
             if conn.execute(text("SELECT to_regclass('public.sources')")).scalar() is None:
@@ -129,15 +128,8 @@ def warn_on_source_model_mismatch(log: Optional[logging.Logger] = None) -> None:
         out.debug("Embeddings: could not check source models (%s)", exc, exc_info=True)
         return
 
-    stale = [
-        (name, count)
-        for name, count in rows
-        # Compare through the registry so an alias is not read as a different
-        # model. An unregistered name resolves to None, which only matches
-        # another unregistered name if the strings agree.
-        for a, b in [(resolve(name), active)]
-        if (a or name) != (b or settings.EMBEDDINGS_NAME)
-    ]
+    # Compared through the registry, so an alias is not read as a different model.
+    stale = [(name, count) for name, count in rows if not same_model(name, settings.EMBEDDINGS_NAME)]
     if not stale:
         return
     detail = ", ".join(f"{count} built with {name}" for name, count in stale)

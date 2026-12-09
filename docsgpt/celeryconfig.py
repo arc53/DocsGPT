@@ -63,6 +63,8 @@ INGEST_TASKS = (
     "docsgpt.api.user.tasks.convert_source_to_wiki",
     # Adding Website pages fetches up to WEB_MAX_PAGES of them, 30 seconds each.
     "docsgpt.api.user.tasks.website_pages",
+    # The keyword index backfill reads and writes up to 50k chunks a tick.
+    "docsgpt.api.user.tasks.index_lexical",
 )
 task_routes.update({name: {"queue": settings.INGEST_QUEUE} for name in INGEST_TASKS})
 

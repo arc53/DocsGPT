@@ -15,18 +15,16 @@ whole, so there is nothing to merge an incremental read into.
 from __future__ import annotations
 
 import logging
-import re
 from typing import Any, Optional
 
 from docsgpt.connectors import linear
 from docsgpt.connectors.mcp import MCPToolError, run_connection_session
-from docsgpt.parser.remote.base import BaseRemote
+from docsgpt.parser.remote.base import BaseRemote, tree_segment
+from docsgpt.parser.remote.remote_documents import remote_identity
 from docsgpt.parser.schema.base import Document
+from docsgpt.storage.db.document_identity import document_facts, linear_key
 
 logger = logging.getLogger(__name__)
-
-_UNSAFE_PATH = re.compile(r"[\\/\x00-\x1f]+")
-
 
 def _connection(connection_id: str) -> Optional[dict]:
     from docsgpt.storage.db.repositories.connector_sessions import ConnectorSessionsRepository
@@ -36,14 +34,47 @@ def _connection(connection_id: str) -> Optional[dict]:
         return ConnectorSessionsRepository(conn).get(str(connection_id))
 
 
-def _segment(value: str, fallback: str) -> str:
-    """A file tree segment: no slashes or control characters, never empty."""
-    cleaned = _UNSAFE_PATH.sub(" ", value or "").strip().strip(".")
-    return cleaned[:120] or fallback
-
-
 def _day(value: Any) -> str:
     return str(value)[:10] if value else ""
+
+
+def _creator(record: dict) -> str:
+    """Who made an issue or document, whichever field Linear's tool names them in."""
+    return linear.name_of(record.get("creator") or record.get("createdBy") or record.get("author"))
+
+
+def _id_of(value: Any) -> Optional[str]:
+    """The id of a team or project Linear sent as an object; ``None`` when it sent only a name."""
+    item = value.get("id") if isinstance(value, dict) else None
+    return str(item) if item else None
+
+
+def issue_facts(issue: dict) -> dict:
+    """An issue's fields as structured facts (D16), beside their rendering in its body.
+
+    State, assignee, priority, labels, project, team and due date go in
+    ``origin`` (so a chunk split never separates text from its state, and
+    they can be filtered on); its created and updated times are its origin
+    dates, in full rather than cut to days as the body shows them.
+    """
+    return document_facts(
+        upstream_id=issue.get("id"),
+        author=_creator(issue),
+        origin_created_at=issue.get("createdAt"),
+        origin_modified_at=issue.get("updatedAt"),
+        origin={
+            "identifier": linear.issue_identifier(issue),
+            "state": linear.name_of(issue.get("status") or issue.get("state")),
+            "assignee": linear.name_of(issue.get("assignee")),
+            "priority": linear.priority_of(issue.get("priority")),
+            "labels": sorted(linear.names_of(issue.get("labels"))),
+            "project": linear.name_of(issue.get("project")),
+            "project_id": _id_of(issue.get("project")),
+            "team": linear.name_of(issue.get("team")),
+            "team_id": _id_of(issue.get("team")),
+            "due_date": str(issue.get("dueDate") or ""),
+        },
+    )
 
 
 class LinearLoader(BaseRemote):
@@ -161,9 +192,11 @@ class LinearLoader(BaseRemote):
             extra_info={
                 "title": heading,
                 "source": str(issue.get("url") or ""),
-                "file_path": f"{self._team_folder(issue, identifier, selection)}/{_segment(identifier, 'issue')}.md",
+                "file_path": f"{self._team_folder(issue, identifier, selection)}/{tree_segment(identifier, 'issue')}.md",
                 "linear_id": str(issue.get("id") or identifier),
                 "updated_at": str(issue.get("updatedAt") or ""),
+                **remote_identity(linear_key, "issue", issue.get("id") or identifier, url=issue.get("url")),
+                **issue_facts(issue),
             },
         )
 
@@ -174,7 +207,7 @@ class LinearLoader(BaseRemote):
         key = team.get("key") if isinstance(team, dict) else None
         if not key and "-" in identifier:
             key = identifier.rsplit("-", 1)[0]
-        return _segment(str(key or linear.name_of(team) or ""), "Issues")
+        return tree_segment(str(key or linear.name_of(team) or ""), "Issues")
 
     async def _project_documents(self, session: Any, projects: list[dict]) -> list[Document]:
         """The Linear documents of ``projects``, each read in full, up to ``MAX_DOCUMENTS``."""
@@ -224,14 +257,23 @@ class LinearLoader(BaseRemote):
             lines.append(f"- Link: {record['url']}")
         if content:
             lines += ["", content]
-        folder = _segment(project_name or "", "Documents")
+        folder = tree_segment(project_name or "", "Documents")
         return Document(
             text="\n".join(lines).strip() + "\n",
             extra_info={
                 "title": title,
                 "source": str(record.get("url") or ""),
-                "file_path": f"{folder}/Documents/{_segment(title, 'Document')}.md",
+                "file_path": f"{folder}/Documents/{tree_segment(title, 'Document')}.md",
                 "linear_id": str(record.get("id") or ""),
                 "updated_at": str(record.get("updatedAt") or ""),
+                # A document Linear gave no id stays without identity (legacy).
+                **remote_identity(linear_key, "doc", record.get("id"), url=record.get("url")),
+                **document_facts(
+                    upstream_id=record.get("id"),
+                    author=_creator(record),
+                    origin_created_at=record.get("createdAt"),
+                    origin_modified_at=record.get("updatedAt"),
+                    origin={"project": project_name, "project_id": project.get("id") or _id_of(record.get("project"))},
+                ),
             },
         )

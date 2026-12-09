@@ -137,6 +137,10 @@ export interface Query {
   personRequest?: ChatRequestView;
   // WAL placeholder id; lets the client tail an in-flight stream.
   messageId?: string;
+  // When the server saved the turn, before its answer ran (the
+  // ``timestamp`` the conversation API returns, and a live stream's
+  // ``message_id`` event carries).
+  timestamp?: string;
   // A compression summary an earlier version stored as a message. Not shown,
   // but kept in place: edits and feedback address messages by index.
   compressionSummary?: boolean;

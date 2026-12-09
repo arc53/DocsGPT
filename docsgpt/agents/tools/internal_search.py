@@ -1,6 +1,10 @@
+import contextvars
 import json
 import logging
-from typing import Dict, List, Optional
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
+from typing import Any, Dict, List, Optional, Tuple
 
 from docsgpt.agents.citations import register_citation
 from docsgpt.agents.tools.action_contracts import contract, scalar
@@ -8,10 +12,117 @@ from docsgpt.agents.tools.base import Tool
 from docsgpt.core.settings import settings
 from docsgpt.retriever.base import SearchOutcome, named_sources, quote_source_name
 from docsgpt.retriever.dispatcher import Dispatcher, build_dispatcher
+from docsgpt.retriever.filters import (
+    MAX_DOC_IDS,
+    MAX_NAME_DOCUMENTS,
+    DocumentFilter,
+    name_has_words,
+    name_words,
+)
+from docsgpt.retriever.labels import UNTITLED, is_file_list, labels_from_metadata, prompt_fields
 from docsgpt.retriever.retriever_creator import RetrieverCreator
-from docsgpt.retriever.stages.relevance import base_selection
 
 logger = logging.getLogger(__name__)
+
+#: The most entries one ``list_files`` call lists (D51); ``offset`` pages through the rest.
+MAX_LIST_ENTRIES = 200
+
+#: Documents a ``read_document`` name may match before none is read and the matches are listed.
+READ_MAX_MATCHES = 4
+#: Matches listed when the name is not unique.
+READ_LIST_MATCHES = 30
+#: Windows one ``read_document`` call returns, and most chunks of a document it reads.
+READ_EXCERPTS = 4
+READ_MAX_CHUNKS = 5000
+
+#: The keys that make a ``directory_structure`` dict a file's metadata rather than a folder.
+_FILE_KEYS = ("type", "size_bytes", "token_count")
+
+
+def _is_file(value) -> bool:
+    """Whether a ``directory_structure`` entry is a file: a plain value, or a dict of file metadata.
+
+    A dict is file metadata when it has at least one of ``_FILE_KEYS`` and
+    each one it has holds a plain value. A folder may be named ``type`` (or
+    the other keys); its value is then a dict, so the folder holding it stays
+    a folder.
+
+    Args:
+        value: The entry's value in the tree.
+
+    Returns:
+        bool: True for a file, False for a folder.
+    """
+    if not isinstance(value, dict):
+        return True
+    present = [value[key] for key in _FILE_KEYS if key in value]
+    return bool(present) and all(item is None or isinstance(item, (str, int, float)) for item in present)
+
+
+def _parse_offset(value) -> int:
+    """``list_files``'s ``offset``: a whole number, 0 or more; 0 when not given.
+
+    A model may send the number as text (``"200"``) or as a whole float
+    (``200.0``); both are read.
+
+    Args:
+        value: What the caller sent.
+
+    Returns:
+        int: The offset.
+
+    Raises:
+        ValueError: The value is not a whole number of 0 or more.
+    """
+    if value is None or value == "":
+        return 0
+    number = None
+    if isinstance(value, int) and not isinstance(value, bool):
+        number = value
+    elif isinstance(value, float) and value.is_integer():
+        number = int(value)
+    elif isinstance(value, str) and value.strip().isascii() and value.strip().isdigit():
+        number = int(value.strip())
+    if number is None or number < 0:
+        raise ValueError("offset must be a whole number, 0 or more")
+    return number
+
+
+def _listing_page(header: str, folders: List[str], files: List[str], offset: int, narrow: str) -> str:
+    """One page of a ``list_files`` listing: folders first, at most ``MAX_LIST_ENTRIES`` entries from ``offset``.
+
+    A listing that is cut, or a page after the first, ends with which entries
+    it shows; a cut one also gives the next offset.
+
+    Args:
+        header: The listing's first line.
+        folders: The folder lines, in order.
+        files: The file lines, in order.
+        offset: The entry to start from.
+        narrow: How the footer says to narrow the listing (``"name_contains"``).
+
+    Returns:
+        str: The page, or why ``offset`` is past the end.
+    """
+    total = len(folders) + len(files)
+    if not total:
+        return "\n".join([header, "  (empty)"])
+    if offset >= total:
+        return f"offset={offset} is past the end: the listing has {total:,} entries, so pass an offset below {total}."
+    end = min(offset + MAX_LIST_ENTRIES, total)
+    page_folders = folders[offset:end]
+    page_files = files[max(0, offset - len(folders)):max(0, end - len(folders))]
+    lines = [header]
+    if page_folders:
+        lines += ["Folders:", *page_folders]
+    if page_files:
+        lines += ["Files:", *page_files]
+    if offset or end < total:
+        footer = f"Showing {offset + 1:,} to {end:,} of {total:,}."
+        if end < total:
+            footer += f" Pass offset={end} for more, or {narrow} to narrow it."
+        lines += ["", footer]
+    return "\n".join(lines)
 
 
 def _named(label: str, source_ids, names: Dict[str, str]) -> str:
@@ -25,16 +136,133 @@ def _named(label: str, source_ids, names: Dict[str, str]) -> str:
     return f" {line}" if line else ""
 
 
-def _in_path(docs: List[Dict], path_filter: str) -> List[Dict]:
-    """The docs whose source, filename or title contains ``path_filter`` (case-insensitive)."""
-    path_lower = path_filter.lower()
-    return [
-        d
-        for d in docs
-        if path_lower in d.get("source", "").lower()
-        or path_lower in d.get("filename", "").lower()
-        or path_lower in d.get("title", "").lower()
-    ]
+def _filter_note(document_filter: DocumentFilter, filtered_after) -> str:
+    """``" <what a filtered result leaves out>"``, or ``""`` when nothing needs saying.
+
+    Args:
+        document_filter: The search's filter.
+        filtered_after: The sources whose filter ran after the search
+            (``last_filter_after``): their store can't filter, or they have no
+            document catalog yet.
+
+    Returns:
+        str: The note, with a leading space.
+    """
+    lines = []
+    if document_filter.date_from or document_filter.date_to:
+        lines.append("Documents without a known date are left out of a date filter.")
+    if document_filter.active and isinstance(filtered_after, (tuple, list)) and filtered_after:
+        lines.append(
+            "The filter was applied after the search for some sources, so matches ranked below "
+            "the search's first results there were not looked at."
+        )
+    return "".join(f" {line}" for line in lines)
+
+
+def _filter_reports(retriever) -> Tuple[Dict[str, int], Tuple[str, ...]]:
+    """What the retriever reported about its last filter: ``(documents per source, sources too broad)``.
+
+    A retriever that keeps no reports (a stub, a mock) reports nothing, so
+    each is used only when it has the shape the retrievers set.
+
+    Args:
+        retriever: The retriever whose ``search()`` just returned.
+
+    Returns:
+        tuple: ``last_filter_documents`` (``{source_id: count}``, only the
+        sources whose count is known) and ``last_filter_too_broad``.
+    """
+    documents = getattr(retriever, "last_filter_documents", {})
+    too_broad = getattr(retriever, "last_filter_too_broad", ())
+    counts = {
+        str(source_id): count
+        for source_id, count in (documents.items() if isinstance(documents, dict) else ())
+        if isinstance(count, int) and not isinstance(count, bool)
+    }
+    return counts, tuple(too_broad) if isinstance(too_broad, (tuple, list)) else ()
+
+
+def _too_broad_message(document_filter: DocumentFilter) -> str:
+    """What a search says when its name matched too many documents of a source to search it (D46)."""
+    return (
+        f"More than {MAX_NAME_DOCUMENTS} documents have '{document_filter.name_contains}' in their title, "
+        "file name or path. Give more of the name."
+    )
+
+
+def _empty_name_result(
+    document_filter: DocumentFilter, query: str, outcome, documents: Dict[str, int], too_broad: Tuple[str, ...]
+) -> str:
+    """Why a search by name found nothing (D47), or ``""`` when that is not known.
+
+    A source's count is of the documents inside the whole filter, so with a
+    path, dates or ids beside the name, 0 does not say no document has the
+    name, and the message names the whole filter instead.
+
+    Args:
+        document_filter: The search's filter.
+        query: The search's query.
+        outcome: The retriever's ``last_outcome``; no source of it failed.
+        documents: ``{source_id: count}`` for the sources whose count is known.
+        too_broad: The sources not searched because the name is too broad.
+
+    Returns:
+        str: The message; ``""`` without a name, or when no source's count
+        is known and some source's count is not.
+    """
+    if not document_filter.name_contains:
+        return ""
+    if too_broad:
+        return _too_broad_message(document_filter)
+    name_only = document_filter == DocumentFilter(name_contains=document_filter.name_contains)
+    which = f"named '{document_filter.name_contains}'" if name_only else (
+        f"matching the filter ({document_filter.describe()})"
+    )
+    total = sum(documents.values())
+    if total:
+        searched = f"{total} document {which} was" if total == 1 else f"{total} documents {which} were"
+        return f"{searched} searched, but no passage matched '{query}'. Try a broader query."
+    searched_sources = outcome.answered if isinstance(outcome, SearchOutcome) else ()
+    if not searched_sources or any(source_id not in documents for source_id in searched_sources):
+        return ""
+    if name_only:
+        return (
+            f"No document's title, file name or path contains '{document_filter.name_contains}'. "
+            "Search again without name_contains and put the name in the query."
+        )
+    return (
+        f"No document matches the filter ({document_filter.describe()}). "
+        "Search again with fewer filters, or without name_contains and with the name in the query."
+    )
+
+
+def _hit_header(number: int, doc: Dict) -> str:
+    """A search hit's first line: ``[n] "title" (knowledge: …, url: …, date: …, author: …, location: …, document: id)``.
+
+    The same allowlist the pre-fetched documents get (D27, ``prompt_fields``),
+    each value JSON-quoted (``quote_source_name``) so it stays on its line and
+    in its field. Never the chunk's raw ``source``: that is a stored path, a
+    worker's temp path, or an address shown only while links are on. The
+    document id is ours (a UUID), for narrowing a later search to it.
+
+    Args:
+        number: The hit's citation number.
+        doc: The retrieved document.
+
+    Returns:
+        str: The header line.
+    """
+    fields = prompt_fields(doc)
+    title = next((value for name, value in fields if name == "source"), "")
+    parts = []
+    knowledge = quote_source_name(doc.get("source_name"))
+    if knowledge:
+        parts.append(f"knowledge: {knowledge}")
+    parts += [f"{name}: {quote_source_name(value)}" for name, value in fields if name != "source"]
+    if doc.get("doc_id"):
+        parts.append(f"document: {doc['doc_id']}")
+    header = f"[{number}] {quote_source_name(title) or UNTITLED}"
+    return f"{header} ({', '.join(parts)})" if parts else header
 
 
 class InternalSearchTool(Tool):
@@ -43,9 +271,14 @@ class InternalSearchTool(Tool):
     Instead of pre-fetching docs into the prompt, the LLM decides
     when and what to search. Supports multiple searches per session.
 
-    Optional capabilities (enabled when sources have directory_structure):
-    - path_filter on search: restrict results to a specific file/folder
-    - list_files action: browse the file/folder structure
+    Search can be narrowed to documents (D28): ``doc_ids`` (the ids hits
+    show), ``name_contains`` (words of the title, file name or path;
+    ``path_filter`` is its old name, still accepted, D43),
+    ``date_from``/``date_to`` (origin date) and, when sources have a
+    ``directory_structure``, ``path_prefix`` plus the ``list_files`` action
+    to browse it. The retriever applies the filter in the store where it
+    can; where it can't, the result says the filter ran after the search.
+    An empty search by name says why (D47).
     """
 
     internal = True
@@ -56,10 +289,6 @@ class InternalSearchTool(Tool):
         self._retriever = None
         self._directory_structure: Optional[Dict] = None
         self._dir_structure_loaded = False
-        # The current search's path filter, and how many of the retrieval's
-        # usual chunks it let through (see ``_path_stage``).
-        self._path_filter = ""
-        self._path_hits = 0
 
     def _get_retriever(self):
         if self._retriever is None:
@@ -87,24 +316,15 @@ class InternalSearchTool(Tool):
 
             # Dispatch per-source so on-demand agentic search honours the same
             # per-source config as pre-fetch; kill-switch falls back to legacy.
-            # The path filter runs as the Dispatcher's first stage, so a rerank
-            # chooses the most relevant chunks inside the path.
+            # A document filter is applied by the retrieval itself, so a
+            # rerank chooses the most relevant chunks inside it.
             self._retriever = build_dispatcher(
                 _legacy_classic,
                 sources=self.config.get("sources") or [],
-                stages=[self._path_stage],
                 conversation_id=self.config.get("conversation_id"),
                 **retriever_kwargs,
             )
         return self._retriever
-
-    def _path_stage(self, docs: List[Dict], context: Dict) -> List[Dict]:
-        """Dispatcher stage: keep the candidates inside this search's ``path_filter``."""
-        if not self._path_filter:
-            return docs
-        docs = _in_path(docs, self._path_filter)
-        self._path_hits += len(base_selection(docs))
-        return docs
 
     def _get_directory_structure(self) -> Optional[Dict]:
         """Load directory structure from Postgres for the configured sources."""
@@ -173,36 +393,96 @@ class InternalSearchTool(Tool):
             return self._execute_search(**kwargs)
         elif action_name == "list_files":
             return self._execute_list_files(**kwargs)
+        elif action_name == "list_documents":
+            return self._execute_list_documents(**kwargs)
+        elif action_name == "read_document":
+            return self._execute_read_document(**kwargs)
         return f"Unknown action: {action_name}"
+
+    def _search_with_timeout(self, retriever, query: str) -> Optional[List[Dict]]:
+        """Run ``retriever.search(query)``, giving up after ``INTERNAL_SEARCH_TIMEOUT_SECONDS``.
+
+        The search runs on a thread of its own with the caller's context
+        (tracing, request ids); on a timeout it is left to finish there and
+        the retriever is dropped, so the next call builds a fresh one rather
+        than share state with it.
+
+        Args:
+            retriever: The tool's retriever, its document filter already set.
+            query: The search query.
+
+        Returns:
+            list | None: The documents, or None when the search timed out.
+
+        Raises:
+            Exception: Whatever the search raised.
+        """
+        timeout = int(settings.INTERNAL_SEARCH_TIMEOUT_SECONDS or 0)
+        if timeout <= 0:
+            return retriever.search(query)
+        context = contextvars.copy_context()
+        pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="internal-search")
+        try:
+            future = pool.submit(context.run, retriever.search, query)
+            try:
+                return future.result(timeout=timeout)
+            except FutureTimeout:
+                logger.warning("internal_search timed out after %ss", timeout)
+                self._retriever = None
+                return None
+        finally:
+            pool.shutdown(wait=False)
 
     def _execute_search(self, **kwargs) -> str:
         query = kwargs.get("query", "")
-        path_filter = kwargs.get("path_filter", "")
 
         if not query:
             return "Error: 'query' parameter is required."
+        try:
+            document_filter = DocumentFilter.parse(
+                doc_ids=kwargs.get("doc_ids"),
+                path_prefix=kwargs.get("path_prefix"),
+                date_from=kwargs.get("date_from"),
+                date_to=kwargs.get("date_to"),
+                # ``path_filter`` is the old name (D43): saved turns and older prompts still send it, and on
+                # ``main`` it matched the source, file name or title, so it means a name, never a prefix.
+                name_contains=kwargs.get("name_contains") or kwargs.get("path_filter"),
+            )
+        except ValueError as err:
+            return f"Error: {err}."
 
         try:
             retriever = self._get_retriever()
             dispatched = isinstance(retriever, Dispatcher)
-            self._path_filter = path_filter if dispatched else ""
-            self._path_hits = 0
-            docs = retriever.search(query)
+            retriever.document_filter = document_filter if document_filter.active else None
+            try:
+                docs = self._search_with_timeout(retriever, query)
+            finally:
+                retriever.document_filter = None
         except Exception as e:
             logger.error(f"Internal search failed: {e}", exc_info=True)
             return "Search failed: an internal error occurred."
-        finally:
-            self._path_filter = ""
+        if docs is None:
+            return (
+                f"The search did not finish within {settings.INTERNAL_SEARCH_TIMEOUT_SECONDS} seconds, "
+                "so it returned nothing; this is not a sign that nothing matches."
+            )
+        # The file list a list question gets in the prompt is list_documents' job here.
+        docs = [doc for doc in docs if not is_file_list(doc)]
 
         candidates = retriever.last_candidate_count if dispatched else len(docs)
         outcome = getattr(retriever, "last_outcome", None)
         failed = outcome.failed if isinstance(outcome, SearchOutcome) else ()
-        if not dispatched and path_filter and docs:
-            docs = _in_path(docs, path_filter)
-            self._path_hits = len(docs)
+        note = _filter_note(document_filter, getattr(retriever, "last_filter_after", ()))
+        documents, too_broad = _filter_reports(retriever)
+        # A source whose name matched too many documents was not searched, so
+        # it is never "searched with no match": the too-broad note covers it.
+        no_match = () if docs or not failed else tuple(
+            source_id for source_id in outcome.answered if source_id not in too_broad
+        )
         # Only the names the result lists: the failed sources, plus the ones
         # searched with no match when nothing came back.
-        names = self._source_names(failed if docs else outcome.searched) if failed else {}
+        names = self._source_names((*failed, *no_match)) if failed else {}
         if not docs and failed and not outcome.answered:
             # Every source failed: nothing was looked at, so "no documents
             # found" would be a false claim about them.
@@ -211,18 +491,28 @@ class InternalSearchTool(Tool):
                 "so this is not a sign that nothing matches." + _named("Could not be searched", failed, names)
             )
         if not docs and failed:
+            too_broad_note = (
+                f" {_too_broad_message(document_filter)}" if document_filter.name_contains and too_broad else ""
+            )
             return (
                 "No documents found matching your query, but not every source could be searched."
                 + _named("Could not be searched", failed, names)
-                + _named("Searched with no match", outcome.answered, names)
+                + _named("Searched with no match", no_match, names)
+                + note
+                + too_broad_note
             )
         if not docs:
+            # A name says which of its three ends it met (D47); when that is
+            # not known, the messages below say what they always did.
+            by_name = _empty_name_result(document_filter, query, outcome, documents, too_broad)
+            if by_name:
+                return by_name + note
+            if not candidates and document_filter.active:
+                return f"No documents found matching query '{query}' {document_filter.describe()}." + note
             if not candidates:
                 return "No documents found matching your query."
-            if path_filter and not self._path_hits:
-                return f"No documents found matching query '{query}' in path '{path_filter}'."
             # The retrieval's own chunks were there; the relevance stages kept none.
-            return f"No relevant documents found for '{query}'."
+            return f"No relevant documents found for '{query}'." + note
 
         # Inside an agent each hit is screened as a retrieved document first,
         # so a hit a retrieval control withholds is replaced on its own.
@@ -237,28 +527,256 @@ class InternalSearchTool(Tool):
 
         # Format results for the LLM. Inside an agent the labels come from
         # the answer's shared registry, so ``[n]`` is the n-th source the
-        # client shows, not the n-th hit of this call.
+        # client shows, not the n-th hit of this call. Each hit shows the part
+        # of its passage that matched (``excerpt_of``), around the small chunk
+        # that matched when a wider parent window was retrieved for it; the
+        # source keeps the whole passage for its citation.
+        from docsgpt.retriever.excerpts import excerpt_of
+
         registry = self.config.get("citation_registry")
         formatted = []
         for i, doc in enumerate(docs, 1):
-            title = doc.get("title", "Untitled")
-            text = doc.get("text", "")
-            source = doc.get("source", "Unknown")
-            filename = doc.get("filename", "")
-            header = filename or title
             number = register_citation(registry, doc) or i
-            link = f", url: {doc['url']}" if doc.get("url") else ""
-            knowledge = quote_source_name(doc.get("source_name"))
-            knowledge = f"knowledge: {knowledge}, " if knowledge else ""
-            formatted.append(f"[{number}] {header} ({knowledge}source: {source}{link})\n{text}")
+            shown = excerpt_of(doc.get("text", ""), query, focus=doc.get("matched_text"))
+            formatted.append(f"{_hit_header(number, doc)}\n{shown}")
 
         result = "\n\n---\n\n".join(formatted)
+        if note:
+            result += f"\n\n---\n\n{note.strip()}"
+        if document_filter.name_contains and too_broad:
+            result += f"\n\n---\n\n{_too_broad_message(document_filter)}"
         if failed:
             result += (
                 "\n\n---\n\nSome sources could not be searched; "
                 "these results come only from the others." + _named("Could not be searched", failed, names)
             )
         return result
+
+    def _source_ids(self) -> List[str]:
+        """The sources this tool searches (``active_docs``)."""
+        active = (self.config.get("source") or {}).get("active_docs") or []
+        return [str(active)] if isinstance(active, str) else [str(source_id) for source_id in active if source_id]
+
+    def _name_patterns(self) -> Dict[str, str]:
+        """``{source_id: retrieval.name_pattern}`` for the sources that set one."""
+        patterns: Dict[str, str] = {}
+        for entry in self.config.get("sources") or []:
+            retrieval = entry.get("retrieval") if isinstance(entry, dict) else None
+            pattern = getattr(retrieval, "name_pattern", None)
+            if pattern is None and isinstance(retrieval, dict):
+                pattern = retrieval.get("name_pattern")
+            if isinstance(pattern, str) and pattern.strip() and entry.get("id"):
+                patterns[str(entry["id"])] = pattern
+        return patterns
+
+    def _execute_list_documents(self, **kwargs) -> str:
+        """List the sources' documents from their catalog, filtered and optionally ranked by words of their names.
+
+        Args:
+            **kwargs: ``query`` (words to rank names by), ``name_contains``,
+                ``path_prefix``, ``doc_type``, ``date_from``, ``date_to`` and
+                ``offset``.
+
+        Returns:
+            str: A count with the matches' types, folders and dates, then one page of documents.
+        """
+        from docsgpt.retriever.catalogue import list_documents
+
+        try:
+            document_filter = DocumentFilter.parse(
+                path_prefix=kwargs.get("path_prefix"),
+                date_from=kwargs.get("date_from"),
+                date_to=kwargs.get("date_to"),
+                name_contains=kwargs.get("name_contains"),
+            )
+            offset = _parse_offset(kwargs.get("offset"))
+        except ValueError as err:
+            return f"Error: {err}."
+        query = kwargs.get("query") if isinstance(kwargs.get("query"), str) else None
+        doc_type = kwargs.get("doc_type") if isinstance(kwargs.get("doc_type"), str) else None
+        sources = self._source_ids()
+        if not sources:
+            return "No sources are attached, so there are no documents to list."
+        try:
+            found = list_documents(
+                sources,
+                query=query,
+                flt=document_filter if document_filter.active else None,
+                doc_type=doc_type,
+                patterns=self._name_patterns(),
+                offset=offset,
+            )
+        except Exception:
+            logger.error("list_documents failed", exc_info=True)
+            return "Listing failed: an internal error occurred."
+        if not found["documents"]:
+            return (
+                "These sources have no document catalog yet (it is written as they are ingested or synced), "
+                "so their documents can't be listed; use the search action instead."
+            )
+        total = found["total"]
+        # What the counts leave out: sources with no catalog, and matches past the rows read at once.
+        caveats = ""
+        if found["unavailable"]:
+            names = self._source_names(found["unavailable"])
+            caveats += (
+                f" {len(found['unavailable'])} source(s) have no document catalog yet, so their documents are not "
+                "counted; the search action searches them." + _named("Not counted", found["unavailable"], names)
+            )
+        if found["truncated"]:
+            caveats += " A source has more matches than are read at once; narrow the filters to see them all."
+        if not total:
+            return f"None of the {found['documents']:,} documents matches these filters." + caveats
+        start, rows = found["offset"], found["rows"]
+        if not rows:
+            return f"offset={start} is past the end: {total:,} documents match, so pass an offset below {total}."
+        facets = found["facets"]
+        summary = [f"{total:,} of {found['documents']:,} documents match.{caveats}"]
+        summary.append("Types: " + ", ".join(f"{kind} ({count})" for kind, count in facets["types"]) + ".")
+        summary.append(
+            "Folders: " + ", ".join(f"{quote_source_name(folder)} ({count})" for folder, count in facets["folders"])
+            + "."
+        )
+        first, last = facets["dates"]
+        if first:
+            summary.append(f"Dates: {first} to {last}.")
+        lines = [" ".join(summary), ""]
+        for row in rows:
+            parts = [quote_source_name(row.path or row.name)]
+            if row.title and row.title not in (row.name, row.path):
+                parts.append(f"title: {quote_source_name(row.title)}")
+            parts += [f"{key}: {quote_source_name(value)}" for key, value in row.fields.items()]
+            if row.kind:
+                parts.append(row.kind)
+            if row.date:
+                parts.append(row.date)
+            parts.append(f"document: {row.id}")
+            lines.append("- " + " | ".join(parts))
+        end = start + len(rows)
+        if start or end < total:
+            footer = f"Showing {start + 1:,} to {end:,} of {total:,}."
+            if end < total:
+                footer += f" Pass offset={end} for more, or add filters to narrow it."
+            lines += ["", footer]
+        return "\n".join(lines)
+
+    def _read_target(self, file: str) -> Tuple[List, str]:
+        """The documents a ``read_document`` call names, and why none could be read (``""`` when one can)."""
+        from docsgpt.retriever.catalogue import CatalogueRow, load_rows, resolve_document
+
+        sources = self._source_ids()
+        try:
+            doc_id = str(uuid.UUID(file.strip()))
+        except ValueError:
+            doc_id = None
+        if doc_id:
+            for source_id in sources:
+                loaded = load_rows(source_id, DocumentFilter(doc_ids=frozenset({doc_id})), require_complete=False)
+                matches = [row for row in (loaded or ([], 0))[0] if row.id == doc_id]
+                if matches:
+                    return matches, ""
+            return [], f"No document of these sources has the id {doc_id}."
+        rows: List[CatalogueRow] = resolve_document(sources, file, limit=READ_LIST_MATCHES + 1)
+        if not rows:
+            return [], (
+                f"No document's title, file name or path matches '{file}'. "
+                "list_documents shows the names, and search finds passages by their content."
+            )
+        if len(rows) > READ_MAX_MATCHES:
+            listed = "\n".join(
+                f"- {quote_source_name(row.path or row.name)} (document: {row.id})" for row in rows[:READ_LIST_MATCHES]
+            )
+            more = " (and more)" if len(rows) > READ_LIST_MATCHES else ""
+            return [], (
+                f"{len(rows)}{more} documents match '{file}', so none was read. "
+                f"Give the exact file name or one document id:\n{listed}"
+            )
+        return rows, ""
+
+    def _execute_read_document(self, **kwargs) -> str:
+        """Read inside one document: the windows that best match ``query``, or its start without one.
+
+        Args:
+            **kwargs: ``file`` (a file name, title, path or document id) and ``query``.
+
+        Returns:
+            str: The windows, each labelled with its citation number and its lines, or why nothing was read.
+        """
+        from docsgpt.retriever.excerpts import best_excerpts, document_start, ordered_chunks
+        from docsgpt.vectorstore.vector_creator import VectorCreator
+
+        file = kwargs.get("file")
+        if not isinstance(file, str) or not file.strip():
+            return "Error: 'file' parameter is required."
+        query = kwargs.get("query") if isinstance(kwargs.get("query"), str) else ""
+        try:
+            rows, reason = self._read_target(file)
+        except Exception:
+            logger.error("read_document lookup failed", exc_info=True)
+            return "Reading failed: an internal error occurred."
+        if reason:
+            return reason
+        documents = []
+        cut = False
+        try:
+            for row in rows:
+                store = VectorCreator.create_vectorstore(settings.VECTOR_STORE, row.source_id, settings.EMBEDDINGS_KEY)
+                read = store.chunks_of_documents([row.id], limit=READ_MAX_CHUNKS + 1)
+                cut = cut or len(read) > READ_MAX_CHUNKS
+                chunks = ordered_chunks(read[:READ_MAX_CHUNKS])
+                if chunks:
+                    documents.append((row, chunks))
+        except Exception:
+            logger.error("read_document failed", exc_info=True)
+            return "Reading failed: an internal error occurred."
+        if not documents:
+            return f"{quote_source_name(rows[0].path or rows[0].name)} has no indexed text to read."
+        picked: List[Tuple[Any, str, Dict]] = []
+        if query.strip():
+            # A part number asked for inside a known document counts; the document's own name doesn't.
+            found = best_excerpts(
+                query, [(row.id, chunks) for row, chunks in documents], limit=READ_EXCERPTS, keep_codes=True,
+            )
+            by_id = {row.id: row for row, _ in documents}
+            picked = [(by_id[excerpt.document], excerpt.text, excerpt.chunk) for excerpt in found]
+            if not picked:
+                names = ", ".join(quote_source_name(row.path or row.name) for row, _ in documents)
+                partly = f" (only its first {READ_MAX_CHUNKS:,} chunks were read)" if cut else ""
+                return (
+                    f"No passage of {names}{partly} matches '{query}' beyond the words of its name. "
+                    "Use other words for the item, or leave query empty to read the start of the document."
+                )
+        else:
+            row, chunks = documents[0]
+            text, chunk = document_start(chunks)
+            if chunk is not None:
+                picked = [(row, text, chunk)]
+        from docsgpt.connectors.attribution import ConnectorLabelCache
+
+        # The connector's name and the file's link, as a search hit of the same chunk carries them.
+        attribution = ConnectorLabelCache()
+        entries = []
+        for row, text, chunk in picked:
+            metadata = chunk.get("metadata") or {}
+            labels = labels_from_metadata(metadata, chunk.get("text") or "", row.source_id)
+            entries.append({"text": text, **labels, **attribution.for_source(row.source_id, metadata)})
+        screen = self.config.get("retrieval_screen")
+        if callable(screen):
+            entries = screen(entries)
+        registry = self.config.get("citation_registry")
+        formatted = []
+        for i, entry in enumerate(entries, 1):
+            if entry not in self.retrieved_docs:
+                self.retrieved_docs.append(entry)
+            number = register_citation(registry, entry) or i
+            formatted.append(f"{_hit_header(number, entry)}\n{entry.get('text', '')}")
+        if not formatted:
+            return "The passages found were withheld by a retrieval control."
+        if not query.strip():
+            formatted[0] += "\n[... the start of the document; pass query to read the parts about an item]"
+        if cut:
+            formatted.append(f"Only the first {READ_MAX_CHUNKS:,} chunks of the document were read.")
+        return "\n\n---\n\n".join(formatted)
 
     def _source_names(self, source_ids) -> Dict[str, str]:
         """``{source_id: name}`` for the sources the result names, screened inside an agent.
@@ -283,76 +801,131 @@ class InternalSearchTool(Tool):
         return screen(names) if callable(screen) and names else names
 
     def _execute_list_files(self, **kwargs) -> str:
-        path = kwargs.get("path", "")
-        dir_structure = self._get_directory_structure()
+        """List a folder of the sources' file tree, or find files and folders below it by name (D51).
 
+        Args:
+            **kwargs: ``path`` (the folder; the root when empty),
+                ``name_contains`` (words of the names, the D41 rule) and
+                ``offset`` (the entry to start from).
+
+        Returns:
+            str: One page of the listing, or why it could not be listed.
+        """
+        path = kwargs.get("path") or ""
+        try:
+            name = DocumentFilter.parse(name_contains=kwargs.get("name_contains")).name_contains
+            offset = _parse_offset(kwargs.get("offset"))
+        except ValueError as err:
+            return f"Error: {err}."
+
+        dir_structure = self._get_directory_structure()
         if not dir_structure:
             return "No file structure available for the current sources."
 
         # Navigate to the requested path
         current = dir_structure
+        parts: List[str] = []
         if path:
-            for part in path.strip("/").split("/"):
+            for part in str(path).strip("/").split("/"):
                 if not part:
                     continue
-                if isinstance(current, dict) and part in current:
+                if not _is_file(current) and part in current:
                     current = current[part]
+                    parts.append(part)
                 else:
                     return f"Path '{path}' not found in the file structure."
 
-        # Format the structure for the LLM
-        return self._format_structure(current, path or "/")
+        if name and not _is_file(current):
+            return self._format_matches(current, path or "/", parts, name, offset)
+        return self._format_structure(current, path or "/", offset)
 
-    def _format_structure(self, node: Dict, current_path: str) -> str:
-        if not isinstance(node, dict):
+    def _format_structure(self, node: Dict, current_path: str, offset: int = 0) -> str:
+        """One page of a folder's own subfolders and files, folders first, each sorted by name.
+
+        Args:
+            node: The folder's ``directory_structure`` node.
+            current_path: The folder as the caller named it.
+            offset: The entry to start from.
+
+        Returns:
+            str: The page; a file's node says it is a file.
+        """
+        if _is_file(node):
             return f"'{current_path}' is a file, not a directory."
 
-        lines = [f"File structure at '{current_path}':\n"]
-        folders = []
-        files = []
-
+        folders, files = [], []
         for name, value in sorted(node.items()):
-            if isinstance(value, dict):
-                # Check if it's a file metadata dict or a folder
-                if "type" in value or "size_bytes" in value or "token_count" in value:
-                    # It's a file with metadata
-                    size = value.get("token_count", "")
-                    ftype = value.get("type", "")
-                    info_parts = []
-                    if ftype:
-                        info_parts.append(ftype)
-                    if size:
-                        info_parts.append(f"{size} tokens")
-                    info = f" ({', '.join(info_parts)})" if info_parts else ""
-                    files.append(f"  {name}{info}")
-                else:
-                    # It's a folder
-                    count = self._count_files(value)
-                    folders.append(f"  {name}/ ({count} items)")
-            else:
-                files.append(f"  {name}")
+            (files if _is_file(value) else folders).append(self._entry_line(name, value))
+        return _listing_page(f"File structure at '{current_path}':\n", folders, files, offset, "name_contains")
 
-        if folders:
-            lines.append("Folders:")
-            lines.extend(folders)
-        if files:
-            lines.append("Files:")
-            lines.extend(files)
+    def _format_matches(self, node: Dict, current_path: str, parts: List[str], name: str, offset: int) -> str:
+        """One page of the files and folders below ``node`` whose names hold every word of ``name`` (D41).
+
+        An entry's names are its own and those of the folders between it and
+        ``node`` (not ``node``'s own path), each one a field of the match, so
+        two words may be in a folder's name and a file's. A folder that
+        matches is listed once, without its contents: everything below it
+        matches too, and one line for it keeps a large matching folder from
+        filling the page. Entries are listed by their full paths, folders
+        first, each sorted name by name along the path (the order a folder's
+        own listing uses, one level at a time).
+
+        Args:
+            node: The folder searched.
+            current_path: That folder as the caller named it.
+            parts: That folder's path from the root, one name per item.
+            name: The checked ``name_contains`` value.
+            offset: The entry to start from.
+
+        Returns:
+            str: The page, or that nothing has the name.
+        """
+        words = name_words(name)
+        folders, files = [], []
+        pending = [(node, ())]
+        while pending:
+            folder, trail = pending.pop()
+            for key, value in folder.items():
+                names = (*trail, key)
+                if name_has_words(words, *names):
+                    full_path = "/".join((*parts, *names))
+                    (files if _is_file(value) else folders).append((names, self._entry_line(full_path, value)))
+                elif not _is_file(value):
+                    pending.append((value, names))
         if not folders and not files:
-            lines.append("  (empty)")
+            return (
+                f"No file or folder under '{current_path}' has '{name}' in its name. "
+                "The search action's name_contains also looks in document titles."
+            )
+        header = (
+            f"Files and folders under '{current_path}' whose names contain '{name}' "
+            "(full paths; a matching folder is listed without its contents):\n"
+        )
+        return _listing_page(
+            header,
+            [line for _names, line in sorted(folders)],
+            [line for _names, line in sorted(files)],
+            offset,
+            "add words to name_contains",
+        )
 
-        return "\n".join(lines)
+    def _entry_line(self, label: str, value) -> str:
+        """A listing's line for one entry: ``label (type, N tokens)`` for a file, ``label/ (N items)`` for a folder."""
+        if not _is_file(value):
+            return f"  {label}/ ({self._count_files(value)} items)"
+        info_parts = []
+        if isinstance(value, dict):
+            if value.get("type", ""):
+                info_parts.append(value["type"])
+            if value.get("token_count", ""):
+                info_parts.append(f"{value['token_count']} tokens")
+        info = f" ({', '.join(info_parts)})" if info_parts else ""
+        return f"  {label}{info}"
 
     def _count_files(self, node: Dict) -> int:
         count = 0
         for value in node.values():
-            if isinstance(value, dict):
-                if "type" in value or "size_bytes" in value or "token_count" in value:
-                    count += 1
-                else:
-                    count += self._count_files(value)
-            else:
-                count += 1
+            count += 1 if _is_file(value) else self._count_files(value)
         return count
 
     action_contracts = {
@@ -361,7 +934,23 @@ class InternalSearchTool(Tool):
             read_only=True,
         ),
         "list_files": contract(
-            scalar("string", "The folder's subfolders and files, or why they could not be listed."),
+            scalar(
+                "string",
+                "The folder's subfolders and files (or those below it whose names match), at most "
+                f"{MAX_LIST_ENTRIES} per call, or why they could not be listed.",
+            ),
+            read_only=True,
+        ),
+        "list_documents": contract(
+            scalar(
+                "string",
+                "How many documents match, their types, folders and dates, then one page of them with their "
+                "document ids, or why they could not be listed.",
+            ),
+            read_only=True,
+        ),
+        "read_document": contract(
+            scalar("string", "The passages of one document that match, each labelled [n], or why none was read."),
             read_only=True,
         ),
     }
@@ -374,8 +963,11 @@ class InternalSearchTool(Tool):
                     "Search the user's uploaded documents and knowledge base. "
                     "Use this before answering questions about their content. "
                     "Each result is labelled [n], its number among the answer's "
-                    "sources, and names its source document. You can call this "
-                    "multiple times with different phrasings to improve coverage."
+                    "sources, names its source document (title, path, date) and "
+                    "shows the part of the passage that matched. You can call this "
+                    "multiple times with different phrasings to improve coverage; "
+                    "when a result comes from the right document but misses the "
+                    "item asked about, read_document reads inside that document."
                 ),
                 "parameters": {
                     "properties": {
@@ -390,38 +982,12 @@ class InternalSearchTool(Tool):
             }
         ]
 
-        # Add path_filter and list_files only if directory structure exists
+        # path_prefix and list_files only if directory structure exists
         has_structure = self.config.get("has_directory_structure", False)
+        actions[0]["parameters"]["properties"].update(filter_parameters(has_structure))
         if has_structure:
-            actions[0]["parameters"]["properties"]["path_filter"] = {
-                "type": "string",
-                "description": (
-                    "Optional: filter results to a specific file or folder path. "
-                    "Use list_files first to see available paths."
-                ),
-                "filled_by_llm": True,
-                "required": False,
-            }
-            actions.append(
-                {
-                    "name": "list_files",
-                    "description": (
-                        "Browse the file and folder structure of the knowledge base. "
-                        "Use this to see what files are available before searching. "
-                        "Optionally provide a path to browse a specific folder."
-                    ),
-                    "parameters": {
-                        "properties": {
-                            "path": {
-                                "type": "string",
-                                "description": "Optional: folder path to browse. Leave empty for root.",
-                                "filled_by_llm": True,
-                                "required": False,
-                            }
-                        }
-                    },
-                }
-            )
+            actions.append(list_files_action())
+        actions += [list_documents_action(), read_document_action()]
 
         return actions
 
@@ -433,10 +999,236 @@ class InternalSearchTool(Tool):
 INTERNAL_TOOL_ID = "internal"
 
 
+def filter_parameters(has_directory_structure: bool) -> Dict[str, Dict]:
+    """The search action's document filter parameters (D28); ``path_prefix`` only for sources with a file tree.
+
+    ``name_contains`` is offered for every source (D42): every document has a
+    title, file name or path in the catalog, a file tree or not.
+
+    Args:
+        has_directory_structure: Whether the sources have a file tree to browse.
+
+    Returns:
+        dict: ``{name: parameter schema}``.
+    """
+    params: Dict[str, Dict] = {
+        "name_contains": {
+            "type": "string",
+            # D50: the model may keep the name in ``query`` too; it is told only where the name goes.
+            "description": (
+                "Optional: search only documents whose title, file name or path contains these words (every "
+                "word, in any order; case and separators such as - _ . are ignored). Use it when the question "
+                "names a product, a model number or a document, and write `query` about what you need from "
+                "that document."
+            ),
+            "filled_by_llm": True,
+            "required": False,
+        },
+        "doc_ids": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": (
+                f"Optional: search only these documents, by the document ids earlier results show "
+                f"(at most {MAX_DOC_IDS})."
+            ),
+            "filled_by_llm": True,
+            "required": False,
+        },
+        "date_from": {
+            "type": "string",
+            "description": (
+                "Optional: only documents dated (last modified, else created) on or after this day, YYYY-MM-DD. "
+                "Documents without a known date are left out."
+            ),
+            "filled_by_llm": True,
+            "required": False,
+        },
+        "date_to": {
+            "type": "string",
+            "description": "Optional: only documents dated on or before this day, YYYY-MM-DD.",
+            "filled_by_llm": True,
+            "required": False,
+        },
+    }
+    if has_directory_structure:
+        params = {
+            "path_prefix": {
+                "type": "string",
+                "description": (
+                    "Optional: search only files whose path starts with this; end it with / for a folder. "
+                    "Use list_files first to see available paths."
+                ),
+                "filled_by_llm": True,
+                "required": False,
+            },
+            **params,
+        }
+    return params
+
+
+def list_files_action() -> Dict:
+    """The ``list_files`` action (D51), offered only for sources with a file tree.
+
+    One definition for the tool's own metadata and for the synthetic
+    ``tools_dict`` entry, as :func:`filter_parameters` is for search.
+
+    Returns:
+        dict: The action's name, description and parameter schema.
+    """
+    return {
+        "name": "list_files",
+        "description": (
+            "Browse the file and folder structure of the knowledge base. "
+            "Use this to see what files are available before searching. "
+            "Optionally provide a path to browse a specific folder, or name_contains to find files and "
+            f"folders by name in it and every folder below it. Lists at most {MAX_LIST_ENTRIES} entries per "
+            "call; use offset for the rest."
+        ),
+        "parameters": {
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Optional: folder path to browse. Leave empty for root.",
+                    "filled_by_llm": True,
+                    "required": False,
+                },
+                "name_contains": {
+                    "type": "string",
+                    "description": (
+                        "Optional: list only the files and folders, in this folder and every folder below it, "
+                        "whose names contain these words (every word, in any order, in the file's name or the "
+                        "names of the folders above it; case and separators such as - _ . are ignored). Lists "
+                        "full paths; a matching folder is listed without its contents."
+                    ),
+                    "filled_by_llm": True,
+                    "required": False,
+                },
+                "offset": {
+                    "type": "integer",
+                    "description": (
+                        f"Optional: the entry to start from, for a listing longer than {MAX_LIST_ENTRIES} entries; "
+                        "a cut listing ends with the offset to pass next. Leave empty to start at the first."
+                    ),
+                    "filled_by_llm": True,
+                    "required": False,
+                },
+            }
+        },
+    }
+
+
+def list_documents_action() -> Dict:
+    """The ``list_documents`` action: the sources' documents from their catalog, with facets, one page at a time.
+
+    Returns:
+        dict: The action's name, description and parameter schema.
+    """
+    return {
+        "name": "list_documents",
+        "description": (
+            "List the documents of the knowledge base by name, type, folder and date, from its document catalog. "
+            "Use it for questions that list, count or compare documents, products, versions or reports, and to "
+            "check whether a document of some kind exists. It answers with how many documents match, their types, "
+            "folders and dates, then one page of matches, each with its path, title, type, date and document id "
+            "(for search's doc_ids or read_document). Every filter is optional; they combine."
+        ),
+        "parameters": {
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": (
+                        "Optional: words of the names to rank documents by; with no other filter only the "
+                        "documents whose names match them well are listed."
+                    ),
+                    "filled_by_llm": True,
+                    "required": False,
+                },
+                "name_contains": {
+                    "type": "string",
+                    "description": (
+                        "Optional: only documents whose title, file name or path contains these words (every "
+                        "word, in any order; case and separators such as - _ . are ignored)."
+                    ),
+                    "filled_by_llm": True,
+                    "required": False,
+                },
+                "doc_type": {
+                    "type": "string",
+                    "description": "Optional: only documents of this type, such as pdf, docx or md.",
+                    "filled_by_llm": True,
+                    "required": False,
+                },
+                "path_prefix": {
+                    "type": "string",
+                    "description": "Optional: only documents whose path starts with this; end it with / for a folder.",
+                    "filled_by_llm": True,
+                    "required": False,
+                },
+                "date_from": {
+                    "type": "string",
+                    "description": "Optional: only documents dated on or after this day, YYYY-MM-DD.",
+                    "filled_by_llm": True,
+                    "required": False,
+                },
+                "date_to": {
+                    "type": "string",
+                    "description": "Optional: only documents dated on or before this day, YYYY-MM-DD.",
+                    "filled_by_llm": True,
+                    "required": False,
+                },
+                "offset": {
+                    "type": "integer",
+                    "description": (
+                        "Optional: the match to start from, for the next page. Leave empty to start at the first."
+                    ),
+                    "filled_by_llm": True,
+                    "required": False,
+                },
+            }
+        },
+    }
+
+
+def read_document_action() -> Dict:
+    """The ``read_document`` action: the passages inside one document that match a query.
+
+    Returns:
+        dict: The action's name, description and parameter schema.
+    """
+    return {
+        "name": "read_document",
+        "description": (
+            "Read inside one document: returns the passages (a few lines of context each, labelled [n]) that "
+            "best match query. Use it when the document is known, from search or list_documents, and a specific "
+            "clause, table row, component, value or list inside it is needed. Write query with the words the "
+            "document itself would use for the item, without the document's own name. Leave query empty to read "
+            "the start of the document."
+        ),
+        "parameters": {
+            "properties": {
+                "file": {
+                    "type": "string",
+                    "description": (
+                        "The document: its file name as results show it, a unique part of it, or its document id."
+                    ),
+                    "filled_by_llm": True,
+                    "required": True,
+                },
+                "query": {
+                    "type": "string",
+                    "description": "Optional: words for the item sought inside the document.",
+                    "filled_by_llm": True,
+                    "required": False,
+                },
+            }
+        },
+    }
+
+
 def build_internal_tool_entry(has_directory_structure: bool = False) -> Dict:
     """Build the tools_dict entry for InternalSearchTool.
 
-    Dynamically includes list_files and path_filter based on
+    Dynamically includes list_files and path_prefix based on
     whether the sources have directory structure.
     """
     search_params = {
@@ -456,45 +1248,20 @@ def build_internal_tool_entry(has_directory_structure: bool = False) -> Dict:
             "description": (
                 "Search the user's uploaded documents and knowledge base. "
                 "Use this to find relevant information before answering questions. "
-                "Each result is labelled [n], its number among the answer's sources. "
-                "You can call this multiple times with different queries."
+                "Each result is labelled [n], its number among the answer's sources, names its "
+                "document (title, path, date) and shows the part of the passage that matched. "
+                "You can call this multiple times with different queries; when a result comes from "
+                "the right document but misses the item asked about, read_document reads inside it."
             ),
             "active": True,
             "parameters": search_params,
         }
     ]
 
+    search_params["properties"].update(filter_parameters(has_directory_structure))
     if has_directory_structure:
-        search_params["properties"]["path_filter"] = {
-            "type": "string",
-            "description": (
-                "Optional: filter results to a specific file or folder path. "
-                "Use list_files first to see available paths."
-            ),
-            "filled_by_llm": True,
-            "required": False,
-        }
-        actions.append(
-            {
-                "name": "list_files",
-                "description": (
-                    "Browse the file and folder structure of the knowledge base. "
-                    "Use this to see what files are available before searching. "
-                    "Optionally provide a path to browse a specific folder."
-                ),
-                "active": True,
-                "parameters": {
-                    "properties": {
-                        "path": {
-                            "type": "string",
-                            "description": "Optional: folder path to browse. Leave empty for root.",
-                            "filled_by_llm": True,
-                            "required": False,
-                        }
-                    }
-                },
-            }
-        )
+        actions.append({**list_files_action(), "active": True})
+    actions += [{**list_documents_action(), "active": True}, {**read_document_action(), "active": True}]
 
     return {"name": "internal_search", "actions": actions}
 
