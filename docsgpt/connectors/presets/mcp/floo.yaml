@@ -1,0 +1,12 @@
+# Floo's remote MCP server also accepts an Authorization: Bearer header
+# carrying the user's Floo API key (FLOO_KEY) for custom MCP connections;
+# the preset itself signs in with OAuth.
+key: mcp:floo
+name: Floo
+description: Build and run production web apps with hosting, Postgres, auth, scheduled jobs and storage.
+icon: floo
+category: dev
+mcp_url: https://api.getfloo.com/mcp
+auth_kind: mcp_oauth
+capabilities: [read, write]
+docs_url: https://getfloo.com/docs/guides/mcp
