@@ -1775,6 +1775,28 @@
       "title": "Recherche"
     },
     "retry": "Erneut versuchen",
+    "runControls": {
+      "askNext": "Als Nächstes fragen",
+      "askNextHint": "Startet nach dieser Antwort.",
+      "queue": {
+        "cancel": "Abbrechen",
+        "edit": "Wartende Nachricht bearbeiten",
+        "placeholder": "Diese Nachricht bearbeiten",
+        "remove": "Wartende Nachricht entfernen",
+        "save": "Speichern",
+        "sendNow": "Jetzt senden",
+        "title": "Als Nächstes"
+      },
+      "steer": "Jetzt steuern",
+      "steerHint": "Ergänzt die laufende Antwort.",
+      "steering": {
+        "applied": "Übernommen",
+        "notApplied": "Nicht angewendet",
+        "title": "Diese Antwort wird gesteuert",
+        "unconfirmed": "Anwendung nicht bestätigt",
+        "waiting": "Wartet auf den Agenten"
+      }
+    },
     "selectModel": "Modell auswählen",
     "send": "Senden",
     "sources": {

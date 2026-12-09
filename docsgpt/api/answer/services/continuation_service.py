@@ -576,6 +576,13 @@ class ContinuationService:
             reason = RETIRED_EXPIRED if state.get("expired") else RETIRED_MOVED_ON
             retire_paused_message(conn, state, reason)
         message_id = (state.get("agent_config") or {}).get("reserved_message_id")
+        # The retired turn is finalized, so nothing will read its steering
+        # queue any more: a paused turn keeps it open for the resume, an
+        # abandoned one must not (a Redis call, so after the transaction).
+        if message_id:
+            from docsgpt.activity.steering import discard_steering
+
+            discard_steering(str(message_id))
         logger.info(
             "retired an unanswered pause in conversation %s (%s)", pg_conv_id, reason,
             extra={"message_id": message_id, "reason": reason},

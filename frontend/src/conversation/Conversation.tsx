@@ -44,14 +44,22 @@ import {
   addQuery,
   fetchAnswer,
   loadConversation,
+  queueMessage,
+  removeQueuedMessage,
   resendQuery,
   resetConversation,
   resumeQuestion,
+  sendQueuedMessage,
   selectQueries,
+  selectQueuedMessages,
   selectStatus,
+  selectSteeringNotes,
+  steerAnswer,
   decideToolCall,
   updateQuery,
+  updateQueuedMessage,
 } from './conversationSlice';
+import QueuedFollowUps from './QueuedFollowUps';
 import { getSendReadiness } from '../components/message-input/armedSend';
 import {
   attachmentsForDraft,
@@ -103,6 +111,8 @@ export default function Conversation() {
   const token = useSelector(selectToken);
   const queries = useSelector(selectQueries);
   const status = useSelector(selectStatus);
+  const queuedMessages = useSelector(selectQueuedMessages);
+  const steeringNotes = useSelector(selectSteeringNotes);
   const conversationId = useSelector(selectConversationId);
   const selectedAgent = useSelector(selectSelectedAgent);
   const agents = useSelector(selectAgents);
@@ -414,6 +424,50 @@ export default function Conversation() {
     [dispatch, handleFetchAnswer, sendableAttachments, attachments, queries],
   );
 
+  // "Steer now": the instruction goes to the answer that is running, which
+  // reads it at its next safe step. True once the server queued it, so the
+  // composer clears only then.
+  const handleSteer = useCallback(
+    async (text: string) => {
+      const result = await dispatch(steerAnswer({ instruction: text }));
+      return steerAnswer.fulfilled.match(result) && result.payload === true;
+    },
+    [dispatch],
+  );
+
+  // "Ask next": held here until the running answer ends, then submitted by
+  // the slice's drain (see conversationSlice).
+  const handleAskNext = useCallback(
+    (text: string) => {
+      dispatch(queueMessage({ text }));
+    },
+    [dispatch],
+  );
+
+  const handleEditQueued = useCallback(
+    (id: string, text: string) => {
+      dispatch(updateQueuedMessage({ id, text }));
+    },
+    [dispatch],
+  );
+
+  const handleRemoveQueued = useCallback(
+    (id: string) => {
+      dispatch(removeQueuedMessage(id));
+    },
+    [dispatch],
+  );
+
+  // Use the same guarded send path as the automatic drain.
+  const handleSendQueuedNow = useCallback(
+    (id: string) => {
+      const message = queuedMessages.find((queued) => queued.id === id);
+      if (!message) return;
+      void dispatch(sendQueuedMessage({ id, scope: message.scope }));
+    },
+    [dispatch, queuedMessages],
+  );
+
   const handleFeedback = (query: Query, feedback: FEEDBACK, index: number) => {
     const prevFeedback = query.feedback;
     dispatch(updateQuery({ index, query: { feedback } }));
@@ -698,6 +752,18 @@ export default function Conversation() {
                 : 'max-w-290 md:w-10/12 lg:w-9/12 xl:w-8/12 2xl:w-7/12',
             )}
           >
+            {(queuedMessages.length > 0 || steeringNotes.length > 0) && (
+              <div className="w-full px-2 pb-1.5">
+                <QueuedFollowUps
+                  queued={queuedMessages}
+                  steering={steeringNotes}
+                  running={status === 'loading'}
+                  onEdit={handleEditQueued}
+                  onRemove={handleRemoveQueued}
+                  onSendNow={handleSendQueuedNow}
+                />
+              </div>
+            )}
             <div className="flex w-full items-center rounded-full px-2">
               <MessageInput
                 key={conversationMountKey}
@@ -705,6 +771,8 @@ export default function Conversation() {
                 onSubmit={(text) => {
                   handleQuestionSubmission(text);
                 }}
+                onSteer={handleSteer}
+                onAskNext={handleAskNext}
                 queuedQuestion={queuedQuestion}
                 onQueuedQuestionConsumed={() => setQueuedQuestion(null)}
                 loading={status === 'loading'}

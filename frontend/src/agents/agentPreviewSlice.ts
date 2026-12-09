@@ -43,6 +43,8 @@ import {
 const initialState: Omit<ConversationState, 'conversationId'> = {
   queries: [],
   status: 'idle',
+  queuedMessages: [],
+  steering: [],
 };
 
 const API_STREAMING = envVar('VITE_API_STREAMING') === 'true';

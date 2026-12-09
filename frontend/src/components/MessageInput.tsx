@@ -1,7 +1,7 @@
 import { envVar } from '@/env';
 import { useAvoidToasts } from '@/components/ui/toast-layout';
 import { cn } from '@/lib/utils';
-import { CloudUpload } from 'lucide-react';
+import { CloudUpload, Compass, CornerDownRight } from 'lucide-react';
 import {
   useCallback,
   useEffect,
@@ -391,6 +391,14 @@ type MessageInputProps = {
    * Left out, the composer keeps nothing.
    */
   draftKey?: string;
+  /**
+   * Send the field's text to the answer that is running, without starting a
+   * new turn. Resolves true once the server queued it, so only then does the
+   * field clear.
+   */
+  onSteer?: (text: string) => Promise<boolean> | boolean;
+  /** Hold the field's text to start on its own once the running answer ends. */
+  onAskNext?: (text: string) => void;
 };
 
 /** The draft's files, marked as belonging to the chat of ``draftKey``. */
@@ -414,11 +422,16 @@ export default function MessageInput({
   placeholder,
   usageNotice = false,
   draftKey,
+  onSteer,
+  onAskNext,
 }: MessageInputProps) {
   const { t } = useTranslation();
   const [value, setValue] = useState(() =>
     draftKey ? (loadComposerDraft(draftKey)?.text ?? '') : '',
   );
+  const [steeringInFlight, setSteeringInFlight] = useState(false);
+  const steeringInFlightRef = useRef(false);
+  const askNextSubmittedRef = useRef(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   // The toast stack sits above the composer rather than over its controls.
   const composerRef = useRef<HTMLDivElement>(null);
@@ -1781,6 +1794,42 @@ export default function MessageInput({
     void (dispatch as AppDispatch)(stopAnswer());
   };
 
+  // "Steer now" and "Ask next" only exist while an answer is running; both
+  // need text, and neither starts a second answer of its own.
+  const runActionReady = Boolean(value.trim()) && loading && !sendBlocked;
+
+  const handleSteer = async () => {
+    if (!onSteer || !runActionReady || steeringInFlightRef.current) return;
+    steeringInFlightRef.current = true;
+    setSteeringInFlight(true);
+    const text = value.trim();
+    try {
+      const queued = await onSteer(text);
+      // Clear only what was sent: typing while the request was out is kept.
+      if (queued)
+        setValue((current) => (current.trim() === text ? '' : current));
+    } finally {
+      steeringInFlightRef.current = false;
+      setSteeringInFlight(false);
+    }
+  };
+
+  const handleAskNext = () => {
+    if (!onAskNext || !runActionReady || askNextSubmittedRef.current) return;
+    askNextSubmittedRef.current = true;
+    try {
+      onAskNext(value.trim());
+      setValue('');
+    } catch (error) {
+      askNextSubmittedRef.current = false;
+      throw error;
+    }
+  };
+
+  useEffect(() => {
+    if (!value.trim()) askNextSubmittedRef.current = false;
+  }, [value]);
+
   const [draggingId, setDraggingId] = useState<string | null>(null);
 
   const handleAddToKnowledge = async () => {
@@ -1869,6 +1918,29 @@ export default function MessageInput({
               void handleAddToKnowledge();
             }}
           />
+        )}
+
+        {loading && (onSteer || onAskNext) && (
+          <div
+            className="text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-1 px-2 pb-1 text-xs sm:px-3"
+            role="status"
+          >
+            {onSteer && (
+              <span className="inline-flex items-center gap-1">
+                <Compass className="size-3.5 shrink-0" aria-hidden="true" />
+                {t('conversation.runControls.steerHint')}
+              </span>
+            )}
+            {onAskNext && (
+              <span className="inline-flex items-center gap-1">
+                <CornerDownRight
+                  className="size-3.5 shrink-0"
+                  aria-hidden="true"
+                />
+                {t('conversation.runControls.askNextHint')}
+              </span>
+            )}
+          </div>
         )}
 
         {sendArmed && sendReadiness.state === 'waiting' && (
@@ -1972,6 +2044,68 @@ export default function MessageInput({
             <AttachFileButton onChange={handleFileAttachment} />
             {/* Additional badges can be added here in the future */}
           </div>
+
+          {loading && (onSteer || onAskNext) && (
+            <div className="flex shrink-0 items-center gap-1.5 pr-1.5">
+              {onSteer && (
+                <>
+                  {/* A phone has no room for both labels: icon-only there. */}
+                  <IconButton
+                    label={t('conversation.runControls.steer')}
+                    icon={Compass}
+                    variant="outline"
+                    size="icon-sm"
+                    shape="pill"
+                    className="sm:hidden"
+                    onClick={() => {
+                      void handleSteer();
+                    }}
+                    disabled={!runActionReady || steeringInFlight}
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    shape="pill"
+                    className="hidden sm:inline-flex"
+                    onClick={() => {
+                      void handleSteer();
+                    }}
+                    disabled={!runActionReady || steeringInFlight}
+                  >
+                    <Compass aria-hidden="true" />
+                    {t('conversation.runControls.steer')}
+                  </Button>
+                </>
+              )}
+              {onAskNext && (
+                <>
+                  <IconButton
+                    label={t('conversation.runControls.askNext')}
+                    icon={CornerDownRight}
+                    variant="secondary"
+                    size="icon-sm"
+                    shape="pill"
+                    className="sm:hidden"
+                    onClick={handleAskNext}
+                    disabled={!runActionReady}
+                  />
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="xs"
+                    shape="pill"
+                    className="hidden sm:inline-flex"
+                    onClick={handleAskNext}
+                    disabled={!runActionReady}
+                  >
+                    <CornerDownRight aria-hidden="true" />
+                    {t('conversation.runControls.askNext')}
+                  </Button>
+                </>
+              )}
+            </div>
+          )}
 
           {loading ? (
             <IconButton

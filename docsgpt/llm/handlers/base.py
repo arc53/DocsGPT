@@ -88,6 +88,13 @@ _STABLE_RESULT_TOOLS = frozenset({"internal_search"})
 # Tools whose calls count against the turn's search limit (``_max_search_calls``).
 _SEARCH_TOOLS = SEARCH_TOOLS
 
+#: How a steering instruction reaches the model: as a turn of its own, ahead of
+#: the next decision. It is not an answer to the question, so it says so.
+_STEERING_TURN = (
+    "The user sent this additional instruction while you are answering. "
+    "Take it into account for the rest of this turn, without restating it:\n{instruction}"
+)
+
 
 def _now() -> float:
     """The monotonic clock the turn deadline reads."""
@@ -2810,6 +2817,7 @@ class LLMHandler(ABC):
             # The round's question cards were blocked: the turn ends on the block.
             questions_block = self._take_questions_block(agent)
             if questions_block is not None:
+                yield from self._incorporate_steering_on_block(agent, messages)
                 yield questions_block
                 return ""
 
@@ -2871,16 +2879,30 @@ class LLMHandler(ABC):
                     note = _SEARCH_LIMIT_NOTE
                 else:
                     note = None
+
                 if note:
                     messages.append({"role": "user", "content": note})
+
                 self._tools_closed = True
                 self._cut_replayed_refs(messages)
+
+                # This is the turn's last request. Instructions accepted
+                # while the previous request was in flight still reach the model.
+                yield from self._deliver_steering(agent, messages)
+
+                from docsgpt.activity.flags import check_stream
+
+                check_stream(self._steering_message_id(agent))
                 response, _ = generate(messages, None)
                 parsed = self._parse_for_response(agent, response)
                 self.llm_calls.append(build_stack_data(agent.llm))
                 break
             if loop == "warn":
                 messages.append({"role": "user", "content": _LOOP_WARNING})
+
+            # The round's tools have run: take any steering instructions before
+            # the model decides what to do next.
+            yield from self._deliver_steering(agent, messages)
 
             # ``agent.model_id`` is the registry id (a UUID for BYOM
             # records). Use the LLM's own model_id, which LLMCreator
@@ -2893,7 +2915,166 @@ class LLMHandler(ABC):
             if withheld:
                 # The answer came without the refused results and without tools.
                 break
-        return parsed.content
+
+        # The turn ends here, unless something was accepted while its last
+        # request was in flight: closing the queue is also its final drain,
+        # so no acknowledged instruction is dropped and none can be accepted
+        # after this point (see ``docsgpt.activity.steering``).
+        answer = parsed.content
+        pending = self._close_steering(agent)
+
+        if not pending:
+            return answer
+
+        yield from self._steering_turns(messages, pending)
+
+        # Use upstream's generate wrapper for the final tool-less request.
+        response, _ = generate(messages, None)
+        parsed = self._parse_for_response(agent, response)
+        self.llm_calls.append(build_stack_data(agent.llm))
+
+        # An answer with nothing in it must not replace the one already made.
+        return parsed.content or answer
+
+    @staticmethod
+    def _steering_message_id(agent: Any) -> Optional[str]:
+        """The reserved message id whose steering queue belongs to this run.
+
+        Args:
+            agent: The agent instance.
+
+        Returns:
+            The message id the tool executor carries, or None for a turn that
+            reserved no row (a headless continuation round).
+        """
+        return getattr(getattr(agent, "tool_executor", None), "message_id", None)
+
+    def _steering_instructions(self, agent) -> List[Any]:
+        """Take the run's steering instructions at a mid-turn checkpoint.
+
+        Best effort by design: a shared queue that cannot be read only means
+        this round sees no instructions, and the next checkpoint tries again.
+        The turn's *last* checkpoint is a lifecycle boundary and uses
+        :meth:`_close_steering` instead, which does not guess.
+
+        Args:
+            agent: The agent instance; its tool executor names the message row.
+
+        Returns:
+            The instructions, oldest first; empty when none wait or when the
+            shared queue is unreachable.
+        """
+        from docsgpt.activity.steering import take_steering_instructions
+
+        message_id = self._steering_message_id(agent)
+        try:
+            return take_steering_instructions(message_id)
+        except Exception:
+            logger.exception("steering: reading pending instructions failed for %s", message_id)
+            return []
+
+    def _close_steering(self, agent) -> List[Any]:
+        """The turn's last steering checkpoint: stop accepting and drain.
+
+        Closing the queue is also its final drain, so an instruction accepted
+        while the last request was in flight is delivered instead of lost, and
+        none can be accepted once the turn stops reading. Unlike a mid-turn
+        read, an unconfirmed close fails the turn closed: it must not finalize
+        as a success while its queue may still take an instruction nothing
+        will read.
+
+        Args:
+            agent: The agent instance; its tool executor names the message row.
+
+        Returns:
+            The instructions still waiting, oldest first.
+
+        Raises:
+            SteeringUnconfirmed: When Redis did not confirm that the queue
+                stopped accepting instructions.
+        """
+        from docsgpt.activity.steering import SteeringUnconfirmed, close_steering
+
+        message_id = self._steering_message_id(agent)
+        result = close_steering(message_id)
+        if not result.confirmed:
+            logger.error("steering: the final checkpoint could not close the queue of %s", message_id)
+            raise SteeringUnconfirmed(
+                "Could not confirm that steering for this answer is closed off."
+            )
+        return result.instructions
+
+    def _incorporate_steering_on_block(self, agent, messages: List[Dict]) -> Generator:
+        """Close a blocked turn and report accepted instructions it could not use.
+
+        A blocked question round has no later model decision. Reporting its
+        pending instructions as applied would be false, so return an explicit
+        outcome for each one after the atomic final drain.
+
+        Args:
+            agent: The agent running the turn.
+            messages: The conversation history (unused for a blocked turn).
+
+        Yields:
+            One ``steering`` event per instruction that was not applied.
+
+        Raises:
+            SteeringUnconfirmed: When Redis did not confirm that the queue
+                stopped accepting instructions.
+        """
+        pending = self._close_steering(agent)
+        for entry in pending:
+            yield {
+                "type": "steering",
+                "instruction": entry.instruction,
+                "steering_id": entry.steering_id,
+                "status": "not_applied",
+            }
+
+    @staticmethod
+    def _steering_turns(messages: List[Dict], instructions: List[Any]) -> Generator:
+        """Add steering instructions to the model's context as user turns.
+
+        Args:
+            messages: The conversation history the next model call will read.
+            instructions: The instructions to deliver, oldest first.
+
+        Yields:
+            One ``steering`` event per instruction, so a watching client can
+            show that the run took it.
+        """
+        for entry in instructions:
+            instruction = getattr(entry, "instruction", None)
+            if not isinstance(instruction, str):
+                instruction = str(entry)
+            steering_id = getattr(entry, "steering_id", None)
+            messages.append(
+                {"role": "user", "content": _STEERING_TURN.format(instruction=instruction)}
+            )
+            yield {
+                "type": "steering",
+                "instruction": instruction,
+                "steering_id": steering_id,
+            }
+
+    def _deliver_steering(self, agent, messages: List[Dict]) -> Generator:
+        """Add the user's pending steering instructions to the model's context.
+
+        Called at each round's safe checkpoint ΓÇö after the round's tools have
+        run and before the next model decision ΓÇö so an in-flight request or
+        tool call is never interrupted. Instructions arrive in the order the
+        user sent them and are consumed once; the queue stays open for later
+        rounds and is closed by the turn's last checkpoint.
+
+        Args:
+            agent: The agent instance; its tool executor names the message row.
+            messages: The conversation history the next model call will read.
+
+        Yields:
+            One ``steering`` event per instruction, so a watching client can
+            show that the run took it.
+        """
+        yield from self._steering_turns(messages, self._steering_instructions(agent))
 
     def handle_streaming(
         self,
@@ -3089,6 +3270,37 @@ class LLMHandler(ABC):
                     _iteration=_iteration,
                     _answer_recovered=True,
                 )
+
+            # The turn's last checkpoint: closing the steering queue is also
+            # its final drain, so an instruction accepted while this last
+            # request was in flight is delivered here instead of being lost,
+            # and none can be accepted after the turn stops reading. One more
+            # tool-less request lets the model act on them; the tools the cap
+            # or a loop already closed stay closed.
+            pending = self._close_steering(agent)
+            if not pending:
+                return
+            yield from self._steering_turns(messages, pending)
+            enforce = getattr(agent, "_enforce_context_window", None)
+            if callable(enforce):
+                messages = enforce(messages)
+            from docsgpt.activity.flags import check_stream
+
+            check_stream(self._steering_message_id(agent))
+            steering_response = agent.llm.gen_stream(
+                model=getattr(agent.llm, "model_id", None) or agent.model_id,
+                messages=messages,
+                tools=None,
+            )
+            self.llm_calls.append(build_stack_data(agent.llm))
+            yield from self.handle_streaming(
+                agent,
+                steering_response,
+                tools_dict,
+                messages,
+                _iteration=_iteration + 1,
+                _answer_recovered=_answer_recovered,
+            )
             return
 
         round_calls = list(tool_calls.values())
@@ -3125,6 +3337,7 @@ class LLMHandler(ABC):
         # as a blocked answer does.
         questions_block = self._take_questions_block(agent)
         if questions_block is not None:
+            yield from self._incorporate_steering_on_block(agent, messages)
             yield questions_block
             return
 
@@ -3182,6 +3395,11 @@ class LLMHandler(ABC):
             self._tools_closed = True
         if self._tools_closed:
             self._cut_replayed_refs(messages)
+
+        # The round's tools have run and the next request is not built yet: a
+        # safe checkpoint. Instructions the user sent while the run was busy
+        # join the context now, so this decision and its tool calls see them.
+        yield from self._deliver_steering(agent, messages)
 
         # Hard pre-send gate: tool results appended this round may have
         # pushed the payload past the model's window — shrink or refuse

@@ -1762,6 +1762,28 @@
       "title": "研究"
     },
     "retry": "重试",
+    "runControls": {
+      "askNext": "稍后提问",
+      "askNextHint": "此回答结束后开始。",
+      "queue": {
+        "cancel": "取消",
+        "edit": "编辑待发送消息",
+        "placeholder": "编辑此消息",
+        "remove": "移除待发送消息",
+        "save": "保存",
+        "sendNow": "立即发送",
+        "title": "接下来"
+      },
+      "steer": "立即引导",
+      "steerHint": "补充到正在生成的回答中。",
+      "steering": {
+        "applied": "已应用",
+        "notApplied": "未应用",
+        "title": "正在引导此回答",
+        "unconfirmed": "未确认已应用",
+        "waiting": "等待代理处理"
+      }
+    },
     "selectModel": "选择模型",
     "send": "发送",
     "sources": {

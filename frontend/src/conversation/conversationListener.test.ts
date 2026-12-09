@@ -23,6 +23,9 @@ import {
   conversationListenerMiddleware,
   conversationSlice,
   fetchAnswer,
+  queueMessage,
+  selectQueuedMessages,
+  sendQueuedMessage,
   setConversation,
   tailInFlightMessage,
 } from './conversationSlice';
@@ -55,6 +58,106 @@ vi.mock('../preferences/preferenceApi', async () => {
     '../preferences/preferenceApi',
   );
   return { ...actual, getConversations: vi.fn() };
+});
+
+describe('Ask next queue', () => {
+  beforeEach(() => {
+    vi.mocked(handleFetchAnswer).mockReset();
+    (preferenceApi.getConversations as unknown as Mock).mockReset();
+    (preferenceApi.getConversations as unknown as Mock).mockResolvedValue({
+      data: [],
+      loading: false,
+    });
+  });
+
+  it('keeps queued messages in their original conversation when switching', async () => {
+    const store = makeStore('conv-a', 'loading');
+    store.dispatch(queueMessage({ id: 'q1', text: 'first' }));
+    store.dispatch(
+      conversationSlice.actions.updateConversationId({
+        query: { conversationId: 'conv-b' },
+      }),
+    );
+    expect(selectQueuedMessages(store.getState() as never)).toEqual([]);
+    store.dispatch(
+      conversationSlice.actions.updateConversationId({
+        query: { conversationId: 'conv-a' },
+      }),
+    );
+    expect(selectQueuedMessages(store.getState() as never)).toEqual([
+      { id: 'q1', text: 'first', scope: 'conv-a' },
+    ]);
+  });
+
+  it('keeps the outcome of accepted steering visible when a turn ends', () => {
+    const store = makeStore('conv-a', 'loading');
+    store.dispatch(
+      conversationSlice.actions.addSteeringNote({ id: 's1', text: 'use blue' }),
+    );
+    store.dispatch(
+      conversationSlice.actions.markSteeringNotApplied({ id: 's1' }),
+    );
+    store.dispatch(conversationSlice.actions.answerCompleted());
+    expect(store.getState().conversation.steering).toEqual([
+      { id: 's1', text: 'use blue', applied: false, outcome: 'not_applied' },
+    ]);
+  });
+
+  it('does not send a queued message into a chat opened before its drain', async () => {
+    const store = makeStore('conv-a', 'loading');
+    store.dispatch(queueMessage({ id: 'q1', text: 'first' }));
+    store.dispatch(conversationSlice.actions.answerCompleted());
+    store.dispatch(
+      conversationSlice.actions.updateConversationId({
+        query: { conversationId: 'conv-b' },
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(handleFetchAnswer).not.toHaveBeenCalled();
+    expect(store.getState().conversation.queuedMessages).toEqual([
+      { id: 'q1', text: 'first', scope: 'conv-a' },
+    ]);
+  });
+
+  it('drains two messages in order after successive completions', async () => {
+    vi.mocked(handleFetchAnswer).mockResolvedValue({
+      answer: 'done',
+      thought: '',
+      sources: [],
+      toolCalls: [],
+      conversationId: 'conv-a',
+    } as never);
+    const store = makeStore('conv-a', 'loading');
+    store.dispatch(queueMessage({ id: 'q1', text: 'first' }));
+    store.dispatch(queueMessage({ id: 'q2', text: 'second' }));
+    store.dispatch(conversationSlice.actions.answerCompleted());
+    await vi.waitFor(() => expect(handleFetchAnswer).toHaveBeenCalledTimes(2));
+    expect(
+      store.getState().conversation.queries.map((query) => query.prompt),
+    ).toEqual(['first', 'second']);
+    expect(selectQueuedMessages(store.getState() as never)).toEqual([]);
+  });
+
+  it('sends a queued message only once on rapid manual actions', async () => {
+    vi.mocked(handleFetchAnswer).mockResolvedValue({
+      answer: 'done',
+      thought: '',
+      sources: [],
+      toolCalls: [],
+      conversationId: 'conv-a',
+    } as never);
+    const store = makeStore('conv-a');
+    store.dispatch(queueMessage({ id: 'q1', text: 'first' }));
+    const first = store.dispatch(
+      sendQueuedMessage({ id: 'q1', scope: 'conv-a' }),
+    );
+    const second = store.dispatch(
+      sendQueuedMessage({ id: 'q1', scope: 'conv-a' }),
+    );
+    await Promise.all([first, second]);
+    expect(handleFetchAnswer).toHaveBeenCalledTimes(1);
+    expect(store.getState().conversation.queries).toHaveLength(1);
+  });
 });
 
 const ENVELOPE = (overrides: Partial<SSEEvent> = {}): SSEEvent => ({
@@ -105,6 +208,9 @@ const makeStore = (
     queries: [],
     status: initialStatus,
     conversationId: initialConversationId,
+    queuedMessages: [],
+    queueScope: initialConversationId ?? 'draft:test',
+    steering: [],
   };
   return configureStore({
     reducer: {

@@ -1178,6 +1178,11 @@ def cleanup_pending_tool_state(self):
                     "Failed to retire expired continuation message %s",
                     reserved_message_id,
                 )
+            # Its pause is gone, so the turn can never resume and no run is
+            # left to read instructions steered at it: stop accepting them.
+            from docsgpt.activity.steering import discard_steering
+
+            discard_steering(str(reserved_message_id))
         continuation_service.publish_pause_retired(
             str(user_id),
             str(conversation_id),

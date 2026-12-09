@@ -51,6 +51,7 @@ from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.repositories.user_logs import UserLogsRepository
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.activity.flags import clear_stop, stop_requested
+from docsgpt.activity.steering import discard_steering, open_steering
 from docsgpt.events.publisher import publish_user_event
 from docsgpt.notifications.paused_turn import notify_paused_turn
 from docsgpt.streaming.event_replay import format_sse_event, sse_json
@@ -1307,6 +1308,14 @@ class BaseAnswerResource:
                     "Could not set tool_executor.message_id; tool-call correlation will be missing for message_id=%s",
                     reserved_message_id,
                 )
+        # Open the turn's steering queue with its reserved row, before the
+        # first model request: an instruction sent while that request is in
+        # flight is then accepted and read at the first checkpoint. A resume
+        # re-opens the same id and keeps what it did not read yet. The queue is
+        # the authority on acceptance, so a steer racing finalization is
+        # rejected instead of landing in a queue no run will read.
+        if reserved_message_id:
+            open_steering(reserved_message_id)
         # The reservation above may create the conversation row (first turn in
         # a new chat). Propagate that fresh id to the tool_executor so tools
         # that need a conversation home (e.g. ``scheduler`` in agentless chats)
@@ -2492,6 +2501,13 @@ class BaseAnswerResource:
                 heartbeat_stop.set()
             if reserved_message_id:
                 clear_stop(reserved_message_id)
+                # A paused turn resumes under the same id and re-opens its
+                # queue, keeping what was accepted before the pause. Every
+                # other exit (done, stopped, failed, superseded, a stateless
+                # pause the client cannot resume) drops it, so no instruction
+                # waits on a run that is over.
+                if not paused or finalize_tool_pause_as_complete:
+                    discard_steering(reserved_message_id)
             if started_published:
                 publish_user_event(
                     event_user_id,
