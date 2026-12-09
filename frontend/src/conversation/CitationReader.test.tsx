@@ -5,7 +5,11 @@ import { MemoryRouter } from 'react-router-dom';
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, opts?: Record<string, unknown>) =>
-      opts && 'tokens' in opts ? `${key}:${opts.tokens}` : key,
+      opts && 'tokens' in opts
+        ? `${key}:${opts.tokens}`
+        : opts && 'date' in opts
+          ? `${key}:${opts.date}`
+          : key,
   }),
 }));
 
@@ -118,11 +122,13 @@ describe('CitationReader', () => {
 
     // The excerpt's start rides along: a re-chunked source no longer has the
     // key, and the server searches it in the same pass.
+    // A citation saved before documents had ids opens by its key alone.
     expect(service.getSourceChunk).toHaveBeenCalledWith(
       'src-1',
       'a'.repeat(32),
       'tok',
       'Staff accrue 25 days',
+      undefined,
     );
     expect(header().querySelector('h2')?.textContent).toBe('Leave policy.docx');
     expect(header().textContent).toContain('HR handbook');
@@ -135,7 +141,6 @@ describe('CitationReader', () => {
     expect(rows).toEqual([
       'conversation.sources.reader.knowledge',
       'conversation.sources.reader.file',
-      'conversation.sources.reader.added',
       'conversation.sources.reader.length',
     ]);
     expect(body().textContent).toContain('hr/Leave_policy.docx');
@@ -143,6 +148,45 @@ describe('CitationReader', () => {
       'conversation.sources.reader.tokens:12',
     );
     expect(body().querySelector('[role="note"]')).toBeNull();
+    // The source's last sync is not when this passage was added.
+    expect(body().textContent).not.toContain('2026');
+  });
+
+  it("opens text other documents share in the cited one's copy", async () => {
+    const docId = '0c6f7d4e-6b1e-5b8e-9a51-6a3e0f1d2c3a';
+    service.getSourceChunk.mockReturnValue(
+      json(200, {
+        ...CHUNK,
+        chunk: {
+          ...CHUNK.chunk,
+          metadata: {
+            source: 'stored/7f3a.docx',
+            path: 'hr/Leave policy.docx',
+            doc_id: docId,
+          },
+        },
+      }),
+    );
+    await render({
+      ...FILE,
+      title: 'API / Authentication',
+      doc_id: docId,
+    });
+
+    expect(service.getSourceChunk).toHaveBeenCalledWith(
+      'src-1',
+      'a'.repeat(32),
+      'tok',
+      'Staff accrue 25 days',
+      docId,
+    );
+    // A title is a name: shown whole.
+    expect(header().querySelector('h2')?.textContent).toBe(
+      'API / Authentication',
+    );
+    // The document's path, not the name it is stored under.
+    expect(body().textContent).toContain('hr/Leave policy.docx');
+    expect(body().textContent).not.toContain('stored/7f3a.docx');
   });
 
   it('goes back to the list from the header arrow', async () => {
@@ -283,6 +327,7 @@ describe('CitationReader', () => {
       'src-1',
       'a'.repeat(32),
       'tok',
+      undefined,
       undefined,
     );
     const note = container.querySelector<HTMLElement>(
@@ -427,5 +472,284 @@ describe('CitationReader › Open in Knowledge', () => {
     await render(FILE);
     expect(knowledgeLink()).toBeNull();
     expect(container.querySelector('[data-slot="panel-footer"]')).toBeNull();
+  });
+});
+
+describe('CitationReader › provenance', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    service.getSourceChunk.mockReset();
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+  });
+
+  const render = async (source: AnswerSource, answeredAt?: string) => {
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+            <CitationReader
+              source={source}
+              number={1}
+              onBack={vi.fn()}
+              answeredAt={answeredAt}
+            />
+          </SidePanel>
+        </MemoryRouter>,
+      );
+    });
+  };
+
+  const body = () => container.querySelector('[data-slot="panel-body"]')!;
+  const facts = () =>
+    Object.fromEntries(
+      [...body().querySelectorAll('dt')].map((dt) => [
+        dt.textContent!.replace('conversation.sources.reader.', ''),
+        dt.nextElementSibling?.textContent ?? '',
+      ]),
+    );
+  const changedAlert = () =>
+    [...body().querySelectorAll('[role="alert"]')].find((alert) =>
+      alert.textContent?.includes('conversation.sources.reader.changed'),
+    );
+
+  const LABELLED: AnswerSource = {
+    ...FILE,
+    location: 'p. 14, § 7 Liability',
+    date: '2026-03-18',
+    author: 'Halvorsen Logistik AS',
+  };
+
+  it('lists what the answer was told about the passage, and when its document was indexed', async () => {
+    service.getSourceChunk.mockReturnValue(
+      json(200, {
+        ...CHUNK,
+        matched: 'key',
+        indexed_at: '2026-11-28T10:00:00+00:00',
+        labels: {
+          location: 'p. 15',
+          date: '2026-04-01',
+          author: 'Someone else',
+        },
+      }),
+    );
+    await render(LABELLED, '2026-11-30T09:00:00');
+    expect(Object.keys(facts())).toEqual([
+      'knowledge',
+      'file',
+      'location',
+      'date',
+      'author',
+      'indexed',
+      'length',
+    ]);
+    // What the model was told wins over today's chunk.
+    expect(facts().location).toBe('p. 14, § 7 Liability');
+    expect(facts().author).toBe('Halvorsen Logistik AS');
+    expect(facts().date).toBe('18/03/2026');
+    expect(facts().indexed).toBe('28/11/2026');
+    expect(changedAlert()).toBeUndefined();
+  });
+
+  it("falls back on the current chunk's facts when the answer has none", async () => {
+    service.getSourceChunk.mockReturnValue(
+      json(200, {
+        ...CHUNK,
+        matched: 'key',
+        indexed_at: null,
+        labels: { location: 'p. 3', date: '2026-02-01' },
+      }),
+    );
+    await render(FILE);
+    expect(Object.keys(facts())).toEqual([
+      'knowledge',
+      'file',
+      'location',
+      'date',
+      'length',
+    ]);
+    expect(facts().location).toBe('p. 3');
+    expect(facts().date).toBe('01/02/2026');
+  });
+
+  it('says a passage found by its key but re-indexed later was indexed after the answer, without a warning', async () => {
+    service.getSourceChunk.mockReturnValue(
+      json(200, {
+        ...CHUNK,
+        matched: 'key',
+        indexed_at: '2026-12-02T08:00:00+00:00',
+        labels: {},
+      }),
+    );
+    await render(FILE, '2026-11-30T09:00:00');
+    expect(facts().indexed).toBe(
+      'conversation.sources.reader.indexedAfter:02/12/2026',
+    );
+    expect(changedAlert()).toBeUndefined();
+  });
+
+  it('warns that a passage found by its excerpt changed, and describes the current text', async () => {
+    service.getSourceChunk.mockReturnValue(
+      json(200, {
+        ...CHUNK,
+        matched: 'excerpt',
+        indexed_at: '2026-12-02T08:00:00+00:00',
+        labels: { location: 'p. 14, § 7 Liability', date: '2026-12-01' },
+      }),
+    );
+    await render(LABELLED, '2026-11-30T09:00:00');
+    const alert = changedAlert()!;
+    expect(alert.className).toContain('text-warning');
+    // The text shown is today's, so its facts are today's chunk's first.
+    expect(facts().date).toBe('01/12/2026');
+    expect(facts().indexed).toBe(
+      'conversation.sources.reader.indexedAfter:02/12/2026',
+    );
+  });
+
+  it("leaves out the answer's location for an edited passage that lost its own", async () => {
+    // A text edit drops the chunk's place in its document (update_chunk),
+    // so the answer's page no longer describes the text shown.
+    service.getSourceChunk.mockReturnValue(
+      json(200, {
+        ...CHUNK,
+        matched: 'excerpt',
+        indexed_at: '2026-12-02T08:00:00+00:00',
+        labels: { date: '2026-12-01' },
+      }),
+    );
+    await render(LABELLED, '2026-11-30T09:00:00');
+    expect(changedAlert()).toBeDefined();
+    expect(facts()).not.toHaveProperty('location');
+    // The document's own facts still hold for its edited text.
+    expect(facts().date).toBe('01/12/2026');
+    expect(facts().author).toBe('Halvorsen Logistik AS');
+  });
+
+  it("keeps the answer's facts for a passage that is gone", async () => {
+    service.getSourceChunk.mockReturnValue(
+      json(404, { message: 'Chunk not found', reason: 'chunk_missing' }),
+    );
+    await render(LABELLED);
+    expect(body().querySelector('[role="note"]')?.textContent).toContain(
+      'conversation.sources.reader.missing',
+    );
+    expect(facts().location).toBe('p. 14, § 7 Liability');
+    expect(facts().date).toBe('18/03/2026');
+    expect(facts()).not.toHaveProperty('indexed');
+    expect(changedAlert()).toBeUndefined();
+  });
+
+  const alertWith = (key: string) =>
+    [...body().querySelectorAll('[data-slot="alert-description"]')].find(
+      (el) => el.textContent === `conversation.sources.reader.${key}`,
+    );
+
+  it("says a re-cut passage is unchanged, and keeps the answer's location", async () => {
+    // Found by its excerpt with the whole cited text still in the document:
+    // only the chunk around it was cut differently.
+    service.getSourceChunk.mockReturnValue(
+      json(200, {
+        ...CHUNK,
+        matched: 'recut',
+        other_document: false,
+        indexed_at: '2026-11-28T10:00:00+00:00',
+        labels: { location: 'p. 13', date: '2026-04-01', author: 'Someone' },
+      }),
+    );
+    await render(LABELLED, '2026-11-30T09:00:00');
+    expect(changedAlert()).toBeUndefined();
+    expect(alertWith('recut')).toBeDefined();
+    expect(facts().location).toBe('p. 14, § 7 Liability');
+    expect(facts().date).toBe('18/03/2026');
+    expect(facts().indexed).toBe('28/11/2026');
+  });
+
+  it("never fills a re-cut passage's location from the chunk it now starts in", async () => {
+    service.getSourceChunk.mockReturnValue(
+      json(200, {
+        ...CHUNK,
+        matched: 'recut',
+        indexed_at: null,
+        labels: { location: 'p. 13', date: '2026-04-01' },
+      }),
+    );
+    await render(FILE);
+    expect(facts()).not.toHaveProperty('location');
+    // The document's own facts still hold: it is the same document.
+    expect(facts().date).toBe('01/04/2026');
+  });
+
+  it("shows another document's copy as that, with none of its facts or the answer's", async () => {
+    service.getSourceChunk.mockReturnValue(
+      json(200, {
+        ...CHUNK,
+        chunk: { ...CHUNK.chunk, metadata: { path: 'b.pdf', token_count: 12 } },
+        matched: 'key',
+        other_document: true,
+        indexed_at: '2026-12-02T08:00:00+00:00',
+        labels: { location: 'p. 7', date: '2026-04-01', author: 'Someone' },
+      }),
+    );
+    await render(LABELLED, '2026-11-30T09:00:00');
+    expect(alertWith('otherDocument')).toBeDefined();
+    expect(alertWith('otherDocumentChanged')).toBeUndefined();
+    expect(changedAlert()).toBeUndefined();
+    expect(Object.keys(facts())).toEqual(['knowledge', 'file', 'length']);
+    expect(facts().file).toBe('b.pdf');
+  });
+
+  it("names another document's file, not the cited page's link, for its copy", async () => {
+    service.getSourceChunk.mockReturnValue(
+      json(200, {
+        ...CHUNK,
+        chunk: { ...CHUNK.chunk, metadata: { path: 'b.pdf', token_count: 12 } },
+        matched: 'key',
+        other_document: true,
+      }),
+    );
+    await render({ ...LABELLED, source: 'https://example.com/pricing' });
+    expect(alertWith('otherDocument')).toBeDefined();
+    // The text shown is the other document's: the cited page's address would
+    // lead somewhere else.
+    expect(facts()).not.toHaveProperty('link');
+    expect(facts().file).toBe('b.pdf');
+    expect(
+      container.querySelector('a[href="https://example.com/pricing"]'),
+    ).toBeNull();
+  });
+
+  it("says another document's passage only starts the same way", async () => {
+    service.getSourceChunk.mockReturnValue(
+      json(200, {
+        ...CHUNK,
+        matched: 'excerpt',
+        other_document: true,
+        indexed_at: '2026-12-02T08:00:00+00:00',
+        labels: { location: 'p. 7' },
+      }),
+    );
+    await render(LABELLED, '2026-11-30T09:00:00');
+    expect(alertWith('otherDocumentChanged')).toBeDefined();
+    expect(changedAlert()).toBeUndefined();
+    expect(facts()).not.toHaveProperty('location');
+    expect(facts()).not.toHaveProperty('indexed');
+  });
+
+  it('reads an answer looked up before the server sent these fields as found by its key', async () => {
+    service.getSourceChunk.mockReturnValue(json(200, CHUNK));
+    await render(LABELLED);
+    expect(changedAlert()).toBeUndefined();
+    expect(alertWith('recut')).toBeUndefined();
+    expect(alertWith('otherDocument')).toBeUndefined();
+    expect(facts().location).toBe('p. 14, § 7 Liability');
   });
 });

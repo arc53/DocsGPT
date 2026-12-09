@@ -10,8 +10,9 @@ An agent uses a resource when running it would reach that resource:
   (``creative`` or ``strict``), and NULL there too is ``default``.
 - A workflow agent through the agent nodes of its workflow's current graph
   version (``workflows.current_graph_version``): their ``tools``,
-  ``sources`` and ``folders`` lists. Workflow nodes carry their prompt inline,
-  so a workflow agent never uses a prompt, and its classic columns are ignored.
+  ``sources`` and ``folders`` lists and their saved prompt (``prompt_id``, a
+  prompt id or a preset name). A node without ``prompt_id`` runs its own
+  text and uses no prompt. A workflow agent's classic columns are ignored.
 
 A source folder (kind ``folder``) is used by the classic agents that read it
 live (``agents.knowledge_folder_ids``) and by workflow agent nodes naming it in
@@ -26,8 +27,9 @@ may open its editor (``can_edit``, the agent action ``view``) and its
 ``status`` (``draft`` or ``published``). For a resource
 the caller may delete (the owner, or an editor the owner let delete), the
 agents they can't open (a teammate's) are counted in ``others`` instead, so
-they know a delete would break them; for any other resource ``others`` is
-always 0, so nothing is revealed about agents outside the caller's reach.
+they know a delete would break them, and ``others_workflows`` says how many of
+those are workflows; for any other resource both are always 0, so nothing is
+revealed about agents outside the caller's reach.
 """
 
 from __future__ import annotations
@@ -51,7 +53,7 @@ logger = logging.getLogger(__name__)
 UsageKind = Literal["tool", "prompt", "source", "folder"]
 
 #: The ``used_by`` of a resource no agent uses. Compare against it; never mutate it.
-EMPTY_USAGE: dict = {"agents": [], "others": 0}
+EMPTY_USAGE: dict = {"agents": [], "others": 0, "others_workflows": 0}
 
 #: The prompt preset an agent with no ``prompt_id`` and no ``prompt_preset`` runs with.
 DEFAULT_PROMPT = "default"
@@ -125,7 +127,8 @@ _PRESETS_MATCH = (
 # engine reads them; a lone id is one ref (``_node_refs`` in the workflow routes).
 # The match is that function on a constant key, the expression the GIN indexes
 # ``workflow_nodes_tool_refs_gin_idx`` / ``workflow_nodes_source_refs_gin_idx`` hold.
-# ``folders`` has no such index: its match reads the agent nodes of current versions.
+# ``folders`` and ``prompt_id`` have no such index: their match reads the agent
+# nodes of current versions, as a lone ``prompt_id`` is one ref.
 _WORKFLOW_SQL = """
     SELECT a.id::text AS agent_id, a.name, a.user_id, a.agent_type, a.status, r.ref
     FROM workflow_nodes n
@@ -137,7 +140,11 @@ _WORKFLOW_SQL = """
 """
 _WORKFLOW_MATCH = "workflow_node_refs(n.config, '{key}') && CAST({{ids}} AS text[])"
 
-_WORKFLOW_KEY = {"tool": "tools", "source": "sources", "folder": "folders"}
+_WORKFLOW_KEY = {"tool": "tools", "source": "sources", "folder": "folders", "prompt": "prompt_id"}
+
+# A preset a workflow node names: like an agent's preset, it has no owner, so
+# only workflow agents the caller can open ever count.
+_WORKFLOW_PRESETS_MATCH = "workflow_node_refs(n.config, 'prompt_id') && CAST(:presets AS text[])"
 
 # The folders each source is filed in, with every folder above them in the
 # same tree (a filing sits in its own user's folder): a holder naming any of
@@ -186,9 +193,9 @@ def empty_usage() -> dict:
     """A fresh ``used_by`` for a resource no agent uses.
 
     Returns:
-        dict: ``{"agents": [], "others": 0}``.
+        dict: ``{"agents": [], "others": 0, "others_workflows": 0}``.
     """
-    return {"agents": [], "others": 0}
+    return {"agents": [], "others": 0, "others_workflows": 0}
 
 
 def is_in_use(usage: Optional[dict]) -> bool:
@@ -371,7 +378,16 @@ def _usage_rows(
         if not (full_ids or scoped_ids or presets):
             return []
         where = _match(_CLASSIC_PROMPTS_MATCH, full_ids, scoped_ids, _PRESETS_MATCH if presets else None)
-        return conn.execute(text(_CLASSIC_PROMPTS_SQL.format(match=where)), params).fetchall()
+        rows = list(conn.execute(text(_CLASSIC_PROMPTS_SQL.format(match=where)), params))
+        key = _WORKFLOW_KEY[kind]
+        workflow_match = _match(
+            _WORKFLOW_MATCH.format(key=key), full_ids, scoped_ids, _WORKFLOW_PRESETS_MATCH if presets else None,
+        )
+        rows.extend(conn.execute(
+            text(_WORKFLOW_SQL.format(key=key).format(match=workflow_match)),
+            {**params, "ids": full_ids + scoped_ids + presets},
+        ).fetchall())
+        return rows
     if not (full_ids or scoped_ids):
         return []
     classic_sql, classic_match = {
@@ -455,18 +471,18 @@ def _collect(
     resource_ids: Iterable[str],
     deletable_ids: Iterable[str],
     agent_allowlist: Optional[set[str]],
-) -> tuple[dict[str, str], dict[str, dict[str, tuple[str, str, bool, str]]], dict[str, set[str]]]:
+) -> tuple[dict[str, str], dict[str, dict[str, tuple[str, str, bool, str]]], dict[str, dict[str, str]]]:
     """Who uses each resource: the agents the caller can open, and the hidden ones of what they may delete.
 
     Returns:
         tuple: ``keys`` (each id given → its match key), ``listed`` (key →
         ``{agent_id: (name, agent_type, can_edit, status)}``) and ``hidden`` (key →
-        agent ids the caller can't open, for deletable keys only).
+        ``{agent_id: agent_type}`` of the agents the caller can't open, for deletable keys only).
     """
     keys = {str(rid): _key(rid) for rid in resource_ids}
     wanted = set(keys.values())
     listed: dict[str, dict[str, tuple[str, str, bool, str]]] = {k: {} for k in wanted}
-    hidden: dict[str, set[str]] = {k: set() for k in wanted}
+    hidden: dict[str, dict[str, str]] = {k: {} for k in wanted}
     deletable = {_key(rid) for rid in deletable_ids}
     uuid_ids = sorted(k for k in wanted if looks_like_uuid(k))
     presets = sorted(wanted & PROMPT_PRESETS) if kind == "prompt" else []
@@ -524,7 +540,7 @@ def _collect(
             if owner != user_id and _team_role(owner) is None:
                 shared_listed.add(agent_id)
         elif ref_key in deletable:
-            hidden[ref_key].add(agent_id)
+            hidden[ref_key][agent_id] = agent_type or "classic"
     if shared_listed:
         # A team agent opens in its editor when the caller's role there may ``view`` it.
         switches = settings_many(conn, "agent", shared_listed)
@@ -539,15 +555,17 @@ def _collect(
     return keys, listed, hidden
 
 
-def _usage(listed: dict[str, tuple[str, str, bool, str]], hidden: set[str]) -> dict:
-    """A ``used_by`` from the agents listed and the hidden agent ids, agents sorted by name."""
+def _usage(listed: dict[str, tuple[str, str, bool, str]], hidden: dict[str, str]) -> dict:
+    """A ``used_by`` from the agents listed and the hidden agents' kinds, agents sorted by name."""
     agents = sorted(listed.items(), key=lambda item: ((item[1][0] or "").casefold(), item[0]))
+    hidden_types = [agent_type for agent_id, agent_type in hidden.items() if agent_id not in listed]
     return {
         "agents": [
             {"id": agent_id, "name": name, "agent_type": agent_type, "can_edit": can_edit, "status": status}
             for agent_id, (name, agent_type, can_edit, status) in agents
         ],
-        "others": len(hidden - listed.keys()),
+        "others": len(hidden_types),
+        "others_workflows": hidden_types.count("workflow"),
     }
 
 
@@ -570,13 +588,13 @@ def used_by_many(
             name (``default``, ``creative``, ``strict``); the synthetic ids of
             default and builtin tools match like any other tool id.
         deletable_ids: Which of ``resource_ids`` the caller may delete; only
-            those get an ``others`` count.
+            those get an ``others`` count (and ``others_workflows``, how many of them are workflows).
         agent_allowlist: A token's agent allowlist (canonical ids), or None.
             Agents outside it are treated as ones the caller can't open.
 
     Returns:
         dict[str, dict]: ``{resource_id: {"agents": [{"id", "name", "agent_type", "can_edit", "status"}],
-        "others": n}}``
+        "others": n, "others_workflows": n}}``
         for every id given, agents sorted by name.
     """
     keys, listed, hidden = _collect(conn, user_id, kind, resource_ids, deletable_ids, agent_allowlist)

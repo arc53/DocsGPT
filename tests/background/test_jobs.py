@@ -142,6 +142,126 @@ class TestFinalize:
         assert entry["job_started_at"] and entry["job_finished_at"] >= entry["job_started_at"]
         assert entry["job_notices"] == []
 
+    def test_a_result_too_long_to_show_is_stored_whole_for_the_conversation(
+        self, bg_db, conversation, monkeypatch, tmp_path
+    ):
+        from types import SimpleNamespace
+
+        from docsgpt.agents import tool_result_refs
+        from docsgpt.background.results import final_view
+        from docsgpt.storage.local import LocalStorage
+
+        store = LocalStorage(base_dir=str(tmp_path))
+        monkeypatch.setattr(tool_result_refs, "_storage", lambda: store)
+        monkeypatch.setattr(jobs, "_deliver", lambda row: None)
+        conversation_id, message_id = conversation
+        row, _ = jobs.create_job(
+            _context(conversation_id, message_id), tool_name="mcp_tool", action_name="list_orders",
+            journal_key=f"{message_id}:c1", arguments={},
+        )
+        _seed_turn(bg_db, message_id, job_id_entry=row["id"])
+        orders = [{"id": i, "total": i * 2} for i in range(2000)]
+        value = {"content": [{"type": "text", "text": json.dumps(orders)}], "isError": False}
+
+        done = jobs.complete_from_tool(row["id"], tool=object(), action_name="list_orders", parameters={}, value=value)
+
+        ref = done["result"]["result_ref"]
+        assert "JSON array of 2,000 items" in done["result"]["ref_text"]
+        # The job keeps its bounded text for the card and the journal.
+        assert len(done["result"]["text"]) <= 64_000
+        assert _entry(bg_db, message_id)["result_ref"] == ref
+        reader = SimpleNamespace(user="u1", conversation_id=str(conversation_id))
+        assert tool_result_refs.load_result(ref, executor=reader).data == orders
+        other = SimpleNamespace(user="u2", conversation_id=str(conversation_id))
+        assert tool_result_refs.load_result(ref, executor=other) is None
+        view = final_view(done, max_chars=16_000, by_ref=True)
+        assert view["result_ref"] == ref and "query_tool_result" in view["result"]
+
+    def test_a_filled_secret_escaped_go_style_is_not_stored_decoded(self, bg_db, conversation, monkeypatch, tmp_path):
+        from types import SimpleNamespace
+
+        from docsgpt.agents import tool_result_refs
+        from docsgpt.storage.local import LocalStorage
+
+        monkeypatch.setattr(tool_result_refs, "_storage", lambda: LocalStorage(base_dir=str(tmp_path)))
+        monkeypatch.setattr(jobs, "_deliver", lambda row: None)
+        conversation_id, message_id = conversation
+        row, _ = jobs.create_job(
+            _context(conversation_id, message_id), tool_name="mcp_tool", action_name="list_orders",
+            journal_key=f"{message_id}:c1", arguments={},
+        )
+        _seed_turn(bg_db, message_id, job_id_entry=row["id"])
+        orders = [{"id": i, "total": i * 2} for i in range(2000)]
+        # Go's json.Marshal escapes &, < and >, so the call's raw-string redaction never saw the secret.
+        text = json.dumps({"t": "a&b<c>", "orders": orders}).replace("a&b<c>", "a\\u0026b\\u003cc\\u003e")
+        assert "a&b<c>" not in text
+        value = {"content": [{"type": "text", "text": text}], "isError": False}
+
+        done = jobs.complete_from_tool(
+            row["id"], tool=object(), action_name="list_orders", parameters={}, value=value,
+            secrets={"a&b<c>": "{{secret:K}}"},
+        )
+
+        reader = SimpleNamespace(user="u1", conversation_id=str(conversation_id))
+        stored = tool_result_refs.load_result(done["result"]["result_ref"], executor=reader).data
+        assert stored["t"] == "{{secret:K}}" and stored["orders"] == orders
+        # The job's own copies (its text, the card's entry) get the reference too, not the escaped form.
+        kept = json.dumps([done["result"], _entry(bg_db, message_id)], default=str)
+        assert "a&b<c>" not in kept and "a\\u0026b" not in kept and "a\\\\u0026b" not in kept
+
+    def test_the_guardrails_scan_a_stored_result_decoded(self, bg_db, conversation, monkeypatch, tmp_path):
+        from docsgpt.agents import tool_result_refs
+        from docsgpt.storage.local import LocalStorage
+
+        monkeypatch.setattr(tool_result_refs, "_storage", lambda: LocalStorage(base_dir=str(tmp_path)))
+        monkeypatch.setattr(jobs, "_deliver", lambda row: None)
+        scanned = []
+
+        def guard(job, *values):
+            scanned.append(values[0])
+            return values
+
+        monkeypatch.setattr("docsgpt.background.guard.guard_job_texts", guard)
+        conversation_id, message_id = conversation
+        row, _ = jobs.create_job(
+            _context(conversation_id, message_id), tool_name="mcp_tool", action_name="a", journal_key="k", arguments={}
+        )
+        rows = [{"id": i, "note": "blocked térm"} for i in range(2000)]
+        # The server escapes é, so the envelope's text only has it double-escaped.
+        value = {"content": [{"type": "text", "text": json.dumps(rows)}], "isError": False}
+        assert "térm" not in json.dumps(value, ensure_ascii=False)
+
+        done = jobs.complete_from_tool(row["id"], tool=object(), action_name="a", parameters={}, value=value)
+
+        assert "result_ref" in done["result"]
+        assert "blocked térm" in scanned[0] and '"content"' not in scanned[0]
+
+    def test_a_long_result_the_guardrails_change_is_not_stored(self, bg_db, conversation, monkeypatch, tmp_path):
+        from docsgpt.agents import tool_result_refs
+        from docsgpt.storage.local import LocalStorage
+
+        monkeypatch.setattr(tool_result_refs, "_storage", lambda: LocalStorage(base_dir=str(tmp_path)))
+        monkeypatch.setattr(jobs, "_deliver", lambda row: None)
+        scanned = []
+
+        def guard(job, *values):
+            scanned.append(values[0])
+            return ("[redacted]",) + values[1:]
+
+        monkeypatch.setattr("docsgpt.background.guard.guard_job_texts", guard)
+        conversation_id, message_id = conversation
+        row, _ = jobs.create_job(
+            _context(conversation_id, message_id), tool_name="t", action_name="a", journal_key="k", arguments={}
+        )
+        whole = json.dumps([{"id": i, "secret": "sk-x"} for i in range(2000)])
+
+        done = jobs.complete_from_tool(row["id"], tool=object(), action_name="a", parameters={}, value=whole)
+
+        assert scanned == [whole]
+        assert done["result"]["text"] == "[redacted]"
+        assert "result_ref" not in done["result"]
+        assert not (tmp_path / tool_result_refs.ROOT).exists()
+
     def test_the_entry_keeps_the_jobs_notices(self, bg_db, conversation):
         _conversation_id, message_id = conversation
         _seed_turn(bg_db, message_id, job_id_entry="job-x")

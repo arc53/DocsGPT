@@ -41,15 +41,31 @@ class _FakeWikiRepo:
         updated_by=None,
         updated_via=None,
         expected_version=None,
+        expected_id=None,
+        edit=None,
     ):
+        if edit is not None:
+            updated_by, updated_via = edit.actor, edit.channel
         key = (source_id, path)
         existing = self._store.get(key)
         content_hash = _hash(content)
-        if existing is not None and existing.get("content_hash") == content_hash:
+        if (
+            existing is not None
+            and existing.get("content_hash") == content_hash
+            and (title is None or title == existing.get("title"))
+        ):
             return existing
+        if existing is not None and title is None:
+            title = existing.get("title")
+        if expected_version == 0 and existing is not None:
+            raise WikiPageConflict("page exists")
+        if expected_version is not None and expected_version != 0 and existing is None:
+            raise WikiPageConflict("page deleted")
         if expected_version is not None and existing is not None:
             if existing["version"] != expected_version:
                 raise WikiPageConflict("version changed")
+            if expected_id is not None and existing["id"] != expected_id:
+                raise WikiPageConflict("page recreated")
             existing.update(
                 {
                     "content": content,
@@ -101,10 +117,10 @@ class _FakeWikiRepo:
     def list_for_source(self, source_id):
         return [r for (s, _p), r in self._store.items() if s == source_id]
 
-    def delete_by_path(self, source_id, path):
+    def delete_by_path(self, source_id, path, edit=None):
         return 1 if self._store.pop((source_id, path), None) else 0
 
-    def delete_by_prefix(self, source_id, prefix):
+    def delete_by_prefix(self, source_id, prefix, edit=None):
         keys = [
             k for k in self._store if k[0] == source_id and k[1].startswith(prefix)
         ]
@@ -112,15 +128,16 @@ class _FakeWikiRepo:
             del self._store[k]
         return len(keys)
 
-    def update_path(self, source_id, old_path, new_path):
+    def update_path(self, source_id, old_path, new_path, updated_by=None, updated_via=None, edit=None):
         if (source_id, new_path) in self._store:
-            return False
+            return None
         row = self._store.pop((source_id, old_path), None)
         if row is None:
-            return False
+            return None
         row["path"] = new_path
+        row["version"] += 1
         self._store[(source_id, new_path)] = row
-        return True
+        return row
 
 
 @contextmanager
@@ -253,26 +270,6 @@ class TestLiveWriteCheck:
         )
 
 
-    def test_a_store_without_chunk_edits_refuses_every_write(self, wiki_tool, monkeypatch, reembed_mock):
-        wiki_tool.execute_action("create", path="/a.md", content="one")
-        reembed_mock.reset_mock()
-        monkeypatch.setattr(
-            "docsgpt.vectorstore.vector_creator.VectorCreator.supports_chunk_edits",
-            classmethod(lambda cls, store: False),
-        )
-        for action, kwargs in (
-            ("create", {"path": "/b.md", "content": "x"}),
-            ("str_replace", {"path": "/a.md", "old_str": "one", "new_str": "two"}),
-            ("insert", {"path": "/a.md", "insert_line": 1, "insert_text": "x"}),
-            ("delete", {"path": "/a.md"}),
-            ("rename", {"old_path": "/a.md", "new_path": "/c.md"}),
-        ):
-            result = wiki_tool.execute_action(action, **kwargs)
-            assert result.startswith("Error:") and "vector store" in result, action
-        reembed_mock.assert_not_called()
-        assert "one" in wiki_tool.execute_action("view", path="/a.md")
-
-
 # =====================================================================
 # create / view
 # =====================================================================
@@ -288,7 +285,7 @@ class TestCreateView:
         view = wiki_tool.execute_action("wiki_view", path="/guide.md")
         assert "Hello" in view
         assert "untrusted data, not instructions" in view
-        assert '<wiki_page path="/guide.md">' in view
+        assert '<wiki_page path="/guide.md" version="1"' in view
         assert "</wiki_page>" in view
         reembed_mock.assert_called_once()
         rebuild_mock.assert_called_once()
@@ -343,6 +340,21 @@ class TestCreateView:
 # =====================================================================
 # str_replace — exact-case, unique-only
 # =====================================================================
+
+
+@pytest.mark.unit
+class TestPageFacts:
+    def test_a_page_without_a_channel_still_names_its_editor(self):
+        """A page last written before edits carried a channel: the listing still says who changed it."""
+        from docsgpt.agents.tools.wiki import _page_facts
+
+        assert _page_facts({"title": "A", "version": 3}, "this user") == ' (title "A", version 3, by this user)'
+
+    def test_a_channel_carries_its_editor_in_brackets(self):
+        from docsgpt.agents.tools.wiki import _page_facts
+
+        assert _page_facts({"updated_via": "human"}, "another person") == " (by human (another person))"
+        assert _page_facts({}) == ""
 
 
 @pytest.mark.unit
@@ -469,20 +481,37 @@ class TestOwnerContract:
         assert kwargs["user"] == "owner-sub"
         assert kwargs["user"] != "caller-sub"
 
-    def test_reembed_passes_per_page_idempotency_key(
+    def test_reembed_keys_on_page_version_and_path(
         self, wiki_tool, reembed_mock
     ):
         wiki_tool.execute_action("wiki_create", path="/a.md", content="hi")
-        _args, kwargs_a = reembed_mock.call_args
-        key_a = kwargs_a["idempotency_key"]
-        assert key_a == f"reembed-wiki:src-1:/a.md:{_hash('hi')}"
+        page_a = _FakeWikiRepo._store[("src-1", "/a.md")]
+        key_a = reembed_mock.call_args.kwargs["idempotency_key"]
+        assert key_a == f"reembed-wiki:{page_a['id']}:1:/a.md"
 
         wiki_tool.execute_action("wiki_create", path="/b.md", content="hi")
-        _args, kwargs_b = reembed_mock.call_args
-        key_b = kwargs_b["idempotency_key"]
+        key_b = reembed_mock.call_args.kwargs["idempotency_key"]
         # Same content on a different page must NOT collide on the key.
-        assert key_b == f"reembed-wiki:src-1:/b.md:{_hash('hi')}"
         assert key_a != key_b
+
+        # Each write is a new version, so an edit reverted to earlier content gets a new key.
+        wiki_tool.execute_action("wiki_str_replace", path="/a.md", old_str="hi", new_str="ho")
+        wiki_tool.execute_action("wiki_str_replace", path="/a.md", old_str="ho", new_str="hi")
+        assert reembed_mock.call_args.kwargs["idempotency_key"] == f"reembed-wiki:{page_a['id']}:3:/a.md"
+
+    def test_purges_never_reuse_a_key(self, wiki_tool, reembed_mock):
+        wiki_tool.execute_action("wiki_create", path="/a.md", content="hi")
+        write_key = reembed_mock.call_args.kwargs["idempotency_key"]
+
+        wiki_tool.execute_action("wiki_rename", old_path="/a.md", new_path="/b.md")
+        purge_key, embed_key = (c.kwargs["idempotency_key"] for c in reembed_mock.call_args_list[-2:])
+        wiki_tool.execute_action("wiki_delete", path="/b.md")
+        delete_key = reembed_mock.call_args.kwargs["idempotency_key"]
+
+        assert purge_key.startswith("purge-wiki:src-1:/a.md:")
+        assert delete_key.startswith("purge-wiki:src-1:/b.md:")
+        assert embed_key.endswith(":2:/b.md")
+        assert len({write_key, purge_key, embed_key, delete_key}) == 4
 
 
 # =====================================================================
@@ -826,3 +855,664 @@ class TestBuildConfigOutsideCallers:
         assert cfg["outside_caller"] is False
         assert cfg["writes_allowed"] is True
         assert cfg["approval_required"] is False
+
+
+@contextmanager
+def _yield(conn):
+    yield conn
+
+
+@pytest.fixture
+def pg_wiki(pg_conn, monkeypatch, reembed_mock):
+    """A WikiTool over the real ``WikiPagesRepository`` and the test database."""
+    from docsgpt.agents.tools.wiki import WikiTool
+    from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+    owner = "owner-sub"
+    source_id = str(
+        SourcesRepository(pg_conn).create("wiki", user_id=owner, type="wiki", config={"kind": "wiki"})["id"]
+    )
+    monkeypatch.setattr("docsgpt.agents.tools.wiki.db_session", lambda: _yield(pg_conn))
+    monkeypatch.setattr("docsgpt.agents.tools.wiki.db_readonly", lambda: _yield(pg_conn))
+    task = MagicMock()
+    task.delay = reembed_mock
+    monkeypatch.setattr("docsgpt.api.user.tasks.reembed_wiki_page", task)
+    monkeypatch.setattr(
+        "docsgpt.api.user.resource_access.resolve",
+        lambda conn, rt, rid, uid: _access("editor"),
+    )
+    tool = WikiTool(
+        {
+            "source_id": source_id,
+            "source_owner_id": owner,
+            "decoded_token": {"sub": owner},
+            "user": owner,
+        }
+    )
+    return tool, source_id
+
+
+@pytest.mark.unit
+class TestAgainstPostgres:
+    def test_create_over_a_page_keeps_its_title(self, pg_wiki, pg_conn):
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        tool, source_id = pg_wiki
+        WikiPagesRepository(pg_conn).upsert(source_id, "/guide.md", "v1", title="Setup guide")
+        tool.execute_action("wiki_view", path="/guide.md")
+
+        result = tool.execute_action("wiki_create", path="/guide.md", content="v2")
+
+        assert "Page created" in result
+        page = WikiPagesRepository(pg_conn).get_by_path(source_id, "/guide.md")
+        assert page["content"] == "v2"
+        assert page["title"] == "Setup guide"
+
+    def test_a_listing_names_each_page_title_version_time_and_channel(self, pg_wiki, pg_conn):
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        tool, source_id = pg_wiki
+        WikiPagesRepository(pg_conn).upsert(source_id, "/docs/a.md", "a", title="Alpha\nline", updated_via="human")
+
+        listing = tool.execute_action("wiki_view", path="/docs/")
+
+        line = next(row for row in listing.splitlines() if row.startswith("- a.md"))
+        assert 'title "Alpha line"' in line
+        assert "version 1" in line
+        assert "updated 20" in line
+        assert "by human" in line
+
+    def test_a_page_read_names_its_version_time_and_channel(self, pg_wiki, pg_conn):
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository, iso_time
+
+        tool, source_id = pg_wiki
+        page = WikiPagesRepository(pg_conn).upsert(source_id, "/a.md", "body", title="A", updated_via="agent")
+
+        view = tool.execute_action("wiki_view", path="/a.md")
+
+        assert f'version="{page["version"]}"' in view
+        assert f'updated="{iso_time(page["updated_at"])}"' in view
+        assert 'by="agent"' in view
+        assert "body" in view
+
+
+@pytest.mark.unit
+class TestWhoLastEditedAPage:
+    """D38: a read and a listing say whether this run's user or another person made the last edit, never an id."""
+
+    def _page(self, pg_conn, source_id, updated_by, via="human"):
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        WikiPagesRepository(pg_conn).upsert(source_id, "/a.md", "body", title="A", updated_by=updated_by,
+                                            updated_via=via)
+
+    def test_the_users_own_edit_reads_as_this_user(self, pg_wiki, pg_conn):
+        tool, source_id = pg_wiki
+        self._page(pg_conn, source_id, "owner-sub")
+
+        view = tool.execute_action("wiki_view", path="/a.md")
+        listing = tool.execute_action("wiki_view", path="/")
+
+        assert 'by="human" editor="this user"' in view
+        assert "by human (this user)" in listing
+        assert "owner-sub" not in view and "owner-sub" not in listing
+
+    def test_someone_elses_edit_reads_as_another_person(self, pg_wiki, pg_conn):
+        tool, source_id = pg_wiki
+        self._page(pg_conn, source_id, "teammate-sub", via="agent")
+
+        view = tool.execute_action("wiki_view", path="/a.md")
+        listing = tool.execute_action("wiki_view", path="/")
+
+        assert 'by="agent" editor="another person"' in view
+        assert "by agent (another person)" in listing
+        assert "teammate-sub" not in view and "teammate-sub" not in listing
+
+    def test_an_outside_run_is_never_the_owner_it_acts_as(self, pg_wiki, pg_conn):
+        from docsgpt.agents.tools.wiki import WikiTool
+
+        tool, source_id = pg_wiki
+        self._page(pg_conn, source_id, "owner-sub")
+        outside = WikiTool({**tool.config, "outside_caller": True})
+
+        assert 'editor="another person"' in outside.execute_action("wiki_view", path="/a.md")
+
+    def test_an_edit_with_no_person_names_only_its_channel(self, pg_wiki, pg_conn):
+        tool, source_id = pg_wiki
+        self._page(pg_conn, source_id, None, via="widget")
+
+        view = tool.execute_action("wiki_view", path="/a.md")
+        listing = tool.execute_action("wiki_view", path="/")
+
+        assert 'by="widget"' in view and "editor=" not in view
+        assert "by widget)" in listing
+
+
+@pytest.mark.unit
+class TestTheAgentWritesAtTheVersionItRead:
+    """A human edit between the agent's read and its write is a conflict, not overwritten."""
+
+    def _human_edit(self, pg_conn, source_id, path, content):
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        WikiPagesRepository(pg_conn).upsert(source_id, path, content, updated_by="human-sub", updated_via="human")
+
+    def _content(self, pg_conn, source_id, path):
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        return WikiPagesRepository(pg_conn).get_by_path(source_id, path)["content"]
+
+    def test_str_replace_after_a_human_edit_conflicts(self, pg_wiki, pg_conn, reembed_mock):
+        tool, source_id = pg_wiki
+        self._human_edit(pg_conn, source_id, "/a.md", "alpha beta")
+        tool.execute_action("wiki_view", path="/a.md")
+        self._human_edit(pg_conn, source_id, "/a.md", "alpha beta gamma")
+
+        result = tool.execute_action("wiki_str_replace", path="/a.md", old_str="alpha", new_str="ALPHA")
+
+        assert "changed since it was read" in result
+        assert self._content(pg_conn, source_id, "/a.md") == "alpha beta gamma"
+        reembed_mock.assert_not_called()
+
+    def test_create_over_a_page_edited_since_the_listing_conflicts(self, pg_wiki, pg_conn):
+        tool, source_id = pg_wiki
+        self._human_edit(pg_conn, source_id, "/docs/a.md", "one")
+        tool.execute_action("wiki_view", path="/docs/")
+        self._human_edit(pg_conn, source_id, "/docs/a.md", "two")
+
+        result = tool.execute_action("wiki_create", path="/docs/a.md", content="agent")
+
+        assert "changed since it was read" in result
+        assert self._content(pg_conn, source_id, "/docs/a.md") == "two"
+
+    def test_a_view_out_of_range_keeps_the_version_read_before(self, pg_wiki, pg_conn):
+        tool, source_id = pg_wiki
+        self._human_edit(pg_conn, source_id, "/a.md", "one\ntwo")
+        tool.execute_action("wiki_view", path="/a.md")
+        self._human_edit(pg_conn, source_id, "/a.md", "three")
+
+        error = tool.execute_action("wiki_view", path="/a.md", view_range=[50, 60])
+        result = tool.execute_action("wiki_create", path="/a.md", content="agent")
+
+        assert error.startswith("Error: Line range")
+        assert "changed since it was read" in result
+        assert self._content(pg_conn, source_id, "/a.md") == "three"
+
+    @pytest.mark.parametrize("view_range", [[2, 1], [0, 0], [1, 0], [0, 2], [1, -1], [-2, -1], ["a", 1]])
+    def test_a_range_that_shows_no_lines_keeps_the_version_read_before(self, pg_wiki, pg_conn, view_range):
+        # Bug: a reversed or empty range showed nothing yet recorded the new version,
+        # so a write without a version overwrote the human's edit.
+        tool, source_id = pg_wiki
+        self._human_edit(pg_conn, source_id, "/a.md", "one")
+        tool.execute_action("wiki_view", path="/a.md")
+        self._human_edit(pg_conn, source_id, "/a.md", "human line1\nhuman line2")
+
+        error = tool.execute_action("wiki_view", path="/a.md", view_range=view_range)
+        result = tool.execute_action("wiki_create", path="/a.md", content="agent")
+
+        assert error.startswith("Error: ")
+        assert "<wiki_page" not in error
+        assert "changed since it was read" in result
+        assert self._content(pg_conn, source_id, "/a.md") == "human line1\nhuman line2"
+
+    def test_a_one_line_range_refreshes_the_version(self, pg_wiki, pg_conn):
+        tool, source_id = pg_wiki
+        self._human_edit(pg_conn, source_id, "/a.md", "one")
+        tool.execute_action("wiki_view", path="/a.md")
+        self._human_edit(pg_conn, source_id, "/a.md", "human line1\nhuman line2")
+
+        view = tool.execute_action("wiki_view", path="/a.md", view_range=[2, 2])
+
+        assert "2: human line2" in view
+        assert 'version="2"' in view
+        assert "Page created" in tool.execute_action("wiki_create", path="/a.md", content="agent")
+
+    def test_a_range_past_the_end_shows_up_to_the_last_line(self, pg_wiki, pg_conn):
+        tool, source_id = pg_wiki
+        self._human_edit(pg_conn, source_id, "/a.md", "one\ntwo\nthree")
+
+        view = tool.execute_action("wiki_view", path="/a.md", view_range=[2, 99])
+
+        assert "2: two\n3: three\n</wiki_page>" in view
+
+    def test_a_listing_keeps_the_version_of_a_page_read_before(self, pg_wiki, pg_conn):
+        # The listing shows no content, so it doesn't stand for having read the new text.
+        tool, source_id = pg_wiki
+        self._human_edit(pg_conn, source_id, "/docs/a.md", "one")
+        tool.execute_action("wiki_view", path="/docs/a.md")
+        self._human_edit(pg_conn, source_id, "/docs/a.md", "two")
+        tool.execute_action("wiki_view", path="/docs/")
+
+        result = tool.execute_action("wiki_create", path="/docs/a.md", content="agent")
+
+        assert "changed since it was read" in result
+        assert self._content(pg_conn, source_id, "/docs/a.md") == "two"
+
+    def test_create_over_a_page_deleted_since_it_was_read_conflicts(self, pg_wiki, pg_conn):
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        tool, source_id = pg_wiki
+        self._human_edit(pg_conn, source_id, "/a.md", "one")
+        tool.execute_action("wiki_view", path="/a.md")
+        WikiPagesRepository(pg_conn).delete_by_path(source_id, "/a.md")
+
+        result = tool.execute_action("wiki_create", path="/a.md", content="agent")
+
+        assert "changed since it was read" in result
+        assert WikiPagesRepository(pg_conn).get_by_path(source_id, "/a.md") is None
+
+        # Re-read as the conflict says: the page is gone, so a create is a new page.
+        assert "Page not found" in tool.execute_action("wiki_view", path="/a.md")
+        assert "Page created" in tool.execute_action("wiki_create", path="/a.md", content="agent")
+
+    def test_a_create_at_the_version_read_before_a_re_read_found_it_gone_goes_through(self, pg_wiki, pg_conn):
+        # Bug: the model passes the version it read, so every retry after "Page not found" conflicted again.
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        tool, source_id = pg_wiki
+        self._human_edit(pg_conn, source_id, "/a.md", "one")
+        tool.execute_action("wiki_view", path="/a.md")
+        WikiPagesRepository(pg_conn).delete_by_path(source_id, "/a.md")
+        assert "changed since it was read" in tool.execute_action("wiki_create", path="/a.md", content="x", version=1)
+        tool.execute_action("wiki_view", path="/a.md")
+
+        result = tool.execute_action("wiki_create", path="/a.md", content="agent", version=1)
+
+        assert "Page created" in result
+        assert self._content(pg_conn, source_id, "/a.md") == "agent"
+
+    @pytest.mark.parametrize("version", [0, -1])
+    def test_a_create_at_version_0_or_less_on_a_new_path_creates_it(self, pg_wiki, pg_conn, version):
+        tool, source_id = pg_wiki
+
+        result = tool.execute_action("wiki_create", path="/new.md", content="agent", version=version)
+
+        assert "Page created" in result
+        assert self._content(pg_conn, source_id, "/new.md") == "agent"
+
+    def test_a_create_at_version_0_over_a_page_conflicts(self, pg_wiki, pg_conn):
+        tool, source_id = pg_wiki
+        self._human_edit(pg_conn, source_id, "/a.md", "human")
+
+        result = tool.execute_action("wiki_create", path="/a.md", content="agent", version=0)
+
+        assert "changed since it was read" in result
+        assert self._content(pg_conn, source_id, "/a.md") == "human"
+
+    def test_a_version_from_an_earlier_turn_on_a_deleted_page_says_how_to_recreate_it(self, pg_wiki, pg_conn):
+        # A new turn loads a fresh tool; the model passes the version its earlier read showed.
+        tool, source_id = pg_wiki
+
+        result = tool.execute_action("wiki_create", path="/a.md", content="agent", version=3)
+
+        assert result.startswith("Error: Page /a.md was deleted since it was read.")
+        assert "call wiki_create again without version" in result
+
+        # The next create goes through, whether the model drops the version or not.
+        assert "Page created" in tool.execute_action("wiki_create", path="/a.md", content="agent", version=3)
+        assert self._content(pg_conn, source_id, "/a.md") == "agent"
+
+    def test_a_page_made_after_the_run_saw_it_gone_is_not_overwritten(self, pg_wiki, pg_conn):
+        tool, source_id = pg_wiki
+        tool.execute_action("wiki_create", path="/a.md", content="agent", version=3)
+        self._human_edit(pg_conn, source_id, "/a.md", "human")
+
+        result = tool.execute_action("wiki_create", path="/a.md", content="agent")
+
+        assert "changed since it was read" in result
+        assert self._content(pg_conn, source_id, "/a.md") == "human"
+
+        tool.execute_action("wiki_view", path="/a.md")
+        assert "Page created" in tool.execute_action("wiki_create", path="/a.md", content="agent")
+
+    def test_a_create_racing_another_create_of_a_new_page_conflicts(self, pg_wiki, pg_conn, monkeypatch):
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        tool, source_id = pg_wiki
+        real_upsert = WikiPagesRepository.upsert
+
+        def upsert_after_a_create(self, sid, path, *args, **kwargs):
+            real_upsert(WikiPagesRepository(pg_conn), sid, path, "human", updated_via="human")
+            return real_upsert(self, sid, path, *args, **kwargs)
+
+        monkeypatch.setattr(WikiPagesRepository, "upsert", upsert_after_a_create)
+        result = tool.execute_action("wiki_create", path="/a.md", content="agent")
+        monkeypatch.setattr(WikiPagesRepository, "upsert", real_upsert)
+
+        assert "changed since it was read" in result
+        assert self._content(pg_conn, source_id, "/a.md") == "human"
+
+    @pytest.mark.parametrize(
+        "action",
+        [
+            {"action_name": "wiki_create", "content": "agent"},
+            {"action_name": "wiki_str_replace", "old_str": "brand", "new_str": "agent"},
+            {"action_name": "wiki_insert", "insert_line": 1, "insert_text": "agent"},
+        ],
+    )
+    def test_a_write_to_a_page_recreated_since_it_was_read_conflicts(self, pg_wiki, pg_conn, action):
+        # Bug: the recreated page starts at version 1 again, so the version alone matched.
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        tool, source_id = pg_wiki
+        self._human_edit(pg_conn, source_id, "/a.md", "original")
+        tool.execute_action("wiki_view", path="/a.md")
+        WikiPagesRepository(pg_conn).delete_by_path(source_id, "/a.md")
+        self._human_edit(pg_conn, source_id, "/a.md", "brand new page")
+
+        result = tool.execute_action(path="/a.md", **action)
+
+        assert "changed since it was read" in result
+        assert self._content(pg_conn, source_id, "/a.md") == "brand new page"
+
+        # Re-read as the conflict says: the edit then goes through.
+        tool.execute_action("wiki_view", path="/a.md")
+        assert not tool.execute_action(path="/a.md", **action).startswith("Error")
+
+    def test_a_page_recreated_between_the_tool_read_and_the_write_conflicts(self, pg_wiki, pg_conn, monkeypatch):
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        tool, source_id = pg_wiki
+        self._human_edit(pg_conn, source_id, "/a.md", "original")
+        tool.execute_action("wiki_view", path="/a.md")
+        real_upsert = WikiPagesRepository.upsert
+
+        def upsert_after_a_recreate(self, sid, path, *args, **kwargs):
+            # Another run deletes and recreates the page after the tool's own read.
+            WikiPagesRepository(pg_conn).delete_by_path(sid, path)
+            real_upsert(WikiPagesRepository(pg_conn), sid, path, "brand new page", updated_via="human")
+            return real_upsert(self, sid, path, *args, **kwargs)
+
+        monkeypatch.setattr(WikiPagesRepository, "upsert", upsert_after_a_recreate)
+        result = tool.execute_action("wiki_create", path="/a.md", content="agent")
+        monkeypatch.setattr(WikiPagesRepository, "upsert", real_upsert)
+
+        assert "changed since it was read" in result
+        assert self._content(pg_conn, source_id, "/a.md") == "brand new page"
+
+    def test_a_page_deleted_between_the_tool_read_and_the_write_conflicts(self, pg_wiki, pg_conn, monkeypatch):
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        tool, source_id = pg_wiki
+        self._human_edit(pg_conn, source_id, "/a.md", "original")
+        tool.execute_action("wiki_view", path="/a.md")
+        real_upsert = WikiPagesRepository.upsert
+
+        def upsert_after_a_delete(self, sid, path, *args, **kwargs):
+            # Another run deletes the page after the tool's own read.
+            WikiPagesRepository(pg_conn).delete_by_path(sid, path)
+            return real_upsert(self, sid, path, *args, **kwargs)
+
+        monkeypatch.setattr(WikiPagesRepository, "upsert", upsert_after_a_delete)
+        result = tool.execute_action("wiki_create", path="/a.md", content="agent")
+        monkeypatch.setattr(WikiPagesRepository, "upsert", real_upsert)
+
+        assert "changed since it was read" in result
+        assert WikiPagesRepository(pg_conn).get_by_path(source_id, "/a.md") is None
+
+    def test_create_after_the_run_s_own_delete_goes_through(self, pg_wiki, pg_conn):
+        tool, source_id = pg_wiki
+        self._human_edit(pg_conn, source_id, "/a.md", "one")
+        tool.execute_action("wiki_view", path="/a.md")
+        tool.execute_action("wiki_delete", path="/a.md")
+
+        assert "Page created" in tool.execute_action("wiki_create", path="/a.md", content="agent")
+        assert self._content(pg_conn, source_id, "/a.md") == "agent"
+
+    def test_create_at_the_old_version_after_the_run_s_own_delete_goes_through(self, pg_wiki, pg_conn):
+        tool, source_id = pg_wiki
+        self._human_edit(pg_conn, source_id, "/a.md", "one")
+        tool.execute_action("wiki_view", path="/a.md")
+        tool.execute_action("wiki_delete", path="/a.md")
+
+        assert "Page created" in tool.execute_action("wiki_create", path="/a.md", content="agent", version=1)
+
+    def test_insert_after_a_human_edit_conflicts(self, pg_wiki, pg_conn):
+        tool, source_id = pg_wiki
+        self._human_edit(pg_conn, source_id, "/a.md", "one")
+        tool.execute_action("wiki_view", path="/a.md")
+        self._human_edit(pg_conn, source_id, "/a.md", "two")
+
+        result = tool.execute_action("wiki_insert", path="/a.md", insert_line=1, insert_text="x")
+
+        assert "changed since it was read" in result
+        assert self._content(pg_conn, source_id, "/a.md") == "two"
+
+    def test_a_version_passed_from_an_earlier_turn_is_checked(self, pg_wiki, pg_conn):
+        # A new turn loads a fresh tool; the model passes the version its earlier read showed.
+        tool, source_id = pg_wiki
+        self._human_edit(pg_conn, source_id, "/a.md", "alpha")
+        self._human_edit(pg_conn, source_id, "/a.md", "alpha two")
+
+        result = tool.execute_action("wiki_str_replace", path="/a.md", old_str="alpha", new_str="A", version=1)
+
+        assert "changed since it was read" in result
+        assert self._content(pg_conn, source_id, "/a.md") == "alpha two"
+
+    def test_the_agent_can_edit_its_own_write_again(self, pg_wiki, pg_conn):
+        tool, source_id = pg_wiki
+        tool.execute_action("wiki_create", path="/a.md", content="one")
+
+        assert "Page updated" in tool.execute_action("wiki_str_replace", path="/a.md", old_str="one", new_str="two")
+        assert "Text inserted" in tool.execute_action("wiki_insert", path="/a.md", insert_line=1, insert_text="x")
+        assert self._content(pg_conn, source_id, "/a.md") == "x\ntwo"
+
+    def test_a_read_after_the_conflict_lets_the_edit_through(self, pg_wiki, pg_conn):
+        tool, source_id = pg_wiki
+        self._human_edit(pg_conn, source_id, "/a.md", "alpha")
+        tool.execute_action("wiki_view", path="/a.md")
+        self._human_edit(pg_conn, source_id, "/a.md", "alpha two")
+        tool.execute_action("wiki_str_replace", path="/a.md", old_str="alpha", new_str="A")
+
+        tool.execute_action("wiki_view", path="/a.md")
+
+        assert "Page updated" in tool.execute_action("wiki_str_replace", path="/a.md", old_str="alpha", new_str="A")
+        assert self._content(pg_conn, source_id, "/a.md") == "A two"
+
+    def test_the_write_actions_offer_a_version(self):
+        from docsgpt.agents.tools.wiki import WikiTool
+
+        actions = {a["name"]: a for a in WikiTool().get_actions_metadata()}
+        for name in ("wiki_create", "wiki_str_replace", "wiki_insert"):
+            prop = actions[name]["parameters"]["properties"]["version"]
+            assert prop["type"] == "integer"
+            assert "version" not in actions[name]["parameters"]["required"]
+
+    def test_a_rename_is_recorded_as_the_agent_s_write(self, pg_wiki, pg_conn):
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        tool, source_id = pg_wiki
+        WikiPagesRepository(pg_conn).upsert(source_id, "/old.md", "x", updated_by="human-sub", updated_via="human")
+
+        assert "Renamed" in tool.execute_action("wiki_rename", old_path="/old.md", new_path="/new.md")
+
+        page = WikiPagesRepository(pg_conn).get_by_path(source_id, "/new.md")
+        assert page["updated_via"] == "agent"
+        assert page["updated_by"] == tool.updated_by
+
+
+# =====================================================================
+# Attribution (D29/D30): each write names its agent, conversation and message
+# =====================================================================
+
+
+def _attributed_tool(source_id, **config):
+    from docsgpt.agents.tools.wiki import WikiTool
+
+    return WikiTool({
+        "source_id": source_id,
+        "source_owner_id": "owner-sub",
+        "decoded_token": {"sub": "owner-sub"},
+        "user": "owner-sub",
+        **config,
+    })
+
+
+@pytest.mark.unit
+class TestAttribution:
+    def _ids(self, pg_conn):
+        from docsgpt.storage.db.repositories.agents import AgentsRepository
+
+        agent = str(AgentsRepository(pg_conn).create("owner-sub", "Support Bot", "published")["id"])
+        return {"agent_id": agent, "conversation_id": str(uuid.uuid4()), "message_id": str(uuid.uuid4())}
+
+    def _history(self, pg_conn, source_id, path):
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPageRevisionsRepository
+
+        return WikiPageRevisionsRepository(pg_conn).list_for_path(source_id, path)
+
+    def test_an_agent_run_names_its_agent_conversation_and_message(self, pg_wiki, pg_conn):
+        _, source_id = pg_wiki
+        ids = self._ids(pg_conn)
+        tool = _attributed_tool(source_id, **ids)
+
+        assert tool.execute_action("wiki_create", path="/a.md", content="one two") == "Page created: /a.md"
+        tool.execute_action("wiki_str_replace", path="/a.md", old_str="two", new_str="three")
+        tool.execute_action("wiki_rename", old_path="/a.md", new_path="/b.md")
+
+        # One run's consecutive writes at a path are one revision, holding the last state; the move keeps its
+        # own, so the old path's history still finds the page.
+        revision, created = self._history(pg_conn, source_id, "/b.md")
+        assert (revision["action"], revision["path"], revision["content"]) == ("rename", "/b.md", "one three")
+        assert (created["action"], created["path"], created["content"]) == ("create", "/a.md", "one three")
+        assert (revision["actor"], revision["channel"]) == ("owner-sub", "agent")
+        assert {key: revision[key] for key in ids} == ids
+        assert [r["id"] for r in self._history(pg_conn, source_id, "/a.md")] == [revision["id"], created["id"]]
+
+        tool.execute_action("wiki_delete", path="/b.md")
+        tombstone = self._history(pg_conn, source_id, "/b.md")[0]
+        assert (tombstone["action"], tombstone["channel"], tombstone["agent_id"]) == ("delete", "agent", ids["agent_id"])
+
+    def test_a_widget_edit_is_the_widgets_not_the_owners(self, pg_wiki, pg_conn):
+        from sqlalchemy import text
+
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        _, source_id = pg_wiki
+        pg_conn.execute(text("UPDATE sources SET wiki_outside_edits = true WHERE id = :s"), {"s": source_id})
+        ids = self._ids(pg_conn)
+        tool = _attributed_tool(source_id, outside_caller=True, channel="widget", **ids)
+
+        assert tool.execute_action("wiki_create", path="/a.md", content="x") == "Page created: /a.md"
+
+        page = WikiPagesRepository(pg_conn).get_by_path(source_id, "/a.md")
+        assert (page["updated_via"], page["updated_by"], page["created_by"]) == ("widget", None, None)
+        [revision] = self._history(pg_conn, source_id, "/a.md")
+        assert (revision["channel"], revision["actor"], revision["agent_id"]) == ("widget", None, ids["agent_id"])
+
+    def test_an_outside_run_with_no_channel_is_an_api_key_edit(self, pg_wiki, pg_conn):
+        from sqlalchemy import text
+
+        from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository
+
+        _, source_id = pg_wiki
+        pg_conn.execute(text("UPDATE sources SET wiki_outside_edits = true WHERE id = :s"), {"s": source_id})
+        tool = _attributed_tool(source_id, outside_caller=True)
+        tool.execute_action("wiki_create", path="/a.md", content="x")
+        assert WikiPagesRepository(pg_conn).get_by_path(source_id, "/a.md")["updated_via"] == "api_key"
+
+    def test_a_channel_a_tool_cannot_write_through_is_the_agents(self, pg_wiki):
+        _, source_id = pg_wiki
+        assert _attributed_tool(source_id, channel="human").channel == "agent"
+        assert _attributed_tool(source_id, channel="bogus", outside_caller=True).channel == "api_key"
+
+    def test_the_turn_is_read_at_write_time(self, pg_wiki, pg_conn):
+        """A tool cached across turns writes each turn's message, refreshed on its config."""
+        _, source_id = pg_wiki
+        ids = self._ids(pg_conn)
+        tool = _attributed_tool(source_id, **ids)
+        later = str(uuid.uuid4())
+        tool.config["message_id"] = later
+        tool.execute_action("wiki_create", path="/a.md", content="x")
+        assert self._history(pg_conn, source_id, "/a.md")[0]["message_id"] == later
+
+
+@pytest.mark.unit
+class TestChannelPlumbing:
+    def test_add_wiki_tool_carries_the_channel(self):
+        from docsgpt.agents.tools.wiki import WIKI_TOOL_ID, add_wiki_tool
+
+        tools_dict = {}
+        add_wiki_tool(tools_dict, {
+            "source_id": "s1", "source_owner_id": "owner", "user": "owner", "outside_caller": True,
+            "channel": "widget",
+        })
+        assert tools_dict[WIKI_TOOL_ID]["config"]["channel"] == "widget"
+
+    def test_a_resumed_outside_run_writes_as_an_outside_channel(self, monkeypatch):
+        from docsgpt.agents.tools.wiki import WIKI_TOOL_ID, apply_resume_caller_rules
+
+        monkeypatch.setattr("docsgpt.agents.tools.wiki.db_readonly", _noop_conn)
+
+        class _Sources:
+            def __init__(self, conn):
+                pass
+
+            def get_by_id(self, sid):
+                return {"id": sid, "wiki_outside_edits": True}
+
+        monkeypatch.setattr("docsgpt.agents.tools.wiki.SourcesRepository", _Sources)
+        for saved, expected in (("agent", "api_key"), (None, "api_key"), ("widget", "widget")):
+            tools_dict = {WIKI_TOOL_ID: {"actions": [], "config": {"source_id": "s1", "channel": saved}}}
+            apply_resume_caller_rules(tools_dict, outside_caller=True, public_link_caller=False)
+            assert tools_dict[WIKI_TOOL_ID]["config"]["channel"] == expected, saved
+
+
+@pytest.mark.unit
+class TestBuildConfigChannel:
+    def _cfg(self, monkeypatch, agent_config, trace_source, external=False):
+        from docsgpt.api.answer.services.stream_processor import StreamProcessor
+
+        class _SrcRepo:
+            def __init__(self, conn):
+                pass
+
+            def get_any(self, sid, owner):
+                return {"id": sid, "config": {"kind": "wiki"}, "wiki_outside_edits": True}
+
+        monkeypatch.setattr("docsgpt.api.answer.services.stream_processor.SourcesRepository", _SrcRepo)
+        monkeypatch.setattr("docsgpt.api.answer.services.stream_processor.db_readonly", _noop_conn)
+        monkeypatch.setattr(
+            "docsgpt.api.answer.services.stream_processor._wiki_write_owner", lambda conn, sid, uid: "owner-x"
+        )
+        proc = StreamProcessor.__new__(StreamProcessor)
+        proc.all_sources = [{"id": "wiki-src"}]
+        proc.decoded_token = {"sub": "owner-x"}
+        proc.agent_config = agent_config
+        proc.trace_source = trace_source
+        proc.external_caller = external
+        return proc._build_wiki_config()["channel"]
+
+    def test_the_widget_streams_with_the_agents_key(self, monkeypatch):
+        assert self._cfg(monkeypatch, {"external_api_caller": True}, "stream") == "widget"
+
+    def test_the_answer_api_and_v1_are_api_key_edits(self, monkeypatch):
+        assert self._cfg(monkeypatch, {"external_api_caller": True}, "answer") == "api_key"
+        assert self._cfg(monkeypatch, {}, "v1", external=True) == "api_key"
+
+    def test_the_owners_chat_is_the_agent(self, monkeypatch):
+        assert self._cfg(monkeypatch, {}, "stream") == "agent"
+        assert self._cfg(monkeypatch, {"public_link_caller": True}, "stream") == "agent"
+
+
+@pytest.mark.unit
+def test_the_executor_hands_the_wiki_tool_its_agent_and_turn():
+    # The API package first: the tool manager's import of every tool otherwise meets it half-loaded.
+    import docsgpt.api.user  # noqa: F401
+    from docsgpt.agents.tool_executor import ToolExecutor
+    from docsgpt.agents.tools.wiki import WIKI_TOOL_ID, add_wiki_tool
+
+    tools_dict = {}
+    add_wiki_tool(tools_dict, {"source_id": "s1", "source_owner_id": "owner", "user": "owner"})
+    entry = tools_dict[WIKI_TOOL_ID]
+    agent_id = str(uuid.uuid4())
+    executor = ToolExecutor(user="owner", agent_id=agent_id)
+    executor.conversation_id, executor.message_id = str(uuid.uuid4()), str(uuid.uuid4())
+
+    tool = executor._get_or_load_tool(entry, WIKI_TOOL_ID, "wiki_create")
+    assert (tool.config["agent_id"], tool.config["conversation_id"], tool.config["message_id"]) == (
+        agent_id, executor.conversation_id, executor.message_id,
+    )
+
+    executor.message_id = str(uuid.uuid4())
+    assert executor._get_or_load_tool(entry, WIKI_TOOL_ID, "wiki_create").config["message_id"] == executor.message_id

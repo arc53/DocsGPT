@@ -2,7 +2,6 @@ import logging
 from abc import ABC, abstractmethod
 from typing import Any, Callable, ClassVar, Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
 
-import httpx
 import httpx2
 import openai
 
@@ -10,6 +9,7 @@ from docsgpt.cache import gen_cache, stream_cache
 
 from docsgpt.core.settings import settings
 from docsgpt.core.run_budget import check_round, is_budget_exhausted
+from docsgpt.core.transport_errors import RETRYABLE_TRANSPORT_ERRORS
 from docsgpt.llm.deadlines import (
     StreamLengthNoAnswerError,
     StreamNoAnswerError,
@@ -45,21 +45,7 @@ class StreamDeadlines(NamedTuple):
 # google-genai and the MCP client run on httpx2, while elevenlabs,
 # qdrant-client and daytona are still on httpx. Naming only one silently stops
 # matching for half the providers — the retry just never fires.
-_TRANSPORT_ERROR_NAMES = (
-    "RemoteProtocolError",
-    "ReadError",
-    "ReadTimeout",
-    "WriteError",
-    "WriteTimeout",
-    "ConnectError",
-    "ConnectTimeout",
-    "PoolTimeout",
-)
-_STREAM_RETRYABLE_TRANSPORT_ERRORS = tuple(
-    getattr(module, name)
-    for module in (httpx2, httpx)
-    for name in _TRANSPORT_ERROR_NAMES
-) + (openai.APIConnectionError,)
+_STREAM_RETRYABLE_TRANSPORT_ERRORS = RETRYABLE_TRANSPORT_ERRORS + (openai.APIConnectionError,)
 
 
 def _check_run_limits() -> None:
@@ -150,6 +136,11 @@ class BaseLLM(ABC):
     # Google, "output_format" for Anthropic); None = the provider has no
     # structured-output kwarg.
     structured_output_kwarg: ClassVar[Optional[str]] = None
+
+    # The output-token limit the provider sends on a call that names none;
+    # None = it sends none, so the model's own maximum applies (see
+    # ``output_token_limit``).
+    default_max_tokens: ClassVar[Optional[int]] = None
 
     # One-shot callers (graph extraction, titles, compression) reuse an
     # instance across unrelated calls: a stateless one never chains them on
@@ -826,6 +817,25 @@ class BaseLLM(ABC):
         if isinstance(requested, (int, float)) and not isinstance(requested, bool) and 0 < requested < cap:
             return requested
         return cap
+
+    def output_token_limit(self, wanted: int) -> Optional[int]:
+        """The ``max_tokens`` to send for an answer that may need ``wanted`` tokens, or None to send none.
+
+        Only a provider that applies a default limit (``default_max_tokens``)
+        gets one. Elsewhere no limit is sent today, and naming one can break the
+        call: reasoning and thinking models count their thinking against it, a
+        value over the model's limit is refused, and a local server refuses a
+        prompt plus limit over its context window.
+
+        Args:
+            wanted: The output tokens the caller wants room for.
+
+        Returns:
+            ``wanted`` lowered to the model's ``max_output_tokens``, or None.
+        """
+        if self.default_max_tokens is None:
+            return None
+        return int(self._capped_output_tokens(wanted))
 
     def _stream_deadlines(self) -> StreamDeadlines:
         """This model's first-token, inter-chunk and time-to-answer deadlines.

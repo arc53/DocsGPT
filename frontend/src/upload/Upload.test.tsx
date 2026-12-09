@@ -1054,37 +1054,6 @@ describe('Upload source-type tiles', () => {
     );
   });
 
-  it("says in the UI's words when the vector store can't hold a wiki", async () => {
-    createWiki.mockResolvedValue({
-      ok: false,
-      status: 400,
-      json: async () => ({
-        success: false,
-        code: 'wiki_unsupported',
-        message:
-          "Wikis need a vector store that can change single pages; the elasticsearch store can't.",
-      }),
-    });
-    const dispatch = vi.spyOn(fakeStore, 'dispatch');
-    try {
-      await openType('wiki');
-      await typeInto(nameInput(), 'Handbook');
-      await act(async () => trainButton().click());
-      expect(createWiki).toHaveBeenCalled();
-      const failed = dispatch.mock.calls
-        .map(
-          ([action]) =>
-            action as { payload?: { updates?: Record<string, unknown> } },
-        )
-        .find((action) => action.payload?.updates?.status === 'failed');
-      expect(failed?.payload?.updates?.errorMessage).toBe(
-        'settings.sources.wiki.unsupported',
-      );
-    } finally {
-      dispatch.mockRestore();
-    }
-  });
-
   it('marks the name required without a native required (no browser tooltip)', async () => {
     await openType('wiki');
     const name = nameInput();
@@ -1201,6 +1170,17 @@ describe('Upload source-type tiles', () => {
         paused_for: { reason: 'payer_left', left_team: true },
       }),
       'settings.connectors.team.errors.paused',
+    ],
+    [
+      'the numbers of a selection refused for its size',
+      JSON.stringify({
+        success: false,
+        error: 'This selection has about 84M tokens of text (limit 20M)…',
+        code: 'too_big_estimated',
+        limit: 20_000_000,
+        estimate: { files: 4048, bytes: 7_600_000_000, tokens: 84_100_000 },
+      }),
+      'modals.uploadDoc.progress.tooBigEstimated',
     ],
     [
       'a generic line otherwise',

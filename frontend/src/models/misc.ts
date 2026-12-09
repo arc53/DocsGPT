@@ -1,3 +1,8 @@
+import type { SourceOcr } from '../settings/ocrUsage';
+import type {
+  SourceIngestLimit,
+  SourceOcrSkipped,
+} from '../settings/sourceStatus';
 import type { SourceKindFilter } from '../settings/sourceKinds';
 import type { ResourceUsage } from '../settings/types';
 
@@ -68,7 +73,15 @@ export type SourceRetrievalConfig = {
 export type SourceGraphConfig = {
   extraction_model?: string | null; // null → instance default model
   max_chunks?: number | null; // null → GRAPHRAG_MAX_CHUNKS_FOR_EXTRACTION
-  gleanings?: number; // extra extraction passes per chunk, default 0
+};
+
+/**
+ * How a source's files are read. `ocr: 'off'` leaves scanned pages and
+ * images out (text layers only); `auto` reads them when the deployment has
+ * OCR on.
+ */
+export type SourceParsingConfig = {
+  ocr?: 'auto' | 'off';
 };
 
 export type SourceConfig = {
@@ -76,14 +89,31 @@ export type SourceConfig = {
   chunking?: SourceChunkingConfig;
   retrieval?: SourceRetrievalConfig;
   graph?: SourceGraphConfig;
+  parsing?: SourceParsingConfig;
 };
 
 export type Doc = {
   id?: string;
   name: string;
+  // The owner's note about what it holds (sources API); null when none.
+  description?: string | null;
+  // When its index was last built (ingest, sync or reingest); `date` is the
+  // same value under its old name, kept one release. Read `lastSyncedAt`.
   date: string;
+  last_synced_at?: string;
+  // When it was added, and when its settings or content last changed.
+  created_at?: string;
+  updated_at?: string;
+  // The embedding model its index was built with.
   model: string;
-  tokens?: string;
+  // Whether that is the current embedding model (sources API); false means
+  // its chunks can't be edited until a re-ingest.
+  model_current?: boolean;
+  // The index's size: tokens, chunks and UTF-8 bytes of chunk text (sources
+  // API); null until the next ingest, sync or reingest counts them.
+  tokens?: number | null;
+  chunk_count?: number | null;
+  byte_size?: number | null;
   type?: string;
   retriever?: string;
   syncFrequency?: string;
@@ -106,9 +136,20 @@ export type Doc = {
   website?: { hosts: string[]; pages: number } | null;
   // How many files the source's tree holds; null for a flat source.
   files?: number | null;
+  // No files: converting it to a wiki turns it into one in place rather
+  // than copying it, which its editors may do (sources API).
+  blank?: boolean;
   // Files a connector source's last sync couldn't read (download or parse);
   // left out of its index until a sync reads them (sources API).
   filesFailed?: number;
+  // What the source's remote OCR was billed: its last ingest or sync, and
+  // the current quota period (sources API); null when none was.
+  ocr?: SourceOcr | null;
+  // Partly indexed: the files that fit under its token limit (sources API);
+  // null when everything fits.
+  ingest_limit?: SourceIngestLimit | null;
+  // Files waiting for OCR that may not run (sources API); null when none.
+  ocr_skipped?: SourceOcrSkipped | null;
   // The caller's role and what it allows (sources API); gate UI with
   // `can(doc, action)` from utils/accessUtils.
   access?: 'owner' | 'editor' | 'viewer' | null;
@@ -128,13 +169,6 @@ export type Doc = {
   folder_id?: string | null;
   folder_path?: { id: string; name: string }[];
 };
-
-/**
- * A source as the app-wide knowledge list (`/api/sources`, `getDocs`) gives
- * it: the paginated listing's fields, `website` and `files` included, but
- * the folder flag named `is_nested` (see `asListedDoc`).
- */
-export type KnowledgeDoc = Doc & { is_nested?: boolean };
 
 export type GetDocsResponse = {
   docs: Doc[];

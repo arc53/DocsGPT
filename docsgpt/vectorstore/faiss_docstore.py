@@ -18,13 +18,18 @@ SHA-256 of the ``index.faiss`` it was saved with, so a reader can tell a
 sidecar that belongs to another save of the index.
 """
 
+import base64
+import datetime
+import decimal
 import io
 import json
 import pickle
 import sys
 import types
+import uuid
 from contextlib import contextmanager
-from typing import Any, Dict, Optional, Tuple
+from pathlib import PurePath
+from typing import Any, Dict, NamedTuple, Optional, Tuple
 
 # Module paths the legacy pickle references, mapped onto the stand-ins below.
 _LEGACY_DOCUMENT_PATHS = (
@@ -195,17 +200,26 @@ def dump_pickle_sidecar(
         return pickle.dumps((docstore, dict(index_to_docstore_id)), protocol=4)
 
 
-def load_json_sidecar_with_fingerprint(
-    data: bytes,
-) -> Tuple[Dict[str, Dict[str, Any]], Dict[int, str], Optional[str]]:
-    """Read an ``index.json`` sidecar and the fingerprint of the index it was written with.
+class JsonSidecar(NamedTuple):
+    """What an ``index.json`` holds."""
+
+    documents: Dict[str, Dict[str, Any]]
+    index_to_docstore_id: Dict[int, str]
+    # SHA-256 of the index.faiss it was saved with; None before sidecars recorded it.
+    index_sha256: Optional[str]
+    # Whether every vector of that index is unit length (its score is then
+    # cosine); None before sidecars recorded it.
+    unit_vectors: Optional[bool]
+
+
+def read_json_sidecar(data: bytes) -> JsonSidecar:
+    """Read an ``index.json`` sidecar.
 
     Args:
         data: The sidecar's bytes.
 
     Returns:
-        ``(documents, index_to_docstore_id, index_sha256)``; the last is
-        ``None`` for a sidecar written before sidecars recorded it.
+        Its documents, row mapping, index fingerprint and unit-vector flag.
     """
     payload = json.loads(data.decode("utf-8"))
     documents = {
@@ -220,15 +234,73 @@ def load_json_sidecar_with_fingerprint(
         for row, doc_id in (payload.get("index_to_docstore_id") or {}).items()
     }
     fingerprint = payload.get("index_sha256")
-    return documents, mapping, fingerprint if isinstance(fingerprint, str) else None
+    unit = payload.get("unit_vectors")
+    return JsonSidecar(
+        documents,
+        mapping,
+        fingerprint if isinstance(fingerprint, str) else None,
+        unit if isinstance(unit, bool) else None,
+    )
+
+
+def load_json_sidecar_with_fingerprint(
+    data: bytes,
+) -> Tuple[Dict[str, Dict[str, Any]], Dict[int, str], Optional[str]]:
+    """Read an ``index.json`` sidecar and the fingerprint of the index it was written with.
+
+    Args:
+        data: The sidecar's bytes.
+
+    Returns:
+        ``(documents, index_to_docstore_id, index_sha256)``; the last is
+        ``None`` for a sidecar written before sidecars recorded it.
+    """
+    return read_json_sidecar(data)[:3]
+
+
+def _json_value(value: Any) -> Any:
+    """A JSON-ready stand-in for a metadata value ``json`` can't write, so one such value never fails a save.
+
+    Dates and times become ISO 8601 strings, sets lists, and anything else
+    its ``str``. The pickle sidecar keeps the original values.
+
+    Args:
+        value: The value ``json.dumps`` refused.
+
+    Returns:
+        Its stand-in.
+    """
+    if isinstance(value, (datetime.datetime, datetime.date, datetime.time)):
+        return value.isoformat()
+    if isinstance(value, (set, frozenset)):
+        return sorted(value, key=repr)
+    if isinstance(value, (bytes, bytearray)):
+        try:
+            return bytes(value).decode("utf-8")
+        except UnicodeDecodeError:
+            return base64.b64encode(bytes(value)).decode("ascii")
+    if isinstance(value, (decimal.Decimal, uuid.UUID, PurePath)):
+        return str(value)
+    item = getattr(value, "item", None)
+    if callable(item):
+        # A numpy scalar.
+        try:
+            return item()
+        except Exception:  # noqa: BLE001 - not a scalar after all
+            pass
+    return str(value)
 
 
 def dump_json_sidecar(
     documents: Dict[str, Dict[str, Any]],
     index_to_docstore_id: Dict[int, str],
     index_sha256: Optional[str] = None,
+    unit_vectors: Optional[bool] = None,
 ) -> bytes:
     """Serialize to the pickle-free sidecar written going forward.
+
+    A metadata value JSON has no type for (a datetime, say) is written as its
+    stand-in (``_json_value``: ISO strings for dates) instead of failing the save.
 
     Args:
         documents: Chunk id to ``{"page_content", "metadata"}``.
@@ -236,12 +308,15 @@ def dump_json_sidecar(
         index_sha256: SHA-256 of the ``index.faiss`` bytes these rows belong
             to, so a reader can tell this sidecar from one paired with another
             save of the index.
+        unit_vectors: Whether every vector of that index is unit length;
+            left out when unknown.
 
     Returns:
         The sidecar's bytes.
     """
     payload = {
         **({"index_sha256": index_sha256} if index_sha256 else {}),
+        **({"unit_vectors": unit_vectors} if unit_vectors is not None else {}),
         "version": 1,
         "documents": {
             doc_id: {
@@ -254,4 +329,4 @@ def dump_json_sidecar(
             str(row): doc_id for row, doc_id in index_to_docstore_id.items()
         },
     }
-    return json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    return json.dumps(payload, ensure_ascii=False, default=_json_value).encode("utf-8")

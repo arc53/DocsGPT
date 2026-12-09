@@ -185,6 +185,17 @@ class TestParts:
             {"kind": "other", "tokens": 8, "cost": 0.0},
         ]
 
+    def test_parts_keep_the_eight_decimals_a_cost_is_recorded_at(self, client, db):
+        _limit(db, cost=0.00005)
+        _spend(db, 1, kind="chat", cost=0.00000007)
+        _spend(db, 1, kind="drafter", cost=0.00000008)
+        _spend(db, 1, kind="schedule", cost=0.00003)
+        body = _quota(client)
+        assert [(p["kind"], p["cost"]) for p in body["parts"]] == [
+            ("chat", 0.00000015), ("schedule", 0.00003), ("published", 0.0), ("other", 0.0),
+        ]
+        assert body["buckets"][0]["cost"]["used"] == 0.00003015
+
 
 class TestUnlimited:
     def test_gets_neither_and_costs_no_usage_query(self, client, db):

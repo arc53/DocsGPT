@@ -40,6 +40,7 @@ from docsgpt.api.user.resource_access import AccessDenied, require, resolve
 from docsgpt.api.user.utils import error_response
 from docsgpt.core.model_utils import model_is_usable, resolve_task_model_id
 from docsgpt.core.settings import settings
+from docsgpt.pricing import COST_DECIMALS
 from docsgpt.quotas.pause import PAYER_OUT_OF_ALLOWANCE, PayerChecks, outside_access_pause, schedule_pause
 from docsgpt.quotas.service import REQUEST_BUCKETS, BucketStatus, QuotaService
 from docsgpt.quotas.windows import window_bounds
@@ -155,7 +156,9 @@ def quota_parts(conn: Connection, user_id: str) -> list[dict]:
         part = totals[_PART_OF_KIND.get(kind or "", "other")]
         part[0] += tokens
         part[1] += cost
-    return [{"kind": part, "tokens": tokens, "cost": round(cost, 6)} for part, (tokens, cost) in totals.items()]
+    return [
+        {"kind": part, "tokens": tokens, "cost": round(cost, COST_DECIMALS)} for part, (tokens, cost) in totals.items()
+    ]
 
 
 _OUTSIDE_ACCESS_ON = (

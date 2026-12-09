@@ -102,6 +102,16 @@ class UnsafeUserUrlError(ValueError):
     """
 
 
+class UnresolvableHostError(UnsafeUserUrlError):
+    """Raised when a URL's hostname could not be resolved (a DNS failure).
+
+    Unlike the other rejections it says nothing about the address being
+    unsafe: the lookup failed, perhaps only for now. A caller that must tell
+    "unreachable" from "refused" (a sync deciding whether a site's pages are
+    gone) catches this one.
+    """
+
+
 class ResponseTooLargeError(Exception):
     """Raised by :func:`pinned_fetch_bytes` when a response body exceeds
     the caller's byte ceiling (declared via ``Content-Length`` or found
@@ -211,7 +221,7 @@ def _resolve(host: str) -> Iterable[ipaddress.IPv4Address | ipaddress.IPv6Addres
     try:
         results = socket.getaddrinfo(host, None)
     except socket.gaierror as exc:  # noqa: PERF203 — re-raise as our own type
-        raise UnsafeUserUrlError(f"could not resolve hostname {host!r}: {exc}") from exc
+        raise UnresolvableHostError(f"could not resolve hostname {host!r}: {exc}") from exc
     except UnicodeError as exc:
         # The resolver's IDNA codec refuses a name DNS can't carry (an empty
         # or over-long label): an invalid host, not a crash.

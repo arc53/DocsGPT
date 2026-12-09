@@ -12,10 +12,14 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 
-class TestMetadataFromFilename:
-    def test_returns_title_dict(self):
-        from docsgpt.worker import metadata_from_filename
-        assert metadata_from_filename("doc.txt") == {"title": "doc.txt"}
+class TestFilenameMetadata:
+    def test_names_the_file_and_leaves_the_title_to_the_parser(self):
+        from docsgpt.worker import filename_metadata
+        assert filename_metadata("doc.txt") == {"filename": "doc.txt"}
+
+    def test_no_reader_writes_the_file_name_as_its_title_any_more(self):
+        import docsgpt.worker as worker
+        assert not hasattr(worker, "metadata_from_filename")
 
 
 class TestNormalizeFileNameMap:

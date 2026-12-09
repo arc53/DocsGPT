@@ -97,6 +97,87 @@ describe('RetrievalOptions disclosure', () => {
     expect(container.querySelector('#retrieval-show-links')).not.toBeNull();
   });
 
+  it('offers the OCR switch only where the deployment has OCR on', () => {
+    const onChange = vi.fn();
+    const render = (sourceOcr?: 'paid' | 'free' | 'off') =>
+      act(() => {
+        root.render(
+          <RetrievalOptions
+            value={DEFAULT_RETRIEVAL_OPTIONS}
+            onChange={onChange}
+            alwaysOpen
+            sourceOcr={sourceOcr}
+          />,
+        );
+      });
+    const row = () => container.querySelector('#parsing-ocr');
+
+    // OCR off for the deployment (or unknown): nothing to switch.
+    render();
+    expect(row()).toBeNull();
+    render('off');
+    expect(row()).toBeNull();
+
+    // Billed OCR: the label says it uses the balance, and what it costs.
+    render('paid');
+    expect(row()?.getAttribute('aria-checked')).toBe('true');
+    expect(container.textContent).toContain(
+      'settings.sources.retrievalOptions.parsing.ocrPaid',
+    );
+    expect(container.textContent).toContain(
+      'settings.sources.retrievalOptions.parsing.ocrPaidHint',
+    );
+    act(() => (row() as HTMLButtonElement).click());
+    expect(onChange.mock.calls.at(-1)![0].parsing.ocr).toBe('off');
+
+    // Free OCR (a local engine): the same switch, with no word about a balance.
+    render('free');
+    expect(container.textContent).toContain(
+      'settings.sources.retrievalOptions.parsing.ocrFree',
+    );
+    expect(container.textContent).not.toContain('ocrPaid');
+  });
+
+  it('shows the OCR switch off for a source that has it off, and turns it back on', () => {
+    const onChange = vi.fn();
+    const value = {
+      ...DEFAULT_RETRIEVAL_OPTIONS,
+      parsing: { ocr: 'off' as const },
+    };
+    act(() => {
+      root.render(
+        <RetrievalOptions
+          value={value}
+          onChange={onChange}
+          alwaysOpen
+          sourceOcr="paid"
+        />,
+      );
+    });
+    const row = container.querySelector('#parsing-ocr') as HTMLButtonElement;
+    expect(row.getAttribute('aria-checked')).toBe('false');
+    act(() => row.click());
+    expect(onChange.mock.calls.at(-1)![0].parsing.ocr).toBe('auto');
+  });
+
+  it('leaves the OCR switch out where only retrieval is set', () => {
+    for (const props of [{ queryOnly: true }, { retrievalOnly: true }]) {
+      act(() => {
+        root.render(
+          <RetrievalOptions
+            value={DEFAULT_RETRIEVAL_OPTIONS}
+            onChange={vi.fn()}
+            alwaysOpen
+            sourceOcr="paid"
+            {...props}
+          />,
+        );
+      });
+      const row = container.querySelector('#parsing-ocr');
+      expect(row === null || row.closest('.hidden') !== null).toBe(true);
+    }
+  });
+
   it('caps the chunk-size input and explains the limit', () => {
     act(() => {
       root.render(
@@ -113,6 +194,131 @@ describe('RetrievalOptions disclosure', () => {
     ) as HTMLInputElement;
     expect(input.max).toBe('4096');
     expect(container.textContent).toContain('chunking.maxTokensHint');
+  });
+
+  it("follows the vector store's capabilities", () => {
+    const render = (storeCapabilities?: string[] | null) =>
+      act(() => {
+        root.render(
+          <RetrievalOptions
+            value={DEFAULT_RETRIEVAL_OPTIONS}
+            onChange={vi.fn()}
+            alwaysOpen
+            storeCapabilities={storeCapabilities}
+          />,
+        );
+      });
+    const threshold = () =>
+      container.querySelector('#retrieval-score-threshold');
+
+    const retriever = () => container.querySelector('#retrieval-retriever');
+
+    // A basic store: Classic is the only retriever and there is no threshold,
+    // so both rows are absent, with no line saying why.
+    render(['keyed_lookup']);
+    expect(threshold()).toBeNull();
+    expect(retriever()).toBeNull();
+    expect(container.textContent).not.toContain('pgvector');
+
+    render(['score_threshold', 'keyword_search', 'graphrag']);
+    expect(threshold()).not.toBeNull();
+    expect(retriever()).not.toBeNull();
+    expect(container.textContent).not.toContain('pgvector');
+
+    render(null);
+    expect(threshold()).not.toBeNull();
+    expect(retriever()).not.toBeNull();
+  });
+
+  it('keeps the retriever picker for a source already on another retriever', () => {
+    act(() => {
+      root.render(
+        <RetrievalOptions
+          value={{
+            ...DEFAULT_RETRIEVAL_OPTIONS,
+            retrieval: {
+              ...DEFAULT_RETRIEVAL_OPTIONS.retrieval,
+              retriever: 'hybrid',
+            },
+          }}
+          onChange={vi.fn()}
+          alwaysOpen
+          storeCapabilities={['keyed_lookup']}
+        />,
+      );
+    });
+    expect(container.querySelector('#retrieval-retriever')).not.toBeNull();
+  });
+
+  it('keeps a saved threshold the store may not apply visible and clearable', () => {
+    let value: RetrievalOptionsValue = {
+      ...DEFAULT_RETRIEVAL_OPTIONS,
+      retrieval: {
+        ...DEFAULT_RETRIEVAL_OPTIONS.retrieval,
+        score_threshold: 0.4,
+      },
+    };
+    const onChange = vi.fn((next: RetrievalOptionsValue) => {
+      value = next;
+    });
+    const render = () =>
+      act(() => {
+        root.render(
+          <RetrievalOptions
+            value={value}
+            onChange={onChange}
+            alwaysOpen
+            storeCapabilities={['keyed_lookup']}
+          />,
+        );
+      });
+    const threshold = () =>
+      container.querySelector(
+        '#retrieval-score-threshold',
+      ) as HTMLInputElement | null;
+
+    render();
+    expect(threshold()!.value).toBe('0.4');
+    expect(container.textContent).toContain(
+      'retrieval.similarityThresholdMaybeIgnored',
+    );
+
+    const input = threshold()!;
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!;
+    act(() => {
+      setter.call(input, '');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(value.retrieval.score_threshold).toBeNull();
+    render();
+    // Still there after clearing, so a slip can be typed back.
+    expect(threshold()).not.toBeNull();
+  });
+
+  it('shows the threshold for the graphrag retriever', () => {
+    act(() => {
+      root.render(
+        <RetrievalOptions
+          value={{
+            ...DEFAULT_RETRIEVAL_OPTIONS,
+            retrieval: {
+              ...DEFAULT_RETRIEVAL_OPTIONS.retrieval,
+              retriever: 'graphrag',
+            },
+          }}
+          onChange={vi.fn()}
+          alwaysOpen
+          graphRAGAvailable
+          storeCapabilities={['score_threshold', 'graphrag']}
+        />,
+      );
+    });
+    expect(
+      container.querySelector('#retrieval-score-threshold'),
+    ).not.toBeNull();
   });
 });
 

@@ -82,6 +82,8 @@ class TestIssues:
         assert doc.extra_info["title"] == "ENG-1310: Fix the loader"
         assert doc.extra_info["source"] == ISSUE["url"]
         assert doc.extra_info["file_path"] == "ENG/ENG-1310.md"
+        # Keyed by the issue's id, linked to it.
+        assert (doc.extra_info["doc_key"], doc.extra_info["url"]) == ("linear:issue:ENG-1310", ISSUE["url"])
         assert session.called("list_comments") == [{"issueId": "ENG-1310"}]
 
     def test_pages_through_a_teams_issues(self):
@@ -229,6 +231,9 @@ class TestDocuments:
         assert "We ship on Monday." in doc.text
         assert doc.extra_info["source"] == "https://linear.app/acme/document/launch-plan-d1"
         assert doc.extra_info["file_path"] == "Acme/Documents/Launch plan.md"
+        assert (doc.extra_info["doc_key"], doc.extra_info["url"]) == (
+            "linear:doc:d1", "https://linear.app/acme/document/launch-plan-d1",
+        )
         assert session.called("list_documents") == [{"projectId": "project-1", "limit": 100}]
 
     def test_a_listed_document_with_its_content_is_not_read_again(self):
@@ -252,6 +257,9 @@ class TestDocuments:
         assert [d.extra_info["file_path"] for d in docs] == [
             "Acme/Documents/Notes.md", "Acme/Documents/Notes (d2bbbbbb).md",
         ]
+        assert [d.extra_info["doc_key"] for d in docs] == ["linear:doc:d1aaaaaaaa", "linear:doc:d2bbbbbbbb"]
+        # A document without a link has no ``url``.
+        assert "url" not in docs[0].extra_info
 
     def test_documents_are_left_out_when_not_wanted(self):
         session = FakeLinear({"list_issues": lambda args: []})
@@ -343,5 +351,239 @@ class TestOneBadItemDoesNotStopTheSync:
             ]},
             "get_document": self._refuse,
         })
-        docs = _collect(session, projects=[{"id": "project-1", "name": "Acme"}], include_documents=True)
+        docs = _collect(
+            session,
+            projects=[{"id": "project-1", "name": "Acme"}],
+            include_documents=True,
+        )
         assert [d.text.splitlines()[0] for d in docs] == ["# Plan"]
+
+    def test_skipped_documents_do_not_count_toward_the_sync_limit(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Skipped documents must not consume the import limit."""
+        monkeypatch.setattr(linear, "MAX_DOCUMENTS", 2)
+
+        def list_documents(args: dict) -> dict:
+            assert args["projectId"] == "project-1"
+            assert args["limit"] == linear.PAGE_SIZE
+
+            cursor = args.get("cursor")
+
+            if cursor is None:
+                return {
+                    "documents": [
+                        {"id": "d1", "title": "Gone"},
+                        {
+                            "id": "d2",
+                            "title": "Plan",
+                            "content": "We ship on Monday.",
+                        },
+                    ],
+                    "nextCursor": "page-2",
+                }
+
+            if cursor == "page-2":
+                return {
+                    "documents": [
+                        {
+                            "id": "d3",
+                            "title": "Notes",
+                            "content": "Follow up on Friday.",
+                        },
+                        {
+                            "id": "d4",
+                            "title": "Extra",
+                            "content": "Beyond the limit.",
+                        },
+                    ],
+                    "nextCursor": "page-3",
+                }
+
+            pytest.fail(f"Unexpected page requested: {cursor}")
+
+        session = FakeLinear({
+            "list_issues": lambda args: {"issues": []},
+            "list_documents": list_documents,
+            "get_document": self._refuse,
+        })
+
+        docs = _collect(
+            session,
+            projects=["project-1", "project-2"],
+            include_documents=True,
+        )
+
+        assert [d.text.splitlines()[0] for d in docs] == [
+            "# Plan",
+            "# Notes",
+        ]
+        assert len(docs) == linear.MAX_DOCUMENTS
+
+        assert session.called("list_documents") == [
+            {
+                "projectId": "project-1",
+                "limit": linear.PAGE_SIZE,
+            },
+            {
+                "projectId": "project-1",
+                "limit": linear.PAGE_SIZE,
+                "cursor": "page-2",
+            },
+        ]
+
+    def test_document_limit_counts_imports_across_projects(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The accepted-document cap applies across selected projects."""
+        monkeypatch.setattr(linear, "MAX_DOCUMENTS", 2)
+
+        def list_documents(args: dict) -> dict:
+            assert args.get("cursor") is None
+            assert args["limit"] == linear.PAGE_SIZE
+
+            if args["projectId"] == "project-1":
+                return {
+                    "documents": [
+                        {"id": "d1", "title": "Unavailable"},
+                        {
+                            "id": "d2",
+                            "title": "Project One",
+                            "content": "First accepted document.",
+                        },
+                    ],
+                }
+
+            if args["projectId"] == "project-2":
+                return {
+                    "documents": [
+                        {
+                            "id": "d3",
+                            "title": "Project Two",
+                            "content": "Second accepted document.",
+                        },
+                    ],
+                    "nextCursor": "unused-next-page",
+                }
+
+            pytest.fail(
+                f"Unexpected project: {args['projectId']}"
+            )
+
+        session = FakeLinear({
+            "list_issues": lambda args: {"issues": []},
+            "list_documents": list_documents,
+            "get_document": self._refuse,
+        })
+
+        docs = _collect(
+            session,
+            projects=["project-1", "project-2", "project-3"],
+            include_documents=True,
+        )
+
+        assert [d.text.splitlines()[0] for d in docs] == [
+            "# Project One",
+            "# Project Two",
+        ]
+        assert len(docs) == linear.MAX_DOCUMENTS
+
+        assert session.called("list_documents") == [
+            {
+                "projectId": "project-1",
+                "limit": linear.PAGE_SIZE,
+            },
+            {
+                "projectId": "project-2",
+                "limit": linear.PAGE_SIZE,
+            },
+        ]
+
+    def test_document_limit_stops_after_first_accepted_document(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Stop at the cap without fetching more pages or projects."""
+        monkeypatch.setattr(linear, "MAX_DOCUMENTS", 1)
+
+        def list_documents(args: dict) -> dict:
+            assert args["projectId"] == "project-1"
+            assert args["limit"] == linear.PAGE_SIZE
+            assert args.get("cursor") is None
+
+            return {
+                "documents": [
+                    {
+                        "id": "d1",
+                        "title": "First",
+                        "content": "The first document.",
+                    },
+                    {
+                        "id": "d2",
+                        "title": "Second",
+                        "content": "Beyond the limit.",
+                    },
+                ],
+                "nextCursor": "page-2",
+            }
+
+        session = FakeLinear({
+            "list_issues": lambda args: {"issues": []},
+            "list_documents": list_documents,
+            "get_document": self._refuse,
+        })
+
+        docs = _collect(
+            session,
+            projects=["project-1", "project-2"],
+            include_documents=True,
+        )
+
+        assert [d.text.splitlines()[0] for d in docs] == [
+            "# First",
+        ]
+        assert len(docs) == 1
+
+        assert session.called("list_documents") == [
+            {
+                "projectId": "project-1",
+                "limit": linear.PAGE_SIZE,
+            },
+        ]
+
+
+@pytest.mark.unit
+class TestLinearFacts:
+    """D16: an issue's fields are structured facts on its document; a document keeps its author and project."""
+
+    def test_an_issues_fields_are_structured_and_its_times_full(self):
+        from docsgpt.parser.remote.linear_loader import issue_facts
+
+        facts = issue_facts({
+            **ISSUE, "dueDate": "2026-10-01", "creator": {"name": "Ada"},
+            "team": {"id": "t1", "name": "Engineering"}, "project": {"id": "p1", "name": "Acme"},
+        })
+        assert facts == {
+            "upstream_id": "ENG-1310",
+            "author": "Ada",
+            "origin_created_at": "2026-09-20T10:00:00+00:00",
+            "origin_modified_at": "2026-09-25T09:30:00+00:00",
+            "origin": {
+                "identifier": "ENG-1310", "state": "In Progress", "assignee": "Sam", "priority": "High",
+                "labels": ["bug", "ui"], "project": "Acme", "project_id": "p1", "team": "Engineering",
+                "team_id": "t1", "due_date": "2026-10-01",
+            },
+        }
+
+    def test_the_body_still_shows_the_fields(self):
+        doc = LinearLoader()._issue_document(ISSUE, [], {"include_comments": False})
+        assert "- State: In Progress" in doc.text and "- Labels: bug, ui" in doc.text
+        assert doc.extra_info["origin"]["state"] == "In Progress"
+
+    def test_a_document_keeps_its_author_created_time_and_project(self):
+        doc = LinearLoader._linear_document(
+            {"id": "d1", "title": "Plan", "content": "x", "createdAt": "2026-09-01T08:00:00Z",
+             "updatedAt": "2026-09-02T08:00:00Z", "creator": "Sam"},
+            {"id": "p1", "name": "Acme"},
+        )
+        assert (doc.extra_info["author"], doc.extra_info["origin_created_at"]) == ("Sam", "2026-09-01T08:00:00+00:00")
+        assert doc.extra_info["origin"] == {"project": "Acme", "project_id": "p1"}

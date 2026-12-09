@@ -1,5 +1,6 @@
 from urllib.parse import urlsplit
 
+from docsgpt.agents.tools.action_contracts import contract, obj, scalar
 from docsgpt.agents.tools.base import Tool
 from docsgpt.security.safe_url import UnsafeUserUrlError, pinned_request, reject_ambiguous_url
 
@@ -133,6 +134,20 @@ class NtfyTool(Tool):
             "status_code": response.status_code,
             "error": f"ntfy refused the message (HTTP {response.status_code}): {reason or 'no reason given'}",
         }
+
+    action_contracts = {
+        "ntfy_send_message": contract(
+            obj(
+                {
+                    "status_code": scalar(["integer", "null"], "HTTP status of the send, when it was attempted."),
+                    "message": scalar("string", "Only on success."),
+                    "status": scalar("string", "'error' when nothing was sent.", enum=["error"]),
+                    "error": scalar("string", "Why nothing was sent (no chat set, or the service refused)."),
+                }
+            ),
+            read_only=False,
+        ),
+    }
 
     def get_actions_metadata(self):
         """

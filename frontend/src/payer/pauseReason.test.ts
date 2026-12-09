@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { formatPayerDate, paidByText, pauseReasonText } from './pauseReason';
 import { isPausedFor, PAUSE_REASONS } from './types';
@@ -14,6 +14,15 @@ const t = ((key: string, options?: Record<string, unknown>) => {
 }) as never;
 
 const until = '2026-12-01T00:00:00+00:00';
+
+// A date in the current year prints without its year, and the dates here are
+// in 2026: every test runs in 2026, whatever year the suite runs in.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-11-15T12:00:00Z') });
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 describe('pauseReasonText', () => {
   it('says nothing when nothing is paused', () => {

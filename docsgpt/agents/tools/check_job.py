@@ -11,6 +11,7 @@ from __future__ import annotations
 import time
 from typing import Any, Dict, List, Optional
 
+from docsgpt.agents.tools.action_contracts import arr, contract, obj, scalar
 from docsgpt.agents.tools.base import Tool
 from docsgpt.background.results import final_view, model_status, tail_of
 from docsgpt.background.service import cancel_job, claim_for_poll, elapsed_seconds, model_summary
@@ -68,6 +69,35 @@ class CheckJobTool(Tool):
         self.user_id = user_id
         # Polls of each job this turn, with the progress seen last, to stop a polling loop.
         self._polls: Dict[str, Dict[str, Any]] = {}
+
+    action_contracts = {
+        CHECK_JOB: contract(
+            obj(
+                {
+                    "job_id": scalar("string"),
+                    "status": scalar("string", "The job's state, e.g. running or done; 'error' when the call failed."),
+                    "elapsed_s": scalar("number"),
+                    "cancel_requested": scalar("boolean"),
+                    "jobs": arr(
+                        obj(
+                            {
+                                "job_id": scalar("string"),
+                                "tool": scalar("string", "tool.action the job runs."),
+                                "status": scalar("string"),
+                                "elapsed_s": scalar("number"),
+                                "result_delivered": scalar("boolean"),
+                            }
+                        ),
+                        "This conversation's jobs, when no job_id was given.",
+                    ),
+                    "note": scalar("string"),
+                    "error": scalar("string"),
+                },
+                description="One job's state (its result once finished), the list of jobs, or an error.",
+            ),
+            read_only=False,
+        ),
+    }
 
     def get_actions_metadata(self) -> List[Dict[str, Any]]:
         return [
@@ -187,13 +217,26 @@ class CheckJobTool(Tool):
 
     def _finished(self, job: Dict[str, Any]) -> Dict[str, Any]:
         row, claimed = claim_for_poll(str(job["id"]))
-        view = final_view(row or job, max_chars=int(settings.AUTO_RESUME_MAX_RESULT_CHARS))
+        view = final_view(row or job, max_chars=int(settings.AUTO_RESUME_MAX_RESULT_CHARS), by_ref=self._reads_refs())
         if not claimed:
             state = (row or job).get("delivery_state")
             view["note"] = (view.get("note", "") + " " if view.get("note") else "") + (
                 f"This result was already delivered ({state}); don't report it again unless asked."
             )
         return view
+
+    def _reads_refs(self) -> bool:
+        """Whether this turn can get ``query_tool_result``, so a result stored whole is shown by its ref."""
+        from docsgpt.agents import tool_result_refs, tool_search
+        from docsgpt.llm.handlers.base import query_tool_available
+
+        executor = self.config.get("executor")
+        if executor is None or not tool_result_refs.enabled():
+            return False
+        if not getattr(executor, "conversation_id", None) or getattr(executor, "allowed_tool_ids", None) is not None:
+            return False
+        catalog = tool_search.catalog_of(executor)
+        return query_tool_available(catalog.tools_dict if catalog is not None else None, executor)
 
     def _running(self, job: Dict[str, Any]) -> Dict[str, Any]:
         job_id = str(job["id"])

@@ -15,11 +15,14 @@ function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
 
 /**
  * The yes/no dialog: a title, an optional line and body, Cancel and a
- * submit. A sync `handleSubmit` closes it at once; one that returns a
+ * submit, and an optional third choice (`footerStart`). A sync `handleSubmit` closes it at once; one that returns a
  * promise keeps it open with a pending submit until the promise settles,
- * then closes on success or shows `error` in a destructive Alert. Closing
- * the dialog drops a request still in flight: its late result never reaches
- * the dialog when it is opened again.
+ * then closes on success or shows `error` in a destructive Alert. While it
+ * is pending the dialog can't be left: Cancel and the third choice are off
+ * and Escape, a click outside and the close button do nothing, so what the
+ * caller does once the request ends never follows a choice to stay. When
+ * the caller closes it (`modalState`) mid-request, the request's late
+ * result never reaches the dialog when it is opened again.
  */
 export default function ConfirmationModal({
   message,
@@ -32,6 +35,7 @@ export default function ConfirmationModal({
   handleCancel,
   variant = 'default',
   error,
+  footerStart,
   children,
 }: {
   message: string;
@@ -50,6 +54,12 @@ export default function ConfirmationModal({
    * rejection for a message that says why (e.g. the server's).
    */
   error?: string | ((reason: unknown) => string);
+  /**
+   * A third choice pinned to the footer's left from sm up, last on phones
+   * (Leave without saving beside Cancel and Save and leave). A function of
+   * whether the submit is pending, so it can be off meanwhile as Cancel is.
+   */
+  footerStart?: ReactNode | ((pending: boolean) => ReactNode);
   /** A body under the title and description (choices, a list). */
   children?: ReactNode;
 }) {
@@ -102,6 +112,7 @@ export default function ConfirmationModal({
   };
 
   const handleCancelClick = () => {
+    if (pending) return;
     close();
     handleCancel?.();
   };
@@ -123,8 +134,10 @@ export default function ConfirmationModal({
       mobileVariant="dialog"
       open={modalState === 'ACTIVE'}
       onOpenChange={(open) => {
-        if (!open) close();
+        if (!open && !pending) close();
       }}
+      // No close button or outside click while the submit is pending.
+      isPerformingTask={pending}
       title={message}
       description={description}
       footer={
@@ -135,6 +148,12 @@ export default function ConfirmationModal({
           onSubmit={handleSubmitClick}
           pending={pending}
           destructive={variant === 'destructive'}
+          footerStart={
+            typeof footerStart === 'function'
+              ? footerStart(pending)
+              : footerStart
+          }
+          cancelProps={{ disabled: pending }}
         />
       }
     >

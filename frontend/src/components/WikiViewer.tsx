@@ -1,5 +1,12 @@
 import copy from 'copy-to-clipboard';
-import { BookOpen, Copy, FileText, Pencil } from 'lucide-react';
+import {
+  ArchiveRestore,
+  BookOpen,
+  Copy,
+  FileText,
+  History,
+  Pencil,
+} from 'lucide-react';
 import React, {
   useCallback,
   useEffect,
@@ -15,6 +22,7 @@ import { selectToken } from '../preferences/preferenceSlice';
 import { formatCount, formatRelative } from '../utils/dateTimeUtils';
 import { decodeJwtPayload } from '../utils/jwtUtils';
 import SourceMarkdown from './SourceMarkdown';
+import WikiHistoryPanel from './WikiHistoryPanel';
 import PathHeader from './tree/PathHeader';
 import ReaderPanel from './tree/ReaderPanel';
 import SourceEditSheet from './tree/SourceEditSheet';
@@ -28,8 +36,9 @@ import { Skeleton } from './ui/skeleton';
 import {
   WikiPageNode,
   buildWikiNavigator,
+  embedStatusKey,
   findWikiPage,
-  provenanceKey,
+  stampWho,
   saveWikiPage,
   wikiLinkTarget,
 } from './wikiViewerUtils';
@@ -48,8 +57,12 @@ interface WikiViewerProps {
 }
 
 type EditError = {
-  kind: 'conflict' | 'forbidden' | 'unsupported' | 'failed';
+  kind: 'conflict' | 'deleted' | 'forbidden' | 'tooLarge' | 'failed';
 } | null;
+
+/** How often, and how many times, a page being indexed is asked for its status. */
+const INDEX_POLL_MS = 3000;
+const INDEX_POLL_LIMIT = 40;
 
 /** Bars in the reader body while a page loads. */
 function ReaderBars() {
@@ -94,12 +107,27 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
   const [draft, setDraft] = useState<string>('');
   const [saving, setSaving] = useState(false);
   const [editError, setEditError] = useState<EditError>(null);
+  // The history panel: the open page's versions, or the wiki's deleted
+  // pages. The mode outlives a close, so the panel keeps its content as it
+  // slides out.
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyMode, setHistoryMode] = useState<'page' | 'deleted'>('page');
+  const openHistory = (mode: 'page' | 'deleted') => {
+    setHistoryMode(mode);
+    setHistoryOpen(true);
+  };
 
   // The loads read the token through a ref: a refresh (setToken during SSE
   // 401 recovery) is the same user, so it must not refetch, and above all not
   // reset the page and close an open editor with its draft.
   const tokenRef = useRef(token);
   tokenRef.current = token;
+  // A path whose page a refresh already read in place: opening it must not
+  // load it again behind a loading state.
+  const refreshedPath = useRef<string | null>(null);
+  // The open page as of now, for answers that land after another was opened.
+  const selectedPathRef = useRef(selectedPath);
+  selectedPathRef.current = selectedPath;
 
   useEffect(() => {
     let cancelled = false;
@@ -138,6 +166,10 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
   }, [docId, pagesAttempt]);
 
   useEffect(() => {
+    if (selectedPath && selectedPath === refreshedPath.current) {
+      refreshedPath.current = null;
+      return;
+    }
     setEditorOpen(false);
     setEditError(null);
     setContentFailed(false);
@@ -171,6 +203,59 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
       cancelled = true;
     };
   }, [docId, selectedPath, contentAttempt]);
+
+  // A saved page is indexed in the background: while it is pending, ask again
+  // now and then and take only its status, so the "indexing" stamp clears
+  // without touching the text shown or an open editor's draft.
+  const indexingVersion =
+    page?.embed_status === 'pending' ? page.version : undefined;
+  useEffect(() => {
+    if (!selectedPath || indexingVersion === undefined) return;
+    let cancelled = false;
+    let polls = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // The signal keeps a poll's GET to itself: the API client shares an
+    // identical GET still out only when it has none, and a reload after a
+    // restore or a refused write must not get the text from before it.
+    const controller = new AbortController();
+    const poll = () => {
+      timer = setTimeout(async () => {
+        polls += 1;
+        try {
+          const response = await userService.getWikiPage(
+            docId,
+            selectedPath,
+            tokenRef.current,
+            controller.signal,
+          );
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          const data = await response.json();
+          if (cancelled) return;
+          const fresh: WikiPageNode | null = data?.page ?? null;
+          // Changed again since: its status isn't this version's.
+          if (!fresh || fresh.version !== indexingVersion) return;
+          if (fresh.embed_status !== 'pending') {
+            setPage((current) =>
+              current?.version === indexingVersion
+                ? { ...current, embed_status: fresh.embed_status }
+                : current,
+            );
+            return;
+          }
+        } catch (error) {
+          if (cancelled) return;
+          console.error('Error refreshing wiki page status:', error);
+        }
+        if (!cancelled && polls < INDEX_POLL_LIMIT) poll();
+      }, INDEX_POLL_MS);
+    };
+    poll();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [docId, selectedPath, indexingVersion]);
 
   const homeLabel = t('settings.sources.wiki.home');
   const navigatorNodes = useMemo(
@@ -231,11 +316,19 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
           }
           setEditError({ kind: 'conflict' });
           break;
+        case 'deleted':
+          // Saving again creates the page anew: version 0 is create-only,
+          // so a page someone recreated meanwhile comes back as a conflict.
+          setPage((current) =>
+            current ? { ...current, version: 0 } : current,
+          );
+          setEditError({ kind: 'deleted' });
+          break;
         case 'forbidden':
           setEditError({ kind: 'forbidden' });
           break;
-        case 'unsupported':
-          setEditError({ kind: 'unsupported' });
+        case 'tooLarge':
+          setEditError({ kind: 'tooLarge' });
           break;
         default:
           setEditError({ kind: 'failed' });
@@ -248,20 +341,113 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
     }
   };
 
-  const provenanceLabel = (via?: string | null, by?: string | null): string =>
-    t(`settings.sources.wiki.stamp.${provenanceKey(via, by, currentUserSub)}`);
+  // A restore refused as stale: read the open page again in place (no
+  // loading state, so the history panel keeps the version it shows), so its
+  // diff and the next restore go against the latest text and version. A page
+  // renamed since is found by its id and opened at its new path; one gone
+  // since reads as deleted (version 0), which a restore brings back.
+  const refreshPage = async (): Promise<'changed' | 'deleted' | 'failed'> => {
+    const path = selectedPath;
+    if (!path) return 'failed';
+    const pageId = page?.id;
+    try {
+      let response = await userService.getWikiPage(
+        docId,
+        path,
+        tokenRef.current,
+      );
+      let moved: { list: WikiPageNode[]; path: string } | null = null;
+      if (response.status === 404 && pageId) {
+        const listed = await userService.getWikiPages(docId, tokenRef.current);
+        if (!listed.ok) throw new Error(`HTTP ${listed.status}`);
+        const list: WikiPageNode[] = (await listed.json())?.pages ?? [];
+        const renamed = list.find((p) => p.id === pageId);
+        if (renamed && renamed.path !== path) {
+          moved = { list, path: renamed.path };
+          response = await userService.getWikiPage(
+            docId,
+            renamed.path,
+            tokenRef.current,
+          );
+        }
+      }
+      // Another page was opened meanwhile: this answer is not about it.
+      if (selectedPathRef.current !== path) return 'failed';
+      if (response.status === 404) {
+        setPage((current) => (current ? { ...current, version: 0 } : current));
+        return 'deleted';
+      }
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = await response.json();
+      const fresh: WikiPageNode | null = data?.page ?? null;
+      if (!fresh || selectedPathRef.current !== path) return 'failed';
+      if (moved) {
+        setPages(moved.list);
+        refreshedPath.current = moved.path;
+        setSelectedPath(moved.path);
+      }
+      setPage(fresh);
+      setContent(fresh.content ?? '');
+      return 'changed';
+    } catch (error) {
+      console.error('Error reloading wiki page:', error);
+      return 'failed';
+    }
+  };
+
+  // A restore is a new write: reload the page (and, for a page that comes
+  // back, the list it comes back to), then open it where the restore put it.
+  // A page deleted under the reader can come back at an older path (a
+  // version from before a rename), so its path is the one the restore gave.
+  const handleRestored = (restored: WikiPageNode) => {
+    const recreated =
+      historyMode === 'deleted' ||
+      page?.version === 0 ||
+      (!!restored.path && restored.path !== selectedPath);
+    if (recreated) {
+      setSelectedPath(restored.path);
+      setPagesAttempt((n) => n + 1);
+      setContentAttempt((n) => n + 1);
+    } else {
+      setPages((list) =>
+        list.map((p) =>
+          p.path === restored.path
+            ? { ...p, ...restored, content: p.content }
+            : p,
+        ),
+      );
+      setContentAttempt((n) => n + 1);
+    }
+    dispatch(
+      showActionToast({
+        variant: 'success',
+        message: t('settings.sources.wiki.history.restoredToast'),
+      }),
+    );
+  };
 
   const stamp = (): string | null => {
     if (!page) return null;
-    const who = provenanceLabel(page.updated_via, page.updated_by);
+    const who = stampWho(page, currentUserSub, t);
     const when = formatRelative(page.updated_at);
-    const parts = [t('settings.sources.wiki.stamp.editedBy', { who })];
+    // A converted page's stamp says so on its own: no one edited it yet.
+    const parts = [
+      page.updated_via === 'conversion'
+        ? who
+        : t('settings.sources.wiki.stamp.editedBy', {
+            who,
+            interpolation: { escapeValue: false },
+          }),
+    ];
     if (when) parts.push(when);
-    if (page.version != null) {
+    // Version 0 is a deleted page the next save recreates.
+    if (page.version) {
       parts.push(
         t('settings.sources.wiki.stamp.version', { version: page.version }),
       );
     }
+    const indexed = embedStatusKey(page.embed_status);
+    if (indexed) parts.push(t(`settings.sources.wiki.stamp.${indexed}`));
     return parts.join(' · ');
   };
 
@@ -278,11 +464,13 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
 
   const renderEditError = () => {
     if (!editError) return null;
-    if (editError.kind === 'conflict') {
+    if (editError.kind === 'conflict' || editError.kind === 'deleted') {
       return (
         <Alert variant="warning">
           <AlertDescription>
-            {t('settings.sources.wiki.conflict')}
+            {editError.kind === 'deleted'
+              ? t('settings.sources.wiki.deleted')
+              : t('settings.sources.wiki.conflict')}
           </AlertDescription>
         </Alert>
       );
@@ -292,8 +480,8 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
         <AlertDescription>
           {editError.kind === 'forbidden'
             ? t('settings.sources.wiki.forbidden')
-            : editError.kind === 'unsupported'
-              ? t('settings.sources.wiki.unsupported')
+            : editError.kind === 'tooLarge'
+              ? t('settings.sources.wiki.tooLarge')
               : t('settings.sources.wiki.saveFailed')}
         </AlertDescription>
       </Alert>
@@ -333,6 +521,21 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
                 );
               },
             },
+            {
+              icon: History,
+              label: t('settings.sources.wiki.history.menu'),
+              onClick: () => openHistory('page'),
+            },
+            // The deleted pages are for editors: the API refuses them to a viewer.
+            ...(canEdit
+              ? [
+                  {
+                    icon: ArchiveRestore,
+                    label: t('settings.sources.wiki.history.deletedMenu'),
+                    onClick: () => openHistory('deleted'),
+                  },
+                ]
+              : []),
           ]}
         />
       </>
@@ -414,6 +617,20 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
           size="xs"
           illustration="none"
           title={t('settings.sources.wiki.empty')}
+          action={
+            canEdit ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                shape="pill"
+                onClick={() => openHistory('deleted')}
+              >
+                <ArchiveRestore />
+                {t('settings.sources.wiki.history.deletedMenu')}
+              </Button>
+            ) : undefined
+          }
         />
       );
     }
@@ -469,13 +686,26 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
         menu={headerMenu}
       />
       {renderBody()}
+      <WikiHistoryPanel
+        open={historyOpen}
+        onOpenChange={setHistoryOpen}
+        mode={historyMode}
+        docId={docId}
+        canEdit={canEdit}
+        readerId={currentUserSub ?? undefined}
+        page={page}
+        content={content}
+        homeLabel={homeLabel}
+        onRestored={handleRestored}
+        onStale={refreshPage}
+      />
       {canEdit && selectedPath ? (
         <SourceEditSheet
           open={editorOpen}
           onClose={closeEditor}
           title={t('settings.sources.wiki.editTitle')}
           description={
-            page?.version != null
+            page?.version
               ? `${selectedPath} · ${t('settings.sources.wiki.stamp.version', {
                   version: page.version,
                 })}`

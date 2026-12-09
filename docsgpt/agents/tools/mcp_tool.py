@@ -60,6 +60,7 @@ from pydantic import AnyHttpUrl, ValidationError
 from redis import Redis
 
 from docsgpt.agents import mcp_apps
+from docsgpt.agents.tools.action_contracts import RETURNS, mcp_returns, mcp_structured
 from docsgpt.agents.tools.base import Tool
 from docsgpt.llm.tool_images import image_ref
 from docsgpt.api.user.tasks import mcp_oauth_task
@@ -319,15 +320,47 @@ def _is_header_mismatch(error: BaseException) -> bool:
     return False
 
 
+def _field(obj: Any, *names: str) -> Any:
+    """The first of ``names`` set on an MCP SDK object, read without the SDK's deprecated camelCase aliases."""
+    fields = getattr(type(obj), "model_fields", None)
+    for name in names:
+        if isinstance(fields, dict) and name not in fields:
+            continue
+        value = getattr(obj, name, None)
+        if value is not None:
+            return value
+    return None
+
+
+def _tool_field(tool: Any, *names: str) -> Optional[Dict[str, Any]]:
+    """The first of ``names`` a listed MCP tool holds a schema in."""
+    for name in names:
+        value = _field(tool, name)
+        if isinstance(value, dict):
+            return value
+    return None
+
+
 def _annotation_hints(annotations: Any) -> Dict[str, bool]:
     """The boolean MCP tool annotation hints, from a model or a dict."""
     if annotations is None:
         return {}
     if hasattr(annotations, "model_dump"):
-        annotations = annotations.model_dump()
+        # By alias: MCP SDK v2 names the fields ``read_only_hint``; the protocol (and stored actions) camelCase.
+        annotations = annotations.model_dump(by_alias=True)
     if not isinstance(annotations, dict):
         return {}
-    return {k: annotations[k] for k in _ANNOTATION_HINTS if isinstance(annotations.get(k), bool)}
+    hints = {}
+    for key in _ANNOTATION_HINTS:
+        value = annotations.get(key, annotations.get(_snake(key)))
+        if isinstance(value, bool):
+            hints[key] = value
+    return hints
+
+
+def _snake(name: str) -> str:
+    """``readOnlyHint`` as ``read_only_hint``."""
+    return re.sub(r"(?<!^)(?=[A-Z])", "_", name).lower()
 
 
 class MCPTool(Tool):
@@ -407,6 +440,8 @@ class MCPTool(Tool):
         self._native_queue: List[Dict] = []
         # The last call's full result, for an MCP App view (``take_app_result``).
         self._app_result: Optional[Dict] = None
+        # The last call's structured content, for code callers (``take_structured_result``).
+        self._structured_result: Optional[Dict[str, Any]] = None
 
         if self.server_url and self.auth_type != "oauth":
             self._setup_client()
@@ -630,8 +665,13 @@ class MCPTool(Tool):
                     "name": tool.name,
                     "description": tool.description,
                 }
-                if hasattr(tool, "inputSchema"):
-                    tool_dict["inputSchema"] = tool.inputSchema
+                # MCP SDK v2 names them ``input_schema`` / ``output_schema``; earlier versions camelCase.
+                input_schema = _tool_field(tool, "input_schema", "inputSchema")
+                if input_schema is not None:
+                    tool_dict["inputSchema"] = input_schema
+                output_schema = _tool_field(tool, "output_schema", "outputSchema")
+                if output_schema is not None:
+                    tool_dict["outputSchema"] = output_schema
                 annotations = _annotation_hints(getattr(tool, "annotations", None))
                 if annotations:
                     tool_dict["annotations"] = annotations
@@ -789,6 +829,7 @@ class MCPTool(Tool):
         # Images a failed earlier call queued are not this call's.
         self._native_queue = []
         self._app_result = None
+        self._structured_result = None
         if not self.server_url:
             raise Exception("No MCP server configured")
         if not self._client:
@@ -893,9 +934,13 @@ class MCPTool(Tool):
         to the model as images rather than handed over as base64 text; other
         binary content is described, not inlined.
         """
+        self._structured_result = None
         if not hasattr(result, "content"):
             return result
         self._app_result = mcp_apps.app_result(result)
+        structured = _field(result, "structured_content", "structuredContent")
+        if isinstance(structured, dict) and _field(result, "is_error", "isError") in (None, False):
+            self._structured_result = {"value": mcp_structured(structured, _field(result, "meta", "_meta"))}
         content_list = []
         for item in result.content:
             kind = getattr(item, "type", None)
@@ -923,7 +968,7 @@ class MCPTool(Tool):
                 content_list.append({"type": "unknown", "content": str(item)})
         if not content_list:
             # Some servers (Airtable) answer only in structured content and leave ``content`` empty.
-            structured = getattr(result, "structured_content", None) or getattr(result, "structuredContent", None)
+            structured = _field(result, "structured_content", "structuredContent")
             if structured:
                 content_list.append({"type": "text", "text": json.dumps(structured, default=str)})
         # FastMCP's client result names it ``is_error``; the MCP type ``isError``.
@@ -945,6 +990,11 @@ class MCPTool(Tool):
         """Images the last call returned, emptied as they are taken."""
         parts, self._native_queue = self._native_queue, []
         return parts
+
+    def take_structured_result(self) -> Optional[Dict[str, Any]]:
+        """The last call's structured content as ``{"value": ...}`` (``result`` unwrapped), emptied as taken."""
+        result, self._structured_result = getattr(self, "_structured_result", None), None
+        return result
 
     def take_app_result(self) -> Optional[Dict]:
         """The last call's ``CallToolResult`` for an MCP App view, emptied as it is taken."""
@@ -1204,6 +1254,10 @@ class MCPTool(Tool):
             annotations = _annotation_hints(tool.get("annotations"))
             if annotations:
                 action["annotations"] = annotations
+            # What the structured content holds, for code that calls the tool; never sent to the model.
+            returns = mcp_returns(tool.get("outputSchema") or tool.get("output_schema"))
+            if returns:
+                action[RETURNS] = returns
             # The MCP App view this action renders, and who may call it (model, app).
             ui = tool.get("ui") or mcp_apps.tool_ui_metadata(tool.get("_meta") or tool.get("meta"))
             if ui:

@@ -180,6 +180,51 @@ class TestInstancePolicy:
         assert resp.status_code == 400
         assert QuotaPoliciesRepository(db).list_by_scope("instance") == []
 
+    @pytest.mark.parametrize(
+        "sent, stored",
+        [
+            ("0.00005", "0.00005000"),
+            ("5e-5", "0.00005000"),
+            ("0.00003", "0.00003000"),
+            ("0.00000001", "0.00000001"),
+            ("1e-8", "0.00000001"),
+            ("0.1", "0.10000000"),
+            ("1234567.12345678", "1234567.12345678"),
+            ("99999999", "99999999.00000000"),
+        ],
+    )
+    def test_cost_limit_round_trips_to_eight_decimals(self, client, db, sent, stored):
+        """The number an admin sends is the number stored and the number read back."""
+        with _admin():
+            put = client.put(
+                "/api/admin/quotas/instance", data=f'{{"cost_limit_usd": {sent}}}', content_type="application/json"
+            )
+            overview = client.get("/api/admin/quotas")
+        assert put.status_code == 200
+        assert _body(put)["policy"]["cost_limit_usd"] == float(sent)
+        assert _body(overview)["instance"][0]["cost_limit_usd"] == float(sent)
+        assert db.execute(text("SELECT cost_limit_usd::text FROM quota_policies")).scalar() == stored
+        audited = db.execute(text("SELECT metadata FROM auth_events WHERE event = 'quota_policy_set'")).scalar()
+        assert audited["cost_limit_usd"] == float(sent)
+
+    @pytest.mark.parametrize(
+        "sent, stored", [(0.1 + 0.2, "0.30000000"), (0.123456789, "0.12345679"), (2.000000004, "2.00000000")]
+    )
+    def test_cost_limit_past_eight_decimals_is_rounded(self, client, db, sent, stored):
+        with _admin():
+            put = client.put("/api/admin/quotas/instance", json={"cost_limit_usd": sent})
+        assert put.status_code == 200
+        assert _body(put)["policy"]["cost_limit_usd"] == float(stored)
+        assert db.execute(text("SELECT cost_limit_usd::text FROM quota_policies")).scalar() == stored
+
+    @pytest.mark.parametrize("sent", [0.000000001, 4.9e-9, 1e-300])
+    def test_cost_limit_too_small_to_store_is_refused_rather_than_stored_as_a_block(self, client, db, sent):
+        with _admin():
+            resp = client.put("/api/admin/quotas/instance", json={"cost_limit_usd": sent})
+        assert resp.status_code == 400
+        assert "0.00000001" in _body(resp)["message"]
+        assert QuotaPoliciesRepository(db).list_by_scope("instance") == []
+
     def test_unknown_bucket_on_delete(self, client, db):
         with _admin():
             resp = client.delete("/api/admin/quotas/instance?bucket=nope")

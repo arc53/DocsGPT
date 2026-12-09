@@ -1,5 +1,14 @@
 import { Braces, Plus } from 'lucide-react';
-import { useCallback, useId, useMemo, useRef, useState } from 'react';
+import {
+  type ComponentProps,
+  type ReactNode,
+  useCallback,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { Edge, Node } from 'reactflow';
 
@@ -12,13 +21,19 @@ import {
   CommandItem,
   CommandList,
 } from '@/components/ui/command';
-import { FormField } from '@/components/ui/form-field';
+import { FormField, useFormFieldControl } from '@/components/ui/form-field';
+import { cn, fieldFrame } from '@/lib/utils';
 import {
   Popover,
   PopoverAnchor,
   PopoverContent,
   PopoverTrigger,
 } from '@/components/ui/popover';
+
+import {
+  ASK_PERSON_RECORD_KEYS,
+  normalizeAskPersonConfig,
+} from '../askPersonConfig';
 
 export interface WorkflowVariable {
   label: string;
@@ -32,58 +47,80 @@ export interface WorkflowVariable {
   producesArtifact?: boolean;
 }
 
+/** The section of the variables every prompt gets (System variables). */
+const GLOBAL_CONTEXT_SECTION = 'Global context';
+
 const GLOBAL_CONTEXT_VARIABLES: WorkflowVariable[] = [
   {
     label: 'source.content',
     templatePath: 'source.content',
-    section: 'Global context',
+    section: GLOBAL_CONTEXT_SECTION,
   },
   {
     label: 'source.summaries',
     templatePath: 'source.summaries',
-    section: 'Global context',
+    section: GLOBAL_CONTEXT_SECTION,
   },
   {
     label: 'source.documents',
     templatePath: 'source.documents',
-    section: 'Global context',
+    section: GLOBAL_CONTEXT_SECTION,
   },
   {
     label: 'source.count',
     templatePath: 'source.count',
-    section: 'Global context',
+    section: GLOBAL_CONTEXT_SECTION,
   },
   {
     label: 'system.date',
     templatePath: 'system.date',
-    section: 'Global context',
+    section: GLOBAL_CONTEXT_SECTION,
   },
   {
     label: 'system.time',
     templatePath: 'system.time',
-    section: 'Global context',
+    section: GLOBAL_CONTEXT_SECTION,
   },
   {
     label: 'system.timestamp',
     templatePath: 'system.timestamp',
-    section: 'Global context',
+    section: GLOBAL_CONTEXT_SECTION,
   },
   {
     label: 'system.request_id',
     templatePath: 'system.request_id',
-    section: 'Global context',
+    section: GLOBAL_CONTEXT_SECTION,
   },
   {
     label: 'system.user_id',
     templatePath: 'system.user_id',
-    section: 'Global context',
+    section: GLOBAL_CONTEXT_SECTION,
   },
   {
     label: 'artifacts.artifact(id)',
     templatePath: 'artifacts.artifact(id)',
-    section: 'Global context',
+    section: GLOBAL_CONTEXT_SECTION,
   },
 ];
+
+const GLOBAL_CONTEXT_PATHS = new Set(
+  GLOBAL_CONTEXT_VARIABLES.map((variable) => variable.templatePath),
+);
+
+/**
+ * Whether a variable is one every prompt gets (System variables), told by
+ * its path: a step's outputs are named by the step's title, which can read
+ * as their section.
+ *
+ * Args:
+ *   variable: A variable from `extractUpstreamVariables`.
+ *
+ * Returns:
+ *   True for a built-in global variable.
+ */
+export function isGlobalContextVariable(variable: WorkflowVariable): boolean {
+  return GLOBAL_CONTEXT_PATHS.has(variable.templatePath);
+}
 
 function toAgentTemplatePath(variableName: string): string {
   const trimmed = variableName.trim();
@@ -210,6 +247,31 @@ export function extractUpstreamVariables(
       }
     }
 
+    if (node.type === 'ask_person') {
+      // The answer is a record: offer it whole, then its answer, comment,
+      // who answered and each field.
+      const config = normalizeAskPersonConfig(node.data?.config);
+      const outputVariable = config.output_variable.trim();
+      const saved = outputVariable || `node_${node.id}_output`;
+      pushNodeOutput(node, `node_${node.id}_output`, 'Ask a Person', false);
+      if (outputVariable)
+        pushNodeOutput(node, outputVariable, 'Ask a Person', false);
+      const parts = [
+        ...ASK_PERSON_RECORD_KEYS,
+        ...config.fields.map((field) => field.key).filter(Boolean),
+      ];
+      parts.forEach((part) => {
+        const templatePath = `${toAgentTemplatePath(saved)}.${part}`;
+        if (seen.has(templatePath)) return;
+        seen.add(templatePath);
+        variables.push({
+          label: templatePath,
+          templatePath,
+          section: node.data.title || node.data.label || 'Ask a Person',
+        });
+      });
+    }
+
     if (node.type === 'state') {
       const operations = node.data?.config?.operations;
       if (!Array.isArray(operations)) continue;
@@ -237,13 +299,32 @@ export function extractUpstreamVariables(
 // Built-in section names (and the unnamed-node fallbacks) shown translated;
 // a node's own title is a value and shows as written.
 const SECTION_LABEL_KEYS: Record<string, string> = {
-  'Global context': 'agents.workflow.variables.globalContext',
+  [GLOBAL_CONTEXT_SECTION]: 'agents.workflow.variables.globalContext',
   'Workflow input': 'agents.workflow.variables.workflowInput',
   Agent: 'agents.workflow.nodes.agent',
   Code: 'agents.workflow.nodes.code',
   Loop: 'agents.workflow.nodes.loop',
+  'Ask a Person': 'agents.workflow.nodes.askPerson',
   'Set State': 'agents.workflow.nodes.setState',
 };
+
+/**
+ * A variable section's heading: a built-in one translated, a node's own
+ * title as written.
+ *
+ * Args:
+ *   t: The translate function.
+ *   section: The variable's `section`.
+ *
+ * Returns:
+ *   The heading to show.
+ */
+export function variableSectionLabel(
+  t: (key: string) => string,
+  section: string,
+): string {
+  return SECTION_LABEL_KEYS[section] ? t(SECTION_LABEL_KEYS[section]) : section;
+}
 
 function groupBySection(
   vars: WorkflowVariable[],
@@ -255,6 +336,14 @@ function groupBySection(
     groups.set(v.section, list);
   }
   return groups;
+}
+
+/**
+ * The bare textarea, wired to the FormField around it (its hint's
+ * aria-describedby) like ui/Textarea; outside one its props pass as-is.
+ */
+function FieldTextarea(props: ComponentProps<'textarea'>) {
+  return <textarea {...useFormFieldControl(props)} />;
 }
 
 function HighlightedOverlay({ text }: { text: string }) {
@@ -315,11 +404,7 @@ function VariableListWithSearch({
         {Array.from(grouped.entries()).map(([section, vars]) => (
           <CommandGroup
             key={section}
-            heading={
-              SECTION_LABEL_KEYS[section]
-                ? t(SECTION_LABEL_KEYS[section])
-                : section
-            }
+            heading={variableSectionLabel(t, section)}
           >
             {vars.map((v) => (
               <CommandItem
@@ -354,6 +439,14 @@ interface PromptTextAreaProps {
   label?: string;
   /** Surface behind the field, for the floating label's notch. */
   labelSurface?: 'card' | 'background' | 'muted';
+  /** The field's name when it has no `label` (a picker above names it). */
+  ariaLabel?: string;
+  /** A muted line under the field (with a `label`). */
+  hint?: string;
+  /** Grow with the text from `rows` up, then scroll (max-h-96). */
+  grow?: boolean;
+  /** Beside Add context, at the row's end ("Save as prompt"). */
+  actions?: ReactNode;
 }
 
 export default function PromptTextArea({
@@ -366,6 +459,10 @@ export default function PromptTextArea({
   rows = 4,
   label,
   labelSurface = 'card',
+  ariaLabel,
+  hint,
+  grow = false,
+  actions,
 }: PromptTextAreaProps) {
   const { t } = useTranslation();
   const textareaId = useId();
@@ -376,6 +473,15 @@ export default function PromptTextArea({
   const [cursorInsertPos, setCursorInsertPos] = useState<number | null>(null);
   const [contextOpen, setContextOpen] = useState(false);
   const mentionCommandRef = useRef<HTMLDivElement>(null);
+
+  // Grow with the text: `rows` sets the floor, max-h-96 the ceiling.
+  useLayoutEffect(() => {
+    const textarea = textareaRef.current;
+    if (!grow || !textarea) return;
+    textarea.style.height = 'auto';
+    if (textarea.scrollHeight > 0)
+      textarea.style.height = `${textarea.scrollHeight}px`;
+  }, [grow, value]);
 
   const variables = useMemo(
     () => extractUpstreamVariables(nodes, edges, selectedNodeId),
@@ -463,11 +569,18 @@ export default function PromptTextArea({
   // so typing keeps filtering it.
   const field = (
     <PopoverAnchor asChild>
-      <div className="border-border focus-within:border-ring focus-within:ring-ring/50 relative rounded-xl border transition-shadow focus-within:ring-3">
+      {/* Textarea's frame (radius, border, fill and ring) drawn around both
+          layers, focus-within; the textarea inside draws none of its own. */}
+      <div
+        className={cn(
+          fieldFrame,
+          'focus-within:border-ring focus-within:ring-ring/50 relative rounded-md bg-transparent focus-within:ring-3',
+        )}
+      >
         <div
           ref={overlayRef}
           aria-hidden
-          className="pointer-events-none absolute inset-0 overflow-hidden rounded-xl border border-transparent px-3 py-2 text-sm wrap-break-word whitespace-pre-wrap"
+          className="pointer-events-none absolute inset-0 overflow-hidden rounded-md border border-transparent px-3 py-2 text-sm wrap-break-word whitespace-pre-wrap"
         >
           {value ? (
             <HighlightedOverlay text={value} />
@@ -486,7 +599,7 @@ export default function PromptTextArea({
           )}
         </div>
 
-        <textarea
+        <FieldTextarea
           id={textareaId}
           ref={textareaRef}
           value={value}
@@ -514,35 +627,46 @@ export default function PromptTextArea({
               overlayRef.current.scrollTop = textareaRef.current.scrollTop;
             }
           }}
-          className="focus-visible:ring-ring/50 focus-visible:border-ring caret-foreground relative w-full rounded-xl bg-transparent px-3 pt-2 pb-8 text-sm text-transparent outline-none focus-visible:ring-3"
+          // The same padding as the overlay, so both scroll as far and the
+          // drawn text stays on the caret's line at the end of a long message.
+          className={cn(
+            'caret-foreground relative w-full rounded-md bg-transparent px-3 py-2 text-sm text-transparent outline-none',
+            grow && 'max-h-96 resize-none',
+          )}
           rows={rows}
+          aria-label={label ? undefined : ariaLabel}
           placeholder={placeholder}
           spellCheck={false}
         />
-
-        <div className="absolute right-4 bottom-1.5 z-10">
-          <Popover open={contextOpen} onOpenChange={setContextOpen}>
-            <PopoverTrigger asChild>
-              <Button type="button" variant="link" size="xs">
-                <Plus className="size-3" />
-                {t('agents.workflow.variables.addContext')}
-              </Button>
-            </PopoverTrigger>
-            <PopoverContent
-              align="end"
-              side="top"
-              className="w-60 p-0"
-              onOpenAutoFocus={(e) => e.preventDefault()}
-            >
-              <VariableListWithSearch
-                variables={variables}
-                onSelect={insertVariableFromButton}
-              />
-            </PopoverContent>
-          </Popover>
-        </div>
       </div>
     </PopoverAnchor>
+  );
+
+  // A standalone link under the field: nothing sits inside it.
+  const addContext = (
+    <Popover open={contextOpen} onOpenChange={setContextOpen}>
+      <PopoverTrigger asChild>
+        <Button
+          type="button"
+          variant="link"
+          size="inline"
+          className="self-start"
+        >
+          <Plus className="size-4" />
+          {t('agents.workflow.variables.addContext')}
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="start"
+        className="w-60 p-0"
+        onOpenAutoFocus={(e) => e.preventDefault()}
+      >
+        <VariableListWithSearch
+          variables={variables}
+          onSelect={insertVariableFromButton}
+        />
+      </PopoverContent>
+    </Popover>
   );
 
   return (
@@ -552,13 +676,28 @@ export default function PromptTextArea({
         if (!open) setShowDropdown(false);
       }}
     >
-      {label ? (
-        <FormField label={label} id={textareaId} labelSurface={labelSurface}>
-          {field}
-        </FormField>
-      ) : (
-        field
-      )}
+      <div className="flex flex-col gap-1.5">
+        {label ? (
+          <FormField
+            label={label}
+            id={textareaId}
+            labelSurface={labelSurface}
+            hint={hint}
+          >
+            {field}
+          </FormField>
+        ) : (
+          field
+        )}
+        {actions ? (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {addContext}
+            {actions}
+          </div>
+        ) : (
+          addContext
+        )}
+      </div>
       <PopoverContent
         align="start"
         className="w-64 p-0"

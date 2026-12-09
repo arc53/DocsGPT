@@ -2,9 +2,11 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   buildWikiNavigator,
+  embedStatusKey,
   findWikiPage,
   provenanceKey,
   saveWikiPage,
+  stampWho,
   wikiLinkTarget,
   wikiPageLabel,
 } from './wikiViewerUtils';
@@ -30,6 +32,102 @@ describe('provenanceKey', () => {
   it('falls back to "unknown" for missing provenance', () => {
     expect(provenanceKey(null, null, null)).toBe('unknown');
     expect(provenanceKey('weird', 'someone', 'user-1')).toBe('unknown');
+  });
+
+  // Bug: the user's own agent's edits read "Edited by you".
+  it('names the channel before the user', () => {
+    expect(provenanceKey('agent', 'user-1', 'user-1')).toBe('agent');
+    expect(provenanceKey(null, 'user-1', 'user-1')).toBe('unknown');
+  });
+});
+
+describe('stampWho', () => {
+  // The values a key is given; how it is interpolated is not part of the label.
+  const t = (key: string, opts?: Record<string, unknown>) =>
+    opts
+      ? `${key}(${JSON.stringify(opts, (name, value) => (name === 'interpolation' ? undefined : value))})`
+      : key;
+  const page = (
+    via: string,
+    agent?: { id: string; name: string } | null,
+    by: string | null = 'owner',
+  ) => ({
+    path: '/a.md',
+    updated_via: via,
+    updated_by: by,
+    updated_agent: agent,
+  });
+  const bot = { id: 'a1', name: 'Support Bot' };
+
+  it('names the agent behind a widget or API-key edit, not the owner', () => {
+    expect(stampWho(page('widget', bot, null), 'owner', t)).toBe(
+      'settings.sources.wiki.stamp.widget({"name":"Support Bot"})',
+    );
+    expect(stampWho(page('api_key', bot, null), 'owner', t)).toBe(
+      'settings.sources.wiki.stamp.apiKey({"name":"Support Bot"})',
+    );
+  });
+
+  it('falls back to "agent" when the agent is gone', () => {
+    expect(stampWho(page('widget', null, null), 'owner', t)).toBe(
+      'settings.sources.wiki.stamp.widget({"name":"settings.sources.wiki.stamp.agent"})',
+    );
+  });
+
+  it('keeps a widget agent name with / and & as written', async () => {
+    const { createInstance } = await import('i18next');
+    const i18n = createInstance();
+    await i18n.init({
+      lng: 'en',
+      resources: {
+        en: {
+          translation: {
+            settings: {
+              sources: { wiki: { stamp: { widget: '{{name}} (widget)' } } },
+            },
+          },
+        },
+      },
+    });
+    const named = { id: 'a1', name: 'Support / Bot & Co' };
+    expect(
+      stampWho(page('widget', named, null), 'owner', i18n.t.bind(i18n)),
+    ).toBe('Support / Bot & Co (widget)');
+  });
+
+  it("names an agent's own edit by the agent", () => {
+    expect(stampWho(page('agent', bot), 'owner', t)).toBe('Support Bot');
+    expect(stampWho(page('agent', null), 'owner', t)).toBe(
+      'settings.sources.wiki.stamp.agent',
+    );
+  });
+
+  it('keeps "you" and "human" for people', () => {
+    expect(stampWho(page('human', null, 'owner'), 'owner', t)).toBe(
+      'settings.sources.wiki.stamp.you',
+    );
+    expect(stampWho(page('human', null, 'other'), 'owner', t)).toBe(
+      'settings.sources.wiki.stamp.human',
+    );
+  });
+
+  it('says a converted page came from a conversion', () => {
+    expect(provenanceKey('conversion', 'owner', 'owner')).toBe('conversion');
+    expect(stampWho(page('conversion'), 'owner', t)).toBe(
+      'settings.sources.wiki.stamp.conversion',
+    );
+  });
+});
+
+describe('embedStatusKey', () => {
+  it('says a pending page is indexing and a failed one is not indexed', () => {
+    expect(embedStatusKey('pending')).toBe('indexing');
+    expect(embedStatusKey('failed')).toBe('notIndexed');
+  });
+
+  it('says nothing for an embedded page or no status', () => {
+    expect(embedStatusKey('embedded')).toBeNull();
+    expect(embedStatusKey(undefined)).toBeNull();
   });
 });
 
@@ -89,6 +187,27 @@ describe('saveWikiPage', () => {
     });
   });
 
+  it('reports a page deleted since it was opened when the reload finds none', async () => {
+    const updateWikiPage = vi.fn().mockResolvedValue(jsonResponse(409, {}));
+    const getWikiPage = vi
+      .fn()
+      .mockResolvedValue(
+        jsonResponse(404, { success: false, message: 'Page not found' }),
+      );
+    const service = { updateWikiPage, getWikiPage };
+
+    const outcome = await saveWikiPage(
+      service,
+      'src-1',
+      '/a.md',
+      'my edit',
+      2,
+      'tok',
+    );
+
+    expect(outcome).toEqual({ status: 'deleted' });
+  });
+
   it('reports forbidden on 403 without reloading', async () => {
     const updateWikiPage = vi.fn().mockResolvedValue(jsonResponse(403, {}));
     const getWikiPage = vi.fn();
@@ -107,33 +226,27 @@ describe('saveWikiPage', () => {
     expect(outcome).toEqual({ status: 'forbidden' });
   });
 
-  it.each([400, 409])(
-    "reports a store that can't change wiki pages (%i) without reloading",
-    async (status) => {
-      const updateWikiPage = vi.fn().mockResolvedValue(
-        jsonResponse(status, {
-          success: false,
-          code: 'wiki_unsupported',
-          message:
-            "Wikis need a vector store that can change single pages; the elasticsearch store can't.",
-        }),
+  it('reports a page over the size cap on 413 without reloading', async () => {
+    const updateWikiPage = vi
+      .fn()
+      .mockResolvedValue(
+        jsonResponse(413, { success: false, message: 'Page too large' }),
       );
-      const getWikiPage = vi.fn();
-      const service = { updateWikiPage, getWikiPage };
+    const getWikiPage = vi.fn();
+    const service = { updateWikiPage, getWikiPage };
 
-      const outcome = await saveWikiPage(
-        service,
-        'src-1',
-        '/a.md',
-        'x',
-        1,
-        'tok',
-      );
+    const outcome = await saveWikiPage(
+      service,
+      'src-1',
+      '/a.md',
+      'x',
+      1,
+      'tok',
+    );
 
-      expect(getWikiPage).not.toHaveBeenCalled();
-      expect(outcome).toEqual({ status: 'unsupported' });
-    },
-  );
+    expect(getWikiPage).not.toHaveBeenCalled();
+    expect(outcome).toEqual({ status: 'tooLarge' });
+  });
 
   it('reports a generic error on other failures', async () => {
     const updateWikiPage = vi.fn().mockResolvedValue(jsonResponse(400, {}));

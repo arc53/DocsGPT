@@ -1,13 +1,27 @@
 import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
+/** Like i18next: an interpolated value is HTML-escaped unless the call turns escaping off. */
+const interpolated = (opts: Record<string, unknown>, name: string) => {
+  const value = String(opts[name]);
+  const escape = (opts.interpolation as { escapeValue?: boolean } | undefined)
+    ?.escapeValue;
+  return escape === false
+    ? value
+    : value.replace(/&/g, '&amp;').replace(/\//g, '&#x2F;');
+};
+
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string, opts?: Record<string, unknown>) =>
-      opts && key === 'settings.sources.wiki.byline'
-        ? `${opts.pages} pages · ${opts.tokens} tokens`
-        : key,
+    t: (key: string, opts?: Record<string, unknown>) => {
+      if (opts && key === 'settings.sources.wiki.byline')
+        return `${opts.pages} pages · ${opts.tokens} tokens`;
+      if (opts && key === 'settings.sources.wiki.stamp.editedBy')
+        return `Edited by ${interpolated(opts, 'who')}`;
+      return key;
+    },
   }),
+  Trans: ({ i18nKey }: { i18nKey: string }) => i18nKey,
 }));
 
 const auth = vi.hoisted(() => ({ token: null as string | null }));
@@ -42,6 +56,10 @@ vi.mock('../api/services/userService', () => ({
     getWikiPages: vi.fn(),
     getWikiPage: vi.fn(),
     updateWikiPage: vi.fn(),
+    getWikiRevisions: vi.fn(),
+    getWikiRevision: vi.fn(),
+    restoreWikiRevision: vi.fn(),
+    getDeletedWikiPages: vi.fn(),
   },
 }));
 
@@ -57,6 +75,10 @@ const service = userService as unknown as {
   getWikiPages: ReturnType<typeof vi.fn>;
   getWikiPage: ReturnType<typeof vi.fn>;
   updateWikiPage: ReturnType<typeof vi.fn>;
+  getWikiRevisions: ReturnType<typeof vi.fn>;
+  getWikiRevision: ReturnType<typeof vi.fn>;
+  restoreWikiRevision: ReturnType<typeof vi.fn>;
+  getDeletedWikiPages: ReturnType<typeof vi.fn>;
 };
 
 describe('WikiViewer', () => {
@@ -68,6 +90,10 @@ describe('WikiViewer', () => {
     service.getWikiPages.mockReset();
     service.getWikiPage.mockReset();
     service.updateWikiPage.mockReset();
+    service.getWikiRevisions.mockReset();
+    service.getWikiRevision.mockReset();
+    service.restoreWikiRevision.mockReset();
+    service.getDeletedWikiPages.mockReset();
     service.getWikiPages.mockResolvedValue(ok({ pages: PAGES }));
     service.getWikiPage.mockImplementation(async (_id: string, path: string) =>
       ok({ page: { path, content: '# Hello\n\nBody text', version: 1 } }),
@@ -278,6 +304,490 @@ describe('WikiViewer', () => {
     expect(menu()).not.toBeNull();
   });
 
+  const openReaderMenuItem = async (label: string) => {
+    const trigger = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="settings.sources.menuAlt"]',
+    )!;
+    await act(async () => {
+      trigger.dispatchEvent(
+        new PointerEvent('pointerdown', { bubbles: true, button: 0 }),
+      );
+      trigger.click();
+    });
+    const item = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).find((el) => el.textContent === label);
+    expect(item).toBeTruthy();
+    await act(async () => item!.click());
+  };
+
+  // M09: history sits in the reader's ⋯ for viewers too; a restore reloads the page.
+  it('opens the page history from the reader ⋯ and reloads the page after a restore', async () => {
+    service.getWikiPage.mockImplementation(async (_id: string, path: string) =>
+      ok({ page: { id: 'p1', path, content: 'now', version: 2 } }),
+    );
+    service.getWikiRevisions.mockResolvedValue(
+      ok({
+        revisions: [
+          {
+            id: 'r2',
+            page_id: 'p1',
+            path: 'index.md',
+            version: 2,
+            action: 'edit',
+          },
+          {
+            id: 'r1',
+            page_id: 'p1',
+            path: 'index.md',
+            version: 1,
+            action: 'create',
+          },
+        ],
+      }),
+    );
+    service.getWikiRevision.mockResolvedValue(
+      ok({ revision: { id: 'r1', content: 'before' } }),
+    );
+    service.restoreWikiRevision.mockResolvedValue(
+      ok({ page: { id: 'p1', path: 'index.md', version: 3 } }),
+    );
+    await render(true, 'index.md');
+    await openReaderMenuItem('settings.sources.wiki.history.menu');
+    expect(service.getWikiRevisions).toHaveBeenCalledWith(
+      'doc',
+      { pageId: 'p1' },
+      null,
+    );
+    const rows = document.body.querySelectorAll<HTMLButtonElement>(
+      '[data-slot="list-row"] button',
+    );
+    expect(rows).toHaveLength(2);
+    const loads = service.getWikiPage.mock.calls.length;
+    await act(async () => rows[1].click());
+    await act(async () =>
+      buttonByText('settings.sources.wiki.history.restore')!.click(),
+    );
+    await act(async () =>
+      buttonByText('settings.sources.wiki.history.confirmSubmit')!.click(),
+    );
+    expect(service.restoreWikiRevision).toHaveBeenCalledWith(
+      'doc',
+      'r1',
+      { expected_version: 2 },
+      null,
+    );
+    expect(service.getWikiPage.mock.calls.length).toBeGreaterThan(loads);
+  });
+
+  it('reloads the open page when a restore from the deleted pages brings back its own path', async () => {
+    let text = 'stale text';
+    service.getWikiPage.mockImplementation(async (_id: string, path: string) =>
+      ok({ page: { id: 'p1', path, content: text, version: 2 } }),
+    );
+    service.getDeletedWikiPages.mockResolvedValue(
+      ok({
+        pages: [
+          {
+            id: 't1',
+            page_id: 'p1',
+            path: 'index.md',
+            version: 4,
+            action: 'delete',
+          },
+        ],
+      }),
+    );
+    service.getWikiRevision.mockResolvedValue(
+      ok({ revision: { id: 't1', content: 'restored text' } }),
+    );
+    service.restoreWikiRevision.mockImplementation(async () => {
+      text = 'restored text';
+      return ok({ page: { id: 'p1', path: 'index.md', version: 5 } });
+    });
+    await render(true, 'index.md');
+    expect(container.textContent).toContain('stale text');
+    await openReaderMenuItem('settings.sources.wiki.history.deletedMenu');
+    const row = document.body.querySelector<HTMLButtonElement>(
+      '[data-slot="list-row"] button',
+    );
+    await act(async () => row!.click());
+    await act(async () =>
+      buttonByText('settings.sources.wiki.history.restore')!.click(),
+    );
+    await act(async () =>
+      buttonByText('settings.sources.wiki.history.confirmSubmit')!.click(),
+    );
+    expect(container.textContent).toContain('restored text');
+    expect(container.textContent).not.toContain('stale text');
+  });
+
+  const restoreVersion = async (rowIndex?: number) => {
+    if (rowIndex !== undefined) {
+      const rows = document.body.querySelectorAll<HTMLButtonElement>(
+        '[data-slot="list-row"] button',
+      );
+      await act(async () => rows[rowIndex].click());
+    }
+    await act(async () =>
+      buttonByText('settings.sources.wiki.history.restore')!.click(),
+    );
+    await act(async () =>
+      buttonByText('settings.sources.wiki.history.confirmSubmit')!.click(),
+    );
+  };
+
+  const HISTORY = {
+    revisions: [
+      { id: 'r3', page_id: 'p1', path: 'index.md', version: 3, action: 'edit' },
+      { id: 'r2', page_id: 'p1', path: 'index.md', version: 2, action: 'edit' },
+      { id: 'r1', page_id: 'p1', path: 'index.md', version: 1, action: 'edit' },
+    ],
+  };
+
+  const stale = { ok: false, status: 409, json: async () => ({}) };
+
+  it('reloads the page after a stale restore, compares against its latest text, and restores with its new version', async () => {
+    let served = { id: 'p1', path: 'index.md', content: 'v2 text', version: 2 };
+    service.getWikiPage.mockImplementation(async () => ok({ page: served }));
+    service.getWikiRevisions.mockResolvedValue(ok(HISTORY));
+    service.getWikiRevision.mockResolvedValue(
+      ok({ revision: { id: 'r1', content: 'v1 text' } }),
+    );
+    service.restoreWikiRevision
+      .mockResolvedValueOnce(stale)
+      .mockResolvedValueOnce(
+        ok({ page: { id: 'p1', path: 'index.md', version: 4 } }),
+      );
+    await render(true, 'index.md');
+    // An agent writes v3 after the reader loaded v2.
+    served = { id: 'p1', path: 'index.md', content: 'v3 text', version: 3 };
+    await openReaderMenuItem('settings.sources.wiki.history.menu');
+    await restoreVersion(2);
+
+    expect(container.textContent).toContain('v3 text');
+    expect(document.body.textContent).toContain(
+      'settings.sources.wiki.history.pageChanged',
+    );
+    expect(service.getWikiRevisions).toHaveBeenCalledTimes(2);
+    const diff = document.body.querySelector(
+      '[data-testid="wiki-version-diff"]',
+    );
+    expect(diff?.querySelector('ins')?.textContent).toContain('v3');
+    expect(
+      buttonByText('settings.sources.wiki.history.confirmSubmit'),
+    ).toBeUndefined();
+
+    await restoreVersion();
+    expect(service.restoreWikiRevision.mock.calls.map((c) => c[2])).toEqual([
+      { expected_version: 2 },
+      { expected_version: 3 },
+    ]);
+  });
+
+  it('says a page deleted since it was read, shows the version text, and restores it as a deleted page', async () => {
+    let exists = true;
+    service.getWikiPage.mockImplementation(async (_id: string, path: string) =>
+      exists
+        ? ok({ page: { id: 'p1', path, content: 'v3 text', version: 3 } })
+        : { ok: false, status: 404, json: async () => ({}) },
+    );
+    service.getWikiRevisions.mockResolvedValue(ok(HISTORY));
+    service.getWikiRevision.mockResolvedValue(
+      ok({ revision: { id: 'r1', content: 'v1 text' } }),
+    );
+    service.restoreWikiRevision
+      .mockResolvedValueOnce(stale)
+      .mockImplementationOnce(async () => {
+        exists = true;
+        return ok({ page: { id: 'p1', path: 'index.md', version: 5 } });
+      });
+    await render(true, 'index.md');
+    exists = false;
+    await openReaderMenuItem('settings.sources.wiki.history.menu');
+    await restoreVersion(2);
+
+    expect(document.body.textContent).toContain(
+      'settings.sources.wiki.history.pageDeleted',
+    );
+    expect(
+      document.body.querySelector('[data-testid="wiki-version-diff"]'),
+    ).toBeNull();
+    expect(
+      document.body.querySelector('[data-testid="wiki-version-text"]')
+        ?.textContent,
+    ).toBe('v1 text');
+
+    await restoreVersion();
+    expect(service.restoreWikiRevision.mock.calls.map((c) => c[2])).toEqual([
+      { expected_version: 3 },
+      { expected_version: 0 },
+    ]);
+    expect(container.textContent).toContain('v3 text');
+    expect(container.textContent).not.toContain(
+      'settings.sources.wiki.pageLoadFailed',
+    );
+  });
+
+  it('reads the version shown again after a stale restore, so the retry restores the text on screen', async () => {
+    let exists = true;
+    service.getWikiPage.mockImplementation(async (_id: string, path: string) =>
+      exists
+        ? ok({ page: { id: 'p1', path, content: 'v3 text', version: 3 } })
+        : { ok: false, status: 404, json: async () => ({}) },
+    );
+    service.getWikiRevisions.mockResolvedValue(ok(HISTORY));
+    // The version's text changed under the reader (its revision was folded).
+    service.getWikiRevision
+      .mockResolvedValueOnce(ok({ revision: { id: 'r1', content: 'v1 text' } }))
+      .mockResolvedValue(ok({ revision: { id: 'r1', content: 'v1 later' } }));
+    service.restoreWikiRevision.mockResolvedValue(stale);
+    await render(true, 'index.md');
+    exists = false;
+    await openReaderMenuItem('settings.sources.wiki.history.menu');
+    await restoreVersion(2);
+
+    expect(service.getWikiRevision).toHaveBeenCalledTimes(2);
+    expect(
+      document.body.querySelector('[data-testid="wiki-version-text"]')
+        ?.textContent,
+    ).toBe('v1 later');
+  });
+
+  it('follows a page renamed since it was read, rather than restoring it as a deleted page', async () => {
+    let renamed = false;
+    service.getWikiPages.mockImplementation(async () =>
+      ok({
+        pages: [
+          {
+            id: 'p1',
+            path: renamed ? 'renamed.md' : 'old.md',
+            title: null,
+            token_count: 1,
+          },
+          { id: 'p9', path: 'index.md', title: null, token_count: 1 },
+        ],
+      }),
+    );
+    service.getWikiPage.mockImplementation(
+      async (_id: string, path: string) => {
+        if (path === 'old.md') {
+          return renamed
+            ? { ok: false, status: 404, json: async () => ({}) }
+            : ok({
+                page: { id: 'p1', path, content: 'v2 text', version: 2 },
+              });
+        }
+        if (path === 'renamed.md') {
+          return ok({
+            page: { id: 'p1', path, content: 'v3 text', version: 3 },
+          });
+        }
+        return ok({ page: { id: 'p9', path, content: 'home', version: 1 } });
+      },
+    );
+    service.getWikiRevisions.mockResolvedValue(ok(HISTORY));
+    service.getWikiRevision.mockResolvedValue(
+      ok({ revision: { id: 'r1', content: 'v1 text' } }),
+    );
+    service.restoreWikiRevision
+      .mockResolvedValueOnce(stale)
+      .mockResolvedValueOnce(
+        ok({ page: { id: 'p1', path: 'renamed.md', version: 4 } }),
+      );
+    await render(true, 'old.md');
+    // Another editor renames the page after the reader loaded it.
+    renamed = true;
+    await openReaderMenuItem('settings.sources.wiki.history.menu');
+    await restoreVersion(2);
+
+    expect(document.body.textContent).not.toContain(
+      'settings.sources.wiki.history.pageDeleted',
+    );
+    expect(document.body.textContent).toContain(
+      'settings.sources.wiki.history.pageChanged',
+    );
+    expect(container.textContent).toContain('renamed.md');
+    expect(container.textContent).toContain('v3 text');
+
+    await restoreVersion();
+    expect(service.restoreWikiRevision.mock.calls.map((c) => c[2])).toEqual([
+      { expected_version: 2 },
+      { expected_version: 3 },
+    ]);
+  });
+
+  it('keeps a late reload of a stale page off the page opened meanwhile', async () => {
+    let release: (response: unknown) => void = () => {};
+    let homeLoads = 0;
+    service.getWikiPage.mockImplementation(
+      async (_id: string, path: string) => {
+        if (path !== 'index.md') {
+          return ok({
+            page: { id: 'p2', path, content: 'other page', version: 7 },
+          });
+        }
+        homeLoads += 1;
+        if (homeLoads === 1) {
+          return ok({
+            page: { id: 'p1', path, content: 'v2 text', version: 2 },
+          });
+        }
+        return new Promise((resolve) => {
+          release = resolve;
+        });
+      },
+    );
+    service.getWikiRevisions.mockResolvedValue(ok(HISTORY));
+    service.getWikiRevision.mockResolvedValue(
+      ok({ revision: { id: 'r1', content: 'v1 text' } }),
+    );
+    service.restoreWikiRevision.mockResolvedValue(stale);
+    await render(true, 'index.md');
+    await openReaderMenuItem('settings.sources.wiki.history.menu');
+    await restoreVersion(2);
+    // The reload of the stale page is still out when another page is opened.
+    const other = Array.from(
+      container.querySelectorAll<HTMLElement>('[data-slot="command-item"]'),
+    ).find((el) => el.textContent?.includes('Meeting types'))!;
+    await act(async () => other.click());
+    expect(container.textContent).toContain('other page');
+    await act(async () =>
+      release(
+        ok({ page: { id: 'p1', path: 'index.md', content: 'v3', version: 3 } }),
+      ),
+    );
+
+    expect(container.textContent).toContain('company/meeting-types.md');
+    expect(container.textContent).toContain('other page');
+    expect(container.textContent).not.toContain('v3');
+  });
+
+  it('opens a deleted page restored at an older path there, and reloads the page list', async () => {
+    let restored = false;
+    service.getWikiPages.mockImplementation(async () =>
+      ok({
+        pages: [
+          { path: restored ? 'old.md' : 'new.md', title: null, token_count: 1 },
+          { path: 'index.md', title: null, token_count: 1 },
+        ],
+      }),
+    );
+    let exists = true;
+    service.getWikiPage.mockImplementation(
+      async (_id: string, path: string) => {
+        if (path === 'new.md') {
+          return exists
+            ? ok({
+                page: { id: 'p1', path, content: 'renamed text', version: 3 },
+              })
+            : { ok: false, status: 404, json: async () => ({}) };
+        }
+        if (path === 'old.md') {
+          return ok({
+            page: { id: 'p1', path, content: 'old text', version: 5 },
+          });
+        }
+        return ok({ page: { id: 'p9', path, content: 'home', version: 1 } });
+      },
+    );
+    service.getWikiRevisions.mockResolvedValue(
+      ok({
+        revisions: [
+          {
+            id: 'r3',
+            page_id: 'p1',
+            path: 'new.md',
+            version: 3,
+            action: 'rename',
+          },
+          {
+            id: 'r2',
+            page_id: 'p1',
+            path: 'old.md',
+            version: 2,
+            action: 'edit',
+          },
+        ],
+      }),
+    );
+    service.getWikiRevision.mockResolvedValue(
+      ok({ revision: { id: 'r2', content: 'old text' } }),
+    );
+    service.restoreWikiRevision
+      .mockResolvedValueOnce(stale)
+      .mockImplementationOnce(async () => {
+        restored = true;
+        return ok({ page: { id: 'p1', path: 'old.md', version: 5 } });
+      });
+    await render(true, 'new.md');
+    exists = false;
+    await openReaderMenuItem('settings.sources.wiki.history.menu');
+    await restoreVersion(1);
+    // The stale restore looked the page up in the list (gone, not renamed).
+    const lists = service.getWikiPages.mock.calls.length;
+    await restoreVersion();
+
+    expect(service.restoreWikiRevision.mock.calls[1][2]).toEqual({
+      expected_version: 0,
+    });
+    expect(service.getWikiPages).toHaveBeenCalledTimes(lists + 1);
+    expect(service.getWikiPage.mock.calls.at(-1)?.[1]).toBe('old.md');
+    expect(container.textContent).toContain('old text');
+    expect(container.textContent).not.toContain(
+      'settings.sources.wiki.pageLoadFailed',
+    );
+  });
+
+  it('reaches the deleted pages from an empty wiki', async () => {
+    service.getWikiPages.mockResolvedValue(ok({ pages: [] }));
+    service.getDeletedWikiPages.mockResolvedValue(ok({ pages: [] }));
+    await render(true);
+    await act(async () =>
+      buttonByText('settings.sources.wiki.history.deletedMenu')!.click(),
+    );
+    expect(service.getDeletedWikiPages).toHaveBeenCalledWith(
+      'doc',
+      { limit: 50 },
+      null,
+    );
+    expect(document.body.textContent).toContain(
+      'settings.sources.wiki.history.deletedEmpty',
+    );
+  });
+
+  // The deleted pages are for editors: the API refuses them to a viewer.
+  it("keeps the deleted pages out of a viewer's reader ⋯", async () => {
+    const menuItems = async () => {
+      const trigger = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="settings.sources.menuAlt"]',
+      )!;
+      await act(async () => {
+        trigger.dispatchEvent(
+          new PointerEvent('pointerdown', { bubbles: true, button: 0 }),
+        );
+        trigger.click();
+      });
+      return Array.from(
+        document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+      ).map((el) => el.textContent);
+    };
+    await render(false, 'index.md');
+    const items = await menuItems();
+    expect(items).toContain('settings.sources.wiki.history.menu');
+    expect(items).not.toContain('settings.sources.wiki.history.deletedMenu');
+  });
+
+  it('offers no deleted pages to a viewer of an empty wiki', async () => {
+    service.getWikiPages.mockResolvedValue(ok({ pages: [] }));
+    await render(false);
+    expect(container.textContent).toContain('settings.sources.wiki.empty');
+    expect(
+      buttonByText('settings.sources.wiki.history.deletedMenu'),
+    ).toBeUndefined();
+    expect(service.getDeletedWikiPages).not.toHaveBeenCalled();
+  });
+
   it('renders the page body as markdown through SourceMarkdown, tables included', async () => {
     service.getWikiPage.mockImplementation(async (_id: string, path: string) =>
       ok({
@@ -387,6 +897,80 @@ describe('WikiViewer', () => {
     expect(editor()?.value).toBe('My edit');
   });
 
+  it('says the page was deleted, keeps the draft, and saves it again as a new page', async () => {
+    service.updateWikiPage.mockResolvedValue({
+      ok: false,
+      status: 409,
+      json: async () => ({}),
+    });
+    await render(true);
+    await openEditor();
+    service.getWikiPage.mockResolvedValue({
+      ok: false,
+      status: 404,
+      json: async () => ({ success: false, message: 'Page not found' }),
+    });
+    await typeDraft('My edit');
+    await save();
+    expect(sheet()).not.toBeNull();
+    const alert = sheet()!.querySelector('[data-slot="alert"]');
+    expect(alert?.getAttribute('data-variant')).toBe('warning');
+    expect(alert?.textContent).toContain('settings.sources.wiki.deleted');
+    expect(editor()?.value).toBe('My edit');
+    expect(service.updateWikiPage.mock.calls[0][1].expected_version).toBe(1);
+    // The page has no version now; neither the stamp nor the drawer shows one.
+    expect(document.body.textContent).not.toContain(
+      'settings.sources.wiki.stamp.version',
+    );
+
+    service.updateWikiPage.mockResolvedValue(
+      ok({ page: { path: 'company/meeting-types.md', version: 1 } }),
+    );
+    await save();
+    // 0 asks to create the page only, never to replace one.
+    expect(service.updateWikiPage.mock.calls[1][1].expected_version).toBe(0);
+    expect(sheet()).toBeNull();
+  });
+
+  it('reloads a page recreated after it was deleted, rather than overwriting it', async () => {
+    service.updateWikiPage.mockResolvedValue({
+      ok: false,
+      status: 409,
+      json: async () => ({}),
+    });
+    await render(true);
+    await openEditor();
+    service.getWikiPage.mockResolvedValueOnce({
+      ok: false,
+      status: 404,
+      json: async () => ({ success: false, message: 'Page not found' }),
+    });
+    await typeDraft('My edit');
+    await save();
+    // Someone recreated the page meanwhile: the create-only save conflicts.
+    service.getWikiPage.mockResolvedValueOnce(
+      ok({
+        page: {
+          path: 'company/meeting-types.md',
+          content: 'Their page',
+          version: 1,
+        },
+      }),
+    );
+    await save();
+    expect(service.updateWikiPage.mock.calls[1][1].expected_version).toBe(0);
+    const alert = sheet()!.querySelector('[data-slot="alert"]');
+    expect(alert?.textContent).toContain('settings.sources.wiki.conflict');
+    expect(editor()?.value).toBe('My edit');
+
+    service.updateWikiPage.mockResolvedValue(
+      ok({ page: { path: 'company/meeting-types.md', version: 2 } }),
+    );
+    await save();
+    // The next save is checked against the page that is there now.
+    expect(service.updateWikiPage.mock.calls[2][1].expected_version).toBe(1);
+  });
+
   it('shows a destructive Alert in the drawer when the save is forbidden', async () => {
     service.updateWikiPage.mockResolvedValue({
       ok: false,
@@ -404,24 +988,20 @@ describe('WikiViewer', () => {
     expect(editor()?.value).toBe('My edit');
   });
 
-  it("says in the UI's words when the vector store can't change wiki pages", async () => {
+  it('says the page is too large, and keeps the draft, when the save is over the size cap', async () => {
     service.updateWikiPage.mockResolvedValue({
       ok: false,
-      status: 400,
-      json: async () => ({
-        success: false,
-        code: 'wiki_unsupported',
-        message: 'Wikis need a vector store that can change single pages.',
-      }),
+      status: 413,
+      json: async () => ({ success: false, message: 'Page too large' }),
     });
     await render(true);
     await openEditor();
     await typeDraft('My edit');
     await save();
+    expect(sheet()).not.toBeNull();
     const alert = sheet()!.querySelector('[data-slot="alert"]');
     expect(alert?.getAttribute('data-variant')).toBe('destructive');
-    expect(alert?.textContent).toContain('settings.sources.wiki.unsupported');
-    expect(alert?.textContent).not.toContain('Wikis need');
+    expect(alert?.textContent).toContain('settings.sources.wiki.tooLarge');
     expect(editor()?.value).toBe('My edit');
   });
 
@@ -473,6 +1053,149 @@ describe('WikiViewer', () => {
     spy.mockRestore();
   });
 
+  it("shows an agent's name with / and & as written in the stamp", async () => {
+    service.getWikiPage.mockImplementation(async (_id: string, path: string) =>
+      ok({
+        page: {
+          path,
+          content: 'Body text',
+          version: 2,
+          updated_via: 'agent',
+          updated_agent: { id: 'a1', name: 'Support / Bot & Co' },
+        },
+      }),
+    );
+    await render();
+    expect(container.textContent).toContain('Edited by Support / Bot & Co');
+  });
+
+  it("shows a page's index status in its stamp", async () => {
+    service.getWikiPage.mockImplementation(async (_id: string, path: string) =>
+      ok({
+        page: {
+          path,
+          content: 'Body text',
+          version: 2,
+          embed_status: 'pending',
+        },
+      }),
+    );
+    await render();
+    expect(container.textContent).toContain(
+      'settings.sources.wiki.stamp.indexing',
+    );
+  });
+
+  describe('while the page is indexing', () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    const tick = async (ms: number) => {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    };
+
+    const pageAt = (status: string, content = 'Body text') =>
+      ok({
+        page: {
+          path: 'company/meeting-types.md',
+          content,
+          version: 2,
+          embed_status: status,
+        },
+      });
+
+    it('clears the indexing stamp once the page is embedded', async () => {
+      service.getWikiPage
+        .mockResolvedValueOnce(pageAt('pending'))
+        .mockResolvedValueOnce(pageAt('pending'))
+        .mockResolvedValue(pageAt('embedded'));
+      await render();
+      expect(container.textContent).toContain(
+        'settings.sources.wiki.stamp.indexing',
+      );
+      await tick(3000);
+      expect(container.textContent).toContain(
+        'settings.sources.wiki.stamp.indexing',
+      );
+      await tick(3000);
+      expect(container.textContent).not.toContain(
+        'settings.sources.wiki.stamp.indexing',
+      );
+      const calls = service.getWikiPage.mock.calls.length;
+      await tick(30000);
+      expect(service.getWikiPage.mock.calls.length).toBe(calls);
+    });
+
+    it('refreshes the status after a save without touching the open editor', async () => {
+      service.getWikiPage
+        .mockResolvedValueOnce(pageAt('embedded'))
+        .mockResolvedValue(pageAt('embedded', 'Somebody else'));
+      service.updateWikiPage.mockResolvedValue(
+        pageAt('pending', '# Hello\n\nNew body'),
+      );
+      await render(true);
+      await openEditor();
+      await typeDraft('# Hello\n\nNew body');
+      await save();
+      expect(container.textContent).toContain(
+        'settings.sources.wiki.stamp.indexing',
+      );
+      await openEditor();
+      await typeDraft('Half-written');
+      await tick(3000);
+      expect(container.textContent).not.toContain(
+        'settings.sources.wiki.stamp.indexing',
+      );
+      // Only the status merged: the text shown and the draft stay.
+      expect(container.textContent).toContain('New body');
+      expect(container.textContent).not.toContain('Somebody else');
+      expect(editor()?.value).toBe('Half-written');
+    });
+
+    // A GET with a signal is never shared by the API client, so a reload of
+    // the page after a restore can't be answered by a poll sent before it.
+    it('sends each status poll with its own signal and aborts it when polling stops', async () => {
+      let pollSignal: AbortSignal | undefined;
+      service.getWikiPage
+        .mockResolvedValueOnce(pageAt('pending'))
+        .mockImplementation(
+          (
+            _id: string,
+            _path: string,
+            _token: unknown,
+            signal?: AbortSignal,
+          ) => {
+            pollSignal = signal;
+            return new Promise(() => {});
+          },
+        );
+      await render();
+      await tick(3000);
+      expect(pollSignal).toBeInstanceOf(AbortSignal);
+      expect(pollSignal!.aborted).toBe(false);
+      await act(async () => root.unmount());
+      root = createRoot(container);
+      expect(pollSignal!.aborted).toBe(true);
+    });
+
+    it('stops polling when the page is closed', async () => {
+      service.getWikiPage.mockResolvedValue(pageAt('pending'));
+      await render();
+      const calls = service.getWikiPage.mock.calls.length;
+      await act(async () => root.unmount());
+      root = createRoot(container);
+      await tick(30000);
+      expect(service.getWikiPage.mock.calls.length).toBe(calls);
+    });
+  });
+
   // Bug: a failed page switch kept the previous page's "Edited by · vN".
   it("drops the previous page's stamp when the next page fails to load", async () => {
     service.getWikiPage.mockImplementation(async (_id: string, path: string) =>
@@ -482,9 +1205,7 @@ describe('WikiViewer', () => {
     );
     const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
     await render();
-    expect(container.textContent).toContain(
-      'settings.sources.wiki.stamp.editedBy',
-    );
+    expect(container.textContent).toContain('Edited by');
     const home = Array.from(
       container.querySelectorAll<HTMLElement>('[data-slot="command-item"]'),
     ).find((el) => el.textContent?.includes('settings.sources.wiki.home'))!;
@@ -492,9 +1213,7 @@ describe('WikiViewer', () => {
     expect(container.textContent).toContain(
       'settings.sources.wiki.pageLoadFailed',
     );
-    expect(container.textContent).not.toContain(
-      'settings.sources.wiki.stamp.editedBy',
-    );
+    expect(container.textContent).not.toContain('Edited by');
     expect(container.textContent).not.toContain('Body text');
     spy.mockRestore();
   });

@@ -4,9 +4,12 @@ import { foldGraphTypes } from '../graphViewUtils';
 import {
   OTHER_GROUP_KEY,
   buildAdjacency,
+  chunkDocumentLabel,
+  chunkFactText,
   chunkFileName,
   chunkFilePath,
   chunkHeading,
+  directedEdgeLabel,
   endpointId,
   focusSet,
   labelBoxesOverlap,
@@ -266,5 +269,51 @@ describe('chunkHeading', () => {
     expect(chunkHeading('Plain text\n# Later')).toBeNull();
     expect(chunkHeading('#hashtag')).toBeNull();
     expect(chunkHeading('')).toBeNull();
+  });
+});
+
+describe('chunk and edge labels', () => {
+  it('names a chunk by its document and location, else its file', () => {
+    expect(
+      chunkDocumentLabel({
+        document_title: 'Account brief',
+        location: '§ Commercial',
+      }),
+    ).toBe('Account brief · § Commercial');
+    expect(
+      chunkDocumentLabel({ metadata: { source: 'inputs/a/QBR_notes.docx' } }),
+    ).toBe('QBR_notes.docx');
+    expect(chunkDocumentLabel({})).toBe('');
+  });
+
+  it("reads an edge from the node's side", () => {
+    expect(
+      directedEdgeLabel(
+        { edge_type: 'CUSTOMER_OF', direction: 'out' },
+        'related to',
+      ),
+    ).toBe('customer of →');
+    expect(
+      directedEdgeLabel({ edge_type: null, direction: 'in' }, 'related to'),
+    ).toBe('← related to');
+  });
+
+  it("reads a chunk's fact from the open entity's side", () => {
+    const fact = {
+      source: 'Halvorsen',
+      target: 'Meridian',
+      type: 'customer_of',
+      source_node_id: 'h',
+      target_node_id: 'm',
+    };
+    expect(chunkFactText(fact, 'h', 'related to')).toBe(
+      'customer of → Meridian',
+    );
+    expect(chunkFactText(fact, 'm', 'related to')).toBe(
+      'customer of ← Halvorsen',
+    );
+    expect(chunkFactText(fact, 'x', 'related to')).toBe(
+      'Halvorsen · customer of → Meridian',
+    );
   });
 });

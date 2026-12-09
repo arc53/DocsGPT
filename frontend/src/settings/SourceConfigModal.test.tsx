@@ -4,8 +4,12 @@ import { createRoot, type Root } from 'react-dom/client';
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     // A row's address is part of its buttons' names.
-    t: (key: string, opts?: { address?: string }) =>
-      opts?.address ? `${key} ${opts.address}` : key,
+    t: (key: string, opts?: { address?: string; count?: number }) =>
+      opts?.address
+        ? `${key} ${opts.address}`
+        : opts?.count !== undefined
+          ? `${key}(${opts.count})`
+          : key,
   }),
 }));
 
@@ -25,12 +29,15 @@ vi.mock('react-redux', () => ({
   useDispatch: () => vi.fn(),
 }));
 
-const { updateSourceConfig, service } = vi.hoisted(() => {
+const { updateSourceConfig, updateSource, service } = vi.hoisted(() => {
   const updateSourceConfig = vi.fn();
+  const updateSource = vi.fn();
   return {
     updateSourceConfig,
+    updateSource,
     service: {
       updateSourceConfig,
+      updateSource,
       manageSync: vi.fn(),
       getWebsite: vi.fn(),
       saveWebsite: vi.fn(),
@@ -177,6 +184,217 @@ describe('SourceConfigModal access', () => {
       candidate_k: null,
     });
     expect(config.retrieval.prescreen).toBe(null);
+  });
+});
+
+describe('SourceConfigModal: read scanned pages and images', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  const onReingest = vi.fn();
+  const setModalState = vi.fn();
+
+  beforeEach(() => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+    document.body.innerHTML = '';
+    vi.clearAllMocks();
+  });
+
+  const render = async (document: Doc, sourceOcr?: 'paid' | 'free' | 'off') => {
+    await act(async () => {
+      root.render(
+        <SourceConfigModal
+          modalState="ACTIVE"
+          setModalState={setModalState}
+          document={document}
+          onReingest={onReingest}
+          onEnableGraphRAG={vi.fn()}
+          sourceOcr={sourceOcr}
+        />,
+      );
+    });
+  };
+
+  const ocrSwitch = () =>
+    document.body.querySelector<HTMLButtonElement>('#parsing-ocr');
+  const button = (label: string) =>
+    Array.from(document.body.querySelectorAll('button')).find(
+      (b) => b.textContent === label,
+    );
+
+  it.each<[string, Partial<Doc>, 'paid' | 'free' | 'off' | undefined, boolean]>(
+    [
+      ['an upload where OCR is billed', { type: 'local' }, 'paid', true],
+      ['an upload where OCR is free', { type: 'local' }, 'free', true],
+      ['a drive', { type: 'connector:file' }, 'paid', true],
+      ['an upload where OCR is off', { type: 'local' }, 'off', false],
+      [
+        'an upload before /api/config loads',
+        { type: 'local' },
+        undefined,
+        false,
+      ],
+      ['a website', { type: 'crawler' }, 'paid', false],
+      ['a repository', { type: 'github' }, 'paid', false],
+    ],
+  )('%s: the switch is offered, or not', async (_, fields, mode, offered) => {
+    await render(doc(fields), mode);
+    expect(ocrSwitch() !== null).toBe(offered);
+  });
+
+  it('turns it off for the source, with no re-ingest asked for', async () => {
+    updateSourceConfig.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        success: true,
+        requires_reingest: false,
+        reingest_for_ocr: false,
+      }),
+    });
+    await render(doc({ type: 'local' }), 'paid');
+    expect(ocrSwitch()!.getAttribute('aria-checked')).toBe('true');
+    await act(async () => ocrSwitch()!.click());
+    // Not a chunking change: no warning that saving needs a re-ingest.
+    expect(document.body.textContent).not.toContain(
+      'settings.sources.configModal.chunkingChangeHint',
+    );
+    await act(async () => button('settings.sources.configModal.save')!.click());
+    expect(updateSourceConfig.mock.calls[0][1].parsing).toEqual({
+      ocr: 'off',
+    });
+    expect(setModalState).toHaveBeenCalledWith('INACTIVE');
+    expect(onReingest).not.toHaveBeenCalled();
+  });
+
+  it('turned back on for an upload with scans left out, offers the re-ingest that reads them', async () => {
+    updateSourceConfig.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        success: true,
+        requires_reingest: false,
+        reingest_for_ocr: true,
+      }),
+    });
+    const upload = doc({
+      type: 'local',
+      config: { parsing: { ocr: 'off' } },
+    });
+    await render(upload, 'paid');
+    expect(ocrSwitch()!.getAttribute('aria-checked')).toBe('false');
+    await act(async () => ocrSwitch()!.click());
+    await act(async () => button('settings.sources.configModal.save')!.click());
+    expect(updateSourceConfig.mock.calls[0][1].parsing).toEqual({
+      ocr: 'auto',
+    });
+    // The prompt says what the re-ingest is for: not the chunking one.
+    expect(document.body.textContent).toContain(
+      'settings.sources.configModal.reingestForOcr',
+    );
+    expect(document.body.textContent).not.toContain(
+      'settings.sources.configModal.reingestRequired',
+    );
+    await act(async () => button('settings.sources.reingest')!.click());
+    // Chunks added by hand are kept unless asked otherwise (D23).
+    expect(onReingest).toHaveBeenCalledWith(upload, { removeManual: false });
+  });
+
+  it('the re-ingest can also remove the chunks added by hand', async () => {
+    updateSourceConfig.mockResolvedValue({
+      ok: true,
+      json: async () => ({ success: true, requires_reingest: true }),
+    });
+    const upload = doc({ type: 'local', config: { parsing: { ocr: 'off' } } });
+    await render(upload, 'paid');
+    await act(async () => ocrSwitch()!.click());
+    await act(async () => button('settings.sources.configModal.save')!.click());
+
+    const option = document.body.querySelector<HTMLButtonElement>(
+      '#reingest-remove-manual',
+    )!;
+    expect(option.getAttribute('aria-checked')).toBe('false');
+    expect(document.body.textContent).toContain(
+      'settings.sources.configModal.removeManualChunks',
+    );
+    await act(async () => option.click());
+    await act(async () => button('settings.sources.reingest')!.click());
+    expect(onReingest).toHaveBeenCalledWith(upload, { removeManual: true });
+  });
+
+  it('offers to remove the chunks added by hand only when the source holds some, with how many', async () => {
+    updateSourceConfig.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        success: true,
+        requires_reingest: true,
+        manual_chunks: { total: 0, unattached: 0 },
+      }),
+    });
+    const upload = doc({ type: 'local', config: { parsing: { ocr: 'off' } } });
+    await render(upload, 'paid');
+    await act(async () => ocrSwitch()!.click());
+    await act(async () => button('settings.sources.configModal.save')!.click());
+
+    expect(document.body.textContent).toContain(
+      'settings.sources.configModal.reingestRequired',
+    );
+    expect(document.body.querySelector('#reingest-remove-manual')).toBeNull();
+  });
+
+  it('says how many chunks the option removes and how many no current file holds', async () => {
+    updateSourceConfig.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        success: true,
+        requires_reingest: true,
+        manual_chunks: { total: 4, unattached: 3 },
+      }),
+    });
+    const upload = doc({ type: 'local', config: { parsing: { ocr: 'off' } } });
+    await render(upload, 'paid');
+    await act(async () => ocrSwitch()!.click());
+    await act(async () => button('settings.sources.configModal.save')!.click());
+
+    const option = document.body.querySelector<HTMLButtonElement>(
+      '#reingest-remove-manual',
+    )!;
+    expect(document.body.textContent).toContain(
+      'settings.sources.configModal.removeManualChunksCount(4)',
+    );
+    const hint = document.getElementById(
+      option.getAttribute('aria-describedby')!,
+    );
+    expect(hint?.textContent).toBe(
+      'settings.sources.configModal.removeManualChunksHint(4) settings.sources.configModal.removeManualChunksUnattached(3)',
+    );
+    await act(async () => option.click());
+    await act(async () => button('settings.sources.reingest')!.click());
+    expect(onReingest).toHaveBeenCalledWith(upload, { removeManual: true });
+  });
+
+  it('a chunking change saved with it keeps the chunking prompt', async () => {
+    updateSourceConfig.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        success: true,
+        requires_reingest: true,
+        reingest_for_ocr: true,
+      }),
+    });
+    await render(
+      doc({ type: 'local', config: { parsing: { ocr: 'off' } } }),
+      'paid',
+    );
+    await act(async () => ocrSwitch()!.click());
+    await act(async () => button('settings.sources.configModal.save')!.click());
+    expect(document.body.textContent).toContain(
+      'settings.sources.configModal.reingestRequired',
+    );
   });
 });
 
@@ -626,4 +844,177 @@ describe('SourceConfigModal first section, by kind', () => {
       expect(setModalState).not.toHaveBeenCalledWith('INACTIVE');
     },
   );
+});
+
+describe('SourceConfigModal name and description', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    updateSource.mockReset();
+    updateSourceConfig.mockReset();
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+    document.body.innerHTML = '';
+  });
+
+  const render = async (document: Doc, onSaved = vi.fn()) => {
+    await act(async () => {
+      root.render(
+        <SourceConfigModal
+          modalState="ACTIVE"
+          setModalState={vi.fn()}
+          document={document}
+          onReingest={vi.fn()}
+          onEnableGraphRAG={vi.fn()}
+          onSaved={onSaved}
+        />,
+      );
+    });
+    return onSaved;
+  };
+
+  const setValue = (
+    field: HTMLInputElement | HTMLTextAreaElement,
+    value: string,
+  ) => {
+    const proto =
+      field instanceof HTMLTextAreaElement
+        ? HTMLTextAreaElement.prototype
+        : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(field, value);
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  const nameField = () =>
+    document.body.querySelector<HTMLInputElement>('input')!;
+  const descriptionField = () =>
+    document.body.querySelector<HTMLTextAreaElement>('textarea')!;
+  const save = () =>
+    Array.from(document.body.querySelectorAll('button')).find(
+      (b) => b.textContent === 'settings.sources.configModal.save',
+    )!;
+
+  it('renames and describes a source, saving only the details', async () => {
+    updateSource.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        success: true,
+        name: 'Signed contracts',
+        description: 'Every signed customer contract.',
+      }),
+    });
+    const onSaved = await render(doc({ description: null }));
+    await act(async () => setValue(nameField(), ' Signed contracts '));
+    await act(async () =>
+      setValue(descriptionField(), 'Every signed customer contract.'),
+    );
+    await act(async () => save().click());
+    expect(updateSource).toHaveBeenCalledWith(
+      'src-1',
+      {
+        name: 'Signed contracts',
+        description: 'Every signed customer contract.',
+      },
+      null,
+    );
+    expect(updateSourceConfig).not.toHaveBeenCalled();
+    expect(onSaved).toHaveBeenCalledWith({
+      name: 'Signed contracts',
+      description: 'Every signed customer contract.',
+    });
+  });
+
+  it('an empty name cannot be saved', async () => {
+    await render(doc({}));
+    await act(async () => setValue(nameField(), '   '));
+    expect(save().disabled).toBe(true);
+    expect(document.body.textContent).toContain(
+      'settings.sources.configModal.nameRequired',
+    );
+  });
+
+  it('a refused save says so and keeps the modal open', async () => {
+    updateSource.mockResolvedValue({
+      ok: false,
+      status: 500,
+      json: async () => ({ success: false }),
+    });
+    const onSaved = await render(doc({}));
+    await act(async () => setValue(descriptionField(), 'Notes'));
+    await act(async () => save().click());
+    expect(document.body.textContent).toContain(
+      'settings.sources.configModal.errors.detailsFailed',
+    );
+    expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  const threshold = () =>
+    document.body.querySelector<HTMLInputElement>(
+      '#retrieval-score-threshold',
+    )!;
+  const renamed = {
+    ok: true,
+    json: async () => ({
+      success: true,
+      name: 'Signed contracts',
+      description: '',
+    }),
+  };
+
+  it('reports a saved rename when a later request of the save throws', async () => {
+    updateSource.mockResolvedValue(renamed);
+    updateSourceConfig.mockRejectedValue(new TypeError('Failed to fetch'));
+    const onSaved = await render(doc({}));
+    await act(async () => setValue(nameField(), 'Signed contracts'));
+    await act(async () => setValue(threshold(), '0.5'));
+    await act(async () => save().click());
+    expect(document.body.textContent).toContain(
+      'settings.sources.configModal.errors.saveFailed',
+    );
+    expect(onSaved).toHaveBeenCalledTimes(1);
+    expect(onSaved).toHaveBeenCalledWith({
+      name: 'Signed contracts',
+      description: '',
+    });
+  });
+
+  it('compares a retry with the name it saved, not the one it opened with', async () => {
+    updateSource.mockResolvedValue(renamed);
+    updateSourceConfig.mockResolvedValue({
+      ok: false,
+      status: 500,
+      json: async () => ({ success: false }),
+    });
+    // The caller keeps passing the source as it opened.
+    await render(doc({}));
+    await act(async () => setValue(nameField(), 'Signed contracts'));
+    await act(async () => setValue(threshold(), '0.5'));
+    await act(async () => save().click());
+    expect(updateSource).toHaveBeenCalledTimes(1);
+
+    // Renamed back: the source is called "Signed contracts" now.
+    await act(async () => setValue(nameField(), 'Contracts'));
+    await act(async () => save().click());
+    expect(updateSource).toHaveBeenCalledTimes(2);
+    expect(updateSource.mock.calls[1][1]).toEqual({ name: 'Contracts' });
+  });
+
+  it('a viewer sees the details greyed, with no Save', async () => {
+    await render(
+      doc({
+        description: 'Read me',
+        access: 'viewer',
+        allowed_actions: ['use', 'view_config'],
+      }),
+    );
+    expect(nameField().disabled).toBe(true);
+    expect(descriptionField().value).toBe('Read me');
+    expect(save()).toBeUndefined();
+  });
 });

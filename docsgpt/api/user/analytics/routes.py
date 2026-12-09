@@ -2210,6 +2210,9 @@ class GetUserLogs(Resource):
                             "started_at": payload.get("started_at"),
                             "finished_at": payload.get("finished_at"),
                             "running": payload.get("status") == "running",
+                            # Stopped for a person's answer: not finished, but no work going on (no clock, no
+                            # reload); it changes when the request is settled.
+                            "waiting": payload.get("status") == "waiting",
                         }
                     )
                 else:  # schedule

@@ -29,6 +29,7 @@ import {
   selectSendableAttachmentIds,
 } from '../upload/uploadSlice';
 import { wakeFromMetadata } from '../backgroundJobs/kinds';
+import { readChatRequest } from '../personRequests/chatRequest';
 import { newIdempotencyKey } from '../utils/idempotency';
 import {
   captureWorkspace,
@@ -138,6 +139,7 @@ export function mapServerQueryToClient(raw: any): Query {
     workflow_run_id: raw?.workflow_run_id ?? undefined,
     attachments: raw?.attachments ?? undefined,
     messageId: raw?.message_id ?? undefined,
+    timestamp: raw?.timestamp ?? undefined,
     messageStatus: status,
     requestId: raw?.request_id ?? undefined,
     lastHeartbeatAt: raw?.last_heartbeat_at ?? undefined,
@@ -146,6 +148,9 @@ export function mapServerQueryToClient(raw: any): Query {
   if (raw?.compression_summary) query.compressionSummary = true;
   const wake = wakeFromMetadata(metadata);
   if (wake) query.wake = wake;
+  // The request the turn stopped at (an Ask a Person step): its card.
+  const personRequest = readChatRequest(metadata.person_request);
+  if (personRequest) query.personRequest = personRequest;
   const jobArtifacts = readJobArtifacts(metadata.job_artifacts);
   if (jobArtifacts) query.job_artifacts = jobArtifacts;
 
@@ -544,6 +549,7 @@ async function answerQuestion(
                   index: targetIndex,
                   messageId: data.message_id,
                   requestId: data.request_id,
+                  timestamp: data.timestamp,
                 }),
               );
             } else if (data.type === 'thought') {
@@ -573,6 +579,13 @@ async function answerQuestion(
             } else if (data.type === 'tool_calls_pending') {
               dispatch(
                 conversationSlice.actions.setStatus('awaiting_tool_actions'),
+              );
+            } else if (data.type === 'person_request') {
+              dispatch(
+                conversationSlice.actions.setPersonRequest({
+                  index: targetIndex,
+                  request: data.request,
+                }),
               );
             } else if (data.type === 'notice') {
               dispatch(
@@ -685,6 +698,7 @@ async function answerQuestion(
                   index: targetIndex,
                   messageId: data.message_id,
                   requestId: data.request_id,
+                  timestamp: data.timestamp,
                 }),
               );
             } else if (data.type === 'thought') {
@@ -737,6 +751,15 @@ async function answerQuestion(
                 conversationSlice.actions.updateWorkflowLoopItem({
                   index: targetIndex,
                   item: data,
+                }),
+              );
+            } else if (data.type === 'person_request') {
+              // The run stopped at an Ask a Person step; the turn ends next
+              // (`end`), and its card shows who is asked.
+              dispatch(
+                conversationSlice.actions.setPersonRequest({
+                  index: targetIndex,
+                  request: data.request,
                 }),
               );
             } else if (data.type === 'research_plan') {
@@ -845,18 +868,8 @@ async function answerQuestion(
         (state.preference.selectedFolders ?? []).map((folder) => folder.id),
       );
       if (answer) {
-        const sourcesPrepped = answer.sources.map(
-          (source: { title: string }) => {
-            if (source && source.title) {
-              const titleParts = source.title.split('/');
-              return {
-                ...source,
-                title: titleParts[titleParts.length - 1],
-              };
-            }
-            return source;
-          },
-        );
+        // A title is a name, not a path: shown whole (`API / Authentication`).
+        const sourcesPrepped = answer.sources;
 
         const targetIndex = indx ?? state.conversation.queries.length - 1;
 
@@ -1382,6 +1395,7 @@ async function sendToolActions(
             index: targetIndex,
             messageId: data.message_id,
             requestId: data.request_id,
+            timestamp: data.timestamp,
           }),
         );
       } else if (data.type === 'thought') {
@@ -1509,11 +1523,14 @@ export const conversationSlice = createSlice({
       // A new run answers it; the old run's files are not this answer's.
       delete state.queries[index].workflow_run_id;
       delete state.queries[index].workflow;
+      delete state.queries[index].personRequest;
       // Drop stale WAL refs; the next stream's message_id event repopulates.
       delete state.queries[index].messageId;
       delete state.queries[index].messageStatus;
       delete state.queries[index].requestId;
       delete state.queries[index].lastHeartbeatAt;
+      // The new answer's time comes with its stream's message_id event.
+      delete state.queries[index].timestamp;
       // Retry keeps the key so the server can dedupe; Edit drops it.
       if (!keepIdempotencyKey) {
         delete state.queries[index].idempotencyKey;
@@ -1670,6 +1687,18 @@ export const conversationSlice = createSlice({
       if (!query.workflow) query.workflow = { steps: [] };
       applyWorkflowStep(query.workflow, step, at, query.response);
     },
+    // The request a workflow run stopped at: the turn ends at it and the
+    // chat shows its card (the stream's ``person_request`` event).
+    setPersonRequest(
+      state,
+      action: PayloadAction<{ index: number; request: unknown }>,
+    ) {
+      const { index, request } = action.payload;
+      const query = state.queries[index];
+      const view = readChatRequest(request);
+      if (!query || !view) return;
+      query.personRequest = view;
+    },
     // One item of a loop ended; the loop's step counts it.
     updateWorkflowLoopItem(
       state,
@@ -1773,13 +1802,16 @@ export const conversationSlice = createSlice({
         index: number;
         messageId?: string;
         requestId?: string;
+        /** The saved row's ``timestamp``; a resumed turn's stream has none. */
+        timestamp?: string;
       }>,
     ) {
-      const { index, messageId, requestId } = action.payload;
+      const { index, messageId, requestId, timestamp } = action.payload;
       const query = state.queries[index];
       if (!query) return;
       if (messageId) query.messageId = messageId;
       if (requestId) query.requestId = requestId;
+      if (timestamp) query.timestamp = timestamp;
       // Mirror the server-side default so a refresh sees 'pending'.
       if (!query.messageStatus) query.messageStatus = 'pending';
     },
@@ -1840,6 +1872,12 @@ export const conversationSlice = createSlice({
         query.thought,
       );
       if (tailSegments) query.segments = tailSegments;
+      // A turn followed by polling (another tab's, or the rest of a run
+      // after its request was answered) that stopped at an Ask a Person step.
+      const personRequest = readChatRequest(tail?.person_request);
+      if (personRequest) query.personRequest = personRequest;
+      if (typeof tail?.workflow_run_id === 'string' && !query.workflow_run_id)
+        query.workflow_run_id = tail.workflow_run_id;
       if (status === 'complete') {
         delete query.error;
         delete query.errorCode;
@@ -1916,6 +1954,26 @@ export const conversationSlice = createSlice({
       .addCase(switchWorkspace, (state) => {
         conversationSlice.caseReducers.resetConversation(state);
       })
+      // A run started here ended at its Ask a Person step without going on
+      // (its payer, a broken resume, or the request's own end): the server
+      // sends the card as it stored it, with why the run stopped, so the
+      // open chat shows it without a reload.
+      .addCase(sseEventReceived, (state, action) => {
+        if (action.payload.type !== 'conversation.request_ended') return;
+        const payload = (action.payload.payload || {}) as Record<
+          string,
+          unknown
+        >;
+        if (payload.conversation_id !== state.conversationId) return;
+        const view = readChatRequest(payload.person_request);
+        const query = state.queries.find(
+          (q) => q.messageId && q.messageId === payload.message_id,
+        );
+        if (!view || !query?.personRequest) return;
+        if (query.personRequest.id && query.personRequest.id !== view.id)
+          return;
+        query.personRequest = view;
+      })
       .addCase(fetchAnswer.pending, (state) => {
         state.status = 'loading';
         // Sending a new message moves past a turn still waiting on an
@@ -1990,6 +2048,7 @@ export const {
   setWorkflowRunId,
   updateWorkflowStep,
   updateWorkflowLoopItem,
+  setPersonRequest,
   updateResearchPlan,
   updateResearchProgress,
   setConversation,
@@ -2190,32 +2249,52 @@ conversationListenerMiddleware.startListening({
     if (!conversationId) return;
     if (envelope.type === 'message.started') {
       // An answer this tab is not streaming started in the chat it shows: a
-      // continuation after a background job, or a turn from another tab.
-      // Loading the chat picks its in-flight message up and tails it, so it
-      // streams here and can be stopped. Never mid-stream (see above).
-      const state = listenerApi.getState() as RootState;
+      // continuation after a background job, the rest of a workflow run once
+      // its request was answered, or a turn from another tab. Loading the
+      // chat picks its in-flight message up and tails it, so it streams here
+      // and can be stopped. Never mid-stream (see above): one that starts
+      // while this tab streams its own answer is picked up once that ends.
       const messageId = String(payload.message_id ?? '');
-      if (
-        messageId &&
+      const shownHere = (state: RootState) =>
         state.conversation.conversationId === conversationId &&
-        state.conversation.status !== 'loading' &&
         !state.conversation.queries.some(
           (query) => query.messageId === messageId,
-        )
-      ) {
+        );
+      const load = () =>
         listenerApi.dispatch(
           loadConversation({
             id: conversationId,
             force: true,
             unlessStreaming: true,
+            whileOpen: true,
           }),
         );
-      }
+      const isStreaming = (state: RootState) =>
+        state.conversation.status === 'loading';
+      const state = listenerApi.getState() as RootState;
+      const streaming = isStreaming(state);
+      if (messageId && shownHere(state) && !streaming) load();
       await listNewConversation(
         conversationId,
         listenerApi.getState,
         listenerApi.dispatch,
       );
+      if (messageId && shownHere(state) && streaming) {
+        // The stream may have ended while the list loaded: a condition only
+        // sees the actions after it, so it would wait for the next one.
+        const now = listenerApi.getState() as RootState;
+        if (!isStreaming(now)) {
+          if (shownHere(now)) load();
+          return;
+        }
+        const ended = await listenerApi.condition(
+          (_, current) =>
+            (current as RootState).conversation.status !== 'loading',
+          CONTINUATION_REFRESH_WAIT_MS,
+        );
+        // This tab's own answer carries the id by now; another's does not.
+        if (ended && shownHere(listenerApi.getState() as RootState)) load();
+      }
     } else if (envelope.type === 'message.finished') {
       // An answer that ended while the user was elsewhere is marked unread
       // on the server; refresh the list for its mark. The chat this tab

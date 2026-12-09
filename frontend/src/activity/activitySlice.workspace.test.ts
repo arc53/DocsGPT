@@ -115,4 +115,32 @@ describe('activity and the workspace', () => {
     await vi.advanceTimersByTimeAsync(REFRESH_DEBOUNCE_MS + 10);
     expect(activityService.now).toHaveBeenCalledTimes(1);
   });
+
+  it("reads a request event's workspace from its `workspace`", async () => {
+    vi.useFakeTimers();
+    vi.mocked(activityService.now).mockReset();
+    vi.mocked(activityService.now).mockResolvedValue(snapshot());
+    const store = configureStore({
+      reducer: {
+        activity: reducer,
+        preference: () => ({ token: null as string | null }),
+      },
+      middleware: (getDefault) =>
+        getDefault().prepend(activityListenerMiddleware.middleware),
+    });
+    store.dispatch(switchWorkspace('personal'));
+    const answered = (id: string | null) =>
+      sseEventReceived(
+        event('request.answered', {
+          request_id: 'q1',
+          workspace: { id, name: id ?? 'Personal' },
+        }),
+      );
+    store.dispatch(answered('t2'));
+    await vi.advanceTimersByTimeAsync(REFRESH_DEBOUNCE_MS + 10);
+    expect(activityService.now).not.toHaveBeenCalled();
+    store.dispatch(answered(null));
+    await vi.advanceTimersByTimeAsync(REFRESH_DEBOUNCE_MS + 10);
+    expect(activityService.now).toHaveBeenCalledTimes(1);
+  });
 });

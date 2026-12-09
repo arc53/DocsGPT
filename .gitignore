@@ -88,7 +88,7 @@ target/
 profile_default/
 ipython_config.py
 
-# pyenv
+# pyenv (uv's pin for this repository is the tracked .python-versions, which pyenv does not read)
 .python-version
 
 # pipenv
@@ -197,6 +197,9 @@ docsgpt/static/
 **/inputs
 
 **/indexes
+
+# Large tool results stored for query_tool_result (docsgpt/agents/tool_result_refs.py)
+**/tool_results
 
 **/temp
 

@@ -41,6 +41,18 @@ describe('withThrottle GET dedupe', () => {
     expect(fetchLike).toHaveBeenCalledTimes(2);
   });
 
+  it('never lets a later GET join one sent with a signal', async () => {
+    const fetchLike = vi.fn(async () => new Response('fresh'));
+    const throttled = withThrottle(fetchLike);
+
+    const signal = new AbortController().signal;
+    await Promise.all([
+      throttled('/api/page', { signal }),
+      throttled('/api/page'),
+    ]);
+    expect(fetchLike).toHaveBeenCalledTimes(2);
+  });
+
   it('shares one fetch between concurrent identical GETs', async () => {
     const fetchLike = vi.fn(async () => new Response('shared'));
     const throttled = withThrottle(fetchLike);

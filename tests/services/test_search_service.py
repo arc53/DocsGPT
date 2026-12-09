@@ -224,7 +224,7 @@ class TestSearchResults:
             results = search("k", "q", 5)
         assert results[0]["title"] == "document.pdf"
 
-    def test_uses_content_snippet_as_title_last_resort(self):
+    def test_untitled_never_the_text_as_last_resort(self):
         agent = {"source_id": "src-1", "extra_source_ids": [], "user_id": "owner"}
         fake_vs = MagicMock()
         fake_vs.search.return_value = [
@@ -235,8 +235,18 @@ class TestSearchResults:
             return_value=fake_vs,
         ):
             results = search("k", "q", 5)
-        assert results[0]["title"].endswith("...")
-        assert "Content without any title" in results[0]["title"]
+        assert results[0]["title"] == "Untitled"
+
+    def test_a_title_with_a_slash_stays_whole(self):
+        agent = {"source_id": "src-1", "extra_source_ids": [], "user_id": "owner"}
+        fake_vs = MagicMock()
+        fake_vs.search.return_value = [{"text": "body", "metadata": {"title": "API / Authentication"}}]
+        with _fake_db_readonly(agent), patch(
+            "docsgpt.services.search_service.VectorCreator.create_vectorstore",
+            return_value=fake_vs,
+        ):
+            results = search("k", "q", 5)
+        assert results[0]["title"] == "API / Authentication"
 
     def test_skips_empty_source_ids(self):
         # ``source_id=" "`` only — after strip() this leaves no real source.
@@ -331,13 +341,9 @@ def _serial_search_sources(query, source_ids, chunks):
                 if text_hash in seen_texts:
                     continue
                 seen_texts.add(text_hash)
-                title = metadata.get("title", metadata.get("post_title", ""))
-                if not isinstance(title, str):
-                    title = str(title) if title else ""
-                if title:
-                    title = title.split("/")[-1]
-                else:
-                    title = metadata.get("filename", page_content[:50] + "...")
+                from docsgpt.retriever.labels import display_title
+
+                title = display_title(metadata)
                 source = metadata.get("source", source_id)
                 results.append(
                     {"text": page_content, "title": title, "source": source}
@@ -475,7 +481,8 @@ class TestSearchSourcesFanOut:
         serial = _run_search_sources("q", ["a", "b"], 4, _stores(), serial=True)
         parallel = _run_search_sources("q", ["a", "b"], 4, _stores())
         assert parallel == serial
-        assert [r["title"] for r in parallel] == ["a", "b"]
+        # A title is a name, not a path: it stays whole (finding 10).
+        assert [r["title"] for r in parallel] == ["path/to/a", "path/to/b"]
 
     def test_results_keep_source_order_when_a_slow_source_is_first(self):
         import time

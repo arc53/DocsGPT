@@ -5,7 +5,10 @@ vi.mock('react-i18next', () => {
   const t = (key: string) => key;
   return { useTranslation: () => ({ t }) };
 });
+// Stable, as the real dispatch is: an effect depends on it.
+const dispatch = vi.hoisted(() => () => undefined);
 vi.mock('react-redux', () => ({
+  useDispatch: () => dispatch,
   useSelector: () => 'tok',
 }));
 

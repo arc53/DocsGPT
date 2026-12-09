@@ -19,6 +19,31 @@ def _retention(**overrides) -> NodeRetention:
 
 
 class TestRetainNodeRefs:
+    def test_an_ask_person_step_forgets_the_people_it_named(self):
+        nested = {"config": {"message": "m", "ask": {"mode": "people", "role": "admin", "people": ["lena"]}}}
+        assert retain_node_refs("ask_person", nested, _retention()) == {
+            "config": {"message": "m", "ask": {"mode": "roles", "role": "admin", "people": []}},
+        }
+        flat = {"ask": {"mode": "roles", "role": "editor"}}
+        assert retain_node_refs("ask_person", flat, _retention()) == {"ask": {"mode": "roles", "role": "editor"}}
+
+    def test_in_personal_an_ask_person_step_asks_whoever_started_the_run(self):
+        # Personal has nobody else to ask: roles or people there are refused on save, and the builder can't
+        # change them.
+        for ask in ({"mode": "roles", "role": "editor"}, {"mode": "people", "role": "admin", "people": ["lena"]}):
+            config = {"config": {"message": "m", "ask": dict(ask)}}
+            out = retain_node_refs("ask_person", config, _retention(personal=True))
+            assert out["config"]["ask"]["mode"] == "starter"
+            assert out["config"]["ask"].get("people", []) == []
+        kept = {"ask": {"mode": "starter"}}
+        assert retain_node_refs("ask_person", kept, _retention(personal=True)) == {"ask": {"mode": "starter"}}
+
+    def test_an_adopter_in_personal_gets_a_personal_policy(self):
+        from docsgpt.workspaces.node_refs import adoption_retention
+
+        assert adoption_retention(None, "lena").personal is True
+        assert adoption_retention(None, "__team__11111111-1111-1111-1111-111111111111").personal is False
+
     def test_only_agent_nodes_change(self):
         config = {"tools": ["t-drop"], "model_id": "m-drop"}
         assert retain_node_refs("start", config, _retention()) == {"tools": ["t-drop"], "model_id": "m-drop"}
@@ -45,6 +70,27 @@ class TestRetainNodeRefs:
         assert retain_node_refs("agent", config, retention) == {
             "tools": ["t-new", "t-keep"], "sources": ["s-new"], "model_id": "m-new",
         }
+
+    def test_a_saved_prompt_the_new_owner_cant_keep_goes(self):
+        # The step then runs its own text (``system_prompt``), which stays.
+        retention = _retention(keep_prompt=lambda v: v == "p-keep")
+        dropped = {"config": {"prompt_id": "p-drop", "system_prompt": "own text"}, "prompt_id": "p-flat"}
+        assert node_transform(retention)("agent", dropped) == {"config": {"prompt_id": None, "system_prompt": "own text"}}
+        kept = {"prompt_id": "p-keep"}
+        assert retain_node_refs("agent", kept, retention) == {"prompt_id": "p-keep"}
+
+    def test_prompts_are_kept_unless_the_policy_says_otherwise(self):
+        assert retain_node_refs("agent", {"prompt_id": "anything"}, _retention()) == {"prompt_id": "anything"}
+
+    def test_adoption_keeps_presets_and_prompts_the_adopter_can_use(self, pg_conn):
+        from docsgpt.storage.db.repositories.prompts import PromptsRepository
+        from docsgpt.workspaces.node_refs import adoption_retention
+
+        mine = str(PromptsRepository(pg_conn).create("lena", "mine", "x")["id"])
+        theirs = str(PromptsRepository(pg_conn).create("someone", "theirs", "y")["id"])
+        retention = adoption_retention(pg_conn, "lena")
+        assert retention.keep_prompt("creative") and retention.keep_prompt(mine)
+        assert not retention.keep_prompt(theirs)
 
     def test_nested_settings_drop_their_flat_leftovers(self):
         config = {"config": {"tools": ["t-keep"]}, "tools": ["t-drop"], "sources": ["s-keep"], "title": "x"}

@@ -324,6 +324,13 @@ CATALOG: tuple[Action, ...] = (
     ),
     Action("get_source_files", "GET", "/api/directory_structure", "Read the file tree of a source.", {"id": _req(_SOURCE_ID)}),
     Action(
+        "get_source_document",
+        "GET",
+        "/api/sources/<string:source_id>/documents",
+        "Read one document of a source: its title, link, author, dates, parser and failed fetches.",
+        {"source_id": _req(_SOURCE_ID), "path": _req("The file's path in the source's file tree.")},
+    ),
+    Action(
         "list_chunks",
         "GET",
         "/api/get_chunks",
@@ -339,6 +346,7 @@ CATALOG: tuple[Action, ...] = (
     ),
     Action("get_cited_chunk", "GET", "/api/sources/<string:source_id>/chunk", "Read the chunk behind a citation.",
            {"source_id": _req(_SOURCE_ID), "chunk_key": _param("The citation's chunk_key."),
+            "doc_id": _param("The citation's doc_id, when it has one: opens that document's copy of the text."),
             "excerpt": _param("The start of the cited passage, searched when the key finds nothing.")}),
     Action(
         "search_source",
@@ -379,6 +387,17 @@ CATALOG: tuple[Action, ...] = (
            "Run ingestion for a source again, to recover a stalled one or apply a chunking change.", {},
            {"source_id": _req(_SOURCE_ID)}),
     Action(
+        "update_source_details",
+        "PATCH",
+        "/api/sources/<string:source_id>",
+        "Rename a source or change its description. Send only the fields to change.",
+        {"source_id": _req(_SOURCE_ID)},
+        {
+            "name": _param("The new name."),
+            "description": _param("A note about what the source holds; empty clears it."),
+        },
+    ),
+    Action(
         "update_source_config",
         "PATCH",
         "/api/sources/<string:source_id>/config",
@@ -417,10 +436,10 @@ CATALOG: tuple[Action, ...] = (
            {"source_id": _req(_SOURCE_ID), "file_paths": _list("File-tree paths of the pages to remove."),
             "directory_path": _param("File-tree path of a folder to remove.")}),
     Action("add_chunk", "POST", "/api/add_chunk", "Add a chunk of text to a source.", {},
-           {"id": _req(_SOURCE_ID), "text": _req("The chunk's text."), "metadata": _obj("Metadata to store with it, e.g. {\"title\": …}.")}),
-    Action("update_chunk", "PUT", "/api/update_chunk", "Change a chunk's text or metadata.", {},
+           {"id": _req(_SOURCE_ID), "text": _req("The chunk's text."), "metadata": _obj("{\"title\": …, \"path\": …}: its title and the file it belongs to. Other keys are ignored.")}),
+    Action("update_chunk", "PUT", "/api/update_chunk", "Change a chunk's text or title.", {},
            {"id": _req(_SOURCE_ID), "chunk_id": _req("The chunk's id, from list_chunks."), "text": _param("New text."),
-            "metadata": _obj("New metadata.")}),
+            "metadata": _obj("{\"title\": …}: the new title. Other keys are ignored.")}),
     Action("delete_chunk", "DELETE", "/api/delete_chunk", "Delete one chunk from a source.",
            {"id": _req(_SOURCE_ID), "chunk_id": _req("The chunk's id, from list_chunks.")}, active=False),
     Action("review_flagged_chunk", "POST", "/api/sources/<string:source_id>/injection_review",
@@ -445,9 +464,32 @@ CATALOG: tuple[Action, ...] = (
             "expected_version": _int("The version from get_wiki_page; the write is refused if the page changed since."),
         },
     ),
+    Action("list_wiki_revisions", "GET", "/api/sources/<string:source_id>/wiki/revisions",
+           "List a wiki page's revisions, newest first: who changed it, how, and when (deleted pages too, "
+           "with write access to the wiki).",
+           {"source_id": _req(_SOURCE_ID), "path": _param("The page's path, e.g. /index.md."),
+            "page_id": _param("The page's id, instead of its path.")}),
+    Action("list_deleted_wiki_pages", "GET", "/api/sources/<string:source_id>/wiki/deleted",
+           "List a wiki's deleted pages, newest first (needs write access to the wiki); restore one with "
+           "restore_wiki_revision and its id. "
+           "When has_more is true, call again with after set to the last id returned for the next ones.",
+           {"source_id": _req(_SOURCE_ID), "limit": _int("Most to return, up to 200 (default 200)."),
+            "after": _param("The id of the last deleted page returned: only the ones after it.")}),
+    Action("get_wiki_revision", "GET", "/api/sources/<string:source_id>/wiki/revisions/<string:revision_id>",
+           "Read one revision of a wiki page, with its text; a deleted page's revisions need write access to the "
+           "wiki.",
+           {"source_id": _req(_SOURCE_ID), "revision_id": _req("The revision's id, from list_wiki_revisions.")}),
+    Action("restore_wiki_revision", "POST",
+           "/api/sources/<string:source_id>/wiki/revisions/<string:revision_id>/restore",
+           "Restore a wiki page to a revision's text and title; a deleted page comes back at its old path.",
+           {"source_id": _req(_SOURCE_ID), "revision_id": _req("The revision's id, from list_wiki_revisions.")},
+           {"expected_version": _int("The page's version from get_wiki_page; refused if the page changed since. "
+                                     "0 for a deleted page: refused if it was brought back meanwhile.")}),
     Action("convert_source_to_wiki", "POST", "/api/sources/<string:source_id>/wiki/convert",
-           "Turn an ingested source into a wiki. Returns a task_id when it has files to convert.",
-           {"source_id": _req(_SOURCE_ID)}),
+           "Copy an ingested source into a new wiki source; the original stays as it is. "
+           "Returns a task_id and the copy's source_id when it has files to convert.",
+           {"source_id": _req(_SOURCE_ID)},
+           {"move_agents": _bool("Point your agents that use the original at the copy.")}),
     Action("enable_source_graph", "POST", "/api/sources/<string:source_id>/graphrag/enable",
            "Switch a source to graph retrieval and start building its knowledge graph.", {"source_id": _req(_SOURCE_ID)}),
     Action("get_source_graph", "GET", "/api/sources/<string:source_id>/graph",
@@ -456,8 +498,13 @@ CATALOG: tuple[Action, ...] = (
     Action("list_source_graph_nodes", "GET", "/api/sources/<string:source_id>/graph/nodes",
            "List a page of a source's knowledge-graph nodes, most connected first.", {"source_id": _req(_SOURCE_ID)}),
     Action("get_source_graph_node", "GET", "/api/sources/<string:source_id>/graph/node/<string:node_id>",
-           "Read one knowledge-graph node: its description and the chunks it links to.",
+           "Read one knowledge-graph node: its description, its relationships with the chunks cited behind each, "
+           "and the chunks it links to.",
            {"source_id": _req(_SOURCE_ID), "node_id": _req("The node's id, from get_source_graph.")}),
+    Action("get_source_graph_chunk", "GET", "/api/sources/<string:source_id>/graph/chunk/<string:chunk_id>",
+           "Read one chunk a knowledge-graph citation names, with the relationships it supports.",
+           {"source_id": _req(_SOURCE_ID),
+            "chunk_id": _req("The chunk's id, from a citation in get_source_graph_node.")}),
     # --- Folders (agents and knowledge) ---
     Action("list_folders", "GET", "/api/folders",
            "List this account's folders: one tree holding agents, sources, tools and prompts, with counts of each "
@@ -596,7 +643,7 @@ CATALOG: tuple[Action, ...] = (
         {
             "agent_id": _param("Only runs of this agent."),
             "since": _param("Only runs started at or after this ISO 8601 moment."),
-            "status": _param("One of pending, running, completed, failed."),
+            "status": _param("One of pending, running, waiting, completed, failed."),
             "limit": _int("Most runs to return, 1 to 100 (default 20)."),
         },
     ),

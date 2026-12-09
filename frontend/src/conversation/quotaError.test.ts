@@ -47,6 +47,15 @@ describe('quotaErrorMessage', () => {
     expect(message).toBe('conversation.quotaExceeded.cost|$5.25|$5.00|');
   });
 
+  it('names amounts under a cent instead of $0.00', () => {
+    const message = quotaErrorMessage(
+      { dimension: 'cost', usage: 0.00006, limit: 0.00005 },
+      t,
+      'en-US',
+    );
+    expect(message).toBe('conversation.quotaExceeded.cost|$0.00006|$0.00005|');
+  });
+
   it('tolerates a malformed reset time', () => {
     const message = quotaErrorMessage(
       { dimension: 'tokens', usage: 1, limit: 1, resets_at: 'soon' },

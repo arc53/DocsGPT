@@ -1,5 +1,6 @@
 import type { TFunction } from 'i18next';
 
+import { usdFractionDigits } from '../admin/quotaUtils';
 import { formatDateTime, intlLocale } from '../utils/dateTimeUtils';
 
 /** The code of a stop for the person's own allowance (a 429 or in-run). */
@@ -68,6 +69,7 @@ export function quotaErrorMessage(
       ? new Intl.NumberFormat(tag, {
           style: 'currency',
           currency: 'USD',
+          maximumFractionDigits: usdFractionDigits(value),
         }).format(value ?? 0)
       : new Intl.NumberFormat(tag).format(value ?? 0);
   const reset = body.resets_at ? new Date(body.resets_at) : null;

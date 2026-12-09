@@ -17,12 +17,14 @@ import signal
 import threading
 from typing import Any, Callable, Dict, List, Optional
 
+from docsgpt import tracing
 from docsgpt.agents.tools.artifact_ref import resolve_artifact_id
 from docsgpt.agents.tools.attachment_bridge import (
     AttachmentBridgeError,
     bridge_attachment,
     match_attachment,
 )
+from docsgpt.agents.tools.action_contracts import arr, contract, obj, scalar
 from docsgpt.agents.tools.base import Tool
 from docsgpt.celery_init import in_worker
 from docsgpt.core.json_schema_utils import (
@@ -75,6 +77,45 @@ class ReadDocumentTool(Tool):
     # ------------------------------------------------------------------
     # Tool ABC
     # ------------------------------------------------------------------
+    # Not read-only: it saves the parse as an artifact by default and may copy a chat attachment into one.
+    action_contracts = {
+        "read_document": contract(
+            obj(
+                {
+                    "status": scalar("string", enum=["ok", "error"]),
+                    "error": scalar("string"),
+                    "output": scalar("string", enum=["markdown", "text", "structured", "chunks"]),
+                    "content": scalar("string", "The document's text, bounded by max_chars."),
+                    "truncated": scalar("boolean"),
+                    "chunks": arr(scalar("object"), "For output 'chunks'."),
+                    "structured": scalar("object", "For output 'structured': the document's structure."),
+                    "tables": arr(scalar("object")),
+                    "page_count": scalar("integer"),
+                    "summary": obj({}, description="For output 'structured': element counts (texts, tables, ...)."),
+                    "chunks_truncated": scalar("boolean"),
+                    "total_chunks": scalar("integer"),
+                    "ocr_skipped": obj(
+                        {"reason": scalar("string"), "pages": arr(scalar("integer"))},
+                        description="Pages read without the OCR they need; the text is not the whole document.",
+                    ),
+                    "note": scalar("string"),
+                    "code": scalar("string", "Why parsing failed, as a code."),
+                    "artifact_error": scalar("string", "Why the full parse could not be saved."),
+                    "artifact": obj(
+                        {
+                            "artifact_id": scalar("string"),
+                            "ref": scalar("string"),
+                            "filename": scalar("string"),
+                        },
+                        description="Where the full parse was saved.",
+                    ),
+                },
+                required=["status"],
+            ),
+            read_only=False,
+        ),
+    }
+
     def get_actions_metadata(self) -> List[Dict[str, Any]]:
         """Return JSON metadata describing the ``read_document`` action for tool schemas."""
         return [
@@ -255,6 +296,11 @@ class ReadDocumentTool(Tool):
         # the base timeout at import, the worker would otherwise self-terminate a large
         # parse long before this await gives up.
         queue = settings.DOCUMENT_PARSE_QUEUE
+        from docsgpt.quotas.payer import with_billing
+
+        # The parse may OCR: it bills the run that reads the document, not
+        # whoever the tool runs as.
+        options = with_billing(options)
         try:
             async_result = parse_document.apply_async(
                 args=[artifact_id, parent, self.user_id, options],
@@ -360,7 +406,9 @@ class ReadDocumentTool(Tool):
             except BaseException as exc:  # noqa: BLE001 - re-raised on the caller's thread
                 slot["error"] = exc
 
-        thread = threading.Thread(target=_fill, daemon=True, name="read-document-inline")
+        # A new thread inherits no context: carry the run's payer (and trace)
+        # into it, or the OCR this parse makes would bill somebody else, as a chat.
+        thread = threading.Thread(target=tracing.wrap(_fill), daemon=True, name="read-document-inline")
         thread.start()
         thread.join(timeout)
         if thread.is_alive():

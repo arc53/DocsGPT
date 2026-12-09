@@ -420,6 +420,135 @@ class TestWikiWrites:
         assert resp.status_code == status
 
 
+class TestConvertMoveAgents:
+    """``move_agents`` repoints the owner's agents, so only someone who may edit them can ask for it."""
+
+    TREE = {"a.md": {"type": "text/markdown", "size_bytes": 1}}
+
+    def _convert(self, app, pg_conn, sid, token, body):
+        from docsgpt.api.user.sources.routes import ConvertSourceToWiki
+
+        delay = MagicMock()
+        delay.return_value.id = "task-1"
+        with _patch_db(pg_conn, ROUTES), patch(f"{ROUTES}.convert_source_to_wiki.delay", delay):
+            with app.test_request_context(f"/api/sources/{sid}/wiki/convert", method="POST", json=body):
+                from flask import request
+
+                request.decoded_token = token
+                resp = ConvertSourceToWiki().post(sid)
+        return resp, delay
+
+    def _team_source(self, pg_conn):
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+        from docsgpt.storage.db.repositories.team_members import TeamMembersRepository
+        from docsgpt.storage.db.repositories.teams import TeamsRepository
+        from docsgpt.workspaces.principal import principal_id
+
+        tid = str(TeamsRepository(pg_conn).create("Ops", f"ops-{uuid.uuid4().hex[:6]}", OWNER)["id"])
+        TeamMembersRepository(pg_conn).add_member(tid, EDITOR, role="team_editor")
+        src = SourcesRepository(pg_conn).create(
+            "team-src", user_id=principal_id(tid), type="crawler", directory_structure=self.TREE,
+            created_by=OWNER,
+        )
+        return str(src["id"])
+
+    def test_owner_may_move_agents(self, app, pg_conn):
+        sid = _shared_source(pg_conn, directory_structure=self.TREE)
+        resp, delay = self._convert(app, pg_conn, sid, {"sub": OWNER}, {"move_agents": True})
+        assert resp.status_code == 200
+        assert delay.call_args.kwargs["move_agents"] is True
+
+    def test_editor_of_a_shared_source_may_not_move_the_owners_agents(self, app, pg_conn):
+        sid = _shared_source(pg_conn, directory_structure=self.TREE)
+        resp, delay = self._convert(app, pg_conn, sid, {"sub": EDITOR}, {"move_agents": True})
+        assert resp.status_code == 403
+        assert resp.json["success"] is False and resp.json["message"]
+        delay.assert_not_called()
+
+    def test_editor_of_a_shared_blank_source_converts_it_without_moving_agents(self, app, pg_conn):
+        # The modal hides the switch for a blank source: asking for the move would refuse the conversion.
+        sid = _shared_source(pg_conn)
+        resp, _ = self._convert(app, pg_conn, sid, {"sub": EDITOR}, {"move_agents": True})
+        assert resp.status_code == 403
+        resp, delay = self._convert(app, pg_conn, sid, {"sub": EDITOR}, {})
+        assert resp.status_code == 200
+        assert resp.json["enabled"] is True
+        delay.assert_not_called()
+
+    def test_editor_of_a_shared_source_may_not_copy_it(self, app, pg_conn):
+        # The copy is the owner's new source, which the editor could not open.
+        sid = _shared_source(pg_conn, directory_structure=self.TREE)
+        resp, delay = self._convert(app, pg_conn, sid, {"sub": EDITOR}, {})
+        assert resp.status_code == 403
+        assert resp.json["message"]
+        delay.assert_not_called()
+
+    def test_team_editor_may_copy_the_teams_source(self, app, pg_conn):
+        sid = self._team_source(pg_conn)
+        resp, delay = self._convert(app, pg_conn, sid, {"sub": EDITOR}, {})
+        assert resp.status_code == 200
+        assert delay.called
+
+    def test_team_editor_may_move_the_teams_agents(self, app, pg_conn):
+        sid = self._team_source(pg_conn)
+        resp, delay = self._convert(app, pg_conn, sid, {"sub": EDITOR}, {"move_agents": True})
+        assert resp.status_code == 200
+        assert delay.call_args.kwargs["move_agents"] is True
+        assert delay.call_args.kwargs["actor_id"] == EDITOR
+
+    @pytest.mark.parametrize(
+        "scopes, agent_filter, status",
+        [
+            (["sources:write"], None, 403),
+            (["sources:write", "agents:write"], None, 200),
+            # A token held to some agents can't be trusted with every agent on the source.
+            (["sources:write", "agents:write"], ["00000000-0000-0000-0000-000000000001"], 403),
+        ],
+    )
+    def test_token_needs_agents_write_on_every_agent(self, app, pg_conn, scopes, agent_filter, status):
+        sid = _shared_source(pg_conn, directory_structure=self.TREE)
+        token = {"sub": OWNER, "auth_method": "pat", "scopes": scopes}
+        if agent_filter is not None:
+            token["resource_filter"] = {"agents": agent_filter}
+        resp, delay = self._convert(app, pg_conn, sid, token, {"move_agents": True})
+        assert resp.status_code == status
+        assert delay.called == (status == 200)
+
+    def test_token_without_agents_write_may_still_convert(self, app, pg_conn):
+        sid = _shared_source(pg_conn, directory_structure=self.TREE)
+        token = {"sub": OWNER, "auth_method": "pat", "scopes": ["sources:write"]}
+        resp, delay = self._convert(app, pg_conn, sid, token, {})
+        assert resp.status_code == 200
+        assert delay.call_args.kwargs["move_agents"] is False
+
+    def test_source_restricted_token_may_not_copy_a_source(self, app, pg_conn):
+        # The copy is a new source outside the token's allowlist, which POST /api/sources/wiki refuses too.
+        sid = _shared_source(pg_conn, directory_structure=self.TREE)
+        token = {"sub": OWNER, "auth_method": "pat", "scopes": ["sources:write"], "resource_filter": {"sources": [sid]}}
+        resp, delay = self._convert(app, pg_conn, sid, token, {})
+        assert resp.status_code == 403
+        assert resp.json["success"] is False and resp.json["message"]
+        delay.assert_not_called()
+
+    def test_source_restricted_token_may_enable_a_blank_source_in_place(self, app, pg_conn):
+        sid = _shared_source(pg_conn)
+        token = {"sub": OWNER, "auth_method": "pat", "scopes": ["sources:write"], "resource_filter": {"sources": [sid]}}
+        resp, delay = self._convert(app, pg_conn, sid, token, {})
+        assert resp.status_code == 200
+        assert resp.json["enabled"] is True
+        delay.assert_not_called()
+
+    def test_token_restricted_on_another_family_may_copy_a_source(self, app, pg_conn):
+        sid = _shared_source(pg_conn, directory_structure=self.TREE)
+        token = {
+            "sub": OWNER, "auth_method": "pat", "scopes": ["sources:write"],
+            "resource_filter": {"prompts": ["00000000-0000-0000-0000-000000000001"]},
+        }
+        resp, delay = self._convert(app, pg_conn, sid, token, {})
+        assert resp.status_code == 200
+        assert delay.called
+
+
 # ---------------------------------------------------------------------------
 # Chunks
 # ---------------------------------------------------------------------------

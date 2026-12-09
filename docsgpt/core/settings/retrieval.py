@@ -24,6 +24,15 @@ class RetrievalSettings(SettingsGroup):
         default=True,
         description="Kill-switch for per-source retrieval dispatch; False collapses to a single retriever.",
     )
+    RETRIEVAL_NAME_LOOKUP_ENABLED: bool = Field(
+        default=True,
+        description=(
+            "Automatic name lookup: when a question holds a code-like term (a digit and at least 3 characters, "
+            "such as X1241241) that is the whole name of at most 5 documents of a source, those documents' "
+            "passages are searched too and lead its results. Needs a store with filtered search and a source "
+            "whose document catalog covers every chunk; a search with a document filter is left alone."
+        ),
+    )
     GRAPHRAG_ENABLED: bool = Field(default=False, description="Gates graph-aware ingestion and retrieval.")
     GRAPHRAG_EXTRACTION_MODEL: Optional[str] = Field(
         default=None,

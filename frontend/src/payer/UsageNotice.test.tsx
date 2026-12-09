@@ -33,6 +33,9 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const getQuota = vi.mocked(payerService.getQuota);
 const RESET = '2026-12-01T00:00:00+00:00';
+// A reset date in the current year prints without its year: every test runs
+// in RESET's year, whatever year the suite runs in.
+const TODAY = new Date('2026-11-15T12:00:00Z');
 
 const bucket = (name: string, used: number, limit = 100): QuotaBucket => ({
   bucket: name,
@@ -55,6 +58,7 @@ let root: Root;
 let listener: ReturnType<typeof createUsageListener>;
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'], now: TODAY });
   getQuota.mockReset();
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -66,6 +70,7 @@ afterEach(() => {
   container.remove();
   listener?.clearListeners();
   connectUsage(null);
+  vi.useRealTimers();
 });
 
 function Stop({ scope }: { scope: 'direct' | 'agent' }) {

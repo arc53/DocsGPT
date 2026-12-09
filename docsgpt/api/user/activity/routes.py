@@ -1,6 +1,8 @@
 """Activity REST API.
 
-``GET /api/activity/now`` is what the Now page and the sidebar marks read.
+``GET /api/activity/now`` is what the Now page and the sidebar marks read;
+``GET /api/activity/waiting_for_you`` what the "Waiting for you" toast lists
+and the workspace switcher marks count (every workspace at once).
 Now, planned and history are per workspace: the ``X-DocsGPT-Workspace``
 header (or ``?workspace=``) picks it, Personal without one, and a team the
 caller is not in answers 404 ``workspace_not_found``.
@@ -21,6 +23,7 @@ from docsgpt.activity.flags import request_stop
 from docsgpt.activity.history import KINDS, STATUSES, list_history
 from docsgpt.activity.now import build_now
 from docsgpt.activity.planned import WindowError, build_planned, parse_window, parse_zone
+from docsgpt.activity.waiting import waiting_for_you
 from docsgpt.api import api
 from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.session import db_readonly
@@ -47,8 +50,9 @@ class ActivityNow(Resource):
     @api.doc(
         description=(
             "What runs for the caller now (chat answers, background jobs, scheduled, webhook and "
-            "workflow runs, ingests), what waits for them (tool approvals, schedules paused after "
-            "failures), what runs in the next 24 hours, and the 24-hour counts."
+            "workflow runs, ingests; a run waiting for someone's answer says who), what waits for them "
+            "(requests they may answer, tool approvals, questions, schedules paused after failures), what runs "
+            "in the next 24 hours, and the 24-hour counts."
         ),
     )
     def get(self):
@@ -73,13 +77,45 @@ class ActivityNow(Resource):
         return make_response(jsonify(snapshot), 200)
 
 
+@activity_ns.route("/activity/waiting_for_you")
+class ActivityWaitingForYou(Resource):
+    @api.doc(
+        description=(
+            "What waits for the caller in every workspace they belong to, for the \"Waiting for you\" toast: open "
+            "requests they may answer and their chat turns paused on a tool approval or on questions, each with "
+            "its workspace, and how many wait in each workspace, for the workspace switcher (exact, where the "
+            "rows stop at 50 open requests and 50 paused chats, the approval and question chats sharing those 50), "
+            "with `more`, how many both leave out. Not per workspace: the workspace header is ignored."
+        ),
+    )
+    def get(self):
+        """Return what waits for the caller across workspaces.
+
+        Returns:
+            A Flask response with ``items`` (``request``, ``approval`` and ``question`` rows), ``counts``
+            (``{workspaces: {"personal" | team id: {requests, turns, total}}, total}``) and ``more`` (how many
+            wait past the rows).
+        """
+        user_id = _user_id()
+        if not user_id:
+            return _err("Unauthorized", 401)
+        try:
+            with db_readonly() as conn:
+                waiting = waiting_for_you(conn, user_id)
+        except Exception:
+            logger.exception("activity: listing what waits across workspaces failed")
+            return _err("Failed to load activity", 500)
+        return make_response(jsonify(waiting), 200)
+
+
 @activity_ns.route("/activity/planned")
 class ActivityPlanned(Resource):
     @api.doc(
         description=(
             "The caller's calendar for a window: planned schedule runs (from cron or run_at), past "
-            "and in-flight runs with their status, coming knowledge syncs (one event per frequency "
-            "each time it fires, kind sync), and monitors as date ranges. The window may span at "
+            "and in-flight runs with their status, coming knowledge syncs (kind sync: one event each "
+            "time the sources of a frequency that sync in the same hour do, or in the same day in a "
+            "window longer than eight days), and monitors as date ranges. The window may span at "
             "most 62 days. A frequent schedule with more events than one schedule may list is "
             "summed up per day in tz: one event per day and routine state, with count and until."
         ),
@@ -130,7 +166,8 @@ class ActivityHistory(Resource):
     @api.doc(
         description=(
             "The caller's finished runs of every kind, newest first: scheduled, webhook and workflow "
-            "runs, background jobs, and monitor wakes, with one status vocabulary."
+            "runs, background jobs, monitor wakes, and closed requests they were asked or started "
+            "(status answered, expired or cancelled), with one status vocabulary."
         ),
         params={
             "kind": f"One of {', '.join(KINDS)}; all when left out.",

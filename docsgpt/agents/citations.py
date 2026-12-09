@@ -13,10 +13,10 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Tuple
 
-from docsgpt.retriever.labels import chunk_key
+from docsgpt.retriever.labels import chunk_key, normalize_source_id
 
 
-def citation_key(doc: Any) -> Tuple[Any, Any, Any]:
+def citation_key(doc: Any) -> Tuple[Any, ...]:
     """Identity of a retrieved chunk across retrievers and tools.
 
     The same chunk reached through the vector store and through the graph
@@ -26,16 +26,49 @@ def citation_key(doc: Any) -> Tuple[Any, Any, Any]:
     since: a retrieval guardrail redacts it, and a paused turn's sources come
     back trimmed. A document without a key (saved before keys) hashes its text.
 
+    Every retriever and tool labels a chunk with ``labels_from_metadata``, so
+    the source it came from (``source_id``) and its document (``doc_id``, D26)
+    are part of the identity: the same passage in two documents, or in two
+    sources, is two citations even when title and ``source`` agree, and each
+    opens its own document. A legacy chunk has no ``doc_id`` and is told apart
+    by the rest.
+
     Args:
         doc: A retrieved document dict.
 
     Returns:
-        tuple: ``(source, title, chunk_key)``; ``(None, None, id(doc))`` for
-        anything but a dict.
+        tuple: ``(source_id, doc_id, source, title, chunk_key)``, a missing id
+        as ``None``; ``(None, None, None, None, id(doc))`` for anything but a dict.
     """
     if isinstance(doc, dict):
-        return (doc.get("source"), doc.get("title"), doc.get("chunk_key") or chunk_key(doc.get("text")))
-    return (None, None, id(doc))
+        return (
+            normalize_source_id(doc.get("source_id")) or None,
+            doc.get("doc_id") or None,
+            doc.get("source"),
+            doc.get("title"),
+            doc.get("chunk_key") or chunk_key(doc.get("text")),
+        )
+    return (None, None, None, None, id(doc))
+
+
+def same_citation(key: Tuple[Any, ...], other: Tuple[Any, ...]) -> bool:
+    """Whether two :func:`citation_key` values name one citation.
+
+    Equal keys do. So do two that differ only in that one has a ``doc_id``
+    and the other none: a source stored before documents had ids (a turn
+    paused before the upgrade and resumed after it) is the passage a search
+    now finds with its id, and keeps its number.
+
+    Args:
+        key: A citation key.
+        other: Another.
+
+    Returns:
+        bool: True when they are one citation.
+    """
+    if key == other:
+        return True
+    return (key[1] is None) != (other[1] is None) and key[:1] + key[2:] == other[:1] + other[2:]
 
 
 def register_citation(registry: Optional[List[Dict]], doc: Dict) -> Optional[int]:
@@ -54,7 +87,7 @@ def register_citation(registry: Optional[List[Dict]], doc: Dict) -> Optional[int
         return None
     key = citation_key(doc)
     for index, existing in enumerate(registry):
-        if citation_key(existing) == key:
+        if same_citation(citation_key(existing), key):
             return index + 1
     registry.append(doc)
     return len(registry)

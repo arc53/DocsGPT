@@ -1150,28 +1150,61 @@ class TestBaseChunksBySourcePath:
 
 
 @pytest.mark.unit
-class TestSupportsChunkEdits:
-    def test_stores_with_the_chunk_methods_support_them(self):
-        from docsgpt.vectorstore.faiss import FaissStore
-        from docsgpt.vectorstore.pgvector import PGVectorStore
+class TestBaseDerivesTheRestOfTheContract:
+    """A store implements search_with_scores, _scan_chunks and delete_chunks; the base derives the rest."""
 
-        assert FaissStore.supports_chunk_edits()
-        assert PGVectorStore.supports_chunk_edits()
+    class _Minimal(BaseVectorStore):
+        def __init__(self, chunks=None, fail=False):
+            super().__init__()
+            self.chunks = list(chunks or [])
+            self.fail = fail
+            self.deleted = []
 
-    def test_elasticsearch_does_not(self):
-        # Its add_chunk, get_chunks and delete_chunk are the base no-ops.
-        from docsgpt.vectorstore.elasticsearch import ElasticsearchStore
+        def search_with_scores(self, question, k=2, *args, **kwargs):
+            return [(f"doc-{i}", 1.0 - i / 10) for i in range(k)]
 
-        assert not ElasticsearchStore.supports_chunk_edits()
-        assert not ConcreteVectorStore.supports_chunk_edits()
+        def add_texts(self, texts, metadatas=None, *args, **kwargs):
+            return []
 
-    def test_the_creator_answers_by_store_name(self):
-        from docsgpt.vectorstore.vector_creator import VectorCreator
+        def _scan_chunks(self):
+            if self.fail:
+                raise RuntimeError("store down")
+            return self.chunks
 
-        assert VectorCreator.supports_chunk_edits("faiss")
-        assert VectorCreator.supports_chunk_edits("PGVector")
-        assert not VectorCreator.supports_chunk_edits("elasticsearch")
-        assert not VectorCreator.supports_chunk_edits("nope")
+        def delete_chunks(self, chunk_ids):
+            ids = [str(c) for c in chunk_ids]
+            self.deleted.extend(ids)
+            return sum(1 for c in self.chunks if c["doc_id"] in ids)
+
+    def test_search_returns_the_documents_of_search_with_scores(self):
+        assert self._Minimal().search("q", 2) == ["doc-0", "doc-1"]
+
+    def test_a_store_with_neither_search_raises(self):
+        class _NoSearch(BaseVectorStore):
+            def add_texts(self, texts, metadatas=None, *args, **kwargs):
+                return []
+
+        with pytest.raises(NotImplementedError):
+            _NoSearch().search("q")
+
+    def test_get_chunks_lists_through_scan_and_reads_a_failure_as_none_found(self):
+        chunks = [{"doc_id": "a", "text": "t", "metadata": {}}]
+        assert self._Minimal(chunks).get_chunks() == chunks
+        assert self._Minimal(fail=True).get_chunks() == []
+        with pytest.raises(RuntimeError):
+            self._Minimal(fail=True)._scan_chunks()
+
+    def test_a_store_that_lists_nothing_still_reports_none(self):
+        assert ConcreteVectorStore().get_chunks() is None
+        with pytest.raises(NotImplementedError):
+            ConcreteVectorStore()._scan_chunks()
+
+    def test_delete_chunk_goes_through_delete_chunks(self):
+        store = self._Minimal([{"doc_id": "a", "text": "t", "metadata": {}}])
+        assert store.delete_chunk("a") is True
+        assert store.delete_chunk("missing") is False
+        assert store.deleted == ["a", "missing"]
+        assert ConcreteVectorStore().delete_chunk("a") is None
 
 
 @pytest.mark.unit

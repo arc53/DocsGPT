@@ -344,7 +344,7 @@ class ConversationService:
         index: Optional[int] = None,
         passthrough: Optional[Dict[str, Any]] = None,
         team_id: Any = _FROM_AGENT,
-    ) -> Dict[str, str]:
+    ) -> Dict[str, Optional[str]]:
         """Reserve the placeholder message row before the LLM call.
 
         ``index`` triggers regenerate semantics: messages at
@@ -356,7 +356,8 @@ class ConversationService:
         Personal); left out, it comes from the agent
         (:func:`agent_chat_team_id`). It never changes afterwards.
 
-        Returns ``{"conversation_id", "message_id", "request_id"}``.
+        Returns ``{"conversation_id", "message_id", "request_id", "timestamp"}``; ``timestamp`` is the
+        reserved row's, the one the conversation API returns for the turn.
         """
         if decoded_token is None:
             raise ValueError("Invalid or missing authentication token")
@@ -423,12 +424,14 @@ class ConversationService:
                 model_id=model_id,
             )
             message_id = str(row["id"])
+            timestamp = row.get("timestamp")
         cancel_streams(repo.retired_message_ids)
 
         return {
             "conversation_id": conv_pg_id,
             "message_id": message_id,
             "request_id": request_id,
+            "timestamp": timestamp,
         }
 
     def update_message_status(self, message_id: str, status: str) -> bool:

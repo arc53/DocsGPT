@@ -100,6 +100,39 @@ class TestCheckJob:
         again = tool.execute_action("check_job", job_id=job["id"])
         assert "already delivered" in again["note"]
 
+    def test_a_result_stored_whole_is_shown_by_ref_only_where_it_can_be_queried(
+        self, bg_db, conversation, monkeypatch
+    ):
+        from docsgpt.agents.tool_executor import ToolExecutor
+        from docsgpt.agents.tool_search import ToolCatalog
+
+        conversation_id, message_id = conversation
+        ref = "res-20261205-0123456789ab"
+        stored = {"text": "the page " * 20, "status": "completed", "result_ref": ref, "ref_text": f"stored as {ref}"}
+        executor = ToolExecutor(user="u1")
+        executor.conversation_id = conversation_id
+        executor.tool_catalog = ToolCatalog([], [], (), {})
+        tool = CheckJobTool({"conversation_id": conversation_id, "tool_id": "check_job", "executor": executor}, "u1")
+
+        def finished(key):
+            job = _job(conversation_id, message_id, key=key)
+            jobs.finalize(job["id"], status="completed", result=stored)
+            return tool.execute_action("check_job", job_id=job["id"])
+
+        out = finished("a")
+        assert out["result_ref"] == ref and out["result"] == f"stored as {ref}"
+        # A workflow node's fixed tools never get query_tool_result: the text instead of a ref to nothing.
+        executor.allowed_tool_ids = ["t1"]
+        out = finished("b")
+        assert "result_ref" not in out and out["result"].startswith("the page")
+        executor.allowed_tool_ids = None
+        monkeypatch.setattr("docsgpt.core.settings.settings.TOOL_RESULT_REFS_ENABLED", False, raising=False)
+        assert "result_ref" not in finished("c")
+        # No executor (a tool built on its own) reads the text too.
+        job = _job(conversation_id, message_id, key="d")
+        jobs.finalize(job["id"], status="completed", result=stored)
+        assert "result_ref" not in _tool(conversation_id).execute_action("check_job", job_id=job["id"])
+
     def test_waits_for_a_job_that_finishes(self, bg_db, conversation):
         conversation_id, message_id = conversation
         job = _job(conversation_id, message_id)

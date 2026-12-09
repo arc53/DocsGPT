@@ -14,6 +14,7 @@ from docsgpt.workspaces.roles import (
     legacy_member_role,
     role_at_least,
     role_rank,
+    stored_roles_at_least,
     team_role_for,
     to_stored_role,
 )
@@ -50,6 +51,19 @@ def test_to_stored_role(given, stored):
 def test_to_stored_role_refuses_anything_else(bad):
     with pytest.raises(ValueError):
         to_stored_role(bad)
+
+
+def test_stored_roles_at_least():
+    assert stored_roles_at_least("admin") == ["team_admin"]
+    assert stored_roles_at_least("editor") == ["team_admin", "team_editor"]
+    # The legacy member role is read as a viewer.
+    assert stored_roles_at_least("viewer") == ["team_admin", "team_editor", "team_viewer", "team_member"]
+
+
+@pytest.mark.parametrize("bad", ["owner", "team_admin", "", None, "superuser"])
+def test_stored_roles_at_least_refuses_anything_but_an_assignable_role(bad):
+    with pytest.raises(ValueError, match="not an assignable team role"):
+        stored_roles_at_least(bad)
 
 
 def test_from_stored_and_legacy_names():

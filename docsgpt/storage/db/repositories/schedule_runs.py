@@ -186,6 +186,25 @@ class ScheduleRunsRepository:
         ).fetchone()
         return row_to_dict(row) if row is not None else None
 
+    def lock_internal(self, run_id: str) -> Optional[dict]:
+        """Fetch a run row and hold its lock until the transaction ends (worker-only).
+
+        The segments of a run that stopped to wait for an answer each add to
+        its row; each reads the row under this lock and writes in the same
+        transaction, so no write is built on a read another one has outdated.
+
+        Args:
+            run_id: The run.
+
+        Returns:
+            The row, or None when it is gone.
+        """
+        row = self._conn.execute(
+            text("SELECT * FROM schedule_runs WHERE id = CAST(:id AS uuid) FOR UPDATE"),
+            {"id": str(run_id)},
+        ).fetchone()
+        return row_to_dict(row) if row is not None else None
+
     def has_active_run(self, schedule_id: str, *, trigger_source: Optional[str] = None) -> bool:
         """True iff a ``pending``/``running`` run (of ``trigger_source``, when given) exists for the schedule."""
         scalar = self._conn.execute(
@@ -197,6 +216,37 @@ class ScheduleRunsRepository:
                 "LIMIT 1"
             ),
             {"id": str(schedule_id), "source": trigger_source},
+        ).first()
+        return scalar is not None
+
+    def has_waiting_run(self, schedule_id: str) -> bool:
+        """True iff a run the schedule started waits for someone's answer, or is carrying on after one.
+
+        Such a run's ``schedule_runs`` row has already ended (``success`` with
+        what it said so far), so :meth:`has_active_run` does not see it. The
+        link is the schedule id the wait keeps: a workflow run's
+        ``checkpoint`` (``waiting``, or ``running`` once a resume claimed it;
+        a finished run's checkpoint is cleared), or a paused agent run's
+        ``state`` in ``agent_run_pauses`` (a tool call waiting for approval),
+        unless its end is already recorded and only its delete failed (``done``).
+
+        Args:
+            schedule_id: The schedule.
+
+        Returns:
+            True when one waits.
+        """
+        scalar = self._conn.execute(
+            text(
+                """
+                SELECT 1 FROM workflow_runs
+                WHERE status IN ('waiting', 'running') AND checkpoint ->> 'schedule_id' = :id
+                UNION ALL
+                SELECT 1 FROM agent_run_pauses WHERE state ->> 'schedule_id' = :id AND (state ->> 'done') IS NULL
+                LIMIT 1
+                """
+            ),
+            {"id": str(schedule_id)},
         ).first()
         return scalar is not None
 
@@ -311,7 +361,15 @@ class ScheduleRunsRepository:
         }
 
     def update(self, run_id: str, fields: dict) -> Optional[dict]:
-        """Apply a whitelisted partial update to a run row."""
+        """Apply a whitelisted partial update to a run row.
+
+        Args:
+            run_id: The run.
+            fields: The columns to set (others are ignored).
+
+        Returns:
+            The updated row, or None when there is none to update.
+        """
         filtered = {k: v for k, v in fields.items() if k in _ALLOWED_UPDATES}
         if not filtered:
             return self.get_internal(run_id)
@@ -324,10 +382,7 @@ class ScheduleRunsRepository:
             else:
                 set_parts.append(f"{key} = :{key}")
                 params[key] = val
-        sql = (
-            "UPDATE schedule_runs SET " + ", ".join(set_parts) +
-            " WHERE id = CAST(:id AS uuid) RETURNING *"
-        )
+        sql = "UPDATE schedule_runs SET " + ", ".join(set_parts) + " WHERE id = CAST(:id AS uuid) RETURNING *"
         row = self._conn.execute(text(sql), params).fetchone()
         return row_to_dict(row) if row is not None else None
 
