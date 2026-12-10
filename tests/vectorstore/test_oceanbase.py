@@ -26,6 +26,17 @@ def stores(monkeypatch):
         return OceanBaseStore(source, connection_string="test")
 
     with db.begin() as conn:
+        # Mirror the MySQL catalog entry for the two-dimensional test table.
+        conn.connection.driver_connection.create_function("DATABASE", 0, lambda: "test")
+        conn.exec_driver_sql("ATTACH DATABASE ':memory:' AS information_schema")
+        conn.exec_driver_sql(
+            "CREATE TABLE information_schema.columns (table_schema TEXT, table_name TEXT, "
+            "column_name TEXT, column_type TEXT)"
+        )
+        conn.exec_driver_sql(
+            "INSERT INTO information_schema.columns "
+            "VALUES ('test', 'docsgpt_oceanbase_chunks', 'embedding', 'VECTOR(2)')"
+        )
         conn.exec_driver_sql(
             "CREATE TABLE docsgpt_oceanbase_chunks (source_id TEXT, id TEXT, content TEXT, "
             "metadata JSON, embedding JSON, PRIMARY KEY (source_id, id))"
@@ -79,6 +90,37 @@ def test_empty_queries_do_not_embed(stores):
     assert store.keyword_search("  ") == []
     assert store.keyword_search("ignored", doc_ids=set()) == []
     embeddings.embed_query.assert_not_called()
+
+
+def test_dimension_change_reports_recovery_before_writing_or_searching(stores):
+    make, embeddings = stores
+    store, other = make("source"), make("other")
+    store.add_texts(["original"], ids=["old"])
+    other.add_chunk("keep")
+    embeddings.embed_documents.side_effect = lambda texts: [[1.0] * 3 for _ in texts]
+    embeddings.embed_query.return_value = [1.0] * 3
+    mismatch = r"2.*3.*OCEANBASE_URI.*empty database.*re-ingest"
+    with pytest.raises(ValueError, match=mismatch):
+        store.update_chunk("old", "replacement", {})
+    assert store.get_chunks()[0]["text"] == "original"
+    with pytest.raises(ValueError, match=mismatch):
+        store.search_with_scores("query")
+    with pytest.raises(ValueError, match=mismatch):
+        store.search_with_scores("query", query_vector=[1.0] * 3)
+    store.delete_index()
+    with pytest.raises(ValueError, match=mismatch):
+        make("source").add_chunk("new model")
+    assert store.get_chunks() == []
+    assert other.get_chunks()[0]["text"] == "keep"
+
+
+def test_dimension_mismatch_later_in_batch_is_atomic(stores):
+    make, embeddings = stores
+    embeddings.embed_documents.side_effect = lambda _: [[1.0, 0.0], [1.0, 0.0, 0.0]]
+    store = make("source")
+    with pytest.raises(ValueError, match=r"2.*3"):
+        store.add_chunks(["right width", "wrong width"])
+    assert store.get_chunks() == []
 
 
 @pytest.mark.parametrize(

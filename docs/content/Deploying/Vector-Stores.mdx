@@ -39,6 +39,14 @@ OCEANBASE_URI=mysql+pymysql://user:password@host:2881/docsgpt
 
 Use the tenant's SQL port (typically 2881 for a direct connection or 2883 through ODP). Percent-encode special characters in the credentials, including the `@` in a tenant-qualified username. The database must already exist. On the first ingest, DocsGPT creates the shared `docsgpt_oceanbase_chunks` table and its indexes using the embedding width of that batch. Give the account permission to create the table and indexes and to read and write chunks. PostgreSQL still holds user data.
 
+### Change the embedding dimension
+
+All sources in the OceanBase database share one vector column. Deleting a source removes its rows and preserves the column's width. When a write or vector search receives a different width, DocsGPT reports both dimensions before using the vector.
+
+1. Create an empty database in the same MySQL-mode tenant and grant the DocsGPT account the permissions listed above. Keep the old database for the sources indexed with the old model.
+2. Set `OCEANBASE_URI` to the new database and `EMBEDDINGS_NAME` to the new model on both the API and the worker. Restart both. The first import creates the table at the new width.
+3. Rebuild every source before resuming searches. For uploaded sources, keep a copy of the original files, add them as a new source, and attach the new source to its agents. Run a full sync for website, GitHub and connector sources. Wiki pages are indexed when their text changes.
+
 ## Capabilities
 
 ✓ works · **slower** works, at the cost stated · – not offered

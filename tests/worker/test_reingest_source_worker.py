@@ -1147,12 +1147,14 @@ class TestReingestAfterAModelChange:
 
         assert result["status"] == "no_changes" and not reembed_calls
 
+    @pytest.mark.parametrize(("store", "hint"), [("milvus", "add their files again"), ("oceanbase", "OCEANBASE_URI")])
     def test_a_store_that_cant_re_embed_is_refused_and_left_as_it_was(
         self, pg_conn, patch_worker_db, task_self, stored_files, chunk_store, reembed_calls, monkeypatch, published,
+        store, hint,
     ):
         from docsgpt.core.settings import settings
 
-        monkeypatch.setattr(settings, "VECTOR_STORE", "milvus")
+        monkeypatch.setattr(settings, "VECTOR_STORE", store)
         src = _hashed_source(pg_conn, {"a.md": b"alpha"})
         _with_model(pg_conn, src, "some-old-model")
         stored_files.update({"a.md": b"alpha, edited"})
@@ -1164,6 +1166,7 @@ class TestReingestAfterAModelChange:
         kind, payload = published[-1]
         assert kind == "source.ingest.failed" and payload["reason"] == "model"
         assert "some-old-model" in payload["error"]
+        assert hint in payload["error"]
         assert [c["doc_id"] for c in chunk_store] == ["old-a"] and not reembed_calls
         assert SourcesRepository(pg_conn).get(str(src["id"]), "alice")["model"] == "some-old-model"
 

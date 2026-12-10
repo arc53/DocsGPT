@@ -200,6 +200,8 @@ Changing to a model of a *different* width is supported for FAISS: the script re
 
 With `GRAPHRAG_ENABLED`, the script also rewrites `graph_nodes.name_embedding` on `pgvector`. Those vectors seed every graph traversal, and they share the chunk vectors' width, so leaving them behind degrades graph retrieval just as silently.
 
+For OceanBase, [switch to an empty database and rebuild the sources](/Deploying/Vector-Stores#change-the-embedding-dimension) when the model's width changes.
+
 ## Adding Support for Other Embedding Models
 
 To teach DocsGPT about a new model — so it carries a known pooling, width and context window rather than being inferred — add an `EmbeddingModel` entry to `MODELS` in `docsgpt/vectorstore/model_registry.py`. That registry is the single source of truth the local runner, the remote client, the schema bootstrap and the chunker all read, and for a model that FastEmbed can run, or one served over `EMBEDDINGS_BASE_URL`, the entry is usually all you need.

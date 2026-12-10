@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Collection, Iterable, Sequence
 from functools import cached_property, lru_cache
 from typing import Any
@@ -19,7 +20,6 @@ from sqlalchemy import (
     bindparam,
     create_engine,
     func,
-    inspect,
     select,
     text,
 )
@@ -57,6 +57,14 @@ class OceanBaseStore(BaseVectorStore):
     """Keep source-scoped chunks in a shared OceanBase MySQL-mode table."""
 
     _table_name = "docsgpt_oceanbase_chunks"
+    _width_migration = (
+        "Point OCEANBASE_URI on the API and worker at a new empty database, restart both, "
+        "and re-ingest all sources with the new model."
+    )
+    reingest_hint = (
+        "For the same embedding width, delete and re-ingest the affected sources. "
+        f"For a different width: {_width_migration}"
+    )
     score_kind = "cosine_similarity"
     _capabilities = frozenset(
         {"score_threshold", "keyword_search", "stable_chunk_ids", "filtered_search", "metadata_rewrite"}
@@ -79,7 +87,7 @@ class OceanBaseStore(BaseVectorStore):
         self._sdk = require("pyobvector", "VECTOR_STORE=oceanbase")
         self._db = _engine(uri, os.getpid())
         self._embeddings_key = embeddings_key
-        self._ready = False
+        self._stored_dimension: int | None = None
         self._table = Table(
             self._table_name,
             MetaData(),
@@ -95,15 +103,38 @@ class OceanBaseStore(BaseVectorStore):
         """Resolve embeddings only for an operation that needs them."""
         return self._get_embeddings(settings.EMBEDDINGS_NAME, self._embeddings_key)
 
-    def _exists(self) -> bool:
-        """Remember a successful table lookup, including after the first insert."""
-        if not self._ready:
-            self._ready = inspect(self._db).has_table(self._table_name)
-        return self._ready
+    def _table_dimension(self) -> int | None:
+        """Read the declared vector width, caching it only once the shared table exists."""
+        if self._stored_dimension is None:
+            with self._db.connect() as conn:
+                column_type = conn.execute(
+                    text(
+                        "SELECT COLUMN_TYPE FROM information_schema.COLUMNS "
+                        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = :name AND COLUMN_NAME = 'embedding'"
+                    ),
+                    {"name": self._table_name},
+                ).scalar_one_or_none()
+            if column_type is not None:
+                match = re.fullmatch(r"vector\((\d+)\)", column_type, re.IGNORECASE)
+                if not match:
+                    raise ValueError(f"Expected VECTOR(n) for {self._table_name}.embedding, found {column_type}")
+                self._stored_dimension = int(match[1])
+        return self._stored_dimension
+
+    def _check_dimension(self, dimension: int) -> None:
+        """Reject an incompatible vector before issuing a search or modifying any rows."""
+        stored = self._table_dimension()
+        if stored is None:
+            raise RuntimeError(f"OceanBase table {self._table_name} has no embedding column")
+        if stored != dimension:
+            raise ValueError(
+                f"OceanBase table {self._table_name} expects {stored}-dimensional vectors, "
+                f"but the supplied vector has {dimension} dimensions. {self._width_migration}"
+            )
 
     def _ensure_table(self, dimension: int) -> None:
         """Atomically create the table and both indexes at the width of the first batch."""
-        if self._exists():
+        if self._table_dimension() is not None:
             return
         with self._db.begin() as conn:
             conn.exec_driver_sql(f"""
@@ -116,7 +147,6 @@ class OceanBaseStore(BaseVectorStore):
                     FULLTEXT INDEX content_idx (content) WITH PARSER beng
                 ) DEFAULT CHARSET=utf8mb4
             """)
-        self._ready = True
 
     def _scope(self, doc_ids: Collection[str] | None = None) -> Any:
         """Restrict an operation to this source and optionally its named documents."""
@@ -153,6 +183,9 @@ class OceanBaseStore(BaseVectorStore):
             for key, chunk, meta, vector in zip(keys, chunks, metadata, vectors, strict=True)
         ]
         self._ensure_table(len(rows[0]["embedding"]))
+        # Another source may have won CREATE TABLE IF NOT EXISTS at a different width.
+        for row in rows:
+            self._check_dimension(len(row["embedding"]))
         with self._db.begin() as conn:
             conn.execute(self._table.insert(), rows)
         return keys
@@ -176,9 +209,10 @@ class OceanBaseStore(BaseVectorStore):
         **kwargs: Any,
     ) -> list[tuple[Document, float]]:
         """Return the closest chunks in this source with higher-is-better cosine scores."""
-        if k <= 0 or (doc_ids is not None and not doc_ids) or not self._exists():
+        if k <= 0 or (doc_ids is not None and not doc_ids) or self._table_dimension() is None:
             return []
         vector = self._embeddings.embed_query(question) if query_vector is None else query_vector
+        self._check_dimension(len(vector))
         c = self._table.c
         distance = func.cosine_distance(c.embedding, bindparam("query_vector", type_=c.embedding.type))
         stmt = select(c.id, c.content, c.metadata, distance).where(self._scope(doc_ids)).order_by(distance)
@@ -194,7 +228,7 @@ class OceanBaseStore(BaseVectorStore):
 
     def keyword_search(self, question: str, k: int = 10, doc_ids: Collection[str] | None = None) -> list[Document]:
         """Rank the source's matching chunks using the OceanBase full-text index."""
-        if k <= 0 or not question.strip() or (doc_ids is not None and not doc_ids) or not self._exists():
+        if k <= 0 or not question.strip() or (doc_ids is not None and not doc_ids) or self._table_dimension() is None:
             return []
         c = self._table.c
         rank = self._sdk.MatchAgainst(question, c.content)
@@ -204,7 +238,7 @@ class OceanBaseStore(BaseVectorStore):
 
     def _scan_chunks(self) -> list[dict]:
         """List chunk IDs, texts and metadata in this source, propagating database errors."""
-        if not self._exists():
+        if self._table_dimension() is None:
             return []
         c = self._table.c
         stmt = select(c.id.label("doc_id"), c.content.label("text"), c.metadata).where(self._scope()).order_by(c.id)
@@ -214,6 +248,7 @@ class OceanBaseStore(BaseVectorStore):
     def update_chunk(self, chunk_id: str, text: str, metadata: dict) -> str:
         """Replace a chunk in place, failing if the source does not own it."""
         [vector] = self._embeddings.embed_documents([text])
+        self._check_dimension(len(vector))
         stmt = (
             self._table.update()
             .where(self._scope(), self._table.c.id == chunk_id)
@@ -230,7 +265,7 @@ class OceanBaseStore(BaseVectorStore):
 
     def update_chunks_metadata(self, updates: dict[str, dict]) -> int:
         """Replace metadata on existing rows without embedding the chunks again."""
-        if not updates or not self._exists():
+        if not updates or self._table_dimension() is None:
             return 0
         stmt = (
             self._table.update()
@@ -246,7 +281,7 @@ class OceanBaseStore(BaseVectorStore):
     def clear_parent_text(self, chunk_ids: Iterable[str]) -> list[tuple[str, str]]:
         """Remove parent windows without changing chunk IDs or embedding again."""
         ids = list(chunk_ids)
-        if ids and self._exists():
+        if ids and self._table_dimension() is not None:
             stmt = (
                 self._table.update()
                 .where(self._scope(), self._table.c.id.in_(ids))
@@ -260,7 +295,7 @@ class OceanBaseStore(BaseVectorStore):
 
     def _delete(self, *conditions: Any) -> int:
         """Delete matching rows within the source and report the affected row count."""
-        if not self._exists():
+        if self._table_dimension() is None:
             return 0
         with self._db.begin() as conn:
             return conn.execute(self._table.delete().where(self._scope(), *conditions)).rowcount

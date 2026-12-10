@@ -9,6 +9,23 @@ from tests.vectorstore.contract.conftest import Backend, CountingEmbeddings
 
 @pytest.mark.integration
 @pytest.mark.parametrize("backend", ["oceanbase"], indirect=True)
+def test_dimension_survives_source_deletion(backend: Backend, embeddings: CountingEmbeddings) -> None:
+    """Read the real VECTOR(n) declaration even after deleting all the original source's rows."""
+    source = backend.make("original")
+    source.add_chunk("first width")
+    backend.make("other").add_chunk("keep this row")
+    source.delete_index()
+    reopened = backend.make("original")
+    new_width = embeddings.dimension + 1
+    with patch.object(embeddings, "embed_documents", return_value=[[1.0] * new_width]):
+        with pytest.raises(ValueError, match=rf"{embeddings.dimension}.*{new_width}.*OCEANBASE_URI"):
+            reopened.add_chunk("new width")
+    assert reopened.get_chunks() == []
+    assert backend.make("other").search("keep this row")[0].page_content == "keep this row"
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("backend", ["oceanbase"], indirect=True)
 def test_source_and_document_scope_on_both_indexes(backend: Backend, embeddings: CountingEmbeddings) -> None:
     """An identical row ID and keyword in another source cannot leak into either search."""
     store, other = backend.make("source'one"), backend.make("other")
