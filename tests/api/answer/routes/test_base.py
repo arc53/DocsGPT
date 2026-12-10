@@ -408,7 +408,8 @@ class TestCompleteStreamMethod:
             assert seen_conv_id_on_gen["value"] == fresh_conv_id
             assert tool_executor.conversation_id == fresh_conv_id
 
-    def test_agent_knows_its_message_before_gen(self, mock_mongo_db, flask_app):
+    @pytest.mark.fresh_db
+    def test_agent_knows_its_message_before_gen(self, pg_conn, flask_app):
         """A workflow run records the message that started it (Activity
         shows its step on that answer), so the agent has it before ``gen``."""
         from docsgpt.api.answer.routes.base import BaseAnswerResource
@@ -422,6 +423,7 @@ class TestCompleteStreamMethod:
 
             def _gen(**_kwargs):
                 seen["started_by"] = mock_agent.started_by
+                seen["steering_open"] = open_queue.called
                 yield {"answer": "ok"}
 
             mock_agent.gen.side_effect = _gen
@@ -430,7 +432,11 @@ class TestCompleteStreamMethod:
                 return_value={"conversation_id": str(uuid.uuid4()), "message_id": message_id},
             ), patch.object(
                 resource.conversation_service, "finalize_message", return_value=True,
-            ):
+            ) as finalize, patch(
+                "docsgpt.api.answer.routes.base.open_steering", return_value=True,
+            ) as open_queue, patch(
+                "docsgpt.api.answer.routes.base.discard_steering",
+            ) as discard_queue:
                 list(
                     resource.complete_stream(
                         question="run the flow",
@@ -442,6 +448,10 @@ class TestCompleteStreamMethod:
                     )
                 )
             assert seen["started_by"] == message_id
+            assert seen["steering_open"] is True
+            open_queue.assert_called_once_with(message_id)
+            finalize.assert_called_once()
+            discard_queue.assert_called_once_with(message_id)
 
     def _run_paused(self, resource, pending_calls):
         """Drive complete_stream into its paused branch with the given pending

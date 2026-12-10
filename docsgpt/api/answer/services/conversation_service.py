@@ -15,6 +15,7 @@ from sqlalchemy import text as sql_text
 
 from docsgpt import tracing
 from docsgpt.activity.flags import cancel_streams
+from docsgpt.activity.steering import discard_steering_queues
 from docsgpt.core.settings import settings
 from docsgpt.events.publisher import publish_user_event
 from docsgpt.storage.db.base_repository import looks_like_uuid
@@ -249,6 +250,9 @@ class ConversationService:
                 # The row at ``index`` was rewritten: a point covering it is stale.
                 repo.prune_compression_points(conv_pg_id, keep_up_to=index - 1)
             cancel_streams(repo.retired_message_ids)
+            # The replaced turns run no more checkpoints: their steering
+            # queues must not accept instructions nothing will read.
+            discard_steering_queues(repo.retired_message_ids)
             return conversation_id
         elif conversation_id:
             with db_session() as conn:
@@ -426,6 +430,7 @@ class ConversationService:
             message_id = str(row["id"])
             timestamp = row.get("timestamp")
         cancel_streams(repo.retired_message_ids)
+        discard_steering_queues(repo.retired_message_ids)
 
         return {
             "conversation_id": conv_pg_id,

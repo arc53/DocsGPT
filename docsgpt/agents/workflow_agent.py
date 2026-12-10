@@ -104,6 +104,35 @@ class WorkflowAgent(BaseAgent):
         # here or a workflow agent would accept guardrail config in the builder
         # and silently enforce none of it.
         self.bind_guardrail_log_context(log_context)
+        executor = getattr(self, "tool_executor", None)
+        message_id = getattr(executor, "message_id", None)
+        steering = message_id and getattr(executor, "steering_enabled", False) is True
+        finished = False
+        try:
+            yield from self._gen_workflow(query, log_context)
+            finished = True
+        finally:
+            waiting = isinstance(getattr(getattr(self, "_engine", None), "paused", None), dict)
+            if steering and not waiting and not finished:
+                from docsgpt.activity.steering import discard_steering
+
+                discard_steering(message_id)
+
+        if steering and not waiting:
+            from docsgpt.activity.steering import close_steering
+
+            result = close_steering(message_id, reader=executor.steering_reader)
+            executor.steering_close_confirmed = result.confirmed
+            for entry in result.instructions:
+                yield {
+                    "type": "steering",
+                    "steering_id": entry.steering_id,
+                    "instruction": entry.instruction if entry.steering_id is None else "",
+                    "status": "not_applied",
+                }
+
+    def _gen_workflow(self, query: str, log_context: LogContext) -> Generator:
+        """Run the workflow or continue it from its saved checkpoint."""
         if self._resume is not None:
             # The run's input passed the input stage when it started.
             yield from self._gen_resumed(query)

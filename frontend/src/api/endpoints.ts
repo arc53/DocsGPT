@@ -396,6 +396,7 @@ const endpoints = {
     SEARCH_CONVERSATIONS: (q: string, limit = 30) =>
       `/api/search_conversations?q=${encodeURIComponent(q)}&limit=${limit}`,
     MESSAGE_TAIL: (messageId: string) => `/api/messages/${messageId}/tail`,
+    MESSAGE_STEER: (messageId: string) => `/api/messages/${messageId}/steer`,
     SHARE_CONVERSATION: (isPromptable: boolean) =>
       `/api/share?isPromptable=${isPromptable}`,
     SHARED_CONVERSATION: (identifier: string) =>

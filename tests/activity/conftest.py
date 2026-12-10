@@ -99,4 +99,47 @@ def redis(monkeypatch):
     monkeypatch.setattr(flags, "_stop_redis", lambda: fake)
     return fake
 
+@pytest.fixture
+def redis_server(monkeypatch):
+    """Use the configured Redis via the stop-flag client for Lua integration."""
+    import os
+    from uuid import uuid4
 
+    from redis import RedisError
+
+    from docsgpt import cache
+    from docsgpt.activity import flags, steering
+    from docsgpt.core.settings import settings
+
+    url = os.environ.get("CACHE_REDIS_URL")
+    if not url:
+        pytest.skip("Set CACHE_REDIS_URL to run the real Redis steering tests")
+    monkeypatch.setattr(settings, "CACHE_REDIS_URL", url)
+    monkeypatch.setattr(cache, "_redis_creation_failed", False)
+    monkeypatch.setattr(flags, "_stop_redis_instance", None)
+    client = flags._stop_redis()
+    try:
+        client.ping()
+    except RedisError as exc:
+        pytest.fail(f"Configured Redis is unavailable: {exc}")
+
+    monkeypatch.setattr(steering, "_STEERING_PREFIX", f"test:steering:{uuid4()}:")
+    keys = set()
+    make_key = steering._key
+
+    def track_key(message_id):
+        key = make_key(message_id)
+        keys.add(key)
+        return key
+
+    monkeypatch.setattr(steering, "_key", track_key)
+    try:
+        yield client
+    finally:
+        if keys:
+            client.delete(*keys)
+        client.close()
+        client.connection_pool.disconnect()
+        if cache._redis_instance is not None:
+            cache._redis_instance.close()
+            cache._redis_instance.connection_pool.disconnect()

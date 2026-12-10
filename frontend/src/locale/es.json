@@ -1824,6 +1824,28 @@
       "title": "Investigación"
     },
     "retry": "Reintentar",
+    "runControls": {
+      "askNext": "Preguntar después",
+      "askNextHint": "Empieza cuando termine esta respuesta.",
+      "queue": {
+        "cancel": "Cancelar",
+        "edit": "Editar mensaje en cola",
+        "placeholder": "Edita este mensaje",
+        "remove": "Quitar mensaje en cola",
+        "save": "Guardar",
+        "sendNow": "Enviar ahora",
+        "title": "A continuación"
+      },
+      "steer": "Dirigir ahora",
+      "steerHint": "Se añade a la respuesta en curso.",
+      "steering": {
+        "applied": "Aplicado",
+        "notApplied": "No aplicado",
+        "title": "Dirigiendo esta respuesta",
+        "unconfirmed": "Aplicación sin confirmar",
+        "waiting": "Esperando al agente"
+      }
+    },
     "selectModel": "Seleccionar modelo",
     "send": "Enviar",
     "sources": {

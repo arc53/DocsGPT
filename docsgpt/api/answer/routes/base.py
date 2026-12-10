@@ -51,6 +51,7 @@ from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.repositories.user_logs import UserLogsRepository
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.activity.flags import clear_stop, stop_requested
+from docsgpt.activity.steering import discard_steering, open_steering
 from docsgpt.events.publisher import publish_user_event
 from docsgpt.notifications.paused_turn import notify_paused_turn
 from docsgpt.streaming.event_replay import format_sse_event, sse_json
@@ -1307,6 +1308,18 @@ class BaseAnswerResource:
                     "Could not set tool_executor.message_id; tool-call correlation will be missing for message_id=%s",
                     reserved_message_id,
                 )
+        # Open the turn's steering queue with its reserved row, before the
+        # first model request: an instruction sent while that request is in
+        # flight is then accepted and read at the first checkpoint. A resume
+        # re-opens the same id and keeps what it did not read yet. The queue is
+        # the authority on acceptance, so a steer racing finalization is
+        # rejected instead of landing in a queue no run will read.
+        if reserved_message_id:
+            open_steering(reserved_message_id)
+            executor = getattr(agent, "tool_executor", None)
+            if executor is not None:
+                executor.steering_enabled = True
+                executor.steering_close_confirmed = None
         # The reservation above may create the conversation row (first turn in
         # a new chat). Propagate that fresh id to the tool_executor so tools
         # that need a conversation home (e.g. ``scheduler`` in agentless chats)
@@ -2133,6 +2146,8 @@ class BaseAnswerResource:
             stopped_by_user = isinstance(stream_exit, StreamStopped) or (
                 reserved_message_id is not None and stop_requested(reserved_message_id)
             )
+            partial_outcome = "stopped" if stopped_by_user else "interrupted"
+            query_metadata["execution_outcome"] = partial_outcome
             # Save partial response
 
             # Whether the DB row was flipped to ``complete`` during this
@@ -2246,7 +2261,7 @@ class BaseAnswerResource:
                         # check at ``event_replay._payload_is_terminal``
                         # reads ``payload.type``, and the frontend parses
                         # the same key off ``data:``.
-                        terminal = {"type": "end"}
+                        terminal = {"type": "end", "outcome": partial_outcome}
                         record_event(
                             reserved_message_id,
                             sequence_no,
@@ -2492,6 +2507,16 @@ class BaseAnswerResource:
                 heartbeat_stop.set()
             if reserved_message_id:
                 clear_stop(reserved_message_id)
+                # Resumable turns keep their queue. An unconfirmed final read
+                # leaves the entries to expire, and the terminal row rejects
+                # further submissions. Other exits can remove the queue.
+                close_confirmed = getattr(getattr(agent, "tool_executor", None), "steering_close_confirmed", None)
+                if (
+                    (not paused or finalize_tool_pause_as_complete)
+                    and not query_metadata.get("person_request")
+                    and close_confirmed is not False
+                ):
+                    discard_steering(reserved_message_id)
             if started_published:
                 publish_user_event(
                     event_user_id,

@@ -1762,6 +1762,28 @@
       "title": "リサーチ"
     },
     "retry": "再試行",
+    "runControls": {
+      "askNext": "次に質問",
+      "askNextHint": "この回答の後に開始します。",
+      "queue": {
+        "cancel": "キャンセル",
+        "edit": "待機中のメッセージを編集",
+        "placeholder": "このメッセージを編集",
+        "remove": "待機中のメッセージを削除",
+        "save": "保存",
+        "sendNow": "今すぐ送信",
+        "title": "次のメッセージ"
+      },
+      "steer": "今すぐ指示",
+      "steerHint": "実行中の回答に追加します。",
+      "steering": {
+        "applied": "反映済み",
+        "notApplied": "適用されませんでした",
+        "title": "この回答への指示",
+        "unconfirmed": "適用を確認できません",
+        "waiting": "エージェントの確認待ち"
+      }
+    },
     "selectModel": "モデルを選択",
     "send": "送信",
     "sources": {

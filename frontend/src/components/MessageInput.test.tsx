@@ -135,7 +135,14 @@ describe('MessageInput send with a failed attachment', () => {
     vi.restoreAllMocks();
   });
 
-  const render = async (loading = false, sendBlocked = false) => {
+  const render = async (
+    loading = false,
+    sendBlocked = false,
+    actions?: {
+      onSteer?: (text: string) => Promise<boolean>;
+      onAskNext?: (text: string) => void;
+    },
+  ) => {
     await act(async () => {
       root.render(
         <MemoryRouter>
@@ -147,6 +154,8 @@ describe('MessageInput send with a failed attachment', () => {
               showSourceButton={false}
               showToolButton={false}
               autoFocus={false}
+              onSteer={actions?.onSteer}
+              onAskNext={actions?.onAskNext}
             />
           </Provider>
         </MemoryRouter>,
@@ -176,6 +185,40 @@ describe('MessageInput send with a failed attachment', () => {
       );
     });
   };
+
+  const actionButton = (key: string) =>
+    [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+      (button) => button.textContent?.includes(key),
+    )!;
+
+  it('keeps the composer editable and sends distinct actions only once', async () => {
+    let accept!: (accepted: boolean) => void;
+    const onSteer = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          accept = resolve;
+        }),
+    );
+    const onAskNext = vi.fn();
+    await render(true, false, { onSteer, onAskNext });
+    await type('Use the new figures');
+    await act(async () => {
+      actionButton('conversation.runControls.steer').click();
+      actionButton('conversation.runControls.steer').click();
+    });
+    expect(onSteer).toHaveBeenCalledTimes(1);
+    expect(onSteer).toHaveBeenCalledWith('Use the new figures');
+    expect(textarea().readOnly).toBe(false);
+    await type('Ask about next week');
+    await act(async () => accept(true));
+    expect(textarea().value).toBe('Ask about next week');
+    await act(async () => {
+      actionButton('conversation.runControls.askNext').click();
+      actionButton('conversation.runControls.askNext').click();
+    });
+    expect(onAskNext).toHaveBeenCalledTimes(1);
+    expect(onAskNext).toHaveBeenCalledWith('Ask about next week');
+  });
 
   const attachFile = (name: string) => attachFiles([name]);
 

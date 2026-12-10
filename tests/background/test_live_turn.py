@@ -173,6 +173,7 @@ class TestLiveContinuation:
         assert summary["state"] == "stopped"
         assert _row(bg_db, message_id)["status"] == "complete"
         assert _row(bg_db, message_id)["response"] == "Half an "
+        assert _row(bg_db, message_id)["message_metadata"]["execution_outcome"] == "stopped"
         assert stopped_jobs == [(conversation_id, message_id, "u1")]
         # Stopped by the user, who is looking at it: no notification, no further turn.
         assert quiet["notified"] == []
@@ -275,13 +276,16 @@ class TestLiveTurnUnit:
         turn = live_turn.LiveTurn.open(_conversation_row(bg_db, conversation_id), message_id, prompt="p",
                                        metadata={"continuation": True})
         turn.event({"type": "workflow_run", "workflow_run_id": "r1"})
+        steer = {"type": "steering", "steering_id": "s1", "instruction": "use blue"}
+        turn.event(steer)
         turn.event({"type": "workflow_step", "node_id": "ask", "status": "waiting"})
         turn.event({"type": "person_request", "request": {"id": "q1", "status": "open"}})
         turn.finish(_outcome(""), metadata={"continuation": True})
 
         journal = _journal(bg_db, message_id)
-        assert [t for t, _ in journal] == ["workflow_run", "workflow_step", "person_request", "end"]
-        assert journal[2][1]["request"] == {"id": "q1", "status": "open"}
+        assert [t for t, _ in journal] == ["workflow_run", "steering", "workflow_step", "person_request", "end"]
+        assert journal[1][1] == steer
+        assert journal[3][1]["request"] == {"id": "q1", "status": "open"}
 
     def test_a_row_it_cannot_reserve_leaves_the_append_to_the_caller(self, bg_db, conversation, quiet, monkeypatch):
         monkeypatch.setattr(live_turn, "db_session", _Broken)

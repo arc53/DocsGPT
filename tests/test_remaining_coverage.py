@@ -463,11 +463,11 @@ class TestSettingsNormalizeApiKey:
 @pytest.mark.unit
 class TestWorkflowAgentGen:
     def test_gen_yields_from_inner(self):
-        """Cover line 43: gen method yields from _gen_inner."""
+        """Generation works without an executor or a steering queue."""
         with patch(
             "docsgpt.agents.workflow_agent.WorkflowAgent.__init__",
             return_value=None,
-        ):
+        ), patch("docsgpt.activity.steering.close_steering") as close_steering:
             from docsgpt.agents.workflow_agent import WorkflowAgent
 
             agent = WorkflowAgent.__new__(WorkflowAgent)
@@ -476,6 +476,7 @@ class TestWorkflowAgentGen:
             )
             result = list(agent.gen("hello"))
             assert result == [{"type": "text", "content": "hi"}]
+            close_steering.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

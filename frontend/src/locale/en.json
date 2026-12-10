@@ -1796,6 +1796,28 @@
       "title": "Research"
     },
     "retry": "Retry",
+    "runControls": {
+      "askNext": "Ask next",
+      "askNextHint": "Starts after this answer.",
+      "queue": {
+        "cancel": "Cancel",
+        "edit": "Edit queued message",
+        "placeholder": "Edit this message",
+        "remove": "Remove queued message",
+        "save": "Save",
+        "sendNow": "Send now",
+        "title": "Up next"
+      },
+      "steer": "Steer now",
+      "steerHint": "Adds to the answer that is running.",
+      "steering": {
+        "applied": "Applied",
+        "notApplied": "Not applied",
+        "title": "Steering this answer",
+        "unconfirmed": "Application unconfirmed",
+        "waiting": "Waiting for the agent"
+      }
+    },
     "selectModel": "Select Model",
     "send": "Send",
     "sources": {

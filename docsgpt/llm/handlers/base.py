@@ -88,6 +88,13 @@ _STABLE_RESULT_TOOLS = frozenset({"internal_search"})
 # Tools whose calls count against the turn's search limit (``_max_search_calls``).
 _SEARCH_TOOLS = SEARCH_TOOLS
 
+#: How a steering instruction reaches the model: as a turn of its own, ahead of
+#: the next decision. It is not an answer to the question, so it says so.
+_STEERING_TURN = (
+    "The user sent this additional instruction while you are answering. "
+    "Take it into account for the rest of this turn, without restating it:\n{instruction}"
+)
+
 
 def _now() -> float:
     """The monotonic clock the turn deadline reads."""
@@ -2755,7 +2762,7 @@ class LLMHandler(ABC):
         max_iterations = _max_tool_iterations(agent)
         loop_detector = self._tool_loop
 
-        def generate(sent: List[Dict], tools: Optional[List[Dict]]) -> tuple:
+        def generate(sent: List[Dict], tools: Optional[List[Dict]], **options: Any) -> tuple:
             """One model call after a tool round, and whether the round's results were withheld.
 
             A content refusal of the call answers once without the round's
@@ -2766,13 +2773,13 @@ class LLMHandler(ABC):
             check_stream(getattr(getattr(agent, "tool_executor", None), "message_id", None))
             model = getattr(agent.llm, "model_id", None) or agent.model_id
             try:
-                return agent.llm.gen(model=model, messages=sent, tools=tools), False
+                return agent.llm.gen(model=model, messages=sent, tools=tools, **options), False
             except Exception as exc:
                 withheld = self._withhold_refused_round(exc, sent)
                 if withheld is None:
                     raise
             check_stream(getattr(getattr(agent, "tool_executor", None), "message_id", None))
-            return agent.llm.gen(model=model, messages=withheld, tools=None), True
+            return agent.llm.gen(model=model, messages=withheld, tools=None, **options), True
 
         while parsed.requires_tool_call:
             iteration += 1
@@ -2810,6 +2817,7 @@ class LLMHandler(ABC):
             # The round's question cards were blocked: the turn ends on the block.
             questions_block = self._take_questions_block(agent)
             if questions_block is not None:
+                yield from self._incorporate_steering_on_block(agent, messages)
                 yield questions_block
                 return ""
 
@@ -2871,29 +2879,182 @@ class LLMHandler(ABC):
                     note = _SEARCH_LIMIT_NOTE
                 else:
                     note = None
+
                 if note:
                     messages.append({"role": "user", "content": note})
+
                 self._tools_closed = True
                 self._cut_replayed_refs(messages)
-                response, _ = generate(messages, None)
+
+                # This is the turn's last request. Instructions accepted
+                # while the previous request was in flight still reach the model.
+                steering_events = list(self._steering_turns(agent, messages, self._steering_instructions(agent)))
+
+                try:
+                    response, _ = generate(messages, None)
+                except Exception:
+                    yield from self._steering_outcomes(steering_events, dispatched=False)
+                    raise
+                yield from self._steering_outcomes(steering_events, dispatched=True)
                 parsed = self._parse_for_response(agent, response)
                 self.llm_calls.append(build_stack_data(agent.llm))
                 break
             if loop == "warn":
                 messages.append({"role": "user", "content": _LOOP_WARNING})
 
+            # The round's tools have run: take any steering instructions before
+            # the model decides what to do next.
+            steering_events = list(self._steering_turns(agent, messages, self._steering_instructions(agent)))
+
             # ``agent.model_id`` is the registry id (a UUID for BYOM
             # records). Use the LLM's own model_id, which LLMCreator
             # already resolved to the upstream model name. Built-ins:
             # the two are equal; BYOM: the upstream name like
             # "mistral-large-latest" instead of the UUID.
-            response, withheld = generate(messages, agent.tools)
+            try:
+                response, withheld = generate(messages, agent.tools)
+            except Exception:
+                yield from self._steering_outcomes(steering_events, dispatched=False)
+                raise
+            yield from self._steering_outcomes(steering_events, dispatched=True)
             parsed = self._parse_for_response(agent, response)
             self.llm_calls.append(build_stack_data(agent.llm))
             if withheld:
                 # The answer came without the refused results and without tools.
                 break
-        return parsed.content
+
+        # The turn ends here, unless something was accepted while its last
+        # request was in flight: closing the queue is also its final drain,
+        # so no acknowledged instruction is dropped and none can be accepted
+        # after this point (see ``docsgpt.activity.steering``).
+        answer = parsed.content
+        pending = self._close_steering(agent)
+
+        if not pending:
+            return answer
+
+        revision = [*messages, {"role": "assistant", "content": answer or ""}]
+        steering_events = list(self._steering_turns(agent, revision, pending))
+        if len(revision) == len(messages) + 1:
+            yield from steering_events
+            return answer
+        try:
+            enforce = getattr(agent, "_enforce_context_window", None)
+            if callable(enforce):
+                revision = enforce(revision)
+            format_options = self._steering_format(agent)
+            response, _ = generate(revision, None, **format_options)
+        except Exception:
+            yield from self._steering_outcomes(steering_events, dispatched=False)
+            raise
+        yield from self._steering_outcomes(steering_events, dispatched=True)
+        parsed = self._parse_for_response(agent, response)
+        self.llm_calls.append(build_stack_data(agent.llm))
+
+        # An answer with nothing in it must not replace the one already made.
+        revised = parsed.content
+        if format_options and not self._is_json_document(revised):
+            return answer
+        return revised or answer
+
+    @staticmethod
+    def _steering_message_id(agent: Any) -> Optional[str]:
+        """The reserved message id whose steering queue belongs to this run.
+
+        Args:
+            agent: The agent instance.
+
+        Returns:
+            The message id the tool executor carries, or None for a turn that
+            reserved no row (a headless continuation round).
+        """
+        return getattr(getattr(agent, "tool_executor", None), "message_id", None)
+
+    def _steering_enabled(self, agent: Any) -> bool:
+        """Return whether this executor explicitly opted into chat steering."""
+        executor = getattr(agent, "tool_executor", None)
+        return getattr(executor, "steering_enabled", False) is True and bool(self._steering_message_id(agent))
+
+    def _close_steering(self, agent: Any) -> List[Any]:
+        """Take the last batch, leaving workflow-owned acceptance to the run."""
+        from docsgpt.activity.steering import close_steering
+
+        if not self._steering_enabled(agent):
+            return []
+        executor = agent.tool_executor
+        if getattr(executor, "workflow_steering", False) is True:
+            return self._steering_instructions(agent)
+        result = close_steering(self._steering_message_id(agent), **self._steering_reader(agent))
+        executor.steering_close_confirmed = result.confirmed
+        return result.instructions
+
+    @staticmethod
+    def _steering_reader(agent: Any) -> Dict[str, Any]:
+        """Share unacknowledged receipts across checkpoints of one execution."""
+        reader = getattr(getattr(agent, "tool_executor", None), "steering_reader", None)
+        return {"reader": reader} if reader is not None else {}
+
+    def _steering_instructions(self, agent: Any) -> List[Any]:
+        """Read a best-effort batch at a model checkpoint."""
+        from docsgpt.activity.steering import take_steering_instructions
+
+        if not self._steering_enabled(agent):
+            return []
+        return take_steering_instructions(self._steering_message_id(agent), **self._steering_reader(agent))
+
+    def _incorporate_steering_on_block(self, agent: Any, messages: List[Dict]) -> Generator:
+        """Report pending instructions when a blocked turn has no model call left."""
+        for entry in self._close_steering(agent):
+            yield {
+                "type": "steering",
+                "instruction": entry.instruction if entry.steering_id is None else "",
+                "steering_id": entry.steering_id,
+                "status": "not_applied",
+            }
+
+    @staticmethod
+    def _steering_turns(agent: Any, messages: List[Dict], instructions: List[Any]) -> Generator:
+        """Apply input guardrails before adding instructions to model context."""
+        guard = getattr(getattr(agent, "tool_executor", None), "steering_guard", None)
+        if not callable(guard):
+            guard = getattr(agent, "apply_input_guardrails", None)
+        for entry in instructions:
+            instruction = entry.instruction
+            blocked = False
+            if callable(guard):
+                try:
+                    instruction, decision = guard(instruction)
+                    blocked = decision is not None and decision.blocked
+                except Exception:
+                    logger.warning("Could not guard a steering instruction", exc_info=True)
+                    blocked = True
+            event = {"type": "steering", "steering_id": entry.steering_id}
+            if blocked:
+                yield {**event, "instruction": "", "status": "not_applied"}
+                continue
+            messages.append({"role": "user", "content": _STEERING_TURN.format(instruction=instruction)})
+            yield {**event, "instruction": instruction}
+
+    @staticmethod
+    def _steering_outcomes(events: List[Dict], *, dispatched: bool) -> Generator:
+        """Report whether each guarded instruction reached a model decision."""
+        for event in events:
+            yield event if dispatched else {**event, "status": "not_applied"}
+
+    @staticmethod
+    def _is_json_document(candidate: Optional[str]) -> bool:
+        """Check a structured revision before replacing a complete draft."""
+        try:
+            json.loads(candidate or "")
+        except ValueError:
+            return False
+        return True
+
+    @staticmethod
+    def _steering_format(agent: Any) -> Dict[str, Any]:
+        """Use the original turn's structured output settings for a revision."""
+        options = getattr(agent, "_structured_output_options", None)
+        return options() if callable(options) else {}
 
     def handle_streaming(
         self,
@@ -2903,6 +3064,8 @@ class LLMHandler(ABC):
         messages: List[Dict],
         _iteration: int = 0,
         _answer_recovered: bool = False,
+        _steering_finalized: bool = False,
+        _steering_events: Optional[List[Dict]] = None,
     ) -> Generator:
         """
         Handle streaming response flow.
@@ -2923,7 +3086,8 @@ class LLMHandler(ABC):
             self._start_turn()
             self._start_search_budget(agent)
         max_iterations = _max_tool_iterations(agent)
-        buffer = ""
+        candidate: List[str] = []
+        buffer_answer = not _steering_finalized and self._steering_enabled(agent)
         tool_calls = {}
         reasoning_buffer = ""
         finish_reason = None
@@ -2953,6 +3117,8 @@ class LLMHandler(ABC):
             except StopIteration:
                 break
             except Exception as exc:
+                yield from self._steering_outcomes(_steering_events or [], dispatched=False)
+                _steering_events = None
                 if is_budget_exhausted(exc):
                     raise
                 # A failure in the trailing frames (usage chunk, [DONE])
@@ -2996,6 +3162,9 @@ class LLMHandler(ABC):
                     )
                     return
                 raise
+            if _steering_events:
+                yield from self._steering_outcomes(_steering_events, dispatched=True)
+                _steering_events = None
             if isinstance(chunk, dict) and chunk.get("type") == "thought":
                 reasoning_buffer += chunk.get("thought") or ""
                 shown = True
@@ -3003,7 +3172,10 @@ class LLMHandler(ABC):
                 continue
             if isinstance(chunk, str):
                 answered = shown = True
-                yield chunk
+                if buffer_answer:
+                    candidate.append(chunk)
+                else:
+                    yield chunk
                 continue
             parsed = self._parse_for_response(agent, chunk)
             if parsed.reasoning_content:
@@ -3016,13 +3188,15 @@ class LLMHandler(ABC):
                 finish_reason = "tool_calls"
                 continue
             if parsed.content:
-                buffer += parsed.content
                 answered = shown = True
-                yield buffer
-                buffer = ""
+                if buffer_answer:
+                    candidate.append(parsed.content)
+                else:
+                    yield parsed.content
             if parsed.finish_reason == "stop" and finish_reason is None:
                 finish_reason = "stop"
 
+        yield from self._steering_outcomes(_steering_events or [], dispatched=False)
         if finish_reason != "tool_calls":
             # Silent-loss recovery: the stream ended cleanly (finish=stop
             # or plain exhaustion) but never yielded a visible answer,
@@ -3088,9 +3262,65 @@ class LLMHandler(ABC):
                     messages,
                     _iteration=_iteration,
                     _answer_recovered=True,
+                    _steering_finalized=_steering_finalized,
                 )
+                return
+
+            if not buffer_answer:
+                return
+            pending = self._close_steering(agent)
+            revision = [*messages, {"role": "assistant", "content": "".join(candidate)}]
+            steering_events = list(self._steering_turns(agent, revision, pending))
+            if len(revision) == len(messages) + 1:
+                yield from steering_events
+                yield from candidate
+                return
+
+            self._tools_closed = True
+            from docsgpt.activity.flags import check_stream
+
+            try:
+                enforce = getattr(agent, "_enforce_context_window", None)
+                if callable(enforce):
+                    revision = enforce(revision)
+                check_stream(self._steering_message_id(agent))
+                steering_response = agent.llm.gen_stream(
+                    model=getattr(agent.llm, "model_id", None) or agent.model_id,
+                    messages=revision,
+                    tools=None,
+                    **self._steering_format(agent),
+                )
+            except Exception:
+                yield from self._steering_outcomes(steering_events, dispatched=False)
+                raise
+            self.llm_calls.append(build_stack_data(agent.llm))
+            revised_answer = False
+            revised_chunks: List[str] = []
+            for event in self.handle_streaming(
+                agent,
+                steering_response,
+                tools_dict,
+                revision,
+                _iteration=_iteration + 1,
+                _answer_recovered=_answer_recovered,
+                _steering_finalized=True,
+                _steering_events=steering_events,
+            ):
+                if isinstance(event, str):
+                    if structured_output:
+                        revised_chunks.append(event)
+                        continue
+                    revised_answer |= bool(event)
+                yield event
+            if structured_output and self._is_json_document("".join(revised_chunks)):
+                yield from revised_chunks
+            elif not revised_answer:
+                yield from candidate
             return
 
+        if _steering_finalized:
+            return
+        yield from candidate
         round_calls = list(tool_calls.values())
         loop = self._tool_loop.record(round_calls)
         self._final_tool_round = (
@@ -3125,6 +3355,7 @@ class LLMHandler(ABC):
         # as a blocked answer does.
         questions_block = self._take_questions_block(agent)
         if questions_block is not None:
+            yield from self._incorporate_steering_on_block(agent, messages)
             yield questions_block
             return
 
@@ -3183,23 +3414,32 @@ class LLMHandler(ABC):
         if self._tools_closed:
             self._cut_replayed_refs(messages)
 
-        # Hard pre-send gate: tool results appended this round may have
-        # pushed the payload past the model's window — shrink or refuse
-        # BEFORE the usage decorators run (a rejected dispatch would still
-        # bill its full estimated prompt).
-        enforce = getattr(agent, "_enforce_context_window", None)
-        if callable(enforce):
-            messages = enforce(messages)
+        # The round's tools have run and the next request is not built yet: a
+        # safe checkpoint. Instructions the user sent while the run was busy
+        # join the context now, so this decision and its tool calls see them.
+        steering_events = list(self._steering_turns(agent, messages, self._steering_instructions(agent)))
 
-        # See note above on agent.model_id vs llm.model_id.
-        from docsgpt.activity.flags import check_stream
+        try:
+            # Hard pre-send gate: tool results appended this round may have
+            # pushed the payload past the model's window — shrink or refuse
+            # BEFORE the usage decorators run (a rejected dispatch would still
+            # bill its full estimated prompt).
+            enforce = getattr(agent, "_enforce_context_window", None)
+            if callable(enforce):
+                messages = enforce(messages)
 
-        check_stream(getattr(getattr(agent, "tool_executor", None), "message_id", None))
-        response = agent.llm.gen_stream(
-            model=getattr(agent.llm, "model_id", None) or agent.model_id,
-            messages=messages,
-            tools=None if self._tools_closed else agent.tools,
-        )
+            # See note above on agent.model_id vs llm.model_id.
+            from docsgpt.activity.flags import check_stream
+
+            check_stream(getattr(getattr(agent, "tool_executor", None), "message_id", None))
+            response = agent.llm.gen_stream(
+                model=getattr(agent.llm, "model_id", None) or agent.model_id,
+                messages=messages,
+                tools=None if self._tools_closed else agent.tools,
+            )
+        except Exception:
+            yield from self._steering_outcomes(steering_events, dispatched=False)
+            raise
         self.llm_calls.append(build_stack_data(agent.llm))
 
         yield from self.handle_streaming(
@@ -3210,6 +3450,8 @@ class LLMHandler(ABC):
             # doesn't trigger a second re-send — the bound is per outer
             # stream, not per tool round.
             _answer_recovered=_answer_recovered,
+            _steering_finalized=_steering_finalized,
+            _steering_events=steering_events,
         )
 
     def _answer_without_tools(

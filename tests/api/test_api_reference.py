@@ -28,6 +28,23 @@ class TestSnapshot:
         assert spec["info"]["title"] == "DocsGPT API"
         assert "/api/create_agent" in spec["paths"]
 
+    def test_steering_operation_matches_the_http_contract(self):
+        """The generated route lists authentication, schemas, and actual statuses."""
+        spec = build_spec()
+        path = spec["paths"]["/api/messages/{message_id}/steer"]
+        operation = path["post"]
+        parameters = path.get("parameters", []) + operation.get("parameters", [])
+        assert {parameter["in"] for parameter in parameters if parameter["name"] == "message_id"} == {"path"}
+        assert any(parameter["in"] == "header" and parameter["name"] == "Authorization" for parameter in parameters)
+        assert any(
+            parameter["in"] == "body" and parameter["schema"]["$ref"] == "#/definitions/SteeringRequest"
+            for parameter in parameters
+        )
+        assert spec["definitions"]["SteeringRequest"]["required"] == ["instruction"]
+        assert operation["x-pat-denied"] is True
+        assert set(operation["responses"]) == {"202", "400", "401", "404", "409", "429", "503"}
+        assert operation["responses"]["202"]["schema"]["$ref"] == "#/definitions/SteeringAccepted"
+
     def test_has_no_host_specific_values(self):
         spec = build_spec()
         assert "host" not in spec

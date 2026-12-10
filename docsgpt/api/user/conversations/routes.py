@@ -610,6 +610,7 @@ class GetMessageTail(Resource):
                 {
                     "message_id": str(msg["id"]),
                     "status": status,
+                    "outcome": (msg.get("message_metadata") or {}).get("execution_outcome"),
                     "response": response,
                     "thought": thought,
                     "sources": sources,

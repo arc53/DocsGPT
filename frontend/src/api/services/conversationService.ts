@@ -28,6 +28,19 @@ const conversationService = {
     apiClient.get(endpoints.CONVERSATION.CONVERSATION(id), token, {}),
   tailMessage: (messageId: string, token: string | null): Promise<any> =>
     apiClient.get(endpoints.CONVERSATION.MESSAGE_TAIL(messageId), token, {}),
+  /** Send an instruction to the answer that is still being written. */
+  steerMessage: (
+    messageId: string,
+    instruction: string,
+    token: string | null,
+    steeringId?: string,
+  ): Promise<any> =>
+    apiClient.post(
+      endpoints.CONVERSATION.MESSAGE_STEER(messageId),
+      { instruction, steering_id: steeringId },
+      token,
+      {},
+    ),
   getConversations: (
     token: string | null,
     before?: { date: string; id: string },

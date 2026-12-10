@@ -1824,6 +1824,28 @@
       "title": "Recherche"
     },
     "retry": "Réessayer",
+    "runControls": {
+      "askNext": "Demander ensuite",
+      "askNextHint": "Démarre après cette réponse.",
+      "queue": {
+        "cancel": "Annuler",
+        "edit": "Modifier le message en attente",
+        "placeholder": "Modifier ce message",
+        "remove": "Retirer le message en attente",
+        "save": "Enregistrer",
+        "sendNow": "Envoyer maintenant",
+        "title": "À suivre"
+      },
+      "steer": "Orienter maintenant",
+      "steerHint": "S'ajoute à la réponse en cours.",
+      "steering": {
+        "applied": "Pris en compte",
+        "notApplied": "Non appliqué",
+        "title": "Orientation de cette réponse",
+        "unconfirmed": "Application non confirmée",
+        "waiting": "En attente de l'agent"
+      }
+    },
     "selectModel": "Sélectionner un modèle",
     "send": "Envoyer",
     "sources": {

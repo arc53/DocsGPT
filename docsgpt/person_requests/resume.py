@@ -325,6 +325,10 @@ def _end_run(
         )
         if only_running and not written:
             return {"resumed": False, "ended": reason, "run_id": str(claimed["id"])}
+    if checkpoint.get("message_id"):
+        from docsgpt.activity.steering import discard_steering
+
+        discard_steering(str(checkpoint["message_id"]))
     _tell_ended(checkpoint, request, reason, sentence)
     return {"resumed": False, "ended": reason, "run_id": str(claimed["id"])}
 
@@ -523,6 +527,7 @@ def _deliver_in_chat(
     live = LiveTurn.open(conversation, message_id, prompt=prompt, metadata=metadata)
     if live is None:
         defer_journal_parent(message_id)
+    outcome = None
     try:
         try:
             outcome = _run(
@@ -567,6 +572,10 @@ def _deliver_in_chat(
             _append_message(conversation, message_id, prompt, outcome, metadata)
             _link_journal(message_id, outcome)
     finally:
+        if outcome is None:
+            from docsgpt.activity.steering import discard_steering
+
+            discard_steering(message_id)
         if live is None:
             release_journal_parent(message_id)
     if failed:

@@ -44,10 +44,42 @@ export interface ResearchState {
   tokens_used?: number;
 }
 
+/**
+ * A message the user queued with "Ask next": it starts on its own once the
+ * answer that was running when they queued it finishes. Kept oldest first.
+ */
+export interface QueuedMessage {
+  id: string;
+  text: string;
+  /** Conversation id, or a draft id until the server assigns one. */
+  scope: string;
+  editing?: boolean;
+}
+
+/**
+ * An instruction sent to the answer that is running ("Steer now"). `applied`
+ * turns true when the run reads it at its next safe step; until then it is
+ * waiting in the server's queue.
+ */
+export interface SteeringNote {
+  id: string;
+  text: string;
+  applied: boolean;
+  /** A terminal run could not confirm delivery, or explicitly rejected it. */
+  outcome?: 'not_applied' | 'unconfirmed';
+}
+
 export interface ConversationState {
   queries: Query[];
   status: Status;
   conversationId: string | null;
+  /** "Ask next" messages, oldest first; the first starts when an answer ends. */
+  queuedMessages: QueuedMessage[];
+  /** Current chat's queue owner; distinct draft ids protect unsaved chats. */
+  queueScope?: string;
+  queueReadyScope?: string;
+  /** Instructions sent to the answer that is running; cleared when it ends. */
+  steering: SteeringNote[];
 }
 
 export interface Answer {

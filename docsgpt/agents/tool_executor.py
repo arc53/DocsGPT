@@ -8,6 +8,7 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from sqlalchemy.exc import IntegrityError
 
+from docsgpt.activity.steering import SteeringReader
 from docsgpt.core.run_budget import is_budget_exhausted
 from docsgpt.agents.default_tools import (
     BUILTIN_AGENT_TOOLS,
@@ -979,6 +980,11 @@ class ToolExecutor:
         # conversation, so code_executor still gets a sandbox for the run.
         self.run_scope_id: Optional[str] = None
         self.message_id: Optional[str] = None
+        self.steering_enabled = False
+        self.steering_close_confirmed: Optional[bool] = None
+        self.workflow_steering = False
+        self.steering_guard = None
+        self.steering_reader = SteeringReader()
         # The journal's namespace for a turn with no message: the rest of a
         # paused unattended run sets its pause id (``_journal_key``).
         self.journal_scope: Optional[str] = None

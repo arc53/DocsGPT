@@ -140,6 +140,8 @@ class LiveTurn:
         elif event.get("type") in WORKFLOW_EVENT_TYPES:
             self._release()
             self._emit(dict(event))
+        elif event.get("type") == "steering":
+            self._emit(dict(event))
         elif "thought" in event:
             self._emit({"type": "thought", "thought": event["thought"]})
         elif "sources" in event:
@@ -189,6 +191,9 @@ class LiveTurn:
         if outcome.get("model_id"):
             fields["model_id"] = outcome["model_id"]
         terminal: Dict[str, Any] = {"type": "end"}
+        if stopped:
+            fields["metadata"]["execution_outcome"] = "stopped"
+            terminal["outcome"] = "stopped"
         if outcome.get("error_type") == "TimeLimit":
             fields["status"] = "failed"
             fields["metadata"].update({"error": "Stopped: time limit.", "error_code": "time_limit"})

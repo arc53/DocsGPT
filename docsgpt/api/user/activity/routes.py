@@ -8,6 +8,8 @@ header (or ``?workspace=``) picks it, Personal without one, and a team the
 caller is not in answers 404 ``workspace_not_found``.
 ``POST /api/messages/<id>/cancel`` stops a chat answer from outside its chat:
 a stream otherwise ends only when its connection closes.
+``POST /api/messages/<id>/steer`` adds an instruction to a running answer; the
+run reads it at its next safe step, without restarting.
 """
 
 from __future__ import annotations
@@ -16,13 +18,21 @@ import logging
 from typing import Optional
 
 from flask import jsonify, make_response, request
-from flask_restx import Namespace, Resource
+from flask_restx import Namespace, Resource, fields
 from sqlalchemy import text
 
 from docsgpt.activity.flags import request_stop
 from docsgpt.activity.history import KINDS, STATUSES, list_history
 from docsgpt.activity.now import build_now
 from docsgpt.activity.planned import WindowError, build_planned, parse_window, parse_zone
+from docsgpt.activity.steering import (
+    MAX_INSTRUCTION_LENGTH,
+    MAX_PENDING_INSTRUCTIONS,
+    STEERING_CLOSED,
+    STEERING_FULL,
+    STEERING_QUEUED,
+    request_steering,
+)
 from docsgpt.activity.waiting import waiting_for_you
 from docsgpt.api import api
 from docsgpt.storage.db.base_repository import looks_like_uuid
@@ -260,3 +270,108 @@ class MessageCancel(Resource):
         if not request_stop(message_id):
             return _err("Stopping is unavailable right now", 503)
         return make_response(jsonify({"success": True}), 202)
+
+
+_steer_request = api.model("SteeringRequest", {
+    "instruction": fields.String(
+        required=True, min_length=1, max_length=MAX_INSTRUCTION_LENGTH,
+        description="Non-blank steering text, trimmed before validation.",
+    ),
+    "steering_id": fields.String(
+        min_length=1, max_length=128, description="Optional printable client ID for correlating steering events.",
+    ),
+})
+_steer_accepted = api.model("SteeringAccepted", {"success": fields.Boolean(required=True)})
+_steer_error = api.model("SteeringError", {
+    "success": fields.Boolean(required=True),
+    "message": fields.String(required=True),
+})
+
+
+@activity_ns.route("/messages/<string:message_id>/steer")
+class MessageSteer(Resource):
+    @api.expect(_steer_request)
+    @api.param("message_id", "UUID of an answer owned by the caller.", _in="path", required=True)
+    @api.param("Authorization", "Bearer session token when authentication is enabled.", _in="header")
+    @api.response(202, "Instruction queued", _steer_accepted)
+    @api.response(400, "Invalid instruction or steering ID", _steer_error)
+    @api.response(401, "Unauthorized", _steer_error)
+    @api.response(404, "Message not found or not owned by the caller", _steer_error)
+    @api.response(409, "Answer is paused, ended or no longer accepting instructions", _steer_error)
+    @api.response(429, "Steering queue is full", _steer_error)
+    @api.response(503, "Steering storage is unavailable", _steer_error)
+    @api.doc(
+        description=(
+            "Send an instruction to the caller's chat answer that is still running. The run keeps going and "
+            "reads it at its next safe step (before its next model decision), so the rest of the answer and its "
+            "tool calls account for it. It never restarts or interrupts an in-flight request. Answers 202 once "
+            "the instruction is queued, 429 when the run already waits on as many instructions as it accepts "
+            "(nothing is dropped), and 409 when the run stopped accepting instructions (it is finishing)."
+        ),
+    )
+    def post(self, message_id: str):
+        """Queue a steering instruction for a running answer.
+
+        Args:
+            message_id: The running answer's message id.
+
+        Returns:
+            202 when the instruction was queued and the run is still writing,
+            400 for an invalid instruction or steering id, 404 when the caller has
+            no such message, 409 when it is not running (finished, failed or
+            paused for a tool approval) or has stopped accepting instructions,
+            429 when its queue is full, 503 without Redis.
+        """
+        user_id = _user_id()
+        if not user_id:
+            return _err("Unauthorized", 401)
+        data = request.get_json(silent=True) or {}
+        instruction = data.get("instruction") if isinstance(data, dict) else None
+        if not isinstance(instruction, str) or not instruction.strip():
+            return _err("An instruction is required", 400)
+        instruction = instruction.strip()
+        if len(instruction) > MAX_INSTRUCTION_LENGTH:
+            return _err(f"The instruction must be at most {MAX_INSTRUCTION_LENGTH} characters", 400)
+        steering_id = data.get("steering_id") if isinstance(data, dict) else None
+        if steering_id is not None and not isinstance(steering_id, str):
+            return _err("A steering id must be a string", 400)
+        if isinstance(steering_id, str):
+            steering_id = steering_id.strip()
+            if not steering_id or len(steering_id) > 128 or not steering_id.isprintable():
+                return _err("A steering id must be 1 to 128 printable characters", 400)
+        if not looks_like_uuid(message_id):
+            return _err("Message not found", 404)
+        with db_readonly() as conn:
+            row = conn.execute(
+                text(
+                    "SELECT m.status, EXISTS ("
+                    "  SELECT 1 FROM pending_tool_state p"
+                    "  WHERE p.conversation_id = m.conversation_id AND p.user_id = m.user_id"
+                    "    AND p.status = 'pending'"
+                    "    AND p.agent_config ->> 'reserved_message_id' = m.id::text"
+                    ") AS paused "
+                    "FROM conversation_messages m "
+                    "WHERE m.id = CAST(:id AS uuid) AND m.user_id = :user_id"
+                ),
+                {"id": message_id, "user_id": user_id},
+            ).first()
+        if row is None:
+            return _err("Message not found", 404)
+        # A paused answer runs no model decision of its own until it resumes;
+        # an instruction left behind would steer a turn the user did not send it to.
+        if row.status not in ("pending", "streaming") or row.paused:
+            return _err("The answer is not running", 409)
+        # The shared queue is the authority on acceptance: the row can be
+        # finalized between the check above and this call, so only the atomic
+        # enqueue can tell a running answer from a finished one.
+        outcome = request_steering(message_id, instruction, steering_id)
+        if outcome == STEERING_QUEUED:
+            return make_response(jsonify({"success": True}), 202)
+        if outcome == STEERING_FULL:
+            return _err(
+                f"The answer already waits on {MAX_PENDING_INSTRUCTIONS} instructions",
+                429,
+            )
+        if outcome == STEERING_CLOSED:
+            return _err("The answer is finishing and no longer takes instructions", 409)
+        return _err("Steering is unavailable right now", 503)
