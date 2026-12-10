@@ -1006,6 +1006,15 @@ class TestPickStoredNames:
         )
         assert names == ["2024_2.pdf"]
 
+    @pytest.mark.parametrize("spelling", ["docs", "docs/", "./docs"])
+    def test_a_folder_is_the_same_folder_under_any_spelling(self, spelling):
+        # The route takes parent_dir as the client typed it.
+        file_name_map = {"docs/2024.pdf": self.REPORT}
+        names = self._pick(
+            [("2024.pdf", self.INVOICE)], file_name_map, parent_dir=spelling
+        )
+        assert names == ["2024_2.pdf"]
+
     def test_a_first_file_still_replaces_a_stored_file_of_its_name(self):
         assert self._pick([("a.txt", "a.txt")], {"a.txt": "a.txt"}) == ["a.txt"]
         assert self._pick([("a.txt", "a.txt")], stored={"a.txt"}) == ["a.txt"]

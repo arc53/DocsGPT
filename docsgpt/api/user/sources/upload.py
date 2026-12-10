@@ -605,13 +605,14 @@ def _pick_stored_names(
     Returns:
         The stored name of each file, in the order given.
     """
-    prefix = f"{parent_dir}/" if parent_dir else ""
-    # Name -> original file that holds it, for this folder only.
-    held = {
-        key[len(prefix):]: original
-        for key, original in file_name_map.items()
-        if key.startswith(prefix) and "/" not in key[len(prefix):]
-    }
+    # As storage resolves it: ``docs/`` and ``./docs`` are the folder ``docs``,
+    # for the folder and for the keys written under either spelling.
+    folder = sync_manifest.normalize_path(parent_dir)
+    held = {}
+    for key, original in file_name_map.items():
+        key_folder, _, key_name = sync_manifest.normalize_path(key).rpartition("/")
+        if key_folder == folder:
+            held[key_name] = original
     claimed: set[str] = set()
     names: list[str] = []
     for cleaned, original in files:
@@ -1967,21 +1968,21 @@ class ManageSourceFiles(Resource):
                                 storage.save_file(staged_file, file_path)
                             added_files.append(safe_filename_str)
                             if original_filename:
-                                relative_key = (
+                                relative_key = sync_manifest.normalize_path(
                                     f"{parent_dir}/{safe_filename_str}"
-                                    if parent_dir
-                                    else safe_filename_str
                                 )
                                 file_name_map[relative_key] = original_filename
                                 map_updated = True
+                        # Saved before the lock is released: the next request
+                        # reads the map under the lock, and one that read it
+                        # before this write would hand the same suffix out again.
+                        if map_updated:
+                            with db_session() as conn:
+                                SourcesRepository(conn).update(
+                                    resolved_source_id, owner,
+                                    {"file_name_map": dict(file_name_map)},
+                                )
                         _note_files_changing(resolved_source_id, owner, done=True)
-
-                if map_updated:
-                    with db_session() as conn:
-                        SourcesRepository(conn).update(
-                            resolved_source_id, owner,
-                            {"file_name_map": dict(file_name_map)},
-                        )
                 # Trigger re-ingestion pipeline
 
                 from docsgpt.api.user.tasks import reingest_source_task
