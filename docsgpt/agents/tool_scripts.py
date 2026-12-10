@@ -16,7 +16,8 @@ from functools import lru_cache
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 from jsonschema import Draft202012Validator
-from jsonschema.exceptions import SchemaError
+from jsonschema.exceptions import SchemaError, ValidationError
+from jsonschema.protocols import Validator
 from jsonschema.validators import extend
 from referencing import Registry
 from referencing.exceptions import Unresolvable
@@ -380,11 +381,53 @@ class _NullabilityBudgetExceeded(Exception):
     """Nullability evaluation exceeded its work allowance."""
 
 
-def _bounded_nullability_validator():
+def _bounded_nullability_validator() -> type[Validator]:
+    """Create a validator with a shared nullability evaluation budget.
+
+    Returns:
+        A validator class whose keyword handlers share a per-evaluation
+        work allowance.
+    """
     remaining = _MAX_NULLABILITY_STEPS
 
-    def bounded(validate):
-        def run(validator, value, instance, schema):
+    def bounded(
+        validate: Callable[
+            [Validator, Any, Any, Any],
+            Optional[Iterator[ValidationError]],
+        ],
+    ) -> Callable[
+        [Validator, Any, Any, Any],
+        Optional[Iterator[ValidationError]],
+    ]:
+        """Wrap a validation keyword handler with budget accounting.
+
+        Args:
+            validate: The original JSON Schema keyword handler.
+
+        Returns:
+            A handler that consumes one step before delegating validation.
+        """
+
+        def run(
+            validator: Validator,
+            value: Any,
+            instance: Any,
+            schema: Any,
+        ) -> Optional[Iterator[ValidationError]]:
+            """Consume a validation step and invoke the original handler.
+
+            Args:
+                validator: The active JSON Schema validator.
+                value: The validation keyword's value.
+                instance: The instance being validated.
+                schema: The current schema.
+
+            Returns:
+                Validation errors, if produced by the original handler.
+
+            Raises:
+                _NullabilityBudgetExceeded: If the work allowance is exhausted.
+            """
             nonlocal remaining
             remaining -= 1
             if remaining < 0:
@@ -403,10 +446,26 @@ def _bounded_nullability_validator():
 
 
 def _supported_nullability_schema(schema: Any) -> bool:
-    """Reject oversized schemas and dialect switches."""
+    """Check whether a schema can be evaluated within structural limits.
+
+    Args:
+        schema: The parameter's JSON Schema.
+
+    Returns:
+        True if the schema fits the structural budget and does not
+        declare a validator dialect.
+    """
     remaining = _MAX_NULLABILITY_STEPS
 
-    def visit(value):
+    def visit(value: Any) -> bool:
+        """Inspect a schema value while consuming the structural budget.
+
+        Args:
+            value: The current schema value.
+
+        Returns:
+            True if the value and its descendants satisfy the limits.
+        """
         nonlocal remaining
         remaining -= 1
         if remaining < 0:
@@ -425,7 +484,16 @@ def _supported_nullability_schema(schema: Any) -> bool:
     return visit(schema)
 
 def _takes_none(schema: Any) -> bool:
-    """Whether a parameter's schema allows null rather than an omitted argument."""
+    """Determine whether a parameter accepts an explicit null value.
+
+    Args:
+        schema: The parameter's JSON Schema.
+
+    Returns:
+        True if the schema permits null within the evaluation budget.
+        False for non-nullable, malformed, unresolved, or unsupported
+        schemas, preserving existing argument omission semantics.
+    """
     if not isinstance(schema, dict):
         return False
 
