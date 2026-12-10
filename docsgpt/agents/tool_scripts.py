@@ -466,6 +466,8 @@ def _bounded_nullability_validator() -> type[Validator]:
         if isinstance(schema, dict) and "$schema" in schema:
             raise _NullabilityBudgetExceeded
 
+        Draft202012Validator.check_schema(schema)
+
         return original_evolve(self, **changes)
 
     validator_class.evolve = guarded_evolve

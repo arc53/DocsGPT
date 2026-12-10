@@ -567,6 +567,47 @@ class TestArguments:
 
         assert tool_scripts._takes_none(schema) is False
 
+    @pytest.mark.parametrize(
+        "target, expected",
+        [
+            ([], False),
+            ([1], False),
+            ("x", False),
+            (None, False),
+            (0, False),
+            ({"type": "invalid"}, False),
+            ({"anyOf": [1]}, False),
+            ({"not": []}, False),
+            ({"$ref": 123}, False),
+            ({"$dynamicRef": 123}, False),
+            ({"required": None}, False),
+            ({"type": ["null", "invalid"]}, False),
+            ({"type": "null", "properties": []}, False),
+            ({"$id": 123}, False),
+            ({"enum": None}, False),
+            ({"allOf": None}, False),
+            ({"oneOf": []}, False),
+            ({"enum": []}, False),
+            ({"type": "null"}, True),
+            ({"const": None}, True),
+            (True, True),
+            (False, False),
+            ({}, True),
+            ({"allOf": [True, {"type": "null"}]}, True),
+            (
+                {"if": True, "then": {"type": "string"}},
+                False,
+            ),
+        ],
+    )
+    def test_reference_to_literal_target(self, target, expected):
+        schema = {
+            "$ref": "#/default",
+            "default": target,
+        }
+
+        assert tool_scripts._takes_none(schema) is expected
+
 
 @pytest.mark.unit
 class TestStubs:
