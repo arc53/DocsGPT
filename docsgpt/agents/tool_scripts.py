@@ -15,6 +15,12 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 
+from jsonschema import Draft202012Validator
+from jsonschema.exceptions import SchemaError
+from jsonschema.validators import extend
+from referencing import Registry
+from referencing.exceptions import Unresolvable
+
 from docsgpt.agents import tool_search
 from docsgpt.agents.tools.action_contracts import action_contract, find_action, structured_value
 from docsgpt.core.run_budget import RoundDeferred, is_budget_exhausted
@@ -367,9 +373,90 @@ def param_type(schema: Any, *, precise: bool = True, depth: int = 0) -> str:
     return _union(out)
 
 
+_MAX_NULLABILITY_STEPS = 400
+
+
+class _NullabilityBudgetExceeded(Exception):
+    """Nullability evaluation exceeded its work allowance."""
+
+
+def _bounded_nullability_validator():
+    remaining = _MAX_NULLABILITY_STEPS
+
+    def bounded(validate):
+        def run(validator, value, instance, schema):
+            nonlocal remaining
+            remaining -= 1
+            if remaining < 0:
+                raise _NullabilityBudgetExceeded
+            return validate(validator, value, instance, schema)
+
+        return run
+
+    return extend(
+        Draft202012Validator,
+        {
+            name: bounded(validate)
+            for name, validate in Draft202012Validator.VALIDATORS.items()
+        },
+    )
+
+
+def _supported_nullability_schema(schema: Any) -> bool:
+    """Reject oversized schemas and dialect switches."""
+    remaining = _MAX_NULLABILITY_STEPS
+
+    def visit(value):
+        nonlocal remaining
+        remaining -= 1
+        if remaining < 0:
+            return False
+
+        if isinstance(value, dict):
+            if "$schema" in value:
+                return False
+            return all(visit(item) for item in value.values())
+
+        if isinstance(value, list):
+            return all(visit(item) for item in value)
+
+        return True
+
+    return visit(schema)
+
 def _takes_none(schema: Any) -> bool:
-    """Whether a parameter's schema allows null, so a script's ``None`` is a value rather than no argument."""
-    return "None" in param_type(schema, precise=False).split(" | ")
+    """Whether a parameter's schema allows null rather than an omitted argument."""
+    if not isinstance(schema, dict):
+        return False
+
+    # Preserve omission semantics for parameters without explicit
+    # type or value constraints.
+    if not any(
+        key in schema
+        for key in ("type", "enum", "const", "anyOf", "oneOf", "allOf", "not", "$ref")
+    ):
+        return False
+
+    try:
+        if not _supported_nullability_schema(schema):
+            return False
+
+        Draft202012Validator.check_schema(schema)
+
+        return _bounded_nullability_validator()(
+            schema,
+            registry=Registry(),
+        ).is_valid(None)
+
+    except (
+        SchemaError,
+        Unresolvable,
+        RecursionError,
+        TypeError,
+        ValueError,
+        _NullabilityBudgetExceeded,
+    ):
+        return False
 
 
 class _ReturnTypes:
@@ -935,7 +1022,13 @@ class ScriptRun:
                 f"{function.name}() got unexpected arguments: {', '.join(unknown)}. "
                 f"It takes: {', '.join(known)}."
             )
-        nullable = {param.name for param in function.params if _takes_none(param.schema)}
+        nullable = {
+            param.name
+            for param in function.params
+            if param.name in arguments
+            and arguments[param.name] is None
+            and _takes_none(param.schema)
+        }
         missing = [
             param.name
             for param in function.params

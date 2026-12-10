@@ -194,6 +194,283 @@ class TestArguments:
         # A None for a required argument that takes no null is no value.
         assert "missing required arguments: repo" in self._bridge()._arguments(_function(), (), {"repo": None})[1]
 
+    @pytest.mark.parametrize(
+        "schema",
+        [
+            {"enum": ["active", None]},
+            {"const": None},
+            {"anyOf": [{}, {"type": "null"}]},
+            {
+                "anyOf": [
+                    {"type": "string"},
+                    {"type": "integer"},
+                    {"type": "boolean"},
+                    {"type": "number"},
+                    {"type": "object"},
+                    {"type": "null"},
+                ]
+            },
+            {
+                "allOf": [
+                    {"type": ["string", "null"]},
+                    {"enum": ["active", None]},
+                ]
+            },
+        ],
+        ids=[
+            "nullable-enum",
+            "null-constant",
+            "unrestricted-union",
+            "sixth-union-variant",
+            "nullable-allof",
+        ],
+    )
+    @pytest.mark.parametrize("required", [True, False])
+    def test_explicit_null_is_preserved(self, schema, required):
+        function = _function(
+            params=[ScriptParam("filter", schema, required)]
+        )
+
+        arguments, problem = self._bridge()._arguments(
+            function, (), {"filter": None}
+        )
+
+        assert problem is None
+        assert arguments == {"filter": None}
+
+    @pytest.mark.parametrize(
+        "schema",
+        [
+            {"type": "string"},
+            {"enum": ["active", "closed"]},
+            {"const": "active"},
+            {
+                "type": "array",
+                "items": {"type": ["string", "null"]},
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "value": {"type": ["string", "null"]}
+                },
+            },
+            {
+                "allOf": [
+                    {"type": ["string", "null"]},
+                    {"type": "string"},
+                ]
+            },
+            {
+                "oneOf": [
+                    {"type": "null"},
+                    {"enum": [None]},
+                ]
+            },
+            {
+                "type": ["string", "null"],
+                "enum": ["active", "closed"],
+            },
+            {
+                "type": ["string", "null"],
+                "not": {"type": "null"},
+            },
+        ],
+        ids=[
+            "non-nullable-string",
+            "non-nullable-enum",
+            "non-null-constant",
+            "nullable-array-elements",
+            "nullable-object-property",
+            "non-nullable-allof",
+            "ambiguous-oneof",
+            "conflicting-enum",
+            "negated-null",
+        ],
+    )
+    def test_non_nullable_argument_omits_none(self, schema):
+        function = _function(
+            params=[ScriptParam("filter", schema, False)]
+        )
+
+        arguments, problem = self._bridge()._arguments(
+            function, (), {"filter": None}
+        )
+
+        assert problem is None
+        assert arguments == {}
+
+    @pytest.mark.parametrize(
+        "schema",
+        [
+            {},
+            {"description": "An optional filter"},
+            {"$ref": "#/$defs/missing"},
+            {"$ref": "https://example.invalid/schema.json"},
+            {"$ref": "#"},
+        ],
+        ids=[
+            "empty-schema",
+            "description-only",
+            "unresolved-local-reference",
+            "external-reference",
+            "recursive-reference",
+        ],
+    )
+    def test_unknown_nullability_preserves_omission(self, schema):
+        function = _function(
+            params=[ScriptParam("filter", schema, False)]
+        )
+
+        arguments, problem = self._bridge()._arguments(
+            function, (), {"filter": None}
+        )
+
+        assert problem is None
+        assert arguments == {}
+
+    def test_nullable_local_reference_preserves_none(self):
+        schema = {
+            "$ref": "#/$defs/filter",
+            "$defs": {
+                "filter": {"type": ["string", "null"]}
+            },
+        }
+
+        function = _function(
+            params=[ScriptParam("filter", schema, True)]
+        )
+
+        arguments, problem = self._bridge()._arguments(
+            function, (), {"filter": None}
+        )
+
+        assert problem is None
+        assert arguments == {"filter": None}
+
+    def test_omitted_nullable_argument_stays_omitted(self):
+        function = _function(
+            params=[
+                ScriptParam(
+                    "filter",
+                    {"enum": ["active", None]},
+                    False,
+                )
+            ]
+        )
+
+        arguments, problem = self._bridge()._arguments(
+            function, (), {}
+        )
+
+        assert problem is None
+        assert arguments == {}
+
+    def test_nullability_is_only_checked_for_none_arguments(self, monkeypatch):
+        checked = []
+
+        def takes_none(schema):
+            checked.append(schema)
+            return True
+
+        monkeypatch.setattr(tool_scripts, "_takes_none", takes_none)
+
+        nullable_schema = {"type": ["string", "null"]}
+
+        function = _function(
+            params=[
+                ScriptParam("repo", {"type": "string"}, True),
+                ScriptParam("filter", nullable_schema, False),
+                ScriptParam("state", {"type": "string"}, False),
+            ]
+        )
+
+        arguments, problem = self._bridge()._arguments(
+            function, (), {"repo": "docs", "filter": None}
+        )
+
+        assert problem is None
+        assert arguments == {"repo": "docs", "filter": None}
+        assert checked == [nullable_schema]
+
+    @pytest.mark.parametrize(
+        "schema",
+        [
+            {"type": "invalid"},
+            {"enum": None},
+            {"enum": 123},
+            {"anyOf": None},
+            {"oneOf": 123},
+            {"allOf": "invalid"},
+            {"not": 123},
+            {"$ref": 123},
+        ],
+        ids=[
+            "invalid-type",
+            "null-enum",
+            "invalid-enum",
+            "invalid-anyof",
+            "invalid-oneof",
+            "invalid-allof",
+            "invalid-not",
+            "invalid-reference",
+        ],
+    )
+    def test_malformed_schema_does_not_crash(self, schema):
+        function = _function(
+            params=[ScriptParam("filter", schema, False)]
+        )
+        arguments, problem = self._bridge()._arguments(
+            function, (), {"filter": None}
+        )
+        assert problem is None
+        assert arguments == {}
+
+    def test_expensive_reference_expansion_preserves_omission(self):
+        definitions = {"level0": {"type": "null"}}
+
+        for i in range(1, 13):
+            ref = {"$ref": f"#/$defs/level{i-1}"}
+            definitions[f"level{i}"] = {
+                "allOf": [ref.copy(), ref.copy()]
+            }
+
+        schema = {
+            "$defs": definitions,
+            "$ref": "#/$defs/level12",
+        }
+
+        function = _function(
+            params=[ScriptParam("filter", schema, False)]
+        )
+
+        arguments, problem = self._bridge()._arguments(
+            function, (), {"filter": None}
+        )
+
+        assert problem is None
+        assert arguments == {}
+
+    def test_nested_schema_dialect_preserves_omission(self):
+        schema = {
+            "allOf": [
+                {
+                    "$schema": "https://json-schema.org/draft/2020-12/schema",
+                    "type": "null",
+                }
+            ]
+        }
+
+        function = _function(
+            params=[ScriptParam("filter", schema, False)]
+        )
+
+        arguments, problem = self._bridge()._arguments(
+            function, (), {"filter": None}
+        )
+
+        assert problem is None
+        assert arguments == {}
+
 
 @pytest.mark.unit
 class TestStubs:
@@ -509,6 +786,24 @@ class TestBridge:
 
     def test_the_tool_needs_its_executor(self):
         assert RunToolScriptTool({}).execute_action(RUN_TOOL_SCRIPT, code="1").startswith("Error")
+
+    def test_script_preserves_explicit_null_but_not_omitted_argument(self, turn):
+        entry = turn.executor.tool_catalog.entries["cryptoprice_get"]
+        entry.schema["function"]["parameters"]["properties"]["currency"] = {
+            "enum": ["USD", "EUR", None],
+        }
+
+        code = (
+            "await cryptoprice_get(symbol='BTC', currency=None)\n"
+            "await cryptoprice_get(symbol='ETH')"
+        )
+
+        _run(turn, code)
+
+        assert turn.price.calls == [
+            {"symbol": "BTC", "currency": None},
+            {"symbol": "ETH"},
+        ]
 
 
 @pytest.mark.unit
