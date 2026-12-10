@@ -97,6 +97,8 @@ type SidePanelContextValue = {
      * must do so in its final layout.
      */
     shrink: (onSettled?: () => void) => void;
+    /** Drops a pending `shrink` callback, e.g. when its content changes. */
+    cancelShrink: () => void;
   } | null;
 };
 
@@ -235,8 +237,20 @@ function SidePanel({
       return { ...current, width: nextWidth };
     });
   }, [atLeast]);
+  // One settle timer per shrink: calling shrink again, closing the panel or
+  // swapping what it shows must not let an older callback land afterwards.
+  // The token guards a timer that already fired its callback start.
+  const shrinkTimer = React.useRef<number | null>(null);
+  const shrinkToken = React.useRef(0);
+  const cancelShrink = React.useCallback(() => {
+    shrinkToken.current += 1;
+    if (shrinkTimer.current === null) return;
+    window.clearTimeout(shrinkTimer.current);
+    shrinkTimer.current = null;
+  }, []);
   const shrink = React.useCallback(
     (onSettled?: () => void) => {
+      cancelShrink();
       if (width !== 'full' || !expandable) {
         onSettled?.();
         return;
@@ -246,10 +260,24 @@ function SidePanel({
         current.width === 'full' ? { ...current, width: 'half' } : current,
       );
       if (!onSettled) return;
-      window.setTimeout(onSettled, prefersReducedMotion() ? 0 : DOCKED_MS);
+      const token = shrinkToken.current;
+      shrinkTimer.current = window.setTimeout(
+        () => {
+          shrinkTimer.current = null;
+          if (shrinkToken.current !== token) return;
+          onSettled();
+        },
+        prefersReducedMotion() ? 0 : DOCKED_MS,
+      );
     },
-    [width, expandable],
+    [width, expandable, cancelShrink],
   );
+  // A closed panel has nothing left to measure: cancel before the shrink-out
+  // finishes, and once the panel unmounts.
+  React.useEffect(() => {
+    if (!open) cancelShrink();
+  }, [open, cancelShrink]);
+  React.useEffect(() => cancelShrink, [cancelShrink]);
 
   // A docked panel stays mounted while it shrinks out, showing what it held
   // when it closed (callers often drop the content with the open flag).
@@ -323,9 +351,10 @@ function SidePanel({
       inDialog: dialog,
       close,
       titleId,
-      expand: !dialog && expandable ? { width, next, shrink } : null,
+      expand:
+        !dialog && expandable ? { width, next, shrink, cancelShrink } : null,
     }),
-    [dialog, close, titleId, expandable, width, next, shrink],
+    [dialog, close, titleId, expandable, width, next, shrink, cancelShrink],
   );
 
   if (dialog) {

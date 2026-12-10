@@ -106,6 +106,9 @@ const CONTEXT_LENGTH_EXCEEDED = 'context_length_exceeded';
 const MS_VIEWPORT_SELECTOR = '[data-slot="message-scroller-viewport"]';
 const MS_SPACER_SELECTOR = '[data-message-scroller-spacer]';
 const STICK_THRESHOLD_PX = 48;
+// Within this distance of the content's end the reader has the end in view,
+// so a jump's target need not be held through the next resize.
+const END_RELEASE_THRESHOLD_PX = 24;
 // The keys the message-scroller primitive treats as a user scroll.
 const SCROLL_KEYS = new Set([
   'ArrowDown',
@@ -136,8 +139,11 @@ function contentEndDistance(
 
 function PromptJumpBridge({
   register,
+  turnCount,
 }: {
   register?: (jump: PromptJump | null) => void;
+  /** The chat's turn count: a new turn ends the previous jump's hold. */
+  turnCount: number;
 }) {
   const { scrollToMessage } = useMessageScroller();
   // The prompt the last jump landed on. A resize re-measures it, so a panel
@@ -159,6 +165,13 @@ function PromptJumpBridge({
     return () => register(null);
   }, [register, scrollToMessage]);
 
+  // A new turn starts a new follow of its own (and the question just sent
+  // pins itself); holding the old target would pull the view back on the
+  // next resize, e.g. when the artifact panel shrinks after sending.
+  useEffect(() => {
+    jumpedRef.current = null;
+  }, [turnCount]);
+
   useEffect(() => {
     const viewport = document.querySelector<HTMLElement>(MS_VIEWPORT_SELECTOR);
     if (!viewport || typeof ResizeObserver === 'undefined') return;
@@ -176,16 +189,25 @@ function PromptJumpBridge({
     const release = () => {
       jumpedRef.current = null;
     };
+    // The scroll-to-end button lands on the content's end: the reader chose
+    // the latest turn, so there is no earlier prompt to hold.
+    const onScroll = () => {
+      if (jumpedRef.current === null) return;
+      if (contentEndDistance(viewport, 0) <= END_RELEASE_THRESHOLD_PX)
+        jumpedRef.current = null;
+    };
     viewport.addEventListener('pointerdown', release, { passive: true });
     viewport.addEventListener('wheel', release, { passive: true });
     viewport.addEventListener('touchmove', release, { passive: true });
     viewport.addEventListener('keydown', release);
+    viewport.addEventListener('scroll', onScroll, { passive: true });
     return () => {
       observer.disconnect();
       viewport.removeEventListener('pointerdown', release);
       viewport.removeEventListener('wheel', release);
       viewport.removeEventListener('touchmove', release);
       viewport.removeEventListener('keydown', release);
+      viewport.removeEventListener('scroll', onScroll);
     };
   }, [scrollToMessage]);
 
@@ -688,7 +710,10 @@ export default function ConversationMessages({
 
   return (
     <MessageScrollerProvider autoScroll={!pinHeld}>
-      <PromptJumpBridge register={registerPromptJump} />
+      <PromptJumpBridge
+        register={registerPromptJump}
+        turnCount={queries.length}
+      />
       <MessageScroller>
         <MessageScrollerViewport className="sm:pt-6 lg:pt-12">
           <MessageScrollerContent

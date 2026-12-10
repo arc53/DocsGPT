@@ -464,6 +464,120 @@ describe('ConversationMessages', () => {
     }
   });
 
+  it('a new turn releases the pinned prompt', () => {
+    scroller.scrolls.length = 0;
+    const observers: { cb: ResizeObserverCallback; el?: Element }[] = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        cb: ResizeObserverCallback;
+        el?: Element;
+        constructor(cb: ResizeObserverCallback) {
+          this.cb = cb;
+          observers.push(this);
+        }
+        observe(el: Element) {
+          this.el = el;
+        }
+        unobserve() {}
+        disconnect() {
+          this.el = undefined;
+        }
+      },
+    );
+    try {
+      const register = vi.fn();
+      const render = (queries: { prompt: string }[]) =>
+        act(() => {
+          root.render(
+            <ConversationMessages
+              handleQuestion={() => undefined}
+              handleQuestionSubmission={() => undefined}
+              queries={queries}
+              status="idle"
+              registerPromptJump={register}
+            />,
+          );
+        });
+      render([{ prompt: 'first' }, { prompt: 'second' }]);
+      const jump = register.mock.calls.at(-1)?.[0] as (index: number) => void;
+      act(() => jump(0));
+      expect(scroller.scrolls).toHaveLength(1);
+
+      // Sending the next question pins its own turn; the older target must
+      // not pull the view back when the panel resizes after sending.
+      render([{ prompt: 'first' }, { prompt: 'second' }, { prompt: 'third' }]);
+      const viewport = container.querySelector<HTMLElement>(
+        '[data-slot="message-scroller-viewport"]',
+      )!;
+      act(() => {
+        for (const observer of observers.filter((o) => o.el === viewport))
+          observer.cb([], observer as unknown as ResizeObserver);
+      });
+      expect(scroller.scrolls).toHaveLength(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('scrolling to the end releases the pin', () => {
+    scroller.scrolls.length = 0;
+    const observers: { cb: ResizeObserverCallback; el?: Element }[] = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        cb: ResizeObserverCallback;
+        el?: Element;
+        constructor(cb: ResizeObserverCallback) {
+          this.cb = cb;
+          observers.push(this);
+        }
+        observe(el: Element) {
+          this.el = el;
+        }
+        unobserve() {}
+        disconnect() {
+          this.el = undefined;
+        }
+      },
+    );
+    try {
+      const register = vi.fn();
+      act(() => {
+        root.render(
+          <ConversationMessages
+            handleQuestion={() => undefined}
+            handleQuestionSubmission={() => undefined}
+            queries={[{ prompt: 'first' }, { prompt: 'second' }]}
+            status="idle"
+            registerPromptJump={register}
+          />,
+        );
+      });
+      const jump = register.mock.calls.at(-1)?.[0] as (index: number) => void;
+      act(() => jump(0));
+      expect(scroller.scrolls).toHaveLength(1);
+
+      // The scroll-to-end button lands on the content's end: the latest turn
+      // is what the reader chose, so there is no earlier prompt to hold.
+      const viewport = container.querySelector<HTMLElement>(
+        '[data-slot="message-scroller-viewport"]',
+      )!;
+      Object.defineProperty(viewport, 'scrollHeight', { value: 1000 });
+      Object.defineProperty(viewport, 'clientHeight', { value: 500 });
+      viewport.scrollTop = 500;
+      act(() => viewport.dispatchEvent(new Event('scroll')));
+
+      act(() => {
+        for (const observer of observers.filter((o) => o.el === viewport))
+          observer.cb([], observer as unknown as ResizeObserver);
+      });
+      expect(scroller.scrolls).toHaveLength(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('keeps the jumped-to prompt at the top after the chat reflows', async () => {
     const observers: { cb: ResizeObserverCallback; el?: Element }[] = [];
     vi.stubGlobal(

@@ -306,6 +306,14 @@ export default function ArtifactPanel({
     documentArtifact && shownVersion !== null && promptIndexForVersion
       ? promptIndexForVersion(documentArtifact.id, shownVersion)
       : null;
+  const cancelShrink = panel?.expand?.cancelShrink;
+  // A jump waits for the shrink to settle. Closing the panel, or swapping
+  // the artifact or version under it, means that prompt is no longer the
+  // one the panel is about: drop the pending jump rather than fire it.
+  useEffect(() => {
+    if (!cancelShrink) return;
+    return () => cancelShrink();
+  }, [cancelShrink, promptIndex, artifactId]);
 
   // Reset last successful todo artifact ID when conversation changes
   useEffect(() => {
@@ -495,7 +503,7 @@ export default function ArtifactPanel({
         title={title || t('components.artifact.preview')}
         description={documentKind ? kindLabel(documentKind) : undefined}
         actions={
-          promptIndex !== null && onScrollToPrompt ? (
+          promptIndex !== null && onScrollToPrompt && !loading && !error ? (
             <Button
               type="button"
               variant="ghost"
