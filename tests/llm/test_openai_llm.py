@@ -389,6 +389,7 @@ def test_raw_gen_stream_keeps_the_tool_calls_and_finish_of_a_chunk_with_answer_p
     assert openai_llm._last_finish_reason == "tool_calls"
 
 
+@pytest.mark.unit
 def test_raw_gen_stream_keeps_the_finish_of_a_chunk_with_answer_text(openai_llm):
     # vLLM and Gemini's OpenAI-compatible endpoint send the last text delta
     # and ``finish_reason`` in the same chunk; a truncated answer must still
@@ -405,6 +406,7 @@ def test_raw_gen_stream_keeps_the_finish_of_a_chunk_with_answer_text(openai_llm)
     assert openai_llm._last_finish_reason == "length"
 
 
+@pytest.mark.unit
 def test_raw_gen_stream_keeps_the_tool_calls_of_a_chunk_with_answer_text(openai_llm):
     call = {"index": 0, "id": "call_1", "type": "function", "function": {"name": "search", "arguments": "{}"}}
     openai_llm.client.chat.completions.create = lambda **kwargs: iter([
@@ -417,6 +419,31 @@ def test_raw_gen_stream_keeps_the_tool_calls_of_a_chunk_with_answer_text(openai_
     assert len(chunks) == 2
     assert chunks[1].delta.tool_calls[0].function.name == "search"
     assert chunks[1].delta.content is None
+    assert openai_llm._last_finish_reason == "tool_calls"
+
+
+@pytest.mark.unit
+def test_raw_gen_stream_drops_reasoning_already_sent_with_text_and_a_tool_call(openai_llm):
+    # Reasoning, answer text and a tool call can share one chunk. The
+    # reasoning is yielded as a thought, then the choice is forwarded for
+    # the tool call. Leaving ``reasoning_content`` on that delta makes the
+    # handler append it again ("thinkthink") for DeepSeek-style providers.
+    call = {"index": 0, "id": "call_1", "type": "function", "function": {"name": "search", "arguments": "{}"}}
+    openai_llm.client.chat.completions.create = lambda **kwargs: iter([
+        _mistral_chunk(
+            {"content": "Checking.", "reasoning_content": "think", "tool_calls": [call]},
+            finish_reason="tool_calls",
+        ),
+    ])
+
+    chunks = list(openai_llm._raw_gen_stream(openai_llm, model="gpt", messages=[{"role": "user", "content": "hi"}]))
+
+    assert chunks[0] == {"type": "thought", "thought": "think"}
+    assert chunks[1] == "Checking."
+    assert len(chunks) == 3
+    assert chunks[2].delta.tool_calls[0].function.name == "search"
+    assert chunks[2].delta.content is None
+    assert OpenAILLM._extract_reasoning_text(chunks[2].delta) == ""
     assert openai_llm._last_finish_reason == "tool_calls"
 
 

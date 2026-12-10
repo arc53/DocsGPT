@@ -1242,6 +1242,19 @@ class OpenAILLM(BaseLLM):
                 reasoning_text = self._extract_reasoning_text(delta)
                 if reasoning_text:
                     yield {"type": "thought", "thought": reasoning_text}
+                    # Already emitted as a thought. A choice forwarded for
+                    # its tool calls is parsed again, so leaving the same
+                    # reasoning on the delta records it twice for
+                    # DeepSeek-style providers. Drop it the way content is
+                    # dropped below.
+                    for key in (
+                        "reasoning_content",
+                        "reasoning",
+                        "thinking",
+                        "thinking_content",
+                    ):
+                        if getattr(delta, key, None) is not None:
+                            setattr(delta, key, None)
 
                 content = getattr(delta, "content", None)
                 if isinstance(content, list):
