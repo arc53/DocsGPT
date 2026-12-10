@@ -487,9 +487,10 @@ describe('WikiViewer', () => {
 
   it('says a page deleted since it was read, shows the version text, and restores it as a deleted page', async () => {
     let exists = true;
+    let content = 'v3 text';
     service.getWikiPage.mockImplementation(async (_id: string, path: string) =>
       exists
-        ? ok({ page: { id: 'p1', path, content: 'v3 text', version: 3 } })
+        ? ok({ page: { id: 'p1', path, content, version: 3 } })
         : { ok: false, status: 404, json: async () => ({}) },
     );
     service.getWikiRevisions.mockResolvedValue(ok(HISTORY));
@@ -500,6 +501,7 @@ describe('WikiViewer', () => {
       .mockResolvedValueOnce(stale)
       .mockImplementationOnce(async () => {
         exists = true;
+        content = 'v1 text';
         return ok({ page: { id: 'p1', path: 'index.md', version: 5 } });
       });
     await render(true, 'index.md');
@@ -523,7 +525,8 @@ describe('WikiViewer', () => {
       { expected_version: 3 },
       { expected_version: 0 },
     ]);
-    expect(container.textContent).toContain('v3 text');
+    expect(container.textContent).toContain('v1 text');
+    expect(container.textContent).not.toContain('v3 text');
     expect(container.textContent).not.toContain(
       'settings.sources.wiki.pageLoadFailed',
     );
@@ -932,6 +935,68 @@ describe('WikiViewer', () => {
     expect(sheet()).toBeNull();
   });
 
+  it('follows a page renamed while it was edited, rather than saving the draft as a new page at the old path', async () => {
+    let renamed = false;
+    service.getWikiPages.mockImplementation(async () =>
+      ok({
+        pages: [
+          {
+            id: 'p1',
+            path: renamed ? 'renamed.md' : 'old.md',
+            title: null,
+            token_count: 1,
+          },
+          { id: 'p9', path: 'index.md', title: null, token_count: 1 },
+        ],
+      }),
+    );
+    service.getWikiPage.mockImplementation(
+      async (_id: string, path: string) => {
+        if (path === 'old.md') {
+          return renamed
+            ? { ok: false, status: 404, json: async () => ({}) }
+            : ok({
+                page: { id: 'p1', path, content: 'v2 text', version: 2 },
+              });
+        }
+        if (path === 'renamed.md') {
+          return ok({
+            page: { id: 'p1', path, content: 'v3 text', version: 3 },
+          });
+        }
+        return ok({ page: { id: 'p9', path, content: 'home', version: 1 } });
+      },
+    );
+    service.updateWikiPage.mockResolvedValue({
+      ok: false,
+      status: 409,
+      json: async () => ({}),
+    });
+    await render(true, 'old.md');
+    await openEditor();
+    await typeDraft('My edit');
+    // Another editor renames the page while this one edits it.
+    renamed = true;
+    await save();
+
+    // A change, not a deletion: the page now, at its new path, draft kept.
+    const alert = sheet()!.querySelector('[data-slot="alert"]');
+    expect(alert?.textContent).toContain('settings.sources.wiki.conflict');
+    expect(alert?.textContent).not.toContain('settings.sources.wiki.deleted');
+    expect(editor()?.value).toBe('My edit');
+    expect(container.textContent).toContain('renamed.md');
+
+    service.updateWikiPage.mockResolvedValue(
+      ok({ page: { id: 'p1', path: 'renamed.md', version: 4 } }),
+    );
+    await save();
+    expect(service.updateWikiPage.mock.calls[1][1]).toMatchObject({
+      path: 'renamed.md',
+      expected_version: 3,
+    });
+    expect(sheet()).toBeNull();
+  });
+
   it('reloads a page recreated after it was deleted, rather than overwriting it', async () => {
     service.updateWikiPage.mockResolvedValue({
       ok: false,
@@ -940,11 +1005,13 @@ describe('WikiViewer', () => {
     });
     await render(true);
     await openEditor();
-    service.getWikiPage.mockResolvedValueOnce({
+    const gone = {
       ok: false,
       status: 404,
       json: async () => ({ success: false, message: 'Page not found' }),
-    });
+    };
+    // The save's check, then the page read again: gone both times.
+    service.getWikiPage.mockResolvedValueOnce(gone).mockResolvedValueOnce(gone);
     await typeDraft('My edit');
     await save();
     // Someone recreated the page meanwhile: the create-only save conflicts.

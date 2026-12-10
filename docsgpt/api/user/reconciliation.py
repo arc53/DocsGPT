@@ -11,6 +11,7 @@ from typing import Any, Dict, Iterator, Optional, TYPE_CHECKING
 from sqlalchemy import Connection, Engine
 
 from docsgpt.api.user.idempotency import MAX_TASK_ATTEMPTS
+from docsgpt.cache import get_redis_instance
 from docsgpt.core.settings import settings
 from docsgpt.notifications.notify import mark_unread_unless_watching
 from docsgpt.parser import ingest_resume
@@ -33,6 +34,32 @@ logger = logging.getLogger(__name__)
 
 MAX_MESSAGE_RECONCILE_ATTEMPTS = 3
 
+#: A wiki page still ``pending`` this long after its last write is queued
+#: again, and so is a page purge claimed this long ago that never finished.
+WIKI_PENDING_AGE_MINUTES = 15
+#: The pending-page sweep reads the whole ``wiki_pages`` table (no index on
+#: ``embed_status``), so the wiki sweeps run at most once in this many
+#: seconds: every tenth tick of the 30 s beat.
+WIKI_PENDING_SWEEP_EVERY_SECONDS = 300
+#: At most this many pages, and this many purges, are queued again per sweep.
+WIKI_REQUEUE_LIMIT = 50
+#: The page sweep reads the chains of this many of the oldest pending pages
+#: only, so its cost stays bounded however many pages wait.
+WIKI_PENDING_WINDOW = 500
+#: How many chains after the first a page's re-embed or a purge is sent again
+#: in, each with its own attempt budget, before it is given up.
+WIKI_REQUEUE_GENERATIONS = 5
+#: A wiki chain with no lease this long after its claim (or the reconciler's
+#: resend of a claim whose send failed, which restarts it) is over: its message,
+#: queued or a retry, is taken as lost by the broker. Longer than a large
+#: wiki conversion's backlog; short enough that the newest row of a page or a
+#: purge is always resent long before the dedup cleanup (24 hours after a
+#: claim) could delete it while the sweep runs. Wrong only for a backlog
+#: longer than this: the old message then finds its row ended, or embeds once
+#: more beside the new chain.
+WIKI_CHAIN_IDLE_HOURS = 6
+_WIKI_SWEEP_KEY = "docsgpt:reconciler:wiki_pending_sweep"
+
 
 def zero_summary() -> Dict[str, int]:
     """The counter keys every tick reports, all at zero.
@@ -48,6 +75,8 @@ def zero_summary() -> Dict[str, int]:
         "idempotency_pending_failed": 0,
         "schedule_runs_failed": 0,
         "archive_members_failed": 0,
+        "wiki_pages_requeued": 0,
+        "wiki_purges_requeued": 0,
     }
 
 
@@ -494,7 +523,241 @@ def _run_sweeps(engine: Engine, summary: Dict[str, Any], events: list[tuple]) ->
             # on a later tick instead of stalling the zip.
             logger.exception("reconciler: failed to dispatch zip member %s", member_info.get("attachment_id"))
 
+    # Q9: wiki pages left pending (their re-embed was never queued, or was
+    # lost), and purges of deleted or moved pages that never finished.
+    _wiki_sweeps(engine, events, summary)
+
     return summary
+
+
+def _wiki_sweeps(engine: Engine, events: list[tuple], summary: Dict[str, Any]) -> None:
+    """Run the wiki page sweeps, at most once per ``WIKI_PENDING_SWEEP_EVERY_SECONDS``.
+
+    The window is a Redis key: without Redis the sweeps do not run, rather
+    than read the whole ``wiki_pages`` table every tick.
+
+    Args:
+        engine: The database engine.
+        events: The tick's user-facing events (the sweeps stage none).
+        summary: The tick's counters.
+    """
+    redis = get_redis_instance()
+    if redis is None:
+        return
+    try:
+        if not redis.set(_WIKI_SWEEP_KEY, "1", nx=True, ex=WIKI_PENDING_SWEEP_EVERY_SECONDS):
+            return
+    except Exception:  # noqa: BLE001 - the next tick tries again
+        logger.warning("reconciler: Redis unavailable; the wiki page sweeps are skipped", exc_info=True)
+        return
+    _requeue_pending_wiki_pages(engine, events, summary)
+    _requeue_lost_wiki_purges(engine, events, summary)
+
+
+def _requeue_pending_wiki_pages(engine: Engine, events: list[tuple], summary: Dict[str, Any]) -> None:
+    """Queue the re-embed of each wiki page left ``pending`` again once every chain of it is over.
+
+    A page write or rename queues the page's re-embed after it commits, and
+    a send that fails is only logged: the page stays ``pending``, its index
+    holding its old text or none. So does a page whose task ran out of runs
+    on an error that left it unmarked, or whose worker died and nothing ran
+    it again, or whose message the broker lost (no lease
+    ``WIKI_CHAIN_IDLE_HOURS`` after its claim; ``WIKI_CHAIN_OVER``). A page
+    whose chain may still run (it runs, waits out a retry, or waits in the
+    queue after the reconciler sent it) is left alone until then.
+
+    A page with no row at all (its send failed, or its message still waits
+    in the queue: the routes, the wiki tool and a conversion claim nothing)
+    has no chain whose budget could be shared: it is sent under its own
+    re-embed key (``wiki_reembed_key``), claimed here with the id it is sent
+    under. If the first message was only waiting, the two meet on that row:
+    the first to run does the work and the other is answered from it (or,
+    while it runs, waits for it), and the claim keeps the page from being
+    sent again. A page whose chain is over is sent under the next
+    generation's key (``wiki_reembed_requeue_key``); a claim whose send
+    failed is sent again under its own key. After
+    ``WIKI_REQUEUE_GENERATIONS`` resends the page is marked ``failed``.
+
+    Args:
+        engine: The database engine.
+        events: The tick's user-facing events (the sweep stages none).
+        summary: The tick's counters; ``wiki_pages_requeued`` grows by the pages queued.
+    """
+    from docsgpt.storage.db.repositories.wiki_pages import WikiPagesRepository, wiki_reembed_requeue_key
+
+    sends: list[tuple[dict, str, str]] = []
+    with _sweep(engine, events) as (conn, _staged):
+        dedup = IdempotencyRepository(conn)
+        pages = WikiPagesRepository(conn)
+        for page in ReconciliationRepository(conn).find_stale_pending_wiki_pages(
+            age_minutes=WIKI_PENDING_AGE_MINUTES, idle_hours=WIKI_CHAIN_IDLE_HOURS, runs=_wiki_task_runs(),
+            generations=WIKI_REQUEUE_GENERATIONS, window=WIKI_PENDING_WINDOW, limit=WIKI_REQUEUE_LIMIT,
+        ):
+            top = page.get("top_generation")
+            # The id the task is sent under, written with the claim, before the
+            # send: an overlapping run reads the claim as sent.
+            task_id = str(uuid.uuid4())
+            if top is not None and page.get("top_unsent"):
+                # Its send failed: no chain holds the key.
+                key = wiki_reembed_requeue_key(page, top)
+                if dedup.take_unsent_task(key, task_id):
+                    sends.append((page, key, task_id))
+                continue
+            # No row: the page's own key, which a first message still queued shares.
+            generation = 0 if top is None else top + 1
+            if generation > WIKI_REQUEUE_GENERATIONS:
+                pages.set_embed_status(
+                    str(page["source_id"]), page["path"], "failed", version=page["version"], page_id=page["id"],
+                )
+                logger.warning(
+                    "reconciler: gave up the re-embed of wiki page %s of %s after %s chains; marked failed",
+                    page["path"], page["source_id"], top + 1,
+                )
+                continue
+            key = wiki_reembed_requeue_key(page, generation)
+            if dedup.claim_task(key, "reembed_wiki_page", task_id) is not None:
+                sends.append((page, key, task_id))
+
+    for page, key, task_id in sends:
+        if _send_wiki_task(
+            engine, key, task_id, str(page["source_id"]), page["path"], page.get("content_hash") or "",
+            page["user_id"], f"the re-embed of wiki page {page['path']} of {page['source_id']}",
+        ):
+            summary["wiki_pages_requeued"] += 1
+
+
+def _wiki_task_runs() -> int:
+    """How many runs a wiki re-embed or purge chain has: its first run and the task's retries."""
+    from docsgpt.api.user.tasks import reembed_wiki_page
+
+    return int(reembed_wiki_page.max_retries or 0) + 1
+
+
+def _send_wiki_task(
+    engine: Engine, key: str, task_id: str, source_id: str, path: str, content_hash: str, owner: str, what: str,
+) -> bool:
+    """Send a wiki re-embed or purge under the task id its claim was written with.
+
+    A send that fails marks the claim unsent (``mark_task_unsent``), so the
+    first window ``WIKI_PENDING_AGE_MINUTES`` after this try (taking the
+    claim restarted its clock) sends it again under the same key; if that
+    write fails too, the claim reads sent until ``WIKI_CHAIN_IDLE_HOURS``
+    end its chain.
+
+    Args:
+        engine: The database engine.
+        key: The task's idempotency key.
+        task_id: The Celery id written with its claim.
+        source_id: The wiki source.
+        path: The page path.
+        content_hash: The page's content hash; empty for a purge.
+        owner: The source's owner.
+        what: What is sent, for the log.
+
+    Returns:
+        Whether the task was sent.
+    """
+    from docsgpt.api.user.tasks import reembed_wiki_page
+
+    try:
+        reembed_wiki_page.apply_async(
+            args=[source_id, path, content_hash], kwargs={"user": owner, "idempotency_key": key}, task_id=task_id,
+        )
+    except Exception:
+        logger.exception("reconciler: could not queue %s again", what)
+        try:
+            with engine.begin() as conn:
+                IdempotencyRepository(conn).mark_task_unsent(key, task_id)
+        except Exception:  # noqa: BLE001 - the chain ends when it has been idle too long
+            logger.warning("reconciler: could not mark %s unsent", key, exc_info=True)
+        return False
+    logger.warning("reconciler: queuing %s again", what, extra={"idempotency_key": key})
+    return True
+
+
+def _requeue_lost_wiki_purges(engine: Engine, events: list[tuple], summary: Dict[str, Any]) -> None:
+    """Send again each purge of a deleted or moved wiki page whose chain ended without it.
+
+    The wiki tool claims a purge's ``task_dedup`` row in the transaction
+    that deletes or moves the page (``WikiTool._claim_purge``), with the id
+    its task is sent under. A chain is over when its send failed, its task
+    ran out of runs, its worker died and nothing ran it again, its row
+    failed, or it has had no lease ``WIKI_CHAIN_IDLE_HOURS`` after its claim
+    (its message lost; ``WIKI_CHAIN_OVER``); the page's old chunks are then
+    still searchable. A purge sent and still waiting in the queue is left to
+    its chain until then.
+
+    A claim whose send failed is sent again under its own key: no chain
+    holds it. Every send is written to its claim (the task id) in the
+    transaction that takes it, before the send, so an overlapping run never
+    sends it too. Any
+    other is sent under the next generation's key (``wiki_purge_next_key``),
+    claimed here, and its own row is ended ``completed``, so a late copy of
+    its message never runs beside the new chain, and the two never spend one
+    budget. After ``WIKI_REQUEUE_GENERATIONS`` chains the purge is given up
+    (its row ``failed``, marked ``abandoned``). The purge re-embeds whatever
+    page holds the path when it runs, so a page made or moved there since
+    stays indexed. A purge whose wiki was deleted since is given up: the
+    wiki's index went with it.
+
+    Args:
+        engine: The database engine.
+        events: The tick's user-facing events (the sweep stages none).
+        summary: The tick's counters; ``wiki_purges_requeued`` grows by the purges sent.
+    """
+    from docsgpt.storage.db.repositories.idempotency import UNSENT_TASK_ID
+    from docsgpt.storage.db.repositories.wiki_pages import (
+        wiki_purge_generation,
+        wiki_purge_next_key,
+        wiki_purge_target,
+    )
+
+    sends: list[tuple[str, str, str, str, str]] = []
+    with _sweep(engine, events) as (conn, _staged):
+        repo = ReconciliationRepository(conn)
+        dedup = IdempotencyRepository(conn)
+        rows = repo.find_lost_wiki_purges(
+            age_minutes=WIKI_PENDING_AGE_MINUTES, idle_hours=WIKI_CHAIN_IDLE_HOURS, runs=_wiki_task_runs(),
+            limit=WIKI_REQUEUE_LIMIT,
+        )
+        targets = [wiki_purge_target(row["idempotency_key"]) for row in rows]
+        owners = repo.source_owners({target[0] for target in targets if target})
+        for row in rows:
+            key = row["idempotency_key"]
+            target = wiki_purge_target(key)
+            owner = owners.get(target[0]) if target else None
+            if target is None or owner is None:
+                repo.settle_wiki_chain(
+                    key, "failed", {"abandoned": True, "error": "reconciler: the wiki was deleted before the purge ran"},
+                )
+                continue
+            source_id, path = target
+            # The id the task is sent under, written before the send (see the page sweep).
+            task_id = str(uuid.uuid4())
+            if row["status"] == "pending" and row["task_id"] == UNSENT_TASK_ID and not row["attempt_count"]:
+                if dedup.take_unsent_task(key, task_id):
+                    sends.append((key, task_id, source_id, path, owner))
+                continue
+            generation = wiki_purge_generation(key)
+            if generation >= WIKI_REQUEUE_GENERATIONS:
+                repo.settle_wiki_chain(
+                    key, "failed", {"abandoned": True, "error": f"reconciler: purge given up after {generation + 1} chains"},
+                )
+                logger.error(
+                    "reconciler: gave up the purge of wiki page %s of %s after %s chains; its old text stays searchable",
+                    path, source_id, generation + 1, extra={"idempotency_key": key},
+                )
+                continue
+            next_key = wiki_purge_next_key(key)
+            if dedup.claim_task(next_key, "reembed_wiki_page", task_id) is None:
+                continue
+            repo.settle_wiki_chain(key, "completed", {"superseded_by": next_key})
+            sends.append((next_key, task_id, source_id, path, owner))
+
+    for key, task_id, source_id, path, owner in sends:
+        if _send_wiki_task(engine, key, task_id, source_id, path, "", owner,
+                           f"the purge of wiki page {path} of {source_id}"):
+            summary["wiki_purges_requeued"] += 1
 
 
 _INGEST_STALLED = "Indexing stopped after a stall."

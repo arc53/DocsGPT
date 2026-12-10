@@ -332,6 +332,8 @@ RULES: dict[tuple[str, str], Rule] = {
     ("/api/sources/<string:source_id>/wiki/page", "GET"): _rule("sources:read", (VIEW, "source_id")),
     ("/api/sources/<string:source_id>/wiki/settings", "GET"): _rule("sources:read", (VIEW, "source_id")),
     ("/api/sources/<string:source_id>/wiki/revisions", "GET"): _rule("sources:read", (VIEW, "source_id")),
+    # The deleted pages, and a deleted page's revisions above and below, are for the wiki's editors: the route
+    # checks the person's edit access (a viewer's token gets 403 there). They are still reads, so sources:read.
     ("/api/sources/<string:source_id>/wiki/deleted", "GET"): _rule("sources:read", (VIEW, "source_id")),
     ("/api/sources/<string:source_id>/wiki/revisions/<string:revision_id>", "GET"): _rule(
         "sources:read", (VIEW, "source_id")

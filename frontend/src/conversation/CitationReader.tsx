@@ -8,6 +8,7 @@ import userService from '../api/services/userService';
 import {
   UNKNOWN_TOKEN_COUNT,
   formatChunkTokens,
+  labelLocation,
 } from '../components/chunkUtils';
 import { chunkFilePath } from '../components/graph/graphCanvasUtils';
 import SourceMarkdown, { type SourceLink } from '../components/SourceMarkdown';
@@ -38,8 +39,16 @@ type Chunk = {
   metadata: Record<string, unknown>;
 };
 
-/** The provenance labels a chunk carries (`retriever/labels.py`). */
-type ChunkLabels = { location?: string; date?: string; author?: string };
+/**
+ * The provenance labels a chunk carries (`retriever/labels.py`): `location`
+ * in English, and `loc`, the parts it is worded from.
+ */
+type ChunkLabels = {
+  location?: string;
+  loc?: unknown;
+  date?: string;
+  author?: string;
+};
 
 /** What `/api/sources/<id>/chunk` says about the chunk's source. */
 type ChunkSource = {
@@ -207,10 +216,20 @@ export default function CitationReader({
   const changed = !otherDocument && ready?.matched === 'excerpt';
   // The cited text is unchanged, only the chunk around it was cut again.
   const recut = !otherDocument && ready?.matched === 'recut';
+  // Each location is worded in the UI language from its parts; an answer
+  // saved before they were sent keeps its English one.
   const told: ChunkLabels = otherDocument
     ? {}
-    : { location: source.location, date: source.date, author: source.author };
-  const current = otherDocument ? {} : (ready?.labels ?? {});
+    : {
+        location: labelLocation(source, t) ?? undefined,
+        date: source.date,
+        author: source.author,
+      };
+  const today = otherDocument ? {} : (ready?.labels ?? {});
+  const current: ChunkLabels = {
+    ...today,
+    location: labelLocation(today, t) ?? undefined,
+  };
   const [first, second] = changed ? [current, told] : [told, current];
   // A location is the passage's place in its document. A text edit drops it,
   // so the answer's would describe text that is no longer there; after a

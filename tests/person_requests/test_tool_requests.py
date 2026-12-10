@@ -1088,6 +1088,205 @@ class TestATeamKeysTurn:
                                              query="q", model_id=None) is None
         assert _pauses(pg_conn) == []
 
+    def test_api_outcome_is_not_delivered_twice_after_worker_crash(self, pg_conn, headless):
+        from docsgpt.storage.db.repositories.conversations import (
+            ConversationsRepository,
+        )
+
+        team_id = _team(pg_conn)
+        agent = _agent(pg_conn, principal_id(team_id))
+
+        conversations = ConversationsRepository(pg_conn)
+        conversation = conversations.create(
+            user_id=agent["user_id"],
+            agent_id=str(agent["id"]),
+            team_id=team_id,
+        )
+        conversation_id = str(conversation["id"])
+
+        with (
+            routed(pg_conn),
+            patch(
+                "docsgpt.quotas.payer.published_access_payer",
+                return_value=ADMIN,
+            ),
+            patch(
+                "docsgpt.storage.db.session.db_readonly",
+                lambda: _ctx(pg_conn),
+            ),
+        ):
+            view = tool_pause.pause_key_turn(
+                self._agent_obj(agent),
+                _continuation(),
+                conversation_id=conversation_id,
+                query="send the digest",
+                model_id="gpt-4o-mini",
+            )
+
+        [request] = _open_tool_requests(pg_conn)
+        assert view["id"] == str(request["id"])
+
+        # Simulate interruption after delivery but before pause cleanup.
+        with patch.object(tool_resume, "_release", return_value=True):
+            _answer(pg_conn, request["id"], ADMIN)
+
+        messages = conversations.get_messages(conversation_id)
+        assert len(messages) == 1
+        assert messages[0]["response"] == "Sent the digest."
+
+        [kept] = _pauses(pg_conn)
+        assert kept["status"] == "resuming"
+        assert kept["state"]["outcome"]["answer"] == "Sent the digest."
+
+        # A later reconciliation sweep retries the saved outcome.
+        with routed(pg_conn):
+            tool_resume.reap_pauses(now=datetime.now(timezone.utc) + timedelta(minutes=20))
+
+        assert _pauses(pg_conn) == []
+        assert len(headless.calls) == 1
+
+        messages = conversations.get_messages(conversation_id)
+        assert len(messages) == 1
+
+
+class TestApiOutcomeDelivery:
+    def _setup_delivery(self, pg_engine):
+        from docsgpt.storage.db.repositories.conversations import (
+            ConversationsRepository,
+        )
+
+        with pg_engine.begin() as conn:
+            conversation = ConversationsRepository(conn).create(
+                user_id=OWNER,
+            )
+            conversation_id = str(conversation["id"])
+
+            state = {
+                "trigger": "api",
+                "conversation_id": conversation_id,
+                "pending_tool_calls": [],
+                "decisions": {},
+            }
+
+            pauses = AgentRunPausesRepository(conn)
+            pause = pauses.create(
+                trigger="api",
+                current_call_id="call-1",
+                state=state,
+            )
+            pause_id = str(pause["id"])
+
+            assert pauses.claim(pause_id, "call-1") is not None
+
+        outcome = {
+            "answer": "Sent the digest.",
+            "thought": "",
+            "sources": [],
+            "tool_calls": [],
+        }
+
+        return pause_id, conversation_id, state, outcome
+
+    @pytest.mark.fresh_db
+    def test_api_delivery_failure_rolls_back_recorded_flag(self, pg_engine):
+        from docsgpt.storage.db.repositories.conversations import (
+            ConversationsRepository,
+        )
+
+        pause_id, conversation_id, state, outcome = self._setup_delivery(pg_engine)
+
+        append_message = ConversationsRepository.append_message
+
+        def append_then_fail(repository, *args, **kwargs):
+            append_message(repository, *args, **kwargs)
+            raise RuntimeError("delivery interrupted before commit")
+
+        with patch.object(tool_resume, "db_session", pg_engine.begin):
+            with patch.object(
+                ConversationsRepository,
+                "append_message",
+                append_then_fail,
+            ):
+                assert tool_resume._deliver(pause_id, state, outcome) is False
+
+            with pg_engine.connect() as conn:
+                pause = AgentRunPausesRepository(conn).get(pause_id)
+                assert pause["state"].get("recorded") is None
+
+                messages = ConversationsRepository(conn).get_messages(conversation_id)
+                assert messages == []
+
+            # A subsequent delivery must still succeed.
+            assert tool_resume._deliver(pause_id, state, outcome) is True
+
+        with pg_engine.connect() as conn:
+            pause = AgentRunPausesRepository(conn).get(pause_id)
+            assert pause["state"]["recorded"] == {"chat": False}
+
+            messages = ConversationsRepository(conn).get_messages(conversation_id)
+            assert len(messages) == 1
+            assert messages[0]["response"] == outcome["answer"]
+
+    @pytest.mark.fresh_db
+    def test_stale_api_delivery_cannot_append_twice(self, pg_engine):
+        from docsgpt.storage.db.repositories.conversations import (
+            ConversationsRepository,
+        )
+
+        pause_id, conversation_id, state, outcome = self._setup_delivery(pg_engine)
+
+        with patch.object(tool_resume, "db_session", pg_engine.begin):
+            assert tool_resume._deliver(pause_id, state, outcome) is True
+
+            # A second worker still holds the original, unrecorded state.
+            assert "recorded" not in state
+            assert tool_resume._deliver(pause_id, state, outcome) is False
+
+        with pg_engine.connect() as conn:
+            pause = AgentRunPausesRepository(conn).get(pause_id)
+            assert pause["state"]["recorded"] == {"chat": False}
+
+            messages = ConversationsRepository(conn).get_messages(conversation_id)
+            assert len(messages) == 1
+            assert messages[0]["response"] == outcome["answer"]
+
+    @pytest.mark.fresh_db
+    def test_concurrent_api_deliveries_append_once(self, pg_engine):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        from docsgpt.storage.db.repositories.conversations import (
+            ConversationsRepository,
+        )
+
+        pause_id, conversation_id, state, outcome = self._setup_delivery(pg_engine)
+
+        barrier = Barrier(2)
+
+        def deliver():
+            barrier.wait(timeout=10)
+            return tool_resume._deliver(pause_id, state, outcome)
+
+        with patch.object(tool_resume, "db_session", pg_engine.begin):
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                first = executor.submit(deliver)
+                second = executor.submit(deliver)
+
+                results = [
+                    first.result(timeout=30),
+                    second.result(timeout=30),
+                ]
+
+        assert sorted(results) == [False, True]
+
+        with pg_engine.connect() as conn:
+            pause = AgentRunPausesRepository(conn).get(pause_id)
+            assert pause["state"]["recorded"] == {"chat": False}
+
+            messages = ConversationsRepository(conn).get_messages(conversation_id)
+            assert len(messages) == 1
+            assert messages[0]["response"] == outcome["answer"]
+
 
 def _ctx(conn):
     @contextmanager

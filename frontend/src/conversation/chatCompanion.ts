@@ -28,6 +28,10 @@ export type AnswerSource = {
   // knew it: where in its document it sits (`p. 3, § Setup`), the document's
   // origin date (`YYYY-MM-DD`) and its author. Absent on older answers.
   location?: string;
+  // The parts `location` is worded from (`retriever/labels.py`
+  // `locator_of`), so a reader words it in the UI language
+  // (`labelLocation`). Absent on answers stored before it was sent.
+  loc?: Record<string, unknown> | null;
   date?: string;
   author?: string;
   // A chunk synced from a connection names the service, never the account.

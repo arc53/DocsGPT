@@ -109,10 +109,18 @@ ON CONFLICT (id) DO UPDATE SET
 
 # The stamp pass's catalog repair: the rows follow chunks a job stored and
 # whose catalog write failed, so the hash its plan read beside them (an
-# upload's tree hash, a manifest's) is the content indexed now.
-_RELOCATE_REFRESH_HASH_SQL = (
-    _RELOCATE_SQL.rstrip() + ",\n    content_hash = COALESCE(EXCLUDED.content_hash, source_documents.content_hash)\n"
-)
+# upload's tree hash, a manifest's) is the content indexed now. A row whose
+# hash that changes loses its index date: it was the older revision's, and
+# when the chunks' one was indexed is not known.
+_RELOCATE_REFRESH_HASH_SQL = _RELOCATE_SQL.rstrip() + """,
+    content_hash = COALESCE(EXCLUDED.content_hash, source_documents.content_hash),
+    indexed_at = CASE
+        WHEN source_documents.content_hash IS NOT NULL AND EXCLUDED.content_hash IS NOT NULL
+          AND source_documents.content_hash <> EXCLUDED.content_hash
+        THEN NULL
+        ELSE source_documents.indexed_at
+    END
+"""
 
 # D1: each failing document's count of failed syncs in a row, found by its
 # path (a remote row's ``path`` is its file's tree path); every other row of
@@ -265,7 +273,8 @@ class SourceDocumentsRepository:
             records: The documents' rows; a key given twice is written once, the last one.
             refresh_hash: Write the hash a record names too (the catalog
                 repair, whose rows follow chunks stored after the row's hash
-                was written).
+                was written); a row whose hash that changes loses its
+                ``indexed_at``.
 
         Returns:
             How many rows were written: none when the source is gone.

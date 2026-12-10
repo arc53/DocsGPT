@@ -121,6 +121,34 @@ def entity_embedding_key(normalized_name: str, type_value: Optional[str]) -> Tup
     return normalized_name, graph_type_key(type_value)
 
 
+def entity_vector_and_seed(
+    entity: Dict[str, Any], name_embeddings: Dict[Any, List[float]], seed_by_key: Dict[Any, str]
+) -> Tuple[Optional[List[float]], Optional[str]]:
+    """The vector ``apply_chunk`` gives an entity's node, and the text that vector was embedded from.
+
+    The vector is the one under the entity's ``entity_embedding_key``, else under its name key. The text is that
+    key's seed, which is the first entity's of that key, not necessarily this entity's own.
+
+    Args:
+        entity: An entity of the chunk.
+        name_embeddings: The vectors by key (``_embed_names``).
+        seed_by_key: The text each key's vector was embedded from (``_seed_texts_by_key``).
+
+    Returns:
+        ``(vector, seed text)``; ``(None, None)`` when no vector is given for the entity. A key without a recorded
+        seed falls back to the entity's own.
+    """
+    from docsgpt.graphrag.extraction import _seed_text
+
+    normalized_name = entity["normalized_name"]
+    typed_key = entity_embedding_key(normalized_name, entity.get("type"))
+    key = typed_key if typed_key in name_embeddings else normalized_name
+    vector = name_embeddings.get(key)
+    if vector is None:
+        return None, None
+    return vector, seed_by_key.get(key) or _seed_text(entity)
+
+
 def chunk_labels(metadata: Any) -> Dict[str, Optional[str]]:
     """What the graph view names a chunk by: its document's title, where in it the chunk sits, its document id.
 
@@ -132,21 +160,25 @@ def chunk_labels(metadata: Any) -> Dict[str, Optional[str]]:
         metadata: The chunk's metadata.
 
     Returns:
-        ``{document_title, location, doc_id}``; each is ``None`` when the
-        chunk does not know it. A chunk with neither a title nor a file name
-        gets no title (not the retrievers' English ``"Untitled"``), so the UI
-        shows its own word.
+        ``{document_title, location, loc, doc_id}``; each is ``None`` when the
+        chunk does not know it. ``loc`` holds the parts the English
+        ``location`` is worded from (``retriever.labels.locator_of``), which
+        the UI words in its language. A chunk with neither a title nor a file
+        name gets no title (not the retrievers' English ``"Untitled"``), so the
+        UI shows its own word.
     """
-    from docsgpt.retriever.labels import display_title, document_id_of, file_label, location_of
+    from docsgpt.retriever.labels import display_title, document_id_of, file_label, location_text, locator_of
 
     metadata = metadata if isinstance(metadata, dict) else {}
     named = file_label(metadata) or any(
         isinstance(value, (str, int, float)) and not isinstance(value, bool) and str(value).strip()
         for value in (metadata.get("title"), metadata.get("post_title"))
     )
+    locator = locator_of(metadata)
     return {
         "document_title": display_title(metadata) if named else None,
-        "location": location_of(metadata),
+        "location": location_text(locator),
+        "loc": locator,
         "doc_id": document_id_of(metadata),
     }
 
@@ -1235,16 +1267,18 @@ class GraphStore:
         re-embed once per build (``refresh_embeddings``).
         Returns ``(nodes_upserted, edges_added)``.
         """
-        from docsgpt.graphrag.extraction import _seed_text
+        from docsgpt.graphrag.extraction import _seed_text, _seed_texts_by_key
 
         self._ensure_tables_once()
+        seed_by_key = _seed_texts_by_key(entities)
 
         def _write(conn):
             cursor = conn.cursor()
             node_ids: Dict[str, str] = {}
             exact_ids: Dict[str, str] = {}
             # The text each node's vector was just embedded from (the last
-            # upsert that carried one wins, as in ``_upsert_node``).
+            # upsert that carried one wins, as in ``_upsert_node``): the seed
+            # of the key the vector came from, not the entity's own.
             embedded_text: Dict[str, str] = {}
             edges_added = 0
             try:
@@ -1274,10 +1308,7 @@ class GraphStore:
                 linked: List[str] = []
                 for entity in entities:
                     normalized_name = entity["normalized_name"]
-                    vector = name_embeddings.get(
-                        entity_embedding_key(normalized_name, entity.get("type")),
-                        name_embeddings.get(normalized_name),
-                    )
+                    vector, seed = entity_vector_and_seed(entity, name_embeddings, seed_by_key)
                     node_id = self._upsert_node(
                         cursor,
                         source_id,
@@ -1288,7 +1319,7 @@ class GraphStore:
                         vector,
                     )
                     if vector is not None:
-                        embedded_text[node_id] = _seed_text(entity)
+                        embedded_text[node_id] = seed
                     # A relationship names its endpoint without a type: the
                     # chunk's first entity spelled that way is the one it
                     # means, else its first entity of that name's key.
@@ -2252,7 +2283,7 @@ class GraphStore:
             conn.rollback()
 
     def relations_for_chunks(
-        self, source_id: str, chunk_ids: List[str], per_chunk: int = 3
+        self, source_id: str, chunk_ids: List[str], per_chunk: int = 3, strict: bool = False
     ) -> Dict[str, List[Dict[str, Any]]]:
         """The strongest relationships each chunk supports, for showing beside it.
 
@@ -2266,11 +2297,17 @@ class GraphStore:
             source_id: The source.
             chunk_ids: The chunks.
             per_chunk: Most relationships per chunk.
+            strict: Raise when the read fails instead of returning empty, for a
+                caller that shows the facts and must not read a failed query as
+                "this chunk supports none".
 
         Returns:
             ``{chunk id: [{id, source, type, target, description, weight,
             source_node_id, target_node_id}]}``, strongest first; a chunk with
-            none is left out. Empty when the read fails.
+            none is left out. Empty when the read fails and not ``strict``.
+
+        Raises:
+            Exception: The underlying query failure, when ``strict`` is set.
         """
         ids = list(dict.fromkeys(str(c) for c in chunk_ids or [] if c))
         if not ids:
@@ -2314,6 +2351,8 @@ class GraphStore:
             return relations
         except Exception as e:
             logging.error(f"Error reading the relationships behind chunks: {e}")
+            if strict:
+                raise
             return {}
         finally:
             cursor.close()
@@ -2636,8 +2675,8 @@ class GraphStore:
             relationships: [{id, name, type, degree, edge_type, direction,
             edge_description, edge_weight, edge_chunk_ids, edge_id,
             citations: [{chunk_id, quote, doc_id, document_title,
-            location}]}], relationships_total, chunks: [{chunk_id, text,
-            metadata, document_title, location, doc_id}], chunks_total,
+            location, loc}]}], relationships_total, chunks: [{chunk_id, text,
+            metadata, document_title, location, loc, doc_id}], chunks_total,
             documents_total, aliases}`` (``aliases``: the other names chunks
             gave it); ``None`` when the node does not belong to the source or
             the read fails.
@@ -2730,6 +2769,7 @@ class GraphStore:
                     "doc_id": row.get("doc_id") or labels["doc_id"],
                     "document_title": labels["document_title"],
                     "location": labels["location"],
+                    "loc": labels["loc"],
                 })
             rel["citations"] = citations
 

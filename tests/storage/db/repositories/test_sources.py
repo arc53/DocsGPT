@@ -153,6 +153,25 @@ class TestGet:
         created = repo.create("s", user_id="user-1")
         assert repo.get(created["id"], "user-other") is None
 
+    def test_no_read_carries_a_retriever(self, pg_conn):
+        """The rows a sync, a rebuild or a Website change is queued from have no ``retriever`` key to read."""
+        repo = _repo(pg_conn)
+        created = repo.create(
+            "s", user_id="user-1", legacy_mongo_id="507f1f77bcf86cd799439011",
+            config={"retrieval": {"retriever": "hybrid"}},
+        )
+        repo.update(created["id"], "user-1", {"retriever": "graphrag"})
+        sid = str(created["id"])
+
+        rows = [
+            repo.get(sid, "user-1"), repo.get_any(sid, "user-1"), repo.get_by_id(sid),
+            repo.get_for_update(sid), repo.get_by_legacy_id("507f1f77bcf86cd799439011", "user-1"),
+            *repo.list_by_ids([sid]),
+        ]
+
+        assert len(rows) == 6
+        assert all(row is not None and "retriever" not in row for row in rows)
+
 
 class TestListForUser:
     def test_lists_only_own_sources(self, pg_conn):

@@ -122,7 +122,7 @@ function EdgeEvidence({
             >
               <File className="shrink-0" aria-hidden="true" />
               <span className="wrap-anywhere">
-                {chunkDocumentLabel(citation) || chunkLabel}
+                {chunkDocumentLabel(citation, t) || chunkLabel}
               </span>
             </Button>
           </div>

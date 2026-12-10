@@ -147,7 +147,19 @@ def _noop_conn():
 
 @pytest.fixture
 def reembed_mock():
-    return MagicMock()
+    mock = MagicMock()
+    mock.task_ids = []
+    return mock
+
+
+def _sent_through(reembed_mock):
+    """An ``apply_async`` that records its task id and calls ``reembed_mock`` as ``delay`` would be called."""
+
+    def apply_async(args=(), kwargs=None, task_id=None, **_options):
+        reembed_mock.task_ids.append(task_id)
+        return reembed_mock(*args, **(kwargs or {}))
+
+    return apply_async
 
 
 @pytest.fixture
@@ -163,11 +175,14 @@ def patched_wiki(monkeypatch, reembed_mock, rebuild_mock):
     )
     monkeypatch.setattr("docsgpt.agents.tools.wiki.db_session", _noop_conn)
     monkeypatch.setattr("docsgpt.agents.tools.wiki.db_readonly", _noop_conn)
+    # A purge's claim is written with the delete or rename (no database here).
+    monkeypatch.setattr("docsgpt.agents.tools.wiki.IdempotencyRepository", MagicMock())
     monkeypatch.setattr(
         "docsgpt.agents.tools.wiki.rebuild_wiki_directory_structure", rebuild_mock
     )
     task = MagicMock()
     task.delay = reembed_mock
+    task.apply_async = _sent_through(reembed_mock)
     monkeypatch.setattr("docsgpt.api.user.tasks.reembed_wiki_page", task)
     # Every write re-checks the caller's live grant; default to editor.
     monkeypatch.setattr(
@@ -876,6 +891,7 @@ def pg_wiki(pg_conn, monkeypatch, reembed_mock):
     monkeypatch.setattr("docsgpt.agents.tools.wiki.db_readonly", lambda: _yield(pg_conn))
     task = MagicMock()
     task.delay = reembed_mock
+    task.apply_async = _sent_through(reembed_mock)
     monkeypatch.setattr("docsgpt.api.user.tasks.reembed_wiki_page", task)
     monkeypatch.setattr(
         "docsgpt.api.user.resource_access.resolve",
@@ -1516,3 +1532,54 @@ def test_the_executor_hands_the_wiki_tool_its_agent_and_turn():
 
     executor.message_id = str(uuid.uuid4())
     assert executor._get_or_load_tool(entry, WIKI_TOOL_ID, "wiki_create").config["message_id"] == executor.message_id
+
+
+@pytest.mark.unit
+class TestAQueueThatIsDown:
+    """The write is committed before its task is sent: a send that fails must not report it as failed."""
+
+    def test_a_delete_and_a_rename_are_done(self, wiki_tool, reembed_mock):
+        wiki_tool.execute_action("wiki_create", path="/a.md", content="a")
+        wiki_tool.execute_action("wiki_create", path="/b.md", content="b")
+        reembed_mock.side_effect = ConnectionError("broker unavailable")
+
+        assert "Renamed" in wiki_tool.execute_action("wiki_rename", old_path="/a.md", new_path="/c.md")
+        assert wiki_tool.execute_action("wiki_delete", path="/b.md") == "Deleted: /b.md"
+        # The rename's embed is still sent after its purge failed to go.
+        assert [c.args[1] for c in reembed_mock.call_args_list[-3:]] == ["/a.md", "/c.md", "/b.md"]
+
+    def test_a_write_is_done(self, wiki_tool, reembed_mock):
+        # The page stays pending until the reconciler queues its re-embed.
+        reembed_mock.side_effect = ConnectionError("broker unavailable")
+
+        assert wiki_tool.execute_action("wiki_create", path="/a.md", content="a") == "Page created: /a.md"
+        assert _FakeWikiRepo._store[("src-1", "/a.md")]["content"] == "a"
+
+
+@pytest.mark.unit
+class TestAPurgeClaim:
+    """The delete claims the purge as unsent and the send is recorded, so the reconciler can tell the two apart."""
+
+    def test_a_sent_purge_records_its_task(self, pg_wiki, pg_conn, reembed_mock):
+        from sqlalchemy import text
+
+        tool, _source_id = pg_wiki
+        tool.execute_action("wiki_create", path="/a.md", content="a")
+        tool.execute_action("wiki_delete", path="/a.md")
+
+        key = reembed_mock.call_args.kwargs["idempotency_key"]
+        task_id = pg_conn.execute(
+            text("SELECT task_id FROM task_dedup WHERE idempotency_key = :k"), {"k": key},
+        ).scalar()
+        assert task_id == reembed_mock.task_ids[-1]
+
+    def test_a_purge_whose_send_failed_stays_unsent(self, pg_wiki, pg_conn, reembed_mock):
+        from sqlalchemy import text
+
+        tool, _source_id = pg_wiki
+        tool.execute_action("wiki_create", path="/a.md", content="a")
+        reembed_mock.side_effect = ConnectionError("broker unavailable")
+        assert tool.execute_action("wiki_delete", path="/a.md") == "Deleted: /a.md"
+
+        rows = pg_conn.execute(text("SELECT task_id FROM task_dedup WHERE idempotency_key LIKE 'purge-wiki:%'"))
+        assert [row[0] for row in rows] == ["unsent"]

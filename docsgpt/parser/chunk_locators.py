@@ -8,7 +8,9 @@ that returns a list (Markdown and RST sections), the items joined by
   which the index never stores, get none);
 * ``char_start`` / ``char_end``: the range of the parsed text it was cut from
   (a duplicated header or an overlap does not move it: the range is where the
-  chunk's own text starts and ends);
+  chunk's own text starts and ends). It is exactly the chunk's text unless it
+  is longer: recursive chunking leaves blank runs out of a chunk that crosses
+  them, and its range spans them;
 * ``parent_id``: for parent-child chunking, the parent window it belongs to;
 * ``loc``: what the format can say about that range, from the parse's
   :class:`Layout`: ``page_start``/``page_end`` (PDF pages, 1-based),
@@ -507,16 +509,20 @@ def layout_from_metadata(spans: Optional[Mapping[str, Any]]) -> Dict[str, List[S
 # ---------------------------------------------------------------------------
 
 
-def locate_pieces(text: str, pieces: Sequence[str]) -> List[Optional[Tuple[int, int]]]:
+def locate_pieces(
+    text: str, pieces: Sequence[str], overlapping: bool = True,
+) -> List[Optional[Tuple[int, int]]]:
     """Where each chunk's text sits in its parsed document's text, in order.
 
-    Chunks are cut from the text in order and may overlap, so each is looked
-    for after the previous one's start. A chunk not found as is (a header
-    duplicated onto it) has no range.
+    Chunks are cut from the text in order. Chunks that may overlap are each
+    looked for after the previous one's start; chunks that never overlap,
+    after its end, so a repeated passage is not placed on an earlier copy of
+    itself. A chunk not found as is (a header duplicated onto it) has no range.
 
     Args:
         text: The parsed document's text.
         pieces: Its chunks' texts, in the order they were cut.
+        overlapping: Whether a chunk may repeat the end of the one before it.
 
     Returns:
         ``(start, end)`` per chunk, or None.
@@ -532,7 +538,7 @@ def locate_pieces(text: str, pieces: Sequence[str]) -> List[Optional[Tuple[int, 
             found.append(None)
             continue
         found.append((start, start + len(piece)))
-        cursor = start + 1
+        cursor = start + 1 if overlapping else start + len(piece)
     return found
 
 
@@ -555,6 +561,7 @@ def position_chunks(
     documents: Sequence[Any],
     split: Callable[[Any], List[Any]],
     make: Callable[..., Any],
+    overlapping: bool = True,
 ) -> List[Any]:
     """Cut each parsed document into chunks and give every chunk its place (D18).
 
@@ -565,6 +572,8 @@ def position_chunks(
             (relative to its parsed document) and its parent window with
             ``{"parent": n}``.
         make: Builds a chunk document: ``make(text=, doc_id=, embedding=, extra_info=, parse=)``.
+        overlapping: Whether a chunk may repeat the end of the one before it
+            (see :func:`locate_pieces`).
 
     Returns:
         The chunks, each with file-level keys left out (D20), and with
@@ -577,7 +586,7 @@ def position_chunks(
         pieces = split(doc)
         text = doc.text or ""
         hints = [getattr(piece, "layout", None) for piece in pieces]
-        located = locate_pieces(text, [piece.text or "" for piece in pieces])
+        located = locate_pieces(text, [piece.text or "" for piece in pieces], overlapping)
         layout = getattr(doc, "layout", None)
         base = layout.base if isinstance(layout, Layout) else 0
         for piece, hint, span in zip(pieces, hints, located):

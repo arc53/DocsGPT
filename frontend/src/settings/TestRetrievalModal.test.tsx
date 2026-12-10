@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { I18nextProvider, initReactI18next } from 'react-i18next';
 import { beforeAll, describe, expect, it } from 'vitest';
 
+import de from '../locale/de.json';
 import en from '../locale/en.json';
 import {
   CandidateComparison,
@@ -158,5 +159,48 @@ describe('a chunk the name lookup found', () => {
     expect(inI18n(<RetrievedChunkCard chunk={chunk({})} />)).not.toContain(
       'Matched by name',
     );
+  });
+});
+
+describe("a retrieved chunk's location", () => {
+  const germanI18n = i18n.createInstance();
+
+  beforeAll(async () => {
+    await germanI18n.use(initReactI18next).init({
+      lng: 'de',
+      fallbackLng: 'de',
+      resources: { de: { translation: de } },
+    });
+  });
+
+  const card = (over: Partial<RetrievedChunk>, i18nInstance = germanI18n) =>
+    renderToStaticMarkup(
+      <I18nextProvider i18n={i18nInstance}>
+        <RetrievedChunkCard chunk={chunk(over)} />
+      </I18nextProvider>,
+    );
+
+  it('is worded in the UI language from the parts sent beside it', () => {
+    const html = card({
+      metadata: {
+        location: 'Q1, rows 2–40',
+        loc: { sheet: 'Q1', row_start: 2, row_end: 40 },
+      },
+    });
+    expect(html).toContain('Q1, Zeilen 2–40');
+    expect(html).not.toContain('rows 2–40');
+  });
+
+  it('reads as the stored location without its parts', () => {
+    expect(card({ metadata: { location: 'p. 3, § Setup' } })).toContain(
+      'p. 3, § Setup',
+    );
+  });
+
+  it('is left out when the chunk has neither', () => {
+    const html = card({ metadata: { title: 'f.md' } }, testI18n);
+    expect(html).not.toContain('§');
+    // Only the token count is on the meta line.
+    expect(html.match(/data-slot="meta-item"/g) ?? []).toHaveLength(1);
   });
 });

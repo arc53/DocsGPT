@@ -20,13 +20,13 @@ This is the opposite direction from [MCP tools](/Tools/mcp-tools), where a DocsG
 | **Authentication** | `Authorization: Bearer <agent API key>` |
 | **Tool** | `search_docs(query: string, chunks: integer = 5)` |
 
-`search_docs` searches the sources attached to the agent the key belongs to and returns at most `chunks` passages. It calls no model, so it uses no LLM tokens. Each result is an object with:
+`search_docs` searches the sources attached to the agent the key belongs to and returns at most `chunks` passages. It calls no model, so it uses no LLM tokens, unless the agent has a model-backed [guardrail](/Agents/guardrails) at `retrieval`: a `policy` control costs one model call per search, and an `injection_model` control asks the decision model about each passage it has no stored score for. Each result is an object with:
 
 - `text`: the passage.
 - `title`: the file or page title.
 - `source`: where the passage came from, such as a file name or URL.
 
-An agent with no sources returns an empty list. Each search is recorded as a trace for the agent's owner, like a call to the [Search API](/API/agent-api#search-api).
+An agent with no sources returns an empty list. Each search is recorded as a trace for the agent's owner, like a call to the [Search API](/API/agent-api#search-api). The agent's `retrieval` guardrails run on the results as they do there: a passage a control withholds is left out. When a `policy` control would call a model and the payer's allowance or the agent's token limit is used up, the tool raises a permission error with that limit's message, as it does for a paused agent.
 
 <Callout type="warning">
   Use the API's address, port `7091` by default, not the address of a separate frontend container. Releases up to 0.21 answer only at `/mcp/`, with the trailing slash: on those, a request to `/mcp` never reaches the MCP server (a `POST` returns `404`).

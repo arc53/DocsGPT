@@ -185,6 +185,57 @@ class TestJobResults:
         done = jobs.complete_from_tool(row["id"], tool=object(), action_name="read", parameters={}, value="raven")
         assert done["result"]["text"] == TOOL_RESULT_BLOCKED_NOTE
 
+    @pytest.mark.parametrize("tool_name, action_name, masked", [
+        ("graph_search", "search_entities", True),
+        ("internal_search", "search", True),
+        ("internal_search", "list_files", False),
+        ("read_webpage", "read", False),
+    ])
+    def test_a_search_tools_result_gets_the_retrieval_redaction(
+        self, bg_db, conversation, monkeypatch, no_delivery, tool_name, action_name, masked
+    ):
+        # A search call that outlives the yield window finishes as a job; its entities and headers are
+        # read out of retrieved documents, as in the foreground.
+        _floor(monkeypatch, {"check": "pii", "stage": "retrieval", "action": "redact",
+                             "settings": {"entities": ["EMAIL"]}})
+        row = _new_job(*conversation, tool_name=tool_name, action_name=action_name)
+        done = jobs.complete_from_tool(
+            row["id"], tool=object(), action_name=action_name, parameters={}, value="- ada@example.com (person)"
+        )
+        assert ("ada@example.com" not in done["result"]["text"]) is masked
+
+    @pytest.mark.parametrize("tool_name, action_name, withheld", [
+        ("graph_search", "search_entities", True),
+        ("internal_search", "search", True),
+        ("internal_search", "list_files", False),
+        ("read_webpage", "read", False),
+    ])
+    def test_a_search_tools_result_a_retrieval_block_matches_is_withheld(
+        self, bg_db, conversation, monkeypatch, no_delivery, tool_name, action_name, withheld
+    ):
+        _floor(monkeypatch, {"check": "denylist", "stage": "retrieval", "action": "block",
+                             "settings": {"terms": ["raven"]}})
+        row = _new_job(*conversation, tool_name=tool_name, action_name=action_name)
+        done = jobs.complete_from_tool(
+            row["id"], tool=object(), action_name=action_name, parameters={}, value="- raven (bird)"
+        )
+        assert (done["result"]["text"] == TOOL_RESULT_BLOCKED_NOTE) is withheld
+
+    def test_a_search_tools_result_a_retrieval_flag_matches_is_recorded_and_kept(
+        self, bg_db, conversation, monkeypatch, no_delivery
+    ):
+        _floor(monkeypatch, {"check": "denylist", "stage": "retrieval", "action": "flag",
+                             "settings": {"terms": ["raven"]}})
+        recorded = []
+        monkeypatch.setattr("docsgpt.guardrails.runtime.GuardrailRecorder.flush",
+                            lambda self, mid=None: recorded.extend((r["check_name"], r["action"]) for r in self._rows))
+        row = _new_job(*conversation, tool_name="graph_search", action_name="search_entities")
+        done = jobs.complete_from_tool(
+            row["id"], tool=object(), action_name="search_entities", parameters={}, value="- raven (bird)"
+        )
+        assert done["result"]["text"] == "- raven (bird)"
+        assert recorded == [("denylist", "flag")]
+
     def test_no_active_guardrails_leave_the_result_alone(self, bg_db, conversation, no_delivery):
         row = _new_job(*conversation)
         done = jobs.complete_from_tool(row["id"], tool=object(), action_name="read", parameters={}, value="raven")
@@ -209,13 +260,85 @@ class TestJobResults:
         assert jobs.finalize(row["id"], status="completed", result={"text": "raven", "status": "completed"}) is None
         assert scanned == []
 
-    def test_an_unreadable_job_keeps_its_result(self, bg_db, conversation, monkeypatch, block_floor):
+    def test_an_unreadable_job_withholds_its_result(self, bg_db, conversation, monkeypatch, block_floor):
+        # Without the job row there is no telling which agent's controls apply.
+        attempts = []
+
         def broken():
+            attempts.append(1)
             raise RuntimeError("db down")
 
         monkeypatch.setattr(jobs, "db_readonly", broken)
-        result, tail = jobs._guard_final("00000000-0000-0000-0000-000000000000", {"text": "raven"}, None)
-        assert result == {"text": "raven"} and tail is None
+        monkeypatch.setattr(guard.time, "sleep", lambda s: None)
+        result, tail = jobs._guard_final(
+            "00000000-0000-0000-0000-000000000000",
+            {"text": "raven", "status": "failed", "script_error": "raven"},
+            "the raven",
+        )
+        assert result == {"text": TOOL_RESULT_BLOCKED_NOTE, "status": "failed"}
+        assert tail == TOOL_RESULT_BLOCKED_NOTE
+        assert len(attempts) == guard.READ_ATTEMPTS
+
+    def test_a_job_read_hiccup_keeps_the_result(self, bg_db, conversation, monkeypatch, no_delivery):
+        # The agent has no controls: a read that fails once must not cost the job its result.
+        row = _new_job(*conversation)
+        real = jobs.db_readonly
+        failures = [RuntimeError("db hiccup")]
+
+        def flaky():
+            if failures:
+                raise failures.pop()
+            return real()
+
+        monkeypatch.setattr(jobs, "db_readonly", flaky)
+        monkeypatch.setattr(guard.time, "sleep", lambda s: None)
+        done = jobs.finalize(row["id"], status="completed", result={"text": "raven", "status": "completed"},
+                             output_tail="the raven")
+        assert done["result"]["text"] == "raven"
+        assert done["output_tail"] == "the raven"
+
+    def test_guardrails_switched_off_read_nothing_without_a_whole_result(self, monkeypatch, block_floor):
+        monkeypatch.setattr(jobs.settings, "GUARDRAILS_ENABLED", False)
+        monkeypatch.setattr(jobs, "db_readonly", lambda: pytest.fail("read the job"))
+        assert jobs._guard_final("j", {"text": "raven", "status": "completed"}, "the raven") == (
+            {"text": "raven", "status": "completed"},
+            "the raven",
+        )
+
+    def test_guardrails_switched_off_keep_the_result_of_an_unreadable_job(self, monkeypatch, block_floor):
+        def broken():
+            raise RuntimeError("db down")
+
+        monkeypatch.setattr(jobs.settings, "GUARDRAILS_ENABLED", False)
+        monkeypatch.setattr(jobs, "db_readonly", broken)
+        monkeypatch.setattr(guard.time, "sleep", lambda s: None)
+        # A whole result could be stored behind a ref, so the row is read; it fails and the texts stay.
+        assert jobs._guard_final("j", {"text": "raven", "status": "completed"}, "the raven", whole="raven") == (
+            {"text": "raven", "status": "completed"},
+            "the raven",
+        )
+
+    def test_an_unreadable_job_with_nothing_to_scan_keeps_its_result(self, monkeypatch):
+        monkeypatch.setattr(jobs, "db_readonly", lambda: pytest.fail("read the job"))
+        assert jobs._guard_final("j", {"text": "", "status": "completed"}, None) == (
+            {"text": "", "status": "completed"},
+            None,
+        )
+
+    def test_a_failing_engine_build_stores_the_withheld_note(self, bg_db, conversation, monkeypatch, no_delivery):
+        def broken(**kw):
+            raise RuntimeError("no config")
+
+        monkeypatch.setattr(guard, "engine_for", broken)
+        row = _new_job(*conversation, tool_name="graph_search", action_name="search_entities")
+        done = jobs.finalize(
+            row["id"], status="completed", result={"text": "- raven (bird)", "status": "completed"},
+            output_tail="the raven",
+        )
+        assert done["status"] == "completed"
+        assert done["result"]["text"] == TOOL_RESULT_BLOCKED_NOTE
+        assert done["output_tail"] == TOOL_RESULT_BLOCKED_NOTE
+        assert "raven" not in json.dumps(wake.job_event(done))
 
 
 class TestWakePayloads:
@@ -334,12 +457,53 @@ class TestGuardHelpers:
     def test_an_empty_payload_is_not_scanned(self):
         assert guard.guard_payload(user_id="u1", conversation_id="c", source="monitor", payload=None) is None
 
-    def test_a_failing_engine_build_lets_job_texts_through(self, monkeypatch):
+    def test_a_failing_engine_build_withholds_job_texts(self, monkeypatch, caplog):
+        # A failed build cannot tell whether the agent has controls at all, so nothing is kept raw.
         def broken(**kw):
             raise RuntimeError("no config")
 
         monkeypatch.setattr(guard, "engine_for", broken)
-        assert guard.guard_job_texts({"id": "j"}, "raven", None) == ("raven", None)
+        assert guard.guard_job_texts({"id": "j"}, "raven", None, "") == (TOOL_RESULT_BLOCKED_NOTE, None, "")
+        assert "building the guardrail engine failed" in caplog.text
+
+    def test_an_agent_row_hiccup_is_read_again(self, monkeypatch):
+        reads = []
+
+        def flaky(agent_id):
+            reads.append(agent_id)
+            if len(reads) == 1:
+                raise RuntimeError("db hiccup")
+            return {"config": {}}
+
+        monkeypatch.setattr(guard, "_agent_row", flaky)
+        monkeypatch.setattr(guard.time, "sleep", lambda s: None)
+        assert guard.guard_job_texts({"id": "j", "agent_id": "a1"}, "raven", "the raven") == ("raven", "the raven")
+        assert reads == ["a1", "a1"]
+
+    def test_an_agent_row_that_stays_unreadable_withholds_job_texts(self, monkeypatch):
+        reads = []
+
+        def broken(agent_id):
+            reads.append(agent_id)
+            raise RuntimeError("db down")
+
+        monkeypatch.setattr(guard, "_agent_row", broken)
+        monkeypatch.setattr(guard.time, "sleep", lambda s: None)
+        assert guard.guard_job_texts({"id": "j", "agent_id": "a1"}, "raven") == (TOOL_RESULT_BLOCKED_NOTE,)
+        assert len(reads) == guard.READ_ATTEMPTS
+
+    def test_guardrails_switched_off_build_no_engine(self, monkeypatch):
+        monkeypatch.setattr(guard.settings, "GUARDRAILS_ENABLED", False)
+        monkeypatch.setattr(guard, "_agent_row", lambda agent_id: pytest.fail("read the agent"))
+        assert guard.engine_for(user_id="u1", agent_id="a1") is None
+
+    def test_no_engine_lets_job_texts_through(self, monkeypatch):
+        monkeypatch.setattr(guard, "engine_for", lambda **kw: None)
+        assert guard.guard_job_texts({"id": "j"}, "raven", "the raven") == ("raven", "the raven")
+
+    def test_an_agent_with_no_controls_builds_no_engine_without_raising(self):
+        assert guard.engine_for(user_id="u1", agent_id=None, tool_name="graph_search",
+                                action_name="search_entities") is None
 
     def test_nothing_to_scan_builds_no_engine(self, monkeypatch):
         monkeypatch.setattr(guard, "engine_for", lambda **kw: pytest.fail("built an engine"))

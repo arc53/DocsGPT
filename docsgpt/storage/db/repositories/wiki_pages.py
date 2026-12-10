@@ -23,7 +23,7 @@ import hashlib
 import json
 import uuid
 from dataclasses import dataclass
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Optional, Tuple
 
 from sqlalchemy import Connection, text
 from sqlalchemy.exc import IntegrityError
@@ -81,6 +81,14 @@ class WikiPageConflict(Exception):
     """Raised when a version-checked upsert loses an optimistic-lock race."""
 
 
+class WikiDeletedCursorGone(LookupError):
+    """Raised when the deleted pages are listed after a revision this wiki no longer holds (or never did).
+
+    A page brought back and then edited past :data:`WIKI_REVISIONS_KEPT` loses its old tombstone, so a cursor a
+    client kept from an earlier listing can name a pruned revision: the listing starts again from the top.
+    """
+
+
 def _constraint(err: IntegrityError) -> Optional[str]:
     """The name of the constraint an integrity error broke, when the driver reports it."""
     diag = getattr(getattr(err, "orig", None), "diag", None)
@@ -112,6 +120,39 @@ def wiki_reembed_key(page: dict) -> str:
     return f"reembed-wiki:{page['id']}:{page['version']}:{page['path']}"
 
 
+def wiki_reembed_target(key: Optional[str]) -> Optional[Tuple[str, int]]:
+    """The page id and version a re-embed key names (:func:`wiki_reembed_key` and the keys built on it).
+
+    Args:
+        key: An idempotency key, or ``None``.
+
+    Returns:
+        ``(page_id, version)``, or ``None`` for any other key.
+    """
+    parts = (key or "").split(":", 3)
+    if len(parts) < 4 or parts[0] != "reembed-wiki" or not parts[1] or not parts[2].isdigit():
+        return None
+    return parts[1], int(parts[2])
+
+
+def wiki_reembed_requeue_key(page: dict, generation: int) -> str:
+    """The key of a page's re-embed sent again by the reconciler: its own chain, never the budget of the one before.
+
+    Generation 0 is :func:`wiki_reembed_key`; generation ``n`` adds
+    ``:requeue:{n}``. The reconciler's page sweep builds the same keys in SQL
+    (``ReconciliationRepository.find_stale_pending_wiki_pages``).
+
+    Args:
+        page: The page row.
+        generation: How many times the reconciler sent it again.
+
+    Returns:
+        The key.
+    """
+    key = wiki_reembed_key(page)
+    return key if generation == 0 else f"{key}:requeue:{generation}"
+
+
 def wiki_purge_key(source_id: str, path: str) -> str:
     """A key unique to one purge dispatch of ``path``, so a purge never hits the dedup cache.
 
@@ -126,6 +167,45 @@ def wiki_purge_key(source_id: str, path: str) -> str:
         The key.
     """
     return f"purge-wiki:{source_id}:{path}:{uuid.uuid4().hex}"
+
+
+def wiki_purge_target(key: str) -> Optional[Tuple[str, str]]:
+    """The wiki source and page path a :func:`wiki_purge_key` names, or ``None`` for any other key.
+
+    Args:
+        key: An idempotency key.
+
+    Returns:
+        ``(source_id, path)``; a path may hold colons.
+    """
+    prefix, _, rest = key.partition(":")
+    source_id, _, rest = rest.partition(":")
+    path, _, nonce = rest.rpartition(":")
+    if prefix != "purge-wiki" or not source_id or not path or not nonce:
+        return None
+    return source_id, path
+
+
+def wiki_purge_generation(key: str) -> int:
+    """How many times the reconciler sent the purge a :func:`wiki_purge_key` names again: 0 for the first send."""
+    _, _, generation = key.rpartition(":")[2].partition(".")
+    return int(generation) if generation.isdigit() else 0
+
+
+def wiki_purge_next_key(key: str) -> str:
+    """The key the reconciler sends a purge again under: its own chain, never the budget of the one before.
+
+    ``purge-wiki:{source_id}:{path}:{nonce}`` becomes ``...:{nonce}.1``, then ``.2``.
+
+    Args:
+        key: The purge's current key.
+
+    Returns:
+        The next generation's key.
+    """
+    head, _, nonce = key.rpartition(":")
+    base = nonce.partition(".")[0]
+    return f"{head}:{base}.{wiki_purge_generation(key) + 1}"
 
 
 
@@ -890,30 +970,46 @@ class WikiPageRevisionsRepository:
         A page counts as deleted while its latest revision is a ``delete`` and
         no page row has its id (a restore brings it back under that id). The
         order is total (ties broken by id), so ``after`` (or ``offset``) pages
-        through them. ``after`` is the safe one: a revision is never removed,
-        so the tombstones after it stay the same when a page listed before it
-        is restored, where an offset would then skip one.
+        through them. ``after`` is the safe one: a tombstone stays in the
+        history when its page is restored, so the tombstones after it stay the
+        same, where an offset would then skip one. A tombstone is removed only
+        when its page, brought back, is edited past :data:`WIKI_REVISIONS_KEPT`
+        revisions; a cursor naming it then raises rather than ending the list.
 
         Args:
             source_id: The wiki source.
             limit: The most tombstones returned.
             offset: The tombstones skipped, newest first.
-            after: The id of the last tombstone already listed: only those after it in the order. One this wiki
-                doesn't hold lists none.
+            after: The id of the last tombstone already listed: only those after it in the order.
 
         Returns:
             The tombstones, each naming its ``page_id``, ``path`` and ``title``.
+
+        Raises:
+            WikiDeletedCursorGone: ``after`` names no revision this wiki holds (pruned since, or never its own).
         """
-        if after is not None and not looks_like_uuid(after):
-            return []
+        # The cursor's place in the order is read once, with the check, and
+        # bound into the listing: a prune between the two statements (each
+        # with its own snapshot) then cannot turn the comparison into NULL
+        # and end the list early.
+        position = None
+        if after is not None:
+            position = looks_like_uuid(after) and self._conn.execute(
+                text(
+                    "SELECT created_at, version, id FROM wiki_page_revisions "
+                    "WHERE id = CAST(:after AS uuid) AND source_id = CAST(:source_id AS uuid)"
+                ),
+                {"after": str(after), "source_id": source_id},
+            ).first()
+            if not position:
+                raise WikiDeletedCursorGone(after)
         cursor = (
             """
                 AND (r.created_at, r.version, r.id) < (
-                    SELECT c.created_at, c.version, c.id FROM wiki_page_revisions c
-                    WHERE c.id = CAST(:after AS uuid) AND c.source_id = CAST(:source_id AS uuid)
+                    CAST(:after_created_at AS timestamptz), CAST(:after_version AS integer), CAST(:after_id AS uuid)
                 )
             """
-            if after is not None
+            if position
             else ""
         )
         rows = self._conn.execute(
@@ -934,7 +1030,8 @@ class WikiPageRevisionsRepository:
             ),
             {
                 "source_id": source_id, "limit": int(limit), "offset": max(0, int(offset)),
-                **({"after": str(after)} if after is not None else {}),
+                **({"after_created_at": position[0], "after_version": position[1], "after_id": str(position[2])}
+                   if position else {}),
             },
         ).fetchall()
         return [row_to_dict(row) for row in rows]

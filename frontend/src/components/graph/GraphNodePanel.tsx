@@ -559,7 +559,7 @@ function NodeDetailBody({
         ) : (
           <div className="flex flex-col gap-2">
             {detail.chunks.map((chunk) => {
-              const label = chunkDocumentLabel(chunk);
+              const label = chunkDocumentLabel(chunk, t);
               return (
                 <Card
                   key={chunk.chunk_id}

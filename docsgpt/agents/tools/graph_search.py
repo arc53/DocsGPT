@@ -31,6 +31,8 @@ from typing import Any, Dict, List, Optional
 from docsgpt.agents.citations import register_citation
 from docsgpt.agents.tools.action_contracts import contract, scalar
 from docsgpt.agents.tools.base import Tool
+from docsgpt.connectors.attribution import ConnectorLabelCache
+from docsgpt.core.run_budget import is_budget_exhausted
 from docsgpt.graphrag import graphrag_available
 from docsgpt.retriever.labels import labels_from_metadata, prompt_title
 
@@ -57,24 +59,35 @@ def _distance(row: Dict[str, Any]) -> float:
         return float("inf")
 
 
-def citation_doc(source_id: str, chunk: Dict[str, Any]) -> Dict[str, Any]:
+def citation_doc(
+    source_id: str, chunk: Dict[str, Any], links: Optional[ConnectorLabelCache] = None
+) -> Dict[str, Any]:
     """A graph chunk as the citation an answer can number and open.
 
     Labelled exactly as the retrievers label a chunk (``labels_from_metadata``:
     its ``source_id`` and the citation key the chunk lookup takes, ``doc_id``
     + ``chunk_key`` (D26)), so a chunk the graph cites and the same chunk
     retrieved by search are one document with one number, and a passage two
-    documents share reopens the one the graph cited.
+    documents share reopens the one the graph cited. Its source's labels are
+    merged as the retrievers merge them (``ConnectorLabelCache.for_source``):
+    while the source shows links the chunk's address is its ``url``, and
+    while it hides them a ``source`` that is the address is replaced.
 
     Args:
         source_id: The source the chunk belongs to.
         chunk: ``{"text", "metadata"}`` as the store reads it.
+        links: The caller's per-run lookup of its sources' link switches; a new one when not given.
 
     Returns:
         dict: The labels plus the chunk's full ``text``.
     """
     text = chunk.get("text") or ""
-    return {**labels_from_metadata(chunk.get("metadata"), text, source_id), "text": text}
+    metadata = chunk.get("metadata")
+    return {
+        **labels_from_metadata(metadata, text, source_id),
+        "text": text,
+        **(links or ConnectorLabelCache()).for_source(source_id, metadata),
+    }
 
 
 class GraphSearchTool(Tool):
@@ -86,6 +99,8 @@ class GraphSearchTool(Tool):
         self.config = config or {}
         self._store = None
         self.retrieved_docs: List[Dict] = []
+        # Each source's link switch, looked up once per run.
+        self._links = ConnectorLabelCache()
 
     # -- plumbing ------------------------------------------------------------
     def _sources(self) -> List[str]:
@@ -145,6 +160,8 @@ class GraphSearchTool(Tool):
             if action_name == "read_entity_pages":
                 return self._read_entity_pages(**kwargs)
         except Exception as e:  # noqa: BLE001
+            if is_budget_exhausted(e):
+                raise
             logger.error(f"Graph tool action {action_name} failed: {e}", exc_info=True)
             return "The graph lookup failed."
         finally:
@@ -247,7 +264,7 @@ class GraphSearchTool(Tool):
                 # chunk retrieved by internal_search are one document, and
                 # citations key on (source, title). Labelling it differently
                 # gives that document two citation numbers.
-                docs.append(citation_doc(source_id, page))
+                docs.append(citation_doc(source_id, page, self._links))
         # Inside an agent each page is screened as a retrieved document first,
         # so a page a retrieval control withholds is replaced on its own.
         screen = self.config.get("retrieval_screen")
@@ -291,7 +308,7 @@ class GraphSearchTool(Tool):
             return {}
         chunks = self._get_store().get_chunk_texts(source_id, chunk_ids)
         found = [chunk_id for chunk_id in chunk_ids if chunk_id in chunks]
-        docs = [citation_doc(source_id, chunks[chunk_id]) for chunk_id in found]
+        docs = [citation_doc(source_id, chunks[chunk_id], self._links) for chunk_id in found]
         screen = self.config.get("retrieval_screen")
         if callable(screen) and docs:
             docs = screen(docs)
