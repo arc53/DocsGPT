@@ -415,6 +415,14 @@ def _trim_json_for_llm(
     except UnicodeEncodeError:
         return None
     longest_list, longest_string = _longest_list_and_string(value)
+    target_chars = int(max_tokens * chars_per_token)
+
+    # Re-encoding without escapes can shrink a result below the cap on its own
+    # (CJK text in \uXXXX form), and the trimmed candidates below would then
+    # cut records the complete JSON keeps.
+    complete = json.dumps(value, ensure_ascii=False, allow_nan=False)
+    if len(complete) <= 4 * target_chars and num_tokens_from_string(complete) <= max_tokens:
+        return complete
 
     def render(max_items: Optional[int], max_chars: int) -> str:
         cuts: set[str] = set()
@@ -431,7 +439,6 @@ def _trim_json_for_llm(
             )
         return text
 
-    target_chars = int(max_tokens * chars_per_token)
     # Nothing fits when even the smallest candidate is over the cap; 1,000
     # CJK or emoji characters can take 2,000 tokens, so a lower floor is
     # tried before giving up. The length check skips tokenizing a wide

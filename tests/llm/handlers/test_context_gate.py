@@ -472,6 +472,14 @@ class TestJsonTrimSafety:
         assert _trim_json_for_llm(raw, tokens, 300, len(raw) / tokens) is None
         assert "0.12345678901234567890" in _cut_tool_response(raw, tokens, 300, raw)
 
+    def test_complete_json_that_fits_once_unescaped_is_kept_whole(self):
+        raw = json.dumps({"rows": ["東京の天気" * 6]})
+        tokens = num_tokens_from_string(raw)
+        assert tokens > 100
+
+        trimmed = _trim_json_for_llm(raw, tokens, 100, len(raw) / tokens)
+        assert json.loads(trimmed) == {"rows": ["東京の天気" * 6]}
+
     def test_a_plain_number_still_trims_as_json(self):
         raw = '{"price": 0.5, "items": [' + ",".join(f'{{"id": {i}}}' for i in range(300)) + "]}"
         tokens = num_tokens_from_string(raw)
