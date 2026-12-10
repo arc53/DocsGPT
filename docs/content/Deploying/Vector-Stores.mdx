@@ -43,9 +43,17 @@ Use the tenant's SQL port (typically 2881 for a direct connection or 2883 throug
 
 All sources in the OceanBase database share one vector column. Deleting a source removes its rows and preserves the column's width. When a write or vector search receives a different width, DocsGPT reports both dimensions before using the vector.
 
-1. Create an empty database in the same MySQL-mode tenant and grant the DocsGPT account the permissions listed above. Keep the old database for the sources indexed with the old model.
-2. Set `OCEANBASE_URI` to the new database and `EMBEDDINGS_NAME` to the new model on both the API and the worker. Restart both. The first import creates the table at the new width.
-3. Rebuild every source before resuming searches. For uploaded sources, keep a copy of the original files, add them as a new source, and attach the new source to its agents. Run a full sync for website, GitHub and connector sources. Wiki pages are indexed when their text changes.
+1. Before switching, save your original files and a copy of any chunk text edited in DocsGPT. Those edits live in the old vector database. Importing the original files creates fresh chunks from the files' contents.
+2. Create an empty database in the same MySQL-mode tenant and grant the DocsGPT account the permissions listed above.
+3. Set `OCEANBASE_URI` to the new database and `EMBEDDINGS_NAME` to the new model on both the API and the worker. Restart both. The first import creates the table at the new width. Keep the old database until you have rebuilt and verified the new sources.
+
+### Rebuild sources after a model change
+
+For an OceanBase model change at the **same width**, keep the existing `OCEANBASE_URI`. Save your original files and any manual chunk edits, set `EMBEDDINGS_NAME` on the API and worker, and restart both. The new model uses a different vector space even when the dimensions match. For either width, pause searches until you have rebuilt and verified each source:
+
+- **Uploaded files:** Add the original files as a new source. The worker skips re-ingesting an existing upload indexed with a different model. Restore saved chunk edits in the new source, test retrieval, and replace the old source in its agents.
+- **Website, GitHub and connector sources:** Run a full sync. Restore any saved chunk edits after the sync, then test retrieval.
+- **Wikis:** Change the text of one existing page in each wiki and save it. When the wiki's recorded model differs from the configured model, the worker embeds the edited page and rebuilds every other page from its stored text. If you moved to an empty database and the recorded model still matches, edit and save each page. Wait for indexing and any retries to finish, then verify that pages beyond the one you edited are searchable.
 
 ## Capabilities
 

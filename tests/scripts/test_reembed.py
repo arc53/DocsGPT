@@ -87,6 +87,9 @@ class TestCLI:
             assert reembed.main([]) == 2
         assert "OCEANBASE_URI" in caplog.text
         assert "empty database" in caplog.text
+        assert "same width" in caplog.text
+        assert "uploaded files as new sources" in caplog.text
+        assert "agents" in caplog.text
         run.assert_not_called()
 
     def test_sources_are_split_and_trimmed(self):

@@ -99,7 +99,7 @@ def test_dimension_change_reports_recovery_before_writing_or_searching(stores):
     other.add_chunk("keep")
     embeddings.embed_documents.side_effect = lambda texts: [[1.0] * 3 for _ in texts]
     embeddings.embed_query.return_value = [1.0] * 3
-    mismatch = r"2.*3.*OCEANBASE_URI.*empty database.*re-ingest"
+    mismatch = r"2.*3.*OCEANBASE_URI.*empty database.*uploaded files as new sources.*agents"
     with pytest.raises(ValueError, match=mismatch):
         store.update_chunk("old", "replacement", {})
     assert store.get_chunks()[0]["text"] == "original"

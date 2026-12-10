@@ -57,13 +57,15 @@ class OceanBaseStore(BaseVectorStore):
     """Keep source-scoped chunks in a shared OceanBase MySQL-mode table."""
 
     _table_name = "docsgpt_oceanbase_chunks"
-    _width_migration = (
-        "Point OCEANBASE_URI on the API and worker at a new empty database, restart both, "
-        "and re-ingest all sources with the new model."
+    _switch_database = "point OCEANBASE_URI on the API and worker at a new empty database and restart both"
+    _rebuild_sources = (
+        "Add uploaded files as new sources, restore saved chunk edits and attach the new "
+        "sources to their agents. For website, connector and wiki rebuilds, see "
+        "https://docs.docsgpt.cloud/Deploying/Vector-Stores#rebuild-sources-after-a-model-change"
     )
     reingest_hint = (
-        "For the same embedding width, delete and re-ingest the affected sources. "
-        f"For a different width: {_width_migration}"
+        "Save any manual chunk edits first. For the same width, keep the current database. "
+        f"If the width changes, {_switch_database}. {_rebuild_sources}"
     )
     score_kind = "cosine_similarity"
     _capabilities = frozenset(
@@ -129,7 +131,8 @@ class OceanBaseStore(BaseVectorStore):
         if stored != dimension:
             raise ValueError(
                 f"OceanBase table {self._table_name} expects {stored}-dimensional vectors, "
-                f"but the supplied vector has {dimension} dimensions. {self._width_migration}"
+                f"but the supplied vector has {dimension} dimensions. Save any manual chunk edits first, "
+                f"then {self._switch_database}. {self._rebuild_sources}"
             )
 
     def _ensure_table(self, dimension: int) -> None:

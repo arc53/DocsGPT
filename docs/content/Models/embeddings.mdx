@@ -180,13 +180,15 @@ Raise it only if your chunks are short and uniform in length.
 
 Each embedding model produces vectors of a fixed dimension, and your vector store is created with that dimension. **Changing `EMBEDDINGS_NAME` to a model with a different dimension is not compatible with an existing index** — FAISS will raise a dimension-mismatch error, and pgvector/Qdrant tables are sized to the original dimension.
 
-After a model change, a reingest of an uploaded source first re-embeds its stored chunks with the new model, as `python -m docsgpt.scripts.reembed` does for every source, wikis included; a wiki can't be re-ingested, so the script is its only route. That rebuilds a FAISS index at a new dimension, but `pgvector` and Qdrant hold every source at one width. How to switch depends on the store; the end of this section covers FAISS and `pgvector`. The [GraphRAG](/Sources/GraphRAG) graph tables are sized to the embedding dimension at creation time too.
+On FAISS, pgvector and Qdrant, a reingest of an uploaded source first re-embeds its stored chunks with the new model, as `python -m docsgpt.scripts.reembed` does for every source, wikis included. That rebuilds a FAISS index at a new dimension, but `pgvector` and Qdrant hold every source at one width. How to switch depends on the store; the end of this section covers FAISS and `pgvector`. The [GraphRAG](/Sources/GraphRAG) graph tables are sized to the embedding dimension at creation time too.
 
 ### A matching dimension is not a matching model
 
 The dimension check is a guard against a corrupt index, not a guarantee that a swap is safe. Two models of the *same* width — `all-mpnet-base-v2` and `granite-embedding-311m-multilingual-r2` are both 768 — raise nothing at all, and every query is then embedded by a different model than the stored vectors were. Nothing fails; retrieval quality simply degrades.
 
-Switching between same-width models therefore still requires re-embedding:
+On **OceanBase**, a same-width model change can reuse the current database. Add uploaded files as new sources, run a full sync for website, GitHub and connector sources, and edit one page in each wiki to trigger its model-change rebuild. Follow the [OceanBase rebuild steps](/Deploying/Vector-Stores#rebuild-sources-after-a-model-change) to preserve manual chunk edits and verify retrieval before resuming searches.
+
+On **FAISS, pgvector and Qdrant**, use the re-embed script for a same-width model change:
 
 ```bash
 python -m docsgpt.scripts.reembed
@@ -194,7 +196,7 @@ python -m docsgpt.scripts.reembed
 
 Run it after changing `EMBEDDINGS_NAME` and before serving queries. See [Upgrading](/upgrading) for the granite migration specifically.
 
-Until a source is re-embedded or re-ingested, its chunks can't be added or edited: the chunk editor says to re-ingest it, and the API refuses with `409` and the code `embedding_model_mismatch`. Deleting a chunk still works. A reingest of an uploaded source re-embeds its stored chunks with the new model, chunks you edited included, and records the model; for a website, GitHub or connector source it runs a sync, which rebuilds the source with the new model. On a vector store the script can't re-embed (Milvus, Elasticsearch, MongoDB), a reingest of an uploaded source is refused: delete the source and add its files again.
+Until a source is re-embedded or re-ingested, its chunks can't be added or edited: the chunk editor says to re-ingest it, and the API refuses with `409` and the code `embedding_model_mismatch`. Deleting a chunk still works. A reingest of an uploaded source re-embeds its stored chunks with the new model, chunks you edited included, and records the model; for a website, GitHub or connector source it runs a sync, which rebuilds the source with the new model. On Milvus, Elasticsearch, MongoDB and OceanBase, the worker refuses to re-ingest an uploaded source built with another model. Add the files as a new source and update its agent attachments.
 
 Changing to a model of a *different* width is supported for FAISS: the script rebuilds the index at the new width and keeps the existing chunk ids. On `pgvector` every source shares one `documents` table whose vector column has one width, so a width change moves every source at once. While the table's width and the model's differ, the app still starts but logs `ensure_vector_schema failed` with both widths, and every search and write against `pgvector` fails, so keep queries off it until the new database is filled. Point `PGVECTOR_CONNECTION_STRING` at an empty database where the pgvector extension can be created: the app creates the tables there at the new width when it starts. Then fill each source as you would [a new vector store](/Deploying/Vector-Stores), since a reingest of an unchanged uploaded source finds nothing to do; a website, GitHub or connector source rebuilds in full on its next sync, since its model changed. With `GRAPHRAG_ENABLED`, the graph tables start empty there too, so each source's graph has to be built again.
 
