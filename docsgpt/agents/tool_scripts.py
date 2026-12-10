@@ -436,13 +436,41 @@ def _bounded_nullability_validator() -> type[Validator]:
 
         return run
 
-    return extend(
+    validator_class = extend(
         Draft202012Validator,
         {
             name: bounded(validate)
             for name, validate in Draft202012Validator.VALIDATORS.items()
         },
     )
+
+    original_evolve = validator_class.evolve
+
+    def guarded_evolve(
+        self: Validator, **changes: Any
+    ) -> Validator:
+        """Prevent dialect switching during nested validation.
+
+        Args:
+            self: The active bounded validator.
+            **changes: Attributes supplied to the evolved validator.
+
+        Returns:
+            An evolved validator using the bounded validator class.
+
+        Raises:
+            _NullabilityBudgetExceeded: If a schema declares a dialect.
+        """
+        schema = changes.get("schema", self.schema)
+
+        if isinstance(schema, dict) and "$schema" in schema:
+            raise _NullabilityBudgetExceeded
+
+        return original_evolve(self, **changes)
+
+    validator_class.evolve = guarded_evolve
+
+    return validator_class
 
 
 def _supported_nullability_schema(schema: Any) -> bool:
@@ -453,15 +481,47 @@ def _supported_nullability_schema(schema: Any) -> bool:
 
     Returns:
         True if the schema fits the structural budget and does not
-        declare a validator dialect.
+        declare a validator dialect in a schema position.
     """
     remaining = _MAX_NULLABILITY_STEPS
 
-    def visit(value: Any) -> bool:
-        """Inspect a schema value while consuming the structural budget.
+    schema_maps = {
+        "properties",
+        "patternProperties",
+        "$defs",
+        "definitions",
+        "dependentSchemas",
+    }
+
+    schema_arrays = {
+        "allOf",
+        "anyOf",
+        "oneOf",
+        "prefixItems",
+    }
+
+    schema_values = {
+        "additionalProperties",
+        "unevaluatedProperties",
+        "propertyNames",
+        "items",
+        "contains",
+        "unevaluatedItems",
+        "not",
+        "if",
+        "then",
+        "else",
+        "contentSchema",
+        "additionalItems",
+    }
+
+    def visit(value: Any, position: str = "data") -> bool:
+        """Inspect a value while consuming the structural budget.
 
         Args:
-            value: The current schema value.
+            value: The current schema or literal value.
+            position: Whether the value is a schema, schema container,
+                or literal data.
 
         Returns:
             True if the value and its descendants satisfy the limits.
@@ -472,16 +532,41 @@ def _supported_nullability_schema(schema: Any) -> bool:
             return False
 
         if isinstance(value, dict):
-            if "$schema" in value:
-                return False
-            return all(visit(item) for item in value.values())
+            if position == "schema":
+                if "$schema" in value:
+                    return False
+
+                for key, item in value.items():
+                    if key in schema_maps:
+                        child_position = "map"
+                    elif key in schema_arrays:
+                        child_position = "array"
+                    elif key in schema_values:
+                        child_position = "schema"
+                    else:
+                        child_position = "data"
+
+                    if not visit(item, child_position):
+                        return False
+
+                return True
+
+            child_position = "schema" if position == "map" else "data"
+            return all(
+                visit(item, child_position)
+                for item in value.values()
+            )
 
         if isinstance(value, list):
-            return all(visit(item) for item in value)
+            child_position = "schema" if position == "array" else "data"
+            return all(
+                visit(item, child_position)
+                for item in value
+            )
 
         return True
 
-    return visit(schema)
+    return visit(schema, "schema")
 
 def _takes_none(schema: Any) -> bool:
     """Determine whether a parameter accepts an explicit null value.

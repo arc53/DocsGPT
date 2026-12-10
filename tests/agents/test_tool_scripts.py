@@ -241,6 +241,56 @@ class TestArguments:
     @pytest.mark.parametrize(
         "schema",
         [
+            {
+                "type": ["object", "null"],
+                "properties": {
+                    "$schema": {"type": "string"},
+                },
+            },
+            {
+                "$ref": "#/$defs/$schema",
+                "$defs": {
+                    "$schema": {"type": "null"},
+                },
+            },
+            {
+                "enum": [None, {"$schema": "literal"}],
+            },
+            {
+                "type": ["object", "null"],
+                "default": {"$schema": "literal"},
+            },
+            {
+                "type": ["object", "null"],
+                "examples": [{"$schema": "literal"}],
+            },
+        ],
+        ids=[
+            "schema-property-name",
+            "schema-definition-name",
+            "schema-enum-data",
+            "schema-default-data",
+            "schema-example-data",
+        ],
+    )
+    @pytest.mark.parametrize("required", [True, False])
+    def test_literal_schema_keys_preserve_explicit_null(
+        self, schema, required
+    ):
+        function = _function(
+            params=[ScriptParam("filter", schema, required)]
+        )
+
+        arguments, problem = self._bridge()._arguments(
+            function, (), {"filter": None}
+        )
+
+        assert problem is None
+        assert arguments == {"filter": None}
+
+    @pytest.mark.parametrize(
+        "schema",
+        [
             {"type": "string"},
             {"enum": ["active", "closed"]},
             {"const": "active"},
@@ -470,6 +520,52 @@ class TestArguments:
 
         assert problem is None
         assert arguments == {}
+
+    def test_oversized_schema_preserves_omission(self):
+        schema = {
+            "type": ["object", "null"],
+            "examples": list(
+                range(tool_scripts._MAX_NULLABILITY_STEPS + 1)
+            ),
+        }
+
+        function = _function(
+            params=[ScriptParam("filter", schema, False)]
+        )
+
+        arguments, problem = self._bridge()._arguments(
+            function, (), {"filter": None}
+        )
+
+        assert problem is None
+        assert arguments == {}
+
+    def test_non_dictionary_schema_rejects_nullability(self):
+        assert tool_scripts._takes_none(None) is False
+
+    def test_reference_to_literal_dialect_preserves_omission(self):
+        schema = {
+            "$ref": "#/default",
+            "default": {
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "null",
+            },
+        }
+
+        assert tool_scripts._takes_none(schema) is False
+
+    def test_property_schema_dialect_preserves_omission(self):
+        schema = {
+            "type": ["object", "null"],
+            "properties": {
+                "value": {
+                    "$schema": "https://json-schema.org/draft/2020-12/schema",
+                    "type": "string",
+                },
+            },
+        }
+
+        assert tool_scripts._takes_none(schema) is False
 
 
 @pytest.mark.unit
