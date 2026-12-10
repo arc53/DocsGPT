@@ -20,9 +20,10 @@ from tests.llm.handlers.test_finalize_message_role import (
 
 
 def _agent(llm):
-    """Give the scripted agent a reserved message and one available tool."""
+    """Enable steering for the scripted agent's reserved message."""
     agent = _fake_agent(llm)
     agent.tool_executor.message_id = "message-1"
+    agent.tool_executor.steering_enabled = True
     agent.tools = [{"type": "function"}]
     return agent
 

@@ -2971,9 +2971,9 @@ class LLMHandler(ABC):
         return getattr(getattr(agent, "tool_executor", None), "message_id", None)
 
     def _steering_enabled(self, agent: Any) -> bool:
-        """Return whether this executor participates in chat steering."""
+        """Return whether this executor explicitly opted into chat steering."""
         executor = getattr(agent, "tool_executor", None)
-        return bool(self._steering_message_id(agent)) and getattr(executor, "steering_enabled", True) is not False
+        return getattr(executor, "steering_enabled", False) is True and bool(self._steering_message_id(agent))
 
     def _close_steering(self, agent: Any) -> List[Any]:
         """Take the last batch, leaving workflow-owned acceptance to the run."""

@@ -104,8 +104,9 @@ class WorkflowAgent(BaseAgent):
         # here or a workflow agent would accept guardrail config in the builder
         # and silently enforce none of it.
         self.bind_guardrail_log_context(log_context)
-        message_id = getattr(self.tool_executor, "message_id", None)
-        steering = message_id and getattr(self.tool_executor, "steering_enabled", False) is True
+        executor = getattr(self, "tool_executor", None)
+        message_id = getattr(executor, "message_id", None)
+        steering = message_id and getattr(executor, "steering_enabled", False) is True
         finished = False
         try:
             yield from self._gen_workflow(query, log_context)
@@ -120,8 +121,8 @@ class WorkflowAgent(BaseAgent):
         if steering and not waiting:
             from docsgpt.activity.steering import close_steering
 
-            result = close_steering(message_id, reader=self.tool_executor.steering_reader)
-            self.tool_executor.steering_close_confirmed = result.confirmed
+            result = close_steering(message_id, reader=executor.steering_reader)
+            executor.steering_close_confirmed = result.confirmed
             for entry in result.instructions:
                 yield {
                     "type": "steering",
