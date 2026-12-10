@@ -55,7 +55,7 @@ class _CheckpointOnlyStore(store_module.GraphStore):
         return None
 
     def apply_chunk(self, source_id, chunk_id, entities, relationships, name_embeddings,
-                    content_hash=None, extraction_key=None):
+                    content_hash=None, extraction_key=None, doc_id=None, provenance=None, stale=None):
         self.mark_chunk(source_id, chunk_id, "done", content_hash=content_hash, extraction_key=extraction_key)
         return len(entities), len(relationships)
 
@@ -65,7 +65,7 @@ class _CheckpointOnlyStore(store_module.GraphStore):
             cursor.execute(sql, params)
         conn.commit()
 
-    def remap_chunks(self, source_id, mapping):
+    def remap_chunks(self, source_id, mapping, doc_ids=None):
         for old, new in mapping.items():
             self._run(
                 "DELETE FROM graph_ingest_progress WHERE source_id = %s AND chunk_id = %s AND status <> 'done'",

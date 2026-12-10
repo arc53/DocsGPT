@@ -183,10 +183,12 @@ class AgentRunPausesRepository:
         return result.rowcount > 0
 
     def mark_recorded(self, pause_id: str, *, chat: bool) -> bool:
-        """Flag a claimed pause whose outcome its scheduled run's row now holds (``state.recorded``).
+        """Flag a claimed pause whose outcome has been recorded (``state.recorded``).
 
-        Written in the transaction that writes the row: a delivery tried
-        again finds it and adds nothing twice, only a chat turn still due.
+        Written in the transaction that records the scheduled run's row or
+        appends the API conversation's continuation message. A delivery tried
+        again finds it and adds nothing twice, only a scheduled chat turn
+        still due.
 
         Args:
             pause_id: The pause.

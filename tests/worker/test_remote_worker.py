@@ -50,7 +50,6 @@ class TestRemoteWorkerSyncUpdatesDate:
             "my-remote",
             user_id="bob",
             type="crawler",
-            retriever="classic",
             sync_frequency="daily",
             remote_data={"urls": ["http://example.com"]},
             date=old_date,
@@ -96,7 +95,6 @@ class TestSyncWorker:
             "weekly-feed",
             user_id="carol",
             type="url",
-            retriever="classic",
             sync_frequency="weekly",
             remote_data={"url": "http://example.com"},
         )
@@ -136,7 +134,6 @@ class TestSyncWorker:
             "drive-folder",
             user_id="dave",
             type="connector:file",
-            retriever="classic",
             sync_frequency="daily",
             remote_data={
                 "provider": "google_drive",
@@ -173,7 +170,6 @@ class TestSyncWorker:
             "docs-crawl",
             user_id="erin",
             type="crawler",
-            retriever="classic",
             sync_frequency="weekly",
             remote_data={"url": "https://example.com", "provider": "crawler"},
         )
@@ -227,7 +223,6 @@ class TestSyncWorker:
             "broken-feed",
             user_id="frank",
             type="url",
-            retriever="classic",
             sync_frequency="monthly",
             remote_data={"provider": "url"},
         )
@@ -478,7 +473,6 @@ class TestSyncUsesTheSourcesConfig:
             "tuned-site",
             user_id="dora",
             type="website",
-            retriever="classic",
             sync_frequency="weekly",
             remote_data={"entries": [{"url": "https://example.com/", "mode": "page"}]},
             config={"chunking": {"max_tokens": 400, "min_tokens": 50}},

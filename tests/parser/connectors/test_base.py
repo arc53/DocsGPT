@@ -133,3 +133,19 @@ class TestSelectionListing:
         assert [e.path for e in deduplicated.entries] == ["b/a.pdf"]
         assert deduplicated.skipped == {"excluded_dir": 2}
         assert SelectionListing().skipped == {}
+
+
+class TestListingFingerprint:
+
+    @pytest.mark.unit
+    def test_a_listing_hashes_its_files_and_an_incomplete_one_none(self):
+        from docsgpt.parser.connectors.base import FileEntry, SelectionListing
+
+        a = FileEntry(id="1", path="a.pdf", version="v1", url="https://x/1")
+        listing = SelectionListing(entries=[a])
+        fingerprint = BaseConnectorLoader.listing_fingerprint(listing)
+        assert fingerprint == BaseConnectorLoader.listing_fingerprint(SelectionListing(entries=[a]))
+        moved = SelectionListing(entries=[FileEntry(id="1", path="b/a.pdf", version="v1", url="https://x/1")])
+        assert BaseConnectorLoader.listing_fingerprint(moved) != fingerprint
+        assert BaseConnectorLoader.listing_fingerprint(SelectionListing(entries=[a], complete=False)) is None
+        assert BaseConnectorLoader.listing_fingerprint(None) is None

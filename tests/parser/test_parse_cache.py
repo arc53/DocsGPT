@@ -199,6 +199,47 @@ class TestReuse:
         assert other.calls == 1
 
 
+class TestTheEngineVersionOfAReusedParse:
+    """A reused parse names the engine version that produced it, not the one installed now."""
+
+    def _upgrade(self, monkeypatch, version: str) -> None:
+        from docsgpt.parser import parse_record
+
+        monkeypatch.setattr(parse_record, "engine_version", lambda engine: version)
+
+    def test_a_hit_keeps_the_version_it_was_parsed_with(self, tmp_path, cache_db, monkeypatch):
+        parser = CountingParser(metadata={"parse_engine": "pypdf", "pdf_pages": 2})
+        self._upgrade(monkeypatch, "1.0")
+        first, first_docs = _read(_folder(tmp_path, "one", {"a.pdf": b"x"}), parser)
+        self._upgrade(monkeypatch, "2.0")
+        second, second_docs = _read(_folder(tmp_path, "two", {"a.pdf": b"x"}), parser)
+
+        assert second.cache_hits == 1
+        assert first.parse_records["a.pdf"]["engine_version"] == "1.0"
+        assert second.parse_records["a.pdf"]["engine_version"] == "1.0"
+        # The version is the record's, not the documents'.
+        assert [d.extra_info for d in first_docs] == [d.extra_info for d in second_docs]
+
+    def test_an_entry_stored_without_a_version_names_none(self, tmp_path, cache_db, monkeypatch):
+        parser = CountingParser(metadata={"parse_engine": "pypdf", "pdf_pages": 2})
+        self._upgrade(monkeypatch, "1.0")
+        _read(_folder(tmp_path, "one", {"a.pdf": b"x"}), parser)
+        cache_db.execute(text("UPDATE parsed_files SET parser_metadata = parser_metadata - 'parse_engine_version'"))
+        self._upgrade(monkeypatch, "2.0")
+        second, _ = _read(_folder(tmp_path, "two", {"a.pdf": b"x"}), parser)
+
+        assert second.cache_hits == 1
+        assert "engine_version" not in second.parse_records["a.pdf"]
+
+    def test_a_fresh_parse_names_the_installed_version(self, tmp_path, cache_db, monkeypatch):
+        self._upgrade(monkeypatch, "2.0")
+        reader, _ = _read(
+            _folder(tmp_path, "one", {"a.pdf": b"x"}), CountingParser(metadata={"parse_engine": "pypdf"}),
+        )
+
+        assert reader.parse_records["a.pdf"]["engine_version"] == "2.0"
+
+
 class TestWhatIsStored:
     def test_a_failed_parse_is_not_cached(self, tmp_path, cache_db):
         failing = CountingParser(error=DocumentParseError("OCR rate limited"))

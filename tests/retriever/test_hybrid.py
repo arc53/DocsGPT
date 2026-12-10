@@ -69,6 +69,15 @@ class TestReciprocalRankFusion:
         fused = [doc for doc, _ in fuse_with_scores([d_vec], [d_kw])]
         assert len(fused) == 1
 
+    def test_the_same_text_of_two_documents_without_a_source_stays_two_hits(self):
+        # A chunk added through the API may have no ``source``; its document id still tells two documents apart.
+        d_vec = _make_doc("same", source=None)
+        d_vec.metadata = {"doc_id": "11111111-1111-1111-1111-111111111111"}
+        d_kw = _make_doc("same", source=None)
+        d_kw.metadata = {"doc_id": "22222222-2222-2222-2222-222222222222"}
+        fused = [doc for doc, _ in fuse_with_scores([d_vec], [d_kw])]
+        assert fused == [d_vec, d_kw]
+
     def test_higher_keyword_rank_can_promote(self):
         # Vector top is "v0"; keyword strongly favours "kw" (rank 0 vs v0's rank 1).
         v0 = _make_doc("v0", source="v0")
@@ -186,3 +195,77 @@ class TestHybridRegistration:
             decoded_token={"sub": "u"},
         )
         assert isinstance(retriever, HybridRetriever)
+
+
+# ── Document filter on the keyword half (D28) ───────────────────────────────
+
+
+class _RankedStore:
+    """A store whose keyword ranking puts many out-of-scope hits before the in-scope one."""
+
+    WANTED = "11111111-1111-5111-8111-111111111111"
+    OTHER = "22222222-2222-5222-8222-222222222222"
+
+    def __init__(self):
+        self.keyword = [_Hit(f"other {i}", self.OTHER) for i in range(150)] + [_Hit("in scope", self.WANTED)]
+
+    def search(self, question, k=4, doc_ids=None, **kwargs):
+        return []  # the vector half misses the exact term
+
+    def keyword_search(self, question, k=10, doc_ids=None):
+        hits = [hit for hit in self.keyword if doc_ids is None or hit.metadata["doc_id"] in doc_ids]
+        return hits[:k]  # LIMIT after the filter, as a store-side filter would
+
+
+class _Hit:
+    def __init__(self, text, doc_id):
+        self.page_content = text
+        self.metadata = {"source": text, "doc_id": doc_id}
+
+
+@pytest.mark.unit
+class TestHybridKeywordFilter:
+    def test_an_in_store_filter_narrows_the_keyword_half_before_its_limit(self, _patch_llm_creator):
+        from docsgpt.retriever.filters import FilterScope
+
+        wanted = frozenset({_RankedStore.WANTED})
+        scope = FilterScope(wanted, True, lambda metadata: metadata.get("doc_id") in wanted)
+
+        rag = _make_hybrid()
+        hits = rag._fetch_candidates(_RankedStore(), "term", 2, None, scope=scope)
+
+        assert [hit.page_content for hit in hits] == ["in scope"]
+
+    def test_a_filter_the_store_cannot_apply_widens_and_filters_the_keyword_half(self, _patch_llm_creator):
+        from docsgpt.retriever.filters import FilterScope
+
+        store = MagicMock()
+        store.search.return_value = []
+        store.keyword_search.return_value = [_Hit("in scope", _RankedStore.WANTED), _Hit("other", _RankedStore.OTHER)]
+        wanted = frozenset({_RankedStore.WANTED})
+        scope = FilterScope(wanted, False, lambda metadata: metadata.get("doc_id") in wanted)
+
+        hits = _make_hybrid()._fetch_candidates(store, "term", 2, None, scope=scope)
+
+        assert [hit.page_content for hit in hits] == ["in scope"]
+        assert store.keyword_search.call_args.kwargs == {"k": 100}
+
+    def test_a_rerank_pool_under_a_filter_the_store_cannot_apply_leads_with_the_usual_fusion(self, _patch_llm_creator):
+        """The pool's head is what the plain fetch returns: the usual lists are filtered from their own wider fetch."""
+        from docsgpt.retriever.filters import FilterScope
+
+        wanted = frozenset({_RankedStore.WANTED})
+        vector = [_Hit(f"other {i}", _RankedStore.OTHER) for i in range(98)] + [
+            _Hit(text, _RankedStore.WANTED) for text in ("C", "B", "A")
+        ]
+        keyword = [_Hit(text, _RankedStore.WANTED) for text in ("A", "D", "B")]
+        store = MagicMock()
+        store.search.side_effect = lambda question, k, **kwargs: vector[:k]
+        store.keyword_search.side_effect = lambda question, k, **kwargs: keyword[:k]
+        scope = FilterScope(wanted, False, lambda metadata: metadata.get("doc_id") in wanted)
+        rag = _make_hybrid()
+
+        plain = rag._fetch_candidates(store, "q", 1, None, scope=scope)
+        pooled = rag._fetch_candidates(store, "q", 1, None, candidate_k=40, scope=scope)
+
+        assert [hit.page_content for hit in pooled][:len(plain)] == [hit.page_content for hit in plain]

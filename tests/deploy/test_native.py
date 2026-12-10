@@ -98,6 +98,39 @@ class TestNativeUp:
         assert any("migrate" in " ".join(call) for call in migrated), migrated
         assert services.started == list(_names(tmp_path))
 
+    def test_an_installed_stack_stops_its_services_before_it_migrates(self, tmp_path):
+        """Services left running would serve the old code against a schema the migration changes and locks."""
+        services = FakeServices()
+        argv = ["up", "--native", "--dir", str(tmp_path), "--yes", "--postgres-uri", "postgresql://localhost/d"]
+        assert _run(argv, _native_context(services)) == 0
+        names = _names(tmp_path)
+        assert services.running == set(names)
+
+        events = []
+        stop = services.stop
+
+        def recording_stop(name):
+            events.append(f"stop {name}")
+            stop(name)
+
+        services.stop = recording_stop
+        context = _native_context(services)
+        context.run = lambda args, env=None: events.append("migrate" if "migrate" in args else " ".join(args)) or 0
+        assert _run(["up", "--dir", str(tmp_path), "--yes"], context) == 0
+
+        assert events == [*(f"stop {name}" for name in reversed(names)), "migrate"]
+        assert services.running == set(names), "and starts them again afterwards"
+
+    def test_a_failed_migration_says_the_services_are_stopped(self, tmp_path):
+        services = FakeServices()
+        argv = ["up", "--native", "--dir", str(tmp_path), "--yes", "--postgres-uri", "postgresql://localhost/d"]
+        assert _run(argv, _native_context(services)) == 0
+        context = _native_context(services)
+        context.run = lambda args, env=None: 1
+        with pytest.raises(DeployError, match="stopped"):
+            _run(["up", "--dir", str(tmp_path), "--yes"], context)
+        assert not services.running
+
     def test_the_units_run_this_interpreter_with_the_stack_as_its_home(self, tmp_path):
         services = FakeServices()
         assert _run(["up", "--native", "--dir", str(tmp_path), "--yes",

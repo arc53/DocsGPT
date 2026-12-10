@@ -359,6 +359,47 @@
       }
     }
   },
+  "internal_search.list_documents": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "query": {
+        "type": "string"
+      },
+      "name_contains": {
+        "type": "string"
+      },
+      "doc_type": {
+        "type": "string"
+      },
+      "path_prefix": {
+        "type": "string"
+      },
+      "date_from": {
+        "type": "string"
+      },
+      "date_to": {
+        "type": "string"
+      },
+      "offset": {
+        "type": "integer"
+      }
+    }
+  },
+  "internal_search.read_document": {
+    "type": "object",
+    "required": [
+      "file"
+    ],
+    "properties": {
+      "file": {
+        "type": "string"
+      },
+      "query": {
+        "type": "string"
+      }
+    }
+  },
   "internal_search.search": {
     "type": "object",
     "required": [
@@ -366,6 +407,21 @@
     ],
     "properties": {
       "query": {
+        "type": "string"
+      },
+      "name_contains": {
+        "type": "string"
+      },
+      "doc_ids": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "date_from": {
+        "type": "string"
+      },
+      "date_to": {
         "type": "string"
       }
     }
@@ -1036,6 +1092,9 @@
       },
       "content": {
         "type": "string"
+      },
+      "version": {
+        "type": "integer"
       }
     }
   },
@@ -1066,6 +1125,9 @@
       },
       "insert_text": {
         "type": "string"
+      },
+      "version": {
+        "type": "integer"
       }
     }
   },
@@ -1100,6 +1162,9 @@
       },
       "new_str": {
         "type": "string"
+      },
+      "version": {
+        "type": "integer"
       }
     }
   },

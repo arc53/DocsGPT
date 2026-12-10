@@ -4,8 +4,12 @@ import { createRoot, type Root } from 'react-dom/client';
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     // A row's address is part of its buttons' names.
-    t: (key: string, opts?: { address?: string }) =>
-      opts?.address ? `${key} ${opts.address}` : key,
+    t: (key: string, opts?: { address?: string; count?: number }) =>
+      opts?.address
+        ? `${key} ${opts.address}`
+        : opts?.count !== undefined
+          ? `${key}(${opts.count})`
+          : key,
   }),
 }));
 
@@ -25,12 +29,15 @@ vi.mock('react-redux', () => ({
   useDispatch: () => vi.fn(),
 }));
 
-const { updateSourceConfig, service } = vi.hoisted(() => {
+const { updateSourceConfig, updateSource, service } = vi.hoisted(() => {
   const updateSourceConfig = vi.fn();
+  const updateSource = vi.fn();
   return {
     updateSourceConfig,
+    updateSource,
     service: {
       updateSourceConfig,
+      updateSource,
       manageSync: vi.fn(),
       getWebsite: vi.fn(),
       saveWebsite: vi.fn(),
@@ -233,13 +240,35 @@ describe('SourceConfigModal: read scanned pages and images', () => {
         undefined,
         false,
       ],
-      ['a website', { type: 'crawler' }, 'paid', false],
+      ['a Website source', { type: 'website' }, 'paid', false],
+      ['an older website', { type: 'crawler' }, 'paid', false],
       ['a repository', { type: 'github' }, 'paid', false],
     ],
   )('%s: the switch is offered, or not', async (_, fields, mode, offered) => {
     await render(doc(fields), mode);
     expect(ocrSwitch() !== null).toBe(offered);
   });
+
+  // A source that never set it shows links (the server's default), so the
+  // switch reads on for a type newly offered it.
+  it.each<[string, Partial<Doc>, boolean]>([
+    ['a Website source', { type: 'website' }, true],
+    ['an older website', { type: 'crawler' }, true],
+    ['a repository', { type: 'github' }, true],
+    ['Reddit posts', { type: 'reddit' }, true],
+    ['Linear issues', { type: 'linear' }, true],
+    ['a drive', { type: 'connector:file', provider: 'google_drive' }, true],
+    ['a bucket', { type: 's3' }, false],
+    ['an upload', { type: 'local' }, false],
+  ])(
+    '%s: the file-link switch is offered, or not',
+    async (_, fields, offered) => {
+      await render(doc(fields));
+      const links = document.body.querySelector('#retrieval-show-links');
+      expect(links !== null).toBe(offered);
+      if (links) expect(links.getAttribute('aria-checked')).toBe('true');
+    },
+  );
 
   it('turns it off for the source, with no re-ingest asked for', async () => {
     updateSourceConfig.mockResolvedValue({
@@ -293,7 +322,81 @@ describe('SourceConfigModal: read scanned pages and images', () => {
       'settings.sources.configModal.reingestRequired',
     );
     await act(async () => button('settings.sources.reingest')!.click());
-    expect(onReingest).toHaveBeenCalledWith(upload);
+    // Chunks added by hand are kept unless asked otherwise (D23).
+    expect(onReingest).toHaveBeenCalledWith(upload, { removeManual: false });
+  });
+
+  it('the re-ingest can also remove the chunks added by hand', async () => {
+    updateSourceConfig.mockResolvedValue({
+      ok: true,
+      json: async () => ({ success: true, requires_reingest: true }),
+    });
+    const upload = doc({ type: 'local', config: { parsing: { ocr: 'off' } } });
+    await render(upload, 'paid');
+    await act(async () => ocrSwitch()!.click());
+    await act(async () => button('settings.sources.configModal.save')!.click());
+
+    const option = document.body.querySelector<HTMLButtonElement>(
+      '#reingest-remove-manual',
+    )!;
+    expect(option.getAttribute('aria-checked')).toBe('false');
+    expect(document.body.textContent).toContain(
+      'settings.sources.configModal.removeManualChunks',
+    );
+    await act(async () => option.click());
+    await act(async () => button('settings.sources.reingest')!.click());
+    expect(onReingest).toHaveBeenCalledWith(upload, { removeManual: true });
+  });
+
+  it('offers to remove the chunks added by hand only when the source holds some, with how many', async () => {
+    updateSourceConfig.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        success: true,
+        requires_reingest: true,
+        manual_chunks: { total: 0, unattached: 0 },
+      }),
+    });
+    const upload = doc({ type: 'local', config: { parsing: { ocr: 'off' } } });
+    await render(upload, 'paid');
+    await act(async () => ocrSwitch()!.click());
+    await act(async () => button('settings.sources.configModal.save')!.click());
+
+    expect(document.body.textContent).toContain(
+      'settings.sources.configModal.reingestRequired',
+    );
+    expect(document.body.querySelector('#reingest-remove-manual')).toBeNull();
+  });
+
+  it('says how many chunks the option removes and how many no current file holds', async () => {
+    updateSourceConfig.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        success: true,
+        requires_reingest: true,
+        manual_chunks: { total: 4, unattached: 3 },
+      }),
+    });
+    const upload = doc({ type: 'local', config: { parsing: { ocr: 'off' } } });
+    await render(upload, 'paid');
+    await act(async () => ocrSwitch()!.click());
+    await act(async () => button('settings.sources.configModal.save')!.click());
+
+    const option = document.body.querySelector<HTMLButtonElement>(
+      '#reingest-remove-manual',
+    )!;
+    expect(document.body.textContent).toContain(
+      'settings.sources.configModal.removeManualChunksCount(4)',
+    );
+    const hint = document.getElementById(
+      option.getAttribute('aria-describedby')!,
+    );
+    expect(hint?.textContent).toBe(
+      'settings.sources.configModal.removeManualChunksHint(4) settings.sources.configModal.removeManualChunksUnattached(3)',
+    );
+    await act(async () => option.click());
+    await act(async () => button('settings.sources.reingest')!.click());
+    expect(onReingest).toHaveBeenCalledWith(upload, { removeManual: true });
   });
 
   it('a chunking change saved with it keeps the chunking prompt', async () => {
@@ -314,6 +417,270 @@ describe('SourceConfigModal: read scanned pages and images', () => {
     expect(document.body.textContent).toContain(
       'settings.sources.configModal.reingestRequired',
     );
+  });
+});
+
+// The modal stays mounted from one source to the next, so a save can land
+// after it was closed (Escape is not blocked while saving) and reopened on
+// another source.
+describe('SourceConfigModal: a save that lands after another source opened', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  const onReingest = vi.fn();
+  const setModalState = vi.fn();
+  const onEnableGraphRAG = vi.fn();
+  const onSaved = vi.fn();
+
+  beforeEach(() => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+    document.body.innerHTML = '';
+    vi.clearAllMocks();
+  });
+
+  const draw = (state: 'ACTIVE' | 'INACTIVE', document: Doc | null) =>
+    act(async () => {
+      root.render(
+        <SourceConfigModal
+          modalState={state}
+          setModalState={setModalState}
+          document={document}
+          onReingest={onReingest}
+          onEnableGraphRAG={onEnableGraphRAG}
+          onSaved={onSaved}
+          sourceOcr="paid"
+        />,
+      );
+    });
+  const button = (label: string) =>
+    Array.from(document.body.querySelectorAll('button')).find(
+      (b) => b.textContent === label,
+    );
+
+  const a = doc({ id: 'A', name: 'A', type: 'local', config: {} });
+  const b = doc({ id: 'B', name: 'B', type: 'local' });
+
+  /** Saves A's OCR switch, then opens B before the answer comes back. */
+  const saveAThenOpenB = async (answer: {
+    ok: boolean;
+    status?: number;
+    body: Record<string, unknown>;
+  }) => {
+    let resolve: (value: unknown) => void = () => undefined;
+    updateSourceConfig.mockReturnValue(
+      new Promise((r) => {
+        resolve = r;
+      }),
+    );
+    await draw('ACTIVE', a);
+    await act(async () =>
+      document.body.querySelector<HTMLButtonElement>('#parsing-ocr')!.click(),
+    );
+    await act(async () => button('settings.sources.configModal.save')!.click());
+    await draw('INACTIVE', null);
+    await draw('ACTIVE', b);
+    setModalState.mockClear();
+    await act(async () =>
+      resolve({
+        ok: answer.ok,
+        status: answer.status ?? 200,
+        json: async () => answer.body,
+      }),
+    );
+  };
+
+  it("leaves B's form alone when A's save asks for a re-ingest, and reports the save as A's", async () => {
+    await saveAThenOpenB({
+      ok: true,
+      body: { success: true, requires_reingest: true },
+    });
+    expect(document.body.textContent).not.toContain(
+      'settings.sources.configModal.reingestRequired',
+    );
+    expect(button('settings.sources.reingest')).toBeUndefined();
+    expect(onReingest).not.toHaveBeenCalled();
+    expect(setModalState).not.toHaveBeenCalled();
+    // B's form is still B's to edit and save.
+    expect(button('settings.sources.configModal.save')).toBeDefined();
+    expect(onSaved).toHaveBeenCalledTimes(1);
+    expect(onSaved.mock.calls[0][0].config.parsing).toEqual({ ocr: 'off' });
+    expect(onSaved.mock.calls[0][1]).toBe(a);
+  });
+
+  it("does not close B's modal when A's save needs no re-ingest", async () => {
+    await saveAThenOpenB({ ok: true, body: { success: true } });
+    expect(setModalState).not.toHaveBeenCalled();
+    expect(onSaved.mock.calls[0][1]).toBe(a);
+  });
+
+  /** Each config write: what it sent, and how to answer it. */
+  const configWrites = () => {
+    const writes: { body: unknown; answer: (value: unknown) => void }[] = [];
+    updateSourceConfig.mockImplementation(
+      (_id: string, body: unknown) =>
+        new Promise((answer) => writes.push({ body, answer })),
+    );
+    return writes;
+  };
+  const ok = { ok: true, status: 200, json: async () => ({ success: true }) };
+  const toggle = (id: string) =>
+    act(async () =>
+      document.body.querySelector<HTMLButtonElement>(id)!.click(),
+    );
+  const save = () =>
+    act(async () => button('settings.sources.configModal.save')!.click());
+  const setValue = (field: HTMLInputElement, value: string) => {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!.call(field, value);
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  const savedConfigs = () =>
+    onSaved.mock.calls.map((call) => call[0].config).filter(Boolean);
+
+  it("sends a later save's config only once an earlier save of the source has answered", async () => {
+    const writes = configWrites();
+    // The first save turns OCR off; its config write is still out.
+    await draw('ACTIVE', a);
+    await toggle('#parsing-ocr');
+    await save();
+    // Closed and opened again, A is saved with rephrasing turned on instead.
+    await draw('INACTIVE', null);
+    await draw('ACTIVE', a);
+    await toggle('#retrieval-rephrase');
+    await save();
+    expect(writes).toHaveLength(1);
+    expect(
+      button('settings.sources.configModal.save')!.hasAttribute('disabled'),
+    ).toBe(true);
+
+    await act(async () => writes[0].answer(ok));
+    expect(writes).toHaveLength(2);
+    await act(async () => writes[1].answer(ok));
+    // Written in the order saved, the server ends on the later config, and
+    // so does the list.
+    expect(savedConfigs().at(-1)).toEqual(writes[1].body);
+    expect(writes[1].body).not.toEqual(writes[0].body);
+  });
+
+  it("sends a later save's config after an earlier one that failed", async () => {
+    const writes = configWrites();
+    await draw('ACTIVE', a);
+    await toggle('#parsing-ocr');
+    await save();
+    await draw('INACTIVE', null);
+    await draw('ACTIVE', a);
+    await toggle('#retrieval-rephrase');
+    await save();
+    await act(async () =>
+      writes[0].answer({
+        ok: false,
+        status: 500,
+        json: async () => ({ success: false }),
+      }),
+    );
+    expect(writes).toHaveLength(2);
+    await act(async () => writes[1].answer(ok));
+    expect(savedConfigs()).toEqual([writes[1].body]);
+  });
+
+  it("skips an earlier save's config when its rename lands while a later save's config is out", async () => {
+    let answerRename: (value: unknown) => void = () => undefined;
+    updateSource.mockReturnValueOnce(
+      new Promise((r) => {
+        answerRename = r;
+      }),
+    );
+    const writes = configWrites();
+    // The first save renames A and turns OCR off; its rename is still out.
+    await draw('ACTIVE', a);
+    await act(async () =>
+      setValue(document.body.querySelector('input')!, 'A renamed'),
+    );
+    await toggle('#parsing-ocr');
+    await save();
+    await draw('INACTIVE', null);
+    await draw('ACTIVE', a);
+    await toggle('#retrieval-rephrase');
+    await save();
+    expect(writes).toHaveLength(1);
+
+    // The rename lands before the later config write has answered.
+    await act(async () =>
+      answerRename({
+        ok: true,
+        status: 200,
+        json: async () => ({ success: true, name: 'A renamed' }),
+      }),
+    );
+    await act(async () => writes[0].answer(ok));
+    expect(writes).toHaveLength(1);
+    expect(onSaved.mock.calls.map((call) => call[0])).toEqual([
+      { config: writes[0].body },
+      { name: 'A renamed', description: undefined },
+    ]);
+  });
+
+  it('leaves the config to a later save of the source that saved it first, while an earlier one waited on its rename', async () => {
+    let answerRename: (value: unknown) => void = () => undefined;
+    updateSource.mockReturnValueOnce(
+      new Promise((r) => {
+        answerRename = r;
+      }),
+    );
+    updateSourceConfig.mockImplementation(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ success: true }),
+    }));
+
+    // The first save renames A and turns OCR off; its rename is still out.
+    await draw('ACTIVE', a);
+    await act(async () =>
+      setValue(document.body.querySelector('input')!, 'A renamed'),
+    );
+    await toggle('#parsing-ocr');
+    await save();
+    // Closed and opened again, A is saved with rephrasing turned on instead.
+    await draw('INACTIVE', null);
+    await draw('ACTIVE', a);
+    await toggle('#retrieval-rephrase');
+    await save();
+    expect(updateSourceConfig).toHaveBeenCalledTimes(1);
+    const latest = updateSourceConfig.mock.calls[0][1];
+
+    // The first save's rename lands: its older config is not written.
+    await act(async () =>
+      answerRename({
+        ok: true,
+        status: 200,
+        json: async () => ({ success: true, name: 'A renamed' }),
+      }),
+    );
+    expect(updateSourceConfig).toHaveBeenCalledTimes(1);
+    expect(onSaved.mock.calls.map((call) => call[0])).toEqual([
+      { config: latest },
+      { name: 'A renamed', description: undefined },
+    ]);
+  });
+
+  it("shows A's refused save nowhere in B's form", async () => {
+    await saveAThenOpenB({
+      ok: false,
+      status: 500,
+      body: { success: false, message: 'A failed' },
+    });
+    expect(document.body.textContent).not.toContain('A failed');
+    expect(
+      document.body.querySelector('[role="alert"][data-slot="alert"]'),
+    ).toBeNull();
   });
 });
 
@@ -446,7 +813,10 @@ describe('SourceConfigModal first section, by kind', () => {
     );
     // Only the schedule changed: the config isn't written.
     expect(updateSourceConfig).not.toHaveBeenCalled();
-    expect(onSaved).toHaveBeenCalledWith({ syncFrequency: 'weekly' });
+    expect(onSaved).toHaveBeenCalledWith(
+      { syncFrequency: 'weekly' },
+      expect.objectContaining({ id: 'src-1' }),
+    );
     expect(setModalState).toHaveBeenCalledWith('INACTIVE');
   });
 
@@ -655,7 +1025,10 @@ describe('SourceConfigModal first section, by kind', () => {
     );
     expect(service.manageSync).not.toHaveBeenCalled();
     expect(updateSourceConfig).not.toHaveBeenCalled();
-    expect(onSaved).toHaveBeenCalledWith({ syncFrequency: 'weekly' });
+    expect(onSaved).toHaveBeenCalledWith(
+      { syncFrequency: 'weekly' },
+      expect.objectContaining({ id: 'src-1' }),
+    );
     expect(setModalState).toHaveBeenCalledWith('INACTIVE');
   });
 
@@ -763,4 +1136,183 @@ describe('SourceConfigModal first section, by kind', () => {
       expect(setModalState).not.toHaveBeenCalledWith('INACTIVE');
     },
   );
+});
+
+describe('SourceConfigModal name and description', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    updateSource.mockReset();
+    updateSourceConfig.mockReset();
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+    document.body.innerHTML = '';
+  });
+
+  const render = async (document: Doc, onSaved = vi.fn()) => {
+    await act(async () => {
+      root.render(
+        <SourceConfigModal
+          modalState="ACTIVE"
+          setModalState={vi.fn()}
+          document={document}
+          onReingest={vi.fn()}
+          onEnableGraphRAG={vi.fn()}
+          onSaved={onSaved}
+        />,
+      );
+    });
+    return onSaved;
+  };
+
+  const setValue = (
+    field: HTMLInputElement | HTMLTextAreaElement,
+    value: string,
+  ) => {
+    const proto =
+      field instanceof HTMLTextAreaElement
+        ? HTMLTextAreaElement.prototype
+        : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(field, value);
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  const nameField = () =>
+    document.body.querySelector<HTMLInputElement>('input')!;
+  const descriptionField = () =>
+    document.body.querySelector<HTMLTextAreaElement>('textarea')!;
+  const save = () =>
+    Array.from(document.body.querySelectorAll('button')).find(
+      (b) => b.textContent === 'settings.sources.configModal.save',
+    )!;
+
+  it('renames and describes a source, saving only the details', async () => {
+    updateSource.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        success: true,
+        name: 'Signed contracts',
+        description: 'Every signed customer contract.',
+      }),
+    });
+    const onSaved = await render(doc({ description: null }));
+    await act(async () => setValue(nameField(), ' Signed contracts '));
+    await act(async () =>
+      setValue(descriptionField(), 'Every signed customer contract.'),
+    );
+    await act(async () => save().click());
+    expect(updateSource).toHaveBeenCalledWith(
+      'src-1',
+      {
+        name: 'Signed contracts',
+        description: 'Every signed customer contract.',
+      },
+      null,
+    );
+    expect(updateSourceConfig).not.toHaveBeenCalled();
+    expect(onSaved).toHaveBeenCalledWith(
+      {
+        name: 'Signed contracts',
+        description: 'Every signed customer contract.',
+      },
+      expect.objectContaining({ id: 'src-1' }),
+    );
+  });
+
+  it('an empty name cannot be saved', async () => {
+    await render(doc({}));
+    await act(async () => setValue(nameField(), '   '));
+    expect(save().disabled).toBe(true);
+    expect(document.body.textContent).toContain(
+      'settings.sources.configModal.nameRequired',
+    );
+  });
+
+  it('a refused save says so and keeps the modal open', async () => {
+    updateSource.mockResolvedValue({
+      ok: false,
+      status: 500,
+      json: async () => ({ success: false }),
+    });
+    const onSaved = await render(doc({}));
+    await act(async () => setValue(descriptionField(), 'Notes'));
+    await act(async () => save().click());
+    expect(document.body.textContent).toContain(
+      'settings.sources.configModal.errors.detailsFailed',
+    );
+    expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  const threshold = () =>
+    document.body.querySelector<HTMLInputElement>(
+      '#retrieval-score-threshold',
+    )!;
+  const renamed = {
+    ok: true,
+    json: async () => ({
+      success: true,
+      name: 'Signed contracts',
+      description: '',
+    }),
+  };
+
+  it('reports a saved rename when a later request of the save throws', async () => {
+    updateSource.mockResolvedValue(renamed);
+    updateSourceConfig.mockRejectedValue(new TypeError('Failed to fetch'));
+    const onSaved = await render(doc({}));
+    await act(async () => setValue(nameField(), 'Signed contracts'));
+    await act(async () => setValue(threshold(), '0.5'));
+    await act(async () => save().click());
+    expect(document.body.textContent).toContain(
+      'settings.sources.configModal.errors.saveFailed',
+    );
+    expect(onSaved).toHaveBeenCalledTimes(1);
+    expect(onSaved).toHaveBeenCalledWith(
+      {
+        name: 'Signed contracts',
+        description: '',
+      },
+      expect.objectContaining({ id: 'src-1' }),
+    );
+  });
+
+  it('compares a retry with the name it saved, not the one it opened with', async () => {
+    updateSource.mockResolvedValue(renamed);
+    updateSourceConfig.mockResolvedValue({
+      ok: false,
+      status: 500,
+      json: async () => ({ success: false }),
+    });
+    // The caller keeps passing the source as it opened.
+    await render(doc({}));
+    await act(async () => setValue(nameField(), 'Signed contracts'));
+    await act(async () => setValue(threshold(), '0.5'));
+    await act(async () => save().click());
+    expect(updateSource).toHaveBeenCalledTimes(1);
+
+    // Renamed back: the source is called "Signed contracts" now.
+    await act(async () => setValue(nameField(), 'Contracts'));
+    await act(async () => save().click());
+    expect(updateSource).toHaveBeenCalledTimes(2);
+    expect(updateSource.mock.calls[1][1]).toEqual({ name: 'Contracts' });
+  });
+
+  it('a viewer sees the details greyed, with no Save', async () => {
+    await render(
+      doc({
+        description: 'Read me',
+        access: 'viewer',
+        allowed_actions: ['use', 'view_config'],
+      }),
+    );
+    expect(nameField().disabled).toBe(true);
+    expect(descriptionField().value).toBe('Read me');
+    expect(save()).toBeUndefined();
+  });
 });

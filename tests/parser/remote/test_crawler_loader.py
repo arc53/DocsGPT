@@ -95,7 +95,10 @@ def test_load_data_accepts_list_input_and_adds_scheme():
 
     assert fetched == ["http://example.com"]
     assert [doc.text for doc in docs] == ["No links here"]
-    assert docs[0].extra_info == {"source": "http://example.com", "file_path": "index.md", "requested_urls": []}
+    assert docs[0].extra_info == {
+            "source": "http://example.com", "file_path": "index.md", "doc_key": "http://example.com/", "url": "http://example.com", "requested_urls": [],
+            "media_type": "text/html",
+        }
 
 
 def test_load_data_respects_limit():
@@ -316,6 +319,27 @@ def test_a_page_whose_extraction_fails_still_leads_to_its_links():
         })
 
     assert sources(docs) == ["http://example.com/docs/a", "http://example.com/docs/b"]
+
+
+def test_a_page_whose_extraction_fails_is_a_failed_fetch_not_a_removal():
+    """The page is there: a sync keeps what it indexed of it, as for a page whose fetch failed."""
+    real = crawler_loader.page_document
+
+    def page_document(body, content_type, url, **kwargs):
+        if url == "http://example.com/docs/a":
+            raise RuntimeError("extractor bug")
+        return real(body, content_type, url, **kwargs)
+
+    with patch.object(crawler_loader, "page_document", side_effect=page_document):
+        docs, _, crawler = _crawl({
+            "http://example.com/": f"<html><body><p>Text</p>{NAV}</body></html>",
+            "http://example.com/docs/a": _guide("A"),
+            "http://example.com/docs/b": _guide("B"),
+        })
+
+    assert "http://example.com/docs/a" not in sources(docs)
+    assert "extractor bug" in crawler.fetch_failed["http://example.com/docs/a"]
+    assert crawler.gone == set()
 
 
 def test_a_non_html_page_that_fails_to_extract_is_still_skipped():

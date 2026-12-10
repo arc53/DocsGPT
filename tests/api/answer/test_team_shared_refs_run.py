@@ -401,7 +401,7 @@ class TestTheKeySearch:
         def _yield():
             yield conn
 
-        def _search_sources(query, source_ids, chunks):
+        def _search_sources(query, source_ids, chunks, origins=None):
             searched.extend(source_ids)
             return [{"text": "t", "title": "x", "source": sid} for sid in source_ids]
 

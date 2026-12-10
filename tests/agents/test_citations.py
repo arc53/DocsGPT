@@ -50,7 +50,7 @@ class TestRegisterCitation:
         assert citation_key("raw") == citation_key("raw")
 
     def test_key_of_an_unhashable_non_dict_is_hashable(self):
-        # The merge puts every key in a set.
+        # A key is a plain tuple, even for an unhashable non-dict.
         hash(citation_key(["raw"]))
 
     def test_a_trimmed_copy_keeps_its_number(self):
@@ -76,6 +76,37 @@ class TestRegisterCitation:
         other = {**_doc(2), "chunk_key": chunk_key("same")}
         assert register_citation(registry, other) == 2
 
+    def test_the_same_passage_in_two_documents_is_two_citations(self):
+        # Manual chunks of two documents, no ``source`` of their own: same title, same text, same source.
+        doc_a, doc_b = "0c6f7d4e-6b1e-5b8e-9a51-6a3e0f1d2c3a", "8d2b1a90-3c4d-5e6f-8a9b-0c1d2e3f4a5b"
+        first = {**_doc(1, source="src-1", source_id="src-1", doc_id=doc_a), "chunk_key": chunk_key("same")}
+        second = {**first, "doc_id": doc_b}
+        registry = [first]
+        assert register_citation(registry, second) == 2
+        assert registry[1]["doc_id"] == doc_b
+        assert register_citation(registry, {**second, "score": 0.4}) == 2
+
+    def test_the_same_legacy_passage_in_two_sources_is_two_citations(self):
+        first = {**_doc(1, source_id="src-1"), "chunk_key": chunk_key("same")}
+        registry = [first]
+        assert register_citation(registry, {**first, "source_id": "src-2"}) == 2
+
+    def test_a_legacy_passage_keeps_its_number_without_document_ids(self):
+        registry = [_doc(1, source_id="src-1")]
+        assert register_citation(registry, _doc(1, source_id="docsgpt/indexes/src-1/")) == 1
+
+    def test_a_source_stored_before_document_ids_keeps_its_number_when_found_with_one(self):
+        # A turn paused before the upgrade: its stored source has no doc_id, the search after the resume has one.
+        stored = _doc(1, source_id="src-1", chunk_key=chunk_key("text 1"))
+        found = {**stored, "doc_id": "0c6f7d4e-6b1e-5b8e-9a51-6a3e0f1d2c3a", "score": 0.7}
+        registry = [stored]
+        assert register_citation(registry, found) == 1
+        assert registry == [stored]
+        # Either way round, and only for the same source, title and passage.
+        assert register_citation([found], stored) == 1
+        assert register_citation([stored], {**found, "source_id": "src-2"}) == 2
+        assert register_citation([stored], {**found, "chunk_key": chunk_key("text 2")}) == 2
+
 
 def _internal_tool(hits, registry):
     tool = InternalSearchTool({"source": {"active_docs": ["s1"]}, "citation_registry": registry})
@@ -89,8 +120,8 @@ class TestInternalSearchNumbering:
     def test_hits_continue_the_prefetched_numbering(self):
         registry = [_doc(1), _doc(2)]
         out = _internal_tool([_doc(3), _doc(4)], registry).execute_action("search", query="q")
-        assert "[3] doc3.pdf" in out
-        assert "[4] doc4.pdf" in out
+        assert '[3] "doc3.pdf"' in out
+        assert '[4] "doc4.pdf"' in out
         assert "[1]" not in out and "[2]" not in out
         assert len(registry) == 4
 
@@ -100,14 +131,14 @@ class TestInternalSearchNumbering:
         tool.execute_action("search", query="first")
         tool._retriever.search.return_value = [_doc(3), _doc(4)]
         out = tool.execute_action("search", query="second")
-        assert "[3] doc3.pdf" in out
-        assert "[4] doc4.pdf" in out
+        assert '[3] "doc3.pdf"' in out
+        assert '[4] "doc4.pdf"' in out
         assert [d["title"] for d in registry] == ["doc1.pdf", "doc2.pdf", "doc3.pdf", "doc4.pdf"]
 
     def test_without_a_registry_labels_are_per_call(self):
         out = _internal_tool([_doc(7), _doc(8)], None).execute_action("search", query="q")
-        assert "[1] doc7.pdf" in out
-        assert "[2] doc8.pdf" in out
+        assert '[1] "doc7.pdf"' in out
+        assert '[2] "doc8.pdf"' in out
 
     def test_the_description_the_model_sees_asks_for_n_markers(self):
         from docsgpt.agents.tools.internal_search import build_internal_tool_entry
@@ -134,6 +165,94 @@ class TestGraphSearchNumbering:
 
         assert "--- [2] quill.md ---" in out
         assert registry[1]["title"] == "quill.md"
+
+
+#: A crawled page's chunk as stored: its ``source`` is its address.
+PAGE = {
+    "source": "https://docs.example.com/install", "url": "https://docs.example.com/install", "path": "install.md",
+    "title": "Install", "doc_id": "1b4e28ba-2fa1-51d2-883f-0016d3cca427",
+}
+PAGE_TEXT = "Install with pip."
+
+
+def _links(show_links):
+    """Patch the source ``src-1``'s link switch."""
+    from contextlib import ExitStack
+
+    stack = ExitStack()
+    stack.enter_context(patch(
+        "docsgpt.connectors.attribution.connector_labels", return_value={"src-1": {"show_links": show_links}},
+    ))
+    stack.enter_context(patch("docsgpt.connectors.attribution.source_names", return_value={}))
+    return stack
+
+
+def _retrieved(show_links, metadata=PAGE, text=PAGE_TEXT):
+    """The page as a retriever hands it on: its labels and its source's attribution."""
+    from docsgpt.connectors.attribution import ConnectorLabelCache
+    from docsgpt.retriever.labels import labels_from_metadata
+
+    with _links(show_links):
+        attribution = ConnectorLabelCache().for_source("src-1", metadata)
+    return {"text": text, **labels_from_metadata(metadata, text, "src-1"), **attribution}
+
+
+@pytest.mark.unit
+class TestNumberingWithLinksHidden:
+    """With "Link to the original files" off a page's ``source`` is its path, and its number stays its own."""
+
+    def test_a_page_found_again_keeps_its_number(self):
+        registry = [_doc(1), _retrieved(False)]
+        assert registry[1]["source"] == "install.md"
+        out = _internal_tool([_retrieved(False), _doc(3)], registry).execute_action("search", query="q")
+        assert '[2] "Install"' in out
+        assert '[3] "doc3.pdf"' in out
+        assert len(registry) == 3
+        assert "://" not in out
+
+    def test_the_graph_tool_gives_the_same_page_the_same_number(self, monkeypatch):
+        monkeypatch.setattr(settings, "GRAPHRAG_ENABLED", True)
+        monkeypatch.setattr(settings, "VECTOR_STORE", "pgvector")
+        registry = [_doc(1), _retrieved(False)]
+        tool = GraphSearchTool({"source": {"active_docs": ["src-1"]}, "citation_registry": registry})
+        store = MagicMock()
+        store.entity_pages.return_value = [{"metadata": dict(PAGE), "text": PAGE_TEXT}]
+        tool._store = store
+        with _links(False):
+            out = tool.execute_action("read_entity_pages", entity="pip")
+        assert "--- [2] Install ---" in out
+        assert len(registry) == 2
+        assert tool.retrieved_docs[0]["source"] == "install.md"
+
+    def test_a_resumed_turn_continues_the_numbering(self):
+        from docsgpt.connectors.attribution import client_sources
+
+        before = [_doc(1), _retrieved(False)]
+        # The pause stores the sources as the client got them, their text cut to 1000 characters.
+        stored = client_sources(before)
+        assert stored[1]["source"] == "install.md"
+        resumed = [dict(doc, text=doc["text"][:1000]) for doc in stored]
+        out = _internal_tool([_retrieved(False), _doc(3)], resumed).execute_action("search", query="q")
+        assert '[2] "Install"' in out
+        assert '[3] "doc3.pdf"' in out
+        assert [doc["source"] for doc in resumed] == ["doc1.pdf", "install.md", "doc3.pdf"]
+
+    @pytest.mark.parametrize("paused_with, resumed_with", [(True, False), (False, True)])
+    def test_a_switch_turned_during_a_pause_keeps_the_number(self, paused_with, resumed_with):
+        # One document: its ``source`` was its address when the turn paused and is its path now, or the reverse.
+        from docsgpt.connectors.attribution import client_sources
+
+        resumed = client_sources([_doc(1), _retrieved(paused_with)])
+        out = _internal_tool([_retrieved(resumed_with)], resumed).execute_action("search", query="q")
+        assert '[2] "Install"' in out
+        assert len(resumed) == 2
+
+    def test_a_legacy_page_keeps_its_number(self):
+        # Crawled before pages had a path or a document id: its title stands in for its address.
+        legacy = {"source": "https://docs.example.com/install", "title": "Install"}
+        registry = [_retrieved(False, legacy)]
+        assert registry[0]["source"] == "Install"
+        assert register_citation(registry, _retrieved(False, legacy)) == 1
 
 
 def _search_tool_data(tool_id, name):
@@ -226,6 +345,17 @@ class TestAgentRegistry:
         BaseAgent._collect_internal_sources(agent)
 
         assert agent.retrieved_docs == [redacted]
+
+    def test_a_resumed_turns_stored_source_is_not_listed_again_with_its_document_id(self):
+        stored = _doc(1, source_id="src-1", chunk_key=chunk_key("text 1"))
+        found = {**stored, "doc_id": "0c6f7d4e-6b1e-5b8e-9a51-6a3e0f1d2c3a"}
+        internal = SimpleNamespace(retrieved_docs=[found, _doc(2)])
+        agent = _agent([stored], {f"internal_search:{INTERNAL_TOOL_ID}:u": internal})
+        agent._search_tool_docs = lambda: BaseAgent._search_tool_docs(agent)
+
+        BaseAgent._collect_internal_sources(agent)
+
+        assert agent.retrieved_docs == [stored, _doc(2)]
 
     def test_without_a_registry_the_merge_is_unchanged(self):
         internal = SimpleNamespace(retrieved_docs=[_doc(1), _doc(2)])
