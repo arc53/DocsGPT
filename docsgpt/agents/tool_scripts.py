@@ -381,8 +381,13 @@ class _NullabilityBudgetExceeded(Exception):
     """Nullability evaluation exceeded its work allowance."""
 
 
-def _bounded_nullability_validator() -> type[Validator]:
+def _bounded_nullability_validator(
+    validated: set[int],
+) -> type[Validator]:
     """Create a validator with a shared nullability evaluation budget.
+
+    Args:
+        validated: Identities of previously validated schema objects.
 
     Returns:
         A validator class whose keyword handlers share a per-evaluation
@@ -449,7 +454,7 @@ def _bounded_nullability_validator() -> type[Validator]:
     def guarded_evolve(
         self: Validator, **changes: Any
     ) -> Validator:
-        """Prevent dialect switching during nested validation.
+        """Validate new schema targets and prevent dialect switching.
 
         Args:
             self: The active bounded validator.
@@ -459,14 +464,19 @@ def _bounded_nullability_validator() -> type[Validator]:
             An evolved validator using the bounded validator class.
 
         Raises:
-            _NullabilityBudgetExceeded: If a schema declares a dialect.
+            _NullabilityBudgetExceeded: If a schema declares a dialect
+                or exceeds the structural budget.
         """
         schema = changes.get("schema", self.schema)
 
         if isinstance(schema, dict) and "$schema" in schema:
             raise _NullabilityBudgetExceeded
 
-        Draft202012Validator.check_schema(schema)
+        if id(schema) not in validated:
+            Draft202012Validator.check_schema(schema)
+
+            if not _supported_nullability_schema(schema, validated):
+                raise _NullabilityBudgetExceeded
 
         return original_evolve(self, **changes)
 
@@ -475,11 +485,16 @@ def _bounded_nullability_validator() -> type[Validator]:
     return validator_class
 
 
-def _supported_nullability_schema(schema: Any) -> bool:
+def _supported_nullability_schema(
+    schema: Any,
+    validated: set[int],
+) -> bool:
     """Check whether a schema can be evaluated within structural limits.
 
     Args:
         schema: The parameter's JSON Schema.
+        validated: Identities of schema objects covered by
+            metaschema validation.
 
     Returns:
         True if the schema fits the structural budget and does not
@@ -514,7 +529,6 @@ def _supported_nullability_schema(schema: Any) -> bool:
         "then",
         "else",
         "contentSchema",
-        "additionalItems",
     }
 
     def visit(value: Any, position: str = "data") -> bool:
@@ -537,6 +551,8 @@ def _supported_nullability_schema(schema: Any) -> bool:
             if position == "schema":
                 if "$schema" in value:
                     return False
+
+                validated.add(id(value))
 
                 for key, item in value.items():
                     if key in schema_maps:
@@ -593,12 +609,14 @@ def _takes_none(schema: Any) -> bool:
         return False
 
     try:
-        if not _supported_nullability_schema(schema):
+        validated: set[int] = set()
+
+        if not _supported_nullability_schema(schema, validated):
             return False
 
         Draft202012Validator.check_schema(schema)
 
-        return _bounded_nullability_validator()(
+        return _bounded_nullability_validator(validated)(
             schema,
             registry=Registry(),
         ).is_valid(None)

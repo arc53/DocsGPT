@@ -608,6 +608,60 @@ class TestArguments:
 
         assert tool_scripts._takes_none(schema) is expected
 
+    @pytest.mark.parametrize("depth", [10, 30, 60])
+    def test_nested_schemas_are_not_revalidated(
+        self, monkeypatch, depth
+    ):
+        validator = tool_scripts.Draft202012Validator
+        original = validator.check_schema
+        checked = []
+
+        def check_schema(schema, *args, **kwargs):
+            checked.append(schema)
+            return original(schema, *args, **kwargs)
+
+        monkeypatch.setattr(
+            validator, "check_schema", check_schema
+        )
+
+        schema = {"type": "null"}
+
+        for _ in range(depth):
+            schema = {"allOf": [schema]}
+
+        assert tool_scripts._takes_none(schema) is True
+        assert len(checked) == 1
+
+    def test_unchecked_reference_target_is_validated_once(
+        self, monkeypatch
+    ):
+        validator = tool_scripts.Draft202012Validator
+        original = validator.check_schema
+        checked = []
+
+        def check_schema(schema, *args, **kwargs):
+            checked.append(schema)
+            return original(schema, *args, **kwargs)
+
+        monkeypatch.setattr(
+            validator, "check_schema", check_schema
+        )
+
+        target = {"type": "null"}
+
+        schema = {
+            "allOf": [
+                {"$ref": "#/default"},
+                {"$ref": "#/default"},
+            ],
+            "default": target,
+        }
+
+        assert tool_scripts._takes_none(schema) is True
+        assert len(checked) == 2
+        assert checked[0] is schema
+        assert checked[1] is target
+
 
 @pytest.mark.unit
 class TestStubs:
