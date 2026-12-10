@@ -958,7 +958,7 @@ export function handleV1ChatCompletionStreaming(
         }: ReadableStreamReadResult<Uint8Array>) => {
           if (done) return;
 
-          const chunk = decoder.decode(value);
+          const chunk = decoder.decode(value, { stream: true });
           buffer += chunk;
 
           const events = buffer.split('\n\n');
@@ -1171,6 +1171,7 @@ export function handleFetchSharedAnswerStreaming(
         const reader = response.body.getReader();
         const decoder = new TextDecoder('utf-8');
         let counterrr = 0;
+        let buffer = '';
         const processStream = ({
           done,
           value,
@@ -1182,9 +1183,11 @@ export function handleFetchSharedAnswerStreaming(
 
           counterrr += 1;
 
-          const chunk = decoder.decode(value);
+          buffer += decoder.decode(value, { stream: true });
 
-          const lines = chunk.split('\n');
+          // A read can end mid-line; keep that tail for the next one.
+          const lines = buffer.split('\n');
+          buffer = lines.pop() ?? '';
 
           for (let line of lines) {
             if (line.trim() == '') {
