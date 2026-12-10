@@ -5,48 +5,30 @@ They are stored here, under the answer's ``message_id``, because the stream
 that must consume them may run in another process: the API holds the stream,
 but a reconnect or a second tab must not lose or duplicate what was sent.
 
-Each run owns one Redis key, a list whose first element is its lifecycle
-marker (``open`` while the run accepts instructions) followed by the
-instructions still waiting, oldest first. Because the marker and the queue
-share one key, every step is a single atomic script:
-
-* opening the queue for a reserved message id (at the run's start, and again
-  when a paused turn resumes under the same id),
-* accepting an instruction, which checks the marker and the free capacity and
-  appends in one step, so an instruction is never acknowledged into a queue
-  that is full or already closed,
-* draining at a checkpoint, which hands each instruction to exactly one
-  reader (``LPOP``-style) and keeps the queue open, and
-* closing, which drains whatever is left and removes the key in the same
-  step, so an enqueue either lands before the close (and is delivered by it)
-  or finds the key gone and is rejected. No instruction can be accepted for a
-  run that has already finished, and none accepted is lost.
-
-A mid-turn read is best-effort: without Redis a steer request reports failure
-(never a false acknowledgement) and the run simply sees no instructions. The
-final close is not: it is a lifecycle boundary, so it reports whether it was
-confirmed (:class:`SteeringClose`) and the run fails closed when it was not.
+A queue starts with an acceptance marker followed by instructions in FIFO
+order. Checkpoints acknowledge entries only after receiving the Redis reply.
+The final read atomically stops acceptance. Redis failures leave the answer
+independent of steering and leave unread instructions available for retry.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from threading import Lock
 from typing import Any, Iterable, List, Optional
+from uuid import uuid4
 
 import redis
 
-from docsgpt.cache import get_redis_instance
+from docsgpt.activity.flags import _stop_redis
 
 logger = logging.getLogger(__name__)
 
 #: How long a queue waits for its run to reach a checkpoint.
 STEERING_TTL_SECONDS = 2 * 3600
-
-#: Read timeout of the steering client: a slow Redis must not stall the stream.
-STEERING_SOCKET_TIMEOUT_SECONDS = 2
 
 #: Key prefix of a running answer's steering queue.
 _STEERING_PREFIX = "activity:steering:"
@@ -57,8 +39,8 @@ MAX_PENDING_INSTRUCTIONS = 20
 #: Longest instruction accepted from a client, in characters.
 MAX_INSTRUCTION_LENGTH = 4000
 
-#: How many times the final close is attempted before it reports itself unconfirmed.
-_CLOSE_ATTEMPTS = 2
+#: Attempts before a checkpoint reports that Redis did not confirm its read.
+_CHECKPOINT_ATTEMPTS = 2
 
 #: The instruction was stored for the running answer.
 STEERING_QUEUED = "queued"
@@ -75,6 +57,8 @@ _OPEN_LUA = """
 local marker = redis.call('LINDEX', KEYS[1], 0)
 if not marker then
     redis.call('RPUSH', KEYS[1], 'open')
+elseif marker ~= 'open' then
+    return 0
 end
 redis.call('EXPIRE', KEYS[1], ARGV[1])
 return 1
@@ -95,25 +79,29 @@ redis.call('EXPIRE', KEYS[1], ARGV[3])
 return 1
 """
 
-# Drains a checkpoint's instructions, leaving the queue open. KEYS: the queue.
-# ARGV: the TTL. Returns the instructions, oldest first.
-_TAKE_LUA = """
-if redis.call('LINDEX', KEYS[1], 0) ~= 'open' then
+# A close flips the marker before reading. Neither read removes any work.
+_READ_LUA = """
+local marker = redis.call('LINDEX', KEYS[1], 0)
+if not marker then
     return {}
 end
-local items = redis.call('LRANGE', KEYS[1], 1, -1)
-if #items > 0 then
-    redis.call('LTRIM', KEYS[1], 0, 0)
-    redis.call('EXPIRE', KEYS[1], ARGV[1])
+if ARGV[1] == 'close' then
+    redis.call('LSET', KEYS[1], 0, 'closed')
+elseif marker ~= 'open' then
+    return {}
 end
-return items
+return redis.call('LRANGE', KEYS[1], 1, -1)
 """
 
-# Stops accepting and returns what is left, in one step. KEYS: the queue.
-_CLOSE_LUA = """
-local items = redis.call('LRANGE', KEYS[1], 1, -1)
-redis.call('DEL', KEYS[1])
-return items
+# Only acknowledge entries whose read reply arrived. The stored payload has
+# a unique receipt so retrying this operation cannot remove a later enqueue.
+_ACK_LUA = """
+for i = 1, #ARGV do
+    redis.call('LREM', KEYS[1], 1, ARGV[i])
+end
+if redis.call('LLEN', KEYS[1]) == 1 and redis.call('LINDEX', KEYS[1], 0) == 'closed' then
+    redis.call('DEL', KEYS[1])
+end
 """
 
 
@@ -149,47 +137,21 @@ class SteeringClose:
     instructions: List[SteeringEntry] = field(default_factory=list)
 
 
-class SteeringUnconfirmed(RuntimeError):
-    """The final checkpoint could not confirm that the queue stopped accepting.
+@dataclass
+class SteeringReader:
+    """Serialize checkpoints and deduplicate retries within one execution."""
 
-    Raised so the turn fails closed: a run must not report success while its
-    steering queue may still take an instruction it will never read.
-    """
-
-
-_steering_redis_instance: Optional[redis.Redis] = None
-_steering_redis_failed = False
-_steering_redis_lock = Lock()
+    lock: Any = field(default_factory=Lock)
+    seen: set[bytes] = field(default_factory=set)
 
 
 def _steering_redis() -> Optional[redis.Redis]:
-    """The client for steering queues, with bounded reads.
-
-    A client that cannot be built is remembered as such: steering is optional
-    for a turn, so it must never break one (or the cleanup that closes it).
-
-    Returns:
-        The client, or None when the shared client is unavailable.
-    """
-    global _steering_redis_instance, _steering_redis_failed
-    if _steering_redis_instance is None and not _steering_redis_failed:
-        shared = get_redis_instance()
-        if shared is None:
-            return None
-        with _steering_redis_lock:
-            if _steering_redis_instance is None and not _steering_redis_failed:
-                try:
-                    pool = shared.connection_pool
-                    _steering_redis_instance = redis.Redis(
-                        connection_pool=redis.ConnectionPool(
-                            connection_class=pool.connection_class,
-                            **{**pool.connection_kwargs, "socket_timeout": STEERING_SOCKET_TIMEOUT_SECONDS},
-                        )
-                    )
-                except Exception:
-                    logger.exception("activity: building the steering client failed")
-                    _steering_redis_failed = True
-    return _steering_redis_instance
+    """Reuse the stop flag client and its bounded socket timeout."""
+    try:
+        return _stop_redis()
+    except (redis.RedisError, OSError):
+        logger.debug("activity: steering client unavailable", exc_info=True)
+        return None
 
 
 def _key(message_id: str) -> str:
@@ -261,14 +223,38 @@ def open_steering(message_id: Optional[str]) -> bool:
     if client is None:
         return False
     try:
-        client.eval(_OPEN_LUA, 1, _key(message_id), STEERING_TTL_SECONDS)
-        return True
+        return client.eval(_OPEN_LUA, 1, _key(message_id), STEERING_TTL_SECONDS) == 1
     except Exception:
         # Debug only, like the other per-round Redis reads: a deployment
         # without Redis must not log on every turn (the steer request itself
         # reports the failure).
         logger.debug("activity: opening the steering queue failed for %s", message_id, exc_info=True)
         return False
+
+
+def resume_steering(previous_message_id: str, message_id: str) -> bool:
+    """Move a waiting workflow queue to its newly reserved continuation row."""
+    client = _steering_redis()
+    if client is None:
+        return False
+    try:
+        client.eval(
+            """
+            if redis.call('EXISTS', KEYS[2]) == 0 then
+                if redis.call('EXISTS', KEYS[1]) == 1 then
+                    redis.call('RENAME', KEYS[1], KEYS[2])
+                else
+                    redis.call('RPUSH', KEYS[2], 'open')
+                end
+            end
+            redis.call('EXPIRE', KEYS[2], ARGV[1])
+            """,
+            2, _key(previous_message_id), _key(message_id), STEERING_TTL_SECONDS,
+        )
+    except (redis.RedisError, OSError):
+        logger.debug("activity: could not move workflow steering queue", exc_info=True)
+        return False
+    return True
 
 
 def request_steering(
@@ -292,7 +278,7 @@ def request_steering(
     if client is None:
         return STEERING_UNAVAILABLE
     payload = json.dumps(
-        {"instruction": instruction, "steering_id": steering_id},
+        {"instruction": instruction, "steering_id": steering_id, "receipt": uuid4().hex},
         ensure_ascii=False,
         separators=(",", ":"),
     )
@@ -315,83 +301,56 @@ def request_steering(
     return STEERING_FULL
 
 
-def take_steering_instructions(message_id: Optional[str]) -> List[SteeringEntry]:
-    """Pop every instruction waiting for ``message_id``, oldest first.
+def _read_checkpoint(
+    message_id: Optional[str], *, closing: bool, seen: Optional[set[bytes]] = None
+) -> SteeringClose:
+    """Read an atomic snapshot and acknowledge it only after receipt.
 
-    Called by the run at a mid-turn checkpoint. The drain is atomic, so an
-    instruction is handed to exactly one reader, once, and the queue stays
-    open for later rounds.
-
-    Args:
-        message_id: The running answer's message id, if it has one.
-
-    Returns:
-        The instructions in the order the user sent them; empty when none
-        wait or Redis is unreachable.
+    The execution owns the reader. It remembers entries whose acknowledgement
+    may have failed so a later checkpoint can retry it without reapplying them.
     """
     if not message_id:
-        return []
+        return SteeringClose(confirmed=True)
     client = _steering_redis()
     if client is None:
-        return []
-    try:
-        raw = client.eval(_TAKE_LUA, 1, _key(message_id), STEERING_TTL_SECONDS)
-    except Exception:
-        logger.debug("activity: reading steering instructions failed for %s", message_id, exc_info=True)
-        return []
-    return _entries(raw)
-
-
-def close_steering(message_id: Optional[str]) -> SteeringClose:
-    """Stop accepting instructions for ``message_id`` and return what is left.
-
-    The transition out of the accepting state and the final drain are one
-    atomic step: a concurrent enqueue either lands first (and is returned
-    here, for the turn to deliver) or finds the queue gone (and is rejected by
-    :func:`request_steering`). Called at the turn's last checkpoint, before it
-    can complete.
-
-    Unlike the mid-turn drain, this does not guess: a close that Redis did not
-    answer is reported unconfirmed, never as a closed empty queue, so the turn
-    can fail closed instead of finishing while its queue still accepts. The
-    key is left in place for that cleanup (and its TTL), so instructions
-    accepted just before the failure are not thrown away here.
-
-    Args:
-        message_id: The running answer's message id, if it has one.
-
-    Returns:
-        The close result: whether closure was confirmed, and the instructions
-        that were still waiting, oldest first.
-    """
-    if not message_id:
-        # No reserved row, so no queue was ever opened under it.
-        return SteeringClose(confirmed=True, instructions=[])
-    client = _steering_redis()
-    if client is None:
-        if not _steering_redis_failed:
-            # No shared Redis at all, so no steer request could ever have been
-            # accepted here (they report unavailable): nothing to close.
-            return SteeringClose(confirmed=True, instructions=[])
-        # A shared Redis exists but this process could not reach it: an
-        # instruction another worker accepted for this run may be waiting, so
-        # closure is not something to guess at.
-        logger.warning("activity: no steering client to close the queue of %s", message_id)
-        return SteeringClose(confirmed=False, instructions=[])
-    for attempt in range(_CLOSE_ATTEMPTS):
+        return SteeringClose(confirmed=False)
+    key = _key(message_id)
+    for _ in range(_CHECKPOINT_ATTEMPTS):
         try:
-            raw = client.eval(_CLOSE_LUA, 1, _key(message_id))
-        except Exception:
-            logger.warning(
-                "activity: closing the steering queue failed for %s (attempt %d/%d)",
-                message_id,
-                attempt + 1,
-                _CLOSE_ATTEMPTS,
-                exc_info=True,
-            )
-            continue
-        return SteeringClose(confirmed=True, instructions=_entries(raw))
-    return SteeringClose(confirmed=False, instructions=[])
+            raw = client.eval(_READ_LUA, 1, key, "close" if closing else "read")
+            break
+        except (redis.RedisError, OSError):
+            logger.debug("activity: steering checkpoint failed for %s", message_id, exc_info=True)
+    else:
+        return SteeringClose(confirmed=False)
+
+    fresh = raw if seen is None else [item for item in raw if item not in seen]
+    try:
+        client.eval(_ACK_LUA, 1, key, *raw)
+    except (redis.RedisError, OSError):
+        logger.debug("activity: steering acknowledgement failed for %s", message_id, exc_info=True)
+        if seen is not None:
+            seen.update(raw)
+    else:
+        if seen is not None:
+            seen.clear()
+    return SteeringClose(confirmed=True, instructions=_entries(fresh))
+
+
+def take_steering_instructions(
+    message_id: Optional[str], *, reader: Optional[SteeringReader] = None
+) -> List[SteeringEntry]:
+    """Read pending instructions in FIFO order and leave acceptance open."""
+    with reader.lock if reader is not None else nullcontext():
+        return _read_checkpoint(message_id, closing=False, seen=reader.seen if reader else None).instructions
+
+
+def close_steering(
+    message_id: Optional[str], *, reader: Optional[SteeringReader] = None
+) -> SteeringClose:
+    """Stop accepting instructions atomically with reading the last batch."""
+    with reader.lock if reader is not None else nullcontext():
+        return _read_checkpoint(message_id, closing=True, seen=reader.seen if reader else None)
 
 
 def discard_steering(message_id: Optional[str]) -> None:

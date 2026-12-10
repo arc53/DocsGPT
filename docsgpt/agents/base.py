@@ -3305,6 +3305,30 @@ class BaseAgent(ABC):
         kwarg = getattr(type(self.llm), "structured_output_kwarg", None)
         return kwarg if kwarg in ("response_format", "response_schema", "output_format") else None
 
+    def _structured_output_options(self) -> Dict[str, Any]:
+        """Build the provider options for the requested output format."""
+        gen_kwargs: Dict[str, Any] = {}
+        if (
+            self.json_schema
+            and hasattr(self.llm, "_supports_structured_output")
+            and self.llm._supports_structured_output()
+        ):
+            structured_format = self.llm.prepare_structured_output_format(
+                self.json_schema, strict=getattr(self, "json_schema_strict", True)
+            )
+            structured_kwarg = self._structured_output_kwarg()
+            if structured_format and structured_kwarg:
+                gen_kwargs[structured_kwarg] = structured_format
+        elif (
+            getattr(self, "json_object", False)
+            and self._structured_output_kwarg() == "response_format"
+            and hasattr(self.llm, "_supports_structured_output")
+            and self.llm._supports_structured_output()
+        ):
+            # OpenAI json_object mode: guarantee valid JSON, no schema enforcement.
+            gen_kwargs["response_format"] = {"type": "json_object"}
+        return gen_kwargs
+
     def _llm_gen(
         self,
         messages: List[Dict],
@@ -3334,25 +3358,7 @@ class BaseAgent(ABC):
 
         if self.tools and self._llm_supports_tools():
             gen_kwargs["tools"] = self.tools
-        if (
-            self.json_schema
-            and hasattr(self.llm, "_supports_structured_output")
-            and self.llm._supports_structured_output()
-        ):
-            structured_format = self.llm.prepare_structured_output_format(
-                self.json_schema, strict=getattr(self, "json_schema_strict", True)
-            )
-            structured_kwarg = self._structured_output_kwarg()
-            if structured_format and structured_kwarg:
-                gen_kwargs[structured_kwarg] = structured_format
-        elif (
-            getattr(self, "json_object", False)
-            and self._structured_output_kwarg() == "response_format"
-            and hasattr(self.llm, "_supports_structured_output")
-            and self.llm._supports_structured_output()
-        ):
-            # OpenAI json_object mode: guarantee valid JSON, no schema enforcement.
-            gen_kwargs["response_format"] = {"type": "json_object"}
+        gen_kwargs.update(self._structured_output_options())
         uses_responses = getattr(self.llm, "_uses_responses_api", None)
         if callable(uses_responses) and uses_responses():
             previous_response_id, chain_reset = None, "disabled"

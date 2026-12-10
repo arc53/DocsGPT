@@ -50,6 +50,8 @@ import {
   resetConversation,
   resumeQuestion,
   sendQueuedMessage,
+  setQueuedMessageEditing,
+  USE_V1_API,
   selectQueries,
   selectQueuedMessages,
   selectStatus,
@@ -458,14 +460,18 @@ export default function Conversation() {
     [dispatch],
   );
 
-  // Use the same guarded send path as the automatic drain.
+  const handleQueuedEditing = useCallback(
+    (id: string, editing: boolean) => {
+      dispatch(setQueuedMessageEditing({ id, editing }));
+    },
+    [dispatch],
+  );
+
   const handleSendQueuedNow = useCallback(
     (id: string) => {
-      const message = queuedMessages.find((queued) => queued.id === id);
-      if (!message) return;
-      void dispatch(sendQueuedMessage({ id, scope: message.scope }));
+      void dispatch(sendQueuedMessage({ id }));
     },
-    [dispatch, queuedMessages],
+    [dispatch],
   );
 
   const handleFeedback = (query: Query, feedback: FEEDBACK, index: number) => {
@@ -755,9 +761,13 @@ export default function Conversation() {
             {(queuedMessages.length > 0 || steeringNotes.length > 0) && (
               <div className="w-full px-2 pb-1.5">
                 <QueuedFollowUps
+                  key={conversationMountKey}
                   queued={queuedMessages}
                   steering={steeringNotes}
-                  running={status === 'loading'}
+                  running={
+                    status === 'loading' || status === 'awaiting_tool_actions'
+                  }
+                  onEditingChange={handleQueuedEditing}
                   onEdit={handleEditQueued}
                   onRemove={handleRemoveQueued}
                   onSendNow={handleSendQueuedNow}
@@ -771,7 +781,9 @@ export default function Conversation() {
                 onSubmit={(text) => {
                   handleQuestionSubmission(text);
                 }}
-                onSteer={handleSteer}
+                onSteer={
+                  USE_V1_API && selectedAgent?.key ? undefined : handleSteer
+                }
                 onAskNext={handleAskNext}
                 queuedQuestion={queuedQuestion}
                 onQueuedQuestionConsumed={() => setQueuedQuestion(null)}

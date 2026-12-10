@@ -64,6 +64,7 @@ it('shows waiting and applied steering separately from queued follow-ups', async
   expect(container.textContent).toContain(
     'conversation.runControls.steering.unconfirmed',
   );
+  expect(container.querySelectorAll('[role=status]')).toHaveLength(4);
   expect(container.textContent).toContain('Ask later');
   expect(container.textContent).not.toContain(
     'conversation.runControls.queue.sendNow',
@@ -72,6 +73,7 @@ it('shows waiting and applied steering separately from queued follow-ups', async
 
 it('edits, removes, and sends a queued message when idle', async () => {
   const onEdit = vi.fn();
+  const onEditingChange = vi.fn();
   const onRemove = vi.fn();
   const onSendNow = vi.fn();
   await act(async () => {
@@ -81,6 +83,7 @@ it('edits, removes, and sends a queued message when idle', async () => {
         steering={[]}
         running={false}
         onEdit={onEdit}
+        onEditingChange={onEditingChange}
         onRemove={onRemove}
         onSendNow={onSendNow}
       />,
@@ -93,6 +96,7 @@ it('edits, removes, and sends a queued message when idle', async () => {
       )!
       .click();
   });
+  expect(onEditingChange).toHaveBeenLastCalledWith('q1', true);
   const input = container.querySelector<HTMLTextAreaElement>('textarea')!;
   await act(async () => {
     Object.getOwnPropertyDescriptor(
@@ -107,6 +111,7 @@ it('edits, removes, and sends a queued message when idle', async () => {
       .click();
   });
   expect(onEdit).toHaveBeenCalledWith('q1', 'New text');
+  expect(onEditingChange).toHaveBeenLastCalledWith('q1', false);
   await act(async () => {
     container
       .querySelector<HTMLButtonElement>(

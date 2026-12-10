@@ -1242,6 +1242,10 @@ class WorkflowEngine:
         if node_executor is not None:
             run_executor = getattr(self.agent, "tool_executor", None)
             node_executor.message_id = getattr(run_executor, "message_id", None)
+            node_executor.workflow_steering = True
+            node_executor.steering_guard = getattr(self.agent, "apply_input_guardrails", None)
+            node_executor.steering_enabled = getattr(run_executor, "steering_enabled", False)
+            node_executor.steering_reader = getattr(run_executor, "steering_reader", None)
             self._inherit_caller_policy(node_executor, run_executor)
         # Run-scope the node agent's tools so artifact_generator / code_executor
         # address artifacts by this workflow run: a short ref (A1) created by one
@@ -1309,6 +1313,8 @@ class WorkflowEngine:
                     raise WorkflowToolPauseError(
                         tool_pause_message((event.get("data") or {}).get("pending_tool_calls"))
                     )
+                if event.get("type") == "steering":
+                    yield event
                 if event.get("type") == "tool_call":
                     last_round_parts = []
                 if "answer" in event:

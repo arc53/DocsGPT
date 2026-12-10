@@ -535,6 +535,13 @@ def _run_agent_headless(
         tool_executor.run_scope_id = run_scope_id or f"agent-run-{uuid.uuid4().hex}"
     if message_id:
         tool_executor.message_id = str(message_id)
+        if workflow_resume is not None:
+            checkpoint = workflow_resume.get("checkpoint") or {}
+            previous = checkpoint.get("message_id")
+            if previous:
+                from docsgpt.activity.steering import resume_steering
+
+                tool_executor.steering_enabled = resume_steering(str(previous), str(message_id))
     if background is not None:
         tool_executor.background = background
 

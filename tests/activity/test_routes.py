@@ -358,14 +358,13 @@ class TestSteer:
         assert response.status_code == 409
         enqueue.assert_not_called()
 
-    def test_accepted_instruction_reaches_the_real_redis_queue(self, pg_conn, monkeypatch, redis_server):
+    def test_accepted_instruction_reaches_the_real_redis_queue(self, pg_conn, redis_server):
         from docsgpt.activity import steering
         from docsgpt.app import app as flask_app
 
         # In no-auth development mode the real middleware assigns the local user.
         message_id = _message(pg_conn, "streaming", user_id="local")
-        redis_server.flushdb()
-        monkeypatch.setattr(steering, "_steering_redis", lambda: redis_server)
+        assert steering._steering_redis() is redis_server
         assert steering.open_steering(message_id)
         with _patch_db(pg_conn), patch("docsgpt.auth.settings.AUTH_TYPE", ""):
             response = flask_app.test_client().post(

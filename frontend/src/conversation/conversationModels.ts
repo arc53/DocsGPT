@@ -53,6 +53,7 @@ export interface QueuedMessage {
   text: string;
   /** Conversation id, or a draft id until the server assigns one. */
   scope: string;
+  editing?: boolean;
 }
 
 /**
@@ -76,6 +77,7 @@ export interface ConversationState {
   queuedMessages: QueuedMessage[];
   /** Current chat's queue owner; distinct draft ids protect unsaved chats. */
   queueScope?: string;
+  queueReadyScope?: string;
   /** Instructions sent to the answer that is running; cleared when it ends. */
   steering: SteeringNote[];
 }

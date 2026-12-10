@@ -18,7 +18,7 @@ import logging
 from typing import Optional
 
 from flask import jsonify, make_response, request
-from flask_restx import Namespace, Resource
+from flask_restx import Namespace, Resource, fields
 from sqlalchemy import text
 
 from docsgpt.activity.flags import request_stop
@@ -272,8 +272,34 @@ class MessageCancel(Resource):
         return make_response(jsonify({"success": True}), 202)
 
 
+_steer_request = api.model("SteeringRequest", {
+    "instruction": fields.String(
+        required=True, min_length=1, max_length=MAX_INSTRUCTION_LENGTH,
+        description="Non-blank steering text, trimmed before validation.",
+    ),
+    "steering_id": fields.String(
+        min_length=1, max_length=128, description="Optional printable client ID for correlating steering events.",
+    ),
+})
+_steer_accepted = api.model("SteeringAccepted", {"success": fields.Boolean(required=True)})
+_steer_error = api.model("SteeringError", {
+    "success": fields.Boolean(required=True),
+    "message": fields.String(required=True),
+})
+
+
 @activity_ns.route("/messages/<string:message_id>/steer")
 class MessageSteer(Resource):
+    @api.expect(_steer_request)
+    @api.param("message_id", "UUID of an answer owned by the caller.", _in="path", required=True)
+    @api.param("Authorization", "Bearer session token when authentication is enabled.", _in="header")
+    @api.response(202, "Instruction queued", _steer_accepted)
+    @api.response(400, "Invalid instruction or steering ID", _steer_error)
+    @api.response(401, "Unauthorized", _steer_error)
+    @api.response(404, "Message not found or not owned by the caller", _steer_error)
+    @api.response(409, "Answer is paused, ended or no longer accepting instructions", _steer_error)
+    @api.response(429, "Steering queue is full", _steer_error)
+    @api.response(503, "Steering storage is unavailable", _steer_error)
     @api.doc(
         description=(
             "Send an instruction to the caller's chat answer that is still running. The run keeps going and "

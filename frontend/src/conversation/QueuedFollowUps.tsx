@@ -1,5 +1,5 @@
 import { Compass, CornerDownRight, Pencil, X } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Badge } from '../components/ui/badge';
@@ -15,6 +15,7 @@ type QueuedFollowUpsProps = {
   steering: SteeringNote[];
   /** An answer is running: queued rows wait for it, steering rows to be read. */
   running: boolean;
+  onEditingChange?: (id: string, editing: boolean) => void;
   onEdit: (id: string, text: string) => void;
   onRemove: (id: string) => void;
   /** Start a queued message now, while no answer runs. */
@@ -31,6 +32,7 @@ export default function QueuedFollowUps({
   queued,
   steering,
   running,
+  onEditingChange,
   onEdit,
   onRemove,
   onSendNow,
@@ -39,9 +41,14 @@ export default function QueuedFollowUps({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
 
+  useEffect(() => {
+    if (editingId) return () => onEditingChange?.(editingId, false);
+  }, [editingId, onEditingChange]);
+
   if (queued.length === 0 && steering.length === 0) return null;
 
   const startEditing = (message: QueuedMessage) => {
+    onEditingChange?.(message.id, true);
     setEditingId(message.id);
     setDraft(message.text);
   };
@@ -65,7 +72,10 @@ export default function QueuedFollowUps({
                 aria-hidden="true"
               />
               <span className="min-w-0 flex-1 break-words">{note.text}</span>
-              <Badge variant={note.applied ? 'success' : 'warning'}>
+              <Badge
+                role="status"
+                variant={note.applied ? 'success' : 'warning'}
+              >
                 {note.applied
                   ? t('conversation.runControls.steering.applied')
                   : note.outcome === 'not_applied'

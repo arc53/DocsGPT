@@ -1316,6 +1316,10 @@ class BaseAnswerResource:
         # rejected instead of landing in a queue no run will read.
         if reserved_message_id:
             open_steering(reserved_message_id)
+            executor = getattr(agent, "tool_executor", None)
+            if executor is not None:
+                executor.steering_enabled = True
+                executor.steering_close_confirmed = None
         # The reservation above may create the conversation row (first turn in
         # a new chat). Propagate that fresh id to the tool_executor so tools
         # that need a conversation home (e.g. ``scheduler`` in agentless chats)
@@ -2142,6 +2146,8 @@ class BaseAnswerResource:
             stopped_by_user = isinstance(stream_exit, StreamStopped) or (
                 reserved_message_id is not None and stop_requested(reserved_message_id)
             )
+            partial_outcome = "stopped" if stopped_by_user else "interrupted"
+            query_metadata["execution_outcome"] = partial_outcome
             # Save partial response
 
             # Whether the DB row was flipped to ``complete`` during this
@@ -2255,7 +2261,7 @@ class BaseAnswerResource:
                         # check at ``event_replay._payload_is_terminal``
                         # reads ``payload.type``, and the frontend parses
                         # the same key off ``data:``.
-                        terminal = {"type": "end"}
+                        terminal = {"type": "end", "outcome": partial_outcome}
                         record_event(
                             reserved_message_id,
                             sequence_no,
@@ -2501,12 +2507,15 @@ class BaseAnswerResource:
                 heartbeat_stop.set()
             if reserved_message_id:
                 clear_stop(reserved_message_id)
-                # A paused turn resumes under the same id and re-opens its
-                # queue, keeping what was accepted before the pause. Every
-                # other exit (done, stopped, failed, superseded, a stateless
-                # pause the client cannot resume) drops it, so no instruction
-                # waits on a run that is over.
-                if not paused or finalize_tool_pause_as_complete:
+                # Resumable turns keep their queue. An unconfirmed final read
+                # leaves the entries to expire, and the terminal row rejects
+                # further submissions. Other exits can remove the queue.
+                close_confirmed = getattr(getattr(agent, "tool_executor", None), "steering_close_confirmed", None)
+                if (
+                    (not paused or finalize_tool_pause_as_complete)
+                    and not query_metadata.get("person_request")
+                    and close_confirmed is not False
+                ):
                     discard_steering(reserved_message_id)
             if started_published:
                 publish_user_event(

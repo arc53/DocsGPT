@@ -139,8 +139,14 @@ async function _handlePreStreamHttpError(
   dispatch(
     JSON.stringify(
       code
-        ? { type: 'error', error: message, code, ...(params && { params }) }
-        : { type: 'error', error: message },
+        ? {
+            type: 'error',
+            error: message,
+            code,
+            ...(params && { params }),
+            submissionRefused: true,
+          }
+        : { type: 'error', error: message, submissionRefused: true },
     ),
   );
   return true;
@@ -653,8 +659,14 @@ export function handleFetchAnswerSteaming(
       response.body,
       watchdog.signal,
       (data) => {
-        if (refusal !== null) _reportStreamRefusal(refusal, data, workspace);
-        dispatch(data);
+        if (refusal !== null) {
+          _reportStreamRefusal(refusal, data, workspace);
+          dispatch(
+            JSON.stringify({ ...JSON.parse(data), submissionRefused: true }),
+          );
+        } else {
+          dispatch(data);
+        }
       },
       (id) => {
         lastEventId = id;

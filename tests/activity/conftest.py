@@ -1,25 +1,30 @@
-"""Fixtures shared by Activity tests that execute steering against Redis."""
+"""Shared fixtures for the Activity tests."""
 
-import subprocess
+from __future__ import annotations
+
+import math
 import time
 
 import pytest
-import redis as redis_lib
 
 
-def _b(value):
+def _b(value) -> bytes:
     return value if isinstance(value, bytes) else str(value).encode("utf-8")
 
 
 class FakeRedis:
-    """Minimal Redis client for the Activity flag tests."""
+    """In-memory stand-in for the redis-py commands the Activity flags use.
 
-    def __init__(self):
-        self.kv = {}
-        self.hashes = {}
-        self.expiry = {}
+    The repo has no fakeredis dependency. Values come back as bytes, as from
+    redis-py; a key past its expiry is gone.
+    """
 
-    def _alive(self, key):
+    def __init__(self) -> None:
+        self.kv: dict = {}
+        self.hashes: dict = {}
+        self.expiry: dict = {}
+
+    def _alive(self, key) -> bool:
         deadline = self.expiry.get(key)
         if deadline is not None and deadline <= time.time():
             self.kv.pop(key, None)
@@ -39,86 +44,102 @@ class FakeRedis:
             self.expiry[key] = time.time() + ex
         return True
 
-    def exists(self, key):
+    def exists(self, key) -> int:
         return int(self._alive(key))
 
-    def delete(self, *keys):
+    def delete(self, *keys) -> int:
         removed = 0
         for key in keys:
-            removed += int(self._alive(key))
+            if self._alive(key):
+                removed += 1
             self.kv.pop(key, None)
             self.hashes.pop(key, None)
             self.expiry.pop(key, None)
         return removed
 
-    def ttl(self, key):
+    def ttl(self, key) -> int:
         if not self._alive(key):
             return -2
         deadline = self.expiry.get(key)
-        return -1 if deadline is None else max(0, int(deadline - time.time() + 0.999))
+        return -1 if deadline is None else math.ceil(deadline - time.time())
 
-    def expire(self, key, seconds):
+    def expire(self, key, seconds) -> bool:
         if not self._alive(key):
             return False
         self.expiry[key] = time.time() + seconds
         return True
 
-    def hset(self, key, field, value):
+    def hset(self, key, field, value) -> int:
         self._alive(key)
         fields = self.hashes.setdefault(key, {})
         added = int(_b(field) not in fields)
         fields[_b(field)] = _b(value)
         return added
 
-    def hdel(self, key, *fields):
+    def hdel(self, key, *fields) -> int:
         if not self._alive(key):
             return 0
-        removed = sum(self.hashes[key].pop(_b(field), None) is not None for field in fields)
-        if not self.hashes[key]:
+        stored = self.hashes[key]
+        removed = sum(1 for field in fields if stored.pop(_b(field), None) is not None)
+        if not stored:
             self.delete(key)
         return removed
 
-    def hgetall(self, key):
+    def hgetall(self, key) -> dict:
         return dict(self.hashes.get(key, {})) if self._alive(key) else {}
 
 
 @pytest.fixture
 def redis(monkeypatch):
-    """Provide the isolated Redis-like client expected by flag tests."""
+    """A ``FakeRedis`` behind both of the flags module's clients."""
     from docsgpt.activity import flags
 
-    client = FakeRedis()
-    monkeypatch.setattr(flags, "get_redis_instance", lambda: client)
-    monkeypatch.setattr(flags, "_stop_redis", lambda: client)
-    return client
+    fake = FakeRedis()
+    monkeypatch.setattr(flags, "get_redis_instance", lambda: fake)
+    monkeypatch.setattr(flags, "_stop_redis", lambda: fake)
+    return fake
 
+@pytest.fixture
+def redis_server(monkeypatch):
+    """Use the configured Redis via the stop-flag client for Lua integration."""
+    import os
+    from uuid import uuid4
 
-@pytest.fixture(scope="module")
-def redis_server():
-    """Run isolated Redis for Activity tests, with no application data in it."""
-    container = subprocess.run(
-        [
-            "docker", "run", "--rm", "-d", "-p", "127.0.0.1::6379", "redis:7-alpine",
-            "redis-server", "--save", "", "--appendonly", "no",
-        ],
-        capture_output=True, text=True, check=True, timeout=45,
-    ).stdout.strip()
+    from redis import RedisError
+
+    from docsgpt import cache
+    from docsgpt.activity import flags, steering
+    from docsgpt.core.settings import settings
+
+    url = os.environ.get("CACHE_REDIS_URL")
+    if not url:
+        pytest.skip("Set CACHE_REDIS_URL to run the real Redis steering tests")
+    monkeypatch.setattr(settings, "CACHE_REDIS_URL", url)
+    monkeypatch.setattr(cache, "_redis_creation_failed", False)
+    monkeypatch.setattr(flags, "_stop_redis_instance", None)
+    client = flags._stop_redis()
     try:
-        port_line = subprocess.run(
-            ["docker", "port", container, "6379/tcp"],
-            capture_output=True, text=True, check=True, timeout=10,
-        ).stdout.strip().splitlines()[0]
-        port = int(port_line.rsplit(":", 1)[1])
-        client = redis_lib.Redis(host="127.0.0.1", port=port, socket_connect_timeout=1, socket_timeout=1)
-        deadline = time.monotonic() + 10
-        while True:
-            try:
-                client.ping()
-                break
-            except redis_lib.ConnectionError:
-                if time.monotonic() >= deadline:
-                    raise
-                time.sleep(0.1)
+        client.ping()
+    except RedisError as exc:
+        pytest.fail(f"Configured Redis is unavailable: {exc}")
+
+    monkeypatch.setattr(steering, "_STEERING_PREFIX", f"test:steering:{uuid4()}:")
+    keys = set()
+    make_key = steering._key
+
+    def track_key(message_id):
+        key = make_key(message_id)
+        keys.add(key)
+        return key
+
+    monkeypatch.setattr(steering, "_key", track_key)
+    try:
         yield client
     finally:
-        subprocess.run(["docker", "stop", container], capture_output=True, text=True, timeout=15, check=True)
+        if keys:
+            client.delete(*keys)
+        client.close()
+        client.connection_pool.disconnect()
+        if cache._redis_instance is not None:
+            cache._redis_instance.close()
+            cache._redis_instance.connection_pool.disconnect()
