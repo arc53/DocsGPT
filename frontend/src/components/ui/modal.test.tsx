@@ -501,20 +501,112 @@ describe('ModalActions', () => {
     expect(footerButtons()[0].disabled).toBe(false);
   });
 
-  it('stacks Main, the extra, then Cancel on phones', async () => {
-    await renderActions({
-      extra: {
-        kind: 'action',
-        label: 'Test',
-        icon: PlugZap,
-        onClick: () => undefined,
-      },
+  describe('order', () => {
+    // Below 640px (Tailwind's sm) the footer stacks; the screen width is
+    // read through matchMedia.
+    const setSmallScreen = (small: boolean) =>
+      vi.spyOn(window, 'matchMedia').mockImplementation(
+        (query: string) =>
+          ({
+            matches: small && query === '(max-width: 639.98px)',
+            media: query,
+            onchange: null,
+            addEventListener: () => undefined,
+            removeEventListener: () => undefined,
+            addListener: () => undefined,
+            removeListener: () => undefined,
+            dispatchEvent: () => false,
+          }) as MediaQueryList,
+      );
+
+    afterEach(() => {
+      vi.restoreAllMocks();
     });
-    const [, cancel, submit] = footerButtons();
-    // The footer is flex-col-reverse: the highest order is drawn on top.
-    expect(start().className).toContain('max-sm:order-1');
-    expect(submit.className).toContain('max-sm:order-2');
-    expect(cancel.className).not.toContain('max-sm:order-');
+
+    const renderWithExtra = () =>
+      renderActions({
+        extra: {
+          kind: 'action',
+          label: 'Test',
+          icon: PlugZap,
+          onClick: () => undefined,
+        },
+      });
+
+    const footer = () =>
+      document.querySelector<HTMLElement>('[data-slot="modal-footer"]')!;
+
+    // Any CSS `order` class (order-1, max-sm:order-2) inside the footer.
+    const orderClasses = () =>
+      Array.from(footer().querySelectorAll('*'))
+        .flatMap((el) => el.getAttribute('class')?.split(' ') ?? [])
+        .filter((name) => /(^|:)order-/.test(name));
+
+    // What each footer part draws, keyed by its text, so the two widths
+    // can be compared part by part.
+    const looks = () =>
+      Object.fromEntries(
+        Array.from(footer().children).map((el) => [
+          el.textContent,
+          [el.className, (el as HTMLElement).dataset.variant],
+        ]),
+      );
+
+    it('puts Main, the extra, then Cancel in the DOM below 640px', async () => {
+      setSmallScreen(true);
+      await renderWithExtra();
+      // DOM order is Tab and screen-reader order: it follows the stack.
+      expect(footerButtons().map((button) => button.textContent)).toEqual([
+        'Create token',
+        'Test',
+        'Cancel',
+      ]);
+      const classes = footer().className.split(' ');
+      expect(classes).toContain('flex-col');
+      expect(classes).not.toContain('flex-col-reverse');
+      expect(orderClasses()).toEqual([]);
+    });
+
+    it('keeps the extra, Cancel, then Main from 640px up', async () => {
+      setSmallScreen(false);
+      await renderWithExtra();
+      expect(footerButtons().map((button) => button.textContent)).toEqual([
+        'Test',
+        'Cancel',
+        'Create token',
+      ]);
+      expect(footer().className.split(' ')).toEqual(
+        expect.arrayContaining(['gap-3', 'sm:flex-row', 'sm:justify-end']),
+      );
+      expect(orderClasses()).toEqual([]);
+    });
+
+    it('draws every part the same at both widths', async () => {
+      setSmallScreen(false);
+      await renderWithExtra();
+      const wide = looks();
+      vi.restoreAllMocks();
+      await act(async () => root.unmount());
+      root = createRoot(container);
+      setSmallScreen(true);
+      await renderWithExtra();
+      expect(looks()).toEqual(wide);
+    });
+
+    it('keeps a footer that is not ModalActions reversed', async () => {
+      setSmallScreen(true);
+      await render(
+        <Modal
+          open
+          onOpenChange={() => undefined}
+          title="New agent"
+          footer={<Button>Build</Button>}
+        >
+          Body
+        </Modal>,
+      );
+      expect(footer().className.split(' ')).toContain('flex-col-reverse');
+    });
   });
 
   it('draws a note as muted text, not a button', async () => {

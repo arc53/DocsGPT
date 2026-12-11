@@ -2140,9 +2140,13 @@ up; a call site names its kind and never draws the button:
 - `{ kind: 'note', text }`: a muted status line, not a button (Test
   retrieval's "Run the test to save these settings").
 
-On a phone the stack reads Main on top, the extra second and Cancel last
-(`max-sm:order-*` on the extra and the submit), so the dismiss closes the
-stack. `ConfirmationModal` takes the same `extra` and turns its action off
+On a phone the stack reads Main on top, the extra second and Cancel last,
+so the dismiss closes the stack. Below 640px (`useSmallScreen`, not
+`useMediaQuery().isMobile`, which is below 1024px) `ModalActions` renders
+its DOM in that order and Modal's footer is a plain `flex-col`, so Tab and a
+screen reader follow the stack; from `sm` up the DOM is the extra, Cancel,
+Main. A footer that isn't `ModalActions` stays `flex-col-reverse` and lists
+its primary last. `ConfirmationModal` takes the same `extra` and turns its action off
 while the submit is pending.
 
 **Async submits.** A submit whose handler awaits the server passes `pending`

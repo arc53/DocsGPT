@@ -23,6 +23,7 @@ import {
 } from '@/components/ui/tooltip';
 import { useFocusReturn } from '@/components/ui/use-focus-return';
 import { useMediaQuery } from '@/hooks';
+import { useSmallScreen } from '@/hooks/useSmallScreen';
 import { cn, focusRing } from '@/lib/utils';
 
 type ModalSize = 'sm' | 'md' | 'lg' | 'xl';
@@ -217,10 +218,17 @@ const Modal = React.forwardRef<HTMLDivElement, ModalProps>(function Modal(
           </div>
           {footer ? (
             // Phones stack the buttons full width, primary on top; from sm
-            // up they sit in one right-aligned row.
+            // up they sit in one right-aligned row. ModalActions puts its
+            // DOM in the stacked order below sm, so Tab follows the stack;
+            // any other footer lists its primary last and is reversed.
             <div
               data-slot="modal-footer"
-              className="flex shrink-0 flex-col-reverse gap-3 sm:flex-row sm:justify-end"
+              className={cn(
+                'flex shrink-0 gap-3 sm:flex-row sm:justify-end',
+                React.isValidElement(footer) && footer.type === ModalActions
+                  ? 'flex-col'
+                  : 'flex-col-reverse',
+              )}
             >
               {footer}
             </div>
@@ -338,8 +346,9 @@ function ModalExtraNode({ extra }: { extra: ModalExtra }) {
 /**
  * The standard modal footer, every button an lg pill: the extra at the
  * start, a ghost Cancel, then a primary (or destructive) submit. Pass it as
- * Modal's `footer`. Without `submitLabel` the lone button is the Main. On
- * phones the stack reads Main, the extra, then Cancel at the bottom.
+ * Modal's `footer`. Without `submitLabel` the lone button is the Main. Below
+ * 640px the stack reads Main, the extra, then Cancel at the bottom, and the
+ * DOM (so Tab and a screen reader) follows it.
  */
 function ModalActions({
   cancelLabel,
@@ -353,45 +362,48 @@ function ModalActions({
   submitProps,
   cancelProps,
 }: ModalActionsProps) {
-  return (
-    <>
-      {extra ? (
-        // Centred on the row from sm up, so a link or note (shorter than
-        // the buttons) lines up with Cancel and Save. The footer is
-        // flex-col-reverse on phones: order-1 puts it above Cancel (order
-        // 0) and under the submit (order-2).
-        <div
-          data-slot="modal-footer-start"
-          className="flex flex-col max-sm:order-1 sm:mr-auto sm:justify-center"
-        >
-          <ModalExtraNode extra={extra} />
-        </div>
-      ) : null}
-      <Button
-        type="button"
-        variant={submitLabel ? 'ghost' : 'default'}
-        place="footer"
-        onClick={onCancel}
-        {...cancelProps}
-      >
-        {cancelLabel}
-      </Button>
-      {submitLabel ? (
-        <Button
-          type="button"
-          variant={destructive ? 'destructive' : 'default'}
-          place="footer"
-          onClick={onSubmit}
-          disabled={disabled}
-          loading={pending}
-          {...submitProps}
-          className="max-sm:order-2"
-        >
-          {submitLabel}
-        </Button>
-      ) : null}
-    </>
+  const stacked = useSmallScreen();
+  const start = extra ? (
+    // Centred on the row from sm up, so a link or note (shorter than the
+    // buttons) lines up with Cancel and Save.
+    <div
+      key="extra"
+      data-slot="modal-footer-start"
+      className="flex flex-col sm:mr-auto sm:justify-center"
+    >
+      <ModalExtraNode extra={extra} />
+    </div>
+  ) : null;
+  const cancel = (
+    <Button
+      key="cancel"
+      type="button"
+      variant={submitLabel ? 'ghost' : 'default'}
+      place="footer"
+      onClick={onCancel}
+      {...cancelProps}
+    >
+      {cancelLabel}
+    </Button>
   );
+  const submit = submitLabel ? (
+    <Button
+      key="submit"
+      type="button"
+      variant={destructive ? 'destructive' : 'default'}
+      place="footer"
+      onClick={onSubmit}
+      disabled={disabled}
+      loading={pending}
+      {...submitProps}
+    >
+      {submitLabel}
+    </Button>
+  ) : null;
+  // The footer is a plain column below sm (Modal sees ModalActions), so the
+  // DOM order is the stack's: Tab and a screen reader read it top down.
+  // Keyed, so a resize across sm moves the buttons instead of remounting.
+  return <>{stacked ? [submit, start, cancel] : [start, cancel, submit]}</>;
 }
 
 export { Modal, ModalActions };
