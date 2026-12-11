@@ -1824,6 +1824,8 @@
       "title": "Recherche"
     },
     "retry": "Réessayer",
+    "scrollToEnd": "Défiler jusqu’à la fin",
+    "scrollToStart": "Défiler jusqu’au début",
     "selectModel": "Sélectionner un modèle",
     "send": "Envoyer",
     "sources": {

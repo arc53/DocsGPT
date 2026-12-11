@@ -1824,6 +1824,8 @@
       "title": "Investigación"
     },
     "retry": "Reintentar",
+    "scrollToEnd": "Desplazarse al final",
+    "scrollToStart": "Desplazarse al inicio",
     "selectModel": "Seleccionar modelo",
     "send": "Enviar",
     "sources": {
