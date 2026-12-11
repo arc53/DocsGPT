@@ -964,9 +964,12 @@ class TestPickStoredNames:
     def _pick(files, file_name_map=None, parent_dir="", stored=()):
         from docsgpt.api.user.sources.upload import _pick_stored_names
 
-        return _pick_stored_names(
-            files, file_name_map or {}, parent_dir, lambda name: name in stored
-        )
+        return [
+            stored_name.name
+            for stored_name in _pick_stored_names(
+                files, file_name_map or {}, parent_dir, lambda name: name in stored
+            )
+        ]
 
     def test_arabic_names_with_the_same_remainder_are_numbered(self):
         names = self._pick([("2024.pdf", self.REPORT), ("2024.pdf", self.INVOICE)])
@@ -1048,7 +1051,7 @@ class TestPickStoredNames:
             return name in {"2024_2.pdf", "2024_3.pdf"}
 
         files = [("2024.pdf", f"{index} 2024.pdf") for index in range(4)]
-        assert _pick_stored_names(files, {}, "", exists) == [
+        assert [stored.name for stored in _pick_stored_names(files, {}, "", exists)] == [
             "2024.pdf",
             "2024_4.pdf",
             "2024_5.pdf",
@@ -1072,6 +1075,31 @@ class TestPickStoredNames:
         held = "a" * 197 + "_2.txt"
         file_name_map = {cleaned: "first.txt", held: "second.txt"}
         assert self._pick([(cleaned, "second.txt")], file_name_map) == [held]
+
+    def test_only_a_name_chosen_for_its_suffix_is_marked_numbered(self):
+        from docsgpt.api.user.sources.upload import _pick_stored_names
+
+        file_name_map = {"2024.pdf": self.REPORT, "2024_2.pdf": self.INVOICE}
+        files = [
+            ("2024.pdf", self.REPORT),
+            ("2024.pdf", self.INVOICE),
+            ("2024.pdf", "ملخص 2024.pdf"),
+        ]
+        assert [
+            tuple(stored) for stored in _pick_stored_names(files, file_name_map, "", lambda name: False)
+        ] == [("2024.pdf", False), ("2024_2.pdf", False), ("2024_3.pdf", True)]
+
+    def test_names_taken_by_the_request_are_skipped(self):
+        from docsgpt.api.user.sources.upload import _pick_stored_names
+
+        stored = _pick_stored_names(
+            [("2024.pdf", self.INVOICE)],
+            {"2024.pdf": self.REPORT},
+            "",
+            lambda name: False,
+            taken={"2024_2.pdf"},
+        )
+        assert [tuple(name) for name in stored] == [("2024_3.pdf", True)]
 
 
 class TestManageSourceFiles:
@@ -1284,6 +1312,65 @@ class TestManageSourceFiles:
             "/data/src/report_2024_2.pdf",
         ]
         assert add("report_2024.pdf") == ["/data/src/report_2024_2.pdf"]
+
+    def test_add_moves_a_numbered_file_past_a_name_found_stored_on_write(
+        self, app, pg_conn
+    ):
+        """S3 answers 403 to a lookup the app may not make, also for a key
+        that holds an object. A numbered name is written only where nothing
+        is stored, and the file moves on to the next name when one is."""
+        from flask import request
+
+        from docsgpt.api.user.sources.upload import ManageSourceFiles
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-add-taken"
+        src = _seed_source(pg_conn, user=user, file_path="/data/src")
+        fake_storage = MagicMock()
+        fake_storage.file_exists.return_value = False
+
+        def save_file(file_data, path, if_absent=False):
+            if if_absent and path == "/data/src/report_2024_2.pdf":
+                raise FileExistsError(path)
+            return {}
+
+        fake_storage.save_file.side_effect = save_file
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.sources.upload.StorageCreator.get_storage",
+            return_value=fake_storage,
+        ), patch(
+            "docsgpt.api.user.tasks.reingest_source_task.apply_async",
+            return_value=MagicMock(id="reingest-1"),
+        ), app.test_request_context(
+            "/api/manage_source_files", method="POST",
+            data={
+                "source_id": str(src["id"]),
+                "operation": "add",
+                "file": [
+                    (io.BytesIO(b"x"), name)
+                    for name in ("report 2024.pdf", "report_2024.pdf")
+                ],
+            },
+            content_type="multipart/form-data",
+        ):
+            request.decoded_token = {"sub": user}
+            response = ManageSourceFiles().post()
+
+        assert response.status_code == 200
+        assert [
+            (call.args[1], call.kwargs["if_absent"])
+            for call in fake_storage.save_file.call_args_list
+        ] == [
+            ("/data/src/report_2024.pdf", False),
+            ("/data/src/report_2024_2.pdf", True),
+            ("/data/src/report_2024_3.pdf", True),
+        ]
+        assert response.json["added_files"] == ["report_2024.pdf", "report_2024_3.pdf"]
+        name_map = SourcesRepository(pg_conn).get(str(src["id"]), user)["file_name_map"]
+        assert name_map == {
+            "report_2024.pdf": "report 2024.pdf",
+            "report_2024_3.pdf": "report_2024.pdf",
+        }
 
     @pytest.mark.parametrize("parent_dir", ["docs\\sub", "docs/sub/", "./docs/sub"])
     def test_add_stores_files_where_file_name_map_records_them(

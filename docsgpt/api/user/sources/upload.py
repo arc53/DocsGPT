@@ -11,7 +11,7 @@ import time
 import uuid
 import zipfile
 from contextlib import ExitStack, contextmanager
-from typing import Any, Callable, Container, Iterator, Optional
+from typing import Any, Callable, Container, Iterator, NamedTuple, Optional
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from flask import Response, current_app, jsonify, make_response, request
@@ -581,6 +581,10 @@ def _file_name_map_of(source: dict) -> dict:
     return file_name_map if isinstance(file_name_map, dict) else {}
 
 
+# Numbered names tried for one file before an add gives up, when each one
+# turns out to be stored although the lookup said it was free.
+_NUMBERED_WRITE_ATTEMPTS = 20
+
 # A numbered name is kept within this many bytes, or within the length of the
 # name it numbers when that is longer: a cleaned name that could be stored
 # still can once it takes a suffix, and the margin is left for what storage
@@ -596,12 +600,22 @@ def _numbered_name(stem: str, count: int, ext: str, limit: int) -> str:
     return f"{stem}{suffix}"
 
 
+class _StoredName(NamedTuple):
+    """The name an added file is stored under."""
+
+    name: str
+    # Numbered because the cleaned name was in use, and free only by what the
+    # lookups said: it is written only where nothing is stored yet.
+    numbered: bool
+
+
 def _pick_stored_names(
     files: list[tuple[str, str]],
     file_name_map: dict,
     parent_dir: str,
     exists: Callable[[str], bool],
-) -> list[str]:
+    taken: Container[str] = (),
+) -> list[_StoredName]:
     """Choose the stored name of each file added in one request.
 
     ``safe_filename`` drops non-ASCII letters, so ``تقرير 2024.pdf`` and
@@ -618,6 +632,7 @@ def _pick_stored_names(
         parent_dir: The folder the files are added to, ``""`` for the root.
         exists: Whether a name is already stored in that folder. Asked once
             per name; a lookup that fails must raise, not answer ``False``.
+        taken: Names already given to other files of this request.
 
     Returns:
         The stored name of each file, in the order given.
@@ -639,8 +654,8 @@ def _pick_stored_names(
             stored[name] = exists(name)
         return stored[name]
 
-    claimed: set[str] = set()
-    names: list[str] = []
+    claimed: set[str] = set(taken)
+    names: list[_StoredName] = []
     for cleaned, original in files:
         stem, ext = posixpath.splitext(cleaned)
         limit = max(len(cleaned.encode()), _NUMBERED_NAME_MAX_BYTES)
@@ -670,9 +685,11 @@ def _pick_stored_names(
             ),
             None,
         )
+        is_numbered = False
         if name is None:
             name = cleaned
             if name in claimed or held.get(name, original) != original:
+                is_numbered = True
                 count = 2
                 while (
                     (name := _numbered_name(stem, count, ext, limit)) in claimed
@@ -681,7 +698,7 @@ def _pick_stored_names(
                 ):
                     count += 1
         claimed.add(name)
-        names.append(name)
+        names.append(_StoredName(name, is_numbered))
     return names
 
 
@@ -1992,22 +2009,57 @@ class ManageSourceFiles(Resource):
                         with db_readonly() as conn:
                             current, _ = load_source(conn, source_id, user, "edit")
                         file_name_map = _file_name_map_of(current)
+                        # Names a numbered write found stored after all: a
+                        # lookup that S3 answers 403 reads as free, also for
+                        # a key the app may write but not read.
+                        occupied: set[str] = set()
+
+                        def is_stored(name: str) -> bool:
+                            return name in occupied or storage.file_exists(
+                                f"{target_dir}/{name}"
+                            )
+
                         stored_names = _pick_stored_names(
                             [(name, original) for _, name, original in staged_files],
                             file_name_map,
                             folder,
-                            lambda name: storage.file_exists(f"{target_dir}/{name}"),
+                            is_stored,
                         )
                         _note_files_changing(
                             resolved_source_id, owner,
-                            {posixpath.join(folder, name) for name in stored_names},
+                            {posixpath.join(folder, stored.name) for stored in stored_names},
                         )
-                        for (staged_path, _, original_filename), safe_filename_str in zip(
-                            staged_files, stored_names
+                        for index, (staged_path, cleaned_name, original_filename) in enumerate(
+                            staged_files
                         ):
-                            file_path = f"{target_dir}/{safe_filename_str}"
-                            with open(staged_path, "rb") as staged_file:
-                                storage.save_file(staged_file, file_path)
+                            for _ in range(_NUMBERED_WRITE_ATTEMPTS):
+                                safe_filename_str, numbered = stored_names[index]
+                                file_path = f"{target_dir}/{safe_filename_str}"
+                                try:
+                                    with open(staged_path, "rb") as staged_file:
+                                        storage.save_file(
+                                            staged_file, file_path, if_absent=numbered
+                                        )
+                                    break
+                                except FileExistsError:
+                                    if not numbered:
+                                        raise
+                                occupied.add(safe_filename_str)
+                                stored_names[index] = _pick_stored_names(
+                                    [(cleaned_name, original_filename)],
+                                    file_name_map,
+                                    folder,
+                                    is_stored,
+                                    taken={stored.name for stored in stored_names},
+                                )[0]
+                                _note_files_changing(
+                                    resolved_source_id, owner,
+                                    {posixpath.join(folder, stored_names[index].name)},
+                                )
+                            else:
+                                raise FileExistsError(
+                                    f"No free name for {cleaned_name} in {target_dir}"
+                                )
                             added_files.append(safe_filename_str)
                             if original_filename:
                                 relative_key = posixpath.join(

@@ -107,13 +107,34 @@ class S3Storage(BaseStorage):
         file_data: BinaryIO,
         path: str,
         storage_class: str = "INTELLIGENT_TIERING",
+        if_absent: bool = False,
         **kwargs,
     ) -> dict:
-        """Save a file to S3 storage."""
+        """Save a file to S3 storage.
+
+        With ``if_absent`` the object is put with ``If-None-Match: *``, so S3
+        refuses it when the key holds an object, whether or not HEAD on that
+        key was allowed, and ``FileExistsError`` is raised.
+        """
         path = self._validate_path(path)
-        self.s3.upload_fileobj(
-            file_data, self.bucket_name, path, ExtraArgs={"StorageClass": storage_class}
-        )
+        if if_absent:
+            try:
+                self.s3.put_object(
+                    Bucket=self.bucket_name,
+                    Key=path,
+                    Body=file_data,
+                    StorageClass=storage_class,
+                    IfNoneMatch="*",
+                )
+            except ClientError as exc:
+                code = str(exc.response.get("Error", {}).get("Code", ""))
+                if code in ("PreconditionFailed", "412", "ConditionalRequestConflict", "409"):
+                    raise FileExistsError(f"File already exists: {path}") from exc
+                raise
+        else:
+            self.s3.upload_fileobj(
+                file_data, self.bucket_name, path, ExtraArgs={"StorageClass": storage_class}
+            )
 
         return {
             "storage_type": "s3",

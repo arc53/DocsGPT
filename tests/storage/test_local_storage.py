@@ -125,6 +125,36 @@ class TestLocalStorageInitialization:
 
         assert os.stat(target).st_mode & 0o777 == 0o640
 
+    def test_save_file_if_absent_writes_a_new_file(self, real_storage):
+        storage, base = real_storage
+        storage.save_file(io.BytesIO(b"one"), "a/b.bin", if_absent=True)
+
+        with open(os.path.join(base, "a/b.bin"), "rb") as f:
+            assert f.read() == b"one"
+        assert os.listdir(os.path.join(base, "a")) == ["b.bin"]
+
+    def test_save_file_if_absent_keeps_a_stored_file(self, real_storage):
+        storage, base = real_storage
+        storage.save_file(io.BytesIO(b"one"), "a/b.bin")
+
+        with pytest.raises(FileExistsError):
+            storage.save_file(io.BytesIO(b"two"), "a/b.bin", if_absent=True)
+
+        with open(os.path.join(base, "a/b.bin"), "rb") as f:
+            assert f.read() == b"one"
+        assert os.listdir(os.path.join(base, "a")) == ["b.bin"]
+
+    def test_save_file_if_absent_without_hard_links(self, real_storage):
+        storage, base = real_storage
+        with patch("docsgpt.storage.local.os.link", side_effect=PermissionError("no links")):
+            storage.save_file(io.BytesIO(b"one"), "a/b.bin", if_absent=True)
+            with pytest.raises(FileExistsError):
+                storage.save_file(io.BytesIO(b"two"), "a/b.bin", if_absent=True)
+
+        with open(os.path.join(base, "a/b.bin"), "rb") as f:
+            assert f.read() == b"one"
+        assert os.listdir(os.path.join(base, "a")) == ["b.bin"]
+
     def test_save_file_with_absolute_path_outside_base_raises(self, local_storage):
         file_data = io.BytesIO(b"test content")
         path = "/absolute/path/test.txt"
