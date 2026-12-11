@@ -31,8 +31,8 @@ its own);
 it draws the title and
 starts the content 32px below it, so pages carry no root `mt-*`. The block
 under the title is `components/PageToolbar`: `intro`, then the page `search`
-(left, `max-w-md`) and the page `action` (right, `Button size="field"
-shape="pill"`; its icons follow DESIGN.md › Button › Which icon: the Main is text-only, any other
+(left, `max-w-md`) and the page `action` (right, `Button
+place="chrome"`; its icons follow DESIGN.md › Button › Which icon: the Main is text-only, any other
 action has its verb's leading glyph, and a dropdown keeps its `ChevronDown`), then `children` (notices that belong to the action, such as
 a limit warning), then `divider` (a `Separator`). With no `search` the intro
 moves into the row's left slot (`max-w-2xl`) beside the action. The toolbar
@@ -104,7 +104,7 @@ Buttons:
   preview"), so the wand keeps its slot in the row; then Access
   details, Share with team (each only when the role allows it, see DESIGN.md
   › Access and roles) and Move to team…; each item has its icon (`Save`,
-  `Play`, `Link`, `Users`), and the ⋯ isn't drawn with no
+  `Eye`, `Link`, `Users`), and the ⋯ isn't drawn with no
   items. So the row never holds more than three buttons and the ⋯, and fits a
   phone, where the main one stretches across it (`flex-1 @2xl:flex-none`;
   `PageToolbar`'s action slot spans the row while it stacks, below the
@@ -767,7 +767,7 @@ opens the workflow details. The status Badge follows (`success` Published,
 `neutral` Draft until the first save), then the tabs. On the right: "Unsaved
 changes" as muted `text-sm` meta while there are any; Save draft until the
 workflow is published (`outline`, or the `default` main button for a role
-that can't publish); Preview (`outline`, `Play` first); Publish, or Save once
+that can't publish); Preview (`outline`, `Eye` first); Publish, or Save once
 published (`default`, for a role that may); and the
 ⋯ (`ActionMenu size="toolbar"`): Edit details first (the same drawer, for
 anyone who doesn't try the name), then Access details, Share with team and

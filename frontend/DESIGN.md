@@ -529,8 +529,7 @@ sites that use them; new code doesn't add to them.
   medium, so it reads as a control. On a tinted surface it adds
   `tone="current"` (see On a tinted surface). A trailing link icon
   (`ArrowRight`, `ExternalLink`) is 12px, and `inline` and `text` set it, so
-  don't add `size-3`; a leading icon in a link sets `size-4`. Toggles and
-  crumbs keep a normal size. Never style a raw `<a>` as a link (enforced).
+  don't add `size-3`. Toggles and crumbs keep a normal size. Never style a raw `<a>` as a link (enforced).
 - Icon-only buttons: see IconButton below. A `title` on a `Button` is
   rejected (enforced).
 - A Button that holds a user-supplied name (a chat, agent or source) in a
