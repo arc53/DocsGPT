@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 import pytest
 
+from docsgpt.core.settings import settings
 from tests.vectorstore.contract.conftest import Backend, CountingEmbeddings
 
 
@@ -18,10 +19,34 @@ def test_dimension_survives_source_deletion(backend: Backend, embeddings: Counti
     reopened = backend.make("original")
     new_width = embeddings.dimension + 1
     with patch.object(embeddings, "embed_documents", return_value=[[1.0] * new_width]):
-        with pytest.raises(ValueError, match=rf"{embeddings.dimension}.*{new_width}.*OCEANBASE_URI"):
+        with pytest.raises(ValueError, match=rf"{embeddings.dimension}.*{new_width}.*OCEANBASE_TABLE_NAME"):
             reopened.add_chunk("new width")
     assert reopened.get_chunks() == []
     assert backend.make("other").search("keep this row")[0].page_content == "keep this row"
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("backend", ["oceanbase"], indirect=True)
+def test_switch_table_for_new_dimension(backend: Backend, embeddings: CountingEmbeddings) -> None:
+    """Two tables in one database can index the same source and chunk IDs at different widths."""
+    with patch.object(embeddings, "vector", return_value=[1.0] * 768):
+        original = backend.make("shared-source")
+        original.add_texts(["old corpus"], ids=["same-id"])
+    # The hyphen exercises identifier quoting in both native DDL and SQLAlchemy queries.
+    new_name = f"{settings.OCEANBASE_TABLE_NAME}-new"
+    with patch.object(settings, "OCEANBASE_TABLE_NAME", new_name):
+        replacement = backend.make("shared-source")
+        assert replacement._table.name == new_name
+        try:
+            with patch.object(embeddings, "vector", return_value=[1.0] * 1536):
+                assert replacement.get_chunks() == []
+                replacement.add_texts(["new corpus"], ids=["same-id"])
+                assert replacement.search("query")[0].page_content == "new corpus"
+            replacement.delete_index()
+        finally:
+            replacement._table.drop(replacement._db, checkfirst=True)
+    with patch.object(embeddings, "vector", return_value=[1.0] * 768):
+        assert backend.make("shared-source").search("query")[0].page_content == "old corpus"
 
 
 @pytest.mark.integration

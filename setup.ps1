@@ -440,9 +440,21 @@ function Configure-VectorStore {
         }
         "7" {
             Write-EnvValue VECTOR_STORE "oceanbase"
-            Remove-EnvKeys @("OCEANBASE_URI")
-            $obUri = Read-Host "Enter OceanBase URI (mysql://user:password@host:port/database)"
-            if ($obUri) { Write-EnvValue OCEANBASE_URI $obUri }
+            $uriHint = ""
+            if (ConvertFrom-EnvValue (Get-PreviousEnvValue "OCEANBASE_URI")) {
+                $uriHint = ", Enter to keep existing"
+            }
+            $obUri = Read-Host "Enter OceanBase URI (mysql://user:password@host:port/database$uriHint)"
+            if ($obUri) {
+                Remove-EnvKeys @("OCEANBASE_URI")
+                Write-EnvValue OCEANBASE_URI $obUri
+            }
+            $currentTable = ConvertFrom-EnvValue (Get-PreviousEnvValue "OCEANBASE_TABLE_NAME")
+            if (-not $currentTable) { $currentTable = "docsgpt_oceanbase_chunks" }
+            $obTable = Read-Host "OceanBase table name [$currentTable]"
+            if (-not $obTable) { $obTable = $currentTable }
+            Remove-EnvKeys @("OCEANBASE_TABLE_NAME")
+            Write-EnvValue OCEANBASE_TABLE_NAME $obTable
             Use-StoreExtra "oceanbase"
         }
         {$_ -eq "b" -or $_ -eq "B"} { return }
@@ -1417,7 +1429,7 @@ if ((Test-Path $ENV_FILE) -and ((Get-Item $ENV_FILE).Length -gt 0)) {
     # Kept: the sources are in that store.
     $script:PREVIOUS_VECTOR_STORE = Get-PreviousEnvValue "VECTOR_STORE"
     $script:PREVIOUS_STORE_SETTINGS = @(Get-Content $ENV_FILE | Where-Object {
-        $_ -cmatch '^(QDRANT_[A-Z0-9_]+|PGVECTOR_[A-Z0-9_]+|MILVUS_[A-Z0-9_]+|ELASTIC_[A-Z0-9_]+|MONGO_URI|OCEANBASE_URI|EXTRAS)='
+        $_ -cmatch '^(QDRANT_[A-Z0-9_]+|PGVECTOR_[A-Z0-9_]+|MILVUS_[A-Z0-9_]+|ELASTIC_[A-Z0-9_]+|MONGO_URI|OCEANBASE_URI|OCEANBASE_TABLE_NAME|EXTRAS)='
     })
     Write-Host ""
     Write-ColorText "Warning: An existing .env file was found with the following settings:" -ForegroundColor "Yellow" -Bold

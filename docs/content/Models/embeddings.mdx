@@ -186,7 +186,7 @@ On FAISS, pgvector and Qdrant, a reingest of an uploaded source first re-embeds 
 
 The dimension check is a guard against a corrupt index, not a guarantee that a swap is safe. Two models of the *same* width — `all-mpnet-base-v2` and `granite-embedding-311m-multilingual-r2` are both 768 — raise nothing at all, and every query is then embedded by a different model than the stored vectors were. Nothing fails; retrieval quality simply degrades.
 
-On **OceanBase**, a same-width model change can reuse the current database. Add uploaded files as new sources, run a full sync for website, GitHub and connector sources, and edit one page in each wiki to trigger its model-change rebuild. Follow the [OceanBase rebuild steps](/Deploying/Vector-Stores#rebuild-sources-after-a-model-change) to preserve manual chunk edits and verify retrieval before resuming searches.
+On **OceanBase**, a same-width model change can reuse the current table. Add uploaded files as new sources, run a full sync for website, GitHub and connector sources, and edit one page in each wiki to trigger its model-change rebuild. Follow the [OceanBase rebuild steps](/Deploying/Vector-Stores#rebuild-sources-after-a-model-change) to preserve manual chunk edits and verify retrieval before resuming searches.
 
 On **FAISS, pgvector and Qdrant**, use the re-embed script for a same-width model change:
 
@@ -202,7 +202,7 @@ Changing to a model of a *different* width is supported for FAISS: the script re
 
 With `GRAPHRAG_ENABLED`, the script also rewrites `graph_nodes.name_embedding` on `pgvector`. Those vectors seed every graph traversal, and they share the chunk vectors' width, so leaving them behind degrades graph retrieval just as silently.
 
-For OceanBase, [switch to an empty database and rebuild the sources](/Deploying/Vector-Stores#change-the-embedding-dimension) when the model's width changes.
+For OceanBase, [select a new table and rebuild the sources](/Deploying/Vector-Stores#change-the-embedding-dimension) when the model's width changes.
 
 ## Adding Support for Other Embedding Models
 

@@ -1,10 +1,12 @@
 """OceanBase adapter tests that run on a core install without a server or optional SDK."""
 
+from collections.abc import Callable
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 from sqlalchemy import JSON, create_engine
+from sqlalchemy.dialects import mysql
 from sqlalchemy.exc import IntegrityError
 
 from docsgpt.core.settings.retrieval import RetrievalSettings
@@ -16,6 +18,7 @@ from docsgpt.vectorstore.oceanbase import OceanBaseStore
 def stores(monkeypatch):
     """Run the adapter's transactional CRUD on SQLite with vectors stored as JSON."""
     db = create_engine("sqlite://")
+    monkeypatch.setattr(oceanbase.settings, "OCEANBASE_TABLE_NAME", "docsgpt_oceanbase_chunks")
     monkeypatch.setattr(oceanbase, "_engine", lambda *_: db)
     monkeypatch.setattr(oceanbase, "require", lambda *_: SimpleNamespace(VECTOR=JSON))
     embeddings = Mock()
@@ -43,6 +46,32 @@ def stores(monkeypatch):
         )
     yield make, embeddings
     db.dispose()
+
+
+@pytest.mark.parametrize("name", ["", "   "])
+def test_empty_table_name_fails_before_loading_sdk(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """Reject blank names when opening OceanBase, before loading optional dependencies."""
+    monkeypatch.setattr(oceanbase.settings, "OCEANBASE_TABLE_NAME", name)
+    monkeypatch.setattr(oceanbase, "require", Mock(side_effect=AssertionError("loaded SDK")))
+    with pytest.raises(ValueError, match="OCEANBASE_TABLE_NAME"):
+        OceanBaseStore("source", connection_string="test")
+
+
+def test_create_table_quotes_custom_name(
+    stores: tuple[Callable[[str], OceanBaseStore], Mock], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Use the trimmed table name for catalog lookup and escape it in native MySQL DDL."""
+    make, _ = stores
+    monkeypatch.setattr(oceanbase.settings, "OCEANBASE_TABLE_NAME", " custom-`chunks ")
+    store = make("source")
+    assert store._table.name == "custom-`chunks"
+    with patch.object(store._db, "begin") as begin:
+        conn = begin.return_value.__enter__.return_value
+        conn.dialect = mysql.dialect()
+        store._ensure_table(2)
+    conn.exec_driver_sql.assert_called_once()
+    ddl = conn.exec_driver_sql.call_args.args[0]
+    assert "CREATE TABLE IF NOT EXISTS `custom-``chunks` (" in ddl
 
 
 def test_source_scoped_mutations(stores):
@@ -99,7 +128,7 @@ def test_dimension_change_reports_recovery_before_writing_or_searching(stores):
     other.add_chunk("keep")
     embeddings.embed_documents.side_effect = lambda texts: [[1.0] * 3 for _ in texts]
     embeddings.embed_query.return_value = [1.0] * 3
-    mismatch = r"2.*3.*OCEANBASE_URI.*empty database.*uploaded files as new sources.*agents"
+    mismatch = r"2.*3.*OCEANBASE_TABLE_NAME.*unused table name.*uploaded files as new sources.*agents"
     with pytest.raises(ValueError, match=mismatch):
         store.update_chunk("old", "replacement", {})
     assert store.get_chunks()[0]["text"] == "original"

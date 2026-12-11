@@ -85,8 +85,8 @@ class TestCLI:
     def test_oceanbase_explains_how_to_change_width(self, caplog):
         with patch.object(reembed.settings, "VECTOR_STORE", "oceanbase"), patch.object(reembed, "run") as run:
             assert reembed.main([]) == 2
-        assert "OCEANBASE_URI" in caplog.text
-        assert "empty database" in caplog.text
+        assert "OCEANBASE_TABLE_NAME" in caplog.text
+        assert "unused table name" in caplog.text
         assert "same width" in caplog.text
         assert "uploaded files as new sources" in caplog.text
         assert "agents" in caplog.text

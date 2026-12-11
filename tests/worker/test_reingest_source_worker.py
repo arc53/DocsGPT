@@ -1147,7 +1147,7 @@ class TestReingestAfterAModelChange:
 
         assert result["status"] == "no_changes" and not reembed_calls
 
-    @pytest.mark.parametrize(("store", "hint"), [("milvus", "add their files again"), ("oceanbase", "OCEANBASE_URI")])
+    @pytest.mark.parametrize(("store", "hint"), [("milvus", "add their files again"), ("oceanbase", "OCEANBASE_TABLE_NAME")])
     def test_a_store_that_cant_re_embed_is_refused_and_left_as_it_was(
         self, pg_conn, patch_worker_db, task_self, stored_files, chunk_store, reembed_calls, monkeypatch, published,
         store, hint,

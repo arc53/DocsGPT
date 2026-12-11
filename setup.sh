@@ -317,9 +317,20 @@ configure_vector_store() {
             ;;
         7)
             write_env VECTOR_STORE "oceanbase"
-            remove_env_keys OCEANBASE_URI
-            read -rp "$(echo -e "${DEFAULT_FG}Enter OceanBase URI (mysql://user:password@host:port/database): ${NC}")" ob_uri
-            [ -n "$ob_uri" ] && write_env OCEANBASE_URI "$ob_uri"
+            local ob_uri uri_hint="" ob_table current_table
+            if [ -n "$(read_env_value OCEANBASE_URI)" ]; then
+                uri_hint=", Enter to keep existing"
+            fi
+            read -rp "$(echo -e "${DEFAULT_FG}Enter OceanBase URI (mysql://user:password@host:port/database${uri_hint}): ${NC}")" ob_uri
+            if [ -n "$ob_uri" ]; then
+                remove_env_keys OCEANBASE_URI
+                write_env OCEANBASE_URI "$ob_uri"
+            fi
+            current_table=$(read_env_value OCEANBASE_TABLE_NAME)
+            current_table=${current_table:-docsgpt_oceanbase_chunks}
+            read -rp "$(printf '%bOceanBase table name [%s]: %b' "$DEFAULT_FG" "$current_table" "$NC")" ob_table
+            remove_env_keys OCEANBASE_TABLE_NAME
+            write_env OCEANBASE_TABLE_NAME "${ob_table:-$current_table}"
             use_store_extra oceanbase
             ;;
         b|B) return ;;
@@ -1107,7 +1118,7 @@ if [ -f "$ENV_FILE" ] && [ -s "$ENV_FILE" ]; then
     PREVIOUS_API_URL=$(read_env_value API_URL)
     # Kept: the sources are in that store.
     PREVIOUS_VECTOR_STORE=$(read_env_value VECTOR_STORE)
-    PREVIOUS_STORE_SETTINGS=$(grep -E '^(QDRANT_[A-Z0-9_]+|PGVECTOR_[A-Z0-9_]+|MILVUS_[A-Z0-9_]+|ELASTIC_[A-Z0-9_]+|MONGO_URI|OCEANBASE_URI|EXTRAS)=' "$ENV_FILE")
+    PREVIOUS_STORE_SETTINGS=$(grep -E '^(QDRANT_[A-Z0-9_]+|PGVECTOR_[A-Z0-9_]+|MILVUS_[A-Z0-9_]+|ELASTIC_[A-Z0-9_]+|MONGO_URI|OCEANBASE_URI|OCEANBASE_TABLE_NAME|EXTRAS)=' "$ENV_FILE")
     echo -e "\n${YELLOW}${BOLD}Warning:${NC}${YELLOW} An existing .env file was found with the following settings:${NC}"
     head -3 "$ENV_FILE" | while IFS= read -r line; do echo -e "${DEFAULT_FG}  $line${NC}"; done
     total_lines=$(wc -l < "$ENV_FILE")

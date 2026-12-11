@@ -64,6 +64,10 @@ class VectorStoreSettings(SettingsGroup):
         default=None, description="MySQL-mode OceanBase URI, including the database and direct or proxy port."
     )
 
+    OCEANBASE_TABLE_NAME: str = Field(
+        default="docsgpt_oceanbase_chunks", description="Shared chunk table in the OceanBase database."
+    )
+
     # Milvus.
     MILVUS_COLLECTION_NAME: str = Field(default="docsgpt", description="Milvus collection name.")
     MILVUS_URI: Optional[str] = Field(

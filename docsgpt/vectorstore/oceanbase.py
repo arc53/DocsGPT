@@ -56,16 +56,15 @@ def _engine(uri: str, pid: int) -> Engine:
 class OceanBaseStore(BaseVectorStore):
     """Keep source-scoped chunks in a shared OceanBase MySQL-mode table."""
 
-    _table_name = "docsgpt_oceanbase_chunks"
-    _switch_database = "point OCEANBASE_URI on the API and worker at a new empty database and restart both"
+    _switch_table = "set OCEANBASE_TABLE_NAME on the API and worker to an unused table name and restart both"
     _rebuild_sources = (
         "Add uploaded files as new sources, restore saved chunk edits and attach the new "
         "sources to their agents. For website, connector and wiki rebuilds, see "
         "https://docs.docsgpt.cloud/Deploying/Vector-Stores#rebuild-sources-after-a-model-change"
     )
     reingest_hint = (
-        "Save any manual chunk edits first. For the same width, keep the current database. "
-        f"If the width changes, {_switch_database}. {_rebuild_sources}"
+        "Save any manual chunk edits first. For the same width, keep the current table. "
+        f"If the width changes, {_switch_table}. {_rebuild_sources}"
     )
     score_kind = "cosine_similarity"
     _capabilities = frozenset(
@@ -86,18 +85,22 @@ class OceanBaseStore(BaseVectorStore):
         uri = connection_string or settings.OCEANBASE_URI
         if not uri:
             raise ValueError("Set OCEANBASE_URI when using VECTOR_STORE=oceanbase")
+        table_name = settings.OCEANBASE_TABLE_NAME.strip()
+        if not table_name:
+            raise ValueError("Set OCEANBASE_TABLE_NAME to a non-empty table name")
         self._sdk = require("pyobvector", "VECTOR_STORE=oceanbase")
         self._db = _engine(uri, os.getpid())
         self._embeddings_key = embeddings_key
         self._stored_dimension: int | None = None
         self._table = Table(
-            self._table_name,
+            table_name,
             MetaData(),
             Column("source_id", String),
             Column("id", String),
             Column("content", Text),
             Column("metadata", JSON),
             Column("embedding", self._sdk.VECTOR()),
+            quote=True,
         )
 
     @cached_property
@@ -114,12 +117,12 @@ class OceanBaseStore(BaseVectorStore):
                         "SELECT COLUMN_TYPE FROM information_schema.COLUMNS "
                         "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = :name AND COLUMN_NAME = 'embedding'"
                     ),
-                    {"name": self._table_name},
+                    {"name": self._table.name},
                 ).scalar_one_or_none()
             if column_type is not None:
                 match = re.fullmatch(r"vector\((\d+)\)", column_type, re.IGNORECASE)
                 if not match:
-                    raise ValueError(f"Expected VECTOR(n) for {self._table_name}.embedding, found {column_type}")
+                    raise ValueError(f"Expected VECTOR(n) for {self._table.name}.embedding, found {column_type}")
                 self._stored_dimension = int(match[1])
         return self._stored_dimension
 
@@ -127,12 +130,12 @@ class OceanBaseStore(BaseVectorStore):
         """Reject an incompatible vector before issuing a search or modifying any rows."""
         stored = self._table_dimension()
         if stored is None:
-            raise RuntimeError(f"OceanBase table {self._table_name} has no embedding column")
+            raise RuntimeError(f"OceanBase table {self._table.name} has no embedding column")
         if stored != dimension:
             raise ValueError(
-                f"OceanBase table {self._table_name} expects {stored}-dimensional vectors, "
+                f"OceanBase table {self._table.name} expects {stored}-dimensional vectors, "
                 f"but the supplied vector has {dimension} dimensions. Save any manual chunk edits first, "
-                f"then {self._switch_database}. {self._rebuild_sources}"
+                f"then {self._switch_table}. {self._rebuild_sources}"
             )
 
     def _ensure_table(self, dimension: int) -> None:
@@ -140,8 +143,9 @@ class OceanBaseStore(BaseVectorStore):
         if self._table_dimension() is not None:
             return
         with self._db.begin() as conn:
+            table_name = conn.dialect.identifier_preparer.format_table(self._table)
             conn.exec_driver_sql(f"""
-                CREATE TABLE IF NOT EXISTS {self._table_name} (
+                CREATE TABLE IF NOT EXISTS {table_name} (
                     source_id VARCHAR(255) COLLATE utf8mb4_bin NOT NULL,
                     id VARCHAR(255) COLLATE utf8mb4_bin NOT NULL,
                     content LONGTEXT NOT NULL, metadata JSON NOT NULL, embedding VECTOR({dimension}) NOT NULL,

@@ -209,9 +209,10 @@ def _oceanbase(stack: ExitStack, monkeypatch) -> Backend:
     uri = os.environ.get("DOCSGPT_TEST_OCEANBASE_URI")
     if not uri:
         pytest.skip("set DOCSGPT_TEST_OCEANBASE_URI to run against a local OceanBase MySQL tenant")
+    from docsgpt.core.settings import settings
     from docsgpt.vectorstore.oceanbase import OceanBaseStore
 
-    monkeypatch.setattr(OceanBaseStore, "_table_name", f"docsgpt_test_{uuid4().hex}")
+    monkeypatch.setattr(settings, "OCEANBASE_TABLE_NAME", f"docsgpt_test_{uuid4().hex}")
 
     def make(source_id: str) -> OceanBaseStore:
         return OceanBaseStore(source_id, connection_string=uri)
