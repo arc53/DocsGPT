@@ -2,8 +2,9 @@ import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 
+const auth = vi.hoisted(() => ({ token: 'token' }));
 vi.mock('react-redux', () => ({
-  useSelector: () => 'token',
+  useSelector: () => auth.token,
 }));
 
 vi.mock('react-i18next', () => ({
@@ -115,6 +116,7 @@ describe('RemoteDeviceConfig', () => {
     revokeDevice.mockReset();
     updateDevice.mockReset();
     goBack.mockReset();
+    auth.token = 'token';
     confirmProps.current = null;
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -546,6 +548,29 @@ describe('RemoteDeviceConfig', () => {
         (el) => el.value === 'Laptop',
       ),
     ).toBe(true);
+  });
+
+  // A renewed token loads the device again. When that load fails only the
+  // error shows, and Retry replaces the form: no edit is left to ask about.
+  it('the crumb goes back from a failed reload, whatever was being edited', async () => {
+    await render(device({}));
+    await rename('Renamed');
+    getDevice.mockRejectedValueOnce(new Error('Request failed (503)'));
+    auth.token = 'renewed';
+    await renderTool();
+
+    expect(getDevice).toHaveBeenLastCalledWith('dev-1', 'renewed');
+    expect(
+      container.querySelector(
+        '[data-slot="empty-state"][data-tone="destructive"]',
+      ),
+    ).not.toBeNull();
+    const reload = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(reload);
+    expect(reload.defaultPrevented).toBe(false);
+    await clickCrumb();
+    expect(goBack).toHaveBeenCalledTimes(1);
+    expect(leaveDialog()).toBeUndefined();
   });
 
   it('a failed load for another device hides stale settings until Retry succeeds', async () => {

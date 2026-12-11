@@ -108,8 +108,11 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
     };
   }, [loadDevice]);
 
+  // A failed reload shows only its error, and Retry replaces the form: no
+  // edit is left to keep.
   const hasUnsavedChanges =
     !!device &&
+    !loadFailed &&
     ((device.name || '') !== name ||
       (device.description || '') !== description ||
       device.approval_mode !== approvalMode);
