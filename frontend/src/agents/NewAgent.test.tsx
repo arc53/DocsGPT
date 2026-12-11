@@ -382,6 +382,7 @@ vi.mock('../components/SourcesPopoverFooter', () => ({ default: () => null }));
 vi.mock('../components/ToolIcon', () => ({ default: () => null }));
 
 import NewAgent from './NewAgent';
+import { agentsListPath } from './paths';
 
 // The router's navigate and the location's state, for browser Back.
 const probe = {
@@ -1021,6 +1022,23 @@ describe('NewAgent form', () => {
     await typeName('Support bot');
     await click(goToTools());
     expect(asked()).toBe(true);
+  });
+
+  it('asks before the header Cancel leaves unsaved changes', async () => {
+    const where = { pathname: '' };
+    function PathProbe() {
+      where.pathname = useLocation().pathname;
+      return null;
+    }
+    await mountForm(root, 'new', { after: <PathProbe /> });
+    await typeName('Support bot');
+    await click(buttonByText('agents.form.buttons.cancel'));
+    expect(asked()).toBe(true);
+    expect(where.pathname).toBe('/');
+    await click(
+      container.querySelector<HTMLElement>('[data-testid="confirm-delete"]')!,
+    );
+    expect(where.pathname).toBe(agentsListPath());
   });
 
   it("takes the instance's default model with no uncontrolled Select warning", async () => {
