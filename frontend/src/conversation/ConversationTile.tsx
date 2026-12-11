@@ -47,7 +47,6 @@ export default function ConversationTile({
   const [conversationName, setConversationsName] = useState('');
   const [isOpen, setOpen] = useState<boolean>(false);
   const [isShareModalOpen, setShareModalState] = useState<boolean>(false);
-  const [isHovered, setIsHovered] = useState(false);
   const [deleteModalState, setDeleteModalState] =
     useState<ActiveState>('INACTIVE');
   const { t } = useTranslation();
@@ -157,18 +156,7 @@ export default function ConversationTile({
 
   return (
     <>
-      <div
-        ref={tileRef}
-        onMouseEnter={() => {
-          setIsHovered(true);
-        }}
-        onMouseLeave={() => {
-          if (!isEdit) {
-            setIsHovered(false);
-          }
-        }}
-        className="group relative mx-4 mt-4"
-      >
+      <div ref={tileRef} className="group relative mx-4 mt-4">
         {isEdit ? (
           // The rename field takes the row's place; the row keeps its fill
           // and the Save / Cancel buttons sit where the menu was.
@@ -225,45 +213,53 @@ export default function ConversationTile({
             </Link>
           </Button>
         )}
-        {(isCurrent || isHovered || isOpen || isEdit) && (
-          <div className="absolute top-1 right-2 flex">
-            {isEdit ? (
-              <div className="flex gap-1">
-                <IconButton
-                  label={t('convTile.save')}
-                  icon={Check}
-                  variant="ghost-on-accent"
-                  size="icon-xs"
-                  onClick={(event: SyntheticEvent) => {
-                    event.stopPropagation();
-                    handleSaveConversation({
-                      id: conversation.id,
-                      name: conversationName,
-                    });
-                  }}
-                />
-                <IconButton
-                  label={t('cancel')}
-                  icon={X}
-                  variant="ghost-on-accent"
-                  size="icon-xs"
-                  id={`img-${conversation.id}`}
-                  onClick={(event: SyntheticEvent) => {
-                    event.stopPropagation();
-                    onClear();
-                  }}
-                />
-              </div>
-            ) : (
-              <ActionMenu
-                options={menuOptions}
-                triggerLabel={t('convTile.menu')}
-                open={isOpen}
-                onOpenChange={setOpen}
+        {/* Always mounted so Tab reaches every row's menu; opacity hides it
+            until hover or focus, and a touch screen (no hover) always shows
+            it. The open chat, an open menu and the rename keep it shown. */}
+        <div
+          className={cn(
+            'absolute top-1 right-2 flex transition-opacity',
+            isCurrent || isOpen || isEdit
+              ? 'opacity-100'
+              : 'opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100',
+          )}
+        >
+          {isEdit ? (
+            <div className="flex gap-1">
+              <IconButton
+                label={t('convTile.save')}
+                icon={Check}
+                variant="ghost-on-accent"
+                size="icon-xs"
+                onClick={(event: SyntheticEvent) => {
+                  event.stopPropagation();
+                  handleSaveConversation({
+                    id: conversation.id,
+                    name: conversationName,
+                  });
+                }}
               />
-            )}
-          </div>
-        )}
+              <IconButton
+                label={t('cancel')}
+                icon={X}
+                variant="ghost-on-accent"
+                size="icon-xs"
+                id={`img-${conversation.id}`}
+                onClick={(event: SyntheticEvent) => {
+                  event.stopPropagation();
+                  onClear();
+                }}
+              />
+            </div>
+          ) : (
+            <ActionMenu
+              options={menuOptions}
+              triggerLabel={t('convTile.menu')}
+              open={isOpen}
+              onOpenChange={setOpen}
+            />
+          )}
+        </div>
       </div>
       <ConfirmationModal
         message={
@@ -285,7 +281,6 @@ export default function ConversationTile({
         <ShareConversationModal
           close={() => {
             setShareModalState(false);
-            isHovered && setIsHovered(false);
           }}
           conversationId={conversation.id}
         />

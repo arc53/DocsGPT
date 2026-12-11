@@ -1368,7 +1368,7 @@ export default function ConnectWizard({
         storeCapabilities={storeCapabilities}
         availableModels={availableModels}
         decision={decision}
-        linksAvailable={sourceHasFileLinks(connector.key)}
+        linksAvailable={sourceHasFileLinks(connector.sync_ingestor)}
         // A drive or a bucket holds files that may be scans; a repo's code
         // or a feed's posts do not.
         sourceOcr={

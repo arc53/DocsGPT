@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next';
 import { describe, expect, it } from 'vitest';
 
 import { foldGraphTypes } from '../graphViewUtils';
@@ -284,6 +285,29 @@ describe('chunk and edge labels', () => {
       chunkDocumentLabel({ metadata: { source: 'inputs/a/QBR_notes.docx' } }),
     ).toBe('QBR_notes.docx');
     expect(chunkDocumentLabel({})).toBe('');
+  });
+
+  it('words the location from the parts sent beside it, else shows the stored one', () => {
+    const t = ((key: string, opts?: { value?: string }) =>
+      key === 'settings.sources.chunkLocation.page'
+        ? `S. ${opts?.value}`
+        : key) as unknown as TFunction;
+    expect(
+      chunkDocumentLabel(
+        {
+          document_title: 'Account brief',
+          location: 'p. 3, § Commercial',
+          loc: { page_start: 3, heading_path: ['Commercial'] },
+        },
+        t,
+      ),
+    ).toBe('Account brief · S. 3, § Commercial');
+    expect(
+      chunkDocumentLabel(
+        { document_title: 'Account brief', location: 'p. 3', loc: null },
+        t,
+      ),
+    ).toBe('Account brief · p. 3');
   });
 
   it("reads an edge from the node's side", () => {

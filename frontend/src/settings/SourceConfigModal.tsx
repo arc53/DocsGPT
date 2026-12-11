@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
 
@@ -120,9 +120,10 @@ interface SourceConfigModalProps {
   onEnableGraphRAG: (document: Doc) => void;
   /**
    * Called after a save with what changed on the source (its schedule, its
-   * config), so the list and the open view update in place.
+   * config) and the source saved, so the list and the open view update in
+   * place. Another source may be open by the time a save lands.
    */
-  onSaved?: (patch: Partial<Doc>) => void;
+  onSaved?: (patch: Partial<Doc>, source: Doc) => void;
   /** Starts a sync; offered in the footer of a website or synced source. */
   onSyncNow?: () => void;
   /** A sync of this source is still running (its open view waits for it). */
@@ -213,9 +214,24 @@ export default function SourceConfigModal({
   const [manualChunks, setManualChunks] = useState<ManualChunkCounts | null>(
     null,
   );
+  // Counts openings: the modal stays mounted from one source to the next,
+  // and Escape closes it while a save is out, so a save that lands after
+  // another opening must leave the form alone.
+  const opening = useRef(0);
+  // Numbers saves in the order they started, and keeps, per source, the
+  // latest save that reported each field: an earlier save of the source
+  // that lands after it leaves that field to it. A source's config write
+  // that is out holds its turn until its save has reported, so the next
+  // one is sent after it has answered and the server takes them in order.
+  const saves = useRef({
+    count: 0,
+    reported: new Map<string, Map<string, number>>(),
+    configWrites: new Map<string, Promise<void>>(),
+  });
 
   useEffect(() => {
     if (modalState === 'ACTIVE') {
+      opening.current += 1;
       const hydrated = configToOptions(document?.config);
       setInitial(hydrated);
       setOptions(hydrated);
@@ -255,7 +271,9 @@ export default function SourceConfigModal({
    * @returns The source fields that changed, or null when the save failed
    *   (the error is shown).
    */
-  const saveDetails = async (): Promise<Partial<Doc> | null> => {
+  const saveDetails = async (
+    stillOpen: () => boolean,
+  ): Promise<Partial<Doc> | null> => {
     if (!document?.id || !detailsChanged) return {};
     const response = await userService.updateSource(
       document.id,
@@ -264,17 +282,19 @@ export default function SourceConfigModal({
     );
     const data = await response.json().catch(() => null);
     if (!response.ok || !data?.success) {
-      setError(
-        response.status === 403
-          ? t('settings.sources.configModal.errors.forbidden')
-          : t('settings.sources.configModal.errors.detailsFailed'),
-      );
+      if (stillOpen())
+        setError(
+          response.status === 403
+            ? t('settings.sources.configModal.errors.forbidden')
+            : t('settings.sources.configModal.errors.detailsFailed'),
+        );
       return null;
     }
-    setSavedDetails({
-      name: data.name ?? details.name.trim(),
-      description: data.description ?? details.description.trim(),
-    });
+    if (stillOpen())
+      setSavedDetails({
+        name: data.name ?? details.name.trim(),
+        description: data.description ?? details.description.trim(),
+      });
     return { name: data.name, description: data.description };
   };
 
@@ -284,7 +304,9 @@ export default function SourceConfigModal({
    * @returns The source fields that changed, or null when the save failed
    *   (the error is shown).
    */
-  const saveFirstSection = async (): Promise<Partial<Doc> | null> => {
+  const saveFirstSection = async (
+    stillOpen: () => boolean,
+  ): Promise<Partial<Doc> | null> => {
     if (!document?.id) return null;
     if (section === 'website' && website.changed && website.settings) {
       const settings = website.settings;
@@ -300,13 +322,14 @@ export default function SourceConfigModal({
       );
       if (!response.ok) {
         const data = await response.json().catch(() => null);
-        setError(
-          websiteRefusal(t, response.status, data) ??
-            t('settings.sources.website.saveFailed'),
-        );
+        if (stillOpen())
+          setError(
+            websiteRefusal(t, response.status, data) ??
+              t('settings.sources.website.saveFailed'),
+          );
         return null;
       }
-      website.markSaved();
+      if (stillOpen()) website.markSaved();
       return { syncFrequency: settings.syncFrequency };
     }
     if (scheduleChanged) {
@@ -318,14 +341,15 @@ export default function SourceConfigModal({
         const data = await response.json().catch(() => null);
         // A wiki, an unknown schedule or a team account's refusal is
         // worded; anything else is generic.
-        setError(
-          websiteRefusalForCode(t, data) ??
-            (connectionErrorCode(data)
-              ? connectionErrorMessage(t, data)
-              : response.status === 403
-                ? t('settings.sources.configModal.errors.forbidden')
-                : t('settings.sources.errors.syncFrequency')),
-        );
+        if (stillOpen())
+          setError(
+            websiteRefusalForCode(t, data) ??
+              (connectionErrorCode(data)
+                ? connectionErrorMessage(t, data)
+                : response.status === 403
+                  ? t('settings.sources.configModal.errors.forbidden')
+                  : t('settings.sources.errors.syncFrequency')),
+          );
         return null;
       }
       return { syncFrequency: schedule };
@@ -335,20 +359,38 @@ export default function SourceConfigModal({
 
   const handleSave = async () => {
     if (!document?.id || isReadOnly) return;
+    const source = document;
+    const sourceId = document.id;
+    const savedOpening = opening.current;
+    // The form, its prompt and closing it belong to this opening only; the
+    // save is still reported, for the source it was made on.
+    const stillOpen = () => opening.current === savedOpening;
+    const save = ++saves.current.count;
     setSaving(true);
     setError(null);
     // What has saved so far, until onSaved reports it: a later request that
     // throws (a fetch rejected) still reports it from the catch.
     let unreported: Partial<Doc> = {};
+    // Hands the source's config-write turn on, once this save has reported.
+    let endConfigTurn: () => void = () => undefined;
     const report = (patch: Partial<Doc>) => {
       unreported = {};
-      if (Object.keys(patch).length) onSaved?.(patch);
+      const reported =
+        saves.current.reported.get(sourceId) ?? new Map<string, number>();
+      saves.current.reported.set(sourceId, reported);
+      const fresh = Object.fromEntries(
+        Object.entries(patch).filter(
+          ([field]) => (reported.get(field) ?? 0) < save,
+        ),
+      ) as Partial<Doc>;
+      Object.keys(fresh).forEach((field) => reported.set(field, save));
+      if (Object.keys(fresh).length) onSaved?.(fresh, source);
     };
     try {
-      const detailsPatch = await saveDetails();
+      const detailsPatch = await saveDetails(stillOpen);
       if (detailsPatch === null) return;
       unreported = detailsPatch;
-      const sectionPatch = await saveFirstSection();
+      const sectionPatch = await saveFirstSection(stillOpen);
       if (sectionPatch === null) {
         report(detailsPatch);
         return;
@@ -357,23 +399,47 @@ export default function SourceConfigModal({
       unreported = patch;
       if (becomesGraphRAG) {
         report(patch);
+        if (!stillOpen()) return;
         closeModal();
-        onEnableGraphRAG(document);
+        onEnableGraphRAG(source);
         return;
       }
-      if (!retrievalChanged) {
+      // Waits out any config write of the source that is still out, so a
+      // later save's write has reported before the check below.
+      const { configWrites } = saves.current;
+      for (
+        let ahead = configWrites.get(sourceId);
+        ahead;
+        ahead = configWrites.get(sourceId)
+      )
+        await ahead;
+      // A later save of the source has already written its config: this
+      // one's is older, so it is not sent over it (the whole config goes in
+      // one write, so it would undo that save on the server).
+      const configSavedLater =
+        (saves.current.reported.get(sourceId)?.get('config') ?? 0) > save;
+      if (!retrievalChanged || configSavedLater) {
         report(patch);
-        closeModal();
+        if (stillOpen()) closeModal();
         return;
       }
+      const turn = new Promise<void>((resolve) => {
+        endConfigTurn = () => {
+          if (configWrites.get(sourceId) === turn)
+            configWrites.delete(sourceId);
+          resolve();
+        };
+      });
+      configWrites.set(sourceId, turn);
       const response = await userService.updateSourceConfig(
-        document.id,
+        sourceId,
         optionsToConfig(options),
         token,
       );
       const data = await response.json().catch(() => ({}));
       if (!response.ok || !data?.success) {
         report(patch);
+        if (!stillOpen()) return;
         if (response.status === 403) {
           setError(t('settings.sources.configModal.errors.forbidden'));
         } else {
@@ -384,13 +450,14 @@ export default function SourceConfigModal({
         }
         return;
       }
+      report({
+        ...patch,
+        config: { ...source.config, ...optionsToConfig(options) },
+      });
+      if (!stillOpen()) return;
       // The form's stored baseline is now the saved config; settle it so a
       // follow-up edit compares against the new state.
       setInitial(options);
-      report({
-        ...patch,
-        config: { ...document.config, ...optionsToConfig(options) },
-      });
       setManualChunks(manualChunkCounts(data.manual_chunks));
       if (data.requires_reingest) {
         setReingestPrompt('chunking');
@@ -401,9 +468,11 @@ export default function SourceConfigModal({
       }
     } catch {
       report(unreported);
-      setError(t('settings.sources.configModal.errors.saveFailed'));
+      if (stillOpen())
+        setError(t('settings.sources.configModal.errors.saveFailed'));
     } finally {
-      setSaving(false);
+      endConfigTurn();
+      if (stillOpen()) setSaving(false);
     }
   };
 
@@ -592,7 +661,9 @@ export default function SourceConfigModal({
               storeCapabilities={storeCapabilities}
               availableModels={availableModels}
               decision={decision}
-              linksAvailable={sourceHasFileLinks(document?.provider)}
+              linksAvailable={sourceHasFileLinks(
+                document?.provider || document?.type,
+              )}
               sourceOcr={sourceReadsFiles(document?.type) ? sourceOcr : 'off'}
             />
             {willRequireReingest && !isReadOnly && (

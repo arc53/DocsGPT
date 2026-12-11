@@ -36,6 +36,7 @@ from docsgpt import tracing
 from docsgpt.core.model_utils import get_task_model_id
 from docsgpt.graphrag.naming import normalize_entity_name
 from docsgpt.core.settings import settings
+from docsgpt.llm.base import OUTPUT_TOKENS_WANTED, BaseLLM
 from docsgpt.llm.llm_creator import create_stateless_llm, ModelNotAvailableError
 from docsgpt.quotas.payer import billed_to
 from docsgpt.quotas.run_limits import RunLimits
@@ -350,16 +351,41 @@ def _output_limit(llm, wanted: int) -> Optional[int]:
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
 
 
-def _cut_off(llm) -> bool:
-    """Whether ``llm``'s last answer stopped at its output limit.
+def _responder(llm):
+    """The instance that gave ``llm``'s latest answer: the fallback, when it did.
 
-    Read from the instance that answered: the fallback's, when it did
-    (``BaseLLM.answered_by``'s last entry is the latest call's).
+    ``BaseLLM.answered_by``'s last entry is the latest call's.
     """
     answered = getattr(llm, "answered_by", None)
     last = answered[-1] if isinstance(answered, list) and answered else None
-    responder = getattr(llm, "_fallback_llm", None) if isinstance(last, dict) and last.get("fallback") else llm
-    return getattr(responder, "_last_finish_reason", None) == "length"
+    if isinstance(last, dict) and last.get("fallback"):
+        return getattr(llm, "_fallback_llm", None)
+    return llm
+
+
+def _cut_off(llm) -> bool:
+    """Whether ``llm``'s last answer stopped at its output limit, read from the instance that answered."""
+    return getattr(_responder(llm), "_last_finish_reason", None) == "length"
+
+
+def _output_request(llm, wanted: int) -> Dict[str, Any]:
+    """The gen kwargs that ask ``llm`` for room for ``wanted`` output tokens.
+
+    A ``BaseLLM`` gets the wish itself (``OUTPUT_TOKENS_WANTED``) and maps it
+    through the model that answers, so a fallback gets its own limit, not the
+    primary's. Anything else gets the ``max_tokens`` it names for itself, if any.
+
+    Args:
+        llm: The LLM to call.
+        wanted: The output tokens to ask room for.
+
+    Returns:
+        The kwargs to add to the ``gen`` call.
+    """
+    if isinstance(llm, BaseLLM):
+        return {OUTPUT_TOKENS_WANTED: wanted}
+    limit = _output_limit(llm, wanted)
+    return {"max_tokens": limit} if limit else {}
 
 
 def _extract_chunk(
@@ -368,10 +394,11 @@ def _extract_chunk(
     """Run one extraction call for a chunk, and a second only for an answer cut off at the output limit.
 
     The second asks for more output (``EXTRACTION_RETRY_MAX_TOKENS``), so it is
-    made only where a higher limit can be sent; the same call again would be
-    cut at the same place. An answer cut off either way is dropped even when
-    it parses: entities come first, so the cut loses the chunk's last
-    relationships, and a chunk written from it would be ``done`` without them.
+    made only where the model that answered can be sent a higher limit, the
+    fallback included; the same call again would be cut at the same place. An
+    answer cut off either way is dropped even when it parses: entities come
+    first, so the cut loses the chunk's last relationships, and a chunk written
+    from it would be ``done`` without them.
 
     Both failure modes name the chunk: an unparseable response used to return
     ``None`` silently, so a graph could come back short with nothing in the
@@ -381,13 +408,13 @@ def _extract_chunk(
         {"role": "system", "content": _SYSTEM_PROMPT},
         {"role": "user", "content": f"<chunk>\n{text}\n</chunk>"},
     ]
-    limit = _output_limit(llm, EXTRACTION_MAX_TOKENS)
+    wanted = EXTRACTION_MAX_TOKENS
     while True:
         try:
             response = llm.gen(
                 model=getattr(llm, "model_id", None),
                 messages=messages,
-                **({"max_tokens": limit} if limit else {}),
+                **_output_request(llm, wanted),
             )
         except Exception as exc:
             logger.warning(
@@ -396,7 +423,9 @@ def _extract_chunk(
             return None
         if not _cut_off(llm):
             break
-        higher = _output_limit(llm, EXTRACTION_RETRY_MAX_TOKENS)
+        responder = _responder(llm)
+        limit = _output_limit(responder, wanted)
+        higher = _output_limit(responder, EXTRACTION_RETRY_MAX_TOKENS)
         if limit is None or higher is None or higher <= limit:
             logger.warning(
                 "Graph extraction answer for chunk %s was cut off at the output limit (%s).", chunk_id, limit
@@ -406,7 +435,7 @@ def _extract_chunk(
             "Graph extraction answer for chunk %s was cut off at %s tokens; asking again with %s.",
             chunk_id, limit, higher,
         )
-        limit = higher
+        wanted = EXTRACTION_RETRY_MAX_TOKENS
     parsed = _parse_extraction(response)
     if parsed is None:
         logger.warning(
@@ -1038,6 +1067,29 @@ def _seed_text(entity: Dict[str, Any]) -> str:
     return text or name
 
 
+def _seed_texts_by_key(entities: List[Dict[str, Any]]) -> Dict[Any, str]:
+    """The text each entity key's vector is embedded from, as ``_embed_names`` passes it to ``apply_chunk``.
+
+    An entity's ``entity_embedding_key`` (name and type) and its name key each
+    take the seed of the first entity that has it, so a later entity of the
+    same key gets that first entity's vector.
+
+    Args:
+        entities: The chunk's built entities.
+
+    Returns:
+        ``{key: seed text}`` for every entity's typed key and name key.
+    """
+    from docsgpt.graphrag.store import entity_embedding_key
+
+    text_by_key: Dict[Any, str] = {}
+    for entity in entities:
+        seed = _seed_text(entity)
+        text_by_key.setdefault(entity_embedding_key(entity["normalized_name"], entity.get("type")), seed)
+        text_by_key.setdefault(entity["normalized_name"], seed)
+    return text_by_key
+
+
 def _embed_names(
     embedding,
     entities: List[Dict[str, Any]],
@@ -1059,13 +1111,7 @@ def _embed_names(
         key's vector, the first entity's of that name or the bare endpoint
         name's, for a relationship endpoint.
     """
-    from docsgpt.graphrag.store import entity_embedding_key
-
-    text_by_key: Dict[Any, str] = {}
-    for entity in entities:
-        seed = _seed_text(entity)
-        text_by_key.setdefault(entity_embedding_key(entity["normalized_name"], entity.get("type")), seed)
-        text_by_key.setdefault(entity["normalized_name"], seed)
+    text_by_key = _seed_texts_by_key(entities)
     for rel in relationships:
         for endpoint in (rel.get("source"), rel.get("target")):
             if endpoint is None:

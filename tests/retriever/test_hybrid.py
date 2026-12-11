@@ -69,6 +69,15 @@ class TestReciprocalRankFusion:
         fused = [doc for doc, _ in fuse_with_scores([d_vec], [d_kw])]
         assert len(fused) == 1
 
+    def test_the_same_text_of_two_documents_without_a_source_stays_two_hits(self):
+        # A chunk added through the API may have no ``source``; its document id still tells two documents apart.
+        d_vec = _make_doc("same", source=None)
+        d_vec.metadata = {"doc_id": "11111111-1111-1111-1111-111111111111"}
+        d_kw = _make_doc("same", source=None)
+        d_kw.metadata = {"doc_id": "22222222-2222-2222-2222-222222222222"}
+        fused = [doc for doc, _ in fuse_with_scores([d_vec], [d_kw])]
+        assert fused == [d_vec, d_kw]
+
     def test_higher_keyword_rank_can_promote(self):
         # Vector top is "v0"; keyword strongly favours "kw" (rank 0 vs v0's rank 1).
         v0 = _make_doc("v0", source="v0")

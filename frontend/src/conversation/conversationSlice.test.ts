@@ -19,6 +19,7 @@ import conversationService from '../api/services/conversationService';
 import devicesService from '../api/services/devicesService';
 import type { Agent } from '../agents/types';
 import preferenceReducer, {
+  renameConversation,
   setSelectedAgent,
 } from '../preferences/preferenceSlice';
 import uploadReducer, { addAttachment } from '../upload/uploadSlice';
@@ -2322,5 +2323,64 @@ describe('approval decisions in a turn with several waiting calls', () => {
     refuse();
     await sending;
     expect(decisionOf(store, 'a')).toEqual({ decision: 'denied' });
+  });
+});
+
+describe('the open chat name', () => {
+  const makeStore = () =>
+    configureStore({
+      reducer: {
+        conversation: reducer,
+        upload: uploadReducer,
+        preference: preferenceReducer,
+      },
+    });
+
+  const serve = (name: string | null) =>
+    vi.spyOn(conversationService, 'getConversation').mockResolvedValue({
+      ok: true,
+      json: async () => ({ queries: [{ prompt: 'hi' }], name }),
+    } as Response);
+
+  const name = (store: ReturnType<typeof makeStore>) =>
+    store.getState().conversation.conversationName;
+
+  // A chat opened from a link or search is not in the sidebar's loaded page.
+  it('keeps the name the load returns', async () => {
+    serve('Quarterly freight review');
+    const store = makeStore();
+
+    await store.dispatch(loadConversation({ id: 'c9', force: true }));
+
+    expect(name(store)).toBe('Quarterly freight review');
+  });
+
+  it('drops the name when the chat closes or another opens', async () => {
+    serve('Quarterly freight review');
+    const store = makeStore();
+    await store.dispatch(loadConversation({ id: 'c9', force: true }));
+
+    store.dispatch(updateConversationId({ query: { conversationId: null } }));
+    expect(name(store)).toBeNull();
+
+    await store.dispatch(loadConversation({ id: 'c9', force: true }));
+    store.dispatch(setConversationId('c10'));
+    expect(name(store)).toBeNull();
+
+    await store.dispatch(loadConversation({ id: 'c9', force: true }));
+    store.dispatch(resetConversation());
+    expect(name(store)).toBeNull();
+  });
+
+  it('follows a rename of the open chat only', async () => {
+    serve('Quarterly freight review');
+    const store = makeStore();
+    await store.dispatch(loadConversation({ id: 'c9', force: true }));
+
+    store.dispatch(renameConversation({ id: 'other', name: 'Elsewhere' }));
+    expect(name(store)).toBe('Quarterly freight review');
+
+    store.dispatch(renameConversation({ id: 'c9', name: 'Q4 freight' }));
+    expect(name(store)).toBe('Q4 freight');
   });
 });

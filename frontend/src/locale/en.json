@@ -1796,6 +1796,8 @@
       "title": "Research"
     },
     "retry": "Retry",
+    "scrollToEnd": "Scroll to end",
+    "scrollToStart": "Scroll to start",
     "selectModel": "Select Model",
     "send": "Send",
     "sources": {
@@ -1811,7 +1813,7 @@
       "reader": {
         "author": "Author",
         "back": "All sources",
-        "changed": "This passage changed after this answer, so the answer may be out of date. Showing the current text.",
+        "changed": "This passage may have changed since this answer, so the answer could be out of date. Showing the current text.",
         "date": "Document date",
         "excerptOnly": "Only the excerpt saved with this answer is available.",
         "file": "File",
@@ -2818,7 +2820,8 @@
       "dropzoneText": "Click to upload, or drag files or a folder here",
       "fields": {
         "initialContent": "Initial content",
-        "initialContentHint": "Markdown. You can add and edit pages after it’s created."
+        "initialContentHint": "Markdown. You can add and edit pages after it’s created.",
+        "initialContentTooLarge": "Too long for the first page: a wiki page holds up to 1 MB of text. Shorten it and add the rest as pages once the wiki is created."
       },
       "file": "Upload from device",
       "filesRejected": "Not added (over 25 MB or not a supported type): {{files}}",
@@ -4931,6 +4934,9 @@
       },
       "label": "Knowledge",
       "loadError": "Could not load your knowledge.",
+      "manualChunksNotAllRemoved": "Not all chunks added by hand could be removed. Those left are still in this source.",
+      "manualChunksSomeRemoved_one": "{{formatted}} chunk added by hand was removed, but not all of them. Those left are still in this source.",
+      "manualChunksSomeRemoved_other": "{{formatted}} chunks added by hand were removed, but not all of them. Those left are still in this source.",
       "menuAlt": "Menu",
       "name": "Source Name",
       "needsAttention": "Needs attention",
@@ -5053,7 +5059,7 @@
             "hybrid": "Hybrid"
           },
           "showLinks": "Link to the original files",
-          "showLinksHint": "Citations and the agent get each file's link in the service it was synced from. Opening a link still needs access to the file there.",
+          "showLinksHint": "Citations and the agent get each document's original link: the web page, the repository file, the issue, or the file in the service it was synced from. Opening a link may still need access there.",
           "similarityThreshold": "Similarity threshold",
           "similarityThresholdHint": "Drops chunks whose similarity score from the retriever is below this (0–1). It filters on the retriever's score, not the relevance model.",
           "similarityThresholdMaybeIgnored": "Here it applies only where the scores are cosine similarity, so it may do nothing. Clear the field to remove it.",
@@ -5146,6 +5152,7 @@
           "anyDate": "Any date",
           "from": "From",
           "name": "Name contains",
+          "noDocumentMatches": "No document matches the filter.",
           "noDocumentNamed": "No document's title, file name or path contains “{{name}}”.",
           "path": "Path starts with",
           "title": "Filter",
@@ -5304,7 +5311,7 @@
           "summaryAgentsPending": "Agents move to the wiki once its pages are indexed.",
           "summaryAgents_one": "{{count}} agent moved",
           "summaryAgents_other": "{{count}} agents moved",
-          "summaryCopy": "The wiki is a new source next to the original.",
+          "summaryCopy": "The wiki is a new source at the top level of Knowledge.",
           "summaryPages_one": "{{count}} page created",
           "summaryPages_other": "{{count}} pages created",
           "summarySkipped_one": "{{count}} file skipped",
@@ -5342,10 +5349,11 @@
           "confirmSubmit": "Restore",
           "confirmTitle": "Restore version {{version}} of \"{{title}}\"?",
           "conflict": "This page changed since you opened it. Reload and try again.",
-          "conflictDeleted": "Another page is at this path now, or this page was restored meanwhile. Reload and try again.",
           "current": "Current",
+          "deletedConflictNotice": "That page wasn't restored: another page is at its path now, or it was restored meanwhile. The list is up to date.",
           "deletedDescription": "Restore a page to bring it back at its old path.",
           "deletedEmpty": "No pages were deleted from this wiki.",
+          "deletedListChangedNotice": "The deleted pages changed since the list was loaded, so it was read again from the start.",
           "deletedMenu": "Deleted pages",
           "deletedTitle": "Deleted pages",
           "empty": "No versions of this page were kept.",

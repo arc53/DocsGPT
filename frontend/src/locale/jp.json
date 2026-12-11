@@ -1762,6 +1762,8 @@
       "title": "リサーチ"
     },
     "retry": "再試行",
+    "scrollToEnd": "末尾までスクロール",
+    "scrollToStart": "先頭までスクロール",
     "selectModel": "モデルを選択",
     "send": "送信",
     "sources": {
@@ -1776,7 +1778,7 @@
       "reader": {
         "author": "作成者",
         "back": "すべてのソース",
-        "changed": "この箇所はこの回答の後に変更されたため、回答が古くなっている可能性があります。現在のテキストを表示しています。",
+        "changed": "この箇所はこの回答の後に変更された可能性があるため、回答が古くなっているかもしれません。現在のテキストを表示しています。",
         "date": "文書の日付",
         "excerptOnly": "この回答で利用できるのは保存された抜粋のみです。",
         "file": "ファイル",
@@ -2764,7 +2766,8 @@
       "dropzoneText": "クリックしてアップロード、またはファイルやフォルダをここにドラッグ",
       "fields": {
         "initialContent": "初期コンテンツ",
-        "initialContentHint": "Markdown。作成後にページを追加・編集できます。"
+        "initialContentHint": "Markdown。作成後にページを追加・編集できます。",
+        "initialContentTooLarge": "最初のページには長すぎます。Wikiのページに入るテキストは1 MBまでです。短くして、Wikiの作成後に残りをページとして追加してください。"
       },
       "file": "デバイスからアップロード",
       "filesRejected": "追加されませんでした（25 MB を超えているか、未対応の形式です）: {{files}}",
@@ -4867,6 +4870,9 @@
       },
       "label": "ナレッジ",
       "loadError": "ナレッジを読み込めませんでした。",
+      "manualChunksNotAllRemoved": "手動で追加したチャンクをすべて削除することはできませんでした。残りはこのソースに残っています。",
+      "manualChunksSomeRemoved_one": "手動で追加したチャンクを {{formatted}} 件削除しましたが、すべてではありません。残りはこのソースに残っています。",
+      "manualChunksSomeRemoved_other": "手動で追加したチャンクを {{formatted}} 件削除しましたが、すべてではありません。残りはこのソースに残っています。",
       "menuAlt": "メニュー",
       "name": "ソース名",
       "needsAttention": "要対応",
@@ -4989,7 +4995,7 @@
             "hybrid": "ハイブリッド"
           },
           "showLinks": "元のファイルにリンクする",
-          "showLinksHint": "引用とエージェントに、同期元サービスでの各ファイルのリンクが渡されます。リンクを開くには、そのサービスでファイルへのアクセス権が必要です。",
+          "showLinksHint": "引用とエージェントに、各ドキュメントの元のリンク（Webページ、リポジトリのファイル、Issue、または同期元サービスでのファイル）が渡されます。リンクを開くには、引き続きそこでのアクセス権が必要な場合があります。",
           "similarityThreshold": "類似度しきい値",
           "similarityThresholdHint": "リトリーバーの類似度スコアがこの値（0〜1）未満のチャンクを除外します。関連度モデルではなく、リトリーバーのスコアで絞り込みます。",
           "similarityThresholdMaybeIgnored": "ここではスコアがコサイン類似度の場合にのみ適用されるため、効果がないことがあります。削除するには欄を空にしてください。",
@@ -5082,6 +5088,7 @@
           "anyDate": "指定なし",
           "from": "開始日",
           "name": "名前に含む",
+          "noDocumentMatches": "フィルターに一致するドキュメントはありません。",
           "noDocumentNamed": "タイトル、ファイル名、パスに「{{name}}」を含むドキュメントはありません。",
           "path": "パスの先頭",
           "title": "フィルター",
@@ -5238,7 +5245,7 @@
           "summaryAgentsPending": "Wikiのページのインデックス作成が終わると、エージェントはWikiに移ります。",
           "summaryAgents_one": "{{count}}件のエージェントを移しました",
           "summaryAgents_other": "{{count}}件のエージェントを移しました",
-          "summaryCopy": "Wikiは元のソースの隣にある新しいソースです。",
+          "summaryCopy": "Wikiはナレッジの最上位にある新しいソースです。",
           "summaryPages_one": "{{count}}ページを作成しました",
           "summaryPages_other": "{{count}}ページを作成しました",
           "summarySkipped_one": "{{count}}件のファイルをスキップしました",
@@ -5276,10 +5283,11 @@
           "confirmSubmit": "復元",
           "confirmTitle": "「{{title}}」のバージョン {{version}} を復元しますか？",
           "conflict": "このページは開いた後に変更されました。再読み込みしてもう一度お試しください。",
-          "conflictDeleted": "このパスには現在別のページがあるか、このページはすでに復元されています。再読み込みしてもう一度お試しください。",
           "current": "現在",
+          "deletedConflictNotice": "このページは復元されませんでした。現在そのパスには別のページがあるか、その間に復元されています。リストは最新の状態です。",
           "deletedDescription": "ページを復元すると、元のパスに戻ります。",
           "deletedEmpty": "このWikiから削除されたページはありません。",
+          "deletedListChangedNotice": "リストの読み込み後に削除済みページが変わったため、最初から読み込み直しました。",
           "deletedMenu": "削除されたページ",
           "deletedTitle": "削除されたページ",
           "empty": "このページのバージョンは保持されていません。",

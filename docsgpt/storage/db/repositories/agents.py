@@ -572,15 +572,3 @@ class AgentsRepository:
             {"id": agent_id, "user_id": user_id},
         )
         return result.rowcount > 0
-
-    def delete_by_legacy_id(self, legacy_mongo_id: str, user_id: str) -> bool:
-        """Delete an agent addressed by the Mongo ObjectId string."""
-        legacy_mongo_id = str(legacy_mongo_id) if legacy_mongo_id is not None else None
-        result = self._conn.execute(
-            text(
-                "DELETE FROM agents "
-                "WHERE legacy_mongo_id = :legacy_id AND user_id = :user_id"
-            ),
-            {"legacy_id": legacy_mongo_id, "user_id": user_id},
-        )
-        return result.rowcount > 0

@@ -268,6 +268,15 @@ class TestTreePathToRow:
         ]
         assert self._path_of(app, pg_conn, sid, chunks) == "Q3 report.md"
 
+    def test_a_nested_file_with_a_relative_path_is_never_a_root_file_of_its_name(self, app, pg_conn):
+        """Only a legacy storage path or an unstamped chunk is matched by its end."""
+        sid = _source(pg_conn)
+        _root, nested = self._rows(pg_conn, sid)
+        chunks = [
+            {"text": "n", "metadata": {"source": "guides/Q3_report.md", "path": "guides/Q3_report.md",
+                                       "doc_id": nested}},
+        ]
+        assert self._path_of(app, pg_conn, sid, chunks) is None
 
     def test_a_nested_file_listed_after_the_file_itself_is_passed_over(self, app, pg_conn):
         sid = _source(pg_conn)

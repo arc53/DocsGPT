@@ -12,13 +12,13 @@ from docsgpt.api import api
 from docsgpt.api.user.base import get_vector_store
 from docsgpt.api.user.resource_access import AccessDenied
 from docsgpt.api.user.sources.access import denied_response, load_source
-from docsgpt.api.user.sources.chunks import _chunk_matches_path, _keyed_by_title
+from docsgpt.api.user.sources.chunks import _named_paths
 from docsgpt.api.user.sources.routes import sources_ns
 from docsgpt.api.user.utils import error_response
 from docsgpt.parser import incremental
 from docsgpt.parser.document_stamp import UPLOAD_TYPES
 from docsgpt.parser.parse_record import describe_warnings
-from docsgpt.parser.upload_documents import upload_original_paths
+from docsgpt.parser.upload_documents import recorded_original_paths, upload_original_paths
 from docsgpt.storage.db.document_identity import is_manual_chunk, is_stale, upload_key
 from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
 from docsgpt.storage.db.session import db_readonly
@@ -110,31 +110,27 @@ def public_document(row: Dict[str, Any]) -> Dict[str, Any]:
 def _match_rank(metadata: Dict[str, Any], path: str) -> Optional[int]:
     """How closely a chunk names the tree file at ``path``: lower is closer, None for not at all.
 
-    0: its ``source`` is the path (an upload's chunk names the stored file, as
-    the tree does). 1: another file field is the path, or a remote chunk's
-    title is. 2: a file field only ends with it (a legacy prefixed path), so
-    ``guides/Q3_report.md`` also ends with a root ``Q3_report.md``.
+    The chunk listing's own match (``chunks._named_paths``). 0: its ``source``
+    is the path (an upload's chunk names the stored file, as the tree does).
+    1: another field is the path, or a remote chunk's title is. 2: a field
+    only ends with it (a legacy storage path, or a chunk stamped with no
+    relative path), so ``inputs/u/guides/Q3_report.md`` also ends with a root
+    ``Q3_report.md``.
     """
-    if not _chunk_matches_path(metadata, path):
-        return None
-    if metadata.get("source") == path:
-        return 0
-    if any(metadata.get(name) == path for name in ("path", "file_path")):
-        return 1
-    if _keyed_by_title(metadata) and metadata.get("title") == path:
-        return 1
-    return 2
+    return _named_paths(metadata).get(path)
 
 
 def _upload_row(repo: SourceDocumentsRepository, source: Dict[str, Any], path: str) -> Optional[Dict[str, Any]]:
     """The row of an upload's tree file stored under another name than the one it was uploaded under.
 
     The tree names the stored file, the row the file as sent: the sent path is
-    recovered as the ingest recovers it (``upload_original_paths`` over the
-    tree's files, the source's ``sync_manifest`` and ``file_name_map``) and the
-    row is read by its key. That path is a guess for a file whose sent name
-    another file took since (the ingest keeps the earlier key), so a row whose
-    content hash is not the tree file's is not taken.
+    the one the ingest recorded on the file's entry, else (an entry saved
+    before that record) recovered as the ingest recovers it
+    (``upload_original_paths`` over the tree's files, the source's
+    ``sync_manifest`` and ``file_name_map``), and the row is read by its key.
+    A recovered path is a guess for a file whose sent name another file took
+    since (the ingest keeps the earlier key), so a row whose content hash is
+    not the tree file's is not taken.
 
     Args:
         repo: The catalog.
@@ -151,7 +147,9 @@ def _upload_row(repo: SourceDocumentsRepository, source: Dict[str, Any], path: s
     entry = files.get(path)
     if entry is None:
         return None
-    original = upload_original_paths(files, source.get("sync_manifest"), source.get("file_name_map")).get(path)
+    original = upload_original_paths(
+        files, source.get("sync_manifest"), source.get("file_name_map"), previous=recorded_original_paths(files),
+    ).get(path)
     try:
         row = repo.get_by_key(str(source["id"]), upload_key(original or path))
     except ValueError:

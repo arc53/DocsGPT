@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import pytest
 from flask import Flask
+from sqlalchemy import text as sa_text
 
 
 @pytest.fixture
@@ -1115,6 +1116,8 @@ def _call(app, pg_conn, user, path, method="GET", body=None):
             response = WikiRevisions().get(sid)
         elif parts[-1] == "pages":
             response = WikiPages().get(sid)
+        elif method == "PUT":
+            response = WikiPage().put(sid)
         else:
             response = WikiPage().get(sid)
     return response, reembed
@@ -1400,6 +1403,60 @@ class TestWikiRevisionNamesToReaders:
         assert [(p["actor"], p["actor_name"]) for p in response.json["pages"]] == [("sam", "sam@example.com")]
 
 
+class TestWikiPageIdsToReaders:
+    """A page's ``created_by`` / ``updated_by`` go to the wiki's owning side; anyone else gets only their own id."""
+
+    @staticmethod
+    def _ids(page):
+        return page["created_by"], page["updated_by"]
+
+    def test_the_owner_sees_both_ids(self, app, pg_conn):
+        sid = _personal_wiki_with_two_teams(pg_conn)
+        response, _ = _call(app, pg_conn, "olly", f"/api/sources/{sid}/wiki/page?path=/a.md")
+        assert self._ids(response.json["page"]) == ("olly", "xena")
+        response, _ = _call(app, pg_conn, "olly", f"/api/sources/{sid}/wiki/pages")
+        assert [self._ids(p) for p in response.json["pages"]] == [("olly", "xena")]
+
+    def test_a_personal_sharee_gets_no_one_elses_id(self, app, pg_conn):
+        sid = _personal_wiki_with_two_teams(pg_conn)
+        response, _ = _call(app, pg_conn, "sam", f"/api/sources/{sid}/wiki/page?path=/a.md")
+        assert response.status_code == 200
+        assert self._ids(response.json["page"]) == (None, None)
+        response, _ = _call(app, pg_conn, "sam", f"/api/sources/{sid}/wiki/pages")
+        assert [self._ids(p) for p in response.json["pages"]] == [(None, None)]
+
+    def test_a_personal_sharee_gets_their_own_id(self, app, pg_conn):
+        sid = _personal_wiki_with_two_teams(pg_conn)
+        response, _ = _call(app, pg_conn, "xena", f"/api/sources/{sid}/wiki/page?path=/a.md")
+        assert self._ids(response.json["page"]) == (None, "xena")
+
+    def test_an_editor_sharees_write_and_restore_answer_only_their_own_id(self, app, pg_conn):
+        sid = _personal_wiki_with_two_teams(pg_conn)
+        response, _ = _call(
+            app, pg_conn, "xena", f"/api/sources/{sid}/wiki/page", method="PUT",
+            body={"path": "/a.md", "content": "four"},
+        )
+        assert response.status_code == 200, response.json
+        assert self._ids(response.json["page"]) == (None, "xena")
+
+        response, _ = _call(app, pg_conn, "xena", f"/api/sources/{sid}/wiki/revisions?path=/a.md")
+        first = response.json["revisions"][-1]["id"]
+        response, _ = _call(
+            app, pg_conn, "xena", f"/api/sources/{sid}/wiki/revisions/{first}/restore", method="POST",
+        )
+        assert response.status_code == 200, response.json
+        assert self._ids(response.json["page"]) == (None, "xena")
+
+    def test_the_owning_team_sees_every_id_and_a_receiving_team_only_its_own(self, app, pg_conn):
+        sid, _ = _team_wiki_shared_with_dev(pg_conn)
+        response, _ = _call(app, pg_conn, "vera", f"/api/sources/{sid}/wiki/page?path=/a.md")
+        assert self._ids(response.json["page"]) == ("adam", "rita")
+        response, _ = _call(app, pg_conn, "dora", f"/api/sources/{sid}/wiki/page?path=/a.md")
+        assert self._ids(response.json["page"]) == (None, None)
+        response, _ = _call(app, pg_conn, "rita", f"/api/sources/{sid}/wiki/page?path=/a.md")
+        assert self._ids(response.json["page"]) == (None, "rita")
+
+
 def _wiki_with_a_deleted_page(pg_conn):
     """A wiki with /gone.md (two versions, then deleted), /x.md (deleted, then a new page there) and /live.md (renamed
     from /old.md), read by a viewer and an editor: ``(source_id, gone_page_id)``."""
@@ -1497,16 +1554,20 @@ class TestWikiDeletedPages:
         pages.delete_by_path(sid, "/b.md", edit=edit)
         pages.delete_by_path(sid, "/c.md", edit=edit)
         pages.delete_by_path(sid, "/a.md", edit=edit)
+        # One transaction stamps every revision with the same time: make /b.md's deletion the older one.
+        assert pg_conn.execute(sa_text(
+            "UPDATE wiki_page_revisions SET created_at = created_at - interval '1 hour' "
+            "WHERE source_id = CAST(:sid AS uuid) AND path = '/b.md' AND action = 'delete'"
+        ), {"sid": str(sid)}).rowcount == 1
         response, _ = _call(app, pg_conn, owner, f"/api/sources/{sid}/wiki/revisions?path=/a.md")
         pages.restore(sid, response.json["revisions"][0]["id"], edit)
 
         response, _ = _call(app, pg_conn, owner, f"/api/sources/{sid}/wiki/deleted")
         assert response.status_code == 200
         deleted = response.json["pages"]
-        assert {(p["path"], p["title"], p["action"]) for p in deleted} == {
-            ("/b.md", "B", "delete"), ("/c.md", "C", "delete"),
-        }
-        assert deleted[0]["created_at"] >= deleted[1]["created_at"]
+        assert [(p["path"], p["title"], p["action"]) for p in deleted] == [
+            ("/c.md", "C", "delete"), ("/b.md", "B", "delete"),
+        ]
         assert deleted[0]["actor_name"] == "owner@example.com"
         assert "content" not in deleted[0]
 
@@ -1521,17 +1582,13 @@ class TestWikiDeletedPages:
             pages.upsert(sid, f"/p{n}.md", str(n), edit=edit)
             pages.delete_by_path(sid, f"/p{n}.md", edit=edit)
 
-        seen = []
-        offset = 0
-        while True:
+        seen, has_more = [], []
+        for offset in (0, 2, 4):
             response, _ = _call(app, pg_conn, owner, f"/api/sources/{sid}/wiki/deleted?limit=2&offset={offset}")
             assert response.status_code == 200
-            batch = response.json["pages"]
-            assert len(batch) <= 2
-            seen += [p["path"] for p in batch]
-            if not response.json["has_more"]:
-                break
-            offset += len(batch)
+            seen += [p["path"] for p in response.json["pages"]]
+            has_more.append(response.json["has_more"])
+        assert has_more == [True, True, False]
         assert sorted(seen) == [f"/p{n}.md" for n in range(5)]
         assert len(seen) == 5
 

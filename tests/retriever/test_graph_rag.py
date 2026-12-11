@@ -432,6 +432,7 @@ class TestGraphRAGHappyPath:
 
 
 @pytest.mark.unit
+@pytest.mark.usefixtures("_patch_llm_creator")
 class TestDocumentFilterBeforeTheCandidateCut:
     """Six chunks asked for; only graph ranks 1 and 13-17 are in the filtered document."""
 

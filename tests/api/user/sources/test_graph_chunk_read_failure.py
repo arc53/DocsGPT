@@ -41,14 +41,17 @@ def _graphrag_source(pg_conn, user):
     return str(src["id"])
 
 
-def _store(*, fails=False, rows=()):
-    """A real ``GraphStore`` on a fake connection whose chunk read fails or returns ``rows``."""
+def _store(*, fails=False, rows=(), facts_fail=False):
+    """A real ``GraphStore`` on a fake connection whose chunk read fails or returns ``rows``; with ``facts_fail``
+    the chunk read works and the next read (the chunk's facts) fails."""
     from docsgpt.graphrag.store import GraphStore
 
     store = GraphStore.__new__(GraphStore)
     cursor = MagicMock()
     if fails:
         cursor.execute.side_effect = RuntimeError("connection reset")
+    elif facts_fail:
+        cursor.execute.side_effect = [None, RuntimeError("connection reset")]
     cursor.fetchall.return_value = list(rows)
     conn = MagicMock()
     conn.cursor.return_value = cursor
@@ -72,6 +75,19 @@ class TestReadChunksFailure:
 
 
 @pytest.mark.unit
+class TestRelationsForChunksFailure:
+    def test_a_failed_read_still_reads_as_no_facts_by_default(self):
+        assert _store(fails=True).relations_for_chunks("sid", ["7"]) == {}
+
+    def test_a_strict_read_raises_when_the_read_fails(self):
+        with pytest.raises(RuntimeError, match="connection reset"):
+            _store(fails=True).relations_for_chunks("sid", ["7"], strict=True)
+
+    def test_a_strict_read_of_a_chunk_with_no_facts_is_empty(self):
+        assert _store().relations_for_chunks("sid", ["7"], strict=True) == {}
+
+
+@pytest.mark.unit
 class TestGraphChunkRouteReadFailure:
     def _get(self, app, pg_conn, user, store, chunk_id="7"):
         from docsgpt.api.user.sources.routes import SourceGraphChunk
@@ -86,6 +102,13 @@ class TestGraphChunkRouteReadFailure:
 
     def test_a_store_read_that_fails_is_400_not_404(self, app, pg_conn):
         response = self._get(app, pg_conn, "u-graph-chunk-read-fails", _store(fails=True))
+
+        assert response.status_code == 400
+        assert response.json == {"success": False}
+
+    def test_a_facts_read_that_fails_is_400_not_a_chunk_without_facts(self, app, pg_conn):
+        store = _store(facts_fail=True, rows=[("7", "chunk text", {"source": "a.md"})])
+        response = self._get(app, pg_conn, "u-graph-chunk-facts-fail", store)
 
         assert response.status_code == 400
         assert response.json == {"success": False}

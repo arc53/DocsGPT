@@ -167,6 +167,94 @@ class TestGraphSearchNumbering:
         assert registry[1]["title"] == "quill.md"
 
 
+#: A crawled page's chunk as stored: its ``source`` is its address.
+PAGE = {
+    "source": "https://docs.example.com/install", "url": "https://docs.example.com/install", "path": "install.md",
+    "title": "Install", "doc_id": "1b4e28ba-2fa1-51d2-883f-0016d3cca427",
+}
+PAGE_TEXT = "Install with pip."
+
+
+def _links(show_links):
+    """Patch the source ``src-1``'s link switch."""
+    from contextlib import ExitStack
+
+    stack = ExitStack()
+    stack.enter_context(patch(
+        "docsgpt.connectors.attribution.connector_labels", return_value={"src-1": {"show_links": show_links}},
+    ))
+    stack.enter_context(patch("docsgpt.connectors.attribution.source_names", return_value={}))
+    return stack
+
+
+def _retrieved(show_links, metadata=PAGE, text=PAGE_TEXT):
+    """The page as a retriever hands it on: its labels and its source's attribution."""
+    from docsgpt.connectors.attribution import ConnectorLabelCache
+    from docsgpt.retriever.labels import labels_from_metadata
+
+    with _links(show_links):
+        attribution = ConnectorLabelCache().for_source("src-1", metadata)
+    return {"text": text, **labels_from_metadata(metadata, text, "src-1"), **attribution}
+
+
+@pytest.mark.unit
+class TestNumberingWithLinksHidden:
+    """With "Link to the original files" off a page's ``source`` is its path, and its number stays its own."""
+
+    def test_a_page_found_again_keeps_its_number(self):
+        registry = [_doc(1), _retrieved(False)]
+        assert registry[1]["source"] == "install.md"
+        out = _internal_tool([_retrieved(False), _doc(3)], registry).execute_action("search", query="q")
+        assert '[2] "Install"' in out
+        assert '[3] "doc3.pdf"' in out
+        assert len(registry) == 3
+        assert "://" not in out
+
+    def test_the_graph_tool_gives_the_same_page_the_same_number(self, monkeypatch):
+        monkeypatch.setattr(settings, "GRAPHRAG_ENABLED", True)
+        monkeypatch.setattr(settings, "VECTOR_STORE", "pgvector")
+        registry = [_doc(1), _retrieved(False)]
+        tool = GraphSearchTool({"source": {"active_docs": ["src-1"]}, "citation_registry": registry})
+        store = MagicMock()
+        store.entity_pages.return_value = [{"metadata": dict(PAGE), "text": PAGE_TEXT}]
+        tool._store = store
+        with _links(False):
+            out = tool.execute_action("read_entity_pages", entity="pip")
+        assert "--- [2] Install ---" in out
+        assert len(registry) == 2
+        assert tool.retrieved_docs[0]["source"] == "install.md"
+
+    def test_a_resumed_turn_continues_the_numbering(self):
+        from docsgpt.connectors.attribution import client_sources
+
+        before = [_doc(1), _retrieved(False)]
+        # The pause stores the sources as the client got them, their text cut to 1000 characters.
+        stored = client_sources(before)
+        assert stored[1]["source"] == "install.md"
+        resumed = [dict(doc, text=doc["text"][:1000]) for doc in stored]
+        out = _internal_tool([_retrieved(False), _doc(3)], resumed).execute_action("search", query="q")
+        assert '[2] "Install"' in out
+        assert '[3] "doc3.pdf"' in out
+        assert [doc["source"] for doc in resumed] == ["doc1.pdf", "install.md", "doc3.pdf"]
+
+    @pytest.mark.parametrize("paused_with, resumed_with", [(True, False), (False, True)])
+    def test_a_switch_turned_during_a_pause_keeps_the_number(self, paused_with, resumed_with):
+        # One document: its ``source`` was its address when the turn paused and is its path now, or the reverse.
+        from docsgpt.connectors.attribution import client_sources
+
+        resumed = client_sources([_doc(1), _retrieved(paused_with)])
+        out = _internal_tool([_retrieved(resumed_with)], resumed).execute_action("search", query="q")
+        assert '[2] "Install"' in out
+        assert len(resumed) == 2
+
+    def test_a_legacy_page_keeps_its_number(self):
+        # Crawled before pages had a path or a document id: its title stands in for its address.
+        legacy = {"source": "https://docs.example.com/install", "title": "Install"}
+        registry = [_retrieved(False, legacy)]
+        assert registry[0]["source"] == "Install"
+        assert register_citation(registry, _retrieved(False, legacy)) == 1
+
+
 def _search_tool_data(tool_id, name):
     return {"name": name, "id": tool_id, "actions": [], "config": {"source": {}}}
 

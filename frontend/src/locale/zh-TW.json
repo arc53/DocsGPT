@@ -1762,6 +1762,8 @@
       "title": "研究"
     },
     "retry": "重試",
+    "scrollToEnd": "捲動到結尾",
+    "scrollToStart": "捲動到開頭",
     "selectModel": "選擇模型",
     "send": "傳送",
     "sources": {
@@ -1776,7 +1778,7 @@
       "reader": {
         "author": "作者",
         "back": "所有來源",
-        "changed": "這段內容在此回答之後已變更，回答可能已過時。以下顯示的是目前的文字。",
+        "changed": "這段內容可能在此回答之後已變更，回答可能已過時。以下顯示的是目前的文字。",
         "date": "文件日期",
         "excerptOnly": "此回答僅保留了摘錄。",
         "file": "檔案",
@@ -2764,7 +2766,8 @@
       "dropzoneText": "點擊上傳，或將檔案或資料夾拖曳到此處",
       "fields": {
         "initialContent": "初始內容",
-        "initialContentHint": "Markdown。建立後可以新增和編輯頁面。"
+        "initialContentHint": "Markdown。建立後可以新增和編輯頁面。",
+        "initialContentTooLarge": "首頁內容過長：一個 Wiki 頁面最多可容納 1 MB 文字。請縮短內容，並在 Wiki 建立後將其餘部分新增為頁面。"
       },
       "file": "從檔案",
       "filesRejected": "未新增（超過 25 MB 或不支援的類型）：{{files}}",
@@ -4867,6 +4870,9 @@
       },
       "label": "知識庫",
       "loadError": "無法載入你的知識庫。",
+      "manualChunksNotAllRemoved": "手動新增的區塊未能全部刪除。剩下的仍在此來源中。",
+      "manualChunksSomeRemoved_one": "已刪除手動新增的 {{formatted}} 個區塊，但未能全部刪除。剩下的仍在此來源中。",
+      "manualChunksSomeRemoved_other": "已刪除手動新增的 {{formatted}} 個區塊，但未能全部刪除。剩下的仍在此來源中。",
       "menuAlt": "選單",
       "name": "來源名稱",
       "needsAttention": "需要處理",
@@ -4989,7 +4995,7 @@
             "hybrid": "混合"
           },
           "showLinks": "連結到原始檔案",
-          "showLinksHint": "引用和代理會取得每個檔案在其同步來源服務中的連結。開啟連結仍需在該服務中擁有檔案的存取權限。",
+          "showLinksHint": "引用和代理會取得每份文件的原始連結：網頁、程式碼存放庫中的檔案、議題，或其同步來源服務中的檔案。開啟連結可能仍需在該處擁有存取權限。",
           "similarityThreshold": "相似度門檻",
           "similarityThresholdHint": "捨棄檢索器相似度分數低於此值（0–1）的區塊。依檢索器的分數篩選，而非相關度模型。",
           "similarityThresholdMaybeIgnored": "此處僅在分數為餘弦相似度時生效，因此可能沒有作用。清空此欄位即可移除。",
@@ -5082,6 +5088,7 @@
           "anyDate": "任意日期",
           "from": "起始日期",
           "name": "名稱包含",
+          "noDocumentMatches": "沒有文件符合篩選條件。",
           "noDocumentNamed": "沒有文件的標題、檔案名稱或路徑包含「{{name}}」。",
           "path": "路徑開頭為",
           "title": "篩選",
@@ -5238,7 +5245,7 @@
           "summaryAgentsPending": "Wiki 的頁面完成索引後，代理將移到 Wiki。",
           "summaryAgents_one": "已移動 {{count}} 個代理",
           "summaryAgents_other": "已移動 {{count}} 個代理",
-          "summaryCopy": "此 Wiki 是原來源旁的新來源。",
+          "summaryCopy": "此 Wiki 是知識庫最上層的新來源。",
           "summaryPages_one": "已建立 {{count}} 個頁面",
           "summaryPages_other": "已建立 {{count}} 個頁面",
           "summarySkipped_one": "已略過 {{count}} 個檔案",
@@ -5276,10 +5283,11 @@
           "confirmSubmit": "還原",
           "confirmTitle": "還原「{{title}}」的版本 {{version}}？",
           "conflict": "此頁面在您開啟後已變更。請重新載入後再試。",
-          "conflictDeleted": "此路徑現在已有另一個頁面，或此頁面已被還原。請重新載入後再試。",
           "current": "目前",
+          "deletedConflictNotice": "此頁面未還原：其路徑上現在有另一個頁面，或它已在此期間被還原。清單已是最新。",
           "deletedDescription": "還原頁面後，它會回到原本的路徑。",
           "deletedEmpty": "此 Wiki 沒有刪除過頁面。",
+          "deletedListChangedNotice": "清單載入後已刪除的頁面有所變動，因此已從頭重新讀取清單。",
           "deletedMenu": "已刪除的頁面",
           "deletedTitle": "已刪除的頁面",
           "empty": "此頁面沒有保留任何版本。",
