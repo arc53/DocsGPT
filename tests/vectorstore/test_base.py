@@ -5,6 +5,7 @@ import pytest
 from docsgpt.vectorstore.base import (
     BaseVectorStore,
     EmbeddingsSingleton,
+    ParentClearError,
     RemoteEmbeddings,
     _key_fingerprint,
     get_embeddings,
@@ -914,6 +915,84 @@ class _ChunkListStore(ConcreteVectorStore):
         return self._chunks
 
 
+class _ParentClearFallbackStore(_ChunkListStore):
+    def __init__(self, chunks):
+        super().__init__(chunks)
+        self._next_id = len(chunks) - 1
+
+    def add_chunk(self, text, metadata=None, *args, **kwargs):
+        self._next_id += 1
+        chunk_id = f"new-{self._next_id}"
+        self._chunks.append({"doc_id": chunk_id, "text": text, "metadata": metadata or {}})
+        return chunk_id
+
+    def delete_chunk(self, chunk_id, *args, **kwargs):
+        before = len(self._chunks)
+        self._chunks[:] = [chunk for chunk in self._chunks if chunk["doc_id"] != chunk_id]
+        return len(self._chunks) < before
+
+
+@pytest.mark.unit
+def test_base_clear_parent_text_fallback_preserves_id_remapping_information():
+    store = _ParentClearFallbackStore([
+        {"doc_id": "old", "text": "child", "metadata": {"parent_text": "parent"}}
+    ])
+
+    changed_ids = store.clear_parent_text(["old"])
+
+    assert changed_ids == [("old", "new-1")]
+    assert store.get_chunks() == [{"doc_id": "new-1", "text": "child", "metadata": {}}]
+
+
+@pytest.mark.unit
+def test_base_clear_parent_text_snapshots_a_live_list_before_readding_siblings():
+    parent = "parent window"
+    store = _ParentClearFallbackStore([
+        {"doc_id": f"old-{i}", "text": f"child-{i}", "metadata": {"parent_text": parent}}
+        for i in range(4)
+    ])
+
+    remaps = store.clear_parent_text([f"old-{i}" for i in range(4)])
+
+    assert len(remaps) == 4
+    assert len({new_id for _, new_id in remaps}) == 4
+    assert len(store.get_chunks()) == 4
+    assert all("parent_text" not in chunk["metadata"] for chunk in store.get_chunks())
+
+
+@pytest.mark.unit
+def test_base_clear_parent_text_preserves_completed_remaps_on_later_failure():
+    class FailsSecondUpdate(_ParentClearFallbackStore):
+        def __init__(self, chunks):
+            super().__init__(chunks)
+            self._updates = 0
+
+        def update_chunk(self, chunk_id, text, metadata):
+            self._updates += 1
+            if self._updates == 2:
+                raise RuntimeError("second update failed")
+            return super().update_chunk(chunk_id, text, metadata)
+
+    store = FailsSecondUpdate([
+        {"doc_id": f"old-{i}", "text": f"child-{i}", "metadata": {"parent_text": "p"}}
+        for i in range(3)
+    ])
+
+    with pytest.raises(ParentClearError) as exc:
+        store.clear_parent_text(["old-0", "old-1", "old-2"])
+
+    assert exc.value.remapped_ids == [("old-0", "new-3")]
+    assert isinstance(exc.value.__cause__, RuntimeError)
+
+
+@pytest.mark.unit
+def test_base_clear_parent_text_fails_closed_when_scan_silently_omits_requested_ids():
+    store = _ParentClearFallbackStore([])
+
+    with pytest.raises(ParentClearError, match="disappeared"):
+        store.clear_parent_text(["expected-sibling"])
+
+
 @pytest.mark.unit
 class TestBaseGetChunkByKey:
     """The default lookup hashes the source's chunks until one matches."""
@@ -993,6 +1072,14 @@ class TestBaseChunksBySourcePath:
         assert store.chunk_ids_by_source_paths(["https://x.io/a", "https://x.io/b"]) == ["1", "2", "3"]
         assert store.chunk_ids_by_source_paths([]) == []
 
+    def test_chunks_added_by_hand_can_be_left_out(self):
+        store = _ChunkListStore([
+            {"doc_id": "1", "text": "a", "metadata": {"source": "https://x.io/a"}},
+            {"doc_id": "2", "text": "m", "metadata": {"source": "https://x.io/a", "chunk_origin": "manual"}},
+        ])
+        assert store.chunk_ids_by_source_paths(["https://x.io/a"]) == ["1", "2"]
+        assert store.chunk_ids_by_source_paths(["https://x.io/a"], manual=False) == ["1"]
+
     def test_delete_chunks_deletes_each_id_and_counts_the_deleted(self):
         store = self._store()
         store.delete_chunk = Mock(side_effect=lambda chunk_id: chunk_id != "3")
@@ -1037,6 +1124,14 @@ class TestBaseChunksBySourcePath:
         assert store.chunk_ids_by_file_paths(["a.md"]) == ["1"]
         assert store.chunk_ids_by_file_paths([]) == []
 
+    def test_a_legacy_pages_chunks_added_by_hand_can_be_left_out(self):
+        store = _ChunkListStore([
+            {"doc_id": "1", "text": "a", "metadata": {"file_path": "a.md"}},
+            {"doc_id": "2", "text": "m", "metadata": {"file_path": "a.md", "chunk_origin": "manual"}},
+        ])
+        assert store.chunk_ids_by_file_paths(["a.md"]) == ["1", "2"]
+        assert store.chunk_ids_by_file_paths(["a.md"], manual=False) == ["1"]
+
     def test_an_older_chunk_without_a_path_is_found_by_its_key_or_title(self):
         # An ingest before file_path named the tree entry by key, else title.
         store = _ChunkListStore([
@@ -1071,25 +1166,82 @@ class TestBaseChunksBySourcePath:
 
 
 @pytest.mark.unit
-class TestSupportsChunkEdits:
-    def test_stores_with_the_chunk_methods_support_them(self):
-        from docsgpt.vectorstore.faiss import FaissStore
-        from docsgpt.vectorstore.pgvector import PGVectorStore
+class TestBaseDerivesTheRestOfTheContract:
+    """A store implements search_with_scores, _scan_chunks and delete_chunks; the base derives the rest."""
 
-        assert FaissStore.supports_chunk_edits()
-        assert PGVectorStore.supports_chunk_edits()
+    class _Minimal(BaseVectorStore):
+        def __init__(self, chunks=None, fail=False):
+            super().__init__()
+            self.chunks = list(chunks or [])
+            self.fail = fail
+            self.deleted = []
 
-    def test_elasticsearch_does_not(self):
-        # Its add_chunk, get_chunks and delete_chunk are the base no-ops.
-        from docsgpt.vectorstore.elasticsearch import ElasticsearchStore
+        def search_with_scores(self, question, k=2, *args, **kwargs):
+            return [(f"doc-{i}", 1.0 - i / 10) for i in range(k)]
 
-        assert not ElasticsearchStore.supports_chunk_edits()
-        assert not ConcreteVectorStore.supports_chunk_edits()
+        def add_texts(self, texts, metadatas=None, *args, **kwargs):
+            return []
 
-    def test_the_creator_answers_by_store_name(self):
-        from docsgpt.vectorstore.vector_creator import VectorCreator
+        def _scan_chunks(self):
+            if self.fail:
+                raise RuntimeError("store down")
+            return self.chunks
 
-        assert VectorCreator.supports_chunk_edits("faiss")
-        assert VectorCreator.supports_chunk_edits("PGVector")
-        assert not VectorCreator.supports_chunk_edits("elasticsearch")
-        assert not VectorCreator.supports_chunk_edits("nope")
+        def delete_chunks(self, chunk_ids):
+            ids = [str(c) for c in chunk_ids]
+            self.deleted.extend(ids)
+            return sum(1 for c in self.chunks if c["doc_id"] in ids)
+
+    def test_search_returns_the_documents_of_search_with_scores(self):
+        assert self._Minimal().search("q", 2) == ["doc-0", "doc-1"]
+
+    def test_a_store_with_neither_search_raises(self):
+        class _NoSearch(BaseVectorStore):
+            def add_texts(self, texts, metadatas=None, *args, **kwargs):
+                return []
+
+        with pytest.raises(NotImplementedError):
+            _NoSearch().search("q")
+
+    def test_get_chunks_lists_through_scan_and_reads_a_failure_as_none_found(self):
+        chunks = [{"doc_id": "a", "text": "t", "metadata": {}}]
+        assert self._Minimal(chunks).get_chunks() == chunks
+        assert self._Minimal(fail=True).get_chunks() == []
+        with pytest.raises(RuntimeError):
+            self._Minimal(fail=True)._scan_chunks()
+
+    def test_a_store_that_lists_nothing_still_reports_none(self):
+        assert ConcreteVectorStore().get_chunks() is None
+        with pytest.raises(NotImplementedError):
+            ConcreteVectorStore()._scan_chunks()
+
+    def test_delete_chunk_goes_through_delete_chunks(self):
+        store = self._Minimal([{"doc_id": "a", "text": "t", "metadata": {}}])
+        assert store.delete_chunk("a") is True
+        assert store.delete_chunk("missing") is False
+        assert store.deleted == ["a", "missing"]
+        assert ConcreteVectorStore().delete_chunk("a") is None
+
+
+@pytest.mark.unit
+class TestUpdateChunksMetadataFallback:
+    def test_a_store_without_its_own_rewrite_goes_through_update_chunk(self):
+        from unittest.mock import MagicMock
+
+        from docsgpt.vectorstore.base import BaseVectorStore
+
+        class Store(BaseVectorStore):
+            def search(self, *args, **kwargs):
+                return []
+
+            def add_texts(self, *args, **kwargs):
+                return []
+
+            def get_chunks(self, *args, **kwargs):
+                return [{"doc_id": "1", "text": "one", "metadata": {}}]
+
+        store = Store()
+        store.update_chunk = MagicMock(return_value="1")
+        assert store.update_chunks_metadata({}) == 0
+        assert store.update_chunks_metadata({"1": {"source": "b"}, "missing": {}}) == 1
+        store.update_chunk.assert_called_once_with("1", "one", {"source": "b"})

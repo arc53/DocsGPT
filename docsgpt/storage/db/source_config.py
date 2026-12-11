@@ -12,9 +12,10 @@ reproduces today's chunking byte-for-byte.
 
 from __future__ import annotations
 
-from typing import Literal, Optional
+import re
+from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, field_validator, model_serializer, model_validator
 
 from docsgpt.parser.limits import MAX_CHUNK_TOKENS
 
@@ -30,17 +31,36 @@ RELEVANCE_OR_PRESCREEN = (
 )
 
 
+#: Why a retrieval config naming a retriever nobody registered is refused; routes show it as it is.
+_UNKNOWN_RETRIEVER = re.compile(r"Unknown retriever '[^'\n]*'\.")
+
+
 def validation_message(error: Exception, default: str) -> str:
     """The message a route returns for a config that failed validation.
 
-    Validation internals stay hidden behind ``default``, except the one rule a
-    user has to act on: relevance and LLM screening are mutually exclusive.
+    Validation internals stay hidden behind ``default``, except the rules a
+    user has to act on: relevance and LLM screening are mutually exclusive,
+    and the retriever must be one this server has.
 
     Args:
         error: The ``ValidationError`` (or ``ValueError``) validation raised.
         default: The route's static message for every other failure.
     """
-    return RELEVANCE_OR_PRESCREEN if RELEVANCE_OR_PRESCREEN in str(error) else default
+    text = str(error)
+    if RELEVANCE_OR_PRESCREEN in text:
+        return RELEVANCE_OR_PRESCREEN
+    unknown = _UNKNOWN_RETRIEVER.search(text)
+    return unknown.group(0) if unknown else default
+
+
+def _known_retrievers() -> Any:
+    """The retriever keys this server has (``RetrieverCreator.retrievers``).
+
+    Imported on use: the retrievers import this module.
+    """
+    from docsgpt.retriever.retriever_creator import RetrieverCreator
+
+    return RetrieverCreator.retrievers
 
 
 def _probability(value: Optional[float]) -> Optional[float]:
@@ -136,27 +156,31 @@ class GraphConfig(BaseModel):
     ``extraction_model`` None uses ``GRAPHRAG_EXTRACTION_MODEL``, else the
     source owner's task model (``get_task_model_id``); ``max_chunks`` None
     falls back to the ``GRAPHRAG_MAX_CHUNKS_FOR_EXTRACTION`` setting.
-    ``gleanings`` is off by default (cost control).
     """
 
     model_config = ConfigDict(extra="forbid")
 
     extraction_model: Optional[str] = None  # None → GRAPHRAG_EXTRACTION_MODEL, else the owner's task model
     max_chunks: Optional[int] = None  # None → GRAPHRAG_MAX_CHUNKS_FOR_EXTRACTION
-    gleanings: int = 0  # extra extraction passes per chunk
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_gleanings(cls, data):
+        """Accept and drop ``gleanings``, which was in the schema and never used.
+
+        The config forbids keys it does not know, so a stored config or an
+        older client still carrying it would otherwise fail validation (and
+        ``SourceConfig.parse`` fall back to all defaults).
+        """
+        if isinstance(data, dict) and "gleanings" in data:
+            data = {key: value for key, value in data.items() if key != "gleanings"}
+        return data
 
     @field_validator("max_chunks")
     @classmethod
     def _positive_max_chunks(cls, value: Optional[int]) -> Optional[int]:
         if value is not None and value < 1:
             raise ValueError("must be >= 1")
-        return value
-
-    @field_validator("gleanings")
-    @classmethod
-    def _non_negative_gleanings(cls, value: int) -> int:
-        if value < 0:
-            raise ValueError("must be >= 0")
         return value
 
 
@@ -166,8 +190,8 @@ class ChunkingConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     strategy: str = "classic_chunk"  # ChunkerCreator key
-    max_tokens: int = 1250  # matches docsgpt/worker.py MAX_TOKENS
-    min_tokens: int = 150  # matches docsgpt/worker.py MIN_TOKENS
+    max_tokens: int = 1250
+    min_tokens: int = 150
     chunk_overlap: int = 0  # Token overlap across adjacent chunks
     duplicate_headers: bool = False
 
@@ -200,6 +224,29 @@ class ChunkingConfig(BaseModel):
         return value
 
 
+class ParsingConfig(BaseModel):
+    """How a source's files are read (ingest-time).
+
+    Attributes:
+        ocr: ``auto`` reads scanned pages and images with OCR when the
+            deployment has it on (``OCR_ENABLED``). ``off`` never does: files
+            are read from their text layer alone, and an image, a scan, or a
+            scanned page of a mixed document is left out and counted
+            (``ocr_off``). Turning it back to ``auto`` reads only those files
+            again, on the source's next sync or reingest; turning it ``off``
+            parses nothing again and keeps the text already extracted.
+    """
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    ocr: Literal["auto", "off"] = "auto"
+
+    @property
+    def ocr_off(self) -> bool:
+        """Whether OCR is turned off for the source."""
+        return self.ocr == "off"
+
+
 class GraphRetrievalConfig(BaseModel):
     """How the graph retriever walks a graphrag source (live; no re-ingest).
 
@@ -227,14 +274,52 @@ class RetrievalConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     retriever: str = "classic"  # RetrieverCreator key
-    exposure: str = "prefetch"  # prefetch | agentic_tool (D11)
+    exposure: str = "prefetch"  # prefetch | agentic_tool | prefetch_and_tool (D11)
     chunks: int = 6  # final top-k
-    score_threshold: Optional[float] = None  # pgvector/mongo/qdrant/milvus honor it; others ignore
+    score_threshold: Optional[float] = None  # applied where the store reports cosine (score_kind)
     rephrase_query: bool = True  # toggle ClassicRAG._rephrase_query side-call
     show_links: bool = True  # synced sources: citations and the agent get each file's link in its service
     reranker: Optional[dict] = None  # None = relevance off; else RerankerConfig dict
     prescreen: Optional[dict] = None  # None = off; else PreScreenConfig dict (D12)
     graph: GraphRetrievalConfig = GraphRetrievalConfig()  # graphrag retriever only
+    # Hybrid retriever, a source ranked with its word-rarity index: up to four
+    # ~600-character windows of the top documents follow the chunks.
+    excerpts: bool = True
+    # Hybrid retriever: a question asking for a list gets the list of files
+    # whose names match it, from the document catalog.
+    catalogue: bool = True
+    # How the source's file names are built, as a regular expression with named
+    # groups; the groups become fields the file list matches and groups by.
+    name_pattern: Optional[str] = None
+
+    @field_validator("name_pattern")
+    @classmethod
+    def _valid_name_pattern(cls, value: Optional[str]) -> Optional[str]:
+        """Read a blank pattern as none; refuse one that doesn't compile, is too long or names no group."""
+        if value is None or not value.strip():
+            return None
+        from docsgpt.retriever.catalogue import compile_name_pattern
+
+        compile_name_pattern(value)
+        return value
+
+    @field_validator("retriever", mode="before")
+    @classmethod
+    def _registered_retriever(cls, value: Any) -> Any:
+        """Strip and lowercase the name, read a blank one as unset, and refuse one no retriever is registered under.
+
+        Lowercased because the dispatcher and ``RetrieverCreator`` look the
+        name up lowercased. An unknown name would only fail at answer time,
+        when the dispatcher builds the retriever.
+        """
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return "classic"
+        if not isinstance(value, str):
+            return value  # the type check refuses it
+        name = value.strip()
+        if name.lower() not in _known_retrievers():
+            raise ValueError(f"Unknown retriever '{name}'.")
+        return name.lower()
 
     @field_validator("chunks")
     @classmethod
@@ -301,18 +386,39 @@ class SourceConfig(BaseModel):
     chunking: ChunkingConfig = ChunkingConfig()
     retrieval: RetrievalConfig = RetrievalConfig()
     graph: GraphConfig = GraphConfig()
+    parsing: ParsingConfig = ParsingConfig()
+
+    @model_serializer(mode="wrap")
+    def _dump(self, handler: Any) -> dict:
+        """Dump the config without ``parsing`` while that is the default.
+
+        The config forbids keys it does not know, and ``parse`` falls back
+        to all defaults for one it cannot validate. A worker from before
+        ``parsing`` would so read a config that names it as an empty one,
+        and ingest with the default chunking. Leaving the default out keeps
+        every config that does not turn OCR off readable by such a worker:
+        the stored ones and the ones ingest tasks carry.
+        """
+        data = handler(self)
+        if self.parsing == ParsingConfig():
+            data.pop("parsing", None)
+        return data
 
     def wiki_enabled(self) -> dict:
         """Return a config dict flipped to wiki mode + browse-as-you-go exposure.
 
         Sets ``kind="wiki"`` and defaults ``retrieval.exposure`` to
         ``agentic_tool`` (a wiki is navigated, not bulk-prefetched), preserving
-        any non-default exposure the source already carries.
+        any non-default exposure the source already carries. A wiki has no
+        graph, so the graph retriever falls back to ``classic``; every other
+        setting is kept.
         """
         new_config = self.model_dump()
         new_config["kind"] = "wiki"
         if self.retrieval.exposure == "prefetch":
             new_config["retrieval"]["exposure"] = "agentic_tool"
+        if self.retrieval.retriever == "graphrag":
+            new_config["retrieval"]["retriever"] = "classic"
         return new_config
 
     def graph_enabled(self) -> dict:
@@ -375,6 +481,21 @@ class SourceConfig(BaseModel):
                 readable = False
             if not readable:
                 raw = {**raw, "retrieval": {**retrieval, "reranker": None}}
+        # A row naming a retriever this server does not have (one written
+        # before names were checked, or by a plugin since removed) reads with
+        # the default retriever and keeps the rest.
+        retrieval = raw.get("retrieval")
+        if isinstance(retrieval, dict) and isinstance(retrieval.get("retriever"), str):
+            if retrieval["retriever"].strip().lower() not in {"", *_known_retrievers()}:
+                raw = {**raw, "retrieval": {**retrieval, "retriever": "classic"}}
+        # A stored name_pattern this version refuses (too long, no named group)
+        # is dropped alone, so the source keeps its other retrieval settings.
+        retrieval = raw.get("retrieval")
+        if isinstance(retrieval, dict) and retrieval.get("name_pattern") is not None:
+            try:
+                RetrievalConfig._valid_name_pattern(retrieval["name_pattern"])
+            except Exception:
+                raw = {**raw, "retrieval": {**retrieval, "name_pattern": None}}
         try:
             return cls.model_validate(raw)
         except Exception:

@@ -188,4 +188,47 @@ describe('service worker', () => {
     });
     expect(self.clients.openWindow).toHaveBeenCalledWith(`${ORIGIN}/`);
   });
+
+  describe("a request's notification (/activity?request=<id>)", () => {
+    const url = '/activity?request=r1';
+
+    it('keeps the request in the pushed link', async () => {
+      const { handlers, self } = loadWorker();
+      await dispatch(
+        handlers.push,
+        pushEvent({
+          title: 'Waiting for you',
+          body: 'Approve refund over €500: Customer Support · Refund Desk',
+          url,
+        }),
+      );
+      expect(self.registration.showNotification).toHaveBeenCalledWith(
+        'Waiting for you',
+        expect.objectContaining({ data: { url: `${ORIGIN}${url}` } }),
+      );
+    });
+
+    it('with no tab open, opens the app on it', async () => {
+      const { handlers, self } = loadWorker();
+      await dispatch(handlers.notificationclick, {
+        notification: { close: vi.fn(), data: { url: `${ORIGIN}${url}` } },
+      });
+      expect(self.clients.openWindow).toHaveBeenCalledWith(`${ORIGIN}${url}`);
+    });
+
+    it('with a tab open in another workspace, routes that tab to it', async () => {
+      // The panel reads a request of any workspace, so the tab needs no switch.
+      const tab = client(`${ORIGIN}/agents/manage`);
+      const { handlers, self } = loadWorker([tab]);
+      await dispatch(handlers.notificationclick, {
+        notification: { close: vi.fn(), data: { url: `${ORIGIN}${url}` } },
+      });
+      expect(tab.postMessage).toHaveBeenCalledWith({
+        type: 'docsgpt:navigate',
+        url,
+      });
+      expect(tab.focus).toHaveBeenCalled();
+      expect(self.clients.openWindow).not.toHaveBeenCalled();
+    });
+  });
 });

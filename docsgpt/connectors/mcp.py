@@ -10,14 +10,22 @@ it, signed in with the connection's own OAuth tokens.
 from __future__ import annotations
 
 import asyncio
-import concurrent.futures
 import json
+import sys
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Awaitable, Callable, Optional, TypeVar
 
 from docsgpt.agents.tool_pins import carry_pins
 from docsgpt.connectors import catalog, service
 from docsgpt.connectors.catalog import ConnectorDefinition
-from docsgpt.connectors.permissions import ACCESS_READ, ACCESS_WRITE, apply_default_permissions
+from docsgpt.connectors.permissions import (
+    ACCESS_READ,
+    ACCESS_WRITE,
+    READ_ONLY_ENDPOINT,
+    apply_default_permissions,
+    hinted_read_only,
+)
+from docsgpt.core.transport_errors import RETRYABLE_TRANSPORT_ERRORS
 from docsgpt.guardrails import tool_descriptions
 from docsgpt.storage.db.repositories.connector_sessions import ConnectorSessionsRepository
 from docsgpt.storage.db.repositories.user_tools import UserToolsRepository
@@ -37,13 +45,12 @@ def _builtin_definition(connection: dict) -> Optional[ConnectorDefinition]:
 
 
 def _write_endpoint_access(action: dict) -> dict:
-    """Stamp an action of a write endpoint: a read only when the server marks it read-only.
+    """Stamp an action of a write endpoint: a read only when the server marks it read-only and its name agrees.
 
     GitHub marks its read tools, so a name is no evidence there: from the name
     alone ``mark_all_notifications_read`` would pass for a read.
     """
-    annotations = action.get("annotations") if isinstance(action.get("annotations"), dict) else {}
-    return {**action, "access": ACCESS_READ if annotations.get("readOnlyHint") is True else ACCESS_WRITE}
+    return {**action, "access": ACCESS_READ if hinted_read_only(action) is True else ACCESS_WRITE}
 
 
 def _discover(user_id: str, connection: dict, tool: dict) -> list[dict]:
@@ -63,11 +70,17 @@ def _discover(user_id: str, connection: dict, tool: dict) -> list[dict]:
 
 
 def _classified(connection: dict, config: dict, actions: list[dict]) -> list[dict]:
-    """``actions`` as read from ``config``'s server, stamped strictly when it is a write endpoint."""
+    """``actions`` as read from ``config``'s server: strictly on a write endpoint, all reads on its read-only one."""
+    actions = [{k: v for k, v in action.items() if k != READ_ONLY_ENDPOINT} for action in actions]
     definition = _builtin_definition(connection)
-    if definition is None or not definition.mcp_write_url or config.get("server_url") != definition.mcp_write_url:
+    if definition is None or not definition.mcp_write_url:
         return actions
-    return [_write_endpoint_access(action) for action in actions]
+    if config.get("server_url") == definition.mcp_write_url:
+        return [_write_endpoint_access(action) for action in actions]
+    if config.get("server_url") == definition.mcp_url:
+        # GitHub's /readonly server refuses writes itself, so get_workflow_run_logs reads whatever its name says.
+        return [{**action, "access": ACCESS_READ, READ_ONLY_ENDPOINT: True} for action in actions]
+    return actions
 
 
 def discover_connection_actions(user_id: str, connection: dict, writes: bool = False) -> list[dict]:
@@ -92,11 +105,46 @@ def discover_connection_actions(user_id: str, connection: dict, writes: bool = F
         Exception: The server could not be reached or listed.
     """
     definition = catalog.get_definition(catalog.connector_key_for_row(connection))
-    config = service.connection_mcp_config(definition, writes=writes)
+    config = service.connection_mcp_config(definition, writes=writes, connection=connection)
     if config is None:
         raise ValueError("This connector has no MCP server")
     try:
         actions = _classified(connection, config, _discover(user_id, connection, {"config": config}))
+    except service.ConnectionUnavailable:
+        raise
+    except Exception as exc:
+        if _needs_sign_in(exc):
+            service.mark_reconnect_needed(str(connection["id"]), SIGN_IN_EXPIRED)
+            raise service.ConnectionUnavailable(SIGN_IN_EXPIRED, connection_id=str(connection["id"])) from exc
+        raise
+    tool_descriptions.score_actions(actions)
+    return actions
+
+
+def discover_server_actions(user_id: str, connection: dict, config: dict) -> list[dict]:
+    """The actions of a custom MCP server, read with ``connection``'s own sign-in.
+
+    For a team's tool on each person's own account: the creator's personal
+    sign-in reads the actions; none of its tokens go onto the tool. While
+    Admin > Guardrails warns on tool descriptions, each action carries its
+    prompt-injection score.
+
+    Args:
+        user_id: The connection's owner (the creator).
+        connection: Their connection to the server.
+        config: The tool's MCP config (``server_url`` on the connection's own server).
+
+    Raises:
+        ValueError: ``config`` names another server than the connection's.
+        service.ConnectionUnavailable: The connection needs reconnecting.
+        Exception: The server could not be reached or listed.
+    """
+    from docsgpt.connectors.resolve import mcp_server_of
+
+    if catalog.base_url(config.get("server_url")) != mcp_server_of(connection):
+        raise ValueError("A connection's sign-in only goes to its own server")
+    try:
+        actions = _discover(user_id, connection, {"config": config})
     except service.ConnectionUnavailable:
         raise
     except Exception as exc:
@@ -357,21 +405,35 @@ def _needs_sign_in(exc: BaseException) -> bool:
 
 
 def _is_transient(exc: BaseException) -> bool:
-    import httpx
+    """Identify retryable transport failures in an exception chain.
 
+    Args:
+        exc: An exception that may wrap an underlying transport error.
+
+    Returns:
+        Whether the exception contains a transient connection failure.
+    """
     return any(
-        isinstance(error, (ConnectionError, TimeoutError, httpx.TransportError)) for error in _errors(exc)
+        isinstance(error, (ConnectionError, TimeoutError) + RETRYABLE_TRANSPORT_ERRORS)
+        for error in _errors(exc)
     )
 
-
 def _run_coroutine(coroutine: Awaitable[T]) -> T:
-    """Run ``coroutine`` to the end, on a thread of its own when this one already runs an event loop."""
+    """Run a coroutine without inheriting the caller's exception state."""
+    has_active_exception = sys.exception() is not None
+
     try:
         asyncio.get_running_loop()
     except RuntimeError:
-        return asyncio.run(coroutine)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(asyncio.run, coroutine).result()
+        has_running_loop = False
+    else:
+        has_running_loop = True
+    # Isolate active caller exceptions from the coroutine's exception chain.
+    if has_running_loop or has_active_exception:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            return pool.submit(asyncio.run, coroutine).result()
+
+    return asyncio.run(coroutine)
 
 
 def run_connection_session(
@@ -409,17 +471,17 @@ def run_connection_session(
         raise service.ConnectionUnavailable("Reconnect to continue", connection_id=connection_id)
 
     async def session_work() -> T:
-        async with _client_for(connection, server_url, timeout) as client:
-            return await work(MCPSession(client))
+        try:
+            async with _client_for(connection, server_url, timeout) as client:
+                return await work(MCPSession(client))
+        except (MCPToolError, service.TransientConnectionError, service.ConnectionUnavailable):
+            raise
+        except Exception as exc:
+            if _needs_sign_in(exc):
+                service.mark_reconnect_needed(connection_id, SIGN_IN_EXPIRED)
+                raise service.ConnectionUnavailable(SIGN_IN_EXPIRED, connection_id=connection_id) from exc
+            if _is_transient(exc):
+                raise service.TransientConnectionError(f"The MCP server did not answer: {type(exc).__name__}") from exc
+            raise
 
-    try:
-        return _run_coroutine(session_work())
-    except (MCPToolError, service.TransientConnectionError, service.ConnectionUnavailable):
-        raise
-    except Exception as exc:
-        if _needs_sign_in(exc):
-            service.mark_reconnect_needed(connection_id, SIGN_IN_EXPIRED)
-            raise service.ConnectionUnavailable(SIGN_IN_EXPIRED, connection_id=connection_id) from exc
-        if _is_transient(exc):
-            raise service.TransientConnectionError(f"The MCP server did not answer: {type(exc).__name__}") from exc
-        raise
+    return _run_coroutine(session_work())

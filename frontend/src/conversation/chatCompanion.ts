@@ -8,9 +8,9 @@ import type { ArtifactCardItem } from './artifactCards';
  * `text` is an excerpt: the live stream carries the first 100 characters, a
  * saved message up to 1,000. `source` is a file path for an uploaded source
  * or a URL for a crawled one. `source_id` and `chunk_key` find the full chunk
- * again (`/api/sources/<id>/chunk`); messages saved before retrieval carried
- * them have neither. `link` is the URL older web-search answers saved instead
- * of `source`.
+ * again (`/api/sources/<id>/chunk`), within its document `doc_id` when it has
+ * one; messages saved before retrieval carried them have none of them. `link`
+ * is the URL older web-search answers saved instead of `source`.
  */
 export type AnswerSource = {
   title: string;
@@ -22,6 +22,18 @@ export type AnswerSource = {
   filename?: string;
   source_id?: string;
   chunk_key?: string;
+  // The chunk's document; absent on chunks stored before documents had ids.
+  doc_id?: string;
+  // What retrieval told the model about the passage (D27), when the chunk
+  // knew it: where in its document it sits (`p. 3, § Setup`), the document's
+  // origin date (`YYYY-MM-DD`) and its author. Absent on older answers.
+  location?: string;
+  // The parts `location` is worded from (`retriever/labels.py`
+  // `locator_of`), so a reader words it in the UI language
+  // (`labelLocation`). Absent on answers stored before it was sent.
+  loc?: Record<string, unknown> | null;
+  date?: string;
+  author?: string;
   // A chunk synced from a connection names the service, never the account.
   connector_key?: string | null;
   connector_name?: string | null;
@@ -43,7 +55,12 @@ export type AnswerSource = {
  */
 export const ChatCompanionContext = createContext<{
   /** Unset where sources keep their modal panel (the builder preview). */
-  openSources?: (sources: AnswerSource[], index?: number) => void;
+  openSources?: (
+    sources: AnswerSource[],
+    index?: number,
+    /** When the answer was saved; see `CitationReader`. */
+    answeredAt?: string,
+  ) => void;
   /** The artifact (and version) the docked panel shows, so its card is marked open. */
   openArtifact?: { id: string; version?: number } | null;
   /**

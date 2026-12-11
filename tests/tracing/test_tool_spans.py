@@ -218,7 +218,7 @@ class TestContinuation:
             tool_executor=executor,
         )
 
-    def _pending(self):
+    def _pending(self, pause_type="awaiting_approval"):
         return [
             {
                 "call_id": "c1",
@@ -227,7 +227,7 @@ class TestContinuation:
                 "tool_id": "0",
                 "action_name": "danger",
                 "arguments": {},
-                "pause_type": "awaiting_approval",
+                "pause_type": pause_type,
             }
         ]
 
@@ -259,7 +259,8 @@ class TestContinuation:
             agent.gen_continuation(
                 [{"role": "system", "content": "s"}],
                 {"0": {"name": "danger"}},
-                self._pending(),
+                # A result answers a client call; it never stands in for an approval.
+                self._pending("requires_client_execution"),
                 [{"call_id": "c1", "result": {"ok": True}}],
             )
         )

@@ -3,6 +3,7 @@ import io
 import logging
 import os
 import uuid
+from collections import OrderedDict
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 import numpy as np
@@ -14,8 +15,8 @@ from docsgpt.vectorstore.document_class import Document
 from docsgpt.vectorstore.faiss_docstore import (
     dump_json_sidecar,
     dump_pickle_sidecar,
-    load_json_sidecar_with_fingerprint,
     load_pickle_sidecar,
+    read_json_sidecar,
 )
 
 logger = logging.getLogger(__name__)
@@ -26,6 +27,19 @@ logger = logging.getLogger(__name__)
 JSON_SIDECAR = "index.json"
 PICKLE_SIDECAR = "index.pkl"
 FAISS_INDEX = "index.faiss"
+
+# How far a vector's length may stray from 1 for the index to count as unit
+# vectors (float32 rounding, a provider's own normalisation).
+UNIT_NORM_TOLERANCE = 1e-3
+
+# Bytes of vectors read back at a time when checking an index's vector
+# lengths: 64 MB is about 5,400 rows at 3072 dimensions, 43,000 at 384.
+_UNIT_CHECK_BYTES = 64 * 1024 * 1024
+
+# Whether an index without a recorded answer holds unit vectors, by the
+# SHA-256 of its bytes, so a process checks each such index once (D24).
+_UNIT_VECTORS_BY_INDEX: "OrderedDict[str, bool]" = OrderedDict()
+_UNIT_VECTORS_CACHE_SIZE = 1024
 
 
 def _dependable_faiss_import():
@@ -69,6 +83,48 @@ def get_vectorstore(path: str) -> str:
     return candidate
 
 
+def _vectors_are_unit(vectors: Any) -> bool:
+    """Whether every row of ``vectors`` has length 1, within ``UNIT_NORM_TOLERANCE``; True for none."""
+    array = np.asarray(vectors, dtype=np.float32)
+    if array.size == 0:
+        return True
+    rows = array.reshape(len(array), -1)
+    # The squared lengths without the squared copy of the array ``np.linalg.norm`` makes.
+    lengths = np.sqrt(np.einsum("ij,ij->i", rows, rows))
+    return bool(np.all(np.abs(lengths - 1.0) <= UNIT_NORM_TOLERANCE))
+
+
+def _index_has_unit_vectors(index: Any) -> bool:
+    """Whether every vector stored in a flat index has length 1, read back about ``_UNIT_CHECK_BYTES`` at a time."""
+    step = max(1, _UNIT_CHECK_BYTES // (max(1, int(index.d)) * 4))
+    for start in range(0, index.ntotal, step):
+        if not _vectors_are_unit(index.reconstruct_n(start, min(step, index.ntotal - start))):
+            return False
+    return True
+
+
+def _unit_vectors_of(index: Any, index_sha256: str, recorded: Optional[bool] = None) -> bool:
+    """Whether ``index`` holds unit vectors: as its sidecar recorded, else checked once per process.
+
+    Args:
+        index: The FAISS index.
+        index_sha256: Its bytes' fingerprint, the cache key.
+        recorded: What its sidecar recorded, None for a sidecar from before.
+
+    Returns:
+        True when every vector is unit length.
+    """
+    if recorded is not None:
+        return recorded
+    cached = _UNIT_VECTORS_BY_INDEX.get(index_sha256)
+    if cached is None:
+        cached = _index_has_unit_vectors(index)
+        _UNIT_VECTORS_BY_INDEX[index_sha256] = cached
+        while len(_UNIT_VECTORS_BY_INDEX) > _UNIT_VECTORS_CACHE_SIZE:
+            _UNIT_VECTORS_BY_INDEX.popitem(last=False)
+    return cached
+
+
 def _sidecar_mismatch(
     ntotal: int, mapping: Dict[int, str], recorded_sha256: Optional[str], index_sha256: str,
 ) -> Optional[str]:
@@ -92,7 +148,9 @@ def _sidecar_mismatch(
 
 def _check_json_sidecar(
     storage: Any, json_path: str, ntotal: int, index_sha256: str,
-) -> Tuple[Optional[Dict[str, Dict[str, Any]]], Optional[Dict[int, str]], Optional[str], Optional[str]]:
+) -> Tuple[
+    Optional[Dict[str, Dict[str, Any]]], Optional[Dict[int, str]], Optional[str], Optional[str], Optional[bool],
+]:
     """Read a stored index.json and check whether it pairs with the stored index.
 
     The one rule for whether the json pairs, used by the loader and by a save
@@ -105,15 +163,20 @@ def _check_json_sidecar(
         index_sha256: The stored index's fingerprint.
 
     Returns:
-        ``(documents, mapping, recorded_sha256, problem)``: ``problem`` is
-        ``None`` when the json pairs; the first three are ``None`` when it
-        can't be read.
+        ``(documents, mapping, recorded_sha256, problem, unit_vectors)``:
+        ``problem`` is ``None`` when the json pairs; the others are ``None``
+        when it can't be read, and ``unit_vectors`` when it records none.
+
+    Raises:
+        Exception: Storage could not read the file; a later read may.
     """
+    # Read outside the parse: a storage failure says nothing of what the file holds.
+    raw = storage.get_file(json_path).read()
     try:
-        documents, mapping, recorded = load_json_sidecar_with_fingerprint(storage.get_file(json_path).read())
+        documents, mapping, recorded, unit = read_json_sidecar(raw)
     except Exception as error:  # noqa: BLE001 - the pickle may still be good
-        return None, None, None, f"unreadable: {error}"
-    return documents, mapping, recorded, _sidecar_mismatch(ntotal, mapping, recorded, index_sha256)
+        return None, None, None, f"unreadable: {error}", None
+    return documents, mapping, recorded, _sidecar_mismatch(ntotal, mapping, recorded, index_sha256), unit
 
 
 # Which sidecar pairs with the stored index.faiss after each file of a save is
@@ -177,7 +240,10 @@ def _stored_sidecar(storage: Any, directory: str) -> str:
         index = _dependable_faiss_import().deserialize_index(np.frombuffer(index_bytes, dtype=np.uint8))
     except Exception:  # noqa: BLE001 - an unreadable index is about to be replaced
         return PICKLE_SIDECAR
-    problem = _check_json_sidecar(storage, json_path, index.ntotal, hashlib.sha256(index_bytes).hexdigest())[3]
+    try:
+        problem = _check_json_sidecar(storage, json_path, index.ntotal, hashlib.sha256(index_bytes).hexdigest())[3]
+    except Exception:  # noqa: BLE001 - a json that can't be read now can't be relied on: keep the pickle
+        return PICKLE_SIDECAR
     return JSON_SIDECAR if problem is None else PICKLE_SIDECAR
 
 
@@ -185,7 +251,8 @@ def store_uploaded_index(storage: Any, directory: str, index_bytes: bytes, pickl
     """Store an index.faiss and index.pkl a worker built, with an index.json naming that index.faiss.
 
     The json is built here from the pickle, so a reader can tell the stored
-    files belong together whatever the worker sent, and the files go in an
+    files belong together whatever the worker sent; it also records whether
+    the index holds unit vectors (its score is then cosine). The files go in an
     order that a stop part way leaves readable (``_SAVE_ORDERS``). A stored
     index with no index.json is assumed to pair with its pickle, as the
     loader assumes.
@@ -203,10 +270,16 @@ def store_uploaded_index(storage: Any, directory: str, index_bytes: bytes, pickl
         documents, mapping = load_pickle_sidecar(pickle_bytes)
     except Exception as error:  # noqa: BLE001 - any failure to read it means the upload is unusable
         raise ValueError(f"{PICKLE_SIDECAR} is not a FAISS sidecar: {error}") from error
+    fingerprint = hashlib.sha256(index_bytes).hexdigest()
+    try:
+        index = _dependable_faiss_import().deserialize_index(np.frombuffer(index_bytes, dtype=np.uint8))
+        unit: Optional[bool] = _unit_vectors_of(index, fingerprint)
+    except Exception:  # noqa: BLE001 - the loader checks it on first open instead
+        unit = None
     payloads = {
         FAISS_INDEX: index_bytes,
         PICKLE_SIDECAR: pickle_bytes,
-        JSON_SIDECAR: dump_json_sidecar(documents, mapping, hashlib.sha256(index_bytes).hexdigest()),
+        JSON_SIDECAR: dump_json_sidecar(documents, mapping, fingerprint, unit),
     }
     paired = _stored_sidecar(storage, directory)
     _store_in_pairing_order(storage, directory, payloads, paired)
@@ -232,10 +305,56 @@ class FaissStore(BaseVectorStore):
     their text and metadata, persisted through :class:`StorageCreator`.
     """
 
-    # Ranks by L2 distance (lower is better), not cosine — so the number here
-    # is NOT comparable to the ``score_threshold`` the other stores honour,
-    # and must not be shown as one.
+    # An index of unit vectors reports cosine similarity (``1 - d²/2`` from
+    # the squared L2 distance) and honours ``score_threshold``; any other
+    # reports L2 distance (lower is better), which no threshold applies to.
+    # Set per instance from its index (D24); the class says distance.
     score_kind = "l2_distance"
+
+    score_threshold_per_index = True
+    # Whether every vector in the index is unit length; None while unknown or empty.
+    _unit: Optional[bool] = None
+
+    tier = "standard"
+    # The rebuild is staged by nature: a new index file, stored whole when done.
+    # Citation lookup is in memory. ``score_threshold`` is not declared: it
+    # holds per index (unit vectors), which the store applies on its own,
+    # while the UI can only know the store.
+    _capabilities = frozenset({
+        "metadata_rewrite", "stable_chunk_ids", "staged_rebuild", "keyed_lookup", "ops_tooling", "filtered_search",
+    })
+
+    # A worker builds the index in its scratch directory and uploads these two
+    # files; the API stores them with an index.json (store_uploaded_index).
+    index_file_fields = ("file_faiss", "file_pkl")
+
+    @classmethod
+    def index_files(cls, directory: str) -> Dict[str, str]:
+        """The index.faiss and index.pkl built in ``directory``, by upload field.
+
+        Raises:
+            FileNotFoundError: One of them is missing.
+        """
+        files = {"file_faiss": os.path.join(directory, FAISS_INDEX), "file_pkl": os.path.join(directory, PICKLE_SIDECAR)}
+        for path in files.values():
+            if not os.path.exists(path):
+                logger.error(f"FAISS index file not found: {path}")
+                raise FileNotFoundError(f"FAISS index file not found: {path}")
+        return files
+
+    @classmethod
+    def store_index_files(cls, storage: Any, source_id: str, payloads: Dict[str, bytes]) -> None:
+        """Store an uploaded index.faiss and index.pkl under ``indexes/<source_id>`` (``store_uploaded_index``).
+
+        Raises:
+            ValueError: The pickle is not a FAISS sidecar; nothing was stored.
+        """
+        store_uploaded_index(storage, f"indexes/{source_id}", payloads["file_faiss"], payloads["file_pkl"])
+
+    @classmethod
+    def delete_index_files(cls, storage: Any, source_id: str) -> None:
+        """Delete the stored index files of ``source_id`` that exist (``delete_stored_index``)."""
+        delete_stored_index(storage, f"indexes/{source_id}")
 
     def __init__(
         self,
@@ -246,6 +365,7 @@ class FaissStore(BaseVectorStore):
         ids=None,
         batch_size=None,
         skip_dimension_check: bool = False,
+        create_if_missing: bool = False,
     ):
         """Open or build one source's FAISS index.
 
@@ -262,6 +382,10 @@ class FaissStore(BaseVectorStore):
                 configured model. Only for a caller that is about to replace
                 that index, such as the re-embed script, which otherwise cannot
                 read the chunks it needs to rebuild from.
+            create_if_missing: Start empty when the source has no stored
+                index files at all (a new wiki before its first page is
+                embedded); the first add creates and stores the index. A
+                partly stored index still fails to open.
         """
         super().__init__()
         self.source_id = source_id
@@ -275,6 +399,7 @@ class FaissStore(BaseVectorStore):
         # The sidecar that pairs with the stored index.faiss (index.json or
         # index.pkl), which picks the next save's order; None until known.
         self._paired_sidecar: Optional[str] = None
+        self._unit = None
 
         try:
             if docs_init:
@@ -284,7 +409,7 @@ class FaissStore(BaseVectorStore):
                     ids=ids,
                     batch_size=batch_size,
                 )
-            else:
+            elif not (create_if_missing and self._nothing_stored()):
                 self._load_from_storage()
         except Exception as e:
             raise Exception(f"Error loading FAISS index: {str(e)}")
@@ -333,6 +458,11 @@ class FaissStore(BaseVectorStore):
                 ids[start:stop] if ids else None,
             )
 
+    def _nothing_stored(self) -> bool:
+        """Whether storage holds none of this source's index files."""
+        names = (FAISS_INDEX, JSON_SIDECAR, PICKLE_SIDECAR)
+        return not any(self.storage.file_exists(f"{self.path}/{name}") for name in names)
+
     def _load_from_storage(self) -> None:
         """Load the index and a sidecar that belongs to it, preferring JSON over the pickle.
 
@@ -351,8 +481,9 @@ class FaissStore(BaseVectorStore):
 
         Raises:
             FileNotFoundError: The index or every sidecar is missing.
-            ValueError: No sidecar matches the index; reading it would give
-                one chunk's text for another's vector.
+            ValueError: The stored index.faiss is not an index FAISS can read,
+                or no sidecar matches the index; reading it would give one
+                chunk's text for another's vector.
         """
         for attempt in range(2):
             if self._load_stored_pair(retry_allowed=attempt == 0):
@@ -369,7 +500,8 @@ class FaissStore(BaseVectorStore):
 
         Raises:
             FileNotFoundError: The index or every sidecar is missing.
-            ValueError: No sidecar matches the index.
+            ValueError: index.faiss can't be read as an index, or no sidecar matches it.
+            OSError: No sidecar loaded and storage failed to read one, which a later read may not.
         """
         faiss = _dependable_faiss_import()
         faiss_path = f"{self.path}/{FAISS_INDEX}"
@@ -379,17 +511,28 @@ class FaissStore(BaseVectorStore):
         if not self.storage.file_exists(faiss_path):
             raise FileNotFoundError(f"Index files not found in storage at {self.path}")
         index_bytes = self.storage.get_file(faiss_path).read()
-        index = faiss.deserialize_index(np.frombuffer(index_bytes, dtype=np.uint8))
+        try:
+            index = faiss.deserialize_index(np.frombuffer(index_bytes, dtype=np.uint8))
+        except RuntimeError as error:
+            # The bytes were read: they are no index, however often they are read again.
+            raise ValueError(f"The FAISS index at {self.path} can't be read: {error}") from error
         fingerprint = hashlib.sha256(index_bytes).hexdigest()
 
         problems = []
+        # Storage failures to read a sidecar: none proves the index out of step.
+        read_failures: List[Exception] = []
         had_json = self.storage.file_exists(json_path)
         if had_json:
-            documents, mapping, recorded, problem = _check_json_sidecar(
-                self.storage, json_path, index.ntotal, fingerprint,
-            )
+            try:
+                documents, mapping, recorded, problem, unit = _check_json_sidecar(
+                    self.storage, json_path, index.ntotal, fingerprint,
+                )
+            except Exception as error:  # noqa: BLE001 - the pickle may still be good
+                read_failures.append(error)
+                recorded, problem = None, f"could not be read: {error}"
             if problem is None:
                 self._take_loaded(index, documents, mapping, JSON_SIDECAR, problems)
+                self._set_unit(_unit_vectors_of(index, fingerprint, unit))
                 return True
             if retry_allowed and recorded is not None and recorded != fingerprint:
                 return False
@@ -399,19 +542,31 @@ class FaissStore(BaseVectorStore):
             if not had_json:
                 raise FileNotFoundError(f"Index files not found in storage at {self.path}")
         else:
+            documents = None
             try:
-                documents, mapping = load_pickle_sidecar(self.storage.get_file(pickle_path).read())
+                raw = self.storage.get_file(pickle_path).read()
             except Exception as error:  # noqa: BLE001 - reported with the json's problem below
-                documents = None
-                problems.append(f"{PICKLE_SIDECAR} unreadable: {error}")
+                read_failures.append(error)
+                problems.append(f"{PICKLE_SIDECAR} could not be read: {error}")
+            else:
+                try:
+                    documents, mapping = load_pickle_sidecar(raw)
+                except Exception as error:  # noqa: BLE001 - reported with the json's problem below
+                    problems.append(f"{PICKLE_SIDECAR} unreadable: {error}")
             if retry_allowed and not had_json and self.storage.file_exists(json_path):
                 return False
             if documents is not None:
                 problem = _sidecar_mismatch(index.ntotal, mapping, None, fingerprint)
                 if problem is None:
                     self._take_loaded(index, documents, mapping, PICKLE_SIDECAR, problems)
+                    self._set_unit(_unit_vectors_of(index, fingerprint))
                     return True
                 problems.append(f"{PICKLE_SIDECAR} {problem}")
+        if read_failures:
+            # Not a ValueError: a caller rebuilding over an index that can never be read must not take this for one.
+            raise OSError(
+                f"The FAISS index at {self.path} can't be read for now ({'; '.join(problems)})"
+            ) from read_failures[0]
         raise ValueError(
             f"The FAISS index at {self.path} is out of step with its sidecar ({'; '.join(problems)}); "
             f"sync or re-ingest the source to rebuild it"
@@ -441,10 +596,31 @@ class FaissStore(BaseVectorStore):
 
     # -- Internals -------------------------------------------------------
 
+    def _set_unit(self, unit: Optional[bool]) -> None:
+        """Record whether the index holds unit vectors, and the score that makes it report."""
+        self._unit = unit
+        self.score_kind = "cosine_similarity" if unit else "l2_distance"
+
+    def _unit_after_adding(self, vectors: np.ndarray) -> bool:
+        """Whether the index holds only unit vectors once ``vectors`` are added to it."""
+        if self.index is None or self.index.ntotal == 0:
+            before = True
+        elif self._unit is None:
+            before = _index_has_unit_vectors(self.index)
+        else:
+            before = self._unit
+        return before and _vectors_are_unit(vectors)
+
     def _append(self, texts, metadatas, vectors, ids=None) -> List[str]:
         """Add embedded rows to the index and docstore, returning their ids."""
         ids = list(ids) if ids else [str(uuid.uuid4()) for _ in texts]
-        self.index.add(np.array(vectors, dtype=np.float32))
+        if len(vectors) != len(texts) or len(ids) != len(texts):
+            # Rows and docstore entries must pair one to one: write nothing.
+            raise ValueError(f"Got {len(vectors)} vectors and {len(ids)} ids for {len(texts)} texts")
+        array = np.array(vectors, dtype=np.float32)
+        unit = self._unit_after_adding(array)
+        self.index.add(array)
+        self._set_unit(unit)
         start = len(self.index_to_docstore_id)
         for offset, (text, metadata, doc_id) in enumerate(zip(texts, metadatas, ids)):
             self.documents[doc_id] = {
@@ -469,7 +645,13 @@ class FaissStore(BaseVectorStore):
         step = _resolve_batch_size()
         vectors: List[List[float]] = []
         for start in range(0, len(texts), step):
-            vectors.extend(self.embeddings.embed_documents(texts[start:start + step]))
+            part = texts[start:start + step]
+            answer = self.embeddings.embed_documents(part)
+            if len(answer) != len(part):
+                # Checked per batch: a short one and a long one would add up to the
+                # right total and pair the vectors with the wrong texts.
+                raise ValueError(f"Got {len(answer)} embeddings for {len(part)} texts")
+            vectors.extend(answer)
         return vectors
 
     def _to_document(self, doc_id: str) -> Optional[Document]:
@@ -479,6 +661,7 @@ class FaissStore(BaseVectorStore):
         return Document(
             page_content=stored.get("page_content", ""),
             metadata=stored.get("metadata") or {},
+            doc_id=doc_id,
         )
 
     # -- Search ----------------------------------------------------------
@@ -495,22 +678,48 @@ class FaissStore(BaseVectorStore):
         query_vector: Optional[List[float]] = None,
         **kwargs,
     ) -> List[Tuple[Document, float]]:
-        """Same search as :meth:`search`, pairing each hit with its L2 distance.
+        """Same search as :meth:`search`, pairing each hit (carrying its chunk id) with its score.
+
+        On an index of unit vectors the score is the cosine similarity,
+        ``1 - d²/2`` from the squared L2 distance the flat index returns for
+        the query scaled to length 1 (a zero query scores 0), and hits below
+        ``score_threshold`` are dropped. On any other index it is
+        the L2 distance (``score_kind`` says which) and the threshold is not
+        applied: no cosine is known to compare it with.
 
         Args:
+            score_threshold: Cosine-similarity floor in ``[0, 1]``, applied on
+                an index of unit vectors.
             query_vector: Precomputed embedding of ``question``; when given the
                 store skips embedding the query itself.
+            doc_ids: Search only these documents' chunks (``filtered_search``,
+                D28), exactly: the flat index searches just their rows.
         """
-        # FAISS has no relevance-threshold knob; drop it so the per-source
-        # score_threshold is safely ignored rather than crashing the forward.
-        kwargs.pop("score_threshold", None)
+        score_threshold = kwargs.pop("score_threshold", None)
+        doc_ids = kwargs.pop("doc_ids", None)
         if self.index is None or self.index.ntotal == 0:
             return []
+        rows_in = None
+        if doc_ids is not None:
+            rows_in = self._rows_of_documents(doc_ids)
+            if not rows_in:
+                return []
 
         if query_vector is None:
             query_vector = self.embeddings.embed_query(question)
         vector = np.array([query_vector], dtype=np.float32)
-        distances, rows = self.index.search(vector, min(k, self.index.ntotal))
+        zero_query = False
+        if self._unit:
+            # 1 - d²/2 is the cosine only for a unit query too.
+            norm = float(np.linalg.norm(vector))
+            if norm > 0:
+                vector = vector / norm
+            else:
+                zero_query = True
+        if rows_in is None:
+            distances, rows = self.index.search(vector, min(k, self.index.ntotal))
+        else:
+            distances, rows = self._search_rows(vector, k, rows_in)
 
         results = []
         for distance, row in zip(distances[0], rows[0]):
@@ -518,9 +727,43 @@ class FaissStore(BaseVectorStore):
                 continue
             doc_id = self.index_to_docstore_id.get(int(row))
             document = self._to_document(doc_id) if doc_id else None
-            if document is not None:
+            if document is None:
+                continue
+            if not self._unit:
                 results.append((document, float(distance)))
+                continue
+            score = 0.0 if zero_query else 1.0 - float(distance) / 2.0
+            if score_threshold is not None and score < float(score_threshold):
+                continue
+            results.append((document, score))
         return results
+
+    def _rows_of_documents(self, doc_ids: Iterable[str]) -> List[int]:
+        """The index rows whose chunks belong to ``doc_ids``; a ``doc_id`` that isn't a string reads as unattached."""
+        wanted = set(doc_ids)
+        rows = []
+        for row, chunk_id in self.index_to_docstore_id.items():
+            doc_id = ((self.documents.get(chunk_id) or {}).get("metadata") or {}).get("doc_id")
+            if isinstance(doc_id, str) and doc_id in wanted:
+                rows.append(row)
+        return rows
+
+    def _search_rows(self, vector: np.ndarray, k: int, rows: List[int]) -> Tuple[Any, Any]:
+        """Search only ``rows`` of the index, exactly: an id selector, else every row filtered after.
+
+        Both are exact on a flat index; the selector just skips the rest.
+        """
+        faiss = _dependable_faiss_import()
+        k = min(k, len(rows))
+        try:
+            selector = faiss.IDSelectorBatch(np.array(sorted(rows), dtype=np.int64))
+            return self.index.search(vector, k, params=faiss.SearchParameters(sel=selector))
+        except Exception:
+            logging.debug("FAISS id selector unavailable; filtering a full search", exc_info=True)
+        distances, found = self.index.search(vector, self.index.ntotal)
+        allowed = set(rows)
+        kept = [(d, r) for d, r in zip(distances[0], found[0]) if int(r) in allowed][:k]
+        return np.array([[d for d, _ in kept]]), np.array([[r for _, r in kept]])
 
     # -- Mutation --------------------------------------------------------
 
@@ -557,6 +800,7 @@ class FaissStore(BaseVectorStore):
             self.index = faiss.IndexFlatL2(dimension) if dimension else None
             self.documents = {}
             self.index_to_docstore_id = {}
+            self._set_unit(None)
             return True
 
         missing = set(ids) - set(self.documents)
@@ -566,6 +810,9 @@ class FaissStore(BaseVectorStore):
         rows_by_id = {doc_id: row for row, doc_id in self.index_to_docstore_id.items()}
         rows_to_drop = {rows_by_id[doc_id] for doc_id in ids}
         self.index.remove_ids(np.array(sorted(rows_to_drop), dtype=np.int64))
+        if not self._unit:
+            # The removed vectors may have been the only ones not of unit length.
+            self._set_unit(_index_has_unit_vectors(self.index))
         for doc_id in ids:
             self.documents.pop(doc_id, None)
 
@@ -623,8 +870,14 @@ class FaissStore(BaseVectorStore):
         if not texts:
             return []
         metadatas = list(metadatas) if metadatas is not None else [{} for _ in texts]
+        unit_before = self._unit
         ids = self.add_texts(texts, [self._own_metadata(metadata) for metadata in metadatas])
-        self._save_or_undo(lambda: self.delete_index(ids))
+
+        def undo() -> None:
+            self.delete_index(ids)
+            self._set_unit(unit_before)
+
+        self._save_or_undo(undo)
         return ids
 
     def update_chunk(self, chunk_id: str, text: str, metadata: Dict[str, Any]) -> str:
@@ -666,6 +919,7 @@ class FaissStore(BaseVectorStore):
 
         old_vector = self.index.reconstruct(rows_by_id[chunk_id]).reshape(1, -1)
         old_document = self.documents[chunk_id]
+        unit_before = self._unit
         self._replace_vector(chunk_id, vector)
         self.documents[chunk_id] = {
             "page_content": text,
@@ -675,9 +929,58 @@ class FaissStore(BaseVectorStore):
         def undo() -> None:
             self._replace_vector(chunk_id, old_vector)
             self.documents[chunk_id] = old_document
+            self._set_unit(unit_before)
 
         self._save_or_undo(undo)
         return chunk_id
+
+    def clear_parent_text(self, chunk_ids: Iterable[str]) -> List[Tuple[str, str]]:
+        """Remove parent metadata from chunks and save the index once, without embedding."""
+        ids = [str(chunk_id) for chunk_id in chunk_ids]
+        previous = {}
+        for chunk_id in ids:
+            document = self.documents.get(chunk_id)
+            if document is None:
+                continue
+            metadata = document.get("metadata") or {}
+            if metadata.get("parent_text"):
+                previous[chunk_id] = metadata
+                updated_metadata = dict(metadata)
+                updated_metadata.pop("parent_text", None)
+                document["metadata"] = updated_metadata
+        if not previous:
+            return []
+
+        def undo() -> None:
+            for chunk_id, metadata in previous.items():
+                self.documents[chunk_id]["metadata"] = metadata
+
+        self._save_or_undo(undo)
+        return [(chunk_id, chunk_id) for chunk_id in previous]
+
+    def update_chunks_metadata(self, updates: Dict[str, Dict[str, Any]]) -> int:
+        """Replace several chunks' metadata, keeping their text and vectors; saved to storage once.
+
+        A failed save puts the metadata back (``_save_or_undo``).
+
+        Args:
+            updates: ``{chunk id: complete new metadata}``; ids not in this index are skipped.
+
+        Returns:
+            How many chunks were updated.
+        """
+        present = {cid: meta for cid, meta in updates.items() if cid in self.documents}
+        if not present:
+            return 0
+        before = {cid: self.documents[cid] for cid in present}
+        for cid, metadata in present.items():
+            self.documents[cid] = {**before[cid], "metadata": self._own_metadata(metadata)}
+
+        def undo() -> None:
+            self.documents.update(before)
+
+        self._save_or_undo(undo)
+        return len(present)
 
     def _replace_vector(self, chunk_id: str, vector: np.ndarray) -> None:
         """Swap one chunk's vector, renumbering the rows to match.
@@ -687,8 +990,12 @@ class FaissStore(BaseVectorStore):
             vector: Its new vector, shape ``(1, d)``.
         """
         row = next(r for r, doc_id in self.index_to_docstore_id.items() if doc_id == chunk_id)
+        was_unit = self._unit
         self.index.remove_ids(np.array([row], dtype=np.int64))
         self.index.add(np.asarray(vector, dtype=np.float32))
+        # A unit index stays so when the new vector is. Any other is read back:
+        # the replaced vector may have been the only one not of unit length.
+        self._set_unit(_vectors_are_unit(vector) if was_unit else _index_has_unit_vectors(self.index))
         # remove_ids compacts the index and add appends, so the edited chunk's
         # vector is now the last row; renumber as delete_index does.
         remaining = [
@@ -775,13 +1082,13 @@ class FaissStore(BaseVectorStore):
         """The bytes of index.faiss and both sidecars, by file name.
 
         The JSON sidecar records the SHA-256 of the ``index.faiss`` bytes beside
-        it (see ``_load_from_storage``).
+        it (see ``_load_from_storage``) and whether its vectors are unit length.
         """
         index_bytes = _dependable_faiss_import().serialize_index(self.index).tobytes()
         return {
             FAISS_INDEX: index_bytes,
             JSON_SIDECAR: dump_json_sidecar(
-                self.documents, self.index_to_docstore_id, hashlib.sha256(index_bytes).hexdigest(),
+                self.documents, self.index_to_docstore_id, hashlib.sha256(index_bytes).hexdigest(), self._unit,
             ),
             PICKLE_SIDECAR: dump_pickle_sidecar(self.documents, self.index_to_docstore_id),
         }

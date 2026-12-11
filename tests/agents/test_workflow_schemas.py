@@ -51,6 +51,7 @@ class TestNodeType:
             NodeType.CONDITION,
             NodeType.CODE,
             NodeType.LOOP,
+            NodeType.ASK_PERSON,
         }
 
 
@@ -68,6 +69,7 @@ class TestExecutionStatus:
     def test_values(self):
         assert ExecutionStatus.PENDING == "pending"
         assert ExecutionStatus.RUNNING == "running"
+        assert ExecutionStatus.WAITING == "waiting"
         assert ExecutionStatus.COMPLETED == "completed"
         assert ExecutionStatus.FAILED == "failed"
 
@@ -104,6 +106,7 @@ class TestAgentNodeConfig:
         assert c.agent_type == AgentType.CLASSIC
         assert c.llm_name is None
         assert c.system_prompt == "You are a helpful assistant."
+        assert c.prompt_id is None
         assert c.prompt_template == ""
         assert c.output_variable is None
         assert c.stream_to_user is True
@@ -550,3 +553,94 @@ class TestWorkflowRun:
         assert len(doc["steps"]) == 1
         assert doc["steps"][0]["node_id"] == "n1"
         assert doc["completed_at"] is None
+
+
+# ── Ask a Person ─────────────────────────────────────────────────────────────
+
+
+class TestAskPerson:
+    @pytest.mark.unit
+    def test_node_type_and_waiting_status(self):
+        from docsgpt.agents.workflows.schemas import LOOP_BODY_NODE_TYPES
+
+        assert NodeType.ASK_PERSON == "ask_person"
+        assert ExecutionStatus.WAITING == "waiting"
+        assert "ask_person" not in LOOP_BODY_NODE_TYPES
+
+    @pytest.mark.unit
+    def test_config_parses_the_builder_shape(self):
+        from docsgpt.agents.workflows.schemas import AskPersonNodeConfig
+
+        config = AskPersonNodeConfig(
+            **{
+                "message": "Refund {{ agent.amount }} to {{ agent.customer }}.",
+                "answers": [
+                    {"label": "Approve", "sourceHandle": "approve"},
+                    {"label": "Reject", "sourceHandle": "reject"},
+                ],
+                "fields": [
+                    {"key": "refund_amount", "label": "Refund amount", "type": "number",
+                     "default": "{{ agent.amount }}", "options": []},
+                ],
+                "ask": {"mode": "starter", "role": "admin", "people": []},
+                "wait": "3d",
+                "output_variable": "review",
+            }
+        )
+        assert [a.source_handle for a in config.answers] == ["approve", "reject"]
+        assert config.fields[0].type == "number"
+        assert config.ask.mode == "starter"
+        assert config.wait == "3d"
+
+    @pytest.mark.unit
+    def test_defaults_are_approve_reject_starter_three_days(self):
+        from docsgpt.agents.workflows.schemas import AskPersonNodeConfig
+
+        config = AskPersonNodeConfig()
+        assert [a.label for a in config.answers] == ["Approve", "Reject"]
+        assert [a.source_handle for a in config.answers] == ["approve", "reject"]
+        assert config.ask.mode == "starter" and config.ask.role == "admin"
+        assert config.wait == "3d"
+        assert config.fields == []
+
+    @pytest.mark.unit
+    def test_refuses_unknown_choices(self):
+        from docsgpt.agents.workflows.schemas import AskPersonNodeConfig
+
+        for bad in ({"wait": "2d"}, {"ask": {"mode": "group"}}, {"ask": {"mode": "roles", "role": "viewer"}},
+                    {"fields": [{"key": "x", "type": "date"}]}):
+            with pytest.raises(ValidationError):
+                AskPersonNodeConfig(**bad)
+
+    @pytest.mark.unit
+    def test_a_numeric_default_reads_as_text(self):
+        from docsgpt.agents.workflows.schemas import AskPersonField
+
+        assert AskPersonField(key="n", default=5).default == "5"
+
+    @pytest.mark.unit
+    def test_wait_seconds_maps_every_choice(self):
+        from docsgpt.agents.workflows.schemas import wait_seconds
+
+        assert [wait_seconds(w) for w in ("1h", "1d", "3d", "7d", "30d")] == [
+            3600, 86400, 259200, 604800, 2592000,
+        ]
+        assert wait_seconds(None) == wait_seconds("3d")
+        with pytest.raises(ValueError):
+            wait_seconds("31d")
+
+    @pytest.mark.unit
+    def test_linear_step_count_is_unknown_past_an_ask(self):
+        graph = WorkflowGraph(
+            workflow=Workflow(name="w"),
+            nodes=[
+                WorkflowNode(id="s", workflow_id="w", type=NodeType.START),
+                WorkflowNode(id="a", workflow_id="w", type=NodeType.ASK_PERSON),
+                WorkflowNode(id="e", workflow_id="w", type=NodeType.END),
+            ],
+            edges=[
+                WorkflowEdge(id="1", workflow_id="w", source="s", target="a"),
+                WorkflowEdge(id="2", workflow_id="w", source="a", target="e", sourceHandle="approve"),
+            ],
+        )
+        assert graph.linear_step_count() is None

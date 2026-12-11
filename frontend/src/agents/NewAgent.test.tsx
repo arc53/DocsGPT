@@ -38,7 +38,6 @@ const mockState = {
     sourceDocs: [],
     selectedAgent: null,
     prompts: [],
-    agentFolders: [],
   },
   agentPreview: { queries: [], status: 'idle' },
 };
@@ -131,6 +130,25 @@ type SentRequest = {
     form: Record<string, unknown>;
   };
 };
+// Today's three templates, or a fourth beyond the featured ones.
+const templates = vi.hoisted(() => ({ more: false }));
+vi.mock('../drafter/starters', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../drafter/starters')>();
+  const extra = [
+    ...real.DRAFTER_STARTERS,
+    { ...real.DRAFTER_STARTERS[0], key: 'orders' },
+  ];
+  return {
+    ...real,
+    get DRAFTER_STARTERS() {
+      return templates.more ? extra : real.DRAFTER_STARTERS;
+    },
+    get HAS_MORE_STARTERS() {
+      return templates.more;
+    },
+  };
+});
+
 vi.mock('../drafter/useDrafterConfig', () => ({
   useDrafterConfig: () => drafter.config,
   // Insights' topic suggestions read it with the token they were handed.
@@ -169,7 +187,7 @@ vi.mock('../api/services/userService', () => ({
           },
         ],
       }),
-    getAgentFolders: () => jsonResponse({ folders: [] }),
+    getFolders: () => jsonResponse({ folders: [] }),
     getAgent: mocks.getAgent,
     getAgentDefaults: mocks.getAgentDefaults,
     createAgent: mocks.createAgent,
@@ -364,6 +382,7 @@ vi.mock('../components/SourcesPopoverFooter', () => ({ default: () => null }));
 vi.mock('../components/ToolIcon', () => ({ default: () => null }));
 
 import NewAgent from './NewAgent';
+import { agentsListPath } from './paths';
 
 // The router's navigate and the location's state, for browser Back.
 const probe = {
@@ -424,7 +443,7 @@ const nameInput = (root: ParentNode) =>
  *   root: The test's root.
  *   mode: The form's mode.
  *   options: `entries` and `initialIndex`, the router's history (the saved
- *     agent's address by default); `beside`, drawn next to the form in its
+ *     agent's address by default); `newEntries`, a new agent's history; `beside`, drawn next to the form in its
  *     route; `after`, drawn after the routes.
  */
 const mountForm = (
@@ -432,11 +451,13 @@ const mountForm = (
   mode: 'new' | 'edit' | 'draft' = 'new',
   {
     entries = ['/agents/edit/agent-1'],
+    newEntries,
     initialIndex,
     beside,
     after,
   }: {
     entries?: ComponentProps<typeof MemoryRouter>['initialEntries'];
+    newEntries?: ComponentProps<typeof MemoryRouter>['initialEntries'];
     initialIndex?: number;
     beside?: ReactNode;
     after?: ReactNode;
@@ -445,7 +466,7 @@ const mountForm = (
   act(async () => {
     root.render(
       mode === 'new' ? (
-        <MemoryRouter>
+        <MemoryRouter initialEntries={newEntries}>
           <NewAgent mode="new" />
           {after}
         </MemoryRouter>
@@ -1003,6 +1024,50 @@ describe('NewAgent form', () => {
     expect(asked()).toBe(true);
   });
 
+  it('asks before the header Cancel leaves unsaved changes', async () => {
+    const where = { pathname: '' };
+    function PathProbe() {
+      where.pathname = useLocation().pathname;
+      return null;
+    }
+    await mountForm(root, 'new', { after: <PathProbe /> });
+    await typeName('Support bot');
+    await click(buttonByText('agents.form.buttons.cancel'));
+    expect(asked()).toBe(true);
+    expect(where.pathname).toBe('/');
+    await click(
+      container.querySelector<HTMLElement>('[data-testid="confirm-delete"]')!,
+    );
+    expect(where.pathname).toBe(agentsListPath());
+  });
+
+  // Asked mid-save, the prompt would still say the changes are lost once the
+  // save has kept them.
+  it('holds the header Cancel while a save is out', async () => {
+    let answer: (value: {
+      ok: boolean;
+      json: () => Promise<unknown>;
+    }) => void = () => undefined;
+    mocks.createAgent.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    );
+    await render();
+    await typeName('Support bot');
+    expect(buttonByText('agents.form.buttons.cancel').disabled).toBe(false);
+    await pickMenuItem(container, 'agents.form.buttons.saveDraft');
+    expect(buttonByText('agents.form.buttons.cancel').disabled).toBe(true);
+    await click(buttonByText('agents.form.buttons.cancel'));
+    expect(asked()).toBe(false);
+    await act(async () =>
+      answer({ ok: true, json: () => Promise.resolve({ id: 'agent-9' }) }),
+    );
+    expect(buttonByText('agents.form.buttons.cancel')).toBeUndefined();
+    expect(asked()).toBe(false);
+  });
+
   it("takes the instance's default model with no uncontrolled Select warning", async () => {
     const error = vi
       .spyOn(console, 'error')
@@ -1114,6 +1179,39 @@ describe('NewAgent form', () => {
     expect(asked()).toBe(false);
   });
 
+  // The server refuses Specific people naming nobody, so the form does too,
+  // but only while it shows the setting: a type it doesn't apply to saves.
+  it.each([
+    ['classic', true],
+    ['research', false],
+  ])(
+    'unattended approvals naming nobody on a %s agent keeps Publish off: %s',
+    async (agentType, blocked) => {
+      mocks.getAgent.mockImplementationOnce(() =>
+        jsonResponse({
+          id: 'agent-1',
+          name: 'Team bot',
+          description: 'd',
+          status: 'draft',
+          agent_type: agentType,
+          prompt_id: 'default',
+          workspace: { kind: 'team', team_id: 'team-1' },
+          config: {
+            unattended_approvals: {
+              mode: 'ask',
+              ask: { mode: 'people', people: [] },
+              wait: '3d',
+            },
+          },
+        }),
+      );
+      await mountForm(root, 'draft');
+      expect(buttonByText('agents.form.buttons.publish').disabled).toBe(
+        blocked,
+      );
+    },
+  );
+
   // Add tool's ways out (Browse all, the API tool editor, Try it in chat)
   // come back through the builder.
   it("asks before Add tool's Browse all leaves unsaved changes", async () => {
@@ -1189,6 +1287,106 @@ describe('NewAgent form', () => {
       'agents.form.errors.staleWrite',
     );
     expect(nameInput(container).value).toBe('Renamed');
+  });
+
+  it('saves the knowledge folders it was opened with', async () => {
+    await renderEdit({
+      folders: ['ops'],
+      folder_details: [{ id: 'ops', name: 'Ops', source_count: 2 }],
+    });
+    await typeName('Renamed');
+    await act(async () => buttonByText('agents.form.buttons.save').click());
+    const form = mocks.updateAgent.mock.calls.at(-1)![1];
+    expect(form.get('folders')).toBe('["ops"]');
+  });
+
+  it("files a new agent in the URL's folder while the folder list is still loading", async () => {
+    mocks.createAgent.mockImplementationOnce(() =>
+      jsonResponse({ id: 'agent-9' }),
+    );
+    // No folder list has answered yet (the store has none).
+    await act(async () => {
+      root.render(
+        <MemoryRouter initialEntries={['/agents/new?folder_id=f-1']}>
+          <NewAgent mode="new" />
+        </MemoryRouter>,
+      );
+    });
+    await typeName('Support bot');
+    await pickMenuItem(container, 'agents.form.buttons.saveDraft');
+    const created = (
+      mocks.createAgent.mock.calls.at(-1) as unknown as [FormData]
+    )[0];
+    expect(created.get('folder_id')).toBe('f-1');
+  });
+
+  it("drops the URL's folder once the loaded list shows it missing", async () => {
+    mocks.createAgent.mockImplementationOnce(() =>
+      jsonResponse({ id: 'agent-9' }),
+    );
+    const withFolders = mockState as typeof mockState & { folders?: unknown };
+    withFolders.folders = {
+      tree: {
+        items: [{ id: 'f-2', name: 'Other', parent_id: null }],
+        loaded: true,
+        loading: false,
+        failed: false,
+        latestRequestId: null,
+        removedParents: {},
+      },
+    };
+    try {
+      await act(async () => {
+        root.render(
+          <MemoryRouter initialEntries={['/agents/new?folder_id=f-1']}>
+            <NewAgent mode="new" />
+          </MemoryRouter>,
+        );
+      });
+      await typeName('Support bot');
+      await pickMenuItem(container, 'agents.form.buttons.saveDraft');
+      const created = (
+        mocks.createAgent.mock.calls.at(-1) as unknown as [FormData]
+      )[0];
+      expect(created.get('folder_id')).toBeNull();
+    } finally {
+      delete withFolders.folders;
+    }
+  });
+
+  it("shows a teammate's stopped folder, counts it once and saves it off", async () => {
+    await renderEdit({
+      folders: ['ops'],
+      folder_details: [
+        {
+          id: 'ops',
+          name: 'Ops',
+          source_count: 0,
+          owner_name: 'lena@x.io',
+          stopped: true,
+          reason: 'sponsor_cannot_edit_agent',
+        },
+      ],
+    });
+    // A lone folder is the field's label; the hint says why it stopped.
+    const field = Array.from(
+      container.querySelectorAll<HTMLElement>('[role="combobox"]'),
+    ).find((el) => el.textContent === 'Ops');
+    expect(field?.hasAttribute('data-placeholder')).toBe(false);
+    expect(container.textContent).toContain('folders.picker.stopped');
+    const folderRow = container.querySelector('[data-item="folder:ops"]');
+    expect(folderRow?.getAttribute('data-description')).toContain(
+      'folders.picker.ownersFolder',
+    );
+    // Saving unchanged keeps it; taking it off saves an empty list.
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[data-toggle="folder:ops"]')!
+        .click(),
+    );
+    await act(async () => buttonByText('agents.form.buttons.save').click());
+    const form = mocks.updateAgent.mock.calls.at(-1)![1];
+    expect(form.get('folders')).toBe('[]');
   });
 
   it('sends the stamp the last save answered with', async () => {
@@ -1558,6 +1756,54 @@ describe('NewAgent form', () => {
     ];
     return { models: ['m1'], default_model_id: 'm1' };
   };
+
+  // An agent imported or moved from a team may still ask its Admins, which
+  // Personal hides and the server refuses there: the save asks its owner.
+  it('saves a Personal agent’s tool approvals as asking its owner', async () => {
+    await renderEdit({
+      allowed_actions: ['edit', 'view', 'edit_policy'],
+      workspace: { kind: 'personal' },
+      config: {
+        unattended_approvals: {
+          mode: 'ask',
+          ask: { mode: 'roles', role: 'admin', people: [] },
+          wait: '1d',
+        },
+      },
+    });
+    await typeName('Renamed');
+    await click(buttonByText('agents.form.buttons.save'));
+    expect(sentConfig().unattended_approvals).toEqual({
+      mode: 'ask',
+      ask: { mode: 'starter', role: 'admin', people: [] },
+      wait: '1d',
+    });
+  });
+
+  it('hands the allowlist the tool approvals the save stored, not the ones it was opened with', async () => {
+    await renderEdit({
+      allowed_actions: ['edit', 'view', 'edit_policy'],
+      workspace: { kind: 'personal' },
+      config: {
+        unattended_approvals: {
+          mode: 'ask',
+          ask: { mode: 'roles', role: 'admin', people: [] },
+          wait: '1d',
+        },
+      },
+    });
+    await typeName('Renamed');
+    await click(buttonByText('agents.form.buttons.save'));
+    const details = mocks.detailsProps.mock.calls.at(-1)![0] as {
+      getSavedConfig: () => Record<string, unknown> | undefined;
+    };
+    expect(details.getSavedConfig()).toEqual(sentConfig());
+    expect(details.getSavedConfig()?.unattended_approvals).toEqual({
+      mode: 'ask',
+      ask: { mode: 'starter', role: 'admin', people: [] },
+      wait: '1d',
+    });
+  });
 
   it("switches the context limit on and saves it in the agent's config", async () => {
     await renderEdit({
@@ -2448,6 +2694,7 @@ describe('NewAgent drafter', () => {
     mocks.tools = null;
     media.isMobile = false;
     media.isDesktop = true;
+    templates.more = false;
   });
 
   const render = async () => {
@@ -2612,6 +2859,113 @@ describe('NewAgent drafter', () => {
     expect(items[0].textContent).toBe('agents.form.sections.preview');
   });
 
+  describe('opened from the New agent modal', () => {
+    const state = { value: undefined as unknown };
+    function StateProbe() {
+      state.value = useLocation().state;
+      return null;
+    }
+    const renderFrom = async (draftStart: unknown) => {
+      await mountForm(root, 'new', {
+        newEntries: [{ pathname: '/agents/manage/new', state: { draftStart } }],
+        after: <StateProbe />,
+      });
+    };
+
+    it('starts the build from a starting point, and drops the router state', async () => {
+      await renderFrom({ starter: 'helpdesk' });
+      expect(panel()).not.toBeNull();
+      expect(state.value).toBeNull();
+      // The starting point's question is there before any turn.
+      expect(stream.requests).toHaveLength(0);
+      expect(panel()!.textContent).toContain(
+        'drafter.starters.helpdesk.ask.areas.text',
+      );
+      expect(panel()!.textContent).toContain(
+        'drafter.starters.helpdesk.ask.areas.options.hr',
+      );
+      // Skip and draft runs the first turn, from the starting point.
+      await click(buttonByText('drafter.skipQuestions', panel()!)!);
+      expect(stream.requests).toHaveLength(1);
+      expect(stream.requests[0]).toMatchObject({
+        recipe: 'agent',
+        context: {
+          agent_id: null,
+          step: 'basics',
+          starter: 'helpdesk',
+          skip_questions: true,
+        },
+      });
+      expect((stream.requests[0] as SentRequest).messages[0]).toEqual({
+        role: 'user',
+        content: 'drafter.starters.helpdesk.title',
+      });
+    });
+
+    it('starts the build from a description', async () => {
+      await renderFrom({ text: 'Answers shipping questions' });
+      expect(stream.requests).toHaveLength(1);
+      expect(stream.requests[0]).toMatchObject({
+        messages: [{ role: 'user', content: 'Answers shipping questions' }],
+        context: { step: 'basics', starter: null },
+      });
+    });
+
+    it('opens the drawer and sends nothing when there is nothing to send', async () => {
+      await renderFrom({});
+      expect(panel()!.textContent).toContain('drafter.agent.build.intro');
+      expect(stream.requests).toHaveLength(0);
+    });
+
+    it('opens the plain form when the drafter is off', async () => {
+      drafter.config = { enabled: false, model: null, reason: null };
+      await renderFrom({ starter: 'helpdesk' });
+      expect(panel()).toBeNull();
+      expect(stream.requests).toHaveLength(0);
+      expect(state.value).toBeNull();
+    });
+  });
+
+  it('offers no Browse all templates while the three rows are all of them', async () => {
+    await render();
+    await click(wand()!);
+    expect(buttonByText('drafter.templates.browse', panel()!)).toBeFalsy();
+  });
+
+  it('lists the featured three and opens the rest from Browse all templates', async () => {
+    templates.more = true;
+    await render();
+    await click(wand()!);
+    const shown = () =>
+      Array.from(
+        panel()!.querySelectorAll<HTMLButtonElement>('[data-suggestion]'),
+      ).map((row) => row.dataset.suggestion);
+    expect(shown()).toEqual(['website', 'helpdesk', 'research']);
+    await click(buttonByText('drafter.templates.browse', panel()!)!);
+    const dialog = () =>
+      Array.from(
+        document.body.querySelectorAll<HTMLElement>(
+          '[data-slot="modal-content"]',
+        ),
+      ).find((node) => node.textContent?.includes('drafter.templates.title'));
+    const rows = Array.from(
+      dialog()!.querySelectorAll<HTMLButtonElement>('[data-suggestion]'),
+    );
+    expect(rows.map((row) => row.dataset.suggestion)).toEqual([
+      'website',
+      'helpdesk',
+      'research',
+      'orders',
+    ]);
+    await click(rows[2]);
+    expect(dialog()).toBeUndefined();
+    // The picked template starts as a row would: its questions at once.
+    expect(stream.requests).toHaveLength(0);
+    expect(
+      panel()!.querySelector('[data-slot="question-cards"]')!.textContent,
+    ).toContain('drafter.starters.research.ask.documents.text');
+  });
+
   it('greets an empty new agent with the plan and starts at Basics', async () => {
     await render();
     expect(wand()!.textContent).toContain('drafter.build');
@@ -2629,10 +2983,38 @@ describe('NewAgent drafter', () => {
       'drafter.starters.website.titledrafter.starters.website.description',
     );
     await click(buttonByText('drafter.starters.website.title', panel()!)!);
+    // Its first question shows at once, with no turn.
+    expect(stream.requests).toHaveLength(0);
+    const cards = panel()!.querySelector('[data-slot="question-cards"]')!;
+    expect(cards.textContent).toContain(
+      'drafter.starters.website.ask.company.text',
+    );
+    expect(panel()!.textContent).toContain('drafter.agent.build.progress');
+    await type(cards.querySelector('input')!, 'Acme Freight');
+    await click(buttonByText('questions.sendAnswers', panel()!)!);
+    // The answer is the first turn; the round went before it as the drafter's.
     expect(stream.requests).toHaveLength(1);
+    const sent = stream.requests[0] as SentRequest;
+    expect(sent.messages).toHaveLength(3);
+    expect(sent.messages[0]).toEqual({
+      role: 'user',
+      content: 'drafter.starters.website.title',
+    });
+    expect(sent.messages[1].role).toBe('assistant');
+    expect(JSON.parse(sent.messages[1].content)).toMatchObject({
+      type: 'questions',
+      questions: [
+        {
+          id: 'company',
+          text: 'drafter.starters.website.ask.company.text',
+          options: [],
+        },
+      ],
+    });
+    expect(sent.messages[2].role).toBe('user');
+    expect(sent.messages[2].content).toContain('Acme Freight');
     expect(stream.requests[0]).toMatchObject({
       recipe: 'agent',
-      messages: [{ role: 'user', content: 'drafter.starters.website.title' }],
       context: {
         agent_id: null,
         step: 'basics',
@@ -3194,6 +3576,75 @@ describe('NewAgent drafter', () => {
     expect(drafted()).toEqual([]);
   });
 
+  /** The knowledge picker's drafted frame. */
+  const knowledgeField = () =>
+    Array.from(
+      container.querySelectorAll<HTMLElement>('[data-slot="drafted-field"]'),
+    ).find(
+      (el) =>
+        el.querySelector('label')?.textContent === 'agents.form.labels.sources',
+    )!;
+
+  it('fills the knowledge picker from drafted sources and folders under one mark, and undoes both', async () => {
+    stream.scripts = [
+      [proposal({ sources: ['s1'], folders: ['ops'] }), { type: 'end' }],
+      [proposal({}), { type: 'end' }],
+      [proposal({}), { type: 'end' }],
+    ];
+    await renderEdit(['edit', 'publish', 'use', 'view']);
+    await ask('Use the ops folder');
+    // One mark on the picker for both fields.
+    expect(drafted()).toEqual(['agents.form.labels.sources']);
+    await ask('Anything else?');
+    expect(lastRequest().context.form).toMatchObject({
+      sources: ['s1'],
+      folders: ['ops'],
+      folders_offered: true,
+    });
+    await click(buttonByLabel('drafter.undoField', knowledgeField())!);
+    expect(drafted()).toEqual([]);
+    await ask('And now?');
+    expect(lastRequest().context.form).toMatchObject({
+      sources: [],
+      folders: [],
+    });
+  });
+
+  it('drops the knowledge mark when the folder list is edited by hand', async () => {
+    stream.scripts = [
+      [proposal({ sources: ['s1'], folders: ['ops', 'f2'] }), { type: 'end' }],
+    ];
+    await renderEdit(['edit', 'publish', 'use', 'view'], {
+      folders: ['ops'],
+      folder_details: [{ id: 'ops', name: 'Ops', source_count: 2 }],
+    });
+    await ask('Add the handbook and the policies folder');
+    expect(drafted()).toEqual(['agents.form.labels.sources']);
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[data-toggle="folder:ops"]')!
+        .click(),
+    );
+    expect(drafted()).toEqual([]);
+  });
+
+  it('leaves drafted folders off an agent whose picker offers none', async () => {
+    stream.scripts = [
+      [proposal({ name: 'Team desk', folders: ['ops'] }), { type: 'end' }],
+      [proposal({}), { type: 'end' }],
+    ];
+    await renderEdit(['edit', 'publish', 'use', 'view'], {
+      workspace: { kind: 'team', team_id: 'team-elsewhere' },
+    });
+    await ask('Use the ops folder');
+    expect(drafted()).toEqual(['agents.form.labels.name']);
+    await ask('Anything else?');
+    expect(lastRequest().context.form).toMatchObject({
+      folders: [],
+      folders_offered: false,
+    });
+  });
+
   // A prompt it writes opens in the prompt view beside the drawer; Use this
   // prompt saves it and sets it on the agent.
   describe('the prompt step', () => {
@@ -3630,6 +4081,41 @@ describe('NewAgent drafter', () => {
         .closest('[data-slot="drafted-field"]')!
         .hasAttribute('data-drafted'),
     ).toBe(false);
+  });
+
+  it('keeps drafted sources and folders off the picker when it was edited while the turn ran', async () => {
+    let land: (events: DrafterEvent[]) => void = () => undefined;
+    stream.scripts = [
+      new Promise((resolve) => {
+        land = resolve;
+      }),
+      [proposal({}), { type: 'end' }],
+    ];
+    await renderEdit(['edit', 'publish', 'use', 'view'], {
+      folders: ['ops'],
+      folder_details: [{ id: 'ops', name: 'Ops', source_count: 2 }],
+    });
+    await ask('Add the policies folder and the handbook');
+    // Taken off by hand while the draft runs.
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[data-toggle="folder:ops"]')!
+        .click(),
+    );
+    await act(async () =>
+      land([
+        proposal({ sources: ['s1'], folders: ['ops', 'policies'] }),
+        { type: 'end' },
+      ]),
+    );
+    // Neither half lands: the sources were trimmed for those folders.
+    expect(drafted()).not.toContain('agents.form.labels.sources');
+    expect(panel()!.textContent).toContain('drafter.agent.formEdited');
+    await ask('Anything else?');
+    expect(lastRequest().context.form).toMatchObject({
+      sources: [],
+      folders: [],
+    });
   });
 
   it('steps the sheet aside on a phone and keeps the step in a strip', async () => {

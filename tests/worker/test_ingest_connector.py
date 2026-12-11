@@ -37,7 +37,6 @@ class TestIngestConnectorSyncUpdatesDate:
             "gdrive-folder",
             user_id="dave",
             type="connector:file",
-            retriever="classic",
             sync_frequency="weekly",
             remote_data={"provider": "google_drive"},
             date=old_date,
@@ -139,7 +138,6 @@ def _gdrive_source(pg_conn, remote_data):
         "gdrive-folder",
         user_id="dave",
         type="connector:file",
-        retriever="classic",
         sync_frequency="daily",
         remote_data={"provider": "google_drive", "folder_ids": ["root"], **remote_data},
         date=dt.datetime(2019, 6, 1, tzinfo=dt.timezone.utc),
@@ -223,6 +221,58 @@ class TestIngestConnectorSkipsUnchangedSync:
 
         connector.download_to_directory.assert_called_once()
 
+    def test_a_retrieval_edit_keeps_an_unchanged_selection(
+        self, pg_conn, patch_worker_db, task_self, monkeypatch, _mock_connector_pipeline,
+    ):
+        from docsgpt import worker
+
+        connector = _mock_connector_pipeline
+        connector.sync_fingerprint.return_value = "fp-1"
+        src = _gdrive_source(pg_conn, {"sync_fingerprint": worker._connector_sync_fingerprint("fp-1", None)})
+        # PATCH /api/sources/<id>/config with retrieval fields only: they take effect live.
+        SourcesRepository(pg_conn).update(
+            str(src["id"]), "dave", {"config": {"retrieval": {"chunks": 12, "exposure": "agentic_tool"}}},
+        )
+
+        result = _sync(worker, task_self, str(src["id"]))
+
+        assert result["status"] == "unchanged"
+        connector.download_to_directory.assert_not_called()
+
+    def test_a_fingerprint_stored_under_the_legacy_scheme_still_matches_and_is_restored(
+        self, pg_conn, patch_worker_db, task_self, monkeypatch, _mock_connector_pipeline,
+    ):
+        from docsgpt import worker
+
+        connector = _mock_connector_pipeline
+        connector.sync_fingerprint.return_value = "fp-1"
+        config = {"retrieval": {"chunks": 3}}
+        legacy = worker._connector_sync_fingerprint("fp-1", config, legacy=True)
+        src = _gdrive_source(pg_conn, {"sync_fingerprint": legacy})
+        SourcesRepository(pg_conn).update(str(src["id"]), "dave", {"config": config})
+
+        result = _sync(worker, task_self, str(src["id"]))
+
+        assert result["status"] == "unchanged"
+        connector.download_to_directory.assert_not_called()
+        stored = SourcesRepository(pg_conn).get(str(src["id"]), "dave")["remote_data"]["sync_fingerprint"]
+        assert stored == worker._connector_sync_fingerprint("fp-1", config)
+
+    def test_a_legacy_fingerprint_that_cannot_be_stored_again_still_skips(
+        self, pg_conn, patch_worker_db, task_self, monkeypatch, _mock_connector_pipeline,
+    ):
+        from docsgpt import worker
+
+        connector = _mock_connector_pipeline
+        connector.sync_fingerprint.return_value = "fp-1"
+        src = _gdrive_source(
+            pg_conn, {"sync_fingerprint": worker._connector_sync_fingerprint("fp-1", None, legacy=True)},
+        )
+        monkeypatch.setattr(worker, "_save_source_sync_state", MagicMock(side_effect=RuntimeError("db down")))
+
+        assert _sync(worker, task_self, str(src["id"]))["status"] == "unchanged"
+        connector.download_to_directory.assert_not_called()
+
     @pytest.mark.parametrize("stored, current", [(None, "fp-1"), ("fp-1", None)])
     def test_missing_fingerprint_reingests(
         self, pg_conn, patch_worker_db, task_self, _mock_connector_pipeline, stored, current,
@@ -290,7 +340,46 @@ class TestConnectorSyncFingerprint:
         on = worker._connector_sync_fingerprint("fp", {"retrieval": {"chunks": 4, "show_links": True}})
         off = worker._connector_sync_fingerprint("fp", '{"retrieval": {"chunks": 4, "show_links": false}}')
         assert on == off
-        assert on != worker._connector_sync_fingerprint("fp", {"retrieval": {"chunks": 5, "show_links": True}})
+
+    @pytest.mark.parametrize(
+        "edit",
+        [
+            {"retrieval": {"chunks": 5}},
+            {"retrieval": {"exposure": "agentic_tool", "rephrase_query": False}},
+            {"retrieval": {"reranker": {"type": "decision", "min_relevance": 0.3}}},
+            {"retrieval": {"graph": {"seed_strategy": "relationships"}}},
+            {"graph": {"extraction_model": "other", "max_chunks": 10}},
+        ],
+    )
+    def test_a_retrieval_edit_does_not_force_a_reingest(self, edit):
+        # Retrieval settings take effect live; only what an ingest writes keys the fingerprint.
+        from docsgpt import worker
+
+        base = {"chunking": {"max_tokens": 500}}
+        assert worker._connector_sync_fingerprint("fp", base) == worker._connector_sync_fingerprint(
+            "fp", {**base, **edit},
+        )
+
+    def test_the_legacy_fingerprint_hashes_the_whole_config(self):
+        import hashlib
+        import json
+
+        from docsgpt import worker
+
+        config = {"retrieval": {"chunks": 4, "show_links": False}}
+        legacy = hashlib.sha256(
+            json.dumps(
+                {"selection": "fp", "config": {"retrieval": {"chunks": 4}}, "version": worker._CONNECTOR_INGEST_VERSION},
+                sort_keys=True,
+            ).encode("utf-8")
+        ).hexdigest()
+        assert worker._connector_sync_fingerprint("fp", config, legacy=True) == legacy
+        assert worker._connector_sync_fingerprint("fp", json.dumps(config), legacy=True) == legacy
+        assert worker._connector_sync_fingerprint("fp", config) != legacy
+        # Text that isn't JSON is hashed as it is, as before.
+        assert worker._connector_sync_fingerprint("fp", "not json", legacy=True) != worker._connector_sync_fingerprint(
+            "fp", "other", legacy=True,
+        )
 
     def test_fingerprints_stored_before_web_links_force_one_reingest(self):
         import hashlib
@@ -682,3 +771,198 @@ class TestConnectorDownloadFailures:
         assert kind == "source.ingest.completed"
         assert payload["no_changes"] is True and "partial" not in payload
         assert uploads == []
+
+
+@pytest.mark.unit
+class TestConnectorSkippedByTheListingFilter:
+    """What the connector's filter left out is reported by reason, and is not a failure."""
+
+    def test_the_result_and_the_event_carry_the_counts(
+        self, task_self, published, monkeypatch, _mock_connector_pipeline,
+    ):
+        _mock_connector_pipeline.download_to_directory.return_value = {
+            "files_downloaded": 2, "files_failed": 0, "folders_failed": 0, "files_skipped": 7, "empty_result": False,
+            "skipped": {"excluded_dir": 1, "excluded_type": 5, "file_too_big": 1},
+        }
+        _uploads(monkeypatch)
+
+        result = _upload_ingest(task_self)
+
+        expected = {"excluded_dir": 1, "excluded_type": 5, "file_too_big": 1}
+        assert result["status"] == "complete" and "partial" not in result
+        assert result["skipped"] == expected
+        kind, payload = published[-1]
+        assert kind == "source.ingest.completed"
+        assert payload["skipped"] == expected
+        assert "files_failed" not in payload
+
+    def test_a_selection_skipped_whole_says_why_it_is_empty(
+        self, task_self, published, monkeypatch, _mock_connector_pipeline,
+    ):
+        _mock_connector_pipeline.download_to_directory.return_value = {
+            "files_downloaded": 0, "files_failed": 0, "folders_failed": 0, "files_skipped": 1, "empty_result": True,
+            "skipped": {"file_too_big": 1},
+        }
+        uploads = _uploads(monkeypatch)
+
+        result = _upload_ingest(task_self)
+
+        assert result["skipped"] == {"file_too_big": 1}
+        kind, payload = published[-1]
+        assert kind == "source.ingest.completed"
+        assert payload["no_changes"] is True and payload["skipped"] == {"file_too_big": 1}
+        assert uploads == []
+
+    def test_nothing_skipped_adds_no_field(self, task_self, published, monkeypatch, _mock_connector_pipeline):
+        _mock_connector_pipeline.download_to_directory.return_value = {
+            "files_downloaded": 2, "files_skipped": 3, "empty_result": False, "skipped": {},
+        }
+        _uploads(monkeypatch)
+
+        result = _upload_ingest(task_self)
+
+        assert "skipped" not in result
+        assert "skipped" not in published[-1][1]
+
+
+@pytest.mark.unit
+class TestConnectorUnparsedFiles:
+    """A downloaded file that cannot be parsed is skipped and reported, not fatal to the source (ledger #90)."""
+
+    @pytest.fixture
+    def drive(self, monkeypatch, _mock_connector_pipeline):
+        """Download two notes and a legacy workbook, and parse them with the real reader."""
+        import functools
+        import shutil
+        from pathlib import Path
+
+        from docsgpt.parser.file.bulk import SimpleDirectoryReader
+        from docsgpt.parser.file.markdown_parser import MarkdownParser
+        from docsgpt.parser.file.tabular_parser import ExcelParser
+
+        workbook = Path(__file__).parents[1] / "parser" / "file" / "fixtures" / "legacy.xls"
+
+        def _download(temp_dir, config):
+            Path(temp_dir, "Finance").mkdir()
+            shutil.copy(workbook, Path(temp_dir, "Finance", "budget.xls"))
+            Path(temp_dir, "notes.md").write_text("first file")
+            Path(temp_dir, "guide.md").write_text("second file")
+            return {
+                "files_downloaded": 3, "files_failed": 0, "folders_failed": 0, "empty_result": False,
+                "sync_fingerprint": "fp-2",
+            }
+
+        _mock_connector_pipeline.download_to_directory.side_effect = _download
+        _mock_connector_pipeline.sync_fingerprint.return_value = "fp-2"
+        monkeypatch.setattr(worker, "SUPPORTED_SOURCE_EXTENSIONS", {".md", ".xls"})
+        extractor = {".md": MarkdownParser(), ".xls": ExcelParser()}
+        monkeypatch.setattr(
+            worker, "SimpleDirectoryReader", functools.partial(SimpleDirectoryReader, file_extractor=extractor),
+        )
+        stored: list = []
+        monkeypatch.setattr(
+            worker, "embed_and_store_documents",
+            lambda docs, full_path, source_id, task, **kw: stored.extend(docs),
+        )
+        return stored
+
+    @pytest.fixture
+    def no_reader(self, monkeypatch):
+        """The workbook's reader is not installed, so the workbook cannot be parsed."""
+        import sys
+
+        monkeypatch.setitem(sys.modules, "python_calamine", None)
+
+    def test_the_good_files_are_ingested_and_the_skipped_one_named(
+        self, task_self, published, monkeypatch, caplog, drive, no_reader,
+    ):
+        _uploads(monkeypatch)
+
+        with caplog.at_level("WARNING"):
+            result = _upload_ingest(task_self)
+
+        assert result["status"] == "complete"
+        assert sorted(doc.page_content for doc in drive) == ["first file", "second file"]
+        assert (result["files_unparsed"], result["unparsed_files"]) == (1, ["Finance/budget.xls"])
+        kind, payload = published[-1]
+        assert kind == "source.ingest.completed"
+        assert (payload["files_unparsed"], payload["unparsed_files"]) == (1, ["Finance/budget.xls"])
+        assert any("budget.xls" in record.getMessage() for record in caplog.records)
+
+    def test_an_ingest_that_skipped_a_file_keeps_no_fingerprint(self, task_self, monkeypatch, drive, no_reader):
+        """Otherwise the next sync matches it and skips, and the file stays out once it can be read."""
+        import json
+
+        uploads = _uploads(monkeypatch)
+
+        _upload_ingest(task_self)
+
+        assert "sync_fingerprint" not in json.loads(uploads[0]["remote_data"])
+
+    def test_a_sync_that_skipped_a_file_clears_the_stored_fingerprint(
+        self, pg_conn, patch_worker_db, task_self, monkeypatch, drive, no_reader,
+    ):
+        import json
+
+        uploads = _uploads(monkeypatch)
+        src = _gdrive_source(pg_conn, {"sync_fingerprint": worker._connector_sync_fingerprint("fp-1", None)})
+
+        _sync(worker, task_self, str(src["id"]))
+
+        assert uploads[0]["sync_fingerprint"] == ""
+        assert "sync_fingerprint" not in json.loads(uploads[0]["remote_data"])
+
+    def test_the_next_sync_reads_the_file_once_it_can(
+        self, pg_conn, patch_worker_db, task_self, monkeypatch, drive, no_reader, _mock_connector_pipeline,
+    ):
+        """Once the reader is installed, the next sync walks the selection again and indexes the workbook."""
+        import json
+        import sys
+
+        uploads = _uploads(monkeypatch)
+        src = _gdrive_source(pg_conn, {})
+        _sync(worker, task_self, str(src["id"]))
+        # Store what the sync sent, as the internal API does.
+        SourcesRepository(pg_conn).update(
+            str(src["id"]), "dave", {"remote_data": json.loads(uploads[0]["remote_data"])},
+        )
+        monkeypatch.delitem(sys.modules, "python_calamine")
+        drive.clear()
+
+        result = _sync(worker, task_self, str(src["id"]))
+
+        assert _mock_connector_pipeline.download_to_directory.call_count == 2
+        assert "files_unparsed" not in result
+        assert any("alpha" in doc.page_content for doc in drive)
+
+    def test_a_clean_ingest_keeps_its_fingerprint(self, task_self, monkeypatch, drive):
+        import json
+
+        uploads = _uploads(monkeypatch)
+
+        result = _upload_ingest(task_self)
+
+        assert "files_unparsed" not in result
+        assert json.loads(uploads[0]["remote_data"])["sync_fingerprint"] == worker._connector_sync_fingerprint(
+            "fp-2", None
+        )
+
+
+
+@pytest.mark.unit
+def test_a_partly_ocrd_file_keeps_no_fingerprint_without_a_listing(task_self, monkeypatch, _mock_connector_pipeline):
+    """A loader that can't list can't retry one file: missing pages mean the next sync reads everything."""
+    import json
+
+    _mock_connector_pipeline.download_to_directory.return_value = {
+        "files_downloaded": 1, "empty_result": False, "sync_fingerprint": "fp-2",
+    }
+    monkeypatch.setattr(
+        worker, "_incomplete_files",
+        lambda docs, base_dir=None: {"connector/file.md": ("transient", "1 page(s) could not be OCR'd")},
+    )
+    uploads = _uploads(monkeypatch)
+
+    _upload_ingest(task_self)
+
+    assert "sync_fingerprint" not in json.loads(uploads[0]["remote_data"])

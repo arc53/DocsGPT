@@ -12,7 +12,6 @@ on:
     paths:
       - 'docsgpt/Dockerfile'
       - '.dockerignore'
-      - 'application/**'
       - 'docsgpt/requirements*.txt'
       - 'docsgpt/scripts/prefetch_models.py'
       - 'docsgpt/scripts/verify_offline.py'
@@ -23,6 +22,7 @@ on:
       - 'frontend/**'
       - 'scripts/build_frontend.sh'
       - 'deployment/docker-compose-standalone.yaml'
+      - 'deployment/postgres/**'
       - 'deployment/install.sh'
       - 'docsgpt/deploy/**'
       - 'docsgpt/cli.py'
@@ -78,13 +78,34 @@ jobs:
           docker run --rm --network none "$IMAGE" \
             python -m docsgpt.scripts.verify_offline
 
+      # The stack's Postgres image from this checkout, under the tag the standalone file
+      # names, so a change to it is tested here and a tag not published yet still runs.
+      - name: Name the Postgres image the stack runs
+        id: postgres
+        run: |
+          set -euo pipefail
+          image="$(sed -n 's|^    image: \(arc53/docsgpt-postgres:.*\)$|\1|p' deployment/docker-compose-standalone.yaml)"
+          test -n "$image"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+
+      - name: Build the Postgres image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          file: ./deployment/postgres/Dockerfile
+          context: ./deployment/postgres
+          platforms: linux/amd64
+          load: true
+          tags: ${{ steps.postgres.outputs.image }}
+          cache-from: type=gha,scope=verify-postgres
+          cache-to: type=gha,mode=max,scope=verify-postgres
+
       - name: The standalone stack serves the API and the UI on one port
         env:
           DOCSGPT_IMAGE_TAG: verify
           DOCSGPT_IMAGE_VARIANT: ${{ matrix.variant }}
         run: |
           set -euo pipefail
-          # --pull missing keeps the image built above; postgres and redis are pulled.
+          # --pull missing keeps the images built above; redis is pulled.
           docker compose -f deployment/docker-compose-standalone.yaml up -d --pull missing backend
           base=http://127.0.0.1:7091
           for _ in $(seq 1 90); do

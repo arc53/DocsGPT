@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import threading
+import time
+import uuid
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from typing import Optional
 from unittest.mock import patch
 
 import pytest
@@ -13,6 +18,7 @@ from docsgpt.storage.db.repositories.schedule_runs import (
     ScheduleRunsRepository,
 )
 from docsgpt.storage.db.repositories.schedules import SchedulesRepository
+from docsgpt.storage.db.repositories.users import UsersRepository
 
 
 pytestmark = pytest.mark.fresh_db
@@ -61,6 +67,7 @@ def patched_engine(pg_engine, monkeypatch):
             "POSTGRES_URI": str(pg_engine.url),
             "SCHEDULE_AUTOPAUSE_FAILURES": 2,
             "SCHEDULE_NOTIFY_RECURRING_FAILURES": False,
+            "SCHEDULE_MIN_INTERVAL": 900,
         })(),
     )
     yield pg_engine
@@ -138,7 +145,7 @@ class TestExecuteScheduledRunBody:
         assert sched["consecutive_failure_count"] == 1
         assert "schedule.run.failed" in {e[0] for e in stub_events}
 
-    def test_quota_refusal_marks_budget_exceeded(
+    def test_an_allowance_refusal_before_start_skips_the_run_as_a_payer_pause(
         self, pg_engine, patched_engine, stub_events,
     ):
         from datetime import datetime, timezone
@@ -157,11 +164,54 @@ class TestExecuteScheduledRunBody:
             side_effect=QuotaExceededError(exceeded),
         ):
             result = execute_scheduled_run_body(str(run["id"]), "celery-q")
-        assert result["status"] == "failed"
+        # The setter's allowance pauses the schedule until the window resets; it is not a failure.
+        assert result["status"] == "skipped"
+        with pg_engine.connect() as conn:
+            row = ScheduleRunsRepository(conn).get_internal(str(run["id"]))
+        assert row["status"] == "skipped"
+        assert row["error_type"] == "payer_out_of_allowance"
+
+    def test_agent_limit_refusal_marks_budget_exceeded_naming_the_limit(
+        self, pg_engine, patched_engine, stub_events,
+    ):
+        from docsgpt.quotas.agent_limits import AgentLimitExceeded, AgentLimitExceededError
+
+        hit = AgentLimitExceeded(agent_id=None, dimension="requests", usage=5, limit=5)
+        with pg_engine.begin() as conn:
+            _, run, _ = _make_pending_run(conn)
+        with patch(
+            "docsgpt.api.user.scheduler_worker.run_agent_headless",
+            side_effect=AgentLimitExceededError(hit),
+        ):
+            execute_scheduled_run_body(str(run["id"]), "celery-al")
         with pg_engine.connect() as conn:
             row = ScheduleRunsRepository(conn).get_internal(str(run["id"]))
         assert row["error_type"] == "budget_exceeded"
-        assert "Usage quota reached" in row["error"]
+        assert "agent's request limit" in row["error"]
+
+    def test_a_teammates_schedule_bills_the_teammate(
+        self, pg_engine, patched_engine, stub_events,
+    ):
+        with pg_engine.begin() as conn:
+            agent_id = _make_agent(conn, "owner")
+            schedule = SchedulesRepository(conn).create(
+                user_id="teammate", agent_id=agent_id, trigger_type="recurring",
+                instruction="hello", cron="* * * * *", next_run_at=_now() + timedelta(minutes=5),
+            )
+            run = ScheduleRunsRepository(conn).record_pending(str(schedule["id"]), "teammate", agent_id, _now())
+        captured = {}
+
+        def _fake_run(agent_config, query, **kwargs):
+            captured.update(config=agent_config, **kwargs)
+            return {"answer": "done", "tool_calls": [], "sources": [], "thought": "", "generated_tokens": 1}
+
+        # Who may still run it is another check's business; the teammate has access here.
+        with patch("docsgpt.api.user.scheduler_worker.run_agent_headless", _fake_run), \
+                patch("docsgpt.api.user.scheduler_worker._scheduler_still_allowed", return_value=True):
+            execute_scheduled_run_body(str(run["id"]), "celery-tm")
+        assert captured["payer"] == "teammate"
+        # Still runs as the agent's owner.
+        assert captured["config"]["user_id"] == "owner"
 
     def test_autopause_after_threshold(
         self, pg_engine, patched_engine, stub_events,
@@ -1164,7 +1214,9 @@ _OK = {
 class TestCallerRules:
     """A scheduled run acts as the owner but keeps the rules of whoever set it."""
 
-    def _run(self, conn, *, owner="owner-x", user="owner-x", shared=False, created_via="ui", grant=False):
+    def _run(
+        self, conn, *, owner="owner-x", user="owner-x", shared=False, created_via="ui", grant=False, opened=False,
+    ):
         import uuid as _uuid
 
         from docsgpt.storage.db.repositories.team_members import TeamMembersRepository
@@ -1174,8 +1226,14 @@ class TestCallerRules:
         from docsgpt.storage.db.repositories.teams import TeamsRepository
 
         agent_id = _make_agent(conn, owner)
-        conn.execute(text("UPDATE agents SET shared = :s WHERE id = CAST(:id AS uuid)"),
-                     {"s": shared, "id": agent_id})
+        conn.execute(
+            text("UPDATE agents SET shared = :s, shared_token = :t WHERE id = CAST(:id AS uuid)"),
+            {"s": shared, "t": f"tok-{agent_id}" if shared else None, "id": agent_id},
+        )
+        if opened:
+            # Opening the share link records it for the user.
+            UsersRepository(conn).upsert(user)
+            UsersRepository(conn).add_shared(user, agent_id)
         if grant:
             team = TeamsRepository(conn).create("T", f"t-{_uuid.uuid4().hex[:8]}", owner)
             TeamMembersRepository(conn).add_member(str(team["id"]), user)
@@ -1196,9 +1254,18 @@ class TestCallerRules:
         return {k: headless.call_args.kwargs.get(k) for k in ("external_caller", "public_link_caller")}
 
     def test_public_link_users_schedule_runs_as_a_public_link_caller(self, pg_engine, patched_engine, stub_events):
-        assert self._caller(pg_engine, user="stranger", shared=True) == {
+        assert self._caller(pg_engine, user="stranger", shared=True, opened=True) == {
             "external_caller": False, "public_link_caller": True,
         }
+
+    def test_a_schedule_on_a_link_shared_agent_needs_the_link_opened(self, pg_engine, patched_engine, stub_events):
+        # The agent being link-shared is not enough: its id alone grants nothing.
+        with pg_engine.begin() as conn:
+            run = self._run(conn, user="stranger", shared=True)
+        with patch("docsgpt.api.user.scheduler_worker.run_agent_headless") as headless:
+            result = execute_scheduled_run_body(str(run["id"]), "celery-c")
+        headless.assert_not_called()
+        assert result["status"] == "failed"
 
     def test_team_members_schedule_runs_as_a_teammate(self, pg_engine, patched_engine, stub_events):
         assert self._caller(pg_engine, user="member-y", shared=True, grant=True) == {
@@ -1467,3 +1534,679 @@ class TestWorkflowRunTokens:
         assert row["error_type"] == "budget_exceeded"
         assert row["error"] == "used 2650 tokens exceeds budget 1000"
         assert billed == [(1200, 300), (900, 250)]
+
+
+def _deactivate(conn, user_id: str) -> None:
+    UsersRepository(conn).upsert(user_id)
+    conn.execute(text("UPDATE users SET active = false WHERE user_id = :u"), {"u": user_id})
+
+
+class TestDeactivatedOwnerPausesSchedules:
+    """While the agent's owner (or the schedule's setter) is deactivated, a run is
+    skipped with a reason, counts toward nothing, and runs again on reactivation."""
+
+    def _skipped(self, pg_engine, run):
+        with patch("docsgpt.api.user.scheduler_worker.run_agent_headless", return_value=_OK) as headless:
+            result = execute_scheduled_run_body(str(run["id"]), "celery-p")
+        headless.assert_not_called()
+        with pg_engine.connect() as conn:
+            row = ScheduleRunsRepository(conn).get_internal(str(run["id"]))
+            sched = SchedulesRepository(conn).get_internal(str(run["schedule_id"]))
+        return result, row, sched
+
+    def test_the_owners_schedule_is_skipped_with_the_reason(self, pg_engine, patched_engine, stub_events):
+        with pg_engine.begin() as conn:
+            _, run, _ = _make_pending_run(conn, user_id="owner-x")
+            _deactivate(conn, "owner-x")
+        result, row, sched = self._skipped(pg_engine, run)
+        assert result["status"] == "skipped"
+        assert row["status"] == "skipped"
+        assert row["error"] == "owner_inactive"
+        assert row["finished_at"] is not None
+        # A pause, not a failure: nothing counts toward auto-pause.
+        assert sched["consecutive_failure_count"] == 0
+        assert sched["status"] == "active"
+
+    def test_a_teammates_schedule_on_a_deactivated_owners_agent_is_skipped(
+        self, pg_engine, patched_engine, stub_events,
+    ):
+        with pg_engine.begin() as conn:
+            run = TestCallerRules()._run(conn, user="member-y", grant=True)
+            _deactivate(conn, "owner-x")
+        result, row, _ = self._skipped(pg_engine, run)
+        assert result["status"] == "skipped"
+        assert row["error"] == "owner_inactive"
+
+    def test_a_schedule_set_by_a_deactivated_person_is_skipped(self, pg_engine, patched_engine, stub_events):
+        with pg_engine.begin() as conn:
+            run = TestCallerRules()._run(conn, user="member-y", grant=True)
+            _deactivate(conn, "member-y")
+        result, row, _ = self._skipped(pg_engine, run)
+        assert result["status"] == "skipped"
+        assert row["error"] == "owner_inactive"
+
+    def test_reactivating_the_owner_runs_it_again(self, pg_engine, patched_engine, stub_events):
+        with pg_engine.begin() as conn:
+            _, run, _ = _make_pending_run(conn, user_id="owner-x")
+            _deactivate(conn, "owner-x")
+            conn.execute(text("UPDATE users SET active = true WHERE user_id = 'owner-x'"))
+        with patch("docsgpt.api.user.scheduler_worker.run_agent_headless", return_value=_OK):
+            assert execute_scheduled_run_body(str(run["id"]), "celery-p")["status"] == "success"
+
+
+class TestWaitingForAPerson:
+    """A scheduled workflow that stops at an Ask a Person step, and the rest recorded after the answer."""
+
+    _WAITING = {
+        "answer": "Checked the invoice.",
+        "tool_calls": [],
+        "sources": [],
+        "thought": "",
+        "prompt_tokens": 10,
+        "generated_tokens": 5,
+        "denied": [],
+        "error_type": None,
+        "steps_completed": 2,
+        "waiting": {
+            "id": "11111111-1111-1111-1111-111111111111", "status": "open", "title": "Approve", "deadline": None,
+        },
+    }
+
+    def _bump(self, pg_engine, schedule_id):
+        with pg_engine.begin() as conn:
+            conn.execute(
+                text("UPDATE schedules SET consecutive_failure_count = 1 WHERE id = CAST(:id AS uuid)"),
+                {"id": schedule_id},
+            )
+
+    def test_the_task_ends_cleanly_and_counts_nothing(self, pg_engine, patched_engine, stub_events):
+        with pg_engine.begin() as conn:
+            schedule, run, _ = _make_pending_run(conn)
+        self._bump(pg_engine, str(schedule["id"]))
+        with patch("docsgpt.api.user.scheduler_worker.run_agent_headless", return_value=dict(self._WAITING)):
+            result = execute_scheduled_run_body(str(run["id"]), "celery-w")
+        assert result == {"status": "waiting", "run_id": str(run["id"]), "request_id": self._WAITING["waiting"]["id"]}
+        with pg_engine.connect() as conn:
+            row = ScheduleRunsRepository(conn).get_internal(str(run["id"]))
+            sched = SchedulesRepository(conn).get_internal(str(schedule["id"]))
+        assert row["status"] == "success"
+        assert row["output"] == "Checked the invoice."
+        assert row["error_type"] is None
+        assert sched["consecutive_failure_count"] == 1, "a wait neither counts nor resets the streak"
+
+    def test_the_rest_lands_on_the_same_run_row(self, pg_engine, patched_engine, stub_events):
+        from docsgpt.api.user.scheduler_worker import finish_resumed_scheduled_run
+
+        with pg_engine.begin() as conn:
+            schedule, run, _ = _make_pending_run(conn)
+        with patch("docsgpt.api.user.scheduler_worker.run_agent_headless", return_value=dict(self._WAITING)):
+            execute_scheduled_run_body(str(run["id"]), "celery-w")
+        rest = {**self._WAITING, "answer": "Refund issued.", "waiting": None, "prompt_tokens": 3, "generated_tokens": 2}
+        result = finish_resumed_scheduled_run(str(run["id"]), rest)
+        assert result["status"] == "success"
+        with pg_engine.connect() as conn:
+            row = ScheduleRunsRepository(conn).get_internal(str(run["id"]))
+        assert row["output"] == "Checked the invoice.\n\nRefund issued."
+        assert row["prompt_tokens"] == 13
+        assert row["generated_tokens"] == 7
+
+    def test_the_rest_is_judged_on_the_tokens_under_the_rows_lock(self, pg_engine, patched_engine, stub_events):
+        # The rest read its row before the first segment's write landed: the budget is judged on what the row
+        # holds under its lock, so the first segment's tokens count.
+        from docsgpt.api.user.scheduler_worker import finish_resumed_scheduled_run
+
+        with pg_engine.begin() as conn:
+            schedule, run, _ = _make_pending_run(conn)
+            conn.execute(
+                text("UPDATE schedules SET token_budget = 16 WHERE id = CAST(:id AS uuid)"), {"id": str(schedule["id"])}
+            )
+            before = ScheduleRunsRepository(conn).get_internal(str(run["id"]))
+        with patch("docsgpt.api.user.scheduler_worker.run_agent_headless", return_value=dict(self._WAITING)):
+            execute_scheduled_run_body(str(run["id"]), "celery-w")
+        rest = {**self._WAITING, "answer": "Refund issued.", "waiting": None, "prompt_tokens": 3, "generated_tokens": 2}
+        with patch.object(ScheduleRunsRepository, "get_internal", return_value=before):
+            result = finish_resumed_scheduled_run(str(run["id"]), rest)
+        assert result["status"] == "failed" and result["error_type"] == "budget_exceeded"
+        with pg_engine.connect() as conn:
+            row = ScheduleRunsRepository(conn).get_internal(str(run["id"]))
+        assert row["status"] == "failed" and row["error_type"] == "budget_exceeded"
+        assert row["error"] == "used 20 tokens exceeds budget 16"
+        assert row["prompt_tokens"] == 13 and row["generated_tokens"] == 7
+
+    def test_a_run_that_ends_at_the_step_fails_its_row(self, pg_engine, patched_engine, stub_events):
+        from docsgpt.api.user.scheduler_worker import finish_resumed_scheduled_run
+
+        with pg_engine.begin() as conn:
+            schedule, run, _ = _make_pending_run(conn)
+        with patch("docsgpt.api.user.scheduler_worker.run_agent_headless", return_value=dict(self._WAITING)):
+            execute_scheduled_run_body(str(run["id"]), "celery-w")
+        result = finish_resumed_scheduled_run(
+            str(run["id"]),
+            {"answer": "", "tool_calls": [], "sources": [], "thought": "", "steps_completed": 1},
+            error_type="payer_out_of_allowance",
+            error_text="out",
+        )
+        assert result["status"] == "failed"
+        with pg_engine.connect() as conn:
+            row = ScheduleRunsRepository(conn).get_internal(str(run["id"]))
+            sched = SchedulesRepository(conn).get_internal(str(schedule["id"]))
+        assert row["status"] == "failed"
+        assert row["error_type"] == "payer_out_of_allowance"
+        assert sched["consecutive_failure_count"] == 0, "a payer's stop is not a failure"
+
+    def _end_at_the_step(self, pg_engine, error_type):
+        from docsgpt.api.user.scheduler_worker import finish_resumed_scheduled_run
+
+        with pg_engine.begin() as conn:
+            schedule, run, _ = _make_pending_run(conn)
+        self._bump(pg_engine, str(schedule["id"]))
+        with patch("docsgpt.api.user.scheduler_worker.run_agent_headless", return_value=dict(self._WAITING)):
+            execute_scheduled_run_body(str(run["id"]), "celery-w")
+        result = finish_resumed_scheduled_run(
+            str(run["id"]),
+            {"answer": "", "tool_calls": [], "sources": [], "thought": "", "steps_completed": 1},
+            error_type=error_type,
+            error_text="ended",
+        )
+        assert result["status"] == "failed"
+        with pg_engine.connect() as conn:
+            return SchedulesRepository(conn).get_internal(str(schedule["id"]))
+
+    def test_an_expired_request_counts_toward_auto_pause(self, pg_engine, patched_engine, stub_events):
+        sched = self._end_at_the_step(pg_engine, "request_expired")
+        assert sched["consecutive_failure_count"] == 2
+
+    def test_a_cancelled_request_neither_counts_nor_resets_the_streak(self, pg_engine, patched_engine, stub_events):
+        sched = self._end_at_the_step(pg_engine, "request_cancelled")
+        assert sched["consecutive_failure_count"] == 1
+
+    _SAID = "I can't file the scorecard: creating the task was denied."
+
+    def _stopped_short(self, pg_engine, ending, *, streak=1):
+        """A paused tool run's rest that can't finish after a request stopped a call, as the runner names it."""
+        from docsgpt.api.user.scheduler_worker import finish_resumed_scheduled_run
+
+        with pg_engine.begin() as conn:
+            schedule, run, _ = _make_pending_run(conn)
+            conn.execute(
+                text("UPDATE schedules SET consecutive_failure_count = :n WHERE id = CAST(:id AS uuid)"),
+                {"n": streak, "id": str(schedule["id"])},
+            )
+        with patch("docsgpt.api.user.scheduler_worker.run_agent_headless", return_value=dict(self._WAITING)):
+            execute_scheduled_run_body(str(run["id"]), "celery-w")
+        rest = {**self._WAITING, "answer": "", "waiting": None, "error_type": ending, "error": self._SAID,
+                "cannot_complete": self._SAID}
+        result = finish_resumed_scheduled_run(str(run["id"]), rest)
+        with pg_engine.connect() as conn:
+            row = ScheduleRunsRepository(conn).get_internal(str(run["id"]))
+            sched = SchedulesRepository(conn).get_internal(str(schedule["id"]))
+        return result, row, sched
+
+    def test_a_run_a_person_denied_a_call_of_ends_as_the_denial(self, pg_engine, patched_engine, stub_events):
+        result, row, sched = self._stopped_short(pg_engine, "request_denied")
+        assert result["status"] == "failed" and result["error_type"] == "request_denied"
+        assert row["status"] == "failed" and row["error_type"] == "request_denied"
+        assert row["error"] == self._SAID, "the model's own sentence is kept"
+        assert sched["consecutive_failure_count"] == 1, "a denial neither counts nor resets the streak"
+        assert sched["status"] == "active"
+
+    def test_a_denial_sends_no_failure_notice(self, pg_engine, patched_engine, stub_events, monkeypatch):
+        from docsgpt.api.user import scheduler_worker
+
+        sent: list = []
+        monkeypatch.setattr("docsgpt.notifications.notify.notify_user", lambda **kw: sent.append(kw))
+        monkeypatch.setattr(scheduler_worker.settings, "SCHEDULE_NOTIFY_RECURRING_FAILURES", True)
+        _result, _row, sched = self._stopped_short(pg_engine, "request_denied", streak=0)
+        assert sched["consecutive_failure_count"] == 0
+        assert sent == []
+
+    def test_a_run_whose_call_nobody_approved_in_time_counts(self, pg_engine, patched_engine, stub_events):
+        _result, row, sched = self._stopped_short(pg_engine, "request_expired")
+        assert row["error_type"] == "request_expired" and row["error"] == self._SAID
+        assert sched["consecutive_failure_count"] == 2 and sched["status"] == "paused"
+
+    def test_a_run_whose_calls_request_was_cancelled_does_not_count(self, pg_engine, patched_engine, stub_events):
+        _result, row, sched = self._stopped_short(pg_engine, "request_cancelled")
+        assert row["error_type"] == "request_cancelled"
+        assert sched["consecutive_failure_count"] == 1
+
+    _MOVED = {
+        **_WAITING,
+        "waiting": None,
+        "error_type": "request_cancelled",
+        "error": "The agent was moved to another workspace while this run went on, so nobody was asked.",
+    }
+
+    def test_a_run_whose_agent_moved_before_its_step_asked_is_a_cancel(self, pg_engine, patched_engine, stub_events):
+        # The runner's outcome names the cancel (the workflow agent's ended reason); the row keeps it.
+        with pg_engine.begin() as conn:
+            schedule, run, _ = _make_pending_run(conn)
+        self._bump(pg_engine, str(schedule["id"]))
+        with patch("docsgpt.api.user.scheduler_worker.run_agent_headless", return_value=dict(self._MOVED)):
+            result = execute_scheduled_run_body(str(run["id"]), "celery-m")
+        assert result["status"] == "failed" and result["error_type"] == "request_cancelled"
+        with pg_engine.connect() as conn:
+            row = ScheduleRunsRepository(conn).get_internal(str(run["id"]))
+            sched = SchedulesRepository(conn).get_internal(str(schedule["id"]))
+        assert row["error_type"] == "request_cancelled" and row["error"] == self._MOVED["error"]
+        assert sched["consecutive_failure_count"] == 1, "a cancel neither counts nor resets the streak"
+
+    def test_a_resumed_run_whose_agent_moved_before_its_next_step_asked_is_a_cancel(
+        self, pg_engine, patched_engine, stub_events
+    ):
+        from docsgpt.api.user.scheduler_worker import finish_resumed_scheduled_run
+
+        with pg_engine.begin() as conn:
+            schedule, run, _ = _make_pending_run(conn)
+        self._bump(pg_engine, str(schedule["id"]))
+        with patch("docsgpt.api.user.scheduler_worker.run_agent_headless", return_value=dict(self._WAITING)):
+            execute_scheduled_run_body(str(run["id"]), "celery-w")
+        # As ``resume._carry_on`` records it: the outcome alone, no error type of its own.
+        result = finish_resumed_scheduled_run(str(run["id"]), dict(self._MOVED))
+        assert result["status"] == "failed" and result["error_type"] == "request_cancelled"
+        with pg_engine.connect() as conn:
+            row = ScheduleRunsRepository(conn).get_internal(str(run["id"]))
+            sched = SchedulesRepository(conn).get_internal(str(schedule["id"]))
+        assert row["error_type"] == "request_cancelled" and row["error"] == self._MOVED["error"]
+        assert sched["consecutive_failure_count"] == 1
+
+    def _answered_before_the_wait_was_recorded(self, pg_engine, run_id, **ending):
+        """The fake first segment: its request is answered and the rest finished before it returns."""
+        from docsgpt.api.user.scheduler_worker import finish_resumed_scheduled_run
+
+        rest = {**self._WAITING, "answer": "Refund issued.", "waiting": None, "prompt_tokens": 3, "generated_tokens": 2}
+
+        def first_segment(*args, **kwargs):
+            finish_resumed_scheduled_run(run_id, rest, **ending)
+            return dict(self._WAITING)
+
+        with patch("docsgpt.api.user.scheduler_worker.run_agent_headless", side_effect=first_segment):
+            result = execute_scheduled_run_body(run_id, "celery-w")
+        with pg_engine.connect() as conn:
+            return result, ScheduleRunsRepository(conn).get_internal(run_id)
+
+    def test_a_rest_that_finished_first_keeps_its_end_and_gains_the_first_segment(
+        self, pg_engine, patched_engine, stub_events
+    ):
+        with pg_engine.begin() as conn:
+            _schedule, run, _ = _make_pending_run(conn)
+        result, row = self._answered_before_the_wait_was_recorded(pg_engine, str(run["id"]))
+        assert result["status"] == "waiting"
+        assert row["status"] == "success"
+        assert row["output"] == "Checked the invoice.\n\nRefund issued."
+        assert row["prompt_tokens"] == 13 and row["generated_tokens"] == 7
+        completed = [e for e in stub_events if e[0] == "schedule.run.completed"]
+        assert len(completed) == 1, "the run's end is announced once, by the rest"
+
+    def test_a_rest_that_failed_first_is_not_turned_into_a_success(self, pg_engine, patched_engine, stub_events):
+        with pg_engine.begin() as conn:
+            _schedule, run, _ = _make_pending_run(conn)
+        _result, row = self._answered_before_the_wait_was_recorded(
+            pg_engine, str(run["id"]), error_type="request_cancelled", error_text="cancelled"
+        )
+        assert row["status"] == "failed" and row["error_type"] == "request_cancelled"
+        assert row["prompt_tokens"] == 13 and row["generated_tokens"] == 7
+        assert row["output"].startswith("Checked the invoice.")
+
+    def test_a_run_over_its_budget_does_not_go_on_waiting_and_counts_once(self, pg_engine, patched_engine, stub_events):
+        with pg_engine.begin() as conn:
+            schedule, run, _ = _make_pending_run(conn)
+            conn.execute(
+                text("UPDATE schedules SET token_budget = 10 WHERE id = CAST(:id AS uuid)"), {"id": str(schedule["id"])}
+            )
+        with patch("docsgpt.api.user.scheduler_worker.run_agent_headless", return_value=dict(self._WAITING)), patch(
+            "docsgpt.person_requests.resume.stop_waiting"
+        ) as stop:
+            result = execute_scheduled_run_body(str(run["id"]), "celery-w")
+        stop.assert_called_once()
+        assert stop.call_args.args[0] == self._WAITING["waiting"]["id"]
+        assert stop.call_args.args[1] == "budget_exceeded"
+        assert result["status"] == "failed" and result["error_type"] == "budget_exceeded"
+        with pg_engine.connect() as conn:
+            row = ScheduleRunsRepository(conn).get_internal(str(run["id"]))
+            sched = SchedulesRepository(conn).get_internal(str(schedule["id"]))
+        assert row["status"] == "failed" and row["error_type"] == "budget_exceeded"
+        assert sched["consecutive_failure_count"] == 1
+
+    @pytest.mark.parametrize("stop", [False, RuntimeError("down")])
+    def test_a_run_over_its_budget_a_resume_already_took_is_left_to_that_resume(
+        self, pg_engine, patched_engine, stub_events, stop
+    ):
+        from docsgpt.api.user.scheduler_worker import budget_spent
+
+        with pg_engine.begin() as conn:
+            schedule, run, _ = _make_pending_run(conn)
+            conn.execute(
+                text("UPDATE schedules SET token_budget = 10 WHERE id = CAST(:id AS uuid)"), {"id": str(schedule["id"])}
+            )
+        effect = {"side_effect": stop} if isinstance(stop, Exception) else {"return_value": stop}
+        with patch("docsgpt.api.user.scheduler_worker.run_agent_headless", return_value=dict(self._WAITING)), patch(
+            "docsgpt.person_requests.resume.stop_waiting", **effect
+        ):
+            result = execute_scheduled_run_body(str(run["id"]), "celery-w")
+        # Recorded as a wait: the resume records the end, once, with these tokens added.
+        assert result["status"] == "waiting"
+        with pg_engine.connect() as conn:
+            row = ScheduleRunsRepository(conn).get_internal(str(run["id"]))
+            sched = SchedulesRepository(conn).get_internal(str(schedule["id"]))
+        assert row["prompt_tokens"] + row["generated_tokens"] == 15
+        assert sched["consecutive_failure_count"] == 0
+        # ... and that resume finds the budget spent before going on.
+        assert budget_spent(str(run["id"])) == "used 15 tokens exceeds budget 10"
+
+    def test_a_run_within_its_budget_or_with_none_may_go_on(self, pg_engine, patched_engine, stub_events):
+        from docsgpt.api.user.scheduler_worker import budget_spent
+
+        with pg_engine.begin() as conn:
+            schedule, run, _ = _make_pending_run(conn)
+        with patch("docsgpt.api.user.scheduler_worker.run_agent_headless", return_value=dict(self._WAITING)):
+            execute_scheduled_run_body(str(run["id"]), "celery-w")
+        assert budget_spent(str(run["id"])) is None
+        with pg_engine.begin() as conn:
+            conn.execute(
+                text("UPDATE schedules SET token_budget = 15 WHERE id = CAST(:id AS uuid)"), {"id": str(schedule["id"])}
+            )
+        assert budget_spent(str(run["id"])) is None
+        assert budget_spent(str(uuid.uuid4())) is None
+
+    _ASKS_AGAIN = {
+        **_WAITING,
+        "answer": "Asked again.",
+        "prompt_tokens": 100,
+        "generated_tokens": 50,
+        "waiting": {"id": "22222222-2222-2222-2222-222222222222", "status": "open", "title": "Again", "deadline": None},
+    }
+    _FAILS = {**_WAITING, "answer": "Refund failed.", "prompt_tokens": 1000, "generated_tokens": 500, "waiting": None}
+
+    @staticmethod
+    @contextmanager
+    def _landing_on_the_write(pg_engine, write):
+        """Run ``write`` on another thread as this one writes the run row: it waits on the row, or lands first."""
+        real = ScheduleRunsRepository.update
+        started: list = []
+        errors: list = []
+
+        def run_write():
+            try:
+                write()
+            except Exception as exc:
+                errors.append(exc)
+
+        def update(self, run_id, fields, **kwargs):
+            if not started and threading.current_thread() is threading.main_thread() and "output" in fields:
+                thread = threading.Thread(target=run_write, daemon=True)
+                started.append(thread)
+                thread.start()
+                deadline = time.monotonic() + 10
+                while thread.is_alive() and time.monotonic() < deadline:
+                    with pg_engine.connect() as conn:
+                        if conn.execute(
+                            text(
+                                "SELECT 1 FROM pg_stat_activity "
+                                "WHERE wait_event_type = 'Lock' AND datname = current_database()"
+                            )
+                        ).first():
+                            break
+                    thread.join(0.02)
+            return real(self, run_id, fields, **kwargs)
+
+        with patch.object(ScheduleRunsRepository, "update", update):
+            yield
+        assert started, "the run row was never written"
+        started[0].join(10)
+        assert not started[0].is_alive() and errors == []
+
+    def _first_segment_waited(self, pg_engine) -> str:
+        with pg_engine.begin() as conn:
+            _schedule, run, _ = _make_pending_run(conn)
+        with patch("docsgpt.api.user.scheduler_worker.run_agent_headless", return_value=dict(self._WAITING)):
+            execute_scheduled_run_body(str(run["id"]), "celery-w")
+        return str(run["id"])
+
+    def test_a_first_segment_written_while_the_rest_records_keeps_both(self, pg_engine, patched_engine, stub_events):
+        from docsgpt.api.user.scheduler_worker import _record_waiting, finish_resumed_scheduled_run
+
+        with pg_engine.begin() as conn:
+            schedule, run, _ = _make_pending_run(conn)
+            ScheduleRunsRepository(conn).mark_running(str(run["id"]), "celery-w")
+        run_id = str(run["id"])
+        with pg_engine.connect() as conn:
+            run = ScheduleRunsRepository(conn).get_internal(run_id)
+            schedule = SchedulesRepository(conn).get_internal(str(schedule["id"]))
+        now = _now()
+        rest = {**self._WAITING, "answer": "Refund issued.", "waiting": None, "prompt_tokens": 3, "generated_tokens": 2}
+
+        def first_segment():
+            _record_waiting(run_id, run, schedule, dict(self._WAITING), started=now, finished=now)
+
+        with self._landing_on_the_write(pg_engine, first_segment):
+            finish_resumed_scheduled_run(run_id, rest)
+        with pg_engine.connect() as conn:
+            row = ScheduleRunsRepository(conn).get_internal(run_id)
+        assert row["status"] == "success"
+        assert row["output"] == "Checked the invoice.\n\nRefund issued."
+        assert row["prompt_tokens"] == 13 and row["generated_tokens"] == 7
+
+    def test_a_segment_that_waits_again_keeps_a_later_segments_end(self, pg_engine, patched_engine, stub_events):
+        from docsgpt.api.user.scheduler_worker import finish_resumed_scheduled_run
+
+        run_id = self._first_segment_waited(pg_engine)
+
+        def fails():
+            finish_resumed_scheduled_run(run_id, dict(self._FAILS), error_type="agent_error", error_text="boom")
+
+        with self._landing_on_the_write(pg_engine, fails):
+            result = finish_resumed_scheduled_run(run_id, dict(self._ASKS_AGAIN))
+        assert result["status"] == "waiting"
+        with pg_engine.connect() as conn:
+            row = ScheduleRunsRepository(conn).get_internal(run_id)
+        assert row["status"] == "failed" and row["error"] == "boom"
+        assert row["prompt_tokens"] == 1110 and row["generated_tokens"] == 555
+        assert row["output"] == "Checked the invoice.\n\nAsked again.\n\nRefund failed."
+
+    def test_a_segment_that_waits_again_after_a_later_end_leaves_that_end(self, pg_engine, patched_engine, stub_events):
+        from docsgpt.api.user.scheduler_worker import finish_resumed_scheduled_run
+
+        run_id = self._first_segment_waited(pg_engine)
+        finish_resumed_scheduled_run(run_id, dict(self._FAILS), error_type="agent_error", error_text="boom")
+        finish_resumed_scheduled_run(run_id, dict(self._ASKS_AGAIN))
+        with pg_engine.connect() as conn:
+            row = ScheduleRunsRepository(conn).get_internal(run_id)
+        assert row["status"] == "failed" and row["error"] == "boom"
+        assert row["prompt_tokens"] == 1110 and row["generated_tokens"] == 555
+        assert row["output"] == "Checked the invoice.\n\nRefund failed.\n\nAsked again."
+
+    def test_a_first_segment_written_after_the_rest_waited_again_goes_in_front(
+        self, pg_engine, patched_engine, stub_events
+    ):
+        from docsgpt.api.user.scheduler_worker import _record_waiting, finish_resumed_scheduled_run
+
+        with pg_engine.begin() as conn:
+            schedule, run, _ = _make_pending_run(conn)
+            ScheduleRunsRepository(conn).mark_running(str(run["id"]), "celery-w")
+        run_id = str(run["id"])
+        with pg_engine.connect() as conn:
+            run = ScheduleRunsRepository(conn).get_internal(run_id)
+            schedule = SchedulesRepository(conn).get_internal(str(schedule["id"]))
+        finish_resumed_scheduled_run(run_id, dict(self._ASKS_AGAIN))
+        _record_waiting(run_id, run, schedule, dict(self._WAITING), started=_now(), finished=_now())
+        with pg_engine.connect() as conn:
+            row = ScheduleRunsRepository(conn).get_internal(run_id)
+        assert row["status"] == "success"
+        assert row["output"] == "Checked the invoice.\n\nAsked again."
+        assert row["prompt_tokens"] == 110 and row["generated_tokens"] == 55
+        assert [e[0] for e in stub_events] == ["schedule.run.completed"], "announced once, by the first segment"
+
+    @pytest.mark.parametrize("waits_again", [False, True])
+    def test_a_truncated_output_stays_truncated_after_a_segment_with_no_answer(
+        self, pg_engine, patched_engine, stub_events, waits_again
+    ):
+        from docsgpt.api.user.scheduler_worker import _OUTPUT_CAP_CHARS, finish_resumed_scheduled_run
+
+        with pg_engine.begin() as conn:
+            _schedule, run, _ = _make_pending_run(conn)
+        long = {**self._WAITING, "answer": "x" * (_OUTPUT_CAP_CHARS + 10)}
+        with patch("docsgpt.api.user.scheduler_worker.run_agent_headless", return_value=long):
+            execute_scheduled_run_body(str(run["id"]), "celery-w")
+        rest = {
+            **self._WAITING,
+            "answer": "",
+            "waiting": self._ASKS_AGAIN["waiting"] if waits_again else None,
+            "prompt_tokens": 1,
+            "generated_tokens": 1,
+        }
+        finish_resumed_scheduled_run(str(run["id"]), rest)
+        with pg_engine.connect() as conn:
+            row = ScheduleRunsRepository(conn).get_internal(str(run["id"]))
+        assert len(row["output"]) == _OUTPUT_CAP_CHARS
+        assert row["output_truncated"] is True
+
+
+@pytest.fixture
+def pauses_on_engine(pg_engine, monkeypatch):
+    """The tool resume's transactions on the test database, as the scheduler's are."""
+
+    @contextmanager
+    def _session():
+        with pg_engine.begin() as conn:
+            yield conn
+
+    @contextmanager
+    def _readonly():
+        with pg_engine.connect() as conn:
+            yield conn
+
+    monkeypatch.setattr("docsgpt.person_requests.tool_resume.db_session", _session)
+    monkeypatch.setattr("docsgpt.person_requests.tool_resume.db_readonly", _readonly)
+    return pg_engine
+
+
+class TestDeliveringAPausedToolRunsRest:
+    """The rest of a scheduled run that paused at a tool call: recorded once, however often its delivery is tried."""
+
+    _REST = {**TestWaitingForAPerson._WAITING, "answer": "Refund issued.", "waiting": None,
+             "prompt_tokens": 3, "generated_tokens": 2}
+
+    @staticmethod
+    def _waiting_run(pg_engine, *, chat: bool = False) -> tuple[str, Optional[str]]:
+        """A run whose first segment waits; a one-time task set from a chat when ``chat``."""
+        conversation_id = None
+        with pg_engine.begin() as conn:
+            schedule, run, agent_id = _make_pending_run(conn)
+            if chat:
+                conversation_id = str(conn.execute(
+                    text("INSERT INTO conversations (user_id, agent_id, name) "
+                         "VALUES ('u1', CAST(:a AS uuid), 'o') RETURNING id"),
+                    {"a": agent_id},
+                ).fetchone()[0])
+                conn.execute(
+                    text(
+                        "UPDATE schedules SET trigger_type = 'once', cron = NULL, run_at = now(), "
+                        "origin_conversation_id = CAST(:c AS uuid) WHERE id = CAST(:id AS uuid)"
+                    ),
+                    {"c": conversation_id, "id": str(schedule["id"])},
+                )
+        with patch(
+            "docsgpt.api.user.scheduler_worker.run_agent_headless", return_value=dict(TestWaitingForAPerson._WAITING)
+        ):
+            assert execute_scheduled_run_body(str(run["id"]), "celery-w")["status"] == "waiting"
+        return str(run["id"]), conversation_id
+
+    def _kept(self, run_id: str) -> tuple[str, dict]:
+        """A claimed pause with the rest kept on it, as ``_carry_on`` leaves it before delivering."""
+        from docsgpt.person_requests import tool_resume
+        from docsgpt.storage.db.repositories.agent_run_pauses import AgentRunPausesRepository
+
+        state = {"trigger": "schedule", "schedule_run_id": run_id}
+        with tool_resume.db_session() as conn:
+            pauses = AgentRunPausesRepository(conn)
+            pause_id = str(pauses.create(trigger="schedule", current_call_id="call-1", state=state)["id"])
+            pauses.claim(pause_id, "call-1")
+        assert tool_resume._keep_outcome(pause_id, state, dict(self._REST))
+        return pause_id, state
+
+    @staticmethod
+    def _row(pg_engine, run_id: str) -> dict:
+        with pg_engine.connect() as conn:
+            return ScheduleRunsRepository(conn).get_internal(run_id)
+
+    @staticmethod
+    def _sweep(minutes: int) -> list:
+        from docsgpt.person_requests import tool_resume
+
+        return tool_resume.reap_pauses(now=_now() + timedelta(minutes=minutes))
+
+    @staticmethod
+    def _pauses(pg_engine) -> list:
+        with pg_engine.connect() as conn:
+            return conn.execute(text("SELECT id FROM agent_run_pauses")).fetchall()
+
+    def test_a_retry_after_the_row_was_written_adds_nothing_again(
+        self, pg_engine, patched_engine, pauses_on_engine, stub_events
+    ):
+        from docsgpt.person_requests import tool_resume
+
+        run_id, _ = self._waiting_run(pg_engine)
+        pause_id, state = self._kept(run_id)
+        # The row commits, then a later step fails: the pause and its outcome stay for the sweep.
+        with patch("docsgpt.api.user.scheduler_worker._after_failure", side_effect=RuntimeError("blip")):
+            assert tool_resume._deliver(pause_id, state, dict(self._REST)) is False
+        written, announced = self._row(pg_engine, run_id), list(stub_events)
+        assert written["output"] == "Checked the invoice.\n\nRefund issued."
+        assert written["prompt_tokens"] == 13 and written["generated_tokens"] == 7
+
+        assert len(self._sweep(20)) == 1
+        again = self._row(pg_engine, run_id)
+        assert (again["output"], again["prompt_tokens"], again["generated_tokens"], again["status"]) == (
+            written["output"], 13, 7, written["status"]
+        )
+        assert stub_events == announced
+        assert self._pauses(pg_engine) == []
+
+    def test_a_chat_turn_whose_append_failed_is_added_once_by_the_sweep(
+        self, pg_engine, patched_engine, pauses_on_engine, stub_events, quiet_notifications
+    ):
+        from docsgpt.person_requests import tool_resume
+
+        run_id, conversation_id = self._waiting_run(pg_engine, chat=True)
+        pause_id, state = self._kept(run_id)
+
+        def turns():
+            with pg_engine.connect() as conn:
+                return [r[0] for r in conn.execute(
+                    text("SELECT response FROM conversation_messages WHERE conversation_id = CAST(:c AS uuid)"),
+                    {"c": conversation_id},
+                ).fetchall()]
+
+        with patch("docsgpt.api.user.scheduler_worker._append_one_time_turn", side_effect=RuntimeError("blip")):
+            assert tool_resume._deliver(pause_id, state, dict(self._REST)) is False
+        assert turns() == [] and self._row(pg_engine, run_id)["message_id"] is None
+
+        self._sweep(20)
+        self._sweep(40)
+        assert turns() == ["Checked the invoice.\n\nRefund issued."]
+        row = self._row(pg_engine, run_id)
+        assert row["message_id"] is not None and str(row["conversation_id"]) == conversation_id
+        assert row["prompt_tokens"] == 13 and row["generated_tokens"] == 7
+        assert [e[0] for e in stub_events].count("schedule.run.completed") == 2, "the first segment's and the rest's"
+        assert self._pauses(pg_engine) == []
+
+    def test_a_one_time_task_a_denial_stopped_still_explains_in_its_chat(
+        self, pg_engine, patched_engine, stub_events, quiet_notifications
+    ):
+        from docsgpt.api.user.scheduler_worker import finish_resumed_scheduled_run
+
+        run_id, conversation_id = self._waiting_run(pg_engine, chat=True)
+        said = "I can't send the refund: the payment step was denied."
+        rest = {**self._REST, "answer": said, "error_type": "request_denied", "error": said, "cannot_complete": said}
+        result = finish_resumed_scheduled_run(run_id, rest)
+        assert result["status"] == "failed" and result["error_type"] == "request_denied"
+        assert "chat_pending" not in result
+        with pg_engine.connect() as conn:
+            turns = [r[0] for r in conn.execute(
+                text("SELECT response FROM conversation_messages WHERE conversation_id = CAST(:c AS uuid)"),
+                {"c": conversation_id},
+            ).fetchall()]
+        assert turns == [f"Checked the invoice.\n\n{said}"]
+        assert self._row(pg_engine, run_id)["message_id"] is not None
+

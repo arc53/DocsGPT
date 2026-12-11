@@ -1,10 +1,9 @@
 ---
 title: Background Jobs and Data Retention
+sidebarTitle: 🧹 Background Jobs & Retention
 description: The periodic tasks the Celery beat scheduler runs in DocsGPT - source syncs, scheduled agent runs, reconciliation, conversation analytics and cleanups - what each one trims and when, what is kept until someone deletes it, and how to make sure beat is running.
-lastUpdated: 2026-11-02
+lastUpdated: 2026-12-08
 ---
-
-import { Callout } from 'nextra/components'
 
 # Background Jobs and Data Retention
 
@@ -28,7 +27,7 @@ If you write your own worker command, keep `-B` on it or run `celery -A docsgpt.
 - Scheduled agent runs and source syncs never fire.
 - A request stuck after a crash is never marked failed.
 - In [Activity](/Using/activity), **Now** shows items under **Up next** as **Overdue**, and the **Calendar** marks the times schedules should have run as **Missed**.
-- Coming knowledge syncs disappear from the **Calendar**: their next time is already in the past.
+- Knowledge syncs stop: sources show as **Overdue** under **Up next**. When beat is back they are queued a few at a time, the longest overdue first.
 
 ## Periodic tasks
 
@@ -36,13 +35,13 @@ Beat schedules these tasks. Each runs on the worker, so the worker must also be 
 
 | Task | Every | What it does | Controlled by |
 | --- | --- | --- | --- |
-| `schedule-syncs-daily` | day | Re-ingests sources whose sync frequency is **Daily**. | **Keep up to date** in the source's **Settings** in Knowledge. |
-| `schedule-syncs-weekly` | week | The same for **Weekly** sources. | The source's **Keep up to date** setting. |
-| `schedule-syncs-monthly` | 30 days | The same for **Monthly** sources. | The source's **Keep up to date** setting. |
+| `schedule-due-syncs` | 5 min | Queues the sync of each source that is due. A source set to **Daily**, **Weekly** or **Monthly** syncs once per day, week or 30 days at a time of its own, so the sources are spread over the period instead of all syncing together. See [When a source syncs](#when-a-source-syncs). | **Keep up to date** in the source's **Settings** in Knowledge; `SYNC_MAX_PER_TICK` (`20`; `0` for no cap). |
 | `dispatch-scheduled-runs` | 30 s | Queues [scheduled agent runs](/Agents/schedules) that are due. | `SCHEDULE_DISPATCHER_INTERVAL` (`30`, minimum 15 s). |
 | `cleanup-schedule-runs` | day | Deletes scheduled-run records and their output older than the retention window, keeping the 50 most recent runs of each schedule. | `SCHEDULE_RUN_OUTPUT_RETENTION_DAYS` (`90`). |
-| `reconciliation` | 30 s | Marks stuck work as failed and logs an alert: answers that stopped streaming, tool calls left mid-way, stalled ingests, stuck idempotency claims and scheduled runs. An ingest that a restart killed is queued again first; see [Ingests stopped by a restart](#ingests-stopped-by-a-restart). | `INGEST_RESUME_MAX_ATTEMPTS` (`3`). |
+| `reconciliation` | 30 s | Marks stuck work as failed and logs an alert: answers that stopped streaming, tool calls left mid-way, stalled ingests, stuck idempotency claims and scheduled runs. An ingest that a restart killed is queued again first; see [Ingests stopped by a restart](#ingests-stopped-by-a-restart). Every five minutes, with Redis, it also sends again the indexing of a wiki page still waiting 15 minutes after its last change, when the task for it could not be sent, lost its worker, ended with the page still waiting, or has not run six hours after it was sent; an indexing that fails marks the page failed and is not sent again, though one that fails while it loads the source leaves the page waiting, to be sent again. It sends again the removal of a deleted or renamed page's old text from search in the same cases, and when that task failed or ran out of retries, but only within 24 hours of its last send (how long its idempotency key is kept): a removal left longer, say while Redis or beat was down, is never sent again or logged, and the old text stays searchable. A page's first resend shares its key with the task the edit sent when that task never started: if it was only waiting in the queue, the first of the two to run does the work and the other is answered by it. Any other resend of the page has a key of its own: a late copy of the task before it still runs, and the page is indexed twice, to the same result. After five resends under keys of their own, each with its own retries, the reconciler gives up: the page is marked failed, or the removal is abandoned and logged as an error. A send the broker refuses is not counted: it is tried again about every 15 minutes until the broker takes it. If the reconciler can't record the refusal either, the send counts, and it goes again six hours later under a key of its own. | `INGEST_RESUME_MAX_ATTEMPTS` (`3`). |
 | `cleanup-orphaned-ingests` | hour | Deletes the vectors of ingests that ended without a source, and their progress records. See [Vectors of failed ingests](#vectors-of-failed-ingests). | `INGEST_ORPHAN_TTL_HOURS` (`72`; `0` keeps them). |
+| `stamp-documents` | 10 min | Gives the chunks of up to five sources indexed before document identity their document id and each document its catalog row, from what the source already stores, without embedding. A source busy with a sync waits for a later run while the task goes on to the next ones; a stamped source is not visited again, and one that failed is tried again after the rest. A visit is recorded when it starts, so a source whose visit never finishes (the worker killed, say out of memory on a very large source) goes behind the others too, and after three such visits the task leaves it alone until `docsgpt stamp-documents --source` runs it. A source whose catalog rows could not be written after a sync stored its chunks, or whose sync, re-ingest or Website page change failed, is visited first, ahead of the sources never visited, and its rows are rebuilt from the chunks. While a sync, re-ingest or Website page change runs on a source, and until such a repair, a path or date filter on it reads the chunks' own metadata. A wiki's page chunks are keyed by their page. On Milvus, Elasticsearch and MongoDB, where rewriting chunk metadata embeds again, the chunks are left alone and only a source waiting for a catalog repair is visited, for its rows. `docsgpt stamp-documents` runs it at once. | None. |
+| `index-lexical` | 15 min | Writes the `hybrid` retriever's [keyword index](/Sources/Per-source-configuration#how-hybrid-ranks) for chunks written before it, or written under an older version of its word rules: up to five sources and 50,000 chunks a run, the sources with the fewest chunks missing first, so most sources become searchable with it soon. Runs on the `ingest` queue, with the other whole-source jobs. Does nothing on a store other than pgvector. `docsgpt lexical-index` runs it at once. | None. |
 | `cleanup-pending-tool-state` | 60 s | Deletes paused conversations waiting for a tool approval or a client-side tool result once they expire (30 minutes), and clears their approval prompts. | None. |
 | `cleanup-idempotency-dedup` | hour | Deletes idempotency keys for uploads, tasks and webhooks older than 24 hours. A task's key is kept while the task is still running, and for 24 hours after its last heartbeat. | None. |
 | `cleanup-message-events` | day | Deletes the per-chunk stream journal that lets a client reconnect to an answer, and the markers left by regenerated answers. Conversations themselves are kept. | `MESSAGE_EVENTS_RETENTION_DAYS` (`14`). |
@@ -56,10 +55,24 @@ Beat schedules these tasks. Each runs on the worker, so the worker must also be 
 | `cleanup-orphan-memories` | day | Deletes memory entries whose tool was deleted. | None. |
 | `sse-connections-gauge` | 60 s | Logs an `sse_gauge` line with the number of open live-update connections and, for each Celery queue, its depth, head-of-line wait and running tasks. See [Queue and connection gauge](/Deploying/Observability#queue-and-connection-gauge). | None. |
 | `reap-sandbox-sessions` | 60 s | Closes [sandbox](/Deploying/Sandbox) sessions in the worker that have been idle longer than their keep-alive time. | `SANDBOX_MAX_TTL` (`1200`) caps the keep-alive. |
-| `reap-stale-workflow-runs` | 5 min | Marks workflow runs still `running` after a disconnect or crash as failed. | `WORKFLOW_RUN_STALE_SECONDS` (`3600`). |
+| `reap-stale-workflow-runs` | 5 min | Marks workflow runs still `running` after a disconnect or crash as failed. It never fails a run sooner than the longest run time limit plus 11 minutes, so raising a time limit past the setting doesn't cut long runs off. | `WORKFLOW_RUN_STALE_SECONDS` (`3600`); the longest of `SCHEDULE_RUN_TIMEOUT`, `WEBHOOK_RUN_TIMEOUT` and `CONTINUATION_RUN_TIMEOUT`. |
 | `version-check` | 7 hours | Checks gptcloud.arc53.com for security advisories for your version and logs any it finds. | `VERSION_CHECK` (`true`); set `false` to turn it off. |
 
 All the settings above are listed in the [Settings Reference](/Deploying/Settings-Reference).
+
+
+### When a source syncs
+
+Each source has its own slot in every period: a time of day for a **Daily** source, a time of the week for a **Weekly** one, a time in every 30 days for a **Monthly** one. The slot follows from the source's id, so it stays the same from one sync to the next and differs from source to source. `schedule-due-syncs` runs every five minutes and queues the sources whose slot has come.
+
+- A new source waits a full period after it was added and then syncs at its slot, so its first scheduled sync comes between one and two periods after it was added.
+- One run queues at most `SYNC_MAX_PER_TICK` syncs (`20`). When more are due, after beat was down for a while for example, the rest wait for the next run, the longest overdue first. A source that missed several slots is synced once, not once per missed slot.
+- A source whose sync is paused, or that nobody can pay for, is looked at again at its next slot.
+- [Activity](/Using/activity) shows when each source syncs next.
+
+<Callout type="info">
+Releases before this one queued every **Daily** source at the same moment, and every **Weekly** and **Monthly** one likewise (`schedule-syncs-daily`, `-weekly`, `-monthly`). After the upgrade beat drops those three entries from Redis when it starts, and each source's first sync at its own slot comes between one and two periods after its last sync. Nothing needs to be migrated.
+</Callout>
 
 ## Ingests stopped by a restart
 
@@ -90,7 +103,7 @@ The file cap's default is the same number as `UPLOAD_MAX_ARCHIVE_FILES`'s, but t
 
 ### The same source twice
 
-When a user adds a remote source they are already ingesting (the same GitHub repository, website, crawler or sitemap address, S3 bucket or subreddit), no second ingest starts: the request answers with the running ingest's `task_id` and `source_id`, and `in_flight: true`. A double click or a second tab therefore costs one ingest. Addresses, including each entry of a Website source, are compared with the host in lower case and without a trailing slash, fragment, user info or `.git`; a source's credentials (passwords, keys, tokens) are left out of the comparison, so changing only them still joins the running ingest. Once that ingest has finished or failed, the same address starts a new one; so does an address whose ingest is waiting out a retry after an error, or whose worker died. Uploaded files and connector selections are not compared.
+When a user adds a remote source they are already ingesting (the same GitHub repository, website, crawler or sitemap address, S3 bucket or subreddit), no second ingest starts: the request answers with the running ingest's `task_id` and `source_id`, and `in_flight: true`. A double click or a second tab therefore costs one ingest. Addresses, including each entry of a Website source, are compared with the host in lower case and without a trailing slash, fragment, user info or `.git`; a source's credentials (passwords, keys, tokens) are left out of the comparison, so changing only them still joins the running ingest. A connected service's selection (the same account, files and folders) joins its running ingest the same way. Once that ingest has finished, the source exists, and adding it again is refused with `409` and code `duplicate_source` unless the request sends `allow_duplicate` (see [A source you already have](/Sources/adding-knowledge#a-source-you-already-have)). After an ingest that failed, the same address starts a new one; so does an address whose ingest is waiting out a retry after an error, or whose worker died. Uploaded files are not compared.
 
 ## Ingests per user
 

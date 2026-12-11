@@ -34,7 +34,6 @@ from docsgpt.core.settings import settings
 from docsgpt.decisions import features
 from docsgpt.drafter.service import forget_model_failure
 from docsgpt.guardrails.config import GuardrailsConfig
-from docsgpt.retriever.retriever_creator import RetrieverCreator
 from docsgpt.storage.db import agent_defaults, model_defaults, source_defaults
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.storage.db.source_config import DEFAULT_CANDIDATE_K, RetrievalConfig, validation_message
@@ -95,8 +94,6 @@ class AdminSourceDefaultsResource(Resource):
             retrieval = RetrievalConfig.model_validate(raw)
         except ValidationError as err:
             return _bad(validation_message(err, "Invalid retrieval config: one or more fields failed validation."))
-        if retrieval.retriever not in RetrieverCreator.retrievers:
-            return _bad(f"Unknown retriever '{retrieval.retriever}'.")
         with db_session() as conn:
             before = source_defaults.load(conn)
             after = source_defaults.save(conn, retrieval)

@@ -367,7 +367,12 @@ class TestNativeOcrPdfParser:
         assert engine.calls == []
         assert "page 1" in content and "page 2" in content
         assert parser.last_engine == "fake"
-        assert parser.get_file_metadata(pdf) == {"parse_engine": "fake", "pdf_pages": 2, "ocr_pages": 0}
+        meta = parser.get_file_metadata(pdf)
+        assert meta == {"parse_engine": "fake", "pdf_pages": 2, "ocr_pages": 0, "layout": meta["layout"]}
+        # Each page's place in the text, so a chunk can say which pages it is from.
+        assert [page for _, _, page in meta["layout"]["pages"]] == [1, 2]
+        for start, end, page in meta["layout"]["pages"]:
+            assert f"page {page} line 1" in content[start:end]
 
     def test_scanned_pages_are_rendered_and_ocrd(self, tmp_path, monkeypatch, settings):
         pdf = _image_pdf(tmp_path / "scan.pdf", pages=2)
@@ -414,7 +419,9 @@ class TestNativeOcrPdfParser:
 
         assert len(engine.calls) == 1
         assert "page 1" in content and "scanned page words" in content
-        assert parser.get_file_metadata(mixed) == {"parse_engine": "fake", "pdf_pages": 2, "ocr_pages": 1}
+        meta = parser.get_file_metadata(mixed)
+        assert meta == {"parse_engine": "fake", "pdf_pages": 2, "ocr_pages": 1, "layout": meta["layout"]}
+        assert content[slice(*meta["layout"]["pages"][1][:2])] == "scanned page words"
 
     def test_text_parser_takes_fully_text_documents(self, tmp_path):
         pdf = _text_pdf(tmp_path / "text.pdf", pages=2)
@@ -728,7 +735,7 @@ class TestAnydocMixedDocuments:
         assert content.rstrip().endswith("SCANNED PAGE WORDS")
         assert len(engine.calls) == 1  # only the scanned page was rendered
         assert parser.last_engine == "anydoc"
-        assert parser.get_file_metadata(mixed_pdf) == {"ocr_pages": 1}
+        assert parser.get_file_metadata(mixed_pdf) == {"parse_engine": "anydoc", "pdf_pages": 3, "ocr_pages": 1}
 
     def test_no_ocr_fallback_keeps_text_pages_only(self, mixed_pdf):
         pytest.importorskip("anydoc")
@@ -739,7 +746,7 @@ class TestAnydocMixedDocuments:
         content = parser.parse_file(mixed_pdf)
 
         assert "Digital text page" in content
-        assert parser.get_file_metadata(mixed_pdf) == {}
+        assert parser.get_file_metadata(mixed_pdf) == {"parse_engine": "anydoc", "pdf_pages": 3}
 
     def test_fallback_with_ocr_off_is_not_used(self, mixed_pdf):
         pytest.importorskip("anydoc")
@@ -766,7 +773,9 @@ class TestAnydocMixedDocuments:
 
         assert "Digital text page" in content
         assert "skipping that page" in caplog.text
-        assert parser.get_file_metadata(mixed_pdf) == {}
+        # The text pages are kept, and the page left out is counted, so the
+        # partial text is never taken (by the parse cache) for the whole file.
+        assert parser.get_file_metadata(mixed_pdf) == {"parse_engine": "anydoc", "pdf_pages": 3, "ocr_pages_failed": 1}
 
     def test_all_text_document_never_probes_ocr(self, tmp_path):
         pytest.importorskip("anydoc")

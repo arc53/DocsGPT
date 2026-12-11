@@ -69,8 +69,29 @@ export interface SourceNavigatorProps {
    */
   folderMode?: 'tree' | 'groups';
   leafIcon?: LucideIcon;
+  /**
+   * A status mark after an item's name (a file that couldn't be fetched, a
+   * folder holding one): a `StatusMark` with `focusable={false}`, since the
+   * list is one tab stop. Null for none.
+   */
+  renderMark?: (node: NavigatorNode) => React.ReactNode;
+  /**
+   * An item that is not a file, last in the tree and hidden while filtering
+   * (the file tree's "Added by hand" group): its kind icon, name and count.
+   * It is open when `selectedId` is its `id`.
+   */
+  trailingItem?: NavigatorTrailingItem;
   /** Layout only. */
   className?: string;
+}
+
+/** See `SourceNavigatorProps.trailingItem`. */
+export interface NavigatorTrailingItem {
+  id: string;
+  label: string;
+  icon: LucideIcon;
+  count?: number;
+  onSelect: () => void;
 }
 
 /**
@@ -88,6 +109,8 @@ export default function SourceNavigator({
   title,
   folderMode = 'tree',
   leafIcon: LeafIcon = File,
+  renderMark,
+  trailingItem,
   className,
 }: SourceNavigatorProps) {
   const { isDesktop } = useMediaQuery();
@@ -146,8 +169,11 @@ export default function SourceNavigator({
       <Indent depth={depth} />
       <LeafIcon />
       <span className="flex min-w-0 flex-1 flex-col">
-        <span className="truncate" title={node.label}>
-          {node.label}
+        <span className="flex min-w-0 items-center gap-2">
+          <span className="truncate" title={node.label}>
+            {node.label}
+          </span>
+          {renderMark?.(node)}
         </span>
         {meta ? (
           <span className="text-muted-foreground truncate text-xs">{meta}</span>
@@ -173,8 +199,11 @@ export default function SourceNavigator({
             <Indent depth={depth} />
             <Chevron />
             <Folder className="text-primary" />
-            <span className="min-w-0 flex-1 truncate" title={node.label}>
-              {node.label}
+            <span className="flex min-w-0 flex-1 items-center gap-2">
+              <span className="truncate" title={node.label}>
+                {node.label}
+              </span>
+              {renderMark?.(node)}
             </span>
             {node.count !== undefined ? (
               <span className="text-muted-foreground text-xs tabular-nums">
@@ -186,6 +215,27 @@ export default function SourceNavigator({
         </Fragment>
       );
     });
+
+  const trailing = trailingItem ? (
+    <CommandItem
+      value={trailingItem.id}
+      checked={trailingItem.id === selectedId}
+      onSelect={() => {
+        trailingItem.onSelect();
+        setSheetOpen(false);
+      }}
+    >
+      <trailingItem.icon />
+      <span className="min-w-0 flex-1 truncate" title={trailingItem.label}>
+        {trailingItem.label}
+      </span>
+      {trailingItem.count !== undefined ? (
+        <span className="text-muted-foreground text-xs tabular-nums">
+          {trailingItem.count}
+        </span>
+      ) : null}
+    </CommandItem>
+  ) : null;
 
   const list = (
     <Command
@@ -238,9 +288,13 @@ export default function SourceNavigator({
                   {(folder.children ?? []).map((node) => leafItem(node, 0))}
                 </CommandGroup>
               ))}
+            {trailing ? <CommandGroup>{trailing}</CommandGroup> : null}
           </>
         ) : (
-          <CommandGroup>{treeRows(nodes, 0)}</CommandGroup>
+          <CommandGroup>
+            {treeRows(nodes, 0)}
+            {trailing}
+          </CommandGroup>
         )}
       </CommandList>
     </Command>
@@ -257,7 +311,11 @@ export default function SourceNavigator({
     );
   }
 
-  const current = selectedId ? findNode(nodes, selectedId) : undefined;
+  const current = !selectedId
+    ? undefined
+    : trailingItem?.id === selectedId
+      ? trailingItem
+      : findNode(nodes, selectedId);
   return (
     <>
       <Button

@@ -1,11 +1,9 @@
 ---
 title: Creating a Custom Tool
+sidebarTitle: 🛠️ Creating a Custom Tool
 description: Learn how to create custom Python tools to extend DocsGPT's functionality and integrate with various services or perform specific actions.
-lastUpdated: 2026-10-27
+lastUpdated: 2026-12-05
 ---
-
-import { Callout } from 'nextra/components';
-import { Steps } from 'nextra/components';
 
 # Creating a Custom Tool
 
@@ -192,6 +190,45 @@ The `ToolManager` loads it when DocsGPT starts, so restart the API and the Celer
 - **`internal = True` hides a tool from the catalog.** Set it as a class attribute for a tool that DocsGPT attaches itself rather than one users add (the built-in Scheduler, Read Document and Wiki tools do this).
 - **Tools that need the calling user's id are listed by name.** `ToolManager` passes `user_id` as a second constructor argument only to the modules named in the two sets in `tool_manager.py` (`load_tool` and `execute_action`), such as `memory`, `notes` and `todo_list`. If your tool stores data per user, add its module name to both sets and accept `def __init__(self, config, user_id=None)`.
 - **Mark read-only actions.** Each action is treated as a read or a write. The approval and permission checks use this, and so does the rule that refuses a write on the owner's stored credentials when the caller is an agent API key, a widget or a public link. Set `"access": "read"` or `"access": "write"` on an action's metadata to decide it. Without it, an action is a read only when its name contains a read verb (`get`, `list`, `search`, `query`, `find`, `read`, `fetch`, `lookup`, `describe`, `retrieve`) and no write verb, and otherwise a write.
+
+## Describing results and read-only actions
+
+A tool can declare, per action, what the action returns and whether it only reads. Put both in the class attribute `action_contracts`, keyed by action name, with the helpers in `docsgpt/agents/tools/action_contracts.py`:
+
+```python
+from docsgpt.agents.tools.action_contracts import arr, contract, obj, scalar
+from docsgpt.agents.tools.base import Tool
+
+
+class WeatherTool(Tool):
+    """
+    Weather
+    Current conditions and forecasts.
+    """
+
+    action_contracts = {
+        "weather_forecast": contract(
+            arr(
+                obj(
+                    {
+                        "date": scalar("string", "ISO date."),
+                        "high_c": scalar("number"),
+                        "low_c": scalar("number"),
+                    },
+                    required=["date"],
+                ),
+            ),
+            read_only=True,
+        ),
+        "weather_set_alert": contract(scalar("string", "What was done, or an error."), read_only=False),
+    }
+```
+
+`returns` is the JSON Schema of the value `execute_action` returns. If the action returns JSON text and `returns` describes an object or an array, a script gets the parsed value. `read_only=True` marks an action with no side effects. DocsGPT takes the mark as you declare it, whatever the action is called: an action named `run_report` that only reads can be marked read-only. (A read-only hint from an MCP server or an API tool counts only when the action's name has no write verb, because a server or a client wrote it, not your code.)
+
+Neither is sent in the tool definitions the model gets every turn. They are used by [tool search](/Tools/large-toolsets#tool-search), which shows what a match returns, and by [tool scripts](/Tools/large-toolsets#tool-scripts), which can call only read-only actions and type their functions from `returns`. An action without a contract still works everywhere. Scripts can call it only when the tool's own `get_actions_metadata()` sets `"access": "read"` on it; a contract's mark comes first when both are there. Only what your code declares counts: an `access` stamped on a stored tool row, or worked out from the action's name, does not let a script call the action.
+
+DocsGPT reads `action_contracts` from the class `ToolManager` loads for the tool's key: the `Tool` subclass the module `docsgpt/agents/tools/<key>.py` defines, or else one it imports. The `access` field above decides permissions and approval, so mark a read-only action in both: `access` for the permission checks, `action_contracts` for its return schema.
 
 ## Configuration & Secrets Management
 

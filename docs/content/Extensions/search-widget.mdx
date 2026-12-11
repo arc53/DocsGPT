@@ -1,10 +1,9 @@
 ---
 title: Search Widget
+sidebarTitle: 🔎 Search Widget
 description: Embed the DocsGPT Search Bar Widget in your React or HTML projects to provide AI-powered document search functionality to your users.
 lastUpdated: 2026-10-21
 ---
-import { Tabs } from 'nextra/components'
-
 # Search Widget
 
 ## Introduction
@@ -16,7 +15,7 @@ Try out the interactive widget showcase and customize its parameters at the [Doc
 ## Setup
 
 <Tabs items={['React', 'HTML']}>
-  <Tabs.Tab>
+  <Tab>
 ## React Setup
 
 ### Installation
@@ -46,14 +45,14 @@ Now, you can embed the widget within your React component's JSX:
     width="300px"
 />
 ```
-  </Tabs.Tab>
-  <Tabs.Tab>
+  </Tab>
+  <Tab>
 
 ### Installation
 
 To use the DocsGPT Search Bar Widget directly in HTML, include the widget script from a CDN in your HTML file:
 
-```html filename="html"
+```html title="html"
 <script src="https://unpkg.com/docsgpt@0.13.0/dist/legacy/browser.js"></script>
 ```
 
@@ -63,13 +62,13 @@ The bundle defines `renderSearchBar` (and `renderDocsGPTWidget`) on `window`. `0
 
 In your HTML `<body>`, add a `<div>` element where you want to render the Search Bar Widget. Set an `id` for easy targeting.
 
-```html filename="html"
+```html title="html"
 <div id="search-bar-container"></div>
 ```
 
 Then, in a `<script>` block after the widget script, use the `renderSearchBar` function to initialize the widget, passing the `id` of your `<div>` and a configuration object. To link the widget to your DocsGPT API and configure its behaviour, pass the relevant parameters within the configuration object of `renderSearchBar`.
 
-```html filename="html"
+```html title="html"
 <!DOCTYPE html>
 <div id="search-bar-container"></div>
 <script src="https://unpkg.com/docsgpt@0.13.0/dist/legacy/browser.js"></script>
@@ -88,7 +87,7 @@ Then, in a `<script>` block after the widget script, use the `renderSearchBar` f
 
 `renderSearchBar` returns an object with a `destroy()` method, which removes the search bar from the page. Calling it again does nothing.
 
-  </Tabs.Tab>
+  </Tab>
 </Tabs>
 
 ---
@@ -138,7 +137,7 @@ Both work the same way inside:
 
 - The first row is **Ask the AI**. Selecting it, or pressing Enter, opens the chat with the query already asked.
 - The arrow keys move between rows, and Enter opens the highlighted one.
-- A result from a web page shows its title and the matching lines, and opens the page in a new tab.
+- A result from a web page shows its title and the matching lines, and opens the page in a new tab. So does a result from a file synced from a service such as Google Drive, SharePoint or Confluence, which opens the file there, while its source's **Link to the original files** is on.
 - A result from an uploaded file shows the same, but is not a link, because a visitor has no way to open a file from your library.
 
 ---
@@ -147,6 +146,7 @@ Both work the same way inside:
 
 *   **Full Customization:** Every property listed in the table can be customized. Override the defaults to create a Search Bar Widget that perfectly matches your branding and application context.
 *   **API Key Handling:** The search bar needs the API key of a published agent; `/api/search` rejects requests without one. See [Agent API keys](/API/agent-keys). If you leave `apiKey` out, the search bar falls back to a built-in key for a public DocsGPT demo agent: on DocsGPT Cloud it searches that demo agent's knowledge instead of yours, and on a self-hosted instance the key is invalid and searches fail. `apiHost` for DocsGPT Cloud is `https://gptcloud.arc53.com`.
+*   **Guardrails:** The agent's `retrieval` [guardrails](/Agents/guardrails) run on every search, so a passage a control withholds does not show in the results. A `policy` control adds a model call to each search as the user types, counted against the agent's usage limits; once they are used up, searches are refused until they reset.
 
 ## Explore and Customize Further
 

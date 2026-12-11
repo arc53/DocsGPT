@@ -1,10 +1,9 @@
 ---
 title: Setting Up a Development Environment
+sidebarTitle: 🛠️ Development Environment
 description: "Set up a DocsGPT development environment: Postgres and Redis, the backend API and Celery worker, the Vite frontend, the docsgpt dev loop and troubleshooting."
-lastUpdated: 2026-11-10
+lastUpdated: 2026-12-08
 ---
-
-import { Callout } from 'nextra/components'
 
 # Setting Up a Development Environment
 
@@ -28,12 +27,11 @@ You can find the `docker-compose-dev.yaml` file [here](https://github.com/arc53/
 
     This starts Postgres and Redis in detached mode, running in the background. When the API boots against the fresh Postgres instance, it will automatically create the database (if missing) and apply the current Alembic schema.
 
-<Callout type="info" emoji="ℹ️">
+<Callout type="info">
   MongoDB is not needed for a default DocsGPT install. The MongoDB vector store (`VECTOR_STORE=mongodb`)
   runs its searches with Atlas `$vectorSearch`, so `MONGO_URI` must point at MongoDB Atlas (or a local
-  Atlas deployment with search); a plain `mongo` container does not provide it. The client library is not
-  part of the dependencies: install it with `pip install 'pymongo>=4.6'` (`uv pip install` in a uv
-  environment, where a later `uv sync` removes it again). For migrating an existing
+  Atlas deployment with search); a plain `mongo` container does not provide it. The client library is the
+  `mongodb` extra: `uv sync --extra mongodb`, or `pip install -r docsgpt/requirements-mongodb.txt`. For migrating an existing
   Mongo-based install to Postgres, see [PostgreSQL for User Data](/Deploying/Postgres-Migration).
 </Callout>
 
@@ -67,6 +65,8 @@ To run the DocsGPT backend locally, you'll need to set up a Python environment a
     ```
 
     `POSTGRES_URI` is commented out in the template, and without it the backend skips its database setup.
+    The template also sets `VECTOR_STORE=pgvector`, which needs the pgvector extension in that Postgres: the
+    `docker-compose-dev.yaml` one has it. For a Postgres without it, set `VECTOR_STORE=faiss`.
     `INTERNAL_KEY` is how the worker hands a finished index back to the API, so without it every upload fails
     after parsing. The API and the worker read the same `.env`, so they share the key.
 
@@ -90,8 +90,12 @@ To run the DocsGPT backend locally, you'll need to set up a Python environment a
     This creates `.venv`, installs the dependencies pinned in `uv.lock` together with the test tools, and
     installs DocsGPT itself in editable mode, which puts the `docsgpt` command in `.venv/bin`. Activate the
     environment (`source .venv/bin/activate`, or `.venv\Scripts\activate` on Windows) or prefix commands with
-    `uv run`, as in `uv run docsgpt dev`. uv uses a Python 3.12 or newer that it finds on your system, or
-    downloads one; `uv sync --python 3.12` pins the version CI uses.
+    `uv run`, as in `uv run docsgpt dev`. uv uses Python 3.12, the version CI tests on, because
+    `.python-versions` asks for it: one it finds on your system, or one it downloads. To work on another
+    Python, run `uv python pin 3.13` (it writes a `.python-version` of your own, which git ignores and which
+    wins over the shared pin), set `UV_PYTHON=3.13` in your shell, or pass `--python 3.13`. Without one of
+    those, `uv sync` replaces a `.venv` on another version with a 3.12 one. pip and pyenv do not read
+    `.python-versions`.
 
     With pip instead, create a virtual environment, install the exported requirements, then install the
     checkout itself so the `docsgpt` command exists:
@@ -119,6 +123,8 @@ To run the DocsGPT backend locally, you'll need to set up a Python environment a
     # or with pip:
     pip install -r docsgpt/requirements-docling.txt   # docling parser engine: OCR backend, read_document structured output
     pip install -r docsgpt/requirements-milvus.txt    # VECTOR_STORE=milvus
+    pip install -r docsgpt/requirements-elasticsearch.txt  # VECTOR_STORE=elasticsearch
+    pip install -r docsgpt/requirements-mongodb.txt   # VECTOR_STORE=mongodb, scripts/db/backfill.py
     ```
 
     The docling file adds the PyTorch CPU index; pip handles that as-is, while
@@ -138,7 +144,13 @@ To run the DocsGPT backend locally, you'll need to set up a Python environment a
     ```
 
     It reports whether PostgreSQL and Redis answer, whether a model provider is configured, and whether the
-    API port is free. A missing `POSTGRES_URI` shows up here as a failure.
+    API port is free. It reads the settings from `.env`, not from your shell, so put `POSTGRES_URI` and the
+    settings below there for this check even if you export them; a missing `POSTGRES_URI` shows up as a
+    failure. On a first run, a database that has no schema yet or is behind this version is only a warning:
+    the backend migrates it when it starts. So is a database that does not exist yet, when the role in
+    `POSTGRES_URI` may create databases (`CREATEDB`); otherwise create it with a role that may, or grant
+    `CREATEDB`. With `AUTO_MIGRATE=false` in `.env` (or, for a database that does not exist,
+    `AUTO_CREATE_DB=false`) it is a failure, and `docsgpt migrate` sets the database up.
 
 3.  **Embedding Model (no action needed):**
 
@@ -158,9 +170,11 @@ To run the DocsGPT backend locally, you'll need to set up a Python environment a
     docsgpt dev
     ```
 
-    Both run as children of that terminal, with their output interleaved and labelled, and Ctrl-C stops
-    them together. On macOS and Windows, while `DECISION_ANALYTICS_ENABLED` is on, a third child, `analytics`,
-    runs `docsgpt worker --analytics`: the worker there uses the solo pool, which a
+    Both run as children of that terminal, with their output interleaved and labelled. Ctrl-C stops
+    them together, and so does closing the terminal or a `kill` (SIGTERM) of `docsgpt dev`;
+    `nohup docsgpt dev` keeps them running after the terminal closes. On macOS and Windows, while
+    `DECISION_ANALYTICS_ENABLED` is on, a third child, `analytics`, runs `docsgpt worker --analytics`:
+    the worker there uses the solo pool, which a
     [conversation-analytics sweep](/Deploying/Background-Jobs#the-analytics-queue) would hold for minutes. The
     setting is read when `docsgpt dev` starts, so after turning it on, stop and start `docsgpt dev` again.
     Useful flags:
@@ -337,6 +351,11 @@ first as long as it gets its own port:
 docsgpt dev --port 7092                      # a second checkout, second terminal
 docsgpt up --native --dir ~/.docsgpt/review --port 7092   # or a second installed copy
 ```
+
+`docsgpt dev` points its worker (`WORKER_API_URL`) and the UI (`VITE_API_HOST`) at the port you give it,
+unless you exported either in your shell. Give the second checkout its own Redis databases as well
+(`CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND`, `CACHE_REDIS_URL`): two workers on one broker take each
+other's tasks.
 
 A native install in another directory gets its own service names, so the two never write over each
 other's units. `docsgpt status --dir ~/.docsgpt/review` reports on that one alone.

@@ -6,12 +6,7 @@ import {
   useState,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useDispatch, useSelector } from 'react-redux';
-import { useLocation, useNavigate } from 'react-router-dom';
 
-import { MetaLine } from '@/components/ui/meta-line';
-
-import userService from '../api/services/userService';
 import type { PromptEdit } from '../drafter/promptDraft';
 import {
   type DraftedFields,
@@ -20,15 +15,7 @@ import {
 import { usePromptReview } from '../drafter/usePromptReview';
 import { WandButton } from '../drafter/WandButton';
 import type { Prompt } from '../models/misc';
-import { selectToken, setPrompts } from '../preferences/preferenceSlice';
-import { PromptView } from '../prompts/PromptView';
-import {
-  PromptConflictNotice,
-  PromptLeaveDialog,
-  PromptSaveButton,
-  promptSaveDisabled,
-} from '../prompts/PromptViewChrome';
-import { usePromptDetail } from '../prompts/usePromptDetail';
+import { type PromptViewSaved, usePromptView } from '../prompts/usePromptView';
 import { can } from '../utils/accessUtils';
 import type {
   AgentDraftField,
@@ -73,7 +60,8 @@ type PromptViewRender = {
  * (`drafter`: Use this prompt saves it and sets it on the agent), and its
  * changes to a saved prompt as a review; the picker's Add prompt and each
  * row's Edit or View open one too (`picker`: Save). A history entry makes
- * browser Back return to the form.
+ * browser Back return to the form. The drafter's parts sit on
+ * `usePromptView`, which a host without the drafter uses on its own.
  *
  * Args:
  *   options: The listed prompts, the form's picker, and what the view
@@ -98,21 +86,7 @@ export function useAgentPromptView({
   openDrafter,
 }: AgentPromptViewOptions) {
   const { t } = useTranslation();
-  const dispatch = useDispatch();
-  const navigate = useNavigate();
-  const token = useSelector(selectToken);
 
-  /** Load the prompts the pickers read again (after a prompt is saved). */
-  const reloadPrompts = () =>
-    userService
-      .getPrompts(token)
-      .then((response: Response) => (response.ok ? response.json() : null))
-      .then((list: Prompt[] | null) => {
-        if (Array.isArray(list)) dispatch(setPrompts(list));
-      })
-      .catch((error: unknown) => console.error(error));
-
-  const location = useLocation();
   const [promptOrigin, setPromptOrigin] = useState<'drafter' | 'picker'>(
     'picker',
   );
@@ -127,13 +101,26 @@ export function useAgentPromptView({
   // Use this prompt went through and nothing was sent since: the drawer
   // ends that turn with what it set and the step's Next.
   const [promptUsed, setPromptUsed] = useState(false);
-  // Leaving the picker's view with unsaved text asks first.
-  const [leavingPrompt, setLeavingPrompt] = useState(false);
-  const promptDetail = usePromptDetail({
+  // The callbacks below run on events, after this render has defined what
+  // they read (the review, the Drafted marks, the drafter's prompt).
+  const promptView = usePromptView({
     prompts,
+    returnFocusId: pickerId,
+    history: true,
+    getPickedId: () => getForm().prompt,
     onSaved: (saved) => handlePromptSaved(saved),
+    onClose: () => promptReview.clear(),
+    // Back to the form: the drafter's prompt stays in the step unsaved (an
+    // update of the prompt Use this prompt saved keeps its id); unsaved
+    // text of the picker's asks first.
+    onLeave: () => {
+      if (promptOrigin !== 'drafter') return false;
+      setPromptDraft(draftOfPrompt ?? promptValues);
+      return true;
+    },
   });
-  const promptViewOpen = promptDetail.target !== null;
+  const { detail: promptDetail, close: closePromptView } = promptView;
+  const promptViewOpen = promptView.open;
   const promptValues = useMemo(
     () => ({ name: promptDetail.name, content: promptDetail.content }),
     [promptDetail.name, promptDetail.content],
@@ -160,103 +147,17 @@ export function useAgentPromptView({
         : promptValues
       : promptDraft;
 
-  const viewInHistory =
-    (location.state as { promptView?: boolean } | null)?.promptView === true;
-  // Back onto the view's entry with no view open (the page was left through
-  // the sidebar while it was): the entry goes too, so one more Back leaves
-  // the form rather than two.
-  useEffect(() => {
-    if (viewInHistory && !promptViewOpen) navigate(-1);
-    // Only as the form mounts.
-  }, []);
-  // Each opening pushes the history entry Back pops, unless one is there.
-  useEffect(() => {
-    if (!promptViewOpen || viewInHistory) return;
-    const state =
-      location.state && typeof location.state === 'object'
-        ? location.state
-        : {};
-    navigate(
-      {
-        pathname: location.pathname,
-        search: location.search,
-        hash: location.hash,
-      },
-      { state: { ...state, promptView: true } },
-    );
-  }, [promptDetail.key]);
-
-  /** Close the view and drop its history entry. */
-  const closePromptView = () => {
-    promptReview.clear();
-    promptDetail.close();
-    if (viewInHistory) navigate(-1);
-    // Back on the form where the prompt is picked, with focus there when
-    // the view's button that closed it (Use this prompt) took it along.
-    requestAnimationFrame(() => {
-      const picker = document.getElementById(pickerId);
-      picker?.scrollIntoView?.({ block: 'center' });
-      const active = document.activeElement;
-      if (!active || active === document.body || !active.isConnected)
-        picker?.focus({ preventScroll: true });
-    });
-  };
-
-  /**
-   * Back to the form (the crumb, or browser Back with `popped`): the
-   * drafter's prompt stays in the step unsaved; unsaved text of the
-   * picker's asks first. Returns whether the view closed (false while it
-   * asks).
-   */
-  const leavePromptView = (popped = false): boolean => {
-    if (promptOrigin === 'drafter') {
-      // An update of the prompt Use this prompt saved keeps its id.
-      setPromptDraft(draftOfPrompt ?? promptValues);
-      closePromptView();
-      return true;
-    }
-    if (promptDetail.dirty) {
-      // Browser Back already left the entry: put it back while asking, with
-      // the rest of what the entry held.
-      if (popped) {
-        const state =
-          location.state && typeof location.state === 'object'
-            ? location.state
-            : {};
-        navigate(
-          {
-            pathname: location.pathname,
-            search: location.search,
-            hash: location.hash,
-          },
-          { state: { ...state, promptView: true } },
-        );
-      }
-      setLeavingPrompt(true);
-      return false;
-    }
-    closePromptView();
-    return true;
-  };
-
-  const wasInHistoryRef = useRef(viewInHistory);
-  useEffect(() => {
-    const was = wasInHistoryRef.current;
-    wasInHistoryRef.current = viewInHistory;
-    if (was && !viewInHistory && promptViewOpen) leavePromptView(true);
-  }, [viewInHistory]);
-
   /** Open a prompt from the picker: to edit, or to read when the role can't. */
   const openPickerPrompt = (prompt: Prompt) => {
     setPromptOrigin('picker');
     promptDrafted.clear();
-    promptDetail.open(prompt);
+    promptView.openPrompt(prompt);
   };
   /** The picker's Add prompt. */
   const addPickerPrompt = () => {
     setPromptOrigin('picker');
     promptDrafted.clear();
-    promptDetail.add();
+    promptView.addPrompt();
   };
   /** A copy of a prompt the caller can't change, with the drawer open on it. */
   const improvePromptCopy = (prompt: Prompt) => {
@@ -379,7 +280,7 @@ export function useAgentPromptView({
     setPendingEdits({ raw, id, edits });
     setPromptOrigin('picker');
     promptDrafted.clear();
-    promptDetail.open(prompt);
+    promptView.openPrompt(prompt);
   };
 
   /** Turn the drafter's unused prompt down: the agent keeps its prompt. */
@@ -401,31 +302,17 @@ export function useAgentPromptView({
   };
 
   /**
-   * A save in the view went through: the pickers' list has it at once.
-   * The drafter's prompt is set on the agent (marked Drafted, undo puts the
-   * old one back) and the drawer says so; a prompt added from the picker is
-   * picked.
+   * A save in the view went through (the pickers' list has it already, and
+   * the view closes after this). The drafter's prompt is set on the agent
+   * (marked Drafted, undo puts the old one back) and the drawer says so; a
+   * prompt added from the picker is picked.
    */
-  const handlePromptSaved = ({ id, name }: { id: string; name: string }) => {
-    const target = promptDetail.target;
-    // A copy kept after a conflict stands in for the agent's prompt it
-    // copied, as a new prompt does.
-    const created =
-      target?.kind === 'new' ||
-      (target?.kind === 'edit' &&
-        target.prompt.id !== id &&
-        getForm().prompt === target.prompt.id);
-    const listed = prompts.find((prompt) => prompt.id === id);
-    dispatch(
-      setPrompts(
-        listed
-          ? prompts.map((prompt) =>
-              prompt.id === id ? { ...prompt, name } : prompt,
-            )
-          : [...prompts, { id, name, type: 'private' }],
-      ),
-    );
-    void reloadPrompts();
+  const handlePromptSaved = ({
+    id,
+    name,
+    created,
+    listed,
+  }: PromptViewSaved) => {
     if (promptOrigin === 'drafter') {
       usedPromptRef.current = {
         prompt: listed ? { ...listed, name } : { id, name, type: 'private' },
@@ -448,113 +335,60 @@ export function useAgentPromptView({
       );
     } else if (created) writeField('prompt', id);
     promptDrafted.clear();
-    closePromptView();
   };
-
-  const view = promptDetail.target;
-  const saveDisabled = (streaming: boolean) =>
-    promptSaveDisabled(promptDetail, streaming || promptReview.review !== null);
 
   /** The view in place of the form; null while none is open. */
   const render = ({ parentLabel, streaming, wand }: PromptViewRender) => {
+    const view = promptDetail.target;
     if (!view) return null;
-    // The open prompt as the list has it (a built-in says so in the byline).
     const saved = view.kind === 'edit' ? view.prompt : null;
-    const builtIn = saved?.type === 'public';
     // A prompt the caller can't change is improved as a copy, when they may
     // copy it.
     const improvable =
       !promptDetail.readOnly || (!!saved && can(saved, 'duplicate'));
-    const byline =
-      promptOrigin === 'picker'
-        ? builtIn
-          ? t('modals.prompts.viewDescription')
-          : view.kind === 'new' && view.copyOf
-            ? t('modals.prompts.duplicateDescription', {
-                name: view.copyOf,
-                interpolation: { escapeValue: false },
-              })
-            : null
-        : null;
-    const disabled = saveDisabled(streaming);
-    return (
-      <PromptView
-        parent={{ label: parentLabel, onClick: () => leavePromptView() }}
-        label={
-          saved
-            ? saved.name
-            : promptOrigin === 'drafter'
-              ? t('drafter.agent.prompt.newPrompt')
-              : view.kind === 'new' && view.copyOf
-                ? t('modals.prompts.duplicatePrompt')
-                : t('modals.prompts.addPrompt')
-        }
-        actions={
-          <>
-            {wand && improvable && (
-              <WandButton
-                {...wand.props}
-                open={promptDetail.readOnly ? undefined : wand.props.open}
-                onClick={() =>
-                  // A prompt the caller can't change is improved as a copy.
-                  promptDetail.readOnly && saved
-                    ? improvePromptCopy(saved)
-                    : wand.toggle()
-                }
-              />
-            )}
-            {!promptDetail.readOnly && (
-              <PromptSaveButton
-                detail={promptDetail}
-                disabled={disabled}
-                label={
-                  promptOrigin === 'drafter'
-                    ? t('drafter.agent.prompt.use')
-                    : undefined
-                }
-              />
-            )}
-          </>
-        }
-        byline={byline ? <MetaLine>{byline}</MetaLine> : null}
-        loading={promptDetail.status === 'loading'}
-        onRetry={
-          promptDetail.status === 'error' ? promptDetail.retry : undefined
-        }
-        notice={
-          <PromptConflictNotice detail={promptDetail} disabled={disabled} />
-        }
-        idPrefix="agent-prompt"
-        name={promptDetail.name}
-        setName={setPromptName}
-        content={promptDetail.content}
-        setContent={setPromptContent}
-        isReadOnly={promptDetail.readOnly}
-        showViewOnlyNotice={promptDetail.readOnly && !builtIn}
-        review={promptReview.review}
-        onDecide={promptReview.decide}
-        draftedName={{
+    const fromDrafter = promptOrigin === 'drafter';
+    return promptView.render({
+      parentLabel,
+      // The drafter's own prompt is new until Use this prompt saves it.
+      label:
+        fromDrafter && !saved ? t('drafter.agent.prompt.newPrompt') : undefined,
+      byline: fromDrafter ? null : undefined,
+      actions:
+        wand && improvable ? (
+          <WandButton
+            {...wand.props}
+            open={promptDetail.readOnly ? undefined : wand.props.open}
+            onClick={() =>
+              // A prompt the caller can't change is improved as a copy.
+              promptDetail.readOnly && saved
+                ? improvePromptCopy(saved)
+                : wand.toggle()
+            }
+          />
+        ) : null,
+      saveLabel: fromDrafter ? t('drafter.agent.prompt.use') : undefined,
+      busy: streaming || promptReview.review !== null,
+      locked: streaming,
+      editor: {
+        review: promptReview.review,
+        onDecide: promptReview.decide,
+        draftedName: {
           drafted: promptDrafted.isDrafted('name'),
           onUndo: () => promptDrafted.undo('name'),
-        }}
-        draftedContent={{
+        },
+        draftedContent: {
           drafted: promptDrafted.isDrafted('content'),
           onUndo: () => promptDrafted.undo('content'),
-        }}
-        nameError={
-          promptDetail.nameExists && promptDetail.name
-            ? t('modals.prompts.nameExists')
-            : undefined
-        }
-        locked={streaming}
-      />
-    );
+        },
+      },
+      idPrefix: 'agent-prompt',
+    });
   };
 
   return {
     open: promptViewOpen,
     /** The open view has unsaved text. */
-    dirty: promptViewOpen && promptDetail.dirty,
+    dirty: promptView.dirty,
     /** The prompt the drafter reads (the open view's, else the unused one). */
     draft: draftOfPrompt,
     /** The prompt the drafter wrote that waits unused, if any. */
@@ -591,19 +425,12 @@ export function useAgentPromptView({
     },
     openPicker: openPickerPrompt,
     addPicker: addPickerPrompt,
-    leave: leavePromptView,
+    leave: promptView.leave,
     render,
     /** Leaving the picker's view with unsaved text asks first. */
-    dialog: leavingPrompt ? (
-      <PromptLeaveDialog
-        detail={promptDetail}
-        reviewing={promptReview.review !== null}
-        onClose={() => setLeavingPrompt(false)}
-        onLeave={() => {
-          promptDrafted.clear();
-          closePromptView();
-        }}
-      />
-    ) : null,
+    dialog: promptView.renderDialog({
+      reviewing: promptReview.review !== null,
+      onLeave: () => promptDrafted.clear(),
+    }),
   };
 }

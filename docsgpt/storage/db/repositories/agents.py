@@ -6,7 +6,8 @@ Covers every write operation the legacy Mongo code performs on ``agents_collecti
 - find by key (API key lookup)
 - find by webhook token
 - list for user, list templates
-- folder assignment
+
+Folder filing is per user and lives in ``folder_items`` (``repositories/folders.py``).
 
 The ``creative`` and ``strict`` prompt presets have no ``prompts`` row, so
 ``prompt_id`` (a foreign key) can't hold them: they are stored in
@@ -24,6 +25,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from docsgpt.storage.db.base_repository import looks_like_uuid, row_to_dict
 from docsgpt.storage.db.models import agents_table
+from docsgpt.workspaces.principal import PRINCIPAL_PREFIX
 
 #: The prompt presets an agent stores in ``prompt_preset``. ``default`` is
 #: stored as NULL in both prompt columns.
@@ -32,12 +34,12 @@ STORED_PROMPT_PRESETS = ("creative", "strict")
 #: Columns a write may change without moving ``updated_at``. The builders send
 #: ``updated_at`` back as their stale-write token, so it tracks content only:
 #: an owner's chat (``last_used_at``), a regenerated key, the webhook token,
-#: the share link, the slug an export assigns and the owner's folder don't make
-#: a builder's open copy stale. The ``agents_set_updated_at`` trigger
-#: (migration 0060) skips the same columns.
+#: the share link and the slug an export assigns don't make a builder's open
+#: copy stale. The ``agents_set_updated_at`` trigger (migrations 0060, 0064)
+#: skips the same columns. Folder filing is not on the agent row at all.
 BOOKKEEPING_COLUMNS = frozenset({
     "last_used_at", "key", "incoming_webhook_token", "shared", "shared_token", "shared_metadata",
-    "slug", "folder_id",
+    "slug", "access_payer_id",
 })
 
 
@@ -120,14 +122,14 @@ class AgentsRepository:
         _ALLOWED = {
             "description", "agent_type", "key", "slug", "retriever",
             "default_model_id", "incoming_webhook_token",
-            "source_id", "prompt_id", "folder_id", "workflow_id",
-            "extra_source_ids", "image",
+            "source_id", "prompt_id", "workflow_id",
+            "extra_source_ids", "knowledge_folder_ids", "image",
             "chunks", "token_limit", "request_limit",
             "limited_token_mode", "limited_request_mode",
             "allow_system_prompt_override",
             "shared", "shared_token", "shared_metadata",
             "tools", "json_schema", "models", "config", "resource_sponsors", "starters", "legacy_mongo_id",
-            "created_at", "updated_at", "last_used_at",
+            "created_at", "updated_at", "last_used_at", "created_by", "access_payer_id",
         }
 
         for col, val in kwargs.items():
@@ -153,9 +155,9 @@ class AgentsRepository:
                 "shared", "allow_system_prompt_override",
             ):
                 values[col] = bool(val)
-            elif col in ("source_id", "folder_id", "workflow_id"):
+            elif col in ("source_id", "workflow_id"):
                 values[col] = str(val)
-            elif col == "extra_source_ids":
+            elif col in ("extra_source_ids", "knowledge_folder_ids"):
                 # ARRAY(UUID) — pass list of strings; psycopg adapts it.
                 values[col] = [str(x) for x in val] if val else []
             else:
@@ -263,6 +265,19 @@ class AgentsRepository:
         )
         return int(result.scalar() or 0)
 
+    def count_by_prompt(self, prompt_id: str, *, exclude_agent_id: Optional[str] = None) -> int:
+        """Number of agents, anyone's, that use the stored prompt ``prompt_id``, leaving out ``exclude_agent_id``."""
+        if not looks_like_uuid(prompt_id):
+            return 0
+        result = self._conn.execute(
+            text(
+                "SELECT COUNT(*) FROM agents WHERE prompt_id = CAST(:prompt AS uuid) "
+                "AND (CAST(:exclude AS uuid) IS NULL OR id <> CAST(:exclude AS uuid))"
+            ),
+            {"prompt": prompt_id, "exclude": exclude_agent_id},
+        )
+        return int(result.scalar() or 0)
+
     def touch_for_workflow(self, workflow_id: str) -> None:
         """Move ``updated_at`` on every agent linked to ``workflow_id``.
 
@@ -278,6 +293,72 @@ class AgentsRepository:
             text("UPDATE agents SET updated_at = now() WHERE workflow_id = CAST(:wf AS uuid)"),
             {"wf": workflow_id},
         )
+
+    def ids_using_source(self, user_id: str, source_id: str) -> list[str]:
+        """The ids of one owner's agents that use ``source_id``, as primary or extra source.
+
+        Args:
+            user_id: The agents' owner (a team's principal for team agents).
+            source_id: The source.
+
+        Returns:
+            The agent ids.
+        """
+        if not looks_like_uuid(source_id):
+            return []
+        rows = self._conn.execute(
+            text(
+                "SELECT id FROM agents WHERE user_id = :user_id "
+                "AND (source_id = CAST(:sid AS uuid) OR CAST(:sid AS uuid) = ANY(extra_source_ids))"
+            ),
+            {"user_id": user_id, "sid": str(source_id)},
+        ).fetchall()
+        return [str(row[0]) for row in rows]
+
+    def move_source(
+        self, user_id: str, old_source_id: str, new_source_id: str, agent_ids: Optional[list[str]] = None,
+    ) -> int:
+        """Point one owner's agents at ``new_source_id`` wherever they use ``old_source_id``.
+
+        Both the primary ``source_id`` and ``extra_source_ids`` move. Only the
+        owner's own agents change: another person's agent reaching the source
+        through a share keeps it.
+
+        Args:
+            user_id: The agents' owner (a team's principal for team agents).
+            old_source_id: The source the agents use now.
+            new_source_id: The source they use instead.
+            agent_ids: Move only these of the owner's agents; None for all of them.
+
+        Returns:
+            How many agents changed.
+        """
+        if not (looks_like_uuid(old_source_id) and looks_like_uuid(new_source_id)):
+            return 0
+        only = ""
+        params = {"user_id": user_id, "old": str(old_source_id), "new": str(new_source_id)}
+        if agent_ids is not None:
+            ids = [str(i) for i in agent_ids if looks_like_uuid(str(i))]
+            if not ids:
+                return 0
+            only = "AND id = ANY(CAST(:ids AS uuid[]))"
+            params["ids"] = ids
+        result = self._conn.execute(
+            text(
+                f"""
+                UPDATE agents SET
+                    source_id = CASE WHEN source_id = CAST(:old AS uuid)
+                                     THEN CAST(:new AS uuid) ELSE source_id END,
+                    extra_source_ids = array_replace(extra_source_ids, CAST(:old AS uuid), CAST(:new AS uuid)),
+                    updated_at = now()
+                WHERE user_id = :user_id
+                  AND (source_id = CAST(:old AS uuid) OR CAST(:old AS uuid) = ANY(extra_source_ids))
+                  {only}
+                """
+            ),
+            params,
+        )
+        return int(result.rowcount or 0)
 
     def get_by_id(self, agent_id: str) -> Optional[dict]:
         """Fetch an agent by id with NO ownership scoping.
@@ -314,14 +395,27 @@ class AgentsRepository:
         row = result.fetchone()
         return agent_row_to_dict(row)
 
-    def list_by_ids(self, agent_ids) -> list[dict]:
-        """Fetch agents whose id is in ``agent_ids`` (team-shared listing path)."""
+    def list_by_ids(self, agent_ids, *, personal_only: bool = False) -> list[dict]:
+        """Fetch agents whose id is in ``agent_ids`` (team-shared listing path).
+
+        Args:
+            agent_ids: Agent ids; non-UUIDs are skipped.
+            personal_only: Leave out agents a team workspace owns. A Personal
+                list asks for this, so a stale or forced grant row can never
+                bring a team's agent into it.
+
+        Returns:
+            list[dict]: The rows, newest first.
+        """
         ids = [str(a) for a in agent_ids if looks_like_uuid(str(a))]
         if not ids:
             return []
+        sql = "SELECT * FROM agents WHERE id = ANY(CAST(:ids AS uuid[]))"
+        if personal_only:
+            sql += " AND left(user_id, 8) <> :prefix"
         result = self._conn.execute(
-            text("SELECT * FROM agents WHERE id = ANY(CAST(:ids AS uuid[])) ORDER BY created_at DESC"),
-            {"ids": ids},
+            text(sql + " ORDER BY created_at DESC"),
+            {"ids": ids, "prefix": PRINCIPAL_PREFIX},
         )
         return [agent_row_to_dict(r) for r in result.fetchall()]
 
@@ -341,13 +435,13 @@ class AgentsRepository:
             "name", "description", "agent_type", "status", "key", "slug", "source_id",
             "chunks", "retriever", "prompt_id", "tools", "json_schema", "models",
             "config", "resource_sponsors", "starters",
-            "default_model_id", "folder_id", "workflow_id",
-            "extra_source_ids", "image",
+            "default_model_id", "workflow_id",
+            "extra_source_ids", "knowledge_folder_ids", "image",
             "limited_token_mode", "token_limit",
             "limited_request_mode", "request_limit",
             "allow_system_prompt_override",
             "shared", "shared_token", "shared_metadata",
-            "incoming_webhook_token", "last_used_at",
+            "incoming_webhook_token", "last_used_at", "access_payer_id",
         }
         filtered = {k: v for k, v in fields.items() if k in allowed}
         if not filtered:
@@ -358,9 +452,9 @@ class AgentsRepository:
                 values[col] = val
             elif col == "prompt_id":
                 values["prompt_id"], values["prompt_preset"] = split_prompt_ref(val)
-            elif col in ("source_id", "folder_id", "workflow_id"):
+            elif col in ("source_id", "workflow_id"):
                 values[col] = str(val) if val else None
-            elif col == "extra_source_ids":
+            elif col in ("extra_source_ids", "knowledge_folder_ids"):
                 values[col] = [str(x) for x in val] if val else []
             elif col in (
                 "limited_token_mode", "limited_request_mode",
@@ -419,13 +513,13 @@ class AgentsRepository:
             "name", "description", "agent_type", "status", "key", "slug", "source_id",
             "chunks", "retriever", "prompt_id", "tools", "json_schema", "models",
             "config", "resource_sponsors", "starters",
-            "default_model_id", "folder_id", "workflow_id",
-            "extra_source_ids", "image",
+            "default_model_id", "workflow_id",
+            "extra_source_ids", "knowledge_folder_ids", "image",
             "limited_token_mode", "token_limit",
             "limited_request_mode", "request_limit",
             "allow_system_prompt_override",
             "shared", "shared_token", "shared_metadata",
-            "incoming_webhook_token", "last_used_at",
+            "incoming_webhook_token", "last_used_at", "access_payer_id",
         }
         filtered = {k: v for k, v in fields.items() if k in allowed}
         if not filtered:
@@ -439,9 +533,9 @@ class AgentsRepository:
                 values[col] = val
             elif col == "prompt_id":
                 values["prompt_id"], values["prompt_preset"] = split_prompt_ref(val)
-            elif col in ("source_id", "folder_id", "workflow_id"):
+            elif col in ("source_id", "workflow_id"):
                 values[col] = str(val) if val else None
-            elif col == "extra_source_ids":
+            elif col in ("extra_source_ids", "knowledge_folder_ids"):
                 values[col] = [str(x) for x in val] if val else []
             elif col in (
                 "limited_token_mode", "limited_request_mode",
@@ -478,36 +572,3 @@ class AgentsRepository:
             {"id": agent_id, "user_id": user_id},
         )
         return result.rowcount > 0
-
-    def delete_by_legacy_id(self, legacy_mongo_id: str, user_id: str) -> bool:
-        """Delete an agent addressed by the Mongo ObjectId string."""
-        legacy_mongo_id = str(legacy_mongo_id) if legacy_mongo_id is not None else None
-        result = self._conn.execute(
-            text(
-                "DELETE FROM agents "
-                "WHERE legacy_mongo_id = :legacy_id AND user_id = :user_id"
-            ),
-            {"legacy_id": legacy_mongo_id, "user_id": user_id},
-        )
-        return result.rowcount > 0
-
-    def set_folder(self, agent_id: str, user_id: str, folder_id: Optional[str]) -> None:
-        self._conn.execute(
-            text(
-                """
-                UPDATE agents SET folder_id = CAST(:folder_id AS uuid)
-                WHERE id = CAST(:id AS uuid) AND user_id = :user_id
-                """
-            ),
-            {"id": agent_id, "user_id": user_id, "folder_id": folder_id},
-        )
-
-    def clear_folder_for_all(self, folder_id: str, user_id: str) -> None:
-        """Remove folder assignment from all agents in a folder (used on folder delete)."""
-        self._conn.execute(
-            text(
-                "UPDATE agents SET folder_id = NULL "
-                "WHERE folder_id = CAST(:folder_id AS uuid) AND user_id = :user_id"
-            ),
-            {"folder_id": folder_id, "user_id": user_id},
-        )

@@ -100,6 +100,39 @@ class TestCheckJob:
         again = tool.execute_action("check_job", job_id=job["id"])
         assert "already delivered" in again["note"]
 
+    def test_a_result_stored_whole_is_shown_by_ref_only_where_it_can_be_queried(
+        self, bg_db, conversation, monkeypatch
+    ):
+        from docsgpt.agents.tool_executor import ToolExecutor
+        from docsgpt.agents.tool_search import ToolCatalog
+
+        conversation_id, message_id = conversation
+        ref = "res-20261205-0123456789ab"
+        stored = {"text": "the page " * 20, "status": "completed", "result_ref": ref, "ref_text": f"stored as {ref}"}
+        executor = ToolExecutor(user="u1")
+        executor.conversation_id = conversation_id
+        executor.tool_catalog = ToolCatalog([], [], (), {})
+        tool = CheckJobTool({"conversation_id": conversation_id, "tool_id": "check_job", "executor": executor}, "u1")
+
+        def finished(key):
+            job = _job(conversation_id, message_id, key=key)
+            jobs.finalize(job["id"], status="completed", result=stored)
+            return tool.execute_action("check_job", job_id=job["id"])
+
+        out = finished("a")
+        assert out["result_ref"] == ref and out["result"] == f"stored as {ref}"
+        # A workflow node's fixed tools never get query_tool_result: the text instead of a ref to nothing.
+        executor.allowed_tool_ids = ["t1"]
+        out = finished("b")
+        assert "result_ref" not in out and out["result"].startswith("the page")
+        executor.allowed_tool_ids = None
+        monkeypatch.setattr("docsgpt.core.settings.settings.TOOL_RESULT_REFS_ENABLED", False, raising=False)
+        assert "result_ref" not in finished("c")
+        # No executor (a tool built on its own) reads the text too.
+        job = _job(conversation_id, message_id, key="d")
+        jobs.finalize(job["id"], status="completed", result=stored)
+        assert "result_ref" not in _tool(conversation_id).execute_action("check_job", job_id=job["id"])
+
     def test_waits_for_a_job_that_finishes(self, bg_db, conversation):
         conversation_id, message_id = conversation
         job = _job(conversation_id, message_id)
@@ -282,3 +315,99 @@ class TestRouteFailures:
         with app.test_request_context("/x"):
             request.decoded_token = {"sub": "u1"}
             assert routes.CancelBackgroundJob().post("00000000-0000-0000-0000-000000000000").status_code == 404
+
+
+class TestRoutesAfterLeavingTheTeam:
+    """A job in a team's chat or workflow run reads as gone to someone who left that team, as the chat does."""
+
+    @pytest.fixture
+    def app(self):
+        return Flask(__name__)
+
+    def _call(self, app, resource, method, path, user="eddie", **kwargs):
+        with app.test_request_context(path, method=method.upper()):
+            from flask import request
+
+            request.decoded_token = {"sub": user}
+            return getattr(resource(), method)(**kwargs)
+
+    def _team(self, engine):
+        from docsgpt.storage.db.repositories.team_members import TeamMembersRepository
+        from docsgpt.storage.db.repositories.teams import TeamsRepository
+
+        with engine.begin() as conn:
+            team_id = str(TeamsRepository(conn).create("Ops", "ops-jobs", "alice")["id"])
+            TeamMembersRepository(conn).add_member(team_id, "eddie", "team_editor")
+        return team_id
+
+    def _remove(self, engine, team_id):
+        from sqlalchemy import text
+
+        with engine.begin() as conn:
+            conn.execute(
+                text("DELETE FROM team_members WHERE team_id = CAST(:t AS uuid) AND user_id = 'eddie'"), {"t": team_id}
+            )
+
+    def _team_chat_job(self, engine, team_id):
+        with engine.begin() as conn:
+            repo = ConversationsRepository(conn)
+            conv = repo.create("eddie", "team chat", team_id=team_id)
+            message = repo.append_message(str(conv["id"]), {"prompt": "p", "response": "r"})
+        conversation_id = str(conv["id"])
+        return conversation_id, _job(conversation_id, str(message["id"]), user_id="eddie")
+
+    def test_a_team_chats_job_is_not_found_after_leaving(self, app, bg_db):
+        from docsgpt.api.user.background_jobs.routes import BackgroundJob, BackgroundJobs, CancelBackgroundJob
+
+        team_id = self._team(bg_db)
+        conversation_id, job = self._team_chat_job(bg_db, team_id)
+        listing = f"/api/background_jobs?conversation_id={conversation_id}"
+        assert self._call(app, BackgroundJob, "get", "/x", job_id=job["id"]).status_code == 200
+        assert len(self._call(app, BackgroundJobs, "get", listing).get_json()["jobs"]) == 1
+
+        self._remove(bg_db, team_id)
+        jobs.finalize(job["id"], status="completed", result={"text": "secret", "status": "completed"})
+
+        assert self._call(app, BackgroundJob, "get", "/x", job_id=job["id"]).status_code == 404
+        assert self._call(app, BackgroundJobs, "get", listing).status_code == 404
+        assert self._call(app, CancelBackgroundJob, "post", "/x", job_id=job["id"]).status_code == 404
+
+    def test_a_running_job_cannot_be_cancelled_after_leaving(self, app, bg_db):
+        from docsgpt.api.user.background_jobs.routes import CancelBackgroundJob
+
+        team_id = self._team(bg_db)
+        _, job = self._team_chat_job(bg_db, team_id)
+        self._remove(bg_db, team_id)
+
+        assert self._call(app, CancelBackgroundJob, "post", "/x", job_id=job["id"]).status_code == 404
+        assert _get(bg_db, job["id"])["cancel_requested_at"] is None
+
+    def test_a_team_workflow_runs_job_is_not_found_after_leaving(self, app, bg_db):
+        from docsgpt.api.user.background_jobs.routes import BackgroundJob, CancelBackgroundJob
+        from docsgpt.storage.db.repositories.workflow_runs import WorkflowRunsRepository
+        from docsgpt.storage.db.repositories.workflows import WorkflowsRepository
+        from docsgpt.workspaces.principal import principal_id
+
+        team_id = self._team(bg_db)
+        with bg_db.begin() as conn:
+            workflow = WorkflowsRepository(conn).create(principal_id(team_id), "Flow", created_by="eddie")
+            run = WorkflowRunsRepository(conn).create(str(workflow["id"]), "eddie", "running")
+            job, _ = BackgroundJobsRepository(conn).create(
+                user_id="eddie", tool_name="read_webpage", action_name="read", max_seconds=60,
+                workflow_run_id=str(run["id"]),
+            )
+        job_id = str(job["id"])
+        assert self._call(app, BackgroundJob, "get", "/x", job_id=job_id).status_code == 200
+
+        self._remove(bg_db, team_id)
+
+        assert self._call(app, BackgroundJob, "get", "/x", job_id=job_id).status_code == 404
+        assert self._call(app, CancelBackgroundJob, "post", "/x", job_id=job_id).status_code == 404
+
+    def test_a_personal_chats_job_still_reads(self, app, bg_db, conversation):
+        from docsgpt.api.user.background_jobs.routes import BackgroundJob, CancelBackgroundJob
+
+        conversation_id, message_id = conversation
+        job = _job(conversation_id, message_id)
+        assert self._call(app, BackgroundJob, "get", "/x", user="u1", job_id=job["id"]).status_code == 200
+        assert self._call(app, CancelBackgroundJob, "post", "/x", user="u1", job_id=job["id"]).status_code == 200

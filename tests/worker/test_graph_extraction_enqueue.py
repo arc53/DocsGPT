@@ -96,6 +96,14 @@ class TestGraphExtractionKey:
         assert _source_updated_at({"updated_at": None, "date": "x"}) == "x"
         assert _source_updated_at(None) == ""
 
+    def test_a_reingest_that_changes_no_setting_still_gets_a_fresh_key(self):
+        """A sync or reingest moves only ``date`` (``updated_at`` ignores it); the key must still change."""
+        from docsgpt.worker import _source_updated_at
+
+        before = _source_updated_at({"updated_at": "2026-06-23T00:00:00+00:00", "date": "2026-06-23T00:00:00+00:00"})
+        after = _source_updated_at({"updated_at": "2026-06-23T00:00:00+00:00", "date": "2026-06-24T00:00:00+00:00"})
+        assert before != after
+
 
 @pytest.mark.unit
 class TestRemoteWorkerEnqueuesGraphExtraction:

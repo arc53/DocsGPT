@@ -32,7 +32,12 @@ import { useClientLayoutEffect } from '../hooks/useClientLayoutEffect';
 import { useDictation } from '../hooks/useDictation';
 import { SIDEBAR_WIDTH_VAR, useSidebarResize } from '../hooks/useSidebarResize';
 import { useVisualViewportBounds } from '../hooks/useVisualViewportBounds';
-import { isTouchPrimary, isWebSource, sourceLabel } from '../utils/helper';
+import {
+  isTouchPrimary,
+  isWebSource,
+  sourceHref,
+  sourceLabel,
+} from '../utils/helper';
 import { renderAnswer } from '../utils/markdown';
 import {
   conversationTitle,
@@ -387,6 +392,9 @@ const StyledContainer = styled.div<{
   display: flex;
   padding: 0;
   overflow: hidden;
+  /* The shadow alone vanishes on a page the colour of the panel, as a dark
+     page often is; the app's floating surfaces carry a border too. */
+  border: 1px solid ${(props) => props.theme.border};
   border-radius: ${radii['2xl']};
   box-shadow: ${shadows.modal};
   transform-origin: ${(props) =>
@@ -429,6 +437,7 @@ const StyledContainer = styled.div<{
     height: var(--dgpt-vv-height, 100dvh);
     max-width: 100vw;
     max-height: var(--dgpt-vv-height, 100dvh);
+    border: none;
     border-radius: 0;
     /* Expanding is desktop-only; easing after the keyboard reads as lag. */
     transition: none;
@@ -447,6 +456,7 @@ const StyledContainer = styled.div<{
         ${$sidebar === 'right' ? 'env(safe-area-inset-right, 0px)' : '0'}
         env(safe-area-inset-bottom, 0px)
         ${$sidebar === 'left' ? 'env(safe-area-inset-left, 0px)' : '0'};
+      border: none;
       border-radius: 0;
       border-${$sidebar === 'right' ? 'left' : 'right'}: 1px solid
         ${theme.border};
@@ -1814,11 +1824,28 @@ const AnswerMarkdown = React.memo(function AnswerMarkdown({
 
 type Source = NonNullable<Query['sources']>[number];
 
-/** A source as events report it: a title, and a URL for web pages only. */
-const answerSource = (source: Source): AnswerSource =>
+/** A source's name: a web page's title or address, else its file's title or name. */
+const sourceTitle = (source: Source) =>
   isWebSource(source.source)
-    ? { title: source.title || sourceHost(source.source), url: source.source }
-    : { title: sourceLabel(source.title, source.source) };
+    ? source.title || sourceHost(source.source)
+    : sourceLabel(source.title, source.source);
+
+/** `drive.example.com` for a file's link; the link itself if it won't parse. */
+const linkHost = (href: string) => {
+  try {
+    return new URL(href).host;
+  } catch {
+    return href;
+  }
+};
+
+/** A source as events report it: a title, and a URL for the ones that link. */
+const answerSource = (source: Source): AnswerSource => {
+  const url = sourceHref(source);
+  return url
+    ? { title: sourceTitle(source), url }
+    : { title: sourceTitle(source) };
+};
 
 const SourcesComponent = ({
   sources,
@@ -1851,13 +1878,16 @@ const SourcesComponent = ({
             const key = `${turn}-${index}`;
             const isHighlighted = highlighted === index;
             // A file's `source` is its path in the library, which no visitor
-            // can open; only a web source is a link.
-            return isWebSource(source.source) ? (
+            // can open; a web page, or a file whose link the server sent in
+            // `url` (one synced from a service), is a link.
+            const href = sourceHref(source);
+            const isPage = isWebSource(source.source);
+            return href ? (
               <SourceLink
                 key={key}
                 data-source={key}
                 data-highlighted={isHighlighted}
-                href={source.source}
+                href={href}
                 target="_blank"
                 rel="noopener noreferrer"
                 onClick={() => onOpenLink(source)}
@@ -1866,13 +1896,13 @@ const SourcesComponent = ({
                   if (event.button === 1) onOpenLink(source);
                 }}
               >
-                <Globe size={16} />
+                {isPage ? <Globe size={16} /> : <FileText size={16} />}
                 <SourceText>
                   <span className="dgpt-source-title">
-                    {source.title || sourceHost(source.source)}
+                    {sourceTitle(source)}
                   </span>
                   <span className="dgpt-source-detail">
-                    {sourceHost(source.source)}
+                    {isPage ? sourceHost(href) : linkHost(href)}
                   </span>
                 </SourceText>
                 <ExternalLink size={12} className="dgpt-source-external" />
@@ -3394,13 +3424,15 @@ export const WidgetCore = ({
                                     : null
                                 }
                                 onToggle={() => toggleSources(index)}
-                                onOpenLink={(source) =>
-                                  emit({
-                                    type: 'source_clicked',
-                                    title: answerSource(source).title,
-                                    url: source.source,
-                                  })
-                                }
+                                onOpenLink={(source) => {
+                                  const { title, url } = answerSource(source);
+                                  if (url)
+                                    emit({
+                                      type: 'source_clicked',
+                                      title,
+                                      url,
+                                    });
+                                }}
                               />
                             )}
                             {query.toolCalls && query.toolCalls.length > 0 && (

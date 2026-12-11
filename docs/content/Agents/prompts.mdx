@@ -1,7 +1,8 @@
 ---
 title: Customizing Prompts
+sidebarTitle: 💻 Customizing Prompts
 description: Write the prompts your chats and agents use - the Prompts page in Settings, picking the prompt for chats without an agent, the Jinja2 template variables (system, source, passthrough, tools, artifacts, attachments), how a prompt is assembled, and the built-in presets.
-lastUpdated: 2026-11-01
+lastUpdated: 2026-12-08
 ---
 
 import Image from 'next/image'
@@ -18,7 +19,7 @@ Open **Settings > Prompts** (under **Workspace**). Each prompt is a card with it
 - **Yours**: prompts you wrote.
 - **Shared with team**: prompts teammates shared with you (see [Teams and sharing](/Using/teams-and-sharing)).
 
-**Search prompts…** filters by name; **All**, **Included**, **Yours** and **Shared** filter by section, and the **Any use** menu shows only the prompts that are **In use** or **Unused**. A prompt is in use when an agent uses it or your chats do.
+**Search prompts…** filters by name; **All**, **Included**, **Yours** and **Shared** filter by section, and the **Any use** menu shows only the prompts that are **In use** or **Unused**. A prompt is in use when an agent, a workflow's [AI Agent step](/Agents/nodes#the-steps-prompt) or your chats use it.
 
 <Image
   src="/prompts-page.webp"
@@ -38,15 +39,15 @@ Over the API, `GET /api/user/preferences` returns the pick as `chat_prompt_id` (
 
 1. To write a new prompt, choose **Add prompt**, enter a name and the prompt text, and choose **Save**.
 2. To change a prompt you can edit, click its card, or choose **Edit** from its **⋯** menu. The included prompts, and shared prompts you can only view, open read-only (**View**); **Duplicate** makes an editable copy.
-3. The **⋯** menu also has **Share with team** and **Delete** when your access allows them; by default only the owner shares or deletes.
+3. The **⋯** menu also has **Share** and **Delete** when your access allows them; by default only the owner shares or deletes.
 
 A template prompt (one with `{{ }}`) that won't run shows an error under the text, and **Save** stays off until you fix it: a tag, variable or comment left open (`{{ variable }`, `{% if x %`), or block tags that don't pair up, such as an `{% if %}` without its `{% endif %}`. Chats with such a prompt would fail. Accepting only some of a DocsGPT review's changes can leave a template this way.
 
 Leaving a prompt with unsaved changes asks first: **Save and leave** or **Leave without saving**. When the prompt can't be saved yet (it has no name, another prompt has that name, it has no text, its template won't run, or a DocsGPT review is still open), the dialog stays open and says why. When someone else saved the prompt while you edited it, the page says so and your changes can't replace their version: **Save** becomes **Save as a copy**, which keeps your text as a new prompt, and the dialog offers **Save as a copy and leave**; to see their version, leave and reopen the prompt.
 
-**N agents** on a card counts the agents that use the prompt; click it for a list with a link to each agent you can open, and a count of your teammates' agents. Deleting a prompt says which agents, and whether your chats, use it: they go back to the default prompt.
+**N agents** on a card counts the agents that use the prompt, with workflow agents whose steps use it counted apart, such as **2 agents and 1 workflow**; click it for a list with a link to each agent you can open, and a count of your teammates' agents. When you delete a prompt, the confirmation counts the agents that use it, workflow agents included, and says whether your chats use it: they go back to the default prompt, and so do the workflow steps that use it.
 
-In the agent form, the **Prompt** field lists the same three groups. Its footer has **Go to Prompts**, which opens this page, and **Add prompt**.
+In the agent form, and in a workflow's AI Agent step, the **Prompt** field lists the same three groups. Its footer has **Go to Prompts**, which opens this page, and **Add prompt**. A step can also run a prompt written for it alone; see [The step's prompt](/Agents/nodes#the-steps-prompt).
 
 ### Improve or write a prompt with DocsGPT
 
@@ -267,6 +268,9 @@ when it was not.
 Because your text is injected as a *value*, any braces in it are literal — you
 can write `{{ }}` or `{% %}` in a persona and it will not be interpreted.
 
+A workflow's AI Agent step is the exception: it sends a plain-text prompt as
+written, without wrapping it.
+
 ### Template syntax — used exactly as written
 
 The moment your prompt contains `{{ }}`, DocsGPT assumes you want full control
@@ -310,10 +314,21 @@ sent twice. Existing prompts keep working unchanged.
 If your prompt does not mention documents at all, they still reach the model
 through the user turn. You do not need to add anything to get grounding.
 
-Each document names the knowledge it came from (`<knowledge>`) as well as its
-file (`<source>`), and so does each search-tool result. A question that names a
-source, such as "Summarize Carrier Contracts 2026", reaches that source's
-passages even though their files are named differently.
+Each document names the knowledge it came from (`<knowledge>`) and its
+document's title (`<source>`, the file name when it has no title), and so does
+each search-tool result. A question that names a source, such as "Summarize
+Carrier Contracts 2026", reaches that source's passages even though their files
+are named differently. When they are known, a document also carries its path
+in the source (`<path>`, such as `manuals/TS-1653-D/setup.md`, left out when it
+is only the title or the file name), so a product code that is only in a folder
+name reaches the model too. It also carries its link (`<url>`, while the
+source's **Link to the original files** is on), its origin date (`<date>`), its
+author (`<author>`) and where in the document the passage sits (`<location>`: a
+page, a section or a time range). Nothing else of a chunk's metadata reaches the
+model. The title, path, author and location come from the files and where they
+came from, so an item-level `retrieval` [guardrail](/Agents/guardrails#item-level-checks)
+scores them as it scores the passage and leaves out one it blocks, while the
+passage stays; a blocked title takes the path with it.
 
 ## Citations
 
@@ -322,8 +337,47 @@ question as `<document index="1">`, `<document index="2">` and so on, and each
 search-tool result continues the same numbering as `[n]`. When the answer
 writes `[2]`, the chat shows it as a pill that opens source 2: its full
 passage, the knowledge it came from, and a link to that passage in
-**Knowledge**. Every source the answer received is listed under it either way;
-citations only decide whether the text points at them.
+**Knowledge**. The passage's details list what is known about where it came
+from: its file, its place in the document (page, section), the document's
+date (when it was last modified, else when it was created or published) and who
+wrote it, as the answer was given them. An answer saved before DocsGPT kept
+these facts with it, or one whose passage lacked one of them, gets them from
+the passage as it is stored today. The details also say when the document was
+last indexed (read again from its source, or a passage of it edited in
+**Knowledge**), marked "after this answer" when it is later than the moment the
+question was sent. A document indexed while the answer was being written is
+marked too, though the answer may already have read its new text. A document
+that was in the knowledge before DocsGPT kept document details shows no index
+date until its text is read again.
+
+The reader looks the passage up in the document the answer cited (anywhere in
+the knowledge for an answer saved before documents had ids). When its
+text is no longer stored as one passage, the reader looks for its opening
+words, in the cited document first:
+
+- If the whole cited text is still there word for word and only the passages
+  around it were cut differently (an edit earlier in the document, or a new
+  chunk size), a note says the text is unchanged and the reader shows the
+  passage it now starts in, keeping the answer's place in the document (an
+  answer saved without one shows none: that passage's place is not the cited
+  text's).
+- If only the opening words are found, or the rest of the cited text cannot be
+  checked (the vector store cannot list a document's passages, or reading them
+  fails), the passage may have changed since the answer: a warning says the
+  answer may be out of date, and the reader shows the current text with its
+  current details.
+- If the cited document no longer has the passage but another document in the
+  same knowledge has the same text, the reader says so and shows that
+  document's copy with only its file, since the other details would describe a
+  different document.
+- If the cited document no longer has the passage and another document only
+  has one that starts with the same words, the reader says so, warns that the
+  answer may be out of date, and shows that passage, again with only its file.
+- If the edit changed the opening words too, the reader shows the excerpt saved
+  with the answer and says the passage is no longer in the source.
+
+Every source the answer received is listed under it either way; citations only
+decide whether the text points at them.
 
 How a prompt gets the citation rules depends on its kind:
 
@@ -348,10 +402,12 @@ at all when the turn has no sources, so the prompt reads cleanly either way.
 Because it is a variable rather than copied text, your prompt picks up any
 later change to the rules.
 
-A system prompt sent through the API's `system_prompt_override`, and a
-workflow agent node's system prompt, are used as written: they are not
-rendered as templates, so the rules can't be added to them and the model is
-asked to cite source titles.
+A system prompt sent through the API's `system_prompt_override` is used as
+written: it is not rendered as a template, so the rules can't be added to it
+and the model is asked to cite source titles. A workflow's AI Agent step
+renders its prompt, saved or written for the step, when it contains `{{ }}`, so
+`{{ source.citation_rules }}` turns citations on there too; a plain-text step
+prompt gets no citation rules. See [The step's prompt](/Agents/nodes#the-steps-prompt).
 
 ## Migration Guide
 

@@ -183,7 +183,7 @@ class TestSourcesUploadExtra:
         ), patch(
             "docsgpt.api.user.sources.upload.ingest_connector_task.apply_async",
             return_value=fake_task,
-        ), app.test_request_context(
+        ) as apply_async, app.test_request_context(
             "/api/remote", method="POST",
             data={
                 "user": "u", "source": "google_drive", "name": "g",
@@ -200,7 +200,10 @@ class TestSourcesUploadExtra:
             request.decoded_token = {"sub": "u"}
             response = UploadRemote().post()
         assert response.status_code == 200
-        assert response.json["task_id"] == "conn-t"
+        # Queued under the id the route claimed for it, so a second request
+        # for the same selection finds this ingest in flight and joins it.
+        assert response.json["task_id"] == apply_async.call_args.kwargs["task_id"]
+        assert apply_async.call_args.kwargs["kwargs"]["file_ids"] == ["a", "b", "c"]
 
 
 # ---------------------------------------------------------------------------

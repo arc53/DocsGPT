@@ -312,15 +312,25 @@ describe('ConnectWizard', () => {
         notifications: notificationsReducer,
         // Applies the chat selection, as the real slice does.
         preference: (
-          state: { token: null; selectedDocs: { id: string }[] } = {
+          state: {
+            token: null;
+            selectedDocs: { id: string }[];
+            selectedFolders: { id: string }[];
+          } = {
             token: null,
             selectedDocs: [],
+            selectedFolders: [],
           },
           action: { type: string; payload?: unknown },
         ) =>
           action.type === 'preference/setSelectedDocs'
             ? { ...state, selectedDocs: action.payload as { id: string }[] }
-            : state,
+            : action.type === 'preference/setSelectedFolders'
+              ? {
+                  ...state,
+                  selectedFolders: action.payload as { id: string }[],
+                }
+              : state,
         conversation: (state = {}) => state,
       },
       preloadedState: {
@@ -328,11 +338,17 @@ describe('ConnectWizard', () => {
           enabled: true,
           catalog: [],
           connections,
-          loading: false,
           loaded: true,
           failed: false,
         },
-        preference: { token: null, selectedDocs },
+        // The last chat's folder rides along with its sources.
+        preference: {
+          token: null,
+          selectedDocs,
+          selectedFolders: selectedDocs.length
+            ? [{ id: 'old-chat-folder' }]
+            : [],
+        },
         conversation: {},
       },
     });
@@ -568,6 +584,17 @@ describe('ConnectWizard', () => {
     expect(successAlert()?.textContent).toContain(
       'settings.connectors.wizard.doneSources',
     );
+  });
+
+  // Add knowledge inside a Knowledge folder: the new source is filed there.
+  it('files the synced source into the folder it was added from', async () => {
+    setupOk([{ id: 'src-1', name: 'Handbook' }]);
+    await render(drive, vi.fn(), { purpose: 'knowledge', folderId: 'fold-1' });
+    await click('settings.connectors.wizard.signIn');
+    await click('pick-folder');
+    await click('modals.uploadDoc.train');
+    const [, body] = service.setup.mock.calls[0];
+    expect(body.sync.folder_id).toBe('fold-1');
   });
 
   describe('Sync into Knowledge', () => {
@@ -943,11 +970,12 @@ describe('ConnectWizard', () => {
     await click('settings.connectors.wizard.tryInChat');
     expect(onClose).toHaveBeenCalled();
     expect(document.body.textContent).toContain('NEW_CHAT');
-    // The last chat's sources don't come along.
-    expect(
-      (store.getState() as { preference: { selectedDocs: unknown[] } })
-        .preference.selectedDocs,
-    ).toEqual([]);
+    // The last chat's sources and folders don't come along.
+    const { preference } = store.getState() as {
+      preference: { selectedDocs: unknown[]; selectedFolders: unknown[] };
+    };
+    expect(preference.selectedDocs).toEqual([]);
+    expect(preference.selectedFolders).toEqual([]);
   });
 
   // A builder opens the wizard from Add tool: leaving goes through it, so
@@ -1001,6 +1029,181 @@ describe('ConnectWizard', () => {
     expect(document.body.textContent).toContain(key);
     expect(document.body.textContent).not.toContain(
       'English words from the server',
+    );
+  });
+
+  it('words a selection refused for its size with its numbers', async () => {
+    service.setup.mockResolvedValue({
+      success: false,
+      code: 'too_big_estimated',
+      error: 'English words from the server',
+      limit: 20_000_000,
+      estimate: { files: 4048, bytes: 7_600_000_000, tokens: 84_100_000 },
+    });
+    await render(drive);
+    await click('settings.connectors.wizard.signIn');
+    await click('pick-folder');
+    await click('modals.uploadDoc.train');
+    expect(document.body.textContent).toContain(
+      'modals.uploadDoc.progress.tooBigEstimated',
+    );
+    expect(document.body.textContent).not.toContain(
+      'English words from the server',
+    );
+    expect(document.body.textContent).not.toContain(
+      'settings.connectors.detail.syncFailed',
+    );
+  });
+
+  it('ignores a size refusal for a selection that was changed meanwhile', async () => {
+    let answer: (data: unknown) => void = () => undefined;
+    service.setup.mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    await render(drive);
+    await click('settings.connectors.wizard.signIn');
+    await click('pick-folder');
+    await click('modals.uploadDoc.train');
+    // The picker stays usable while setup is pending.
+    await click('pick-file');
+    await act(async () =>
+      answer({
+        success: false,
+        code: 'too_big_estimated',
+        limit: 20_000_000,
+        estimate: { files: 4048, bytes: 7_600_000_000, tokens: 84_100_000 },
+      }),
+    );
+    expect(document.body.textContent).not.toContain(
+      'modals.uploadDoc.progress.tooBigEstimated',
+    );
+    expect(document.body.textContent).not.toContain(
+      'settings.connectors.detail.syncFailed',
+    );
+  });
+
+  it('drops a size refusal once the selection is changed', async () => {
+    service.setup.mockResolvedValue({
+      success: false,
+      code: 'too_big_estimated',
+      limit: 20_000_000,
+      estimate: { files: 4048, bytes: 7_600_000_000, tokens: 84_100_000 },
+    });
+    await render(drive);
+    await click('settings.connectors.wizard.signIn');
+    await click('pick-folder');
+    await click('modals.uploadDoc.train');
+    expect(document.body.textContent).toContain(
+      'modals.uploadDoc.progress.tooBigEstimated',
+    );
+    // A smaller pick is not the selection that was too big.
+    await click('pick-file');
+    expect(document.body.textContent).not.toContain(
+      'modals.uploadDoc.progress.tooBigEstimated',
+    );
+  });
+
+  it('offers the source a selection already is, instead of adding a copy', async () => {
+    service.setup.mockResolvedValue({
+      success: false,
+      code: 'duplicate_source',
+      error: 'English words from the server',
+      source: { id: 'src-9', name: 'Handbook', type: 'connector:file' },
+    });
+    const onClose = vi.fn();
+    await render(drive, onClose);
+    await click('settings.connectors.wizard.signIn');
+    await click('pick-folder');
+    await click('modals.uploadDoc.train');
+    const notice = document.body.querySelector(
+      '[data-slot="alert"][data-duplicate-source="src-9"]',
+    );
+    expect(notice?.textContent).toContain('settings.sources.duplicate.message');
+    expect(document.body.textContent).not.toContain(
+      'English words from the server',
+    );
+    expect(document.body.textContent).not.toContain(
+      'settings.connectors.detail.syncFailed',
+    );
+    expect(button('settings.sources.syncNow')).toBeDefined();
+    // Open existing leaves the wizard for that source in Knowledge.
+    await click('settings.sources.duplicate.open');
+    expect(onClose).toHaveBeenCalled();
+    expect(document.body.textContent).toContain('KNOWLEDGE?source=src-9');
+  });
+
+  it('drops the duplicate warning once something else is picked', async () => {
+    service.setup.mockResolvedValue({
+      success: false,
+      code: 'duplicate_source',
+      source: { id: 'src-9', name: 'Handbook', type: 'connector:file' },
+    });
+    await render(drive);
+    await click('settings.connectors.wizard.signIn');
+    await click('pick-folder');
+    await click('modals.uploadDoc.train');
+    const warning = () =>
+      document.body.querySelector('[data-slot="alert"][data-duplicate-source]');
+    expect(warning()).not.toBeNull();
+    // The same pick again changes nothing: the warning is still about it.
+    await click('pick-folder');
+    expect(warning()).not.toBeNull();
+    // Another pick: "Sync now" for the old one would sync the wrong source.
+    await click('pick-file');
+    expect(warning()).toBeNull();
+  });
+
+  it('drops the duplicate warning once a setup field is changed', async () => {
+    service.createConnection.mockResolvedValue({
+      success: true,
+      connection: { id: 'conn-s3', account_label: '…1c26' },
+    });
+    service.setup.mockResolvedValue({
+      success: false,
+      code: 'duplicate_source',
+      source: { id: 'src-9', name: 'scans', type: 's3' },
+    });
+    await render(s3);
+    await connectWithKey('secret');
+    const bucket = () =>
+      document.body.querySelector<HTMLInputElement>('#sync-s3-bucket')!;
+    await typeInto(bucket(), 'scans');
+    await click('modals.uploadDoc.train');
+    const warning = () =>
+      document.body.querySelector('[data-slot="alert"][data-duplicate-source]');
+    expect(warning()).not.toBeNull();
+    // Another bucket is another source: the warning was about the first.
+    await typeInto(bucket(), 'scans-2024');
+    expect(warning()).toBeNull();
+  });
+
+  it('ignores a duplicate answer for a selection that was changed meanwhile', async () => {
+    let answer: (data: unknown) => void = () => undefined;
+    service.setup.mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    await render(drive);
+    await click('settings.connectors.wizard.signIn');
+    await click('pick-folder');
+    await click('modals.uploadDoc.train');
+    // The picker stays usable while setup is pending.
+    await click('pick-file');
+    await act(async () =>
+      answer({
+        success: false,
+        code: 'duplicate_source',
+        source: { id: 'src-9', name: 'Handbook', type: 'connector:file' },
+      }),
+    );
+    expect(
+      document.body.querySelector('[data-slot="alert"][data-duplicate-source]'),
+    ).toBeNull();
+    expect(document.body.textContent).not.toContain(
+      'settings.connectors.detail.syncFailed',
     );
   });
 
@@ -1254,6 +1457,97 @@ describe('ConnectWizard', () => {
     await click('settings.connectors.wizard.done');
     expect(onClose).toHaveBeenCalledWith(true, []);
     open.mockRestore();
+  });
+
+  describe('an MCP preset that needs a project', () => {
+    const REF = 'abcdefghijklmnopqrst';
+    const supabase: ConnectorDefinition = {
+      ...base,
+      key: 'mcp:supabase',
+      name: 'Supabase',
+      icon: 'supabase',
+      auth_kind: 'mcp_oauth',
+      credential_fields: [],
+      tool_templates: ['mcp_tool'],
+      mcp_url: 'https://mcp.supabase.com/mcp',
+      oauth_scopes: [],
+      publisher: 'preset',
+      url_parameters: [
+        {
+          key: 'project_ref',
+          label: 'Project ref',
+          secret: false,
+          required: true,
+          pattern: '[a-z]{20}',
+        },
+      ],
+    };
+    const refField = () =>
+      document.body.querySelector<HTMLInputElement>(
+        '#connect-mcp_supabase-project_ref',
+      );
+    const signIn = () => button('settings.connectors.wizard.signIn');
+
+    it('asks for the project first, then signs in to that project only', async () => {
+      const popup = { closed: false, close: vi.fn(), location: { href: '' } };
+      const open = vi.spyOn(window, 'open').mockReturnValue(popup as never);
+      mcpApi.testMCPConnection.mockResolvedValue({
+        json: async () => ({ requires_oauth: true, task_id: 'task-1' }),
+      });
+      await render(supabase);
+      expect(signIn()?.disabled).toBe(true);
+
+      await typeInto(refField()!, 'not-a-ref');
+      expect(signIn()?.disabled).toBe(true);
+      expect(document.body.textContent).toContain(
+        'settings.connectors.wizard.urlParameterInvalid',
+      );
+
+      await typeInto(refField()!, REF);
+      expect(signIn()?.disabled).toBe(false);
+      expect(document.body.textContent).not.toContain(
+        'settings.connectors.wizard.urlParameterInvalid',
+      );
+      await click('settings.connectors.wizard.signIn');
+      expect(mcpApi.testMCPConnection.mock.calls[0][0]).toMatchObject({
+        config: {
+          server_url: `https://mcp.supabase.com/mcp?project_ref=${REF}`,
+          auth_type: 'oauth',
+        },
+      });
+      open.mockRestore();
+    });
+
+    it('signs in again to the project the connection is on', async () => {
+      await render(
+        supabase,
+        vi.fn(),
+        { mode: 'reconnect', connectionId: 'conn-1', mcpToolId: 'tool-1' },
+        [
+          {
+            id: 'conn-1',
+            connector_key: 'mcp:supabase',
+            name: 'Supabase',
+            display_name: null,
+            icon: 'supabase',
+            account_label: 'mcp.supabase.com',
+            auth_kind: 'mcp_oauth',
+            status: 'reconnect_needed',
+            server_url: 'https://mcp.supabase.com',
+            last_error: null,
+            created_at: null,
+            updated_at: null,
+            last_used_at: null,
+            source_count: 0,
+            tool_count: 1,
+            url_parameters: { project_ref: REF },
+          },
+        ],
+      );
+
+      expect(refField()?.value).toBe(REF);
+      expect(signIn()?.disabled).toBe(false);
+    });
   });
 
   it('connects a no-auth MCP preset with one Connect button', async () => {
@@ -1628,6 +1922,17 @@ describe('ConnectWizard', () => {
       expect(document.body.textContent).toContain('pick-team');
       // Syncing is why it opened: no question about it.
       expect(knowledgeSwitch()).toBeNull();
+    });
+
+    it('offers the file-link switch by the ingest the preset syncs with, on', async () => {
+      await render(linear, vi.fn(), {
+        mode: 'sync',
+        connectionId: 'conn-lin',
+      });
+      await click('settings.connectors.wizard.retrievalSettings');
+      const links = document.body.querySelector('#retrieval-show-links');
+      expect(links).not.toBeNull();
+      expect(links!.getAttribute('aria-checked')).toBe('true');
     });
   });
 });

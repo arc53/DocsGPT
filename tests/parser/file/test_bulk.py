@@ -274,6 +274,30 @@ class TestSimpleDirectoryReaderLoadData:
         # The skip is recorded, not silent.
         assert [Path(p).name for p, _ in reader.failed_files] == ["data.json"]
 
+    @pytest.mark.parametrize("include_notes", [False, True], ids=["json-only", "mixed-files"])
+    def test_load_data_reads_json_with_utf8_bom(self, tmp_path, include_notes):
+        from docsgpt.parser.file.bulk import SimpleDirectoryReader
+
+        (tmp_path / "inventory.json").write_text('{"product": "Café"}', encoding="utf-8-sig")
+        expected = {"{'product': 'Café'}"}
+        if include_notes:
+            (tmp_path / "notes.txt").write_text("Inventory notes", encoding="utf-8")
+            expected.add("Inventory notes")
+
+        reader = SimpleDirectoryReader(input_dir=str(tmp_path))
+        assert {doc.text for doc in reader.load_data()} == expected
+        assert not reader.failed_files
+
+    @pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be"])
+    def test_load_data_reads_json_with_wide_bom(self, tmp_path, encoding):
+        from docsgpt.parser.file.bulk import SimpleDirectoryReader
+
+        (tmp_path / "inventory.json").write_bytes('\ufeff{"product": "Café"}'.encode(encoding))
+
+        reader = SimpleDirectoryReader(input_dir=str(tmp_path))
+        assert [doc.text for doc in reader.load_data()] == ["{'product': 'Café'}"]
+        assert not reader.failed_files
+
     def test_single_malformed_json_still_raises_document_parse_error(self, tmp_path):
         """The attachment path fails loudly, as ``DocumentParseError``.
 
@@ -595,6 +619,38 @@ class TestBuildDirectoryStructure:
         reader.load_data()
         assert reader.directory_structure == {}
 
+    def test_no_structure_asked_for_hashes_only_the_input_files(self, tmp_path):
+        """A reingest reads the added files under ``base_dir`` for their sources, not the whole tree again."""
+        from docsgpt.parser.file import bulk
+        from docsgpt.parser.file.bulk import SimpleDirectoryReader
+
+        (tmp_path / "docs").mkdir()
+        added = tmp_path / "docs" / "notes.md"
+        added.write_text("# Notes\n\nnew")
+        for name in ("old1.md", "old2.md"):
+            (tmp_path / name).write_text("# Old\n\nkept")
+        mock_parser = MagicMock()
+        mock_parser.parser_config_set = True
+        mock_parser.parse_file.return_value = "content"
+        mock_parser.get_file_metadata.return_value = {}
+        real_sha256 = bulk._file_sha256
+        hashed = []
+
+        def _spy(path):
+            hashed.append(Path(path).resolve())
+            return real_sha256(path)
+
+        with patch.object(bulk, "_file_sha256", _spy):
+            reader = SimpleDirectoryReader(
+                input_files=[str(added)], base_dir=str(tmp_path), file_extractor={".md": mock_parser},
+                file_metadata=lambda name: {}, build_structure=False,
+            )
+            docs = reader.load_data()
+
+        assert reader.directory_structure == {}
+        assert set(hashed) <= {added.resolve()}
+        assert {doc.extra_info["source"] for doc in docs} == {"docs/notes.md"}
+
 
 # =====================================================================
 # get_default_file_extractor
@@ -888,3 +944,60 @@ def test_gained_suffix_without_a_parser_is_rejected_not_read_as_text(tmp_path):
 
     with pytest.raises(DocumentParseError, match="firecrawl-anydoc"):
         reader.load_data()
+
+
+_LEGACY_XLS = Path(__file__).parent / "fixtures" / "legacy.xls"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("engine", ["anydoc", "docling"])
+def test_a_workbook_without_its_reader_is_skipped_by_name(tmp_path, monkeypatch, engine):
+    """One workbook pandas has no reader for costs that file, not the source (ledger #90).
+
+    Legacy bytes under an .xlsx name reach ``ExcelParser``: directly on the plain
+    map, through anydoc's fallback when anydoc refuses the file.
+    """
+    import shutil
+    import sys
+
+    from docsgpt.parser.file import anydoc_parser
+    from docsgpt.parser.file.bulk import SimpleDirectoryReader, get_default_file_extractor
+
+    monkeypatch.setitem(sys.modules, "python_calamine", None)
+    monkeypatch.setitem(sys.modules, "docling", None)
+    if engine == "anydoc":
+        import anydoc
+
+        def _refuse(path):
+            if path.endswith(".xlsx"):
+                raise anydoc.MalformedError("not an OOXML workbook")
+            return Path(path).read_text()
+
+        monkeypatch.setattr(anydoc, "to_markdown", _refuse)
+        assert anydoc_parser.anydoc_available()
+    (tmp_path / "notes.md").write_text("first file")
+    (tmp_path / "guide.md").write_text("second file")
+    shutil.copy(_LEGACY_XLS, tmp_path / "budget.xlsx")
+
+    reader = SimpleDirectoryReader(
+        input_dir=str(tmp_path),
+        file_extractor=get_default_file_extractor(ocr_enabled=False, engine=engine),
+    )
+    docs = reader.load_data()
+
+    assert sorted(doc.text for doc in docs) == ["first file", "second file"]
+    assert [Path(p).name for p, _ in reader.failed_files] == ["budget.xlsx"]
+    assert "python-calamine" in reader.failed_files[0][1]
+
+
+def test_a_file_outside_any_input_dir_is_sourced_by_its_name_not_its_absolute_path(tmp_path):
+    from docsgpt.parser.file.bulk import SimpleDirectoryReader
+
+    path = tmp_path / "upload" / "notes.md"
+    path.parent.mkdir()
+    path.write_text("# Notes\n\nSome text.")
+
+    # Metadata is returned only with a ``file_metadata`` callable, as the ingest passes one.
+    docs = SimpleDirectoryReader(input_files=[str(path)], file_metadata=lambda name: {}).load_data()
+
+    assert docs and {doc.extra_info["source"] for doc in docs} == {"notes.md"}

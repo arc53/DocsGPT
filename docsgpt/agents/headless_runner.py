@@ -8,6 +8,8 @@ from typing import Any, Callable, Dict, Iterable, List, Optional
 
 from docsgpt import tracing
 from docsgpt.agents.agent_creator import AgentCreator
+from docsgpt.agents import unattended_approvals
+from docsgpt.agents.unattended_approvals import asking_setting
 from docsgpt.agents.cannot_complete import cannot_complete_reason, drop_cannot_complete_marker
 from docsgpt.agents.tool_executor import ToolExecutor
 from docsgpt.api.answer.segments import merge_tool_calls, separated
@@ -19,6 +21,7 @@ from docsgpt.api.answer.services.prompt_renderer import (
     resolve_prompt_skeleton,
 )
 from docsgpt.api.answer.services.stream_processor import (
+    AGENTIC_TOOL,
     WIKI_AGENT_TYPES,
     agent_prompt_id,
     authorized_agent_sources,
@@ -30,24 +33,58 @@ from docsgpt.api.answer.services.stream_processor import (
     source_for_docs,
     wiki_tool_config,
 )
+from docsgpt.api.user.resource_access import run_reader
 from docsgpt.connectors.attribution import client_sources
 from docsgpt.core.run_budget import StreamCancelled, is_budget_exhausted
 from docsgpt.core.settings import settings
 from docsgpt.decisions import record as decision_record
 from docsgpt.llm.deadlines import interruptible
 from docsgpt.guardrails.config import AgentConfig, context_window_limit_of
-from docsgpt.quotas.service import QuotaExceededError, QuotaService
+from docsgpt.quotas.agent_limits import AgentLimitExceededError, agent_limit_exceeded, has_agent_limit
+from docsgpt.quotas.payer import billed_to, current_run_billing, published_access_payer
+from docsgpt.quotas.run_limits import RunLimitReached, RunLimits, limits_stop
+from docsgpt.quotas.service import NoPayerError, QuotaExceededError, QuotaService
 from docsgpt.retriever.base import SearchOutcome, search_outcome_of
 from docsgpt.retriever.dispatcher import build_dispatcher
 from docsgpt.retriever.retriever_creator import RetrieverCreator
 from docsgpt.storage.db.session import db_readonly
 from docsgpt.storage.db.source_config import SourceConfig
+from docsgpt.storage.db.source_record import configured_retriever
+from docsgpt.workspaces.principal import is_principal_id, team_of_principal
 
 logger = logging.getLogger(__name__)
 
 
 def _resolve_owner(agent_config: Dict[str, Any]) -> Optional[str]:
+    """The identity the run executes as: the agent's owner, whose sources, tools, prompt and model it uses.
+
+    Not who pays for it: that is the run's ``payer`` (see ``run_agent_headless``).
+    """
     return agent_config.get("user_id") or agent_config.get("user")
+
+
+def _check_run_limits(agent_config: Dict[str, Any], payer: Optional[str], is_agent_run: bool) -> None:
+    """Refuse a run that would start over a limit: the agent's own first, then the payer's allowance.
+
+    Args:
+        agent_config: The agent row (or an agentless config, which has no agent limit).
+        payer: Who the run bills.
+        is_agent_run: The run goes through an agent (the allowance's ``agent`` bucket).
+
+    Raises:
+        AgentLimitExceededError: The agent's 24-hour token or request limit is used up.
+        QuotaExceededError: The payer's allowance is used up. On outside
+            traffic (a webhook) it says only that the agent is paused.
+    """
+    if is_agent_run and has_agent_limit(agent_config):
+        with db_readonly() as conn:
+            hit = agent_limit_exceeded(conn, agent_config)
+        if hit is not None:
+            raise AgentLimitExceededError(hit)
+    exceeded = QuotaService.check(payer, "agent" if is_agent_run else "direct")
+    if exceeded is not None:
+        billing = current_run_billing()
+        raise QuotaExceededError(exceeded, outside=getattr(billing, "kind", None) == "published")
 
 
 def _resolve_agent_id(agent_config: Dict[str, Any]) -> Optional[str]:
@@ -130,6 +167,13 @@ def _scheduled_cannot_complete(
     return reason, answer[:last_round_start] + lead + drop_cannot_complete_marker(last_round)
 
 
+#: The run kind an ``endpoint`` records by default; any other endpoint names its own (``run_kind=``).
+_ENDPOINT_RUN_KINDS = {"schedule": "schedule", "webhook": "published"}
+
+#: ``team_id`` left out: the run's spend belongs to the agent's team (None for a personal agent).
+_AGENT_TEAM: Any = object()
+
+
 def run_agent_headless(
     agent_config: Dict[str, Any],
     query: str,
@@ -149,8 +193,28 @@ def run_agent_headless(
     background: Any = None,
     on_event: Optional[Callable[[Dict[str, Any]], None]] = None,
     should_stop: Optional[Callable[[], bool]] = None,
+    payer: Optional[str] = None,
+    run_kind: Optional[str] = None,
+    team_id: Any = _AGENT_TEAM,
+    workflow_resume: Optional[Dict[str, Any]] = None,
+    tool_resume: Optional[Dict[str, Any]] = None,
+    run_scope_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Run an agent with no live client; returns a structured outcome dict.
+
+    The run executes as the agent's owner (their sources, tools, prompt and
+    model) and bills ``payer``, fixed here for the whole run: every model call
+    in it (workflow steps, sub-agents, compression, guardrail and fallback
+    calls) records the payer, and the run counts as one request. A schedule
+    passes the person who set it, a continuation the person whose chat it
+    carries on; None bills whoever pays for the agent's outside traffic
+    (``published_access_payer``), as for a webhook. Before the run starts the
+    agent's own limit is checked, then the payer's allowance; a refusal then
+    raises. While it runs, each model call is checked against both again
+    (``RunLimits``): once one is used up the run ends there and returns its
+    partial answer and tool calls with ``error_type`` ``budget_exceeded``
+    (the agent's limit) or ``payer_out_of_allowance`` (the payer's), and the
+    message as ``error``, never as a time limit.
 
     ``query`` is the agent's input. Its sources are searched with
     ``retrieval_query`` when one is given -- a webhook passes its payload's
@@ -186,9 +250,54 @@ def run_agent_headless(
     after each event; once it says yes the run ends, keeping what it has, and
     the outcome's ``stopped`` is True.
 
+    A team principal is never a payer: a team agent's run with no person to
+    bill (no ``payer`` given and no published-access payer) never starts.
+
+    A workflow run that stops at an Ask a Person step is saved ``waiting``
+    and ends here cleanly: the outcome's ``waiting`` holds the request it
+    waits on (the ``person_request`` event's ``request``), None otherwise.
+    ``workflow_resume`` (a workflow agent only) carries such a run on from
+    its step instead of starting one (``person_requests.resume``).
+
+    A tool call that needs approval is refused (``tool_not_allowed``) unless
+    its tool is on ``tool_allowlist``, or the agent's ``unattended_approvals``
+    setting asks (a scheduled or webhook run of a classic or agentic agent,
+    and the rest of such a run): the turn then stops at the call, the run is
+    saved in ``agent_run_pauses`` and a ``tool`` request asks someone in
+    Activity (``person_requests.tool_pause``). It ends here cleanly, as at an
+    Ask a Person step: ``waiting`` holds the request. ``tool_resume`` carries
+    such a run on once the request is settled (``person_requests.tool_resume``):
+    ``{state, actions, deciders, denials}`` -- the saved pause, the decision
+    for each paused call, who decided each, and the sentence the model reads
+    for a call nobody approved in time. A run with no conversation scopes its
+    tools' sandbox to the run (a new ``run_scope_id``); the pause keeps it and
+    the rest passes it back as ``run_scope_id``, so the rest's code runs in
+    the sandbox the run left.
+
+    The run's usage rows record ``run_kind`` (by default ``schedule`` for the
+    ``schedule`` endpoint and ``published`` for ``webhook``; a continuation
+    passes its conversation's) and ``team_id``, the workspace the spend belongs
+    to: the agent's team unless given (a continuation passes its
+    conversation's; None is Personal).
+
     Raises:
-        QuotaExceededError: If the agent owner's usage quota is exhausted.
+        AgentLimitExceededError: If the agent's own 24-hour limit is used up.
+        QuotaExceededError: If the payer's allowance is used up.
+        NoPayerError: If nobody but a team principal could be billed.
     """
+    payer = payer or published_access_payer(agent_config)
+    if is_principal_id(payer) or (not payer and is_principal_id(_resolve_owner(agent_config))):
+        raise NoPayerError(payer or _resolve_owner(agent_config))
+    run_kind = run_kind or _ENDPOINT_RUN_KINDS.get(endpoint)
+    if team_id is _AGENT_TEAM:
+        team_id = team_of_principal(_resolve_owner(agent_config))
+    # Each model call of the run is checked against these (an agent run counts in the agent bucket).
+    limits = RunLimits.start(
+        payer or _resolve_owner(agent_config),
+        bucket="agent" if (agent_config.get("key") or _resolve_agent_id(agent_config)) else "direct",
+        agent=agent_config,
+        outside=run_kind == "published",
+    )
     trace = tracing.start_trace(
         source=endpoint,
         request_id=request_id,
@@ -197,7 +306,11 @@ def run_agent_headless(
         conversation_id=conversation_id,
     )
     status = None
-    with tracing.activate(trace), decision_record.activate(decision_record.DecisionRecord()):
+    billing = billed_to(payer, kind=run_kind, team_id=team_id, limits=limits)
+    # Who reads the run: whoever set the schedule or carries on the chat (the payer); outside traffic is
+    # read by nobody known. A team's item that reader can't use is left out of the run.
+    reader = run_reader("" if run_kind == "published" else (payer or _resolve_owner(agent_config)))
+    with tracing.activate(trace), decision_record.activate(decision_record.DecisionRecord()), billing, reader:
         try:
             outcome = _run_agent_headless(
                 agent_config,
@@ -216,9 +329,19 @@ def run_agent_headless(
                 request_id=request_id,
                 on_event=on_event,
                 should_stop=should_stop,
+                payer=payer,
+                workflow_resume=workflow_resume,
+                tool_resume=tool_resume,
+                run_kind=run_kind,
+                team_id=team_id,
+                trace_user_id=trace_user_id,
+                run_scope_id=run_scope_id,
             )
             if outcome.get("error"):
                 status = tracing.STATUS_ERROR
+            elif outcome.get("waiting") is not None:
+                # Stopped to wait for a person's answer: not over, so not ``ok`` (History reads it as waiting).
+                status = tracing.STATUS_PAUSED
             return outcome
         except BaseException:
             status = tracing.STATUS_ERROR
@@ -245,6 +368,13 @@ def _run_agent_headless(
     request_id: Optional[str] = None,
     on_event: Optional[Callable[[Dict[str, Any]], None]] = None,
     should_stop: Optional[Callable[[], bool]] = None,
+    payer: Optional[str] = None,
+    workflow_resume: Optional[Dict[str, Any]] = None,
+    tool_resume: Optional[Dict[str, Any]] = None,
+    run_kind: Optional[str] = None,
+    team_id: Optional[str] = None,
+    trace_user_id: Optional[str] = None,
+    run_scope_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     from docsgpt.core.model_utils import (
         get_api_key_for_provider,
@@ -254,27 +384,29 @@ def _run_agent_headless(
     )
     from docsgpt.utils import calculate_doc_token_budget
 
+    # Read twice (the executor and a pause's run context), so a one-pass iterable is listed once.
+    tool_allowlist = list(tool_allowlist or [])
     owner = _resolve_owner(agent_config)
     if not owner:
         raise ValueError("Agent config is missing user_id; cannot run headless.")
+    # Runs as the owner; ``payer`` is billed (``billed_to`` around this run).
     decoded_token = {"sub": owner}
     # An agent run is agent traffic whether or not the agent has a key yet.
     is_agent_run = bool(agent_config.get("key") or _resolve_agent_id(agent_config))
-    exceeded = QuotaService.check(owner, "agent" if is_agent_run else "direct")
-    if exceeded is not None:
-        raise QuotaExceededError(exceeded)
+    _check_run_limits(agent_config, payer or owner, is_agent_run)
 
-    retriever_kind = agent_config.get("retriever", "classic")
+    # A row's unset retriever is None, not missing: unset means classic.
+    retriever_kind = agent_config.get("retriever") or "classic"
     # PG rows carry every column: an unset type is None, not missing.
     agent_type = (agent_config.get("agent_type") or "").strip() or "classic"
     # Every source a chat with this agent searches: the primary and the
     # extras, each owned or team-shared to the owner, else attached by an
-    # editor who still qualifies.
+    # editor who still qualifies, then its knowledge folders' sources.
     sources_row = dict(agent_config)
     sources_row["source_id"] = agent_config.get("source_id") or agent_config.get("source")
     primary, source_docs = None, []
     wiki_config: Optional[Dict[str, Any]] = None
-    if sources_row["source_id"] or sources_row.get("extra_source_ids"):
+    if sources_row["source_id"] or sources_row.get("extra_source_ids") or sources_row.get("knowledge_folder_ids"):
         with db_readonly() as conn:
             primary, source_docs = authorized_agent_sources(conn, sources_row)
             if agent_type in WIKI_AGENT_TYPES and source_docs:
@@ -285,7 +417,8 @@ def _run_agent_headless(
                     outside_caller=external_caller or public_link_caller or endpoint == "webhook",
                 )
     if primary:
-        retriever_kind = primary.get("retriever") or retriever_kind
+        # The retriever the primary's config names (GraphRAG enable writes only that), else the agent's.
+        retriever_kind = configured_retriever(primary.get("config")) or retriever_kind
     per_source = [
         {"id": str(doc["id"]), "retrieval": SourceConfig.parse(doc.get("config")).retrieval}
         for doc in source_docs
@@ -334,13 +467,18 @@ def _run_agent_headless(
 
     # Sources are used as in a chat turn of this agent type: agentic and
     # research agents search on demand through internal_search, classic
-    # agents pre-fetch, and ``agentic_tool`` sources are searched either way.
-    use = plan_source_use(agent_type, per_source_list(per_source, "agentic_tool"))
+    # agents pre-fetch, and ``agentic_tool`` sources are searched either way
+    # (``prefetch_and_tool`` ones are pre-fetched and searched).
+    use = plan_source_use(agent_type, per_source_list(per_source, AGENTIC_TOOL))
     retrieved_docs: List[Dict[str, Any]] = []
     search_outcome: Optional[SearchOutcome] = None
     prefetch_sources = per_source_list(per_source, use.exposure)
+    resumed_state: Optional[Dict[str, Any]] = (tool_resume or {}).get("state") if tool_resume else None
+    if resumed_state is not None:
+        # A paused turn goes on from its saved messages: its sources were found before the pause.
+        retrieved_docs = [d for d in resumed_state.get("retrieved_docs") or [] if isinstance(d, dict)]
     # A pre-fetch scoped to an exposure with no source in it searches nothing.
-    if use.prefetch and (use.exposure is None or prefetch_sources):
+    elif use.prefetch and (use.exposure is None or prefetch_sources):
         retriever_kwargs: Dict[str, Any] = dict(
             source=source if use.exposure is None else source_for_docs([e["id"] for e in prefetch_sources]),
             chat_history=chat_history or [],
@@ -378,15 +516,23 @@ def _run_agent_headless(
         decoded_token=decoded_token,
         agent_id=agent_id,
         headless=True,
-        tool_allowlist=list(tool_allowlist or []),
+        tool_allowlist=tool_allowlist,
         external_caller=external_caller,
         public_link_caller=public_link_caller,
         api_write_allowlist=AgentConfig.parse(agent_config.get("config")).api_write_allowlist,
     )
+    # The trigger a gated call asks for (the agent's setting): a scheduled or webhook run, and the rest
+    # of a paused one. Any other headless run (a continuation turn) refuses it, as before.
+    ask_trigger = (resumed_state or {}).get("trigger") if resumed_state is not None else (
+        endpoint if endpoint in ("schedule", "webhook") else None
+    )
+    approval_setting = asking_setting(agent_config) if ask_trigger else None
+    tool_executor.asks_for_approval = approval_setting is not None
     if conversation_id:
         tool_executor.conversation_id = str(conversation_id)
     else:
-        tool_executor.run_scope_id = f"agent-run-{uuid.uuid4().hex}"
+        # A paused run's rest keeps the scope it ran in (its sandbox); a new run gets its own.
+        tool_executor.run_scope_id = run_scope_id or f"agent-run-{uuid.uuid4().hex}"
     if message_id:
         tool_executor.message_id = str(message_id)
     if background is not None:
@@ -420,9 +566,12 @@ def _run_agent_headless(
         "prompt": prompt,
         "chat_history": chat_history or [],
         "retrieved_docs": retrieved_docs,
+        "prompt_template": raw_prompt,
         "prompt_embeds_documents": prompt_embeds_documents(raw_prompt),
         "prompt_cites_sources": prompt_requests_citations(raw_prompt),
-        "sources_were_searched": bool(source_active),
+        # Whether the pre-fetch searched a source, not whether sources are
+        # attached: an agent that searches on demand had no search yet.
+        "sources_were_searched": bool(search_outcome and search_outcome.searched),
         "search_outcome": search_outcome,
         "decoded_token": decoded_token,
         "attachments": [],
@@ -441,6 +590,8 @@ def _run_agent_headless(
         agent_kwargs["wiki_config"] = wiki_config
     if agent_type == "workflow":
         agent_kwargs.update(_workflow_kwargs(agent_config, owner))
+        if workflow_resume is not None:
+            agent_kwargs["resume"] = workflow_resume
     else:
         retriever_config = internal_search_config(
             agent_type,
@@ -473,6 +624,8 @@ def _run_agent_headless(
     sources_log: List[Dict[str, Any]] = []
     tool_calls: List[Dict[str, Any]] = []
     stream_error: Optional[str] = None
+    # The last error event was a guardrail's block, which no ended reason of the agent's replaces.
+    guardrail_blocked = False
     # Responses continuity (response id, reasoning state, usage) the agent
     # reports for the turn; a continuation stores it like a chat turn does.
     message_metadata: Dict[str, Any] = {}
@@ -483,11 +636,23 @@ def _run_agent_headless(
     tool_since_text = False
     # Where the text of the model's last round starts: after its last tool call.
     last_round_start = 0
+    # The request a workflow run stopped at to wait for a person, if it did.
+    waiting: Optional[Dict[str, Any]] = None
     stopped = False
-    events = agent.gen(query=query)
+    # The turn stopped at calls waiting for approval (an asking run only).
+    paused_for_approval = False
+    # Nobody could be asked about such a call: the run ends there, with this error type.
+    pause_failed: Optional[str] = None
+    pause_failed_type = "tool_not_allowed"
+    if resumed_state is not None:
+        events = _resume_paused_turn(agent, tool_executor, tool_resume)
+    else:
+        events = agent.gen(query=query)
     if should_stop is not None:
         events = interruptible(events, lambda: StreamCancelled() if should_stop() else None)
     budget_error = False
+    # A limit that refused one of the run's model calls: the run ends there, keeping what it did.
+    limit_stop: Optional[RunLimitReached] = None
     try:
         for event in events:
             if not isinstance(event, dict):
@@ -504,7 +669,8 @@ def _run_agent_headless(
             # truthy instead of reading as "ok".
             if event.get("type") == "error":
                 stream_error = str(event.get("error") or "")[:500] or "unspecified"
-                if event.get("guardrail"):
+                guardrail_blocked = bool(event.get("guardrail"))
+                if guardrail_blocked:
                     # Same rule as the streaming route: a blocked turn must not
                     # record what was blocked. A scheduled run has no client to
                     # retract from, so the stored result is all there is.
@@ -517,6 +683,10 @@ def _run_agent_headless(
             elif event.get("type") == "workflow_step":
                 if event.get("status") == "completed":
                     steps_completed += 1
+            elif event.get("type") == "person_request":
+                waiting = event.get("request") if isinstance(event.get("request"), dict) else {}
+            elif event.get("type") == "tool_calls_pending":
+                paused_for_approval = True
             elif event.get("type") == "tool_call":
                 tool_since_text = True
             elif "answer" in event:
@@ -564,6 +734,10 @@ def _run_agent_headless(
         else:
             # A Stop can also end the agent mid-read, which it reports by returning.
             stopped = should_stop is not None and should_stop()
+    except RunLimitReached as exc:
+        # Checked before the time limit, which it would otherwise read as.
+        limit_stop = exc
+        tool_calls = merge_tool_calls(tool_calls, tool_executor.get_truncated_tool_calls())
     except Exception as exc:
         if not is_budget_exhausted(exc) or endpoint != "continuation":
             # Scheduled/webhook runs retain their existing outer time-limit handlers.
@@ -580,16 +754,100 @@ def _run_agent_headless(
         # The agent reports its calls when its turn ends, which a stopped run never reaches.
         tool_calls = merge_tool_calls(tool_calls, tool_executor.get_truncated_tool_calls())
 
+    if paused_for_approval and not stopped and limit_stop is None and not budget_error:
+        continuation = getattr(agent, "_pending_continuation", None)
+        request_view = None
+        if approval_setting is not None and isinstance(continuation, dict):
+            from docsgpt.person_requests.tool_pause import pause_for_approval, run_context
+
+            if resumed_state is not None:
+                from docsgpt.person_requests.tool_resume import request_endings
+
+                fixed = {
+                    **resumed_state,
+                    "setting": approval_setting.model_dump(mode="json"),
+                    "run_scope_id": getattr(tool_executor, "run_scope_id", None),
+                    # The next pause has decisions of its own: what this one's requests stopped is carried on.
+                    "request_endings": request_endings(resumed_state),
+                }
+            else:
+                fixed = run_context(
+                    agent_config,
+                    trigger=str(ask_trigger),
+                    endpoint=endpoint,
+                    setting=approval_setting,
+                    payer=payer,
+                    run_kind=run_kind,
+                    team_id=team_id,
+                    query=query,
+                    model_id=model_id,
+                    request_id=request_id,
+                    conversation_id=conversation_id,
+                    trace_user_id=trace_user_id,
+                    external_caller=external_caller,
+                    public_link_caller=public_link_caller,
+                    tool_allowlist=tool_allowlist,
+                    run_scope_id=getattr(tool_executor, "run_scope_id", None),
+                )
+            from docsgpt.person_requests.service import RequestOwnerMoved
+
+            try:
+                request_view = pause_for_approval(fixed, agent=agent, continuation=continuation)
+            except RequestOwnerMoved:
+                # Moved to another workspace since the run started: it ends as a move ends a waiting run.
+                from docsgpt.person_requests.resume import AGENT_MOVED_BEFORE_ASKING, REQUEST_CANCELLED
+
+                pause_failed, pause_failed_type = AGENT_MOVED_BEFORE_ASKING, REQUEST_CANCELLED
+        if request_view is not None:
+            waiting = request_view
+            if on_event is not None:
+                try:
+                    on_event({"type": "person_request", "request": request_view})
+                except Exception:
+                    logger.exception("Headless run for agent %s: its event observer failed", agent_id)
+        elif pause_failed:
+            pass  # The agent moved: said above.
+        elif approval_setting is not None and unattended_approvals.tool_requests_full(agent_id):
+            # Other runs took the agent's last places between the call and the request.
+            pause_failed = unattended_approvals.TOO_MANY_WAITING
+        else:
+            pending = (continuation or {}).get("pending_tool_calls") if isinstance(continuation, dict) else None
+            names = ", ".join(
+                str(c.get("action_name") or c.get("tool_name") or "?") for c in pending or [] if isinstance(c, dict)
+            )
+            pause_failed = f"Nobody could be asked to approve {names or 'a tool call'}, so the run stopped there."
+
     denied = list(getattr(tool_executor, "headless_denials", []))
     cannot_complete: Optional[str] = None
+    # How the tool requests that stopped a call of this run ended (the rest of a paused run only), first the
+    # one that names it.
+    request_ending: Optional[str] = None
+    stopped_by_request = False
     if endpoint == "schedule":
         cannot_complete, answer_full = _scheduled_cannot_complete(
             agent, tool_executor, agent_type, answer_full, last_round_start
         )
+        if resumed_state is not None:
+            from docsgpt.person_requests.tool_resume import request_endings
+
+            request_ending = next(iter(request_endings(resumed_state)), None)
+    if limit_stop is None and stream_error:
+        # A workflow step reports a refused call as its own error event; the run's limits remember the stop.
+        limit_stop = limits_stop()
     error: Optional[str] = None
-    if budget_error:
+    if limit_stop is not None:
+        # ``payer_out_of_allowance`` or ``budget_exceeded``; the partial answer and calls are kept.
+        error_type = limit_stop.error_type
+        error = str(limit_stop)[:500]
+    elif budget_error:
         error_type = "TimeLimit"
         error = stream_error
+    elif pause_failed:
+        error_type = pause_failed_type
+        error = pause_failed[:500]
+    elif waiting is not None:
+        # Stopped to wait for an answer: not over, so neither failed nor unable to do its task yet.
+        error_type = None
     # A refused tool is the exact cause of a run that then says it couldn't
     # do its task, so the refusal, which names the tool, is what's recorded.
     elif denied and (not answer_full.strip() or cannot_complete):
@@ -598,12 +856,28 @@ def _run_agent_headless(
             str(d.get("tool_name") or d.get("action_name") or "?") for d in denied
         )
         error = f"headless allowlist blocked required tool: {blocked}"[:500]
+    # Likewise a person's tool request that stopped a call (denied it, let it expire, cancelled it): the run ends
+    # as that request did, not as its agent's failure. The model's own sentence says what it lacked, and is kept
+    # as its report so a one-time task's chat still hears why.
+    elif request_ending and (not answer_full.strip() or cannot_complete):
+        from docsgpt.person_requests.tool_resume import REQUEST_ENDING_SENTENCES
+
+        error_type, stopped_by_request = request_ending, True
+        cannot_complete = cannot_complete or REQUEST_ENDING_SENTENCES[request_ending]
+        error = cannot_complete[:500]
     elif stream_error:
-        error_type = "stream_error"
-        error = stream_error
+        # A workflow whose agent moved workspace before its Ask a Person step could ask ends as a move ends a
+        # waiting run (``request_cancelled``, not a failure): its agent says so in ``_ended_reason``.
+        ended = None if guardrail_blocked else getattr(agent, "_ended_reason", None)
+        if isinstance(ended, dict) and ended.get("failed_reason"):
+            error_type = str(ended["failed_reason"])
+            error = str(ended.get("error") or stream_error)[:500]
+        else:
+            error_type = "stream_error"
+            error = stream_error
     else:
         error_type = None
-    if error_type:
+    if (error_type and not stopped_by_request) or waiting is not None:
         cannot_complete = None
     if stream_error:
         logger.warning(
@@ -641,4 +915,52 @@ def _run_agent_headless(
         "metadata": message_metadata,
         "stopped": stopped,
         "budget_deferred": bool(message_metadata.get("budget_deferred")),
+        "waiting": waiting,
     }
+
+
+def _resume_paused_turn(agent: Any, tool_executor: Any, tool_resume: Dict[str, Any]) -> Any:
+    """Carry a paused unattended turn on from its saved state with the decisions its requests got.
+
+    The same path a chat approval takes (``BaseAgent.gen_continuation``): an
+    approved call runs once the tool's switch and the action's permission
+    are read again (``approval_recheck``), any other call is denied, each is
+    recorded as decided by the person who answered its request, and the model
+    goes on.
+
+    Args:
+        agent: The rebuilt agent.
+        tool_executor: Its executor.
+        tool_resume: ``{state, pause_id, actions, deciders, denials}``.
+
+    Returns:
+        The turn's events.
+    """
+    from docsgpt.agents.tools.wiki import apply_resume_caller_rules
+
+    state = tool_resume["state"]
+    tools_dict = state.get("tools_dict") or {}
+    caller = state.get("caller") or {}
+    apply_resume_caller_rules(
+        tools_dict,
+        outside_caller=bool(caller.get("external_caller")),
+        public_link_caller=bool(caller.get("public_link_caller")),
+    )
+    importer = getattr(getattr(agent, "llm", None), "import_responses_state", None)
+    if callable(importer) and state.get("responses_state"):
+        importer(state["responses_state"])
+    tool_executor.tool_deciders = dict(tool_resume.get("deciders") or {})
+    tool_executor.denial_texts = dict(tool_resume.get("denials") or {})
+    # No message to key the journal by: the pause does, so a provider's reused call id
+    # never takes an older run's row (the approval's stamp and a denial's row included).
+    if tool_resume.get("pause_id") and not getattr(tool_executor, "message_id", None):
+        tool_executor.journal_scope = str(tool_resume["pause_id"])
+    # The run's workspace, which each decision's audit event is recorded in (``record_tool_decision``).
+    tool_executor.workspace_team_id = state.get("team_id") or getattr(tool_executor, "workspace_team_id", None)
+    return agent.gen_continuation(
+        list(state.get("messages") or []),
+        tools_dict,
+        list(state.get("pending_tool_calls") or []),
+        list(tool_resume.get("actions") or []),
+        state.get("reasoning_content") or "",
+    )

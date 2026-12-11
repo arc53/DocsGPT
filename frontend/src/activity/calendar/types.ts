@@ -13,7 +13,7 @@ export type EventState =
   | 'missed';
 
 type EventCommon = {
-  /** The series: a schedule's id, or `sync:<frequency>` for a sync batch. */
+  /** The series: a schedule's id, or `sync:<frequency>:<n>` for a sync batch. */
   schedule_id: string;
   name: string | null;
   agent_id: string | null;
@@ -53,7 +53,10 @@ export type SyncSource = {
   last_synced_at: string | null;
 };
 
-/** One sync frequency's batch, each time it fires (future only). */
+/**
+ * The sources of one sync frequency that sync in the same hour (the same day
+ * in a month view), each time they do (future only).
+ */
 export type SyncEvent = EventCommon & {
   kind: 'sync';
   frequency: 'daily' | 'weekly' | 'monthly';

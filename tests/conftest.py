@@ -51,14 +51,20 @@ os.environ.setdefault("AUTO_VECTOR_SCHEMA", "false")
 os.environ.setdefault("TRACES_ENABLED", "false")
 # A dev .env often turns conversation insights on; tests that need them say so.
 os.environ.setdefault("DECISION_ANALYTICS_ENABLED", "false")
+# The parse cache reads and writes ``parsed_files`` through its own DB session,
+# which would reach the operator's dev database from any test that parses a
+# file. Off by default; the parse-cache tests switch it on against pg_conn.
+os.environ.setdefault("PARSE_CACHE_ENABLED", "false")
 # Importing ``docsgpt.app`` pins the embedding model in whatever database
 # ``POSTGRES_URI`` names, unless the environment names the model. Name the
 # settings default, so importing the app from a test writes to no database
 # and every worker embeds with the same model whichever test imported it first.
 os.environ.setdefault("EMBEDDINGS_NAME", "huggingface_sentence-transformers/all-mpnet-base-v2")
 
+import atexit
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -67,6 +73,19 @@ import pytest
 from pytest_postgresql import factories
 from pytest_postgresql.janitor import DatabaseJanitor
 from sqlalchemy import create_engine
+
+
+# Settings and ``docsgpt/app.py``'s ``load_dotenv`` read ``.env`` from the
+# checkout, so a developer's (pgvector, GraphRAG, VAPID keys, a provider key)
+# would leak into every test, which CI, having none, never sees. Point both at
+# an empty file of this process's own, before anything imports ``docsgpt``
+# (this file imports it only inside fixtures). ``tests/integration`` puts the
+# developer's file back, since those tests run against the database it names.
+DEVELOPER_ENV_FILE = os.environ.get("DOCSGPT_ENV_FILE")
+_fd, _EMPTY_ENV_FILE = tempfile.mkstemp(prefix="docsgpt-tests-", suffix=".env")
+os.close(_fd)
+atexit.register(lambda: os.path.exists(_EMPTY_ENV_FILE) and os.remove(_EMPTY_ENV_FILE))
+os.environ["DOCSGPT_ENV_FILE"] = _EMPTY_ENV_FILE
 
 
 # ---------------------------------------------------------------------------
@@ -308,6 +327,43 @@ def postgresql(request, postgresql_proc, _shared_database):
         )
 
 
+@pytest.fixture(scope="session")
+def _cluster_has_pgvector(postgresql_proc) -> bool:
+    """Whether the test cluster's Postgres has the pgvector extension to install (CI adds it)."""
+    with _connect(postgresql_proc, "postgres") as conn:
+        row = conn.execute("SELECT EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'vector')").fetchone()
+        return bool(row[0])
+
+
+@pytest.fixture()
+def requires_pgvector(_cluster_has_pgvector) -> None:
+    """Skip a test that needs pgvector before a database is cloned for it, when the cluster has none.
+
+    Use it as ``@pytest.mark.usefixtures("requires_pgvector")``, which runs it ahead of ``postgresql``.
+    """
+    if not _cluster_has_pgvector:
+        pytest.skip("pgvector extension unavailable on the test cluster")
+
+
+@pytest.fixture(scope="session")
+def _cluster_has_pg_trgm(postgresql_proc) -> bool:
+    """Whether the test cluster's Postgres ships the pg_trgm extension (contrib), which migration 0074 indexes with."""
+    with _connect(postgresql_proc, "postgres") as conn:
+        row = conn.execute("SELECT EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'pg_trgm')").fetchone()
+        return bool(row[0])
+
+
+@pytest.fixture()
+def requires_pg_trgm(_cluster_has_pg_trgm) -> None:
+    """Skip a test that needs pg_trgm (the catalog's name index) when the cluster has none.
+
+    Without it migration 0074 leaves the index out, as it does for a role that may not create the extension.
+    Use it as ``@pytest.mark.usefixtures("requires_pg_trgm")``.
+    """
+    if not _cluster_has_pg_trgm:
+        pytest.skip("pg_trgm extension unavailable on the test cluster")
+
+
 def _sqlalchemy_url(pg_conn_info) -> str:
     return (
         "postgresql+psycopg://"
@@ -414,6 +470,20 @@ def _no_worker_delegation(monkeypatch):
     monkeypatch.setattr(settings, "EMBEDDINGS_DELEGATE_TO_WORKER", False, raising=False)
     monkeypatch.setattr("docsgpt.cache._pubsub_redis_instance", None)
     monkeypatch.setattr("docsgpt.cache._pubsub_redis_creation_failed", True)
+
+
+@pytest.fixture(autouse=True)
+def _no_request_preflight(monkeypatch):
+    """Create connector sources without listing their selection first.
+
+    A request that creates one lists the selection through the real connector
+    to size it (``INGEST_PREFLIGHT_TIMEOUT``), which no route test has a
+    provider for: the listing would try the network and wait out the client's
+    retries. Tests of the check turn it back on with a stand-in loader.
+    """
+    from docsgpt.core.settings import settings
+
+    monkeypatch.setattr(settings, "INGEST_PREFLIGHT_TIMEOUT", 0, raising=False)
 
 
 @pytest.fixture(autouse=True)
@@ -571,6 +641,27 @@ def _graphrag_off_by_default(monkeypatch):
 
 
 @pytest.fixture
+def syncs_due(monkeypatch):
+    """A scheduled source the scheduler has not handled yet is due now.
+
+    ``sync_worker`` queues a source at its own slot, at the earliest a full
+    period after its last sync, so a source a test has just made is not due
+    for a day or more. For the tests of what a tick does with a source
+    (who pays, what is skipped, how it is queued), this makes the first tick
+    after the source is made find it due. Once handled it is on its real
+    schedule again: a second tick does not queue it twice.
+    """
+    from docsgpt.parser import sync_schedule
+
+    real = sync_schedule.next_due
+
+    def _due(source_id, frequency, *, scheduled_at, synced_at):
+        return real(source_id, frequency, scheduled_at=scheduled_at, synced_at=synced_at if scheduled_at else None)
+
+    monkeypatch.setattr(sync_schedule, "next_due", _due)
+
+
+@pytest.fixture
 def mock_llm():
     llm = Mock()
     llm.gen_stream = Mock()
@@ -725,3 +816,13 @@ def flask_app():
 
     app = Flask(__name__)
     return app
+
+
+@pytest.fixture(autouse=True)
+def _fresh_ocr_limiters():
+    """Start every test with no OCR request limiter, so a 429 one test halved never slows another."""
+    from docsgpt.parser.file.ocr_limiter import reset_limiters
+
+    reset_limiters()
+    yield
+    reset_limiters()

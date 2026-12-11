@@ -3,7 +3,8 @@
 # Build args:
 #   EXTRAS              comma-separated optional extras to bake in, matching the
 #                       pyproject extras / requirements-<extra>.txt files:
-#                       docling (layout-model parser + OCR backend), milvus.
+#                       docling (layout-model parser + OCR backend), milvus,
+#                       elasticsearch, mongodb.
 #   INSTALL_DOCLING     legacy alias for EXTRAS=docling (setup.sh writes it).
 #   INSTALL_TESSERACT   bake the tesseract binary for OCR_ENGINE=tesseract.
 #   EMBEDDINGS_PREFETCH registry names of the embedding models to bake; empty
@@ -18,7 +19,7 @@
 # The web UI, built by the same script the Python package build runs. The API
 # serves it from docsgpt/static (docsgpt/ui.py). The output is static files, so
 # this stage runs on the build machine's platform whatever the target is.
-FROM --platform=$BUILDPLATFORM node:22-bookworm-slim@sha256:5ec23b7c622b00547753bc6ffd78085dd868a68aeb41c8e0a1418f033e13d96d AS ui
+FROM --platform=$BUILDPLATFORM node:22-bookworm-slim@sha256:e9f565d32859f0cbfb52125eafe8be39390f24dac302dc3cdf566e8ba3ab21ee AS ui
 
 WORKDIR /src
 COPY frontend/package.json frontend/package-lock.json frontend/
@@ -28,7 +29,7 @@ COPY scripts/build_frontend.sh scripts/
 RUN mkdir docsgpt && bash scripts/build_frontend.sh
 
 
-FROM ubuntu:24.04@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852 AS builder
+FROM ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8 AS builder
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -40,7 +41,8 @@ RUN apt-get update && \
 
 # Build context is the repository root (see .dockerignore there):
 #   docker build -f docsgpt/Dockerfile .
-COPY docsgpt/requirements.txt docsgpt/requirements-docling.txt docsgpt/requirements-milvus.txt ./
+COPY docsgpt/requirements.txt docsgpt/requirements-docling.txt docsgpt/requirements-milvus.txt \
+     docsgpt/requirements-elasticsearch.txt docsgpt/requirements-mongodb.txt ./
 
 RUN python3.12 -m venv /venv
 ENV PATH="/venv/bin:$PATH"
@@ -72,7 +74,7 @@ RUN find /venv/lib/python3.12/site-packages/googleapiclient/discovery_cache/docu
         -type f ! -name 'drive.v3.json' -delete
 
 
-FROM ubuntu:24.04@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852 AS final
+FROM ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8 AS final
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -154,15 +156,11 @@ RUN if python -c "import docling" 2>/dev/null; then \
 
 COPY --chown=appuser:appuser docsgpt /app/docsgpt
 COPY --from=ui --chown=appuser:appuser /src/docsgpt/static /app/docsgpt/static
-# One-release alias so `-A application.app.celery` style entry points keep working.
-COPY --chown=appuser:appuser application/__init__.py /app/application/__init__.py
 
 # Runtime data directories, owned by the process user so a named volume
 # mounted on them (docker-compose-standalone.yaml) inherits that ownership
 # and uploads work without running the container as root.
 RUN mkdir -p /app/docsgpt/inputs/local /app/inputs /app/indexes /app/vectors
-
-ENV FLASK_APP=app.py
 
 # Thread caps. onnxruntime (FastEmbed) ignores OMP_NUM_THREADS and sizes its
 # pool to the host's core count, which a CPU-limited container still reports;

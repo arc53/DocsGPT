@@ -54,6 +54,119 @@ class AgentSettings(SettingsGroup):
         ge=0,
         description="Cap on one tool result entering the LLM context (0 disables); journal and DB keep it whole.",
     )
+    MAX_TOOL_ITERATIONS: int = Field(
+        default=25,
+        ge=1,
+        le=200,
+        description=(
+            "Tool-call rounds one turn may run before the model must answer without tools. A turn repeating the "
+            "same calls is warned once and then wrapped up early, whatever this cap. An agent's "
+            "config.max_tool_rounds overrides this."
+        ),
+    )
+    AGENT_TURN_DEADLINE_SECONDS: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Wall-clock seconds an agent's tool loop may run before the model must answer without tools, counted "
+            "from the turn's first model response (or from the resume after an approval). Checked between tool "
+            "rounds, so a running tool is never cut. 0 sets no deadline. An agent's config.turn_deadline_seconds "
+            "overrides this."
+        ),
+    )
+    INTERNAL_SEARCH_TIMEOUT_SECONDS: int = Field(
+        default=60,
+        ge=0,
+        description=(
+            "Seconds one internal_search call (search, list or read of the agent's sources) may take before it "
+            "returns an error result to the model instead. 0 sets no limit."
+        ),
+    )
+    INTERNAL_SEARCH_MAX_CALLS: int = Field(
+        default=20,
+        ge=0,
+        description=(
+            "internal_search calls one agent turn may run. A search past it is not run, and the model answers "
+            "without tools from the results it has. A repeated call answered from an earlier identical one does "
+            "not count. 0 sets no limit. An agent's config.max_search_calls overrides this."
+        ),
+    )
+    TOOL_RESULT_REFS_ENABLED: bool = Field(
+        default=True,
+        description=(
+            "Store a tool result over TOOL_RESULT_MAX_TOKENS whole and give the model its shape, a preview and a "
+            "reference it reads with the query_tool_result tool. Off, the result is cut to its start and end."
+        ),
+    )
+    TOOL_RESULT_PREVIEW_TOKENS: int = Field(
+        default=1500,
+        ge=100,
+        description="Tokens of a stored tool result's preview the model gets with its reference.",
+    )
+    TOOL_RESULT_REF_MAX_BYTES: int = Field(
+        default=8_000_000,
+        gt=0,
+        description="Largest tool result stored for query_tool_result, in bytes; a bigger one is cut instead.",
+    )
+    TOOL_RESULT_REF_RETENTION_DAYS: int = Field(
+        default=30,
+        gt=0,
+        description="Days a stored tool result stays readable with query_tool_result before a daily sweep deletes it.",
+    )
+    TOOL_SEARCH_ENABLED: bool = Field(
+        default=True,
+        description=(
+            "Past TOOL_SEARCH_THRESHOLD tool actions, send the model only the turn's core actions (server tools, "
+            "retrieval tools, client tools, actions called earlier in the conversation) and let it find the rest with "
+            "the search_tools tool. An agent's config.tool_search overrides this and the threshold."
+        ),
+    )
+    TOOL_SEARCH_THRESHOLD: int = Field(
+        default=30,
+        ge=1,
+        description="Tool actions an agent's own tools may show the model before the rest wait for search_tools.",
+    )
+    TOOL_SCRIPT_ENABLED: bool = Field(
+        default=True,
+        description=(
+            "Offer the run_tool_script tool: the model writes a short Python script that calls the turn's read-only "
+            "tool actions as functions, loops and aggregates over their results, and gets back only the script's "
+            "final value. Scripts run in the Monty sandbox (no files, network or host access). An agent's "
+            "config.tool_script overrides this."
+        ),
+    )
+    TOOL_SCRIPT_MIN_ACTIONS: int = Field(
+        default=3,
+        ge=1,
+        description=(
+            "Read-only tool actions a turn needs, listed or held back for tool search, before it is offered "
+            "run_tool_script; the tool is added once one of them is listed. The default chat tools an agentless chat "
+            "gets without adding them (DEFAULT_CHAT_TOOLS) don't count, though a script can call them."
+        ),
+    )
+    TOOL_SCRIPT_MAX_CALLS: int = Field(
+        default=50,
+        ge=1,
+        description=(
+            "Tool calls one script may make; the call past it stops the script. Each call runs, is checked and is "
+            "journaled like a direct one, so billed tools (Brave search) are billed per call."
+        ),
+    )
+    TOOL_SCRIPT_MAX_CALLS_PER_TURN: int = Field(
+        default=200,
+        ge=1,
+        description="Tool calls all of one turn's scripts may make together; the call past it stops its script.",
+    )
+    TOOL_SCRIPT_TIMEOUT_SECONDS: float = Field(
+        default=30.0,
+        gt=0,
+        description="Seconds a script may compute, not counting the time its tool calls take.",
+    )
+    TOOL_SCRIPT_MAX_MEMORY_MB: int = Field(
+        default=128,
+        ge=16,
+        description="Memory one script's sandbox may use, in megabytes, tool results it holds included.",
+    )
 
     # Chat attachments.
     ATTACHMENT_BUDGET_SHARE: float = Field(
@@ -161,7 +274,8 @@ class AgentSettings(SettingsGroup):
         default=3600,
         description=(
             "A run row is pre-created as running; a disconnect or crash can strand it there. The beat reaper "
-            "fails runs still running past this. Generous so a long run is never cut off."
+            "fails runs still running past this, or past the longest run time limit plus a margin when that is "
+            "longer. Generous so a long run is never cut off."
         ),
     )
 
@@ -228,5 +342,16 @@ class AgentSettings(SettingsGroup):
             "to 10 seconds, and starts only with at least 30 seconds of the deadline left; otherwise the turn "
             "ends at once with an error the panel offers to try again. A call that failed partway is never "
             "retried, and the provider SDK makes no retries of its own."
+        ),
+    )
+
+    # Requests a run puts to people (Ask a Person steps, tool approvals with nobody in the chat).
+    PERSON_REQUESTS_RETENTION_DAYS: int = Field(
+        default=90,
+        gt=0,
+        description=(
+            "Days a request that was answered, expired or cancelled is kept, with its answer, comment, field "
+            "values and a tool call's arguments; then the minute sweep deletes it and Activity's History no "
+            "longer lists it. Open requests are never deleted."
         ),
     )

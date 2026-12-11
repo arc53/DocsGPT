@@ -60,13 +60,14 @@ from pydantic import AnyHttpUrl, ValidationError
 from redis import Redis
 
 from docsgpt.agents import mcp_apps
+from docsgpt.agents.tools.action_contracts import RETURNS, mcp_returns, mcp_structured
 from docsgpt.agents.tools.base import Tool
 from docsgpt.llm.tool_images import image_ref
 from docsgpt.api.user.tasks import mcp_oauth_task
 from docsgpt.cache import get_redis_instance
 from docsgpt.core.settings import settings
 from docsgpt.events.keys import stream_key
-from docsgpt.security.encryption import decrypt_credentials
+from docsgpt.security.encryption import decrypt_tool_credentials
 from docsgpt.security.safe_url import UnsafeUserUrlError, guarded_async_client, validate_user_base_url
 
 logger = logging.getLogger(__name__)
@@ -319,15 +320,47 @@ def _is_header_mismatch(error: BaseException) -> bool:
     return False
 
 
+def _field(obj: Any, *names: str) -> Any:
+    """The first of ``names`` set on an MCP SDK object, read without the SDK's deprecated camelCase aliases."""
+    fields = getattr(type(obj), "model_fields", None)
+    for name in names:
+        if isinstance(fields, dict) and name not in fields:
+            continue
+        value = getattr(obj, name, None)
+        if value is not None:
+            return value
+    return None
+
+
+def _tool_field(tool: Any, *names: str) -> Optional[Dict[str, Any]]:
+    """The first of ``names`` a listed MCP tool holds a schema in."""
+    for name in names:
+        value = _field(tool, name)
+        if isinstance(value, dict):
+            return value
+    return None
+
+
 def _annotation_hints(annotations: Any) -> Dict[str, bool]:
     """The boolean MCP tool annotation hints, from a model or a dict."""
     if annotations is None:
         return {}
     if hasattr(annotations, "model_dump"):
-        annotations = annotations.model_dump()
+        # By alias: MCP SDK v2 names the fields ``read_only_hint``; the protocol (and stored actions) camelCase.
+        annotations = annotations.model_dump(by_alias=True)
     if not isinstance(annotations, dict):
         return {}
-    return {k: annotations[k] for k in _ANNOTATION_HINTS if isinstance(annotations.get(k), bool)}
+    hints = {}
+    for key in _ANNOTATION_HINTS:
+        value = annotations.get(key, annotations.get(_snake(key)))
+        if isinstance(value, bool):
+            hints[key] = value
+    return hints
+
+
+def _snake(name: str) -> str:
+    """``readOnlyHint`` as ``read_only_hint``."""
+    return re.sub(r"(?<!^)(?=[A-Z])", "_", name).lower()
 
 
 class MCPTool(Tool):
@@ -337,6 +370,8 @@ class MCPTool(Tool):
     """
 
     connection_id: Optional[str] = None
+    oauth_connected_by: Optional[str] = None
+    _oauth_provider: Optional["DocsGPTOAuth"] = None
 
     def __init__(self, config: Dict[str, Any], user_id: Optional[str] = None):
         """
@@ -368,7 +403,7 @@ class MCPTool(Tool):
 
         self.auth_credentials = {}
         if config.get("encrypted_credentials") and user_id:
-            self.auth_credentials = decrypt_credentials(
+            self.auth_credentials = decrypt_tool_credentials(
                 config["encrypted_credentials"], user_id
             )
         else:
@@ -387,6 +422,10 @@ class MCPTool(Tool):
         # serialize. ``DocsGPTOAuth`` invokes it from ``redirect_handler``
         # so the SSE envelope can carry ``authorization_url``.
         self.oauth_redirect_publish = config.pop("oauth_redirect_publish", None)
+        # Set only by the OAuth worker for a team's sign-in: the Admin signing
+        # in, recorded as who connected the team's account. Popped so it
+        # never lands in a stored config.
+        self.oauth_connected_by = config.pop("oauth_connected_by", None)
 
         self.available_tools = []
         # Tool name -> ``x-mcp-header`` map; seeded from the stored actions,
@@ -401,6 +440,8 @@ class MCPTool(Tool):
         self._native_queue: List[Dict] = []
         # The last call's full result, for an MCP App view (``take_app_result``).
         self._app_result: Optional[Dict] = None
+        # The last call's structured content, for code callers (``take_structured_result``).
+        self._structured_result: Optional[Dict[str, Any]] = None
 
         if self.server_url and self.auth_type != "oauth":
             self._setup_client()
@@ -523,7 +564,9 @@ class MCPTool(Tool):
                     user_id=self.user_id,
                     redirect_publish=self.oauth_redirect_publish,
                     connection_id=self.connection_id,
+                    connected_by=self.oauth_connected_by,
                 )
+            self._oauth_provider = auth
         elif self.auth_type == "bearer":
             token = self.auth_credentials.get(
                 "bearer_token", ""
@@ -537,6 +580,12 @@ class MCPTool(Tool):
             else {}
         )
         return Client(transport, auth=auth, **extensions)
+
+    @property
+    def oauth_connection_id(self) -> Optional[str]:
+        """The connection this tool's sign-in wrote its tokens to, once it did (a team's new one included)."""
+        provider = self._oauth_provider
+        return provider.token_storage.connection_id if provider is not None else self.connection_id
 
     def _create_transport(self):
         """Create appropriate transport based on configuration."""
@@ -616,8 +665,13 @@ class MCPTool(Tool):
                     "name": tool.name,
                     "description": tool.description,
                 }
-                if hasattr(tool, "inputSchema"):
-                    tool_dict["inputSchema"] = tool.inputSchema
+                # MCP SDK v2 names them ``input_schema`` / ``output_schema``; earlier versions camelCase.
+                input_schema = _tool_field(tool, "input_schema", "inputSchema")
+                if input_schema is not None:
+                    tool_dict["inputSchema"] = input_schema
+                output_schema = _tool_field(tool, "output_schema", "outputSchema")
+                if output_schema is not None:
+                    tool_dict["outputSchema"] = output_schema
                 annotations = _annotation_hints(getattr(tool, "annotations", None))
                 if annotations:
                     tool_dict["annotations"] = annotations
@@ -705,7 +759,6 @@ class MCPTool(Tool):
                 executor.shutdown(wait=False)
         except Exception as e:
             raise self._map_error(operation, e) from e
-            raise self._map_error(operation, e) from e
 
     def _run_in_new_loop(self, operation, *args, **kwargs):
         lock = _client_lock(self._client)
@@ -776,6 +829,7 @@ class MCPTool(Tool):
         # Images a failed earlier call queued are not this call's.
         self._native_queue = []
         self._app_result = None
+        self._structured_result = None
         if not self.server_url:
             raise Exception("No MCP server configured")
         if not self._client:
@@ -880,9 +934,13 @@ class MCPTool(Tool):
         to the model as images rather than handed over as base64 text; other
         binary content is described, not inlined.
         """
+        self._structured_result = None
         if not hasattr(result, "content"):
             return result
         self._app_result = mcp_apps.app_result(result)
+        structured = _field(result, "structured_content", "structuredContent")
+        if isinstance(structured, dict) and _field(result, "is_error", "isError") in (None, False):
+            self._structured_result = {"value": mcp_structured(structured, _field(result, "meta", "_meta"))}
         content_list = []
         for item in result.content:
             kind = getattr(item, "type", None)
@@ -910,7 +968,7 @@ class MCPTool(Tool):
                 content_list.append({"type": "unknown", "content": str(item)})
         if not content_list:
             # Some servers (Airtable) answer only in structured content and leave ``content`` empty.
-            structured = getattr(result, "structured_content", None) or getattr(result, "structuredContent", None)
+            structured = _field(result, "structured_content", "structuredContent")
             if structured:
                 content_list.append({"type": "text", "text": json.dumps(structured, default=str)})
         # FastMCP's client result names it ``is_error``; the MCP type ``isError``.
@@ -932,6 +990,11 @@ class MCPTool(Tool):
         """Images the last call returned, emptied as they are taken."""
         parts, self._native_queue = self._native_queue, []
         return parts
+
+    def take_structured_result(self) -> Optional[Dict[str, Any]]:
+        """The last call's structured content as ``{"value": ...}`` (``result`` unwrapped), emptied as taken."""
+        result, self._structured_result = getattr(self, "_structured_result", None), None
+        return result
 
     def take_app_result(self) -> Optional[Dict]:
         """The last call's ``CallToolResult`` for an MCP App view, emptied as it is taken."""
@@ -1191,6 +1254,10 @@ class MCPTool(Tool):
             annotations = _annotation_hints(tool.get("annotations"))
             if annotations:
                 action["annotations"] = annotations
+            # What the structured content holds, for code that calls the tool; never sent to the model.
+            returns = mcp_returns(tool.get("outputSchema") or tool.get("output_schema"))
+            if returns:
+                action[RETURNS] = returns
             # The MCP App view this action renders, and who may call it (model, app).
             ui = tool.get("ui") or mcp_apps.tool_ui_metadata(tool.get("_meta") or tool.get("meta"))
             if ui:
@@ -1308,6 +1375,7 @@ class DocsGPTOAuth(OAuthClientProvider):
         skip_redirect_validation: bool = False,
         redirect_publish=None,
         connection_id: Optional[str] = None,
+        connected_by: Optional[str] = None,
     ):
         self.redirect_uri = redirect_uri
         self.redis_client = redis_client
@@ -1338,7 +1406,9 @@ class DocsGPTOAuth(OAuthClientProvider):
             user_id=self.user_id,
             expected_redirect_uri=None if skip_redirect_validation else redirect_uri,
             connection_id=connection_id,
+            connected_by=connected_by,
         )
+        self.token_storage = storage
 
         # The SDK checks the server's protected-resource metadata against a
         # resource derived from this URL, so it gets the full MCP endpoint:
@@ -1586,6 +1656,29 @@ class NonInteractiveOAuth(DocsGPTOAuth):
         )
 
 
+def _default_token_endpoint_auth_method(info: dict) -> dict:
+    """Apply RFC 7591 §2's default when a registration omits the auth method.
+
+    A server that issues a ``client_secret`` has registered a confidential
+    client, but a registration response need not echo
+    ``token_endpoint_auth_method``: Supabase returns only ``client_id``,
+    ``client_secret``, ``client_secret_expires_at``, ``id`` and
+    ``redirect_uris``. The SDK reads an absent method as a public client and
+    sends no credentials at all, which no confidential server accepts —
+    Supabase answers ``422 {"message":"Required parameter: client_secret"}``.
+
+    RFC 7591 §2 makes ``client_secret_basic`` the default in exactly this
+    case, and it is a form this client already applies: the Basic header is
+    what ``DocsGPTOAuth._one_client_authentication`` handles by dropping the
+    redundant ``client_id`` from the body.
+
+    A registration that names a method, or issued no secret, is left alone.
+    """
+    if info.get("client_secret") and not info.get("token_endpoint_auth_method"):
+        info["token_endpoint_auth_method"] = "client_secret_basic"
+    return info
+
+
 class DBTokenStorage(TokenStorage):
     """MCP OAuth tokens and client registration, kept encrypted on the connection.
 
@@ -1594,6 +1687,12 @@ class DBTokenStorage(TokenStorage):
     that runs with a specific connection (``owner`` mode on a shared tool)
     passes its ``connection_id``; otherwise the invoking user's connection
     for the server's base URL is used.
+
+    A team's sign-in (``connected_by``, the Admin signing in) starts from
+    nothing and keeps what it learns in memory until the server hands over
+    tokens; then it writes the team's connection whole, by its id once it
+    has one, naming that Admin. An abandoned sign-in never touches the
+    team's connection, and a stored one never answers it.
     """
 
     def __init__(
@@ -1602,11 +1701,14 @@ class DBTokenStorage(TokenStorage):
         user_id: str,
         expected_redirect_uri: Optional[str] = None,
         connection_id: Optional[str] = None,
+        connected_by: Optional[str] = None,
     ):
         self.server_url = server_url
         self.user_id = user_id
         self.expected_redirect_uri = expected_redirect_uri
         self.connection_id = connection_id
+        self.connected_by = connected_by
+        self._unsaved: Optional[dict] = {} if connected_by else None
         # When the stored access token expires (epoch seconds), once read.
         self.expires_at: Optional[float] = None
 
@@ -1622,6 +1724,8 @@ class DBTokenStorage(TokenStorage):
         """The decrypted ``tokens`` / ``client_info`` for this MCP server."""
         from docsgpt.connectors import service
 
+        if self._unsaved is not None:
+            return dict(self._unsaved)
         return service.read_mcp_secrets(
             self.user_id, self.get_base_url(self.server_url), self.connection_id,
         )
@@ -1641,6 +1745,9 @@ class DBTokenStorage(TokenStorage):
         """Merge ``patch`` into the connection's secrets; ``None`` drops a key."""
         from docsgpt.connectors import service
 
+        if self._unsaved is not None:
+            self._save_team_sign_in(patch)
+            return
         status = None
         if patch.get("tokens"):
             status = service.STATUS_CONNECTED
@@ -1652,7 +1759,36 @@ class DBTokenStorage(TokenStorage):
             status=status,
         )
 
+    def _save_team_sign_in(self, patch: dict) -> None:
+        """Keep ``patch`` in memory; once it holds tokens, write the team's connection naming who signed in.
+
+        Args:
+            patch: Secrets to merge; ``None`` drops a key.
+        """
+        from docsgpt.connectors import service
+
+        for key, value in patch.items():
+            if value is None:
+                self._unsaved.pop(key, None)
+            else:
+                self._unsaved[key] = value
+        if not self._unsaved.get("tokens"):
+            return
+        row = service.update_mcp_secrets(
+            self.user_id,
+            self.get_base_url(self.server_url),
+            dict(self._unsaved),
+            connection_id=self.connection_id,
+            status=service.STATUS_CONNECTED,
+            connected_by=self.connected_by,
+        )
+        self.connection_id = str(row["id"])
+
     def _delete(self) -> None:
+        if self._unsaved is not None:
+            # A team's sign-in never deletes the team's connection.
+            self._unsaved.clear()
+            return
         from docsgpt.storage.db.repositories.connector_sessions import (
             ConnectorSessionsRepository,
         )
@@ -1679,7 +1815,9 @@ class DBTokenStorage(TokenStorage):
             logger.debug("No client_info in DB for %s", base_url)
             return None
         try:
-            client_info = OAuthClientInformationFull.model_validate(data["client_info"])
+            client_info = OAuthClientInformationFull.model_validate(
+                _default_token_endpoint_auth_method(dict(data["client_info"]))
+            )
             if self.expected_redirect_uri:
                 stored_uris = [
                     str(uri).rstrip("/") for uri in client_info.redirect_uris
@@ -1711,7 +1849,18 @@ class DBTokenStorage(TokenStorage):
         return info
 
     async def set_client_info(self, client_info: OAuthClientInformationFull) -> None:
-        serialized_info = self._serialize_client_info(client_info.model_dump())
+        """Save a registration, applying the RFC 7591 default auth method to it.
+
+        The SDK exchanges a fresh registration's first code with this same
+        object, so the default goes onto it as well as onto the saved copy.
+
+        Args:
+            client_info: The registration the SDK holds for this flow.
+        """
+        serialized_info = _default_token_endpoint_auth_method(
+            self._serialize_client_info(client_info.model_dump())
+        )
+        client_info.token_endpoint_auth_method = serialized_info.get("token_endpoint_auth_method")
         base_url = self.get_base_url(self.server_url)
         await asyncio.to_thread(
             self._merge, {"client_info": serialized_info},

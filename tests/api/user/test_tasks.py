@@ -1,8 +1,9 @@
 from contextlib import contextmanager
-from datetime import timedelta
 from unittest.mock import ANY, MagicMock, patch
 
 import pytest
+from celery import chain
+from celery.app.task import Context
 
 
 @contextmanager
@@ -133,8 +134,37 @@ class TestConvertSourceToWikiTask:
 
         result = convert_source_to_wiki("source123", "user1")
 
-        mock_worker.assert_called_once_with(ANY, "source123", "user1")
+        mock_worker.assert_called_once_with(
+            ANY, "source123", "user1", actor_id=None, copy_id=None, move_agents=False,
+        )
         assert result == {"status": "converted"}
+
+    @pytest.mark.unit
+    @patch("docsgpt.worker.convert_source_to_wiki_worker")
+    def test_passes_the_copy_id_and_agent_move(self, mock_worker):
+        from docsgpt.api.user.tasks import convert_source_to_wiki
+
+        mock_worker.return_value = {"status": "converted"}
+
+        convert_source_to_wiki("source123", "user1", copy_id="c1", move_agents=True)
+
+        mock_worker.assert_called_once_with(
+            ANY, "source123", "user1", actor_id=None, copy_id="c1", move_agents=True,
+        )
+
+
+class TestFinishWikiAgentMoveTask:
+    @pytest.mark.unit
+    @patch("docsgpt.worker.finish_wiki_agent_move_worker")
+    def test_calls_the_move_worker(self, mock_worker):
+        from docsgpt.api.user.tasks import finish_wiki_agent_move
+
+        mock_worker.return_value = {"agents_moved": 1, "agents_move_pending": False}
+
+        result = finish_wiki_agent_move("copy123", "user1")
+
+        mock_worker.assert_called_once_with("copy123", "user1")
+        assert result == {"agents_moved": 1, "agents_move_pending": False}
 
 
 class TestExtractGraphTask:
@@ -178,14 +208,25 @@ class TestScheduleSyncsTask:
     @pytest.mark.unit
     @patch("docsgpt.api.user.tasks.sync_worker")
     def test_calls_sync_worker(self, mock_worker):
+        from docsgpt.api.user.tasks import schedule_due_syncs
+
+        mock_worker.return_value = {"status": "ok"}
+
+        result = schedule_due_syncs()
+
+        mock_worker.assert_called_once_with(ANY)
+        assert result == {"status": "ok"}
+
+    @pytest.mark.unit
+    @patch("docsgpt.api.user.tasks.sync_worker")
+    def test_the_tick_of_the_release_before_runs_the_same_pass(self, mock_worker):
+        """A beat not upgraded yet still sends ``schedule_syncs(frequency)``: not unknown, not every source at once."""
         from docsgpt.api.user.tasks import schedule_syncs
 
         mock_worker.return_value = {"status": "ok"}
 
-        result = schedule_syncs("daily")
-
-        mock_worker.assert_called_once_with(ANY, "daily")
-        assert result == {"status": "ok"}
+        assert schedule_syncs("weekly") == {"status": "ok"}
+        mock_worker.assert_called_once_with(ANY)
 
 
 class TestSyncSourceTask:
@@ -214,6 +255,73 @@ class TestSyncSourceTask:
         sync_source({"data": 1}, "job1", "user1", "s3", "daily", "classic", "doc1", connection_id="c-1")
 
         assert mock_sync.call_args.kwargs["connection_id"] == "c-1"
+
+
+# ``retriever`` is no longer sent (a source has none): a message queued before
+# the upgrade still carries it, positionally or by keyword, and both run.
+SYNC_KWARGS = {
+    "source_data": {"data": 1}, "job_name": "job1", "user": "user1", "loader": "web",
+    "sync_frequency": "daily", "doc_id": "doc1",
+}
+SYNC_SHAPES = {
+    "without a retriever": ((), SYNC_KWARGS),
+    "positional, from before": (({"data": 1}, "job1", "user1", "web", "daily", "classic", "doc1"), {}),
+    "by keyword, from before": ((), {**SYNC_KWARGS, "retriever": "classic"}),
+    "a scheduled one from before": ((), {**SYNC_KWARGS, "retriever": None}),
+}
+
+
+@pytest.mark.unit
+class TestSyncSourceMessageShapes:
+    @pytest.mark.parametrize("args, kwargs", SYNC_SHAPES.values(), ids=SYNC_SHAPES.keys())
+    def test_a_queued_sync_runs_with_or_without_a_retriever(self, args, kwargs):
+        from docsgpt.api.user.tasks import sync_source
+
+        with patch("docsgpt.api.user.tasks.sync", return_value={"status": "ok"}) as run:
+            assert sync_source.run(*args, **kwargs) == {"status": "ok"}
+
+        # ``sync`` takes it positionally: the source and the rest land in their places.
+        assert run.call_args.args[1:6] == ({"data": 1}, "job1", "user1", "web", "daily")
+        assert run.call_args.args[7] == "doc1"
+
+    @pytest.mark.parametrize("send", [
+        lambda task, args, kwargs: task.delay(*args, **kwargs),
+        lambda task, args, kwargs: task.apply_async(args=args, kwargs=kwargs),
+        lambda task, args, kwargs: task.signature(args, kwargs).apply_async(),
+        lambda task, args, kwargs: task.s(*args, **kwargs).delay(),
+        lambda task, args, kwargs: chain(task.si(*args, **kwargs)).apply_async(),
+        # A task over the per-user ingest cap is published again from its own request.
+        lambda task, args, kwargs: task.signature_from_request(
+            Context(args=args, kwargs=kwargs, delivery_info={}), countdown=5,
+        ).apply_async(),
+    ], ids=["delay", "apply_async", "signature", "s", "chain", "requeue"])
+    @pytest.mark.parametrize("args, kwargs", SYNC_SHAPES.values(), ids=SYNC_SHAPES.keys())
+    def test_every_way_of_queueing_it_reaches_the_worker(self, send, args, kwargs):
+        from docsgpt.api.user.tasks import sync_source
+
+        with patch.object(sync_source.app, "send_task") as publish:
+            send(sync_source, args, kwargs)
+        [(name, sent_args, sent_kwargs, *_rest)] = [call.args for call in publish.call_args_list]
+        assert name == sync_source.name
+
+        with patch("docsgpt.api.user.tasks.sync", return_value={"status": "ok"}) as run:
+            sync_source.run(*(sent_args or ()), **(sent_kwargs or {}))
+        assert run.call_args.args[7] == "doc1"
+
+    @pytest.mark.parametrize("args, kwargs", SYNC_SHAPES.values(), ids=SYNC_SHAPES.keys())
+    def test_a_resumed_sync_is_stored_and_runs_again(self, args, kwargs):
+        from docsgpt.api.user.tasks import sync_source
+        from docsgpt.parser.ingest_resume import dispatch_of
+
+        task = MagicMock(run=sync_source.run)
+        task.request.task = sync_source.name
+        task.request.args, task.request.kwargs = list(args), dict(kwargs)
+
+        dispatch = dispatch_of(task, "doc1")
+
+        with patch("docsgpt.api.user.tasks.sync", return_value={"status": "ok"}) as run:
+            sync_source.run(**dispatch["kwargs"])
+        assert run.call_args.args[7] == "doc1"
 
 
 EDITOR = "editor-1"
@@ -370,125 +478,10 @@ class TestIngestConnectorTask:
             idempotency_key=None,
             source_id=None,
             actor_id=None,
+            # A sync someone asked for retries every file the last one couldn't read.
+            retry_failed=True,
         )
         assert result == {"status": "ok"}
-
-
-class TestSetupPeriodicTasks:
-    @pytest.mark.unit
-    def test_every_entry_has_a_stable_name(self):
-        """Unnamed entries get keyed by the task path, which redbeat cannot update in place when it changes."""
-        from docsgpt.api.user.tasks import setup_periodic_tasks
-
-        sender = MagicMock()
-        setup_periodic_tasks(sender)
-
-        names = [call.kwargs.get("name") for call in sender.add_periodic_task.call_args_list]
-        assert all(names), names
-        assert len(set(names)) == len(names), names
-        assert names[:3] == ["schedule-syncs-daily", "schedule-syncs-weekly", "schedule-syncs-monthly"]
-
-    @pytest.mark.unit
-    def test_registers_periodic_tasks(self, monkeypatch):
-        from docsgpt.api.user.tasks import setup_periodic_tasks
-
-        monkeypatch.setattr("docsgpt.core.settings.settings.DECISION_ANALYTICS_ENABLED", True)
-        monkeypatch.setattr("docsgpt.core.settings.settings.ANALYTICS_SWEEP_SECONDS", 300)
-        sender = MagicMock()
-
-        setup_periodic_tasks(sender)
-
-        assert sender.add_periodic_task.call_count == 25
-
-        calls = sender.add_periodic_task.call_args_list
-
-        # daily
-        assert calls[0][0][0] == timedelta(days=1)
-        # weekly
-        assert calls[1][0][0] == timedelta(weeks=1)
-        # monthly
-        assert calls[2][0][0] == timedelta(days=30)
-        # pending_tool_state TTL cleanup (60s)
-        assert calls[3][0][0] == timedelta(seconds=60)
-        assert calls[3][1].get("name") == "cleanup-pending-tool-state"
-        # idempotency dedup TTL cleanup (1h)
-        assert calls[4][0][0] == timedelta(hours=1)
-        assert calls[4][1].get("name") == "cleanup-idempotency-dedup"
-        # reconciliation sweep (30s)
-        assert calls[5][0][0] == timedelta(seconds=30)
-        assert calls[5][1].get("name") == "reconciliation"
-        # version-check (every 7h)
-        assert calls[6][0][0] == timedelta(hours=7)
-        # message_events retention sweep (24h)
-        assert calls[7][0][0] == timedelta(hours=24)
-        assert calls[7][1].get("name") == "cleanup-message-events"
-        # guardrail_events retention sweep (24h)
-        assert calls[8][0][0] == timedelta(hours=24)
-        assert calls[8][1].get("name") == "cleanup-guardrail-events"
-        # decision_usage retention sweep (24h)
-        assert calls[9][0][0] == timedelta(hours=24)
-        assert calls[9][1].get("name") == "cleanup-decision-usage"
-        # content_scores retention sweep (24h)
-        assert calls[10][0][0] == timedelta(hours=24)
-        assert calls[10][1].get("name") == "cleanup-content-scores"
-        # request_traces retention sweep (24h)
-        assert calls[11][0][0] == timedelta(hours=24)
-        assert calls[11][1].get("name") == "cleanup-traces"
-        # orphan memories sweep (24h)
-        assert calls[12][0][0] == timedelta(hours=24)
-        assert calls[12][1].get("name") == "cleanup-orphan-memories"
-        # scheduler dispatcher
-        assert calls[13][1].get("name") == "dispatch-scheduled-runs"
-        # schedule runs cleanup (24h)
-        assert calls[14][0][0] == timedelta(hours=24)
-        assert calls[14][1].get("name") == "cleanup-schedule-runs"
-        # SSE connection and Celery queue gauge (60s)
-        assert calls[15][0][0] == timedelta(seconds=60)
-        assert calls[15][1].get("name") == "sse-connections-gauge"
-        # sandbox session reaper (60s)
-        assert calls[16][0][0] == timedelta(seconds=60)
-        assert calls[16][1].get("name") == "reap-sandbox-sessions"
-        # stale workflow-run reaper (5m)
-        assert calls[17][0][0] == timedelta(seconds=300)
-        assert calls[17][1].get("name") == "reap-stale-workflow-runs"
-        # background jobs: lost leases and deadlines (60s), retention (24h)
-        assert calls[18][0][0] == timedelta(seconds=60)
-        assert calls[18][1].get("name") == "sweep-background-jobs"
-        assert calls[19][0][0] == timedelta(hours=24)
-        assert calls[19][1].get("name") == "cleanup-background-jobs"
-        assert calls[20][1].get("name") == "cleanup-trigger-hits"
-        # vectors of ingests that ended without a source (1h)
-        assert calls[21][0][0] == timedelta(hours=1)
-        assert calls[21][1].get("name") == "cleanup-orphaned-ingests"
-        # conversation analytics: the sweep (5 min), retention (24h), the digest (weekly)
-        assert calls[22][0][0] == timedelta(seconds=300)
-        assert calls[22][1].get("name") == "analytics-sweep"
-        assert calls[23][0][0] == timedelta(hours=24)
-        assert calls[23][1].get("name") == "cleanup-conversation-labels"
-        assert calls[24][0][0] == timedelta(weeks=1)
-        assert calls[24][1].get("name") == "analytics-gap-digest"
-        # A sweep or digest a worker receives after its interval is dropped rather than run late, back to back.
-        assert calls[22][1].get("expires") == 300
-        assert calls[23][1].get("expires") == 24 * 3600
-        assert calls[24][1].get("expires") == 6 * 3600
-
-    @pytest.mark.unit
-    def test_the_analytics_queue_gets_nothing_while_analytics_is_off(self, monkeypatch):
-        """Redis keeps an expired message until a worker takes it, so a worker without the queue would pile them up.
-
-        Retention still runs: labels made while analytics was on must still be purged after it goes off.
-        """
-        from docsgpt.api.user.tasks import setup_periodic_tasks
-
-        monkeypatch.setattr("docsgpt.core.settings.settings.DECISION_ANALYTICS_ENABLED", False)
-        sender = MagicMock()
-        setup_periodic_tasks(sender)
-
-        names = [call.kwargs.get("name") for call in sender.add_periodic_task.call_args_list]
-        assert "analytics-sweep" not in names
-        assert "analytics-gap-digest" not in names
-        assert "cleanup-conversation-labels" in names
-        assert sender.add_periodic_task.call_count == 23
 
 
 class TestMcpOauthTask:
@@ -501,7 +494,7 @@ class TestMcpOauthTask:
 
         result = mcp_oauth_task({"server": "mcp"}, "user1")
 
-        mock_worker.assert_called_once_with(ANY, {"server": "mcp"}, "user1")
+        mock_worker.assert_called_once_with(ANY, {"server": "mcp"}, "user1", None)
         assert result == {"url": "http://auth"}
 
 
@@ -566,6 +559,7 @@ class TestDurableTaskRetryPolicy:
             "ingest_connector_task",
             "reembed_wiki_page",
             "convert_source_to_wiki",
+            "finish_wiki_agent_move",
             "extract_graph",
         ],
     )
@@ -586,6 +580,7 @@ class TestDurableTaskRetryPolicy:
     @pytest.mark.parametrize(
         "task_name",
         [
+            "schedule_due_syncs",
             "schedule_syncs",
             "sync_source",
             "mcp_oauth_task",
@@ -994,6 +989,46 @@ class TestCleanupContentScoresTask:
         assert pg_conn.execute(_text("SELECT content_hash FROM content_scores")).scalars().all() == ["recent"]
 
 
+class TestCleanupParsedFilesTask:
+    """Retention janitor for ``parsed_files``."""
+
+    @pytest.mark.unit
+    def test_skips_when_postgres_uri_missing(self, monkeypatch):
+        from docsgpt.api.user.tasks import cleanup_parsed_files
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "POSTGRES_URI", None, raising=False)
+
+        assert cleanup_parsed_files.run() == {"deleted": 0, "skipped": "POSTGRES_URI not set"}
+
+    @pytest.mark.unit
+    def test_deletes_rows_unused_past_the_ttl(self, pg_conn, monkeypatch):
+        from sqlalchemy import text as _text
+
+        from docsgpt.api.user.tasks import cleanup_parsed_files
+        from docsgpt.core.settings import settings
+        from docsgpt.parser import parse_cache
+        from docsgpt.storage.db.repositories.parsed_files import ParsedFilesRepository
+
+        repo = ParsedFilesRepository(pg_conn)
+        repo.store("alice", "old", "key", content="text")
+        repo.store("alice", "recent", "key", content="text")
+        pg_conn.execute(_text(
+            "UPDATE parsed_files SET last_used_at = now() - interval '100 days' WHERE content_sha256 = 'old'"
+        ))
+        monkeypatch.setattr(settings, "POSTGRES_URI", "postgresql://stub", raising=False)
+        monkeypatch.setattr(settings, "PARSE_CACHE_TTL_DAYS", 90)
+
+        @contextmanager
+        def _use_pg_conn():
+            yield pg_conn
+
+        monkeypatch.setattr(parse_cache, "db_session", _use_pg_conn)
+
+        assert cleanup_parsed_files.run() == {"deleted": 1, "ttl_days": 90}
+        assert pg_conn.execute(_text("SELECT content_sha256 FROM parsed_files")).scalars().all() == ["recent"]
+
+
 class TestCleanupTracesTask:
     """Retention janitor for ``request_traces``."""
 
@@ -1053,6 +1088,49 @@ class TestCleanupTracesTask:
         assert result == {"deleted": 1, "ttl_days": 30}
         remaining = pg_conn.execute(_text("SELECT request_id FROM request_traces")).scalars().all()
         assert remaining == ["fresh"]
+
+
+class TestReapStaleWorkflowRuns:
+    """The stale-run reaper never fails a run its time limit still lets run."""
+
+    @staticmethod
+    def _cutoff_age(monkeypatch) -> float:
+        from datetime import datetime, timezone
+
+        from docsgpt.api.user.tasks import reap_stale_workflow_runs
+
+        @contextmanager
+        def _fake_begin():
+            yield MagicMock()
+
+        fake_engine = MagicMock()
+        fake_engine.begin = _fake_begin
+        with (
+            patch("docsgpt.storage.db.engine.get_engine", return_value=fake_engine),
+            patch(
+                "docsgpt.storage.db.repositories.workflow_runs.WorkflowRunsRepository.mark_stale_running_failed",
+                return_value=0,
+            ) as mark,
+        ):
+            assert reap_stale_workflow_runs.run() == {"reaped": 0}
+        return (datetime.now(timezone.utc) - mark.call_args.args[0]).total_seconds()
+
+    @pytest.mark.unit
+    def test_the_setting_stands_while_it_is_the_larger(self, monkeypatch):
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "WORKFLOW_RUN_STALE_SECONDS", 3600)
+        assert 3600 <= self._cutoff_age(monkeypatch) < 3660
+
+    @pytest.mark.unit
+    def test_a_run_time_limit_above_the_setting_raises_the_threshold(self, monkeypatch):
+        from docsgpt.core.settings import settings
+        from docsgpt.person_requests import tool_resume
+
+        monkeypatch.setattr(settings, "WORKFLOW_RUN_STALE_SECONDS", 3600)
+        monkeypatch.setattr(settings, "SCHEDULE_RUN_TIMEOUT", 7200)
+        expected = 7200 + 60 + tool_resume.STUCK_RESUME_MARGIN_SECONDS
+        assert expected <= self._cutoff_age(monkeypatch) < expected + 60
 
 
 class TestCleanupOrphanMemoriesTask:
@@ -1176,7 +1254,7 @@ class TestIngestPoisonEvent:
             published.append((user, event_type, payload, scope))
 
         with patch(
-            "docsgpt.events.publisher.publish_user_event",
+            "docsgpt.worker.publish_user_event",
             side_effect=_fake_publish,
         ):
             _emit_ingest_poison_event(
@@ -1198,7 +1276,7 @@ class TestIngestPoisonEvent:
         from docsgpt.api.user.tasks import _emit_ingest_poison_event
 
         with patch(
-            "docsgpt.events.publisher.publish_user_event",
+            "docsgpt.worker.publish_user_event",
         ) as mock_publish:
             _emit_ingest_poison_event("ingest", {"user": "u1"})
 
@@ -1210,7 +1288,7 @@ class TestIngestPoisonEvent:
 
         published = []
         with patch(
-            "docsgpt.events.publisher.publish_user_event",
+            "docsgpt.worker.publish_user_event",
             side_effect=lambda *a, **k: published.append((a, k)),
         ):
             _emit_ingest_poison_event(
@@ -1246,16 +1324,20 @@ INGEST_LANE_TASKS = (
     "docsgpt.api.user.tasks.convert_source_to_wiki",
     # Up to WEB_MAX_PAGES fetches of up to 30 seconds each.
     "docsgpt.api.user.tasks.website_pages",
+    # The keyword index backfill reads and writes up to 50k chunks a run.
+    "docsgpt.api.user.tasks.index_lexical",
 )
 
 # Work a user or the scheduler is waiting on; it must never queue behind an ingest.
 CONTROL_LANE_TASKS = (
     "docsgpt.api.user.tasks.reconciliation_task",
     "docsgpt.api.user.tasks.dispatch_scheduled_runs",
+    "docsgpt.api.user.tasks.schedule_due_syncs",
     "docsgpt.api.user.tasks.schedule_syncs",
     "docsgpt.api.user.tasks.store_attachment",
     "docsgpt.api.user.tasks.store_archive_member",
     "docsgpt.api.user.tasks.reembed_wiki_page",
+    "docsgpt.api.user.tasks.finish_wiki_agent_move",
     "docsgpt.api.user.tasks.sweep_background_jobs",
 )
 
@@ -1404,6 +1486,15 @@ class TestReconciliationTaskShape:
         assert {k: v for k, v in result.items() if k != "skipped"} == (
             reconciliation.zero_summary()
         )
+
+
+class TestCleanupOrphanedGraphs:
+    @pytest.mark.unit
+    def test_runs_the_sweep(self):
+        from docsgpt.api.user.tasks import cleanup_orphaned_graphs
+
+        with patch("docsgpt.graphrag.sweep.sweep_orphaned_graphs", return_value={"sources_deleted": 1}):
+            assert cleanup_orphaned_graphs.run() == {"sources_deleted": 1}
 
 
 class TestCleanupOrphanedIngests:

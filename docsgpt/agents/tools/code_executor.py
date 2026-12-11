@@ -20,6 +20,7 @@ from docsgpt.agents.tools.attachment_bridge import (
     match_attachment,
     too_large_message,
 )
+from docsgpt.agents.tools.action_contracts import arr, contract, obj, scalar
 from docsgpt.agents.tools.base import Tool
 from docsgpt.agents.tools.code_executor_hints import (
     GENERIC_ERROR_NAMES,
@@ -36,7 +37,6 @@ from docsgpt.agents.tools.code_executor_hints import (
 from docsgpt.core.settings import settings
 from docsgpt.llm.tool_images import image_ref
 from docsgpt.sandbox.artifacts_capture import (
-    MAX_CAPTURED_FILES,
     QuotaExceeded,
     capture_artifacts,
     persist_artifact,
@@ -317,6 +317,36 @@ class CodeExecutorTool(Tool):
             "files there become downloads, except scratch/; inputs/ holds passed files; /tmp is not kept. "
             f"Limits: {timeout}s per call by default, `timeout` up to {max_timeout}s; resets after {idle} min idle."
         )
+
+    action_contracts = {
+        "run_code": contract(
+            obj(
+                {
+                    "status": scalar("string", enum=["ok", "error"]),
+                    "session": scalar("string", enum=["new", "reused"]),
+                    "stdout_tail": scalar("string", "The end of what the code printed."),
+                    "stderr_tail": scalar("string"),
+                    "artifacts": arr(
+                        obj(
+                            {
+                                "artifact_id": scalar("string"),
+                                "ref": scalar("string"),
+                                "filename": scalar("string"),
+                                "mime_type": scalar("string"),
+                                "size": scalar("integer"),
+                                "version": scalar("integer"),
+                            }
+                        ),
+                        "Files and charts the run saved.",
+                    ),
+                    "error": scalar("string", "Why the run failed."),
+                    "inputs_loaded": arr(scalar("string"), "Workspace paths the inputs were staged at."),
+                },
+                required=["status"],
+            ),
+            read_only=False,
+        ),
+    }
 
     def get_actions_metadata(self) -> List[Dict[str, Any]]:
         """Return JSON metadata describing the ``run_code`` action for tool schemas."""
@@ -852,10 +882,6 @@ class CodeExecutorTool(Tool):
             )
         except AttachmentBridgeError as exc:
             return {"error": f"failed to load {raw} into the sandbox: {exc}"}
-
-    # Cap the per-run capture work so a workspace full of pre-existing files
-    # can't turn one exec into an unbounded read+persist sweep.
-    _MAX_CAPTURED_FILES = MAX_CAPTURED_FILES
 
     def _snapshot_signatures(self, manager: Any, session_id: str) -> Dict[str, Tuple[int, Optional[str]]]:
         """Map each non-input workspace file to a (size, sha256) signature for change detection."""

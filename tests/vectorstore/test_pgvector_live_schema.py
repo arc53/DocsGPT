@@ -17,7 +17,8 @@ from docsgpt.storage.db.bootstrap import ensure_vector_schema
 from docsgpt.vectorstore import pgvector as pgvector_module
 from docsgpt.vectorstore.pgvector import PGVectorStore
 
-pytestmark = pytest.mark.integration
+# Each test commits (the extension, the schema, its rows) through connections of its own.
+pytestmark = [pytest.mark.integration, pytest.mark.fresh_db, pytest.mark.usefixtures("requires_pgvector")]
 
 STUB_DIM = 8
 
@@ -232,6 +233,21 @@ class TestStoreRoundTrip:
         assert store._connection is None
 
 
+class TestKeywordSearchFilter:
+    def test_a_document_filter_applies_before_the_keyword_limit(self, live_dsn, stub_embeddings):
+        ensure_vector_schema()
+        store = _store(live_dsn)
+        wanted, other = "11111111-1111-5111-8111-111111111111", "22222222-2222-5222-8222-222222222222"
+        texts = ["alpha alpha alpha"] * 5 + ["alpha in scope"]
+        metadatas = [{"source": "o.txt", "doc_id": other}] * 5 + [{"source": "w.txt", "doc_id": wanted}]
+        store.add_texts(texts, metadatas)
+
+        assert all(doc.metadata["doc_id"] == other for doc in store.keyword_search("alpha", k=2))
+        hits = store.keyword_search("alpha", k=2, doc_ids=frozenset({wanted}))
+        assert [doc.page_content for doc in hits] == ["alpha in scope"]
+        store.close()
+
+
 class TestUpdateChunkInPlace:
     def test_update_keeps_id_and_list_position(self, live_dsn, stub_embeddings):
         ensure_vector_schema()
@@ -340,3 +356,46 @@ class TestPooling:
         stats = pgvector_module._POOLS[live_dsn].get_stats()
         assert stats["pool_size"] <= 4
         assert stats["pool_available"] == stats["pool_size"]
+
+
+class TestStagedRebuildLive:
+    """A staged rebuild on a real pgvector table: the swap is one transaction readers never see half of."""
+
+    def _ids(self, conn, source_id):
+        conn.rollback()
+        with conn.cursor() as cursor:
+            cursor.execute("SELECT text, metadata->>'source_id' FROM documents WHERE source_id = %s ORDER BY id", (source_id,))
+            return cursor.fetchall()
+
+    def test_the_staged_chunks_replace_the_live_ones(self, live_dsn, postgresql, stub_embeddings):
+        ensure_vector_schema()
+        live = _store(live_dsn, "live-src")
+        live.add_texts(["old a", "old b"], metadatas=[{"source_id": "live-src"}, {"source_id": "live-src"}])
+        staging = _store(live_dsn, "live-src:staging")
+        staging.add_texts(["new a", "new b", "new c"], metadatas=[{"source_id": "live-src"}] * 3)
+
+        # While the rebuild runs, the live source still answers with its old chunks.
+        assert [text for text, _ in self._ids(postgresql, "live-src")] == ["old a", "old b"]
+
+        assert live.promote_staged("live-src:staging", expected=3) == 3
+
+        assert self._ids(postgresql, "live-src") == [("new a", "live-src"), ("new b", "live-src"), ("new c", "live-src")]
+        assert self._ids(postgresql, "live-src:staging") == []
+        assert [doc.page_content for doc in live.search("anything", k=5)]
+        live.close()
+        staging.close()
+
+    def test_a_short_staging_set_leaves_the_live_chunks(self, live_dsn, postgresql, stub_embeddings):
+        from docsgpt.vectorstore.base import StagedIndexIncomplete
+
+        ensure_vector_schema()
+        live = _store(live_dsn, "live-src")
+        live.add_texts(["old a"], metadatas=[{}])
+        _store(live_dsn, "live-src:staging").add_texts(["new a"], metadatas=[{}])
+
+        with pytest.raises(StagedIndexIncomplete):
+            live.promote_staged("live-src:staging", expected=2)
+
+        assert [text for text, _ in self._ids(postgresql, "live-src")] == ["old a"]
+        assert [text for text, _ in self._ids(postgresql, "live-src:staging")] == ["new a"]
+        live.close()

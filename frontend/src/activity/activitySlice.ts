@@ -9,6 +9,7 @@ import {
 
 import activityService from '../api/services/activityService';
 import { markConversationRead } from '../backgroundJobs/backgroundSlice';
+import { isWaitingNotice } from '../backgroundJobs/kinds';
 import {
   removeAllConversations,
   removeConversation,
@@ -17,6 +18,12 @@ import {
   sseEventReceived,
   type SSEEvent,
 } from '../notifications/notificationsSlice';
+import {
+  PERSONAL_WORKSPACE,
+  requestWorkspace,
+} from '../workspace/requestWorkspace';
+import { switchWorkspace } from '../workspace/workspaceSlice';
+import { REQUEST_EVENTS } from '../personRequests/types';
 import type { NowSnapshot } from './types';
 
 export type ActivityState = {
@@ -54,6 +61,8 @@ export type ActivityState = {
   readSinceRequest: string[];
   /** Chats being marked read, until the server answers. */
   readPending: string[];
+  /** The workspace the snapshot is for: `personal` or a team id. */
+  workspace: string;
 };
 
 const initialState: ActivityState = {
@@ -68,7 +77,33 @@ const initialState: ActivityState = {
   finishedSinceRequest: [],
   readSinceRequest: [],
   readPending: [],
+  workspace: requestWorkspace(),
 };
+
+/**
+ * Whether a live event is about another workspace than the one shown: its
+ * payload's `team_id` (or a request's `workspace.id`) names another team, or
+ * a team while Personal shows (null names Personal). An event without the
+ * field is taken.
+ *
+ * Args:
+ *   event: The live event.
+ *   workspace: The workspace shown: `personal` or a team id.
+ */
+export function fromOtherWorkspace(
+  event: SSEEvent,
+  workspace: string,
+): boolean {
+  const payload = event.payload as
+    | { team_id?: string | null; workspace?: { id?: string | null } | null }
+    | undefined;
+  if (!payload) return false;
+  if ('team_id' in payload)
+    return (payload.team_id ?? PERSONAL_WORKSPACE) !== workspace;
+  if (payload.workspace && typeof payload.workspace === 'object')
+    return (payload.workspace.id ?? PERSONAL_WORKSPACE) !== workspace;
+  return false;
+}
 
 /** Whether a fetch's answer is the latest one's (or none is being tracked). */
 const isLatest = (state: ActivityState, requestId: string) =>
@@ -99,10 +134,21 @@ const activitySlice = createSlice({
   reducers: {
     // Another account: its fetch comes next, and an answer to one sent
     // before (no request id matches this) is the last account's.
-    resetActivity: () => ({ ...initialState, requestId: 'reset' }),
+    resetActivity: (state) => ({
+      ...initialState,
+      requestId: 'reset',
+      workspace: state.workspace,
+    }),
   },
   extraReducers: (builder) => {
     builder
+      // Another workspace: as for another account, the next fetch fills it
+      // and an answer to one sent before is dropped.
+      .addCase(switchWorkspace, (_state, action) => ({
+        ...initialState,
+        requestId: 'reset',
+        workspace: action.payload.id,
+      }))
       .addCase(loadActivityNow.pending, (state, action) => {
         state.loading = true;
         state.requestId = action.meta.requestId;
@@ -193,6 +239,7 @@ const activitySlice = createSlice({
       .addMatcher(
         (action) => action.type === sseEventReceived.type,
         (state, action: PayloadAction<SSEEvent>) => {
+          if (fromOtherWorkspace(action.payload, state.workspace)) return;
           const payload = (action.payload.payload || {}) as {
             conversation_id?: string;
           };
@@ -230,6 +277,7 @@ const REFRESH_EVENTS: ReadonlySet<string> = new Set([
   'schedule.run.started',
   'schedule.run.completed',
   'schedule.run.failed',
+  'schedule.run.skipped',
   'schedule.autopaused',
   'schedule.resumed',
   'schedule.cancelled',
@@ -241,6 +289,9 @@ const REFRESH_EVENTS: ReadonlySet<string> = new Set([
   'source.ingest.queued',
   'source.ingest.completed',
   'source.ingest.failed',
+  // A request made (Needs you, a run now waiting), answered, expired or
+  // cancelled (it leaves Needs you, lands in History).
+  ...REQUEST_EVENTS,
 ]);
 
 /** Events that start or move something, never end it. */
@@ -248,6 +299,7 @@ const PROGRESS_EVENTS: ReadonlySet<string> = new Set([
   'message.started',
   'workflow.run.step',
   'source.ingest.queued',
+  'request.created',
 ]);
 
 const JOB_ENDED: ReadonlySet<string> = new Set([
@@ -280,9 +332,17 @@ let burstEnded = false;
 export const activityListenerMiddleware = createListenerMiddleware();
 
 activityListenerMiddleware.startListening({
-  predicate: (action) =>
+  // Another workspace's event changes nothing the current snapshot shows.
+  // A question's notice too: it has no event of its own, and the "Waiting
+  // for you" toast lists it at once, so the dot follows.
+  predicate: (action, state) =>
     action.type === sseEventReceived.type &&
-    REFRESH_EVENTS.has((action as PayloadAction<SSEEvent>).payload?.type),
+    (REFRESH_EVENTS.has((action as PayloadAction<SSEEvent>).payload?.type) ||
+      isWaitingNotice((action as PayloadAction<SSEEvent>).payload)) &&
+    !fromOtherWorkspace(
+      (action as PayloadAction<SSEEvent>).payload,
+      (state as WithActivity).activity?.workspace ?? requestWorkspace(),
+    ),
   effect: async (action, api) => {
     if (endsSomething((action as PayloadAction<SSEEvent>).payload)) {
       burstEnded = true;
@@ -299,8 +359,6 @@ type WithActivity = { activity?: ActivityState };
 
 export const selectActivityNow = (state: WithActivity) =>
   state.activity?.now ?? null;
-export const selectActivityLoading = (state: WithActivity) =>
-  state.activity?.loading ?? false;
 export const selectActivityError = (state: WithActivity) =>
   state.activity?.error ?? false;
 /** Follow this, not the snapshot, to reload when activity may have changed. */

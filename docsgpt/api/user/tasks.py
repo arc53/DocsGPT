@@ -122,17 +122,20 @@ def _emit_ingest_poison_event(task_name, bound):
 
     The guard returns before the worker runs, so the worker's own failed
     event never fires — without this the upload toast spins on "training".
+    It goes out the way the worker's own event would: for a team's source, to
+    the person who started it while they are still in the team, else to the
+    team's admins, and never to the team's principal.
     """
     user = bound.get("user")
     source_id = bound.get("source_id")
     if not user or not source_id:
         return
-    from docsgpt.events.publisher import publish_user_event
-    from docsgpt.worker import close_failed_ingest_progress
+    from docsgpt.worker import _publish_source_event, close_failed_ingest_progress
 
     close_failed_ingest_progress(source_id)
-    publish_user_event(
+    _publish_source_event(
         user,
+        bound.get("actor_id"),
         "source.ingest.failed",
         {
             "source_id": str(source_id),
@@ -166,7 +169,14 @@ def ingest(
     idempotency_key=None,
     source_id=None,
     copy_files=None,
+    folder_id=None,
+    actor_id=None,
+    sync_manifest=None,
 ):
+    """Ingest an upload; ``actor_id`` is the uploader when ``user`` is a team's principal (the owner).
+
+    ``sync_manifest`` is the record of the uploaded files the new source starts with.
+    """
     resp = ingest_worker(
         self,
         directory,
@@ -181,6 +191,9 @@ def ingest(
         source_id=source_id,
         # Only when given, so the worker's call shape is unchanged otherwise.
         **({"copy_files": copy_files} if copy_files else {}),
+        **({"folder_id": folder_id} if folder_id else {}),
+        **({"sync_manifest": sync_manifest} if sync_manifest else {}),
+        **({"actor_id": actor_id} if actor_id else {}),
     )
     return resp
 
@@ -193,8 +206,9 @@ def ingest(
 def ingest_remote(
     self, source_data, job_name, user, loader,
     config=None, idempotency_key=None, source_id=None, connection_id=None,
-    sync_frequency="never",
+    sync_frequency="never", folder_id=None, actor_id=None,
 ):
+    """Ingest a remote source; ``actor_id`` is who added it when ``user`` is a team's principal (the owner)."""
     resp = remote_worker(
         self, source_data, job_name, user, loader,
         sync_frequency=sync_frequency,
@@ -202,6 +216,8 @@ def ingest_remote(
         idempotency_key=idempotency_key,
         source_id=source_id,
         connection_id=connection_id,
+        **({"folder_id": folder_id} if folder_id else {}),
+        **({"actor_id": actor_id} if actor_id else {}),
     )
     return resp
 
@@ -223,33 +239,52 @@ def reingest_source_task(self, source_id, user, idempotency_key=None, actor_id=N
 def reembed_wiki_page(
     self, source_id, path, content_hash, user, idempotency_key=None,
 ):
-    resp = reembed_wiki_page_worker(self, source_id, path, content_hash, user)
+    resp = reembed_wiki_page_worker(self, source_id, path, content_hash, user, idempotency_key=idempotency_key)
     return resp
 
 
 @celery.task(**DURABLE_TASK)
 @with_idempotency(task_name="convert_source_to_wiki")
-def convert_source_to_wiki(self, source_id, user, idempotency_key=None):
+def convert_source_to_wiki(
+    self, source_id, user, idempotency_key=None, actor_id=None, copy_id=None, move_agents=False,
+):
+    """Copy a source into a new wiki source (``convert_source_to_wiki_worker``)."""
     from docsgpt.worker import convert_source_to_wiki_worker
 
-    resp = convert_source_to_wiki_worker(self, source_id, user)
+    resp = convert_source_to_wiki_worker(
+        self, source_id, user, actor_id=actor_id, copy_id=copy_id, move_agents=bool(move_agents),
+    )
     return resp
+
+
+@celery.task(**DURABLE_TASK)
+def finish_wiki_agent_move(self, copy_id, user):
+    """Retry a converted wiki's agent move that failed (``finish_wiki_agent_move_worker``).
+
+    No idempotency key: a move already made is a no-op.
+    """
+    from docsgpt.worker import finish_wiki_agent_move_worker
+
+    return finish_wiki_agent_move_worker(copy_id, user)
 
 
 def _emit_graph_poison_event(task_name, bound):
     """Publish a terminal ``graph.extract.failed`` when the poison-guard trips.
 
     The guard returns before the worker runs, so the worker's own failed event
-    never fires — without this the build UI spins forever.
+    never fires — without this the build UI spins forever. For a team's source
+    it reaches the person who started the build while they are still in the
+    team, never the team's principal.
     """
     user = bound.get("user")
     source_id = bound.get("source_id")
     if not user or not source_id:
         return
-    from docsgpt.events.publisher import publish_user_event
+    from docsgpt.worker import _publish_source_event
 
-    publish_user_event(
+    _publish_source_event(
         user,
+        bound.get("actor_id"),
         "graph.extract.failed",
         {
             "source_id": str(source_id),
@@ -261,15 +296,18 @@ def _emit_graph_poison_event(task_name, bound):
 
 @celery.task(**DURABLE_TASK)
 @with_idempotency(task_name="extract_graph", on_poison=_emit_graph_poison_event)
-def extract_graph(self, source_id, user, idempotency_key=None, chunk_ids=None, sync=False):
+def extract_graph(self, source_id, user, idempotency_key=None, chunk_ids=None, sync=False, actor_id=None):
     """Build a source's graph; with ``chunk_ids`` (a page change), extract only those chunks.
 
     ``sync`` (after a sync re-embedded the source) carries the graph over by
-    chunk content and extracts only new text.
+    chunk content and extracts only new text. ``actor_id`` (who added the
+    knowledge) pays for the extraction's model calls and hears its events.
     """
     from docsgpt.worker import extract_graph_worker
 
-    return extract_graph_worker(self, source_id, user, chunk_ids=chunk_ids, sync=sync)
+    return extract_graph_worker(
+        self, source_id, user, chunk_ids=chunk_ids, sync=sync, **({"actor_id": actor_id} if actor_id else {}),
+    )
 
 
 # Beat-driven dispatch tasks default to ``acks_late=False``: a SIGKILL
@@ -277,13 +315,26 @@ def extract_graph(self, source_id, user, idempotency_key=None, chunk_ids=None, s
 # idempotent. We keep these early-ACK so the broker doesn't replay a
 # dispatch that already enqueued downstream work.
 @celery.task(bind=True, acks_late=False)
+def schedule_due_syncs(self):
+    """Queue the scheduled sources whose sync is due (``sync_worker``); beat runs it every five minutes."""
+    return sync_worker(self)
+
+
+@celery.task(bind=True, acks_late=False)
 def schedule_syncs(self, frequency):
-    resp = sync_worker(self, frequency)
-    return resp
+    """The per-frequency tick of releases before ``schedule_due_syncs``, kept for their beat.
+
+    While an upgrade is rolling out, a beat of the release before still sends
+    this, once per frequency. It runs the same pass over the due sources, so
+    such a message neither fails as an unknown task nor queues every source
+    of a frequency at once. Nothing in this release schedules it.
+    """
+    return sync_worker(self)
 
 
+# Each attempt walks the whole selection again, so what fails the same way every time is not retried.
 @celery.task(bind=True, acks_late=True, autoretry_for=(Exception,), max_retries=3, retry_backoff=60,
-             dont_autoretry_for=(IngestTooLarge, _connection_unavailable(), ConnectorAuthError))
+             dont_autoretry_for=(*NO_RETRY, _connection_unavailable(), ConnectorAuthError))
 def sync_connector_source(self, source_id):
     """Re-sync one connector source from its connection, with no browser involved."""
     from docsgpt.worker import sync_connector_source as run
@@ -327,8 +378,10 @@ def sync_source(
     user,
     loader,
     sync_frequency,
-    retriever,
-    doc_id,
+    # Unused: a source has no retriever. Senders still pass it so a worker on the previous
+    # release, which requires it, binds the message; they can stop a release after this one.
+    retriever="classic",
+    doc_id=None,
     connection_id=None,
     actor_id=None,
     idempotency_key=None,
@@ -573,11 +626,16 @@ def ingest_connector_task(
     source_id=None,
     connection_id=None,
     actor_id=None,
+    folder_id=None,
+    retry_failed=None,
 ):
     """Ingest or sync a connector source; a new source keeps ``sync_frequency`` (``None`` is "never").
 
     ``actor_id`` is the user who asked, when not the owner (a team editor's
     re-ingest or Sync now): the ``source.ingest.*`` events go to them too.
+    This task runs the syncs someone asks for (scheduled ones run
+    ``sync_connector_source``), so a sync retries every file the last one
+    could not read unless ``retry_failed`` says otherwise.
     """
     from docsgpt.worker import ingest_connector
 
@@ -599,6 +657,11 @@ def ingest_connector_task(
         idempotency_key=idempotency_key,
         source_id=source_id,
         actor_id=actor_id,
+        **(
+            {"retry_failed": True if retry_failed is None else bool(retry_failed)}
+            if operation_mode == "sync" else {}
+        ),
+        **({"folder_id": folder_id} if folder_id else {}),
     )
     return resp
 
@@ -740,16 +803,19 @@ def reap_stale_workflow_runs(self):
     A run row is pre-created as ``running`` and finalized when its generator
     finishes; a client disconnect or worker crash can leave it ``running``
     forever. This closes those rows out so the UI/API stop showing a run that
-    will never complete.
+    will never complete. The deadline is ``WORKFLOW_RUN_STALE_SECONDS``, or the
+    longest run time limit plus a margin when that is longer, so a run its
+    time limit still lets run is never failed.
     """
     from datetime import datetime, timezone
 
     from docsgpt.core.settings import settings
+    from docsgpt.person_requests.tool_resume import longest_run_seconds
     from docsgpt.storage.db.engine import get_engine
     from docsgpt.storage.db.repositories.workflow_runs import WorkflowRunsRepository
 
     try:
-        stale_seconds = max(60, int(settings.WORKFLOW_RUN_STALE_SECONDS))
+        stale_seconds = max(60, int(settings.WORKFLOW_RUN_STALE_SECONDS), longest_run_seconds())
         cutoff = datetime.now(timezone.utc) - timedelta(seconds=stale_seconds)
         engine = get_engine()
         with engine.begin() as conn:
@@ -758,6 +824,161 @@ def reap_stale_workflow_runs(self):
         logging.getLogger(__name__).exception("reap_stale_workflow_runs failed")
         return {"reaped": 0, "error": True}
     return {"reaped": reaped}
+
+
+def resume_time_limits(trigger: Optional[str]) -> Dict[str, int]:
+    """The soft and hard time limits of a resume, by what started the run.
+
+    A resumed run is held to the limit its trigger holds a run to: a schedule's
+    ``SCHEDULE_RUN_TIMEOUT``, a webhook's or outside access's
+    ``WEBHOOK_RUN_TIMEOUT``, and a chat's ``CONTINUATION_RUN_TIMEOUT`` (its
+    rest arrives in the background, as a continuation does). Past the soft
+    limit the resume ends the run as ``timeout``; the hard limit kills the
+    worker 60 seconds later if it has not stopped.
+
+    Args:
+        trigger: ``app``, ``schedule``, ``webhook`` or ``api`` (the request's).
+
+    Returns:
+        ``{soft_time_limit, time_limit}`` for ``apply_async``.
+    """
+    from docsgpt.core.settings import settings
+
+    seconds = {
+        "schedule": settings.SCHEDULE_RUN_TIMEOUT,
+        "webhook": settings.WEBHOOK_RUN_TIMEOUT,
+        "api": settings.WEBHOOK_RUN_TIMEOUT,
+    }.get(str(trigger), settings.CONTINUATION_RUN_TIMEOUT)
+    soft = max(30, int(seconds))
+    return {"soft_time_limit": soft, "time_limit": soft + 60}
+
+
+@celery.task(
+    bind=True,
+    acks_late=True,
+    # Not retried: a resumed run has side effects, and the request it reads is settled only once.
+    autoretry_for=(),
+    max_retries=0,
+)
+def resume_workflow_run(self, run_id: str, request_id: str, attempt: int = 0):
+    """Carry a ``waiting`` workflow run on once the request it waits on is settled.
+
+    The one seam between the answer side, which enqueues it after an answer,
+    an expiry or a cancel commits, and the engine, which rebuilds the run from
+    its row (``workflow_runs.checkpoint``) and walks on. The request row picks
+    the way out: ``answered`` follows the answer's handle, ``expired`` follows
+    ``no_answer`` (or ends the run when that is not connected), ``cancelled``
+    ends the run. Runs on the default queue, as a scheduled run does.
+
+    Args:
+        run_id: The waiting run.
+        request_id: The settled ``person_requests`` row it waited on.
+        attempt: Times the resume put itself off while the chat turn that
+            showed the request was still saving (it re-enqueues itself).
+
+    Returns:
+        dict: What the resume did (``person_requests.resume.resume_run``).
+    """
+    from docsgpt.person_requests.resume import resume_run
+
+    return resume_run(run_id, request_id, attempt=attempt)
+
+
+@celery.task(
+    bind=True,
+    acks_late=True,
+    # Not retried: an approved tool call has side effects, and the claim makes the resume at most once.
+    autoretry_for=(),
+    max_retries=0,
+)
+def resume_tool_request(self, request_id: str):
+    """Carry a paused unattended agent run on once the tool request about one of its calls is settled.
+
+    The answer side enqueues it after an answer, a cancel or an expiry of a
+    ``tool`` request commits (``person_requests.service._resume``). The request
+    picks the decision (``approve`` runs the call, anything else denies it),
+    the next gated call of the same turn is asked about, or the run goes on
+    through ``run_agent_headless`` and its trigger's bookkeeping. Default queue.
+
+    Args:
+        request_id: The settled ``tool`` request.
+
+    Returns:
+        dict: What the resume did (``person_requests.tool_resume.resume_tool_run``).
+    """
+    from docsgpt.person_requests.tool_resume import resume_tool_run
+
+    return resume_tool_run(request_id)
+
+
+# A resume is enqueued with its trigger's limits (``resume_time_limits``); these hold one enqueued without them.
+_RESUME_BACKSTOP = max(resume_time_limits(t)["soft_time_limit"] for t in ("app", "schedule", "webhook", "api"))
+for _resume_task in (resume_workflow_run, resume_tool_request):
+    _resume_task.soft_time_limit = _RESUME_BACKSTOP
+    _resume_task.time_limit = _RESUME_BACKSTOP + 60
+
+
+@celery.task(bind=True, acks_late=False, autoretry_for=(), max_retries=0)
+def expire_person_requests(self):
+    """Expire the person requests nobody answered in time, then carry their runs on.
+
+    Every ``PERSON_REQUEST_SWEEP_SECONDS`` (``docsgpt/periodic_tasks.py``); at most ``EXPIRE_BATCH`` per run,
+    the next tick takes the rest.
+    Two beats or two workers racing are safe: each overdue request is expired, announced and resumed by
+    exactly one of them (``PersonRequestsRepository.expire_overdue`` skips rows another one holds).
+    Without beat, requests never expire.
+
+    Then the reconcile: a run still waiting behind a request settled minutes
+    ago, whose resume was never enqueued (the broker was down), is enqueued
+    again (``reenqueue_missed_resumes``); the resume claims a run once, so a
+    repeat is harmless. Then paused agent runs a dead resume or a broken
+    pause left behind are deleted (``tool_resume.reap_pauses``), and workflow
+    runs saved waiting whose request was never made are ended
+    (``resume.end_runs_without_request``). Last, the retention purge: requests
+    closed more than ``PERSON_REQUESTS_RETENTION_DAYS`` ago that no waiting
+    run still needs are deleted, ``PURGE_BATCH`` a tick
+    (``service.purge_closed_requests``). Each part fails on its own.
+    """
+    from docsgpt.person_requests import service
+
+    log = logging.getLogger(__name__)
+    result: dict = {"expired": 0, "reenqueued": 0}
+    try:
+        result["expired"] = len(service.expire_overdue_requests())
+    except Exception:  # noqa: BLE001 - housekeeping must never crash the beat loop
+        log.exception("expire_person_requests failed; the next beat retries")
+        result["error"] = True
+    try:
+        result["reenqueued"] = len(service.reenqueue_missed_resumes())
+    except Exception:  # noqa: BLE001 - housekeeping must never crash the beat loop
+        log.exception("re-enqueuing missed resumes failed; the next beat retries")
+        result["error"] = True
+    try:
+        from docsgpt.person_requests.tool_resume import reap_pauses
+
+        reaped = len(reap_pauses())
+        if reaped:
+            result["reaped_pauses"] = reaped
+    except Exception:  # noqa: BLE001 - housekeeping must never crash the beat loop
+        log.exception("reaping paused agent runs failed; the next beat retries")
+        result["error"] = True
+    try:
+        from docsgpt.person_requests.resume import end_runs_without_request
+
+        orphans = len(end_runs_without_request())
+        if orphans:
+            result["ended_without_request"] = orphans
+    except Exception:  # noqa: BLE001 - housekeeping must never crash the beat loop
+        log.exception("ending runs that wait on no request failed; the next beat retries")
+        result["error"] = True
+    try:
+        purged = service.purge_closed_requests()
+        if purged:
+            result["purged"] = purged
+    except Exception:  # noqa: BLE001 - housekeeping must never crash the beat loop
+        log.exception("purging closed person requests failed; the next beat retries")
+        result["error"] = True
+    return result
 
 
 @celery.task(bind=True, acks_late=False)
@@ -882,162 +1103,8 @@ def cleanup_background_jobs(self):
     return cleanup()
 
 
-@celery.on_after_configure.connect
-def setup_periodic_tasks(sender, **kwargs):
-    from docsgpt.core.settings import settings
-
-    sender.add_periodic_task(
-        timedelta(days=1),
-        schedule_syncs.s("daily"),
-        name="schedule-syncs-daily",
-    )
-    sender.add_periodic_task(
-        timedelta(weeks=1),
-        schedule_syncs.s("weekly"),
-        name="schedule-syncs-weekly",
-    )
-    sender.add_periodic_task(
-        timedelta(days=30),
-        schedule_syncs.s("monthly"),
-        name="schedule-syncs-monthly",
-    )
-    # Replaces Mongo's TTL index on pending_tool_state.expires_at.
-    sender.add_periodic_task(
-        timedelta(seconds=60),
-        cleanup_pending_tool_state.s(),
-        name="cleanup-pending-tool-state",
-    )
-    # Pure housekeeping for ``task_dedup`` / ``webhook_dedup`` — the
-    # upsert paths already handle stale rows, so cadence only bounds
-    # table size. Hourly is plenty for typical traffic.
-    sender.add_periodic_task(
-        timedelta(hours=1),
-        cleanup_idempotency_dedup.s(),
-        name="cleanup-idempotency-dedup",
-    )
-    sender.add_periodic_task(
-        timedelta(seconds=30),
-        reconciliation_task.s(),
-        name="reconciliation",
-    )
-    sender.add_periodic_task(
-        timedelta(hours=7),
-        version_check_task.s(),
-        name="version-check",
-    )
-    # Bound ``message_events`` growth — every streamed SSE chunk writes
-    # one row, so retained chats accumulate hundreds of rows per
-    # message. Reconnect-replay is only meaningful for streams the user
-    # could plausibly still be waiting on, so 14 days is generous.
-    sender.add_periodic_task(
-        timedelta(hours=24),
-        cleanup_message_events.s(),
-        name="cleanup-message-events",
-    )
-    sender.add_periodic_task(
-        timedelta(hours=24),
-        cleanup_guardrail_events.s(),
-        name="cleanup-guardrail-events",
-    )
-    sender.add_periodic_task(
-        timedelta(hours=24),
-        cleanup_decision_usage.s(),
-        name="cleanup-decision-usage",
-    )
-    sender.add_periodic_task(
-        timedelta(hours=24),
-        cleanup_content_scores.s(),
-        name="cleanup-content-scores",
-    )
-    sender.add_periodic_task(
-        timedelta(hours=24),
-        cleanup_traces.s(),
-        name="cleanup-traces",
-    )
-    sender.add_periodic_task(
-        timedelta(hours=24),
-        cleanup_orphan_memories.s(),
-        name="cleanup-orphan-memories",
-    )
-    # Scheduler dispatcher and run-log trim.
-    sender.add_periodic_task(
-        timedelta(seconds=max(15, settings.SCHEDULE_DISPATCHER_INTERVAL)),
-        dispatch_scheduled_runs.s(),
-        name="dispatch-scheduled-runs",
-    )
-    sender.add_periodic_task(
-        timedelta(hours=24),
-        cleanup_schedule_runs.s(),
-        name="cleanup-schedule-runs",
-    )
-    # Open SSE connections and Celery queue depth, wait and in-flight, once a
-    # minute; the sweep is a few SCAN / pipelined round-trips.
-    sender.add_periodic_task(
-        timedelta(seconds=60),
-        sse_connections_gauge_task.s(),
-        name="sse-connections-gauge",
-    )
-    # Close idle-past-TTL sandbox sessions roughly every minute. The on-open
-    # opportunistic reap still runs in the API processes; this covers worker
-    # processes (and quiet periods where no new session is opened).
-    sender.add_periodic_task(
-        timedelta(seconds=60),
-        reap_sandbox_sessions.s(),
-        name="reap-sandbox-sessions",
-    )
-    # Fail workflow runs stranded in ``running`` (client disconnect / crash) so
-    # they don't linger forever. Every few minutes is plenty; the cutoff is hours.
-    sender.add_periodic_task(
-        timedelta(seconds=300),
-        reap_stale_workflow_runs.s(),
-        name="reap-stale-workflow-runs",
-    )
-    # Background jobs: lost leases and blown deadlines every
-    # BACKGROUND_RECONCILE_INTERVAL_SECONDS, retention once a day.
-    sender.add_periodic_task(
-        timedelta(seconds=max(10, int(settings.BACKGROUND_RECONCILE_INTERVAL_SECONDS))),
-        sweep_background_jobs.s(),
-        name="sweep-background-jobs",
-    )
-    sender.add_periodic_task(
-        timedelta(hours=24),
-        cleanup_background_jobs.s(),
-        name="cleanup-background-jobs",
-    )
-    sender.add_periodic_task(timedelta(hours=24), cleanup_trigger_hits.s(), name="cleanup-trigger-hits")
-    # Vectors of ingests that ended without a source, once they are
-    # INGEST_ORPHAN_TTL_HOURS old.
-    sender.add_periodic_task(timedelta(hours=1), cleanup_orphaned_ingests.s(), name="cleanup-orphaned-ingests")
-    # Conversation analytics (``docsgpt.analytics.tasks``). The sweep and the
-    # digest run on ANALYTICS_QUEUE and are only scheduled while
-    # DECISION_ANALYTICS_ENABLED is on (beat reads it when it starts; RedBeat
-    # drops entries no longer registered). ``expires`` only drops a message a
-    # worker receives too late, so a backlog does not run sweeps back to back
-    # or send a digest per stale message: the Redis broker checks it on
-    # receipt, and an unconsumed queue keeps every message. Label retention
-    # runs on ``docsgpt`` regardless, so labels made while analytics was on are
-    # still purged after it goes off.
-    from docsgpt.analytics.tasks import analytics_gap_digest, analytics_sweep, cleanup_conversation_labels
-
-    analytics_on = bool(settings.DECISION_ANALYTICS_ENABLED)
-    if analytics_on:
-        sweep_every = max(60, settings.ANALYTICS_SWEEP_SECONDS)
-        sender.add_periodic_task(
-            timedelta(seconds=sweep_every),
-            analytics_sweep.s(),
-            name="analytics-sweep",
-            expires=sweep_every,
-        )
-    sender.add_periodic_task(
-        timedelta(hours=24),
-        cleanup_conversation_labels.s(),
-        name="cleanup-conversation-labels",
-        expires=24 * 3600,
-    )
-    if analytics_on:
-        sender.add_periodic_task(
-            timedelta(weeks=1), analytics_gap_digest.s(), name="analytics-gap-digest", expires=6 * 3600
-        )
+# The periodic tasks are scheduled in ``docsgpt/periodic_tasks.py``, by task name: a schedule registered
+# from here reaches only the app object of the process that imported this module.
 
 
 # Bound time limits so a hung OAuth discovery (user never finishes the
@@ -1047,8 +1114,19 @@ def setup_periodic_tasks(sender, **kwargs):
 # terminal ``mcp.oauth.failed``; the hard limit is the prefork backstop.
 # Generous so a human actively clicking through OAuth isn't cut off.
 @celery.task(bind=True, soft_time_limit=600, time_limit=660)
-def mcp_oauth_task(self, config, user):
-    resp = mcp_oauth(self, config, user)
+def mcp_oauth_task(self, config, user, actor=None):
+    """Sign in to an MCP server; ``user`` owns the sign-in, ``actor`` is the Admin signing in for a team.
+
+    Args:
+        self: The bound task.
+        config: The MCP server config.
+        user: The person, or a team's principal.
+        actor: For a team's sign-in, the Admin who follows it (its events and status are theirs).
+
+    Returns:
+        What :func:`docsgpt.worker.mcp_oauth` returns.
+    """
+    resp = mcp_oauth(self, config, user, actor)
     return resp
 
 
@@ -1141,6 +1219,14 @@ def cleanup_orphaned_ingests(self):
     from docsgpt.api.user.ingest_orphans import sweep_orphaned_ingests
 
     return sweep_orphaned_ingests()
+
+
+@celery.task(bind=True, acks_late=False)
+def cleanup_orphaned_graphs(self):
+    """Delete the graph rows of deleted sources and chunk tombstones older than 30 days."""
+    from docsgpt.graphrag.sweep import sweep_orphaned_graphs
+
+    return sweep_orphaned_graphs()
 
 
 @celery.task(bind=True, acks_late=False)
@@ -1273,6 +1359,58 @@ def cleanup_content_scores(self):
     with engine.begin() as conn:
         deleted = ContentScoresRepository(conn).purge_unseen_for(ttl_days)
     return {"deleted": deleted, "ttl_days": ttl_days}
+
+
+@celery.task(bind=True, acks_late=False)
+def cleanup_parsed_files(self):
+    """Delete stored parses of source files unused for ``PARSE_CACHE_TTL_DAYS``, with their storage files."""
+    from docsgpt.core.settings import settings
+    if not settings.POSTGRES_URI:
+        return {"deleted": 0, "skipped": "POSTGRES_URI not set"}
+
+    from docsgpt.parser.parse_cache import cleanup_stale_parses
+
+    return cleanup_stale_parses(settings.PARSE_CACHE_TTL_DAYS)
+
+
+@celery.task(bind=True, acks_late=False)
+def stamp_documents(self):
+    """Stamp document identity on a few sources indexed before it (``worker.stamp_pending_sources``, D12).
+
+    Low priority and bounded: ``STAMP_SOURCES_PER_TICK`` sources a tick, never
+    waiting for a source a sync holds, and nothing at all on a store that
+    would embed again to rewrite metadata.
+    """
+    from docsgpt.core.settings import settings
+    if not settings.POSTGRES_URI:
+        return {"sources": [], "skipped": "POSTGRES_URI not set"}
+
+    from docsgpt.worker import stamp_pending_sources
+
+    return stamp_pending_sources()
+
+
+@celery.task(bind=True, acks_late=False)
+def index_lexical(self):
+    """Write the word-rarity index of a few sources' older chunks (``lexical_backfill.index_pending_sources``).
+
+    Bounded: ``SOURCES_PER_TICK`` sources and ``CHUNKS_PER_TICK`` chunks a
+    tick, nothing at all on a store that keeps no such index. Routed to the
+    ingest queue with the other whole-source jobs. First builds the index that
+    reads a document's chunks by key, concurrently, if it is missing.
+    """
+    from docsgpt.vectorstore.lexical_backfill import ensure_lookup_index, index_pending_sources
+
+    ensure_lookup_index()
+    return index_pending_sources()
+
+
+@celery.task(bind=True, acks_late=False)
+def cleanup_tool_results(self):
+    """Delete large tool results stored for ``query_tool_result`` past ``TOOL_RESULT_REF_RETENTION_DAYS``."""
+    from docsgpt.agents.tool_result_refs import sweep_expired
+
+    return sweep_expired()
 
 
 @celery.task(bind=True, acks_late=False, autoretry_for=(), max_retries=0)

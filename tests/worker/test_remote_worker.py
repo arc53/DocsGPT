@@ -26,6 +26,9 @@ from docsgpt.parser.schema.base import Document
 from docsgpt.storage.db.repositories.sources import SourcesRepository
 from tests.parser.counter_fakes import spy_cl100k
 
+# The ticks under test are the first to see their sources: see the fixture.
+pytestmark = pytest.mark.usefixtures("syncs_due")
+
 
 @pytest.mark.unit
 class TestRemoteWorkerSyncUpdatesDate:
@@ -47,7 +50,6 @@ class TestRemoteWorkerSyncUpdatesDate:
             "my-remote",
             user_id="bob",
             type="crawler",
-            retriever="classic",
             sync_frequency="daily",
             remote_data={"urls": ["http://example.com"]},
             date=old_date,
@@ -85,34 +87,34 @@ class TestSyncWorker:
         task_self,
         monkeypatch,
     ):
-        """``sync_worker`` selects rows by ``sync_frequency`` and queues a
-        ``sync_source`` for each, with the right doc_id."""
+        """``sync_worker`` queues a ``sync_source`` for each scheduled source
+        that is due, whatever its frequency, with the right doc_id."""
         from docsgpt import worker
 
         src = SourcesRepository(pg_conn).create(
             "weekly-feed",
             user_id="carol",
             type="url",
-            retriever="classic",
             sync_frequency="weekly",
             remote_data={"url": "http://example.com"},
         )
         SourcesRepository(pg_conn).create(
-            "daily-feed",
+            "static-feed",
             user_id="carol",
             type="url",
-            sync_frequency="daily",
+            sync_frequency="never",
             remote_data={"url": "http://example.com"},
         )
         apply_async = MagicMock(name="sync_source.apply_async")
         monkeypatch.setattr("docsgpt.api.user.tasks.sync_source.apply_async", apply_async)
 
-        result = worker.sync_worker(task_self, "weekly")
+        result = worker.sync_worker(task_self)
 
         assert result["total_sync_count"] == 1
         assert result["sync_dispatched"] == 1
         queued = apply_async.call_args.kwargs["kwargs"]
         assert queued["job_name"] == "weekly-feed"
+        assert queued["sync_frequency"] == "weekly"
         assert queued["user"] == "carol"
         assert queued["loader"] == "url"
         assert queued["doc_id"] == str(src["id"])
@@ -132,7 +134,6 @@ class TestSyncWorker:
             "drive-folder",
             user_id="dave",
             type="connector:file",
-            retriever="classic",
             sync_frequency="daily",
             remote_data={
                 "provider": "google_drive",
@@ -147,7 +148,7 @@ class TestSyncWorker:
 
         monkeypatch.setattr(worker, "sync", _must_not_run)
 
-        result = worker.sync_worker(task_self, "daily")
+        result = worker.sync_worker(task_self)
 
         assert result["total_sync_count"] == 1
         assert result["sync_skipped"] == 1
@@ -169,7 +170,6 @@ class TestSyncWorker:
             "docs-crawl",
             user_id="erin",
             type="crawler",
-            retriever="classic",
             sync_frequency="weekly",
             remote_data={"url": "https://example.com", "provider": "crawler"},
         )
@@ -223,7 +223,6 @@ class TestSyncWorker:
             "broken-feed",
             user_id="frank",
             type="url",
-            retriever="classic",
             sync_frequency="monthly",
             remote_data={"provider": "url"},
         )
@@ -233,7 +232,7 @@ class TestSyncWorker:
 
         monkeypatch.setattr(worker, "sync", _must_not_run)
 
-        result = worker.sync_worker(task_self, "monthly")
+        result = worker.sync_worker(task_self)
 
         assert result["total_sync_count"] == 1
         assert result["sync_skipped"] == 1
@@ -474,7 +473,6 @@ class TestSyncUsesTheSourcesConfig:
             "tuned-site",
             user_id="dora",
             type="website",
-            retriever="classic",
             sync_frequency="weekly",
             remote_data={"entries": [{"url": "https://example.com/", "mode": "page"}]},
             config={"chunking": {"max_tokens": 400, "min_tokens": 50}},

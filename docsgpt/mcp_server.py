@@ -21,6 +21,8 @@ from fastmcp import FastMCP
 from fastmcp.server.dependencies import get_http_headers
 
 from docsgpt.api.agent_origins import origin_refusal
+from docsgpt.api.owner_pause import AgentPausedError
+from docsgpt.quotas.run_limits import RunLimitReached
 from docsgpt.services.search_service import (
     InvalidAPIKey,
     SearchFailed,
@@ -48,7 +50,8 @@ async def search_docs(query: str, chunks: int = 5) -> list[dict]:
     Authentication is via ``Authorization: Bearer <agent-api-key>`` on
     the MCP request — the same opaque key that ``/api/search`` accepts
     in its JSON body. Returns at most ``chunks`` hits, each a dict with
-    ``text``, ``title``, ``source`` keys.
+    ``text``, ``title``, ``source`` keys, and ``url`` while the hit's
+    source shows links.
     """
     api_key = _extract_bearer_token()
     if not api_key:
@@ -59,6 +62,9 @@ async def search_docs(query: str, chunks: int = 5) -> list[dict]:
         raise PermissionError(message) if status == 403 else RuntimeError(message)
     try:
         return await asyncio.to_thread(search, api_key, query, chunks, source="mcp")
+    except (AgentPausedError, RunLimitReached) as exc:
+        # A used-up limit (the agent's guardrail judge would spend past it) reads as the paused agent it is.
+        raise PermissionError(exc.message) from exc
     except InvalidAPIKey as exc:
         raise PermissionError("Invalid API key") from exc
     except SearchFailed:

@@ -1,10 +1,9 @@
 ---
 title: Deploying DocsGPT on Kubernetes
+sidebarTitle: ☸️ Deploying on Kubernetes
 description: "Deploy DocsGPT on Kubernetes with the manifests in deployment/k8s: secrets, S3 and pgvector storage, migrations, an Ingress, scaling, upgrades and rollbacks."
-lastUpdated: 2026-11-02
+lastUpdated: 2026-12-08
 ---
-
-import { Callout } from 'nextra/components'
 
 # Deploying DocsGPT on Kubernetes
 
@@ -75,7 +74,7 @@ The manifests pin every image. `arc53/docsgpt` is pinned to the release the mani
 
    Leave `AUTH_TYPE` commented out only while DocsGPT is reachable through `kubectl port-forward` alone. See [Publish DocsGPT](#publish-docsgpt).
 
-   <Callout type="warning" emoji="⚠️">
+   <Callout type="warning">
    The file now holds real credentials. Keep your copy out of version control.
    </Callout>
 
@@ -139,7 +138,7 @@ File and artifact downloads are streamed through the API (`URL_STRATEGY: backend
 
 ### Vectors: pgvector
 
-The bundled Postgres runs the `pgvector/pgvector` image, and pgvector uses the same database as `POSTGRES_URI`. To keep vectors in a managed Postgres with pgvector, set `PGVECTOR_CONNECTION_STRING` to it. To use Qdrant, apply `deployments/qdrant-deploy.yaml` and `services/qdrant-service.yaml`, and set `VECTOR_STORE: qdrant` and `QDRANT_URL: http://qdrant:6333`. The other stores and their settings are in the [settings reference](/Deploying/Settings-Reference#vector-stores).
+The bundled Postgres runs `arc53/docsgpt-postgres`, the official `postgres:16-alpine` image with the pgvector extension, rebuilt every week; pgvector uses the same database as `POSTGRES_URI`. To keep vectors in a managed Postgres with pgvector, set `PGVECTOR_CONNECTION_STRING` to it. To use Qdrant, apply `deployments/qdrant-deploy.yaml` and `services/qdrant-service.yaml`, and set `VECTOR_STORE: qdrant` and `QDRANT_URL: http://qdrant:6333`. The other stores and their settings are in the [settings reference](/Deploying/Settings-Reference#vector-stores).
 
 ### Alternative: a shared volume
 
@@ -250,7 +249,7 @@ To serve the model from vLLM on a GPU node instead, add `DECISION_BASE_URL` (the
    kubectl rollout status deployment/docsgpt-worker
    ```
 
-A finished Job can't be changed, so `kubectl apply` alone leaves the old one in place and reports `field is immutable` for it. Deleting it first lets the new image run the migrations. The new API and worker pods wait for them, and the old pods keep serving until the new ones are ready.
+A finished Job can't be changed, so `kubectl apply` alone leaves the old one in place and reports `field is immutable` for it. Deleting it first lets the new image run the migrations. The new API and worker pods wait for them, and the old pods keep serving until the new ones are ready, unless the release's notes say to stop the pods first ([1.3.0 does](/upgrading#kubernetes-stop-the-api-and-the-worker-first)).
 
 ### Rolling back
 

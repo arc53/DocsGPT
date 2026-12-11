@@ -134,6 +134,34 @@ def test_scanned_pdf_falls_back_to_the_configured_parser(monkeypatch):
 
 
 @pytest.mark.unit
+def test_a_scan_read_without_the_ocr_some_pages_need_says_so(monkeypatch):
+    """The configured parser reports the pages OCR was refused for; the lines carry it, once."""
+    pytest.importorskip("reportlab")
+    from reportlab.pdfgen import canvas
+
+    from docsgpt.parser import document_reader
+
+    buf = io.BytesIO()
+    pdf = canvas.Canvas(buf)
+    pdf.showPage()
+    pdf.save()
+
+    class _Parser:
+        def get_file_metadata(self, path):
+            return {"ocr_refused": "budget", "ocr_pages_refused": 2}
+
+    monkeypatch.setattr(document_reader, "_pick_parser", lambda suffix, ocr_enabled, engine: _Parser())
+    monkeypatch.setattr(document_reader, "_parse_to_text", lambda parser, path: "page one\fpage two")
+
+    out = extract_document_lines(buf.getvalue(), "scan.pdf")
+
+    assert out["lines"] == ["(p.1) page one", "(p.2) page two"]
+    assert out["ocr_skipped"] == {"reason": "budget", "pages": 2}
+    # The next document read in the same thread starts clean.
+    assert "ocr_skipped" not in extract_document_lines(b"plain text", "notes.txt")
+
+
+@pytest.mark.unit
 def test_plain_text_drops_blank_lines():
     out = extract_document_lines("first\n\n  \nsecond  \r\nthird".encode(), "notes.txt")
 

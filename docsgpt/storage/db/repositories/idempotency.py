@@ -46,6 +46,11 @@ _TASK_IN_FLIGHT = """(
 # ``task_name`` of the rows that point a user's remote source at its ingest.
 IN_FLIGHT_MARKER = "ingest_in_flight"
 
+# ``task_id`` of a claim whose send failed (:meth:`IdempotencyRepository.mark_task_unsent`):
+# its task was never queued. A claim is written with the id its task is then
+# sent under, so a row holding another id was sent, or is being sent.
+UNSENT_TASK_ID = "unsent"
+
 
 def _jsonb(value: Any) -> Any:
     if value is None:
@@ -366,6 +371,13 @@ class IdempotencyRepository:
         is still in flight. A marker pointing at a finished, failed or dead
         ingest is replaced, so only a live one blocks a fresh submit.
 
+        A marker that already points at ``task_key`` is the caller's own: it
+        holds the claim on that key, so the ingest the marker was written for
+        was never queued (the broker refused it and its claim was released),
+        and this is its retry under the same key. The marker is pointed at the
+        new task rather than read as an ingest in flight, which would be the
+        retry joining itself.
+
         Args:
             key: The marker key.
             task_key: The ``task_dedup`` key the new ingest runs under; its
@@ -392,7 +404,8 @@ class IdempotencyRepository:
                    SET task_id     = EXCLUDED.task_id,
                        result_json = EXCLUDED.result_json,
                        created_at  = now()
-                   WHERE NOT EXISTS (
+                   WHERE task_dedup.result_json ->> 'task_key' = :task_key
+                      OR NOT EXISTS (
                        SELECT 1 FROM task_dedup t
                        WHERE t.idempotency_key = task_dedup.result_json ->> 'task_key'
                          AND {_TASK_IN_FLIGHT}
@@ -403,6 +416,7 @@ class IdempotencyRepository:
             {
                 "key": key,
                 "marker": IN_FLIGHT_MARKER,
+                "task_key": task_key,
                 "task_id": task_id,
                 "pointer": _jsonb(pointer),
                 "lease_grace": int(lease_grace_seconds),
@@ -463,6 +477,54 @@ class IdempotencyRepository:
                 """
             ),
             {"key": key, "owner": owner_id},
+        )
+        return result.rowcount > 0
+
+    def take_unsent_task(self, key: str, task_id: str) -> bool:
+        """Take a claim whose send failed (:data:`UNSENT_TASK_ID`) to send it again, under ``task_id``.
+
+        Written before the send, so a second sender reads the claim as sent.
+        ``created_at`` restarts with it: the chain it sends starts now, so its
+        idle limit counts from this send, not from a claim the broker never
+        took, and a claim whose sends keep failing (and that
+        :meth:`mark_task_unsent` puts back) stays inside the dedup TTL.
+
+        Args:
+            key: The task's idempotency key.
+            task_id: The Celery id the task is about to be sent under.
+
+        Returns:
+            ``True`` when this caller took it.
+        """
+        result = self._conn.execute(
+            text(
+                "UPDATE task_dedup SET task_id = :task_id, created_at = now() "
+                "WHERE idempotency_key = :key AND task_id = :unsent AND status = 'pending'"
+            ),
+            {"key": key, "task_id": task_id, "unsent": UNSENT_TASK_ID},
+        )
+        return result.rowcount > 0
+
+    def mark_task_unsent(self, key: str, task_id: str) -> bool:
+        """Mark a claim written with ``task_id`` as never sent: sending its task failed.
+
+        Only while no run of it has started, so a send that raised after the
+        broker took the message is not undone once a worker ran it.
+
+        Args:
+            key: The task's idempotency key.
+            task_id: The Celery id the claim was written with.
+
+        Returns:
+            ``True`` when the row was marked.
+        """
+        result = self._conn.execute(
+            text(
+                "UPDATE task_dedup SET task_id = :unsent "
+                "WHERE idempotency_key = :key AND task_id = :task_id AND status = 'pending' "
+                "AND attempt_count = 0 AND lease_expires_at IS NULL"
+            ),
+            {"key": key, "task_id": task_id, "unsent": UNSENT_TASK_ID},
         )
         return result.rowcount > 0
 

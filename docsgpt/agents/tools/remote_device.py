@@ -19,6 +19,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
+from docsgpt.agents.tools.action_contracts import contract, obj, scalar
 from docsgpt.agents.tools.base import Tool
 from docsgpt.devices.broker import get_broker
 from docsgpt.devices.denylist import check_denylist
@@ -94,6 +95,24 @@ class RemoteDeviceTool(Tool):
     # ------------------------------------------------------------------
     # Tool ABC
     # ------------------------------------------------------------------
+    action_contracts = {
+        "run_command": contract(
+            obj(
+                {
+                    "exit_code": scalar(["integer", "null"]),
+                    "stdout": scalar("string"),
+                    "stderr": scalar("string"),
+                    "duration_ms": scalar(["integer", "null"]),
+                    "device_name": scalar(["string", "null"]),
+                    "error": scalar(["string", "null"]),
+                    "truncated": scalar("boolean"),
+                    "note": scalar("string"),
+                }
+            ),
+            read_only=False,
+        ),
+    }
+
     def get_actions_metadata(self):
         device = self._device or {}
         device_name = device.get("name") or "remote device"
@@ -148,20 +167,6 @@ class RemoteDeviceTool(Tool):
                 "source": "devices",
             }
         }
-
-    def preview_requires_approval(self, action_name: str, params: dict) -> bool:
-        """Live approval decision for a specific invocation.
-
-        The tool_executor gate calls this for ``remote_device`` so the
-        decision considers the device's current ``approval_mode``, sticky
-        patterns, and the denylist — rather than trusting the static
-        ``user_tools.actions[].require_approval`` snapshot stored at pair
-        time. Returns ``True`` when a prompt is required.
-        """
-        requires_approval, _denylist_forced = self.preview_decision(
-            action_name, params,
-        )
-        return requires_approval
 
     def preview_decision(
         self, action_name: str, params: dict,

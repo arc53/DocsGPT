@@ -1,5 +1,6 @@
 from kombu import Queue
 
+from docsgpt import periodic_tasks
 from docsgpt.core.settings import settings
 
 # Pydantic loads .env into ``settings`` but does not inject values into
@@ -62,6 +63,8 @@ INGEST_TASKS = (
     "docsgpt.api.user.tasks.convert_source_to_wiki",
     # Adding Website pages fetches up to WEB_MAX_PAGES of them, 30 seconds each.
     "docsgpt.api.user.tasks.website_pages",
+    # The keyword index backfill reads and writes up to 50k chunks a tick.
+    "docsgpt.api.user.tasks.index_lexical",
 )
 task_routes.update({name: {"queue": settings.INGEST_QUEUE} for name in INGEST_TASKS})
 
@@ -85,6 +88,10 @@ task_queues = tuple(
 
 # RedBeat, made to survive losing its lock (a sleeping Mac) or Redis; see docsgpt/beat_scheduler.py.
 beat_scheduler = "docsgpt.beat_scheduler:DocsGPTScheduler"
+# The periodic tasks are configuration, not entries registered on one app object: the beat embedded in a
+# worker (-B) runs in a child process that, where children are spawned (macOS), rebuilds the app from
+# this module alone.
+beat_schedule = periodic_tasks.beat_schedule()
 redbeat_redis_url = broker_url
 redbeat_key_prefix = "redbeat:docsgpt:"
 redbeat_lock_timeout = 90

@@ -390,7 +390,8 @@ def test_trust_flagged_pdf_reroutes_to_docling_fallback(monkeypatch):
     assert out == _REROUTE_TEXT
     assert fallback.calls == [CID_PDF]
     assert parser.last_engine == "_Inner"
-    assert parser.get_file_metadata(CID_PDF) == {}  # rerouted, nothing to warn about
+    # Rerouted, nothing to warn about; the engine is the one that read it.
+    assert parser.get_file_metadata(CID_PDF) == {"parse_engine": "_Inner", "pdf_pages": 1}
 
 
 def test_trust_flagged_pdf_without_docling_keeps_output_and_warns(monkeypatch):
@@ -416,7 +417,7 @@ def test_trust_check_disabled_stamps_nothing(monkeypatch):
 
     parser.parse_file(CID_PDF)
 
-    assert parser.get_file_metadata(CID_PDF) == {}
+    assert parser.get_file_metadata(CID_PDF) == {"parse_engine": "anydoc", "pdf_pages": 1}
 
 
 def test_trust_reroute_failure_keeps_anydoc_output(monkeypatch):
@@ -432,6 +433,21 @@ def test_trust_reroute_failure_keeps_anydoc_output(monkeypatch):
     out = parser.parse_file(CID_PDF)
 
     assert "docling" not in out
+    assert "parse_warnings" in parser.get_file_metadata(CID_PDF)
+    assert parser.last_engine == "anydoc"
+
+
+def test_trust_reroute_of_placeholders_and_a_short_line_keeps_anydoc_output(monkeypatch):
+    """Ten ``<!-- image -->`` and a short line are over 50 characters and still next to no text."""
+    _anydoc_dropping_cjk(monkeypatch)
+    fallback = _FakeDoclingFallback()
+    dropout = "\n\n".join(["<!-- image -->"] * 10) + "\n\nPage 3 of 12"
+    fallback.parse_file = lambda file, errors="ignore": dropout
+    parser = AnydocParser(fallback_parser=fallback)
+
+    out = parser.parse_file(CID_PDF)
+
+    assert "<!-- image -->" not in out and "Page 3 of 12" not in out
     assert "parse_warnings" in parser.get_file_metadata(CID_PDF)
     assert parser.last_engine == "anydoc"
 
@@ -461,7 +477,7 @@ def test_warnings_reset_between_files(monkeypatch, tmp_path):
     clean.write_text("a,b\n1,2\n")
     parser.parse_file(clean)
 
-    assert parser.get_file_metadata(clean) == {}
+    assert parser.get_file_metadata(clean) == {"parse_engine": "anydoc"}
     assert parser.get_file_metadata(CID_PDF) == {}
 
 
@@ -541,6 +557,35 @@ def test_scanned_pdf_with_near_empty_fallback_fails_loudly_when_ocr_off(tmp_path
     assert parser.last_engine is None
 
 
+@pytest.mark.parametrize("pages", [1, 4, 40])
+def test_a_scan_the_fallback_returns_as_image_placeholders_is_not_text(tmp_path, pages):
+    """docling without OCR exports each scanned page as ``<!-- image -->``.
+
+    One placeholder per page is no text however many pages there are: four
+    of them already clear a plain character count, and the scan would be
+    indexed as placeholders instead of being reported as needing OCR.
+    """
+    from docsgpt.parser.file.base_parser import NoTextLayerError
+
+    path = _scanned_pdf(tmp_path / "scan.pdf")
+    fallback = _RecordingFallback(result="\n\n".join(["<!-- image -->"] * pages))
+    fallback.ocr_enabled = False
+    parser = AnydocParser(fallback_parser=fallback)
+
+    with pytest.raises(NoTextLayerError, match="OCR_ENABLED"):
+        parser.parse_file(path)
+    assert parser.last_engine is None
+
+
+def test_placeholders_next_to_real_text_keep_the_text(tmp_path):
+    path = _scanned_pdf(tmp_path / "scan.pdf")
+    text = "<!-- image -->\n\n" + "A caption the layout model read off the page. " * 3
+    fallback = _RecordingFallback(result=text)
+    fallback.ocr_enabled = False
+
+    assert AnydocParser(fallback_parser=fallback).parse_file(path) == text
+
+
 def test_scanned_pdf_with_near_empty_fallback_and_ocr_on_reports_it(tmp_path):
     from docsgpt.parser.file.base_parser import NoTextLayerError
 
@@ -601,6 +646,33 @@ def test_resource_limit_on_a_spreadsheet_delegates_to_the_tabular_fallback(tmp_p
     assert parser.parse_file(path) == FALLBACK_TEXT
     assert fallback.calls == [path]
     assert parser.last_engine == "_RecordingFallback"
+
+
+def test_a_spreadsheet_the_fallback_hands_on_keeps_the_engine_that_read_it(tmp_path, monkeypatch):
+    """docling hands an oversized workbook to pandas; the record names pandas, not docling."""
+    from docsgpt.parser.parse_record import build_parse_record
+
+    fake = _fake_anydoc(monkeypatch, None)
+
+    def _refuse(path):
+        raise fake.ResourceLimitError("resource limit exceeded (max_xml_nodes): 2000000")
+
+    class DoclingXLSXParser(_RecordingFallback):
+        """Reports the parser it delegated to, and keeps no ``last_engine`` of its own."""
+
+        def get_file_metadata(self, file):
+            return {"parse_engine": "ExcelParser"}
+
+    fake.to_markdown = _refuse
+    parser = AnydocParser(fallback_parser=DoclingXLSXParser())
+    path = tmp_path / "big.xlsx"
+    path.write_bytes(b"PK")
+
+    parser.parse_file(path)
+
+    assert parser.last_engine == "ExcelParser"
+    assert parser.get_file_metadata(path)["parse_engine"] == "ExcelParser"
+    assert build_parse_record(parser, parser.get_file_metadata(path))["engine"] == "pandas"
 
 
 def test_resource_limit_on_a_spreadsheet_without_fallback_is_terminal(tmp_path, monkeypatch):

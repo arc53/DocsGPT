@@ -8,11 +8,27 @@ const activity = vi.hoisted(() => ({ now: vi.fn(), stopMessage: vi.fn() }));
 vi.mock('../api/services/activityService', () => ({ default: activity }));
 const schedules = vi.hoisted(() => ({ setPaused: vi.fn() }));
 vi.mock('../api/services/schedulesService', () => ({ default: schedules }));
+const requests = vi.hoisted(() => ({
+  get: vi.fn(),
+  answer: vi.fn(),
+  cancel: vi.fn(),
+}));
+vi.mock('../api/services/personRequestsService', () => ({
+  default: requests,
+  PersonRequestError: class extends Error {},
+}));
+const signInAgain = vi.hoisted(() => ({ reconnect: vi.fn() }));
+vi.mock('../connectors/SignInAgainNotice', () => ({
+  useSignInAgain: () => ({ reconnect: signInAgain.reconnect, modals: null }),
+}));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     // Counts and name lists show as the text the key interpolates.
-    t: (key: string, opts?: { formatted?: string; tools?: string }) =>
-      [key, opts?.formatted, opts?.tools].filter(Boolean).join(':'),
+    t: (
+      key: string,
+      opts?: { formatted?: string; tools?: string; name?: string },
+    ) =>
+      [key, opts?.formatted, opts?.tools, opts?.name].filter(Boolean).join(':'),
     i18n: { language: 'en' },
   }),
 }));
@@ -25,7 +41,7 @@ import {
 } from '../notifications/notificationsSlice';
 import activityReducer, { loadActivityNow } from './activitySlice';
 import Now from './Now';
-import type { NowSnapshot } from './types';
+import type { NowSnapshot, RequestItem } from './types';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -185,12 +201,12 @@ describe('Now page', () => {
     container.remove();
   });
 
-  const render = async (snapshot?: NowSnapshot) => {
+  const render = async (snapshot?: NowSnapshot, path = '/activity') => {
     await act(async () => {
       root.render(
         <Provider store={makeStore(snapshot)}>
           <TooltipProvider>
-            <MemoryRouter>
+            <MemoryRouter initialEntries={[path]}>
               <Now />
             </MemoryRouter>
           </TooltipProvider>
@@ -212,6 +228,85 @@ describe('Now page', () => {
       'activity.now.approve:send_email and http_request',
     );
     expect(container.textContent).toContain('activity.now.reconnect');
+  });
+
+  it("asks a team's Admins to reconnect the team's broken account, and nobody else", async () => {
+    const teamStore = (actions: string[]) => {
+      const store = configureStore({
+        reducer: {
+          activity: activityReducer,
+          preference: () => ({ token: 'tok' }),
+          connectors: () => ({
+            // The caller's own broken account waits for Personal.
+            connections: [
+              {
+                id: 'k1',
+                name: 'Slack',
+                display_name: null,
+                account_label: 'dana@example.com',
+                status: 'reconnect_needed',
+              },
+            ],
+            teams: {
+              t1: {
+                catalog: [],
+                loaded: true,
+                failed: false,
+                latestRequestId: null,
+                connections: [
+                  {
+                    id: 'drive',
+                    connector_key: 'google_drive',
+                    name: 'Google Drive',
+                    display_name: null,
+                    account_label: 'ops@example.com',
+                    owner: 'team',
+                    status: 'reconnect_needed',
+                    allowed_actions: actions,
+                    source_count: 3,
+                    broken_since: new Date().toISOString(),
+                  },
+                ],
+              },
+            },
+          }),
+          workspace: () => ({ current: 't1' }),
+          monitors: () => ({ order: [], byId: {}, loading: false }),
+          schedules: (state = {}) => state,
+        },
+      });
+      store.dispatch(loadActivityNow.fulfilled(SNAPSHOT, 'req'));
+      return store;
+    };
+    const renderIn = async (store: ReturnType<typeof teamStore>) =>
+      act(async () => {
+        root.render(
+          <Provider store={store}>
+            <TooltipProvider>
+              <MemoryRouter>
+                <Now />
+              </MemoryRouter>
+            </TooltipProvider>
+          </Provider>,
+        );
+      });
+    signInAgain.reconnect.mockReset();
+    await renderIn(teamStore(['view', 'sync', 'manage']));
+    const rows = Array.from(container.querySelectorAll('li')).filter((li) =>
+      li.textContent?.includes('activity.now.reconnect'),
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0].textContent).toContain('activity.now.teamConnection');
+    expect(rows[0].textContent).toContain('activity.now.feedsSources:3');
+    expect(rows[0].textContent).toContain('activity.now.since');
+    expect(rows[0].textContent).not.toContain('dana@example.com');
+    await act(async () => button('activity.now.reconnectAction').click());
+    expect(signInAgain.reconnect).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'drive', owner: 'team' }),
+    );
+    // An Editor gets no row: only the owner and Admins can reconnect it.
+    await renderIn(teamStore(['view', 'sync']));
+    expect(container.textContent).not.toContain('activity.now.reconnect');
   });
 
   it('lists a chat waiting on its questions, counted with the rest', async () => {
@@ -319,16 +414,31 @@ describe('Now page', () => {
   });
 
   it('says what an ingest is doing and how long it has run', async () => {
-    await render();
-    const [embedding, reading] = Array.from(
-      container.querySelectorAll('li[data-kind="ingest"]'),
-    ) as HTMLElement[];
-    expect(embedding.textContent).toContain('activity.now.operation.sync');
-    expect(embedding.textContent).toContain('activity.now.chunks');
-    expect(reading.textContent).toContain('activity.now.operation.upload');
-    expect(reading.textContent).toContain('activity.now.reading');
-    expect(reading.textContent).toContain('1:35');
-    expect(reading.querySelector('[role="progressbar"]')).toBeNull();
+    // A pinned clock: the run time must not tick on while the test runs.
+    const now = Date.parse('2026-11-15T12:00:00Z');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(now);
+    try {
+      await render({
+        ...SNAPSHOT,
+        running: SNAPSHOT.running.map((item) =>
+          item.id === 's2'
+            ? { ...item, started_at: new Date(now - 95_000).toISOString() }
+            : item,
+        ),
+      });
+      const [embedding, reading] = Array.from(
+        container.querySelectorAll('li[data-kind="ingest"]'),
+      ) as HTMLElement[];
+      expect(embedding.textContent).toContain('activity.now.operation.sync');
+      expect(embedding.textContent).toContain('activity.now.chunks');
+      expect(reading.textContent).toContain('activity.now.operation.upload');
+      expect(reading.textContent).toContain('activity.now.reading');
+      expect(reading.textContent).toContain('1:35');
+      expect(reading.querySelector('[role="progressbar"]')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('lists a knowledge sync batch in Up next', async () => {
@@ -355,6 +465,531 @@ describe('Now page', () => {
     await render();
     await act(async () => button('agents.schedules.resume').click());
     expect(schedules.setPaused).toHaveBeenCalledWith('x1', 'resume', 'tok');
+  });
+
+  const REQUEST: RequestItem = {
+    kind: 'request',
+    id: 'request:q1',
+    request_id: 'q1',
+    request_kind: 'step',
+    title: 'Approve refund over €500',
+    trigger: 'app',
+    source: {
+      kind: 'workflow',
+      name: 'Refund Desk',
+      agent_id: 'a1',
+      workflow_id: 'w1',
+    },
+    starter: { user_id: 'julia', label: 'julia@meridian.test' },
+    agent_id: 'a1',
+    agent_name: 'Refund Desk',
+    deadline: new Date(Date.now() + 3 * 86_400_000).toISOString(),
+  };
+  const DETAIL = {
+    id: 'q1',
+    kind: 'step',
+    status: 'open',
+    title: 'Approve refund over €500',
+    message: 'Refund €640.00 to Halvorsen Logistics.',
+    answers: [
+      { label: 'Approve', sourceHandle: 'approve' },
+      { label: 'Reject', sourceHandle: 'reject' },
+    ],
+    fields: [],
+    details: {},
+    workspace: { id: 't1', name: 'Customer Support' },
+    source: REQUEST.source,
+    asked: [{ user_id: 'dana', label: 'dana@meridian.test' }],
+    starter: REQUEST.starter,
+    trigger: 'app',
+    deadline: REQUEST.deadline,
+    created_at: new Date().toISOString(),
+    closed_at: null,
+    answer: null,
+    answered_by: null,
+    answered_at: null,
+    comment: null,
+    field_values: null,
+    you: {
+      asked: true,
+      is_starter: false,
+      can_answer: true,
+      can_cancel: false,
+    },
+  };
+  const rowOf = (text: string) =>
+    Array.from(container.querySelectorAll('li')).find((li) =>
+      li.textContent?.includes(text),
+    ) as HTMLElement;
+  const sheet = () =>
+    document.querySelector<HTMLElement>('[data-slot="sheet-content"]');
+
+  it('lists a request first, drawn like an approval, and opens it in the panel', async () => {
+    requests.get.mockReset().mockResolvedValue(DETAIL);
+    await render({
+      ...SNAPSHOT,
+      needs_you: [
+        REQUEST,
+        {
+          ...REQUEST,
+          id: 'request:q2',
+          request_id: 'q2',
+          request_kind: 'tool',
+          title: 'Approve Gmail · send_message',
+          trigger: 'schedule',
+          source: {
+            ...REQUEST.source,
+            kind: 'agent',
+            name: 'Vendor Due Diligence',
+          },
+          starter: { user_id: 'lena', label: 'lena@meridian.test' },
+        },
+        ...SNAPSHOT.needs_you,
+      ],
+    });
+    const items = Array.from(container.querySelectorAll('section li')).map(
+      (li) => li.textContent ?? '',
+    );
+    expect(items[0]).toContain('Approve refund over €500');
+    expect(items[1]).toContain('Approve Gmail · send_message');
+    const step = rowOf('Approve refund over €500');
+    expect(step.textContent).toContain('activity.kind.workflow');
+    expect(step.textContent).toContain('Refund Desk');
+    expect(step.textContent).toContain(
+      'personRequests.startedBy:julia@meridian.test',
+    );
+    expect(step.textContent).toContain('personRequests.answerBy');
+    expect(step.textContent).toContain('personRequests.request');
+    const scheduled = rowOf('Approve Gmail · send_message');
+    expect(scheduled.textContent).toContain('activity.kind.schedule');
+    expect(scheduled.textContent).toContain(
+      'personRequests.setBy:lena@meridian.test',
+    );
+    // Counted with the rest: two requests, two items and the reconnect.
+    const needsYou = Array.from(container.querySelectorAll('h2, h3'))
+      .find((h) => h.textContent?.startsWith('activity.now.needsYou'))
+      ?.querySelector('[data-slot="count"]')?.textContent;
+    expect(needsYou).toContain('5');
+
+    const review = Array.from(step.querySelectorAll('button')).find(
+      (b) => b.textContent === 'activity.now.review',
+    ) as HTMLButtonElement;
+    await act(async () => review.click());
+    expect(requests.get).toHaveBeenCalledWith('q1', 'tok');
+    expect(sheet()?.textContent).toContain('Refund €640.00 to Halvorsen');
+    // The row whose panel is open is selected.
+    expect(rowOf('Approve refund over €500').getAttribute('aria-current')).toBe(
+      'true',
+    );
+  });
+
+  it('opens the request a link names, even before the snapshot is in', async () => {
+    requests.get.mockReset().mockResolvedValue(DETAIL);
+    activity.now.mockReset().mockReturnValue(new Promise(() => undefined));
+    await act(async () => {
+      const store = configureStore({
+        reducer: {
+          activity: activityReducer,
+          preference: () => ({ token: 'tok' }),
+          connectors: () => ({ connections: [] }),
+          monitors: () => ({ order: [], byId: {}, loading: false }),
+        },
+      });
+      root.render(
+        <Provider store={store}>
+          <TooltipProvider>
+            <MemoryRouter initialEntries={['/activity?request=q1']}>
+              <Now />
+            </MemoryRouter>
+          </TooltipProvider>
+        </Provider>,
+      );
+    });
+    expect(requests.get).toHaveBeenCalledWith('q1', 'tok');
+    expect(sheet()?.textContent).toContain('Approve refund over €500');
+  });
+
+  it("marks a run that waits for someone's answer, counted on the card", async () => {
+    const waiting = {
+      kind: 'workflow' as const,
+      id: 'r7',
+      run_id: 'r7',
+      status: 'waiting',
+      title: 'Refund Desk',
+      agent_id: 'a1',
+      started_at: new Date().toISOString(),
+      waiting_for: {
+        request_id: 'q7',
+        request_kind: 'step' as const,
+        title: 'Approve refund over €500',
+        mode: 'people' as const,
+        role: null,
+        asked: [{ user_id: 'lena', label: 'lena@meridian.test' }],
+        count: 1,
+        deadline: REQUEST.deadline,
+        you_can_answer: false,
+      },
+    };
+    await render({
+      ...SNAPSHOT,
+      running: [waiting, ...SNAPSHOT.running],
+      stats: { ...SNAPSHOT.stats, waiting_runs: 1 },
+    });
+    const row = container.querySelector(
+      'li[data-kind="workflow"]',
+    ) as HTMLElement;
+    expect(row.textContent).toContain(
+      'personRequests.waitingFor:lena@meridian.test',
+    );
+    expect(row.textContent).not.toContain('activity.now.running');
+    expect(row.querySelector('.lucide-hourglass')).not.toBeNull();
+    // Not theirs to answer: no Review.
+    expect(row.textContent).not.toContain('activity.now.review');
+    const stat = (label: string) =>
+      Array.from(container.querySelectorAll('p')).find(
+        (p) => p.textContent === label,
+      )?.parentElement?.textContent;
+    // The card counts every row listed, and says how many wait.
+    expect(stat('activity.now.stats.running')).toContain(
+      String(SNAPSHOT.running.length + 1),
+    );
+    expect(stat('activity.now.stats.running')).toContain(
+      'activity.now.stats.waiting:1',
+    );
+
+    // One the caller may answer points them at it.
+    requests.get.mockReset().mockResolvedValue({ ...DETAIL, id: 'q7' });
+    await render({
+      ...SNAPSHOT,
+      running: [
+        {
+          ...waiting,
+          waiting_for: {
+            ...waiting.waiting_for,
+            mode: 'roles' as const,
+            role: 'admin' as const,
+            count: 3,
+            you_can_answer: true,
+          },
+        },
+      ],
+      stats: { ...SNAPSHOT.stats, waiting_runs: 1 },
+    });
+    const mine = container.querySelector(
+      'li[data-kind="workflow"]',
+    ) as HTMLElement;
+    expect(mine.textContent).toContain(
+      'personRequests.waitingFor:agents.workflow.askPerson.who.admins',
+    );
+    const review = Array.from(mine.querySelectorAll('button')).find(
+      (b) => b.textContent === 'activity.now.review',
+    ) as HTMLButtonElement;
+    await act(async () => review.click());
+    expect(requests.get).toHaveBeenCalledWith('q7', 'tok');
+  });
+
+  it('opens the request of a run waiting for someone else, where its starter can cancel it', async () => {
+    const waitingFor = {
+      title: 'Approve refund over €500',
+      mode: 'roles' as const,
+      role: 'admin' as const,
+      asked: [{ user_id: 'dana', label: 'dana@meridian.test' }],
+      count: 1,
+      deadline: REQUEST.deadline,
+      you_can_answer: false,
+    };
+    const starterView = {
+      ...DETAIL,
+      you: {
+        asked: false,
+        is_starter: true,
+        can_answer: false,
+        can_cancel: true,
+      },
+    };
+    const cases = [
+      {
+        row: {
+          kind: 'workflow' as const,
+          id: 'r9',
+          run_id: 'r9',
+          status: 'waiting',
+          title: 'Refund Desk',
+          agent_id: 'a1',
+          started_at: new Date().toISOString(),
+          waiting_for: {
+            ...waitingFor,
+            request_id: 'q9',
+            request_kind: 'step' as const,
+          },
+        },
+        detail: { ...starterView, id: 'q9' },
+      },
+      // A scheduled run waiting for a tool approval, listed for whoever set the schedule.
+      {
+        row: {
+          kind: 'schedule' as const,
+          id: 'sr1',
+          run_id: 'sr1',
+          schedule_id: 's1',
+          status: 'waiting',
+          title: 'Vendor Due Diligence',
+          agent_id: 'a2',
+          started_at: new Date().toISOString(),
+          waiting_for: {
+            ...waitingFor,
+            request_id: 'q10',
+            request_kind: 'tool' as const,
+            title: 'Approve Gmail · send_message',
+          },
+        },
+        detail: {
+          ...starterView,
+          id: 'q10',
+          kind: 'tool',
+          title: 'Approve Gmail · send_message',
+          answers: [
+            { label: 'Approve', sourceHandle: 'approve' },
+            { label: 'Deny', sourceHandle: 'deny' },
+          ],
+          details: { tool: 'Gmail', action: 'send_message', arguments: {} },
+          trigger: 'schedule',
+        },
+      },
+    ];
+    for (const { row: item, detail } of cases) {
+      requests.get.mockReset().mockResolvedValue(detail);
+      await render({
+        ...SNAPSHOT,
+        running: [item],
+        stats: { ...SNAPSHOT.stats, waiting_runs: 1 },
+      });
+      const row = container.querySelector(
+        `li[data-kind="${item.kind}"]`,
+      ) as HTMLElement;
+      // Not theirs to answer: no Review, but a quiet way to the request.
+      expect(row.textContent).not.toContain('activity.now.review');
+      const view = Array.from(row.querySelectorAll('button')).find(
+        (b) => b.textContent === 'activity.now.viewRequest',
+      ) as HTMLButtonElement;
+      expect(view).toBeDefined();
+      await act(async () => view.click());
+      expect(requests.get).toHaveBeenCalledWith(
+        item.waiting_for.request_id,
+        'tok',
+      );
+      const panel = sheet()?.textContent ?? '';
+      expect(panel).toContain('personRequests.asked');
+      expect(panel).toContain('personRequests.waitingUntil');
+      expect(
+        Array.from(sheet()?.querySelectorAll('button') ?? []).some(
+          (b) => b.textContent === 'personRequests.cancel',
+        ),
+      ).toBe(true);
+      await act(async () => root.render(<></>));
+    }
+  });
+
+  it('keeps a run answered but not yet resumed waiting, with no target to name', async () => {
+    await render({
+      ...SNAPSHOT,
+      running: [
+        {
+          kind: 'workflow' as const,
+          id: 'r12',
+          run_id: 'r12',
+          status: 'waiting',
+          title: 'Refund Desk',
+          agent_id: 'a1',
+          progress: 0.5,
+          started_at: new Date(Date.now() - 90_000).toISOString(),
+          waiting_for: null,
+        },
+      ],
+      stats: { ...SNAPSHOT.stats, waiting_runs: 1 },
+    });
+    const row = container.querySelector(
+      'li[data-kind="workflow"]',
+    ) as HTMLElement;
+    expect(row.textContent).toContain('Refund Desk');
+    // Neither bar nor stopwatch, and no Running badge: it waits.
+    expect(row.querySelector('[role="progressbar"]')).toBeNull();
+    expect(row.querySelector('.tabular-nums')).toBeNull();
+    expect(row.textContent).not.toContain('activity.now.running');
+    expect(row.querySelector('.lucide-hourglass')).not.toBeNull();
+    expect(row.textContent).toContain('activity.history.status.waiting');
+    expect(row.textContent).not.toContain('personRequests.waitingFor');
+    // No request to open.
+    const labels = Array.from(row.querySelectorAll('button')).map(
+      (b) => b.textContent,
+    );
+    expect(labels).not.toContain('activity.now.review');
+    expect(labels).not.toContain('activity.now.viewRequest');
+  });
+
+  it("lists a team's waiting webhook run for an Admin who may not open its request", async () => {
+    await render({
+      ...SNAPSHOT,
+      running: [
+        {
+          kind: 'workflow' as const,
+          id: 'r11',
+          run_id: 'r11',
+          status: 'waiting',
+          title: 'Refund Desk',
+          agent_id: 'a1',
+          started_at: new Date().toISOString(),
+          waiting_for: {
+            request_id: 'q11',
+            request_kind: 'step' as const,
+            title: 'Approve refund over €500',
+            mode: 'people' as const,
+            role: null,
+            asked: [{ user_id: 'julia', label: 'julia@meridian.test' }],
+            count: 1,
+            deadline: REQUEST.deadline,
+            you_can_answer: false,
+            you_can_view: false,
+          },
+        },
+      ],
+      stats: { ...SNAPSHOT.stats, waiting_runs: 1 },
+    });
+    const row = container.querySelector(
+      'li[data-kind="workflow"]',
+    ) as HTMLElement;
+    expect(row.textContent).toContain('Refund Desk');
+    expect(row.textContent).toContain(
+      'personRequests.waitingFor:julia@meridian.test',
+    );
+    const labels = Array.from(row.querySelectorAll('button')).map(
+      (b) => b.textContent,
+    );
+    // Neither asked nor its starter: the request isn't theirs to open, the agent's logs are.
+    expect(labels).not.toContain('activity.now.review');
+    expect(labels).not.toContain('activity.now.viewRequest');
+    expect(labels).toContain('activity.now.open');
+  });
+
+  it('gives a run the caller may answer only its Review', async () => {
+    await render({
+      ...SNAPSHOT,
+      running: [
+        {
+          kind: 'workflow' as const,
+          id: 'r9',
+          run_id: 'r9',
+          status: 'waiting',
+          title: 'Refund Desk',
+          agent_id: 'a1',
+          started_at: new Date().toISOString(),
+          waiting_for: {
+            request_id: 'q9',
+            request_kind: 'step' as const,
+            title: 'Approve refund over €500',
+            mode: 'roles' as const,
+            role: 'admin' as const,
+            asked: [],
+            count: 3,
+            deadline: REQUEST.deadline,
+            you_can_answer: true,
+          },
+        },
+      ],
+      stats: { ...SNAPSHOT.stats, waiting_runs: 1 },
+    });
+    const row = container.querySelector(
+      'li[data-kind="workflow"]',
+    ) as HTMLElement;
+    expect(row.textContent).toContain('activity.now.review');
+    expect(row.textContent).not.toContain('activity.now.viewRequest');
+  });
+
+  it('keeps no stopwatch or progress on a run that waits', async () => {
+    const now = Date.parse('2026-11-15T12:00:00Z');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(now);
+    const interval = vi.spyOn(window, 'setInterval');
+    try {
+      await render({
+        ...SNAPSHOT,
+        running: [
+          {
+            kind: 'workflow' as const,
+            id: 'r8',
+            run_id: 'r8',
+            status: 'waiting',
+            title: 'Refund Desk',
+            agent_id: 'a1',
+            started_at: new Date(now - 95_000).toISOString(),
+            workflow_progress: {
+              done: 1,
+              total: 3,
+              current: { node_id: 'ask', title: 'Approve', type: 'ask_person' },
+            },
+            waiting_for: {
+              request_id: 'q8',
+              request_kind: 'step' as const,
+              title: 'Approve refund',
+              mode: 'starter' as const,
+              role: null,
+              asked: [],
+              count: 1,
+              deadline: REQUEST.deadline,
+              you_can_answer: false,
+            },
+          },
+        ],
+      });
+      const row = container.querySelector(
+        'li[data-kind="workflow"]',
+      ) as HTMLElement;
+      expect(row.textContent).not.toContain('1:35');
+      expect(row.querySelector('[role="progressbar"]')).toBeNull();
+      // Nothing under Running moves each second, so Now doesn't re-render
+      // every second.
+      expect(interval.mock.calls.some(([, every]) => every === 1000)).toBe(
+        false,
+      );
+    } finally {
+      interval.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('says on the Needs you card which item runs out first, of any kind', async () => {
+    const sub = () =>
+      Array.from(container.querySelectorAll('p')).find(
+        (p) => p.textContent === 'activity.now.stats.needsYou',
+      )?.parentElement?.textContent;
+    await render({
+      ...SNAPSHOT,
+      needs_you: [REQUEST, ...SNAPSHOT.needs_you],
+      stats: {
+        ...SNAPSHOT.stats,
+        soonest_deadline: {
+          kind: 'request',
+          id: REQUEST.id,
+          at: new Date(Date.now() + 24 * 60_000).toISOString(),
+        },
+      },
+    });
+    expect(sub()).toContain('activity.now.stats.requestExpires');
+    await render({
+      ...SNAPSHOT,
+      stats: {
+        ...SNAPSHOT.stats,
+        soonest_deadline: {
+          kind: 'question',
+          id: 'question:c3',
+          at: new Date(Date.now() + 24 * 60_000).toISOString(),
+        },
+      },
+    });
+    expect(sub()).toContain('activity.now.stats.questionExpires');
+    // An older server sends none: the first approval's.
+    await render();
+    expect(sub()).toContain('activity.now.stats.approvalExpires');
   });
 
   it('filters the running list by kind', async () => {

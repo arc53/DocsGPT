@@ -7,12 +7,15 @@ when it is but the role can't perform the action, and writes land as the owner.
 
 from __future__ import annotations
 
+import inspect
 import uuid
 from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
 import pytest
 from flask import Flask
+
+from tests.api.user.sync_messages import assert_sync_binds_on_both_releases
 
 OWNER = "alice-roles"
 EDITOR = "bob-roles-editor"
@@ -53,6 +56,18 @@ CHUNKS = "docsgpt.api.user.sources.chunks"
 UPLOAD = "docsgpt.api.user.sources.upload"
 CONNECTOR = "docsgpt.api.connector.routes"
 CONNECTIONS = "docsgpt.connectors.service"
+
+
+def _binds_on_both_releases(task_name, kwargs):
+    """A queued sync still sends the retriever (as before: a row has none, so "classic") and binds on either worker."""
+    from docsgpt.api.user import tasks
+
+    assert kwargs["retriever"] == "classic"
+    if task_name == "sync_source":
+        assert_sync_binds_on_both_releases(kwargs=kwargs)
+    else:
+        # ``ingest_connector_task``'s signature is the previous release's.
+        inspect.signature(getattr(tasks, task_name).run).bind(**kwargs)
 
 
 def _shared_source(pg_conn, **kwargs):
@@ -119,7 +134,7 @@ class TestListPayload:
         assert e["allowed_actions"] == sorted(e["allowed_actions"])
         assert e["team_access"] == "editor"
         assert v["access"] == "viewer"
-        assert v["allowed_actions"] == ["use", "view_config"]
+        assert v["allowed_actions"] == ["move_folder", "use", "view_config"]
         # viewers_can_see_config defaults on.
         assert "config" in v
 
@@ -137,7 +152,7 @@ class TestListPayload:
         vp = next(r for r in vpage.json["paginated"] if r["id"] == sid)
         # Only the behaviour selector survives: the UI needs it to pick the view.
         assert v["config"] == {"kind": "classic"}
-        assert v["allowed_actions"] == ["use"]
+        assert v["allowed_actions"] == ["move_folder", "use"]
         assert vp["config"] == {"kind": "classic"}
         assert "retrieval" in e["config"]
 
@@ -260,6 +275,7 @@ class TestSyncSource:
             assert delay.call_args.kwargs["user"] == OWNER
             # The editor who asked receives the sync's events too.
             assert delay.call_args.kwargs["actor_id"] == user
+            _binds_on_both_releases("sync_source", delay.call_args.kwargs)
         else:
             delay.assert_not_called()
 
@@ -328,6 +344,7 @@ class TestWebsiteWrites:
         assert resp.status_code == 200, resp.json
         assert sync.call_args.kwargs["user"] == OWNER
         assert sync.call_args.kwargs["actor_id"] == EDITOR
+        _binds_on_both_releases("sync_source", sync.call_args.kwargs)
 
     def test_a_reingest_that_syncs_carries_the_editor(self, app, pg_conn):
         from docsgpt.api.user.sources.routes import ReingestSource
@@ -341,6 +358,7 @@ class TestWebsiteWrites:
         assert resp.status_code == 200, resp.json
         assert sync.call_args.kwargs["kwargs"]["user"] == OWNER
         assert sync.call_args.kwargs["kwargs"]["actor_id"] == EDITOR
+        _binds_on_both_releases("sync_source", sync.call_args.kwargs["kwargs"])
 
 
 class TestConfig:
@@ -418,6 +436,135 @@ class TestWikiWrites:
                 lambda: ConvertSourceToWiki().post(sid), method="POST",
             )
         assert resp.status_code == status
+
+
+class TestConvertMoveAgents:
+    """``move_agents`` repoints the owner's agents, so only someone who may edit them can ask for it."""
+
+    TREE = {"a.md": {"type": "text/markdown", "size_bytes": 1}}
+
+    def _convert(self, app, pg_conn, sid, token, body):
+        from docsgpt.api.user.sources.routes import ConvertSourceToWiki
+
+        delay = MagicMock()
+        delay.return_value.id = "task-1"
+        with _patch_db(pg_conn, ROUTES), patch(f"{ROUTES}.convert_source_to_wiki.delay", delay):
+            with app.test_request_context(f"/api/sources/{sid}/wiki/convert", method="POST", json=body):
+                from flask import request
+
+                request.decoded_token = token
+                resp = ConvertSourceToWiki().post(sid)
+        return resp, delay
+
+    def _team_source(self, pg_conn):
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+        from docsgpt.storage.db.repositories.team_members import TeamMembersRepository
+        from docsgpt.storage.db.repositories.teams import TeamsRepository
+        from docsgpt.workspaces.principal import principal_id
+
+        tid = str(TeamsRepository(pg_conn).create("Ops", f"ops-{uuid.uuid4().hex[:6]}", OWNER)["id"])
+        TeamMembersRepository(pg_conn).add_member(tid, EDITOR, role="team_editor")
+        src = SourcesRepository(pg_conn).create(
+            "team-src", user_id=principal_id(tid), type="crawler", directory_structure=self.TREE,
+            created_by=OWNER,
+        )
+        return str(src["id"])
+
+    def test_owner_may_move_agents(self, app, pg_conn):
+        sid = _shared_source(pg_conn, directory_structure=self.TREE)
+        resp, delay = self._convert(app, pg_conn, sid, {"sub": OWNER}, {"move_agents": True})
+        assert resp.status_code == 200
+        assert delay.call_args.kwargs["move_agents"] is True
+
+    def test_editor_of_a_shared_source_may_not_move_the_owners_agents(self, app, pg_conn):
+        sid = _shared_source(pg_conn, directory_structure=self.TREE)
+        resp, delay = self._convert(app, pg_conn, sid, {"sub": EDITOR}, {"move_agents": True})
+        assert resp.status_code == 403
+        assert resp.json["success"] is False and resp.json["message"]
+        delay.assert_not_called()
+
+    def test_editor_of_a_shared_blank_source_converts_it_without_moving_agents(self, app, pg_conn):
+        # The modal hides the switch for a blank source: asking for the move would refuse the conversion.
+        sid = _shared_source(pg_conn)
+        resp, _ = self._convert(app, pg_conn, sid, {"sub": EDITOR}, {"move_agents": True})
+        assert resp.status_code == 403
+        resp, delay = self._convert(app, pg_conn, sid, {"sub": EDITOR}, {})
+        assert resp.status_code == 200
+        assert resp.json["enabled"] is True
+        delay.assert_not_called()
+
+    def test_editor_of_a_shared_source_may_not_copy_it(self, app, pg_conn):
+        # The copy is the owner's new source, which the editor could not open.
+        sid = _shared_source(pg_conn, directory_structure=self.TREE)
+        resp, delay = self._convert(app, pg_conn, sid, {"sub": EDITOR}, {})
+        assert resp.status_code == 403
+        assert resp.json["message"]
+        delay.assert_not_called()
+
+    def test_team_editor_may_copy_the_teams_source(self, app, pg_conn):
+        sid = self._team_source(pg_conn)
+        resp, delay = self._convert(app, pg_conn, sid, {"sub": EDITOR}, {})
+        assert resp.status_code == 200
+        assert delay.called
+
+    def test_team_editor_may_move_the_teams_agents(self, app, pg_conn):
+        sid = self._team_source(pg_conn)
+        resp, delay = self._convert(app, pg_conn, sid, {"sub": EDITOR}, {"move_agents": True})
+        assert resp.status_code == 200
+        assert delay.call_args.kwargs["move_agents"] is True
+        assert delay.call_args.kwargs["actor_id"] == EDITOR
+
+    @pytest.mark.parametrize(
+        "scopes, agent_filter, status",
+        [
+            (["sources:write"], None, 403),
+            (["sources:write", "agents:write"], None, 200),
+            # A token held to some agents can't be trusted with every agent on the source.
+            (["sources:write", "agents:write"], ["00000000-0000-0000-0000-000000000001"], 403),
+        ],
+    )
+    def test_token_needs_agents_write_on_every_agent(self, app, pg_conn, scopes, agent_filter, status):
+        sid = _shared_source(pg_conn, directory_structure=self.TREE)
+        token = {"sub": OWNER, "auth_method": "pat", "scopes": scopes}
+        if agent_filter is not None:
+            token["resource_filter"] = {"agents": agent_filter}
+        resp, delay = self._convert(app, pg_conn, sid, token, {"move_agents": True})
+        assert resp.status_code == status
+        assert delay.called == (status == 200)
+
+    def test_token_without_agents_write_may_still_convert(self, app, pg_conn):
+        sid = _shared_source(pg_conn, directory_structure=self.TREE)
+        token = {"sub": OWNER, "auth_method": "pat", "scopes": ["sources:write"]}
+        resp, delay = self._convert(app, pg_conn, sid, token, {})
+        assert resp.status_code == 200
+        assert delay.call_args.kwargs["move_agents"] is False
+
+    def test_source_restricted_token_may_not_copy_a_source(self, app, pg_conn):
+        # The copy is a new source outside the token's allowlist, which POST /api/sources/wiki refuses too.
+        sid = _shared_source(pg_conn, directory_structure=self.TREE)
+        token = {"sub": OWNER, "auth_method": "pat", "scopes": ["sources:write"], "resource_filter": {"sources": [sid]}}
+        resp, delay = self._convert(app, pg_conn, sid, token, {})
+        assert resp.status_code == 403
+        assert resp.json["success"] is False and resp.json["message"]
+        delay.assert_not_called()
+
+    def test_source_restricted_token_may_enable_a_blank_source_in_place(self, app, pg_conn):
+        sid = _shared_source(pg_conn)
+        token = {"sub": OWNER, "auth_method": "pat", "scopes": ["sources:write"], "resource_filter": {"sources": [sid]}}
+        resp, delay = self._convert(app, pg_conn, sid, token, {})
+        assert resp.status_code == 200
+        assert resp.json["enabled"] is True
+        delay.assert_not_called()
+
+    def test_token_restricted_on_another_family_may_copy_a_source(self, app, pg_conn):
+        sid = _shared_source(pg_conn, directory_structure=self.TREE)
+        token = {
+            "sub": OWNER, "auth_method": "pat", "scopes": ["sources:write"],
+            "resource_filter": {"prompts": ["00000000-0000-0000-0000-000000000001"]},
+        }
+        resp, delay = self._convert(app, pg_conn, sid, token, {})
+        assert resp.status_code == 200
+        assert delay.called
 
 
 # ---------------------------------------------------------------------------
@@ -558,6 +705,7 @@ class TestConnectorSync:
         assert kwargs["connection_id"] == owner_connection
         # The sync runs as the owner; its events also reach the editor.
         assert kwargs["actor_id"] == EDITOR
+        _binds_on_both_releases("ingest_connector_task", kwargs)
 
     def test_editor_cannot_substitute_own_session(self, app, pg_conn):
         from docsgpt.storage.db.repositories.connector_sessions import (

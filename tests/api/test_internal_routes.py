@@ -183,7 +183,7 @@ class TestUploadIndex:
         from docsgpt.storage.db.repositories.sources import SourcesRepository
 
         app = _make_app()
-        form = {**self._base_form(source_id="legacy-source-1")}
+        form = {**self._base_form(source_id="legacy-source-1"), "chunk_count": "3", "byte_size": "900"}
         with patch(
             "docsgpt.api.internal.routes.settings.INTERNAL_KEY", _TEST_KEY
         ), patch(
@@ -202,6 +202,10 @@ class TestUploadIndex:
         repo = SourcesRepository(pg_conn)
         found = repo.get_by_legacy_id("legacy-source-1", "alice")
         assert found is not None
+        # The job name is not a language, and the retriever lives in the config.
+        assert found["language"] is None and "retriever" not in found
+        assert found["tokens"] == 100 and found["model"] == "emb"
+        assert (found["chunk_count"], found["byte_size"]) == (3, 900)
 
     def test_updates_existing_source(self, pg_conn):
         from docsgpt.storage.db.repositories.sources import SourcesRepository
@@ -230,7 +234,7 @@ class TestUploadIndex:
         assert r.status_code == 200
 
         updated = repo.get(str(created["id"]), "alice")
-        assert updated["tokens"] == "999"
+        assert updated["tokens"] == 999 and updated["language"] is None
 
     def test_handles_directory_structure_and_file_name_map(self, pg_conn):
         import json
@@ -418,7 +422,7 @@ class TestUploadIndex:
         """Post a sync whose two looks at the source row find ``rows`` in turn."""
         data = {**self._faiss_form(source_id, *self._index_files()), "operation": "sync"}
         found = iter(rows)
-        with patch("docsgpt.api.internal.routes._locked_source", side_effect=lambda *a: next(found)):
+        with patch("docsgpt.api.internal.routes._locked_source", side_effect=lambda *a, **k: next(found)):
             return self._post_faiss(pg_conn, storage, data)
 
     def test_faiss_sync_of_a_source_deleted_while_its_files_saved_removes_them(self, pg_conn, tmp_path):

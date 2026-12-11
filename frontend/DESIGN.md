@@ -288,8 +288,7 @@ size="xs"`. It is the same tint as a pressed toggle; the difference is that
   in forms, modals and sheets. Pill is for page chrome: header and toolbar
   actions, `SearchInput`, page filters (Logs, Analytics, GuardrailEvents,
   the admin Audit log toolbar, whose CSV / NDJSON exports are `outline field
-pill`), and a field that takes a pill header button's place (AgentsList's
-  new-folder field). Modal footers (`ModalActions`) stay `lg pill`.
+pill`). Modal footers (`ModalActions`) stay `lg pill`.
 - Buttons on the agent pages (Overview, Schedules, Analytics, Insights, Logs, the
   workflow builder's toolbar): see PATTERNS.md › Agent pages.
 - Rows in the navigation sidebar (`hover:bg-sidebar-accent … pl-3 gap-2.5
@@ -411,7 +410,7 @@ marks structure.
 
 Recipes by role:
 
-- Tiles are `filled`, `lg` (a folder row `default`), `interactive` only when a
+- Tiles are `filled`, `lg` (a folder tile `default`, see Folders), `interactive` only when a
   click navigates (a draft agent is not). The Add tool picker tiles are
   choices: `outline interactive lg` with `asChild` around a `<button>`.
 - Chart panels are `subtle lg` with fixed heights passed as layout; a chart
@@ -543,7 +542,7 @@ are `size="xs"`, `as="h3"` under a section heading and `as="h2"` for a panel
 straight under the page's title (`ChartPanel` on Analytics and Insights, and
 Insights' share-bar panels); a title row that also holds a legend or a
 "Resets" line keeps its wrapper and swaps only the heading. Disclosure
-headers (`CollapsibleTrigger look="section"`) and the Agents breadcrumb are not
+headers (`CollapsibleTrigger look="section"`) and a folder's crumb row are not
 SectionHeaders.
 
 ### OptionCard (`ui/option-card.tsx`)
@@ -713,8 +712,8 @@ Textarea, SelectTrigger `field`, Button `combobox` `default | field | lg` and
 CommandInput. The `sm` sizes stay 14px. A highlighted list row is
 `bg-accent` in Select, Command and DropdownMenu alike. A select list stops at
 the window edge and scrolls; one that can grow long (the landing page's model
-picker) passes `SelectContent capped`, which also stops it at CommandList's
-`max-h-75`. A `max-h-*` in `className` replaces the window limit rather than
+picker, the task model row) passes `SelectContent capped`, which also stops it
+at CommandList's `max-h-75`. A `max-h-*` in `className` replaces the window limit rather than
 adding to it. A list is as wide as its trigger; a page filter pill whose
 options run longer than its value (Logs' level, event and label filters,
 Guardrail activity, the analytics window, Token usage's Group by) passes
@@ -771,16 +770,18 @@ labels and wires it (see FormField).
 - A server-searched list passes `shouldFilter={false}` with `search` /
   `onSearchChange`, and `valueOption` when the picked option isn't in the
   current results.
-- A row's only action opens the item (`rowAction`: the agent form's Prompt
-  picker has Edit, `Pencil`, or View, `Eye`, for a prompt the role can't
-  change). It is a `ghost icon-sm` at the row's end, shown while the row is
+- A row's only action opens the item (`rowAction`: the Prompt picker,
+  `prompts/PromptPicker`, has Edit, `Pencil`, or View, `Eye`, for a prompt
+  the role can't change). It is a `ghost icon-sm` at the row's end, shown while the row is
   hovered or highlighted and always on touch (`pointer-coarse:`, as
   SuggestionRows), follows a `renderItem` body too, closes the picker and
   doesn't pick the row. Only the
   highlighted row's button is a tab stop (cmdk's `useCommandState`), so Tab
   from the search reaches it in one step, and its Enter stops before cmdk's
   root, which would pick the row. What else you do to an item (Duplicate,
-  Share, Delete) is on its page, and the picker's footer links there.
+  Share, Delete) is on its page, and the picker's footer links there. In a
+  knowledge picker, a folder row's chevron opens the folder in the picker
+  instead (see Folders › Pickers).
 - `mode="add"` is a picker that adds something (Share's "Add people or
   teams"): the trigger always shows the placeholder and no row is marked.
 - `footer` pins a row under the list, the same `PickerFooter` row as the
@@ -891,7 +892,8 @@ toggle) are not SettingRows.
 `<Checkbox checked onCheckedChange>` (Radix), never `<input type="checkbox">`
 (enforced): native boxes take the OS accent and ignore dark mode. `size`: `default`
 (16px, option rows), `sm` (14px, table cells). Unchecked it is an
-`border-input` box; checked, `primary` with a `primary-foreground` check.
+`border-input` box; checked, `primary` with a `primary-foreground` check;
+`checked="indeterminate"` (a folder partly picked) the same fill with a minus.
 Name it with a `Label htmlFor` or `aria-label`. For an on/off setting with a
 description use a Switch in a SettingRow instead.
 
@@ -953,7 +955,10 @@ and `showIcon={false}` drops the leading clock. Never a native
 `<input type="time">`, which ignores dark mode.
 
 `Calendar` is react-day-picker styled with the theme tokens, its days `ghost`
-Buttons; open it in a `Popover` from a field (ScheduleFormModal's date). Its
+Buttons; open it in a `Popover` from a field (ScheduleFormModal's date). Give
+it `locale={calendarLocale(i18n.language)}` (`ui/calendar-locale.ts`) so its
+month and weekday names, first weekday and screen-reader labels follow the UI
+language, English reading en-GB as `headingLocale()` does. Its
 day button carries the one approved lint exception in the file (see Approved
 exceptions).
 
@@ -1040,7 +1045,7 @@ filter, counts)` hides an item whose count is 0 unless it is the selected
 - **One recipe per page.** A Workspace list page's ToggleGroup is the
   _kind_, what the item is, the same split as its sections and its picker:
   Tools (Included · Added · Services · Custom), Knowledge (Files · Websites
-  · Synced · Wikis · Shared), Prompts (Included · Yours · Shared),
+  · Synced · Wikis), Prompts (Included · Yours · Shared),
   Connectors (Knowledge · Tools, by capability; `?capability=sync` is how
   Add knowledge links to it), sectioned Needs sign-in · Connected ·
   Available, with the status (Any status · Needs sign-in · Connected · Not
@@ -1052,6 +1057,14 @@ filter, counts)` hides an item whose count is 0 unless it is the selected
   the other applied, both live in the address (`?kind=`, `?usage=`), and the
   page's sections (`SectionHeader size="sm"`) carry their whole count, not the
   part on the current page.
+- **Shared with you is a section.** In Personal, every Workspace list page
+  (Agents, Knowledge, Tools, Prompts) ends with a "Shared with you" section
+  (`workspace.page.sharedWithYou`): the rows whose `origin` is `shared`
+  (`splitByOrigin`, never `ownership` or `type`), each tile naming its owner
+  (`CreatorMeta`) and the caller's role (`RoleMeta`). Knowledge has no Shared
+  kind: a shared source counts in its content kind. On Agents it is also a nav
+  item. A team has none, and hides Shared with you and Discovered in its nav
+  (`personalOnly` items): nothing is shared into a team.
 
 A picker filters by the same kinds: `usePickerKindFilter`
 (`hooks/usePickerKindFilter.tsx`) gives the xs track to pass as the picker's
@@ -1151,12 +1164,16 @@ percent, one `sr-only` run per row) and of its Analyzing state.
 wizard header. `shape`: `none`, `circle`, `square`; `variant`: `default`,
 `primary` (brand initials on `secondary`), `muted` (a grey
 `bg-muted-foreground/15` box with `foreground` initials), `icon` (the icon
-tile: `bg-muted` with muted text). Initials boxes pass the letters as
-children.
+tile: `bg-muted` with muted text), `warning` and `destructive` (the icon
+tile of a row that waits on the person or failed, in Badge's status tints).
+Initials boxes pass the letters as children.
 
 The icon tile leading a row is `<Avatar size="sm" shape="square"
 variant="icon"><Icon className="size-4" /></Avatar>` (32px; `xs`, 28px, in
-the team switcher). Never a hand-built `bg-muted … size-8 rounded-md` span.
+the team switcher), with `variant="warning"` or `"destructive"` for a
+status-tinted one (`personRequests/RequestTile` for a request or an
+approval). Never a hand-built `bg-muted … size-8 rounded-md` span, nor a
+tinted one.
 
 ### Dropzone (`ui/dropzone.tsx`)
 
@@ -1204,7 +1221,10 @@ to bottom it holds `TeamNotificationToast`, `PushPermissionToast` (the
 `ConversationNotificationToast` (a chat reporting back, with Open), both
 from `BackgroundNotifications`, `ConnectionHealthToast` (a
 connection that needs reconnecting, with a Reconnect action),
-`ToolApprovalToast`, `UploadToast` and `ActionToast`, and it moves to the
+`WaitingToast` (one "Waiting for you" card for everything that waits for
+the person in any workspace: requests, tool approvals, questions; each row
+names its workspace, and Review switches there), `UploadToast` and
+`ActionToast`, and it moves to the
 bottom-left while any agent preview drawer is open (workflow or classic).
 The stack never covers a composer: `MessageInput` registers its box with
 `useAvoidToasts` (`ui/toast-layout.ts`), and when a composer reaches under
@@ -1237,8 +1257,9 @@ close as `Button variant="ghost-muted" size="icon-sm"`), then
 rows (optional `icon` before the label), a `ToastStatus status` circle per
 row (`pending`, `success`, `warning`, `destructive`, `info`),
 `ToastMessage variant` (`default`, or `destructive` for a failure) for an explanation and `ToastFooter` for action
-buttons. `ToastTitle` truncates to one line; `wrap` lets a long title (a
-localised string, a team name) wrap instead. `ToastMessage size` is `xs`
+buttons. `ToastTitle` and the `ToastItem` label truncate to one line; `wrap`
+lets a long title (a localised string, a team name) or label (a request's
+title) wrap instead. `ToastMessage size` is `xs`
 (default, the note under a row) or `sm` (`text-sm leading-4.5`, the whole
 body of a notice). A message that is the only content under the header
 gets its top padding on its own, and a message right after a `ToastItem`
@@ -1393,14 +1414,61 @@ resources); never hand-place a close button in an Alert. Replaces the hand-rolle
 A failed chat answer and the rows in an answer's step column are chat recipes:
 see PATTERNS.md › Chat answer column.
 
+### Status marks (`ui/status-mark.tsx`, `ui/status-level.ts`)
+
+One level picks the colour and the icon; the surface picks the form. The
+levels and their glyphs live in `ui/status-level.ts` (`STATUS_LEVELS`,
+`TONE_ICONS`), and Alert reads the same icons, so a row's icon, its tag and
+its page Alert always match.
+
+| Level      | Row, tree item, navigator item | Opened object, tile     | Sentence                                              | For                                                                                                                |
+| ---------- | ------------------------------ | ----------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `danger`   | `CircleAlert`, destructive     | `destructive` tag       | `Alert variant="destructive"`                         | failed, timed out, lost, couldn't index, blocked, paused itself after failures                                     |
+| `warning`  | `TriangleAlert`, warning       | `warning` tag           | `Alert variant="warning"`                             | needs you (approval, question, reconnect), degraded (couldn't fetch 5+ times, partly indexed, OCR skipped), missed |
+| `progress` | `Spinner size="xs"`, muted     | `info` tag, pulsing dot | none: progress is not a notice (`LoadingState label`) | running, indexing, building graph, pending, waiting on someone else                                                |
+| `info`     | `Info`, info                   | `info` tag              | `Alert variant="info"` (`role="note"` when static)    | worth knowing, nothing to do yet: a fetch that failed 1–4 times                                                    |
+| `success`  | `CircleCheck`, success         | `success` tag           | `Alert variant="success"`                             | done, healthy: only where a list mixes states (run steps, a test result)                                           |
+| `neutral`  | no mark                        | `neutral` tag, no icon  | `Alert variant="info" role="note"`                    | a person's choice, no problem: paused by you, cancelled, skipped, draft                                            |
+
+- **Rows** (a table row, a tree or navigator item, a step row):
+  `<StatusMark level label hint? />`, a 16px icon right after the name
+  (`shrink-0`, so a cut-off name never hides it) in a focusable Tooltip
+  trigger. Its accessible name is the tag's word (`label`); the tooltip is
+  `hint`, the word plus the detail (since when, the last error). Inside a
+  list that is one tab stop itself (a cmdk navigator) pass
+  `focusable={false}`. The leading slot stays the kind (file, folder, hand),
+  so kind icons line up and the status reads as a property of the name.
+- **One mark per row, worst first**: danger › warning › in progress › info
+  (`worstStatus`). The tooltip names every state the row is in.
+- **A container** (a folder, a group, a section row) carries its worst
+  child's mark, and its tooltip counts them ("1 file couldn't be fetched").
+- **Opened objects and tiles** (an item bar, a panel header, a reader's
+  meta, a tile's pill row): `<StatusTag level label />`, a Badge with the same
+  icon and the word; the icon in the tag teaches the glyph seen in the rows.
+  On a tile a Badge is a state (see Badge).
+- **A sentence** (why, since when, what to do) is an Alert of the same level
+  in the opened view or page, never coloured text. A tile's status sentence
+  becomes a tag on the tile, and the sentence moves to the page's Alert.
+- **Kinds are not statuses.** Added by hand, Graph, a source's provider: a
+  leading icon or a `MetaItem`, never a pill or a colour.
+- **Nav dots stay.** A dot means "something in here needs you" and points
+  elsewhere: sidebar chats (`ConversationMark`), the Activity row, the
+  Connectors nav, the team switcher. Their colours follow the levels. Unread
+  (primary) and watching (a ring) are not statuses and keep their own marks.
+
+The file tree is the first user (`components/tree/FetchMarks.tsx`: couldn't
+fetch is `warning`, retrying is `info`). Older status sites (schedule and job
+pills, step rows, source tiles) still mix forms; move one to this convention
+when you change it, not by a sweep.
+
 ### Breadcrumb (`ui/breadcrumb.tsx`)
 
 Pages pass nothing to the breadcrumb parts; the primitive does the layout.
 `BreadcrumbList` stays on one line (`flex-nowrap`), every crumb gives way
 (`min-w-0`) except the first, which stays whole (`shrink-0`), a
 `BreadcrumbLink` truncates at `16ch`, and `BreadcrumbPage`, the current crumb,
-at `32ch`, with a `title` set from string children. The one trail that wraps
-is AgentsList's folder trail (see Approved exceptions). `BreadcrumbPage`
+at `32ch`, with a `title` set from string children. No trail wraps, a
+folder's included (see Folders). `BreadcrumbPage`
 carries the link's focus ring: after a crumb step, PathHeader moves focus to
 the new current crumb (`tabIndex={-1}`) so keyboard focus never drops to the
 page. A crumb that runs a handler instead of navigating is `BreadcrumbLink
@@ -1411,6 +1479,117 @@ the cap by hand), never a disabled button, and the current crumb is never a
 disabled button either. The header of every source view is
 `components/tree/PathHeader` (see PATTERNS.md › Source views); don't hand-roll a
 `/`-separated path.
+
+### Folders (`components/folders/`)
+
+Agents, Knowledge, Tools and Prompts share one folder tree per workspace (the
+caller's own in Personal, the team's in a team), three levels deep, one set of
+parts. A folder holds every kind (`ItemKind`); each page lists the folders whose
+subtree holds its kind plus empty ones (`folderShowsOn`), and the Move dialogs
+show the whole tree. A page never hand-draws a folder.
+
+- **Tile**: `FolderTile` (`folder`, `kind` `agent | source | tool | prompt`,
+  `onOpen`, `menuOptions`, `alsoLinks`), a compact `filled` Card at `default`
+  padding: the 24px muted `Folder` icon, the name on one line (`truncate`, its
+  `title`), and a count line in `CardFooter` counted on the server, so a search
+  doesn't change it: the page's kind first, then what else the folder holds
+  ("6 prompts · also 2 agents, 3 tools", "3 sources · 1 folder", "Empty";
+  `folderCountLine`). Each "also" kind is a text-coloured link to the same
+  folder on its page (`folderPagePath`). A source folder agents read adds
+  `UsedByAgents` to that line. The name is a stretched
+  button that is the Card's direct child (see A clickable card that holds a
+  link); the ⋯ is `ActionMenu size="row"`. Folder tiles lead the item tiles,
+  in their own grid with the same columns. A search that lists folders from
+  several levels passes `parentName`, which leads the line ("In Carriers ·
+  4 sources").
+- **Menu**: `useFolderMenu(kind)` gives every folder's ⋯ (Rename, Move to
+  folder, Move to team… / Move to Personal…, then Delete after a rule) and
+  draws its dialogs once per page. The tile and the crumb row use the same
+  items. Below Editor in a team the folder edits are left out, and New folder
+  (`NewFolderButton`) isn't drawn. A delete that renamed child folders says so
+  in a success toast.
+- **Inside a folder**: `FolderCrumbRow` (`kind`) replaces the section heading:
+  `My agents › Customer-facing` (`Knowledge › Carriers`, `Prompts › Intake`;
+  `Agents` in a team) on one line (parents truncate, the root stays whole),
+  the count line under it as the byline, "Also in this folder" with an
+  `outline xs pill` link per other kind it holds (the same folder on that
+  page), the page's buttons on the right and the folder's ⋯
+  (`ActionMenu size="toolbar"`) last on the row. On a phone the ⋯ stays at the
+  end of the crumb line and the buttons take their own row under the count
+  line. Nothing from outside the
+  folder renders (no other sections), the page search says "Search in
+  <folder>…" and covers the folder and its subfolders, and an empty folder is
+  `EmptyState size="sm" icon={FolderOpen}` ("This folder is empty", a hint that
+  names the item's ⋯, and the page's create action, which files into the
+  folder).
+- **Knowledge** (`settings/Sources.tsx`): the root is Needs attention (every
+  folder's sources), then Folders (the top level, page 1 only, never paged),
+  then Sources, the sources in no folder; with no folders it keeps the one
+  "All knowledge" grid. Inside a folder the crumb row stands where the intro
+  was, above the toolbar, which keeps New folder · Add knowledge beside the
+  search (Add knowledge files into the folder); then Folders and Sources. The
+  kind track and usage count what the place holds (the root: everything). A
+  source opened in a folder reads `Knowledge › Carriers › source` through
+  `SourceFolderTrail` (PathHeader puts it after the root crumb): a folder
+  crumb returns to the folder, Knowledge to the root. Inside a folder,
+  nothing found offers "Search all knowledge", the same search at the root.
+- **URL**: `useFolderParam(kind)` keeps the open folder in `?folder=`; the trail
+  comes from the folder list's `parent_id` chain, so a link to a nested folder
+  shows every parent. An unknown id returns to the root with a destructive
+  toast; a folder deleted here steps up to its parent silently.
+- **Search** at the root is flat: folders whose name matches first (any
+  depth), then every matching item wherever it is filed, each tile naming its
+  folder trail in a `Folder` `MetaItem`. Inside a folder the trail starts
+  below the open folder, and an item right in it names none. On Knowledge a
+  kind or usage filter is flat the same way, and a Needs attention tile
+  names its folder too.
+- **Create and rename**: `FolderNameModal` (`Modal sm`, one labelled field,
+  pending submit, closes only once the server saved it; `folder_name_taken`,
+  `folder_too_deep` and a failed request stay under the field). New folder is
+  `NewFolderButton`: a text-only `outline field pill` on a page, and at the
+  third level it is disabled with a "Folders go 3 levels deep" tooltip.
+- **Move**: `MoveToFolderModal` (`kind`, `subject` items or a folder) is the
+  one Move to folder dialog: `Move "<name>"`, a `CommandInput variant="field"`
+  search over every level of the whole tree (a match shows its trail), the
+  root ("My agents" / "Knowledge" / "Tools" / "Prompts", no folder) as the
+  first row, folder rows with their count and
+  a chevron into subfolders, the current place a disabled row with a neutral
+  Current Badge, targets a folder move would push past three levels disabled
+  as Too deep (a folder's own subtree isn't listed), New folder (ghost, with
+  `FolderPlus`) first in the footer, and a failure as an Alert in the body.
+  Move to folder sits in an item's ⋯ for anything the caller can see
+  (`move_folder`), before the rule and Delete.
+- **Delete** confirms with what moves where, never a loss: `Delete
+"<name>"?` / "Its 2 agents and 1 folder move to My agents. Nothing is
+  deleted.", submit "Delete folder"; for a source folder agents read, a warning
+  Alert names them ("2 agents use this folder and will lose its sources: A, B.").
+- **Pickers** (`useKnowledgeFolderPicker`, the chat composer, the agent
+  builder, a workflow agent node): a folder picks whole and stays live (what
+  is filed in it later reaches the agent). Its row is the control like any
+  row (folder icon, count line, a tri-state box: none, some "1 of 2 picked",
+  all "7 sources · new sources included"); its chevron, an `IconButton`
+  after the box off the tab order (ArrowRight opens the highlighted row,
+  ArrowLeft with an empty search goes back), opens it. The root groups
+  Selected · Folders · Sources · Shared with team (a picked source filed
+  deeper shows only in Selected, `pinnedOnly`, its line led by its trail).
+  Inside a folder `PickerFolderCrumb` (back, `Knowledge › Carriers`) sits
+  under the search, "All of <folder>" leads, then In this folder; inside a
+  picked folder every row is checked and fixed, "Included with <folder>"
+  (`CommandItem muted`: disabled but not faded). A search or a kind filter is
+  flat (matching folders first, no chevrons; the picker filters, cmdk
+  doesn't). Picking a folder replaces the picks inside it. A builder field
+  counts a folder once ("2 selected"), reads a lone folder as its icon and
+  name (the composer pill too), and says what the folders bring in its hint;
+  a stopped or deleted folder says so there and keeps a remove-only row.
+- **State**: one Redux copy of the workspace's tree (`folders.tree`,
+  `loadFolders`, `useFolderTree`), reset on a workspace switch, an answer from
+  the old workspace dropped; every change reloads it, so counts stay the
+  server's. A failed load is `EmptyState tone="destructive"` with Retry where
+  the folders would be, never an empty list. Requests go through
+  `useFolderActions(kind)`, whose errors carry the server's code
+  (`folderErrorMessage` maps it, the team filing refusals included). Move to
+  folder shows in an item's ⋯ only when `canMoveToFolder(item, isTeam)`: a
+  team's folders hold only its own items, a personal one never a team's.
 
 ### ListRow and DescriptionList (`ui/list-row.tsx`, `ui/description-list.tsx`)
 
@@ -1517,12 +1696,15 @@ and the formatted text as `formatted` (`{{formatted}} members`), a key with no
 plural passes only `formatted`, and a count is never baked into the key name
 (`memberCountOne`). `jp` and `zhTW` aren't language tags i18next knows, so it
 plurals them by English rules: every plural key there has an `_one` form too
-(the same text as `_other`), or a count of 1 falls back to English. The one exception is a headline
-total that can reach tens of thousands (the chunk count in the Chunks byline
-and embedded toolbar): it may use `abbreviateCount` (`components/chunkUtils`,
-`Intl` compact notation: "12K", "12 тыс.", "1.2万"; grouped digits where the
-language has no short form). Counts in tables, pagers and inline text use
-`formatCount`. Lists of names join with
+(the same text as `_other`), or a count of 1 falls back to English. Two exceptions may use
+`abbreviateCount` (`components/chunkUtils`, `Intl` compact notation: "12K",
+"12 тыс.", "1.2万"; grouped digits where the language has no short form): a
+headline total that can reach tens of thousands (the chunk count in the Chunks
+byline and embedded toolbar), and a token total or token limit of a source in
+its status, pause and size-refusal lines ("about 22M tokens, limit 20M"),
+which run to millions and are worded as the server words the same message.
+Every other count in tables, pagers and inline text uses `formatCount`, the
+file counts in those same lines included. Lists of names join with
 `Intl.ListFormat`, never a hard-coded `', '`.
 
 **Counts.** A count beside a label is the `count` prop of `SectionHeader` or
@@ -1616,8 +1798,8 @@ named opt-outs (sponsor confirm, Disconnect and Remove connection, Export
 failed, Convert to wiki, Enable GraphRAG). A sheet never autofocuses a field
 on a phone, where it would pop the keyboard up: the phone sheet skips Radix's
 open autofocus, and a field's own `autoFocus` would bypass that, so a field
-shown when a Modal opens doesn't take it (one that appears on a tap inside
-it, Move to folder's new-folder field, may).
+shown when a Modal opens doesn't take it there (Move to folder focuses its
+search on desktop only).
 
 The width comes from `size` only: `sm` 384, `md` 512 (the default), `lg` 672
 (a form or a one-column list: Move to folder), `xl` 896 (a grid of
@@ -1626,7 +1808,7 @@ pass the default `size="md"`. Never add a width or height class. The dialog caps
 its body is the one scroller, so the header and footer stay put; don't cap
 the body with `contentClassName`. `contentClassName="overflow-visible"`
 (`cn` drops the body's `overflow-y-auto` for it) is only for a body whose popover must escape it (Share
-conversation, Move to folder). A Select's list is portaled and needs no escape. `className` is placement
+conversation). A Select's list is portaled and needs no escape. `className` is placement
 only.
 
 A modal's body is `flex flex-col gap-5` when it stacks floating fields,
@@ -1757,8 +1939,10 @@ compact). A docked panel can be
 `expandable="<surface>"` (the types refuse it on a modal one): Expand in its header steps compact,
 half of the host (never narrower than compact) and full (covering the host,
 the page keeping its scroll underneath), then back, and the last width is
-remembered per surface (the artifact, a workflow node, a graph entity). A
-modal panel never expands. Below `lg` both variants are the same full-width
+remembered per surface (the artifact, a workflow node, a graph entity).
+`atLeast="half"` widens it for a second level that needs room (an AI Agent
+step's prompt view, its crumb back to the step) without changing the width
+it remembers. A modal panel never expands. Below `lg` both variants are the same full-width
 right sheet; a docked panel's sheet opens on the panel, without a ring on
 its first control.
 
@@ -1891,7 +2075,7 @@ tables scroll sideways; a narrow one inside a panel passes
 `TooltipContent` and `Modal` accept `p-0` for edge-to-edge content; Modal
 merges it after its own `p-8`, so no `!` is needed. A modal that needs a
 full-bleed band under its title keeps the padding and bleeds the band out
-with negative margin (Move to folder's breadcrumb band). Everything else on these components is layout only.
+with negative margin. Everything else on these components is layout only.
 `MessageScrollerViewport` and `MessageScrollerContent` accept layout and
 spacing: the primitive measures Content's padding-block for its scroll and
 spacer math, and the Viewport's top gap must scroll with the messages, so
@@ -2124,7 +2308,6 @@ list stays reviewable.
 | `components/ui/calendar.tsx`                          | `shadcn/require-static-classes`          | The day button merges `defaultClassNames.day`, which react-day-picker returns from `getDefaultClassNames()` at runtime; no static form exists.                                                                                                                                                                                                                                                                                                                                                  |
 | `navigation/SidebarLevel.tsx`                         | `shadcn/no-arbitrary-values`             | The incoming sidebar panel casts a strong shadow off its left edge while it slides (`shadow-[-12px_0_24px_-6px_rgba(0,0,0,0.45)]`); no scale shadow is horizontal, and the container clips it once the panel comes to rest.                                                                                                                                                                                                                                                                     |
 | `components/MessageInput.tsx`                         | `shadcn/no-restyle`                      | The empty composer's send button is a grey circle (`bg-muted`, `dark:bg-accent`), not a faded brand one; no variant is neutral while disabled, and `secondary` is the brand-tinted pressed state.                                                                                                                                                                                                                                                                                               |
-| `agents/AgentsList.tsx`                               | `shadcn/no-restyle`                      | Inside a folder, the breadcrumb trail replaces the section `<h2>`, so its `BreadcrumbList` keeps heading typography (`text-foreground text-lg font-semibold gap-2`) and passes `flex-wrap` (the primitive is `flex-nowrap`). It's the only breadcrumb that does either.                                                                                                                                                                                                                         |
 | `lib/markdown.tsx`                                    | `shadcn/no-inline-styles`                | SyntaxHighlighter's `style` prop is its Prism theme object (`oneLight` / `vscDarkPlus`), picked by theme at runtime. It is not CSS, so no class or custom property can replace it. One disable, in `markdownCode`, which every markdown fence goes through.                                                                                                                                                                                                                                     |
 | `agents/workflow/WorkflowPreview.tsx`                 | `shadcn/no-restyle`                      | The Preview minimap's node rows are status tiles: the fill, border and ring follow the step (success, primary running + pulse, destructive, muted pending; a ring on the active row) and stay pinned on hover, pending and running rows stay unfaded while disabled, and clickable rows dim to 80% on hover. No Button variant is status-tinted. The rule reports each string inside `cn(...)`, so it's a `/* eslint-disable */` … `/* eslint-enable */` pair around the `className` attribute. |
 | `agents/schedules/ScheduleFormModal.tsx`              | `shadcn/no-restyle`                      | The schedule's name is the dialog's editable title: a `bare` Input with title type (`text-xl font-semibold`), so the dialog passes `hideTitle` (see Modal › Steps). One disable.                                                                                                                                                                                                                                                                                                                |

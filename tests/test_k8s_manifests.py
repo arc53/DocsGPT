@@ -165,8 +165,9 @@ def test_uploads_and_vectors_are_shared_between_pods() -> None:
 
 
 def test_postgres_image_has_pgvector() -> None:
+    """Our postgres:16-alpine build with pgvector (deployment/postgres), not the Debian upstream image."""
     image = _main_container("postgres")["image"]
-    assert image.startswith("pgvector/pgvector:"), image
+    assert image.startswith("arc53/docsgpt-postgres:16-"), image
 
 
 def test_postgres_never_runs_two_servers_on_one_volume() -> None:

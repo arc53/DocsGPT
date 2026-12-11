@@ -26,6 +26,7 @@ from docsgpt.parser.file.base_parser import (
     NoTextLayerError,
     delegate_parse,
     module_available,
+    text_chars,
 )
 
 logger = logging.getLogger(__name__)
@@ -86,10 +87,8 @@ def anydoc_available() -> bool:
 
 
 def _result_chars(result: Union[str, List[str]]) -> int:
-    """Stripped character count of a parser result (str or list of rows)."""
-    if isinstance(result, list):
-        return sum(len(str(part).strip()) for part in result)
-    return len(str(result).strip())
+    """Stripped character count of a parser result (str or list of rows), image placeholders left out."""
+    return text_chars(result)
 
 
 def _needs_ocr(exc: Exception) -> bool:
@@ -157,6 +156,17 @@ class AnydocParser(BaseParser):
         # parse: request and token counts of an API engine, and for a fully
         # scanned file the fallback's page count.
         self._last_ocr_metadata: Optional[Tuple[Path, Dict]] = None
+        # (path, count) of scanned pages the most recent parse left out
+        # because their OCR failed: the document is incomplete.
+        self._last_ocr_failed: Optional[Tuple[Path, int]] = None
+        # (path, metadata) the parser the most recent parse was handed to
+        # reported (its engine, page count and layout), when it was.
+        self._last_fallback_metadata: Optional[Tuple[Path, Dict]] = None
+        # (path, engine) of the most recent parse, for its metadata.
+        self._last_parsed: Optional[Tuple[Path, Optional[str]]] = None
+        # (path, reason, count) of scanned pages the most recent parse left
+        # out because OCR was refused for the run (no allowance, no payer).
+        self._last_ocr_refused: Optional[Tuple[Path, str, int]] = None
 
     def _init_parser(self) -> Dict:
         # Import for real rather than trusting ``find_spec``: a wheel whose
@@ -175,7 +185,7 @@ class AnydocParser(BaseParser):
         return {"fallback_parser": type(fallback).__name__ if fallback else None}
 
     def parse_file(self, file: Path, errors: str = "ignore") -> Union[str, List[str]]:
-        """Convert ``file`` to Markdown.
+        """Convert ``file`` to Markdown, noting the engine that produced it for ``get_file_metadata``.
 
         Args:
             file: Path to the document.
@@ -189,12 +199,22 @@ class AnydocParser(BaseParser):
             DocumentParseError: When neither anydoc nor the fallback could
                 produce text for the file, or anydoc hit a resource limit.
         """
-        import anydoc
-
         path = Path(file)
         self._last_warnings = None
         self._last_ocr_pages = None
         self._last_ocr_metadata = None
+        self._last_ocr_failed = None
+        self._last_ocr_refused = None
+        self._last_fallback_metadata = None
+        self._last_parsed = None
+        result = self._convert(path, errors)
+        self._last_parsed = (path, self.last_engine)
+        return result
+
+    def _convert(self, path: Path, errors: str) -> Union[str, List[str]]:
+        """Convert ``path`` with anydoc, or hand it to the fallback parser (see ``parse_file``)."""
+        import anydoc
+
         try:
             content = anydoc.to_markdown(str(path))
         except anydoc.ResourceLimitError as exc:
@@ -328,6 +348,7 @@ class AnydocParser(BaseParser):
             )
             return None
         self.last_engine = getattr(fallback, "last_engine", None) or type(fallback).__name__
+        self._record_fallback_metadata(path, fallback)
         return result
 
     def _ocr_scanned_pages(self, path: Path, content: str) -> str:
@@ -342,12 +363,21 @@ class AnydocParser(BaseParser):
         beats a rejected upload, and the loud-failure path stays reserved
         for fully scanned files. anydoc's PDF markdown carries no page
         separators, so the OCR'd pages are appended after the text pages
-        rather than spliced into position.
+        rather than spliced into position. The pages left out are counted in
+        the file's ``ocr_pages_failed`` metadata, so nothing stores the
+        partial text as if it were whole. A rate limit is the exception: it
+        raises (``OcrRateLimitedError``), so the reader parses the file again
+        later, and the pages already recognised are not sent twice.
+
+        Pages left out because OCR was refused for the run (its payer is out
+        of allowance, or it has none) are not failures: they are counted in
+        ``ocr_pages_refused``, with the reason in ``ocr_refused``, and the
+        text pages are kept as always.
         """
         fallback = self.fallback_parser
         if not (getattr(fallback, "ocr_enabled", False) and hasattr(fallback, "ocr_pages")):
             return content
-        from docsgpt.parser.file.ocr_parser import scanned_page_indices
+        from docsgpt.parser.file.ocr_parser import OcrRateLimitedError, scanned_page_indices
 
         indices = scanned_page_indices(path)
         if not indices:
@@ -367,13 +397,17 @@ class AnydocParser(BaseParser):
                 path.name,
                 exc_info=True,
             )
+            self._last_ocr_failed = (path, len(indices))
             return content
         extra: List[str] = []
+        failed = 0
         if getattr(fallback, "batch_ocr_pages", False) is True:
             # The native parser takes every page at once, so an API engine can
             # keep several in flight, and still skips a page that fails.
             try:
                 texts = fallback.ocr_pages(path, indices, skip_failed=True)
+            except OcrRateLimitedError:
+                raise
             except Exception:  # noqa: BLE001 - keep the text pages rather than fail the file
                 logger.warning(
                     "OCR of the scanned pages of %s failed; indexing the text pages only",
@@ -381,6 +415,13 @@ class AnydocParser(BaseParser):
                     exc_info=True,
                 )
                 texts = {}
+            failed = sum(1 for index in indices if index not in texts)
+            refused = getattr(fallback, "last_ocr_refused", None)
+            if refused and texts is not None and failed:
+                reason, count = refused
+                count = min(int(count), failed)
+                failed -= count
+                self._last_ocr_refused = (path, str(reason), count)
             extra = [texts[index] for index in indices if (texts.get(index) or "").strip()]
             usage = getattr(fallback, "last_ocr_usage", None) or {}
             if usage:
@@ -389,7 +430,10 @@ class AnydocParser(BaseParser):
             for index in indices:
                 try:
                     text = fallback.ocr_pages(path, [index]).get(index, "")
+                except OcrRateLimitedError:
+                    raise
                 except Exception:  # noqa: BLE001 - one page's failure must not drop the others
+                    failed += 1
                     logger.warning(
                         "OCR of page %d of %s failed; skipping that page",
                         index + 1,
@@ -399,14 +443,32 @@ class AnydocParser(BaseParser):
                     continue
                 if text and text.strip():
                     extra.append(text)
+        if failed:
+            self._last_ocr_failed = (path, failed)
         if not extra:
             return content
         self._last_ocr_pages = (path, len(extra))
         return content.rstrip() + "\n\n" + "\n\n".join(extra) + "\n"
 
     def get_file_metadata(self, file: Path) -> Dict:
-        """Surface trust-check findings and OCR'd page counts for the file just parsed."""
+        """The engine, page count, trust-check findings and OCR'd page counts for the file just parsed.
+
+        A file handed to the fallback parser keeps what that parser reported
+        (its page count and page layout, say) under the engine that read it.
+        """
         metadata: Dict = {}
+        fallback = self._last_fallback_metadata
+        if fallback is not None and fallback[0] == Path(file):
+            metadata.update(fallback[1])
+        parsed = self._last_parsed
+        if parsed is not None and parsed[0] == Path(file) and parsed[1]:
+            metadata["parse_engine"] = parsed[1]
+            if Path(file).suffix.lower() == ".pdf" and "pdf_pages" not in metadata:
+                from docsgpt.parser.file.pdfium_parser import pdf_page_count
+
+                pages = pdf_page_count(Path(file))
+                if pages:
+                    metadata["pdf_pages"] = pages
         last = self._last_warnings
         if last is not None and last[0] == Path(file):
             metadata["parse_warnings"] = list(last[1])
@@ -416,6 +478,13 @@ class AnydocParser(BaseParser):
         ocr = self._last_ocr_pages
         if ocr is not None and ocr[0] == Path(file):
             metadata["ocr_pages"] = ocr[1]
+        failed = self._last_ocr_failed
+        if failed is not None and failed[0] == Path(file):
+            metadata["ocr_pages_failed"] = failed[1]
+        refused = self._last_ocr_refused
+        if refused is not None and refused[0] == Path(file) and refused[2]:
+            metadata["ocr_refused"] = refused[1]
+            metadata["ocr_pages_refused"] = refused[2]
         return metadata
 
     def _delegate(
@@ -455,16 +524,21 @@ class AnydocParser(BaseParser):
                 f"{type(fallback).__name__} extracted almost nothing{hint}"
             )
         self.last_engine = getattr(fallback, "last_engine", None) or type(fallback).__name__
-        if getattr(fallback, "ocr_enabled", False):
-            self._record_fallback_ocr_metadata(path, fallback)
+        self._record_fallback_metadata(path, fallback)
         return result
 
-    def _record_fallback_ocr_metadata(self, path: Path, fallback: BaseParser) -> None:
-        """Keep the ``ocr_*`` fields an OCR fallback reported for ``path`` (pages, API usage)."""
+    def _record_fallback_metadata(self, path: Path, fallback: BaseParser) -> None:
+        """Keep what the fallback parser reported for ``path``: OCR pages and API usage, page count, layout.
+
+        The engine it names wins over ``last_engine``: a fallback that handed
+        the file on again (docling's spreadsheet gate to pandas) names the
+        parser that read it there.
+        """
         try:
-            fallback_metadata = fallback.get_file_metadata(path) or {}
+            fallback_metadata = dict(fallback.get_file_metadata(path) or {})
         except Exception:  # noqa: BLE001 - metadata must never fail a parse
             return
-        ocr_fields = {key: value for key, value in fallback_metadata.items() if key.startswith("ocr_")}
-        if ocr_fields:
-            self._last_ocr_metadata = (path, ocr_fields)
+        reported = fallback_metadata.pop("parse_engine", None)
+        if isinstance(reported, str) and reported.strip():
+            self.last_engine = reported.strip()
+        self._last_fallback_metadata = (path, fallback_metadata)

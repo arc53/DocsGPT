@@ -247,6 +247,24 @@ class TestBuildDriveService:
             assert service is not None
 
     @pytest.mark.unit
+    def test_a_timeout_goes_to_the_clients_connections(self, auth):
+        mock_creds = MagicMock()
+        mock_creds.token = "at"
+        mock_creds.refresh_token = "rt"
+        mock_creds.expired = False
+
+        with patch("docsgpt.parser.connectors.google_drive.auth.build") as mock_build:
+            service = auth.build_drive_service(mock_creds, timeout=7)
+
+        (name, version), kwargs = mock_build.call_args
+        assert (name, version) == ('drive', 'v3')
+        # ``credentials`` and ``http`` can't both be given: the client signs through the http it gets.
+        assert "credentials" not in kwargs
+        assert kwargs["http"].credentials is mock_creds
+        assert kwargs["http"].http.timeout == 7
+        assert service is mock_build.return_value
+
+    @pytest.mark.unit
     def test_no_credentials_raises(self, auth):
         with pytest.raises(ValueError, match="No credentials provided"):
             auth.build_drive_service(None)
@@ -509,6 +527,18 @@ class TestServiceAccount:
             cache_discovery=False,
         )
         assert service is mock_build.return_value
+
+    @pytest.mark.unit
+    def test_a_timeout_goes_to_the_service_accounts_connections(self, mock_settings):
+        import json
+        auth = _auth_with(mock_settings, GOOGLE_SERVICE_ACCOUNT_KEY=json.dumps(SA_INFO))
+        with patch("docsgpt.parser.connectors.google_drive.auth.service_account") as mock_sa, \
+             patch("docsgpt.parser.connectors.google_drive.auth.build") as mock_build:
+            auth.build_service_account_service(timeout=5)
+        kwargs = mock_build.call_args.kwargs
+        assert "credentials" not in kwargs and kwargs["cache_discovery"] is False
+        assert kwargs["http"].credentials is mock_sa.Credentials.from_service_account_info.return_value
+        assert kwargs["http"].http.timeout == 5
 
     @pytest.mark.unit
     def test_key_given_as_a_file_path(self, mock_settings, tmp_path):

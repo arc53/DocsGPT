@@ -40,6 +40,7 @@ const service = vi.hoisted(() => ({
   getPreferences: vi.fn(),
   updatePreferences: vi.fn(),
   getUserTools: vi.fn(),
+  getFolders: vi.fn(),
 }));
 vi.mock('../api/services/userService', () => ({ default: service }));
 
@@ -85,11 +86,19 @@ const confirm = vi.hoisted(() => ({
     submitLabel?: string;
     handleSubmit: () => void | Promise<unknown>;
     handleCancel?: () => void;
+    setModalState?: (state: string) => void;
+    footerStart?: (pending: boolean) => { props: { onClick: () => void } };
   },
 }));
+// The leave confirm's third choice, pinned left of Cancel and Save and leave.
+const leaveWithoutSaving = () =>
+  act(async () => confirm.props!.footerStart!(false).props.onClick());
 vi.mock('../modals/ConfirmationModal', () => ({
-  default: (props: NonNullable<typeof confirm.props>) => {
-    confirm.props = props;
+  // Only an open confirm counts: the folder dialogs keep a closed one.
+  default: (
+    props: NonNullable<typeof confirm.props> & { modalState?: string },
+  ) => {
+    if (props.modalState !== 'INACTIVE') confirm.props = props;
     return null;
   },
 }));
@@ -107,6 +116,7 @@ import preferenceReducer, {
   setPrompt,
   setToken,
 } from '../preferences/preferenceSlice';
+import workspaceReducer from '../workspace/workspaceSlice';
 import Prompts from './Prompts';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -150,6 +160,8 @@ const viewer = {
   id: 'p-team',
   name: 'Deal desk',
   type: 'team',
+  // Shared with the caller: its own section, by origin.
+  origin: 'shared',
   team_access: 'viewer',
   preview: 'Brief the rep.',
   access: 'viewer',
@@ -178,6 +190,7 @@ describe('Prompts page', () => {
       reducer: {
         preference: preferenceReducer,
         actionToast: actionToastReducer,
+        workspace: workspaceReducer,
       },
     });
 
@@ -188,6 +201,7 @@ describe('Prompts page', () => {
       response({ success: true }),
     );
     service.getUserTools.mockImplementation(() => response({ success: false }));
+    service.getFolders.mockImplementation(() => response({ folders: [] }));
     drafter.config = null;
     media.isMobile = false;
     promptChecks.value = [];
@@ -256,7 +270,7 @@ describe('Prompts page', () => {
     );
   const chatPromptId = () => store.getState().preference.prompt.id;
 
-  it('lists Included, Yours and Shared with team as filled cards', async () => {
+  it('lists Included, Yours and Shared with you as filled cards', async () => {
     await render();
     const headings = Array.from(container.querySelectorAll('h2')).map(
       (h) => h.textContent,
@@ -265,7 +279,7 @@ describe('Prompts page', () => {
     expect(headings).toEqual([
       'settings.prompts.sections.included3',
       'settings.prompts.sections.yours2',
-      'settings.prompts.sections.shared1',
+      'workspace.page.sharedWithYou1',
     ]);
     expect(titles()).toEqual([
       'default',
@@ -599,8 +613,10 @@ describe('Prompts page', () => {
     expect(confirm.props!.message).toBe(
       'modals.prompts.deleteConfirmation:{"name":"Vendor checks"}',
     );
+    // Named as the tile names it (usedByLabels' short), counted for its verb.
+    const short = `settings.usage.agentsShort:${JSON.stringify({ count: 2, formatted: '2' })}`;
     expect(confirm.props!.description).toBe(
-      'settings.prompts.deleteUsedByInChats:{"count":2,"formatted":"2"}',
+      `settings.prompts.deleteUsedByInChats:${JSON.stringify({ count: 2, usage: short })}`,
     );
   });
 
@@ -803,6 +819,24 @@ describe('Prompts page', () => {
     expect(service.getPrompts).toHaveBeenCalledTimes(2);
   });
 
+  it('locks the text while a save runs', async () => {
+    withText('You check vendors.');
+    let finish!: (value: unknown) => void;
+    service.updatePrompt.mockImplementation(
+      () => new Promise((resolve) => (finish = resolve)),
+    );
+    await render();
+    await openCard('Vendor checks');
+    await type(textArea()!, 'You check vendors twice.');
+    expect(textArea()!.readOnly).toBe(false);
+    await click(save());
+    expect(textArea()!.readOnly).toBe(true);
+    await act(async () => {
+      finish({ ok: true, status: 200, json: () => Promise.resolve({}) });
+    });
+    expect(view()).toBeNull();
+  });
+
   it('stays on the prompt and says so when someone else changed it', async () => {
     withText('You check vendors.');
     service.updatePrompt.mockImplementation(() => response({}, false, 409));
@@ -851,7 +885,7 @@ describe('Prompts page', () => {
     await type(textArea()!, 'Changed.');
     await click(save());
     await click(button('settings.prompts.label', view()!)!);
-    await act(async () => confirm.props!.handleCancel!());
+    await leaveWithoutSaving();
     await openCard('Vendor checks');
     expect(view()!.querySelector('[data-slot="prompt-conflict"]')).toBeNull();
     expect(save()).toBeDefined();
@@ -908,9 +942,42 @@ describe('Prompts page', () => {
     await type(textArea()!, 'Changed.');
     await click(button('settings.prompts.label', view()!)!);
     expect(view()).not.toBeNull();
-    expect(confirm.props!.message).toBe('settings.prompts.unsavedChanges');
-    await act(async () => confirm.props!.handleCancel!());
+    expect(confirm.props!.message).toBe('agents.form.leave.title');
+    expect(confirm.props!.description).toBe('settings.prompts.unsavedChanges');
+    // Cancel stays, with the changes.
+    await act(async () => confirm.props!.setModalState!('INACTIVE'));
+    expect(view()).not.toBeNull();
+    expect(textArea()!.value).toBe('Changed.');
+    await click(button('settings.prompts.label', view()!)!);
+    await leaveWithoutSaving();
     expect(view()).toBeNull();
+  });
+
+  // Saved, then left without waiting and another prompt opened: the save
+  // landing reloads the list but leaves the prompt open now on screen.
+  it('keeps a prompt opened while an earlier save runs', async () => {
+    withText('You check vendors.');
+    let finish!: (value: unknown) => void;
+    service.updatePrompt.mockImplementation(
+      () => new Promise((resolve) => (finish = resolve)),
+    );
+    await render();
+    await openCard('Vendor checks');
+    await type(textArea()!, 'Changed.');
+    await click(save());
+    await click(button('settings.prompts.label', view()!)!);
+    await leaveWithoutSaving();
+    expect(view()).toBeNull();
+    withText('Summarise for tier 2.');
+    await openCard('Escalation summary');
+    const loads = service.getPrompts.mock.calls.length;
+    await act(async () => {
+      finish({ ok: true, status: 200, json: () => Promise.resolve({}) });
+    });
+    expect(view()).not.toBeNull();
+    expect(nameInput().value).toBe('Escalation summary');
+    expect(textArea()!.value).toBe('Summarise for tier 2.');
+    expect(service.getPrompts).toHaveBeenCalledTimes(loads + 1);
   });
 
   it('saves and leaves from the unsaved-changes confirm', async () => {

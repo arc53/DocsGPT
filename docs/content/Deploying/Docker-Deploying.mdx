@@ -1,10 +1,9 @@
 ---
 title: Docker Deployment of DocsGPT
+sidebarTitle: 🛳️ Docker Setup
 description: "Run DocsGPT with Docker Compose: docsgpt up or pre-built images, HTTPS on your own domain, backups, optional Ollama for local models and the code sandbox."
-lastUpdated: 2026-10-25
+lastUpdated: 2026-12-08
 ---
-
-import { Callout } from 'nextra/components'
 
 # Docker Deployment of DocsGPT
 
@@ -158,7 +157,7 @@ run them:
 2.  **Create a `.env` next to it** with your settings, for example the public API:
 
     ```bash
-    printf 'LLM_PROVIDER=docsgpt\nVITE_API_STREAMING=true\nINTERNAL_KEY=%s\nENCRYPTION_SECRET_KEY=%s\n' \
+    printf 'LLM_PROVIDER=docsgpt\nVITE_API_STREAMING=true\nVECTOR_STORE=pgvector\nINTERNAL_KEY=%s\nENCRYPTION_SECRET_KEY=%s\n' \
       "$(openssl rand -hex 16)" "$(openssl rand -hex 32)" > .env
     ```
 
@@ -166,7 +165,9 @@ run them:
     the API; without it every upload fails with a 401. `setup.sh` generates
     one for you, a hand-written `.env` has to include it.
     `ENCRYPTION_SECRET_KEY` seals the credentials of the services you connect;
-    set it on a fresh install only (see [Secrets to set before going live](/Deploying/DocsGPT-Settings#secrets-to-set-before-going-live)). This stack runs the
+    set it on a fresh install only (see [Secrets to set before going live](/Deploying/DocsGPT-Settings#secrets-to-set-before-going-live)).
+    `VECTOR_STORE=pgvector` keeps the vectors in the stack's Postgres, whose image
+    has the pgvector extension; without it DocsGPT uses FAISS files. This stack runs the
     granite embedding model unless `.env` sets `EMBEDDINGS_NAME`; both granite
     and mpnet are baked into the image.
 
@@ -183,12 +184,12 @@ run them:
     keeps it and `down -v` removes it.
 
 **Tags and variants.** `DOCSGPT_IMAGE_TAG` picks the version: a release such
-as `1.1.0`, `latest` (the newest release, the default here) or `develop`
+as `1.2.0`, `latest` (the newest release, the default here) or `develop`
 (follows the `main` branch). `DOCSGPT_IMAGE_VARIANT` picks the flavour: empty for the
 slim default image, or `-docling` for the image with the docling parser
 engine, its models and tesseract baked in (needed for OCR of scanned
 documents, see the [OCR guide](/Sources/ocr)). Both are read from `.env` or
-the shell, e.g. `DOCSGPT_IMAGE_TAG=1.1.0 DOCSGPT_IMAGE_VARIANT=-docling`.
+the shell, e.g. `DOCSGPT_IMAGE_TAG=1.2.0 DOCSGPT_IMAGE_VARIANT=-docling`.
 The same two variables drive `deployment/docker-compose-hub.yaml` in a
 checkout, but there the default tag is `develop`; see
 [Using the Source Checkout](#using-the-source-checkout).
@@ -303,13 +304,13 @@ defaults to the `develop` images, built from the `main` branch, not to the
 latest release. For anything beyond trying DocsGPT out, pin a release in `.env`:
 
 ```bash
-DOCSGPT_IMAGE_TAG=1.1.0
+DOCSGPT_IMAGE_TAG=1.2.0
 ```
 
 Pin it through the variable, not by editing `image:` in the file: the variable
 sets the backend, worker and frontend images together.
 
-<Callout type="warning" emoji="⚠️">
+<Callout type="warning">
 The checkout Compose files (and `setup.sh`/`setup.ps1`, which run them) are
 meant for local use and development. They publish the API (7091) and the UI
 (5173) on `DOCSGPT_BIND`, `127.0.0.1` by default, and Postgres (password
@@ -476,7 +477,7 @@ so the model is not reloaded each time gunicorn recycles the backend process (se
 [The decider](/Models/decision-model#the-decider)). Turn it on with three lines in `.env`, or with
 `docsgpt up --decider`, which writes them (a random key included):
 
-```env
+```dotenv
 COMPOSE_PROFILES=decider
 DECISION_BASE_URL=http://decider:7095
 DECISION_KEY=<a long random string, e.g. from openssl rand -hex 32>

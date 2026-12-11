@@ -248,6 +248,108 @@ class TestCeleryRunnerEdges:
         assert failed["status"] == "failed"
         assert "no longer available" in failed["error"]["message"]
 
+    @pytest.mark.parametrize("tool_name", ["internal_search", "graph_search"])
+    def test_a_search_tool_is_never_rebuilt_in_a_worker(self, monkeypatch, tool_name):
+        # A worker's executor has no agent screen, so a search run there would reach the model unscreened
+        # (``retrieval_screen``). The built-in search tools are no user tool row, so a worker finds none to run.
+        from docsgpt.agents.tools import graph_search, internal_search
+
+        monkeypatch.setattr(internal_search, "sources_have_directory_structure", lambda source: False)
+        tools = {}
+        if tool_name == "internal_search":
+            internal_search.add_internal_search_tool(tools, {"source": {"active_docs": ["src-1"]}, "chunks": 3})
+        else:
+            tools[graph_search.GRAPH_TOOL_ID] = {**graph_search.build_graph_tool_entry(), "id": graph_search.GRAPH_TOOL_ID}
+        (tool_data,) = tools.values()
+        payload = celery_runner.worker_payload(
+            SimpleNamespace(user="u1", user_api_key=None, agent_id=None, external_caller=False,
+                            public_link_caller=False, api_write_allowlist=[], conversation_id=None, message_id=None),
+            tool_data, "search", {"query": "q"},
+        )
+        executor = SimpleNamespace(get_tools=lambda: {"0": {"id": "6f1c0e4a-0000-0000-0000-000000000001",
+                                                            "name": "api_tool"}})
+        assert celery_runner._resolve_tool(executor, payload) is None
+
+    def test_the_rebuilt_executor_keeps_the_turns_team_workspace(self, bg_db, conversation, monkeypatch):
+        # An agentless team chat offers the team's tools; the worker must look them up there too.
+        from types import SimpleNamespace
+
+        monkeypatch.setattr(jobs, "_deliver", lambda row: None)
+        row = _job(conversation[0], conversation[1], key="k-ws", runner="celery")
+        seen = []
+
+        def _tools(self):
+            seen.append(self.workspace_team_id)
+            return {}
+
+        monkeypatch.setattr("docsgpt.agents.tool_executor.ToolExecutor.get_tools", _tools)
+        turn = SimpleNamespace(
+            user="u1", user_api_key=None, agent_id=None, external_caller=False, public_link_caller=False,
+            api_write_allowlist=[], conversation_id=conversation[0], message_id=conversation[1],
+            workspace_team_id="team-7",
+        )
+        payload = celery_runner.worker_payload(turn, {"id": "x", "name": "t"}, "a", {})
+
+        assert payload["workspace_team_id"] == "team-7"
+        celery_runner.run_job(row["id"], payload)
+        assert seen == ["team-7"]
+
+    @pytest.mark.parametrize(("turn_reader", "agent_id"), [
+        ("rita", "00000000-0000-0000-0000-0000000000a1"),
+        ("", "00000000-0000-0000-0000-0000000000a1"),
+        (None, None),
+    ])
+    def test_the_worker_reads_as_the_turns_reader(self, bg_db, conversation, monkeypatch, turn_reader, agent_id):
+        # The foreground call leaves out another team's tool its reader can't use; the queued one must too.
+        from types import SimpleNamespace
+
+        from docsgpt.api.user.resource_access import current_run_reader, run_reader
+
+        monkeypatch.setattr(jobs, "_deliver", lambda row: None)
+        row = _job(conversation[0], conversation[1], key=f"k-reader-{turn_reader}", runner="celery")
+        seen = []
+
+        def _tools(self):
+            seen.append(current_run_reader())
+            return {}
+
+        monkeypatch.setattr("docsgpt.agents.tool_executor.ToolExecutor.get_tools", _tools)
+        turn = SimpleNamespace(
+            user="u1", user_api_key=None, agent_id=agent_id, external_caller=False, public_link_caller=False,
+            api_write_allowlist=[], conversation_id=conversation[0], message_id=conversation[1],
+            workspace_team_id=None,
+        )
+        if turn_reader is None:
+            payload = celery_runner.worker_payload(turn, {"id": "x", "name": "t"}, "a", {})
+        else:
+            with run_reader(turn_reader):
+                payload = celery_runner.worker_payload(turn, {"id": "x", "name": "t"}, "a", {})
+
+        assert payload["reader"] == turn_reader
+        celery_runner.run_job(row["id"], payload)
+        assert seen == [turn_reader]
+        assert current_run_reader() is None
+
+    @pytest.mark.parametrize(("agent_id", "expected"), [
+        ("00000000-0000-0000-0000-0000000000a1", ""),
+        (None, None),
+    ])
+    def test_a_payload_queued_before_the_reader_travelled(self, bg_db, conversation, monkeypatch, agent_id, expected):
+        # An agent's job reads as nobody (another team's items stay out); an agentless one has no refs to judge.
+        from docsgpt.api.user.resource_access import current_run_reader
+
+        monkeypatch.setattr(jobs, "_deliver", lambda row: None)
+        row = _job(conversation[0], conversation[1], key=f"k-old-{agent_id}", runner="celery")
+        seen = []
+
+        def _tools(self):
+            seen.append(current_run_reader())
+            return {}
+
+        monkeypatch.setattr("docsgpt.agents.tool_executor.ToolExecutor.get_tools", _tools)
+        celery_runner.run_job(row["id"], {"user": "u1", "agent_id": agent_id, "tool_row_id": "x", "action_name": "a"})
+        assert seen == [expected]
+
     def test_soft_time_limit(self, bg_db, conversation, monkeypatch):
         from celery.exceptions import SoftTimeLimitExceeded
 
@@ -413,6 +515,8 @@ class TestContinuationEdges:
         assert captured["endpoint"] == "continuation"
         assert captured["conversation_id"] == "c"
         assert captured["query"].rstrip().endswith("NO_REPLY.")
+        # The turn carries on the chat's run: the person chatting pays.
+        assert captured["payer"] == "u1"
 
     @pytest.mark.parametrize("agent_type, bounded", [("classic", True), ("workflow", False)])
     def test_only_agents_that_can_defer_run_under_a_round_budget(self, monkeypatch, agent_type, bounded):

@@ -82,6 +82,27 @@ describe('toSourcePickerItems', () => {
     ]);
   });
 
+  it("lists another team's sources last, under Shared with this team, naming the team", () => {
+    const received = {
+      origin: 'team_shared' as const,
+      ownership: 'team' as const,
+      shared_from: { team_id: 'sales', name: 'Sales' },
+    };
+    const items = build([
+      doc({ id: 'r1', name: 'Rates', ...received }),
+      doc({ id: 't1', name: 'Team one', ownership: 'team' }),
+      doc({ id: 'o1', name: 'Own one' }),
+    ]);
+    expect(items.map((item) => [item.id, item.group])).toEqual([
+      ['o1', 'Yours'],
+      ['t1', 'Shared with team'],
+      ['r1', 'workspace.page.sharedFromTeams.title'],
+    ]);
+    expect(items[2].description).toContain(
+      'workspace.page.sharedFromTeams.from:{"team":"Sales"}',
+    );
+  });
+
   // Not the same database icon on every row.
   it.each<[string, Partial<Doc>, string]>([
     [
@@ -122,7 +143,7 @@ describe('toSourcePickerItems', () => {
         website: { hosts: ['docs.docsgpt.cloud'], pages: 9 },
         syncFrequency: 'weekly',
       }),
-      doc({ id: 'u', date: '2026-10-23 13:36', tokens: '224' }),
+      doc({ id: 'u', date: '2026-10-23 13:36', tokens: 224 }),
     ]);
     expect(website.description).toBe(
       'settings.sources.website.pageCount:{"count":9}'
@@ -140,7 +161,7 @@ describe('toSourcePickerItems', () => {
         doc({ id: 'f', ingestStatus: 'failed', date: '2026-10-23 13:36' }),
         doc({ id: 'p', ingestStatus: 'processing' }),
         doc({ id: 'r', connectionId: 'c-s3' }),
-        doc({ id: 'ok', tokens: '1' }),
+        doc({ id: 'ok', tokens: 1 }),
       ],
       [{ ...s3, status: 'reconnect_needed' } as Connection],
     );

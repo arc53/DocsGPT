@@ -202,6 +202,20 @@ class TestClassicRAGRephraseQuery:
         assert rag.question == "rephrased question"
         mock_llm.gen.assert_called_once()
 
+    def test_rephrase_prompt_keeps_names_and_codes(self, _patch_llm_creator, mock_llm):
+        mock_llm.gen = Mock(return_value="how do I reset the X1241241")
+        _make_rag(
+            source={"question": "and how do I reset it?", "active_docs": ["vs1"]},
+            chat_history=[{"prompt": "How do I set up X1241241?", "response": "Like this."}],
+        )
+        messages = mock_llm.gen.call_args.kwargs["messages"]
+        system = messages[0]["content"]
+        assert "exactly as written" in system
+        assert "product code" in system
+        assert "put that name or code in the query" in system
+        # The rule is an instruction, so it stays out of the user turn.
+        assert messages[1] == {"role": "user", "content": "and how do I reset it?"}
+
     def test_rephrase_llm_returns_empty_falls_back(self, _patch_llm_creator, mock_llm):
         mock_llm.gen = Mock(return_value="")
         rag = _make_rag(
@@ -267,9 +281,11 @@ class TestClassicRAGGetData:
         rag = _make_rag(source={"question": "q"})
         assert rag._get_data() == []
 
+    # A web ``source`` is kept only while its source shows links.
+    @patch("docsgpt.connectors.attribution.connector_labels", return_value={"vs1": {"show_links": True}})
     @patch("docsgpt.retriever.classic_rag.VectorCreator")
     @patch("docsgpt.retriever.classic_rag.num_tokens_from_string", return_value=10)
-    def test_returns_docs_with_metadata(self, mock_tokens, mock_vc, _patch_llm_creator):
+    def test_returns_docs_with_metadata(self, mock_tokens, mock_vc, _links, _patch_llm_creator):
         mock_docsearch = MagicMock()
         mock_doc = MagicMock()
         mock_doc.page_content = "content here"
@@ -286,7 +302,7 @@ class TestClassicRAGGetData:
 
         assert len(docs) == 1
         assert docs[0]["text"] == "content here"
-        assert docs[0]["title"] == "Title"
+        assert docs[0]["title"] == "path/to/Title"  # a title stays whole (finding 10)
         assert docs[0]["filename"] == "file.txt"
         assert docs[0]["source"] == "http://example.com"
 

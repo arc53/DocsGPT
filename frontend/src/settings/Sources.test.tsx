@@ -1,9 +1,10 @@
 import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { MemoryRouter, useLocation } from 'react-router-dom';
+import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 
 const {
   dispatch,
+  follow,
   service,
   view,
   connectors,
@@ -13,7 +14,20 @@ const {
   configModal,
   viewProps,
   changeModals,
+  folderState,
+  mounts,
+  translate,
 } = vi.hoisted(() => ({
+  // Every t() call with its options (the mocked t returns the key alone).
+  translate: vi.fn(),
+  // Counts view mounts: each view instance carries its number.
+  mounts: { count: 0 },
+  // The workspace's folder tree (`folders.tree`); undefined is unloaded.
+  folderState: {
+    items: undefined as unknown[] | undefined,
+    // The last load failed, with none before it.
+    failed: false,
+  },
   // The callbacks Convert to wiki and Enable GraphRAG were given.
   changeModals: {
     onConverted: null as null | (() => void),
@@ -23,8 +37,16 @@ const {
   configModal: {
     props: null as null | {
       modalState: string;
-      onSaved: (patch: Record<string, unknown>) => void;
+      onSaved: (
+        patch: Record<string, unknown>,
+        source: { id?: string },
+      ) => void;
+      onReingest: (
+        source: { id?: string },
+        options?: { removeManual?: boolean },
+      ) => void;
       syncing?: boolean;
+      document?: { id?: string } | null;
     },
   },
   // The last props each view was given.
@@ -63,9 +85,11 @@ const {
         headerMenu,
       } = props;
       viewProps[testId] = props;
+      const [mount] = useState(() => ++mounts.count);
       return (
         <div
           data-testid={testId}
+          data-mount={mount}
           data-can-edit={String(canEdit)}
           data-linked={
             linkedChunk ? `${linkedChunk.id}|${linkedChunk.search}` : ''
@@ -82,7 +106,11 @@ const {
         </div>
       );
     },
-  dispatch: vi.fn(),
+  // Runs thunks, as the real store does; actions are only recorded.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- any action
+  dispatch: vi.fn(function run(action: any): any {
+    return typeof action === 'function' ? action(run, () => ({})) : action;
+  }),
   service: {
     getConfig: vi.fn(),
     manageSync: vi.fn(),
@@ -90,11 +118,26 @@ const {
     syncConnector: vi.fn(),
     reingestSource: vi.fn(),
     getDirectoryStructure: vi.fn(),
+    // Where a linked source lives; none found by default.
+    getSourceWorkspace: vi.fn(async () => ({ ok: false, status: 404 })),
   },
+  // The follow into a linked source's workspace; resolves to whether the
+  // app switched.
+  follow: vi.fn(async (_workspace: unknown) => false),
+}));
+
+vi.mock('../conversation/followWorkspace', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../conversation/followWorkspace')>()),
+  followItemWorkspace: (workspace: unknown) => () => follow(workspace),
 }));
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({
+    t: (key: string, options?: unknown) => {
+      translate(key, options);
+      return key;
+    },
+  }),
 }));
 
 vi.mock('react-redux', () => ({
@@ -110,6 +153,28 @@ vi.mock('react-redux', () => ({
         startedSyncs: connectors.startedSyncs,
       },
       notifications: { recentEvents: connectors.events },
+      // Personal: the page's workspace line and create buttons read it.
+      workspace: {
+        current: 'personal',
+        workspaces: [{ id: 'personal', kind: 'personal', name: 'Personal' }],
+        loaded: true,
+        loading: false,
+        epoch: 0,
+        lastReason: null,
+        latestRequestId: null,
+      },
+      folders: folderState.items
+        ? {
+            tree: {
+              items: folderState.items,
+              loaded: !folderState.failed,
+              loading: false,
+              failed: folderState.failed,
+              latestRequestId: null,
+              removedParents: {},
+            },
+          }
+        : undefined,
     }),
 }));
 
@@ -135,7 +200,30 @@ vi.mock('../preferences/preferenceApi', () => ({
   })),
 }));
 
-vi.mock('../components/Chunks', () => ({ default: view('chunks') }));
+// The chunk view also shows the folder crumbs it was handed (see
+// SourceFolderTrail), each a button that runs its crumb.
+vi.mock('../components/Chunks', async () => {
+  const { useSourceFolderTrail } =
+    await import('../components/tree/folderTrail');
+  const Base = view('chunks');
+  return {
+    default: (props: Parameters<typeof Base>[0]) => {
+      const trail = useSourceFolderTrail();
+      return (
+        <>
+          {Base(props)}
+          <nav data-testid="folder-trail">
+            {trail.map((crumb) => (
+              <button key={crumb.label} type="button" onClick={crumb.onSelect}>
+                {crumb.label}
+              </button>
+            ))}
+          </nav>
+        </>
+      );
+    },
+  };
+});
 vi.mock('../components/FileTree', () => ({ default: view('file-tree') }));
 vi.mock('../components/ConnectorTree', () => ({
   default: view('connector-tree'),
@@ -185,6 +273,7 @@ vi.mock('../upload/Upload', () => ({
 import { syncForgotten } from '../connectors/connectorsSlice';
 import type { Doc } from '../models/misc';
 import { getDocs, getDocsWithPagination } from '../preferences/preferenceApi';
+import { setRequestWorkspace } from '../workspace/requestWorkspace';
 import Sources from './Sources';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -232,6 +321,20 @@ const mount = (
       </MemoryRouter>,
     );
   });
+
+/**
+ * Makes the mocked store apply the knowledge list read back, as the real
+ * slice does, and run thunks.
+ */
+const applyKnowledge = () => {
+  const apply = (action: unknown): unknown => {
+    if (typeof action === 'function') return action(apply, () => ({}));
+    const { type, payload } = action as { type?: string; payload?: unknown };
+    if (type === 'preference/setSourceDocs') knowledge.docs = payload;
+    return action;
+  };
+  dispatch.mockImplementation(apply);
+};
 
 /** Opens the menu behind a trigger; returns its item labels. */
 const openMenu = async (testId: string) => {
@@ -353,6 +456,7 @@ describe('Sources access', () => {
     expect(dialog!.textContent).toContain('settings.sources.errors.forbidden');
   });
 
+  const DETAILS = 'settings.sources.details.action';
   const VIEW = 'settings.sources.view';
   const TEST = 'settings.sources.testRetrieval.action';
   const CONVERT = 'settings.sources.wiki.convert.action';
@@ -360,7 +464,7 @@ describe('Sources access', () => {
   const DELETE = 'settings.sources.delete';
   const EDIT_CONFIG = 'settings.sources.editConfig';
   const VIEW_CONFIG = 'settings.sources.viewConfig';
-  const FULL = [VIEW, EDIT_CONFIG, TEST, CONVERT, SHARE, DELETE];
+  const FULL = [DETAILS, VIEW, EDIT_CONFIG, TEST, CONVERT, SHARE, DELETE];
 
   // `eye`: whether the config item carries the Eye icon, as every View
   // label does.
@@ -371,15 +475,31 @@ describe('Sources access', () => {
       FULL,
       false,
     ],
+    // Converting copies the source into a new one of the owner's, which an
+    // editor of a shared source could not open: no Convert for them.
     [
-      'editor: edits but cannot share or delete',
+      'editor: edits but cannot share, delete or convert',
       {
         access: 'editor',
         ownership: 'team',
         team_access: 'editor',
         allowed_actions: EDITOR,
       },
-      [VIEW, EDIT_CONFIG, TEST, CONVERT],
+      [DETAILS, VIEW, EDIT_CONFIG, TEST],
+      false,
+    ],
+    // A blank source is turned into a wiki in place, not copied, which its
+    // editors may do.
+    [
+      'editor of a blank source: converts it in place',
+      {
+        access: 'editor',
+        ownership: 'team',
+        team_access: 'editor',
+        allowed_actions: EDITOR,
+        blank: true,
+      },
+      [DETAILS, VIEW, EDIT_CONFIG, TEST, CONVERT],
       false,
     ],
     [
@@ -389,7 +509,18 @@ describe('Sources access', () => {
         ownership: 'team',
         allowed_actions: [...EDITOR, 'share', 'delete'],
       },
-      FULL,
+      [DETAILS, VIEW, EDIT_CONFIG, TEST, SHARE, DELETE],
+      false,
+    ],
+    [
+      "a team's editor converts the team's source",
+      {
+        access: 'editor',
+        origin: 'team',
+        workspace: { kind: 'team', team_id: 't-1' },
+        allowed_actions: EDITOR,
+      },
+      [DETAILS, VIEW, EDIT_CONFIG, TEST, CONVERT, SHARE],
       false,
     ],
     [
@@ -400,17 +531,31 @@ describe('Sources access', () => {
         team_access: 'viewer',
         allowed_actions: VIEWER,
       },
-      [VIEW, VIEW_CONFIG, TEST],
+      [DETAILS, VIEW, VIEW_CONFIG, TEST],
       true,
     ],
     [
       'viewer without view_config: no config item',
       { access: 'viewer', ownership: 'team', allowed_actions: ['use'] },
-      [VIEW, TEST],
+      [DETAILS, VIEW, TEST],
       null,
     ],
-    // No access fields: the caller's own.
-    ['no access fields', {}, FULL, false],
+    // No access fields: the caller's own, filed like any.
+    [
+      'no access fields',
+      {},
+      [
+        DETAILS,
+        VIEW,
+        EDIT_CONFIG,
+        TEST,
+        CONVERT,
+        SHARE,
+        'folders.moveToFolder',
+        DELETE,
+      ],
+      false,
+    ],
   ])('the card menu of %s', async (_, fields, expected, eye) => {
     await render(doc(fields));
     expect(await menuItems()).toEqual(expected);
@@ -418,6 +563,102 @@ describe('Sources access', () => {
       expect(
         menuIcon(eye ? VIEW_CONFIG : EDIT_CONFIG).includes('lucide-eye'),
       ).toBe(eye);
+  });
+
+  const detailsPanel = () =>
+    document.querySelector<HTMLElement>('[role="dialog"]');
+
+  it('Details shows the dates, the index and an older model, and the pencil opens Source settings', async () => {
+    await render(
+      doc({
+        access: 'editor',
+        allowed_actions: EDITOR,
+        created_at: '2026-09-08T07:23:00Z',
+        last_synced_at: '2026-09-08T07:23:00Z',
+        updated_at: '2026-09-08T07:23:00Z',
+        model: 'huggingface_sentence-transformers/all-mpnet-base-v2',
+        model_current: false,
+        tokens: 41280,
+        chunk_count: null,
+        byte_size: null,
+      }),
+    );
+    await menuItems();
+    await clickItem(DETAILS);
+    const panel = detailsPanel()!;
+    expect(panel.querySelector('h2')?.textContent).toBe('Contracts');
+    expect(
+      Array.from(panel.querySelectorAll('dt')).map((dt) => dt.textContent),
+    ).toEqual([
+      'settings.sources.details.added',
+      'settings.sources.details.indexed',
+      'settings.sources.details.changed',
+      'settings.sources.tokens',
+      'settings.sources.chunks',
+      'settings.sources.details.indexedText',
+      'settings.sources.details.model',
+    ]);
+    expect(panel.textContent).toContain('all-mpnet-base-v2');
+    expect(panel.textContent).toContain('settings.sources.details.olderModel');
+    expect(panel.textContent).toContain('settings.sources.details.notCounted');
+    // Counts not known yet keep their rows, as a dash.
+    const dd = Array.from(panel.querySelectorAll('dd')).map(
+      (el) => el.textContent,
+    );
+    expect(dd[4]).toBe('—');
+    expect(dd[5]).toBe('—');
+    expect(panel.textContent).toContain(
+      'settings.sources.details.noDescription',
+    );
+
+    const pencil = panel.querySelector<HTMLButtonElement>(
+      'button[aria-label="settings.sources.editConfig"]',
+    )!;
+    await act(async () => pencil.click());
+    expect(configModal.props?.modalState).toBe('ACTIVE');
+    expect(configModal.props?.document?.id).toBe('src-1');
+  });
+
+  it('a viewer reads the details with no pencil and no Add one', async () => {
+    await render(
+      doc({
+        access: 'viewer',
+        ownership: 'team',
+        allowed_actions: VIEWER,
+        description: 'Carrier contracts, signed copies only.',
+        model_current: true,
+      }),
+    );
+    await menuItems();
+    await clickItem(DETAILS);
+    const panel = detailsPanel()!;
+    expect(panel.textContent).toContain(
+      'Carrier contracts, signed copies only.',
+    );
+    expect(panel.textContent).not.toContain('olderModel');
+    expect(
+      panel.querySelector('button[aria-label="settings.sources.editConfig"]'),
+    ).toBeNull();
+  });
+
+  // A wiki is never re-ingested: its next page edit re-embeds every page.
+  it('Details of a wiki on an older model says a page edit re-embeds it, not to re-ingest', async () => {
+    await render(
+      doc({
+        type: 'wiki',
+        access: 'owner',
+        allowed_actions: OWNER,
+        model: 'huggingface_sentence-transformers/all-mpnet-base-v2',
+        model_current: false,
+      }),
+    );
+    await menuItems();
+    await clickItem(DETAILS);
+    const panel = detailsPanel()!;
+    expect(panel.textContent).toContain(
+      'settings.sources.details.olderModelWiki',
+    );
+    expect(panel.textContent).not.toMatch(/olderModel(?!Wiki)/);
   });
 
   // The connection is managed on the Connectors page; a synced source's
@@ -652,6 +893,7 @@ describe('Sources access', () => {
       }),
     );
     expect(await menuItems()).toEqual([
+      'settings.sources.details.action',
       'settings.sources.view',
       'settings.sources.syncNow',
       'settings.sources.editConfig',
@@ -693,7 +935,10 @@ describe('Sources access', () => {
     vi.mocked(getDocsWithPagination).mockClear();
     dispatch.mockClear();
     await act(async () =>
-      configModal.props!.onSaved({ syncFrequency: 'weekly' }),
+      configModal.props!.onSaved(
+        { syncFrequency: 'weekly' },
+        configModal.props!.document!,
+      ),
     );
     expect(getDocsWithPagination).not.toHaveBeenCalled();
     const patched = dispatch.mock.calls
@@ -743,6 +988,90 @@ describe('Sources access', () => {
     },
   );
 
+  // A reingest asked to remove the chunks added by hand can answer that some
+  // are left: a warning in the app's words, with how many went when known,
+  // whether the reingest was queued or not.
+  it.each([
+    [200, { success: true, task_id: 't1', manual_chunks_removed: 3 }, null],
+    [
+      200,
+      {
+        success: true,
+        task_id: 't1',
+        manual_chunks_removed: 3,
+        manual_chunks_error: 'English',
+      },
+      'settings.sources.manualChunksSomeRemoved',
+    ],
+    [
+      200,
+      { success: true, task_id: 't1', manual_chunks_error: 'English' },
+      'settings.sources.manualChunksNotAllRemoved',
+    ],
+    [
+      200,
+      {
+        success: true,
+        task_id: 't1',
+        manual_chunks_removed: 0,
+        manual_chunks_error: 'English',
+      },
+      'settings.sources.manualChunksNotAllRemoved',
+    ],
+    [
+      400,
+      {
+        success: false,
+        manual_chunks_removed: 3,
+        manual_chunks_error: 'English',
+      },
+      'settings.sources.manualChunksSomeRemoved',
+    ],
+  ])(
+    'a reingest that removes the chunks added by hand answering %i (%o) warns with %s',
+    async (status, body, warning) => {
+      service.reingestSource.mockResolvedValue({
+        ok: status === 200,
+        status,
+        json: async () => body,
+      });
+      const listed = doc({ type: 's3' });
+      await render(listed);
+      await menuItems();
+      await clickItem('settings.sources.editConfig');
+      translate.mockClear();
+      await act(async () =>
+        configModal.props!.onReingest(configModal.props!.document!, {
+          removeManual: true,
+        }),
+      );
+      expect(service.reingestSource).toHaveBeenCalledWith(
+        { source_id: 'src-1', remove_manual: true },
+        null,
+      );
+      const warnings = toasts().filter(
+        (action) => action.payload.variant === 'warning',
+      );
+      expect(warnings.map((action) => action.payload.message)).toEqual(
+        warning ? [warning] : [],
+      );
+      expect(JSON.stringify(toasts())).not.toContain('English');
+      if (warning === 'settings.sources.manualChunksSomeRemoved') {
+        expect(translate).toHaveBeenCalledWith(
+          warning,
+          expect.objectContaining({ count: 3, formatted: '3' }),
+        );
+      }
+      // A reingest that was not queued still fails its upload row.
+      const failed = dispatch.mock.calls
+        .map(([action]) => action)
+        .find((action) => action?.payload?.updates?.status === 'failed');
+      expect(failed?.payload.updates.errorMessage).toBe(
+        status === 200 ? undefined : 'settings.sources.errors.reingest',
+      );
+    },
+  );
+
   const openView = async (document: Doc) => {
     await render(document);
     await act(async () =>
@@ -789,6 +1118,7 @@ describe('Sources access', () => {
       'source-view-menu',
     );
     expect(await viewMenu()).toEqual([
+      'settings.sources.details.action',
       'settings.sources.editConfig',
       'settings.sources.wiki.convert.action',
       'settings.sources.shareWithTeam',
@@ -929,7 +1259,10 @@ describe('Sources access', () => {
     await viewMenu();
     await clickItem('settings.sources.editConfig');
     await act(async () =>
-      configModal.props!.onSaved({ syncFrequency: 'weekly' }),
+      configModal.props!.onSaved(
+        { syncFrequency: 'weekly' },
+        configModal.props!.document!,
+      ),
     );
     expect(viewProps['website-tree'].settingsVersion).toBe(before + 1);
   });
@@ -1034,6 +1367,82 @@ describe('Sources access', () => {
       'settings.sources.syncNow',
       '',
     ]);
+  });
+
+  it('an opened source says how many files its last sync could not read, and retries them', async () => {
+    service.syncConnector.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ success: true }),
+    });
+    await openView(
+      doc({
+        type: 'connector:file',
+        syncFrequency: 'weekly',
+        filesFailed: 3,
+        access: 'owner',
+        allowed_actions: [...OWNER, 'use', 'view_config'],
+      }),
+    );
+    const note = Array.from(container.querySelectorAll('[role="note"]')).find(
+      (el) => el.textContent?.includes('settings.sources.filesFailed'),
+    );
+    expect(note).toBeTruthy();
+    const retry = Array.from(note!.querySelectorAll('button')).find(
+      (b) => b.textContent === 'settings.sources.retryFailedFiles',
+    )!;
+    await act(async () => {
+      retry.click();
+    });
+    expect(service.syncConnector).toHaveBeenCalledWith('src-1', null);
+  });
+
+  it('a source whose files were all read shows no such note', async () => {
+    await openView(
+      doc({ type: 'connector:file', syncFrequency: 'weekly', filesFailed: 0 }),
+    );
+    expect(container.textContent).not.toContain('settings.sources.filesFailed');
+  });
+
+  it('an opened source shows what its OCR was billed this period', async () => {
+    await openView(
+      doc({
+        type: 'connector:file',
+        syncFrequency: 'weekly',
+        ocr: {
+          pages: 240,
+          cost_usd: 0.96,
+          last_run_at: '2026-11-27T13:02:00+00:00',
+          period_start: '2026-11-01T00:00:00+00:00',
+          period_pages: 1240,
+          period_cost_usd: 4.96,
+        },
+      }),
+    );
+    expect(container.textContent).toContain('settings.sources.ocrUsage');
+  });
+
+  it('a source with no OCR billed this period shows no such line', async () => {
+    await openView(
+      doc({
+        type: 'connector:file',
+        syncFrequency: 'weekly',
+        ocr: {
+          pages: 240,
+          cost_usd: 0.96,
+          last_run_at: '2026-10-27T13:02:00+00:00',
+          period_start: '2026-11-01T00:00:00+00:00',
+          period_pages: 0,
+          period_cost_usd: 0,
+        },
+      }),
+    );
+    expect(container.textContent).not.toContain('settings.sources.ocrUsage');
+  });
+
+  it('a source never billed OCR shows no such line', async () => {
+    await openView(doc({ type: 'connector:file', syncFrequency: 'weekly' }));
+    expect(container.textContent).not.toContain('settings.sources.ocrUsage');
   });
 
   it('Delete from the opened source returns to the list', async () => {
@@ -1291,7 +1700,7 @@ describe('Sources citation link', () => {
 
   it('finds a source off this page in the knowledge list, folders included', async () => {
     knowledge.docs = [
-      { ...doc({ id: 'src-9', name: 'Handbook' }), is_nested: true },
+      { ...doc({ id: 'src-9', name: 'Handbook' }), isNested: true },
     ];
     await render(
       '/settings/knowledge?source=src-9&chunk=c1&q=Leave&path=hr%2Fleave.md',
@@ -1301,12 +1710,56 @@ describe('Sources citation link', () => {
     expect(tree?.dataset.linked).toBe('c1|Leave');
   });
 
+  // A link to another source while one is open swaps the source under the
+  // view; a tree of its own keeps no read or state of the last one.
+  it.each([
+    ['file-tree', {}],
+    ['connector-tree', { syncFrequency: 'daily' }],
+  ] as const)(
+    'a link to another folder source opens a new %s',
+    async (testId, fields) => {
+      knowledge.docs = [
+        { ...doc({ id: 'src-8', name: 'A', ...fields }), isNested: true },
+        { ...doc({ id: 'src-9', name: 'B', ...fields }), isNested: true },
+      ];
+      let go: (to: string) => void = () => undefined;
+      const Go = () => {
+        go = useNavigate();
+        return null;
+      };
+      await act(async () => {
+        root.render(
+          <MemoryRouter initialEntries={['/settings/knowledge?source=src-8']}>
+            <Sources paginatedDocuments={[]} handleDeleteDocument={vi.fn()} />
+            <Go />
+          </MemoryRouter>,
+        );
+      });
+      const first = viewOf(testId)?.dataset.mount;
+      expect(first).toBeDefined();
+      await act(async () => go('/settings/knowledge?source=src-9'));
+      expect(viewProps[testId].docId).toBe('src-9');
+      expect(viewOf(testId)?.dataset.mount).not.toBe(first);
+    },
+  );
+
+  // A backend from before the listings agreed on `isNested` says `is_nested`.
+  it('reads the legacy folder flag of a source off this page', async () => {
+    knowledge.docs = [
+      { ...doc({ id: 'src-9', name: 'Handbook' }), is_nested: true } as Doc,
+    ];
+    await render(
+      '/settings/knowledge?source=src-9&chunk=c1&q=Leave&path=hr%2Fleave.md',
+    );
+    expect(viewOf('file-tree')?.dataset.initialPath).toBe('hr/leave.md');
+  });
+
   // The knowledge list (/api/sources) carries `website` and `files` too.
   it('opens a website source found only in the knowledge list in its page view', async () => {
     knowledge.docs = [
       {
         ...doc({ id: 'src-9', name: 'Docs site', type: 'website' }),
-        is_nested: true,
+        isNested: true,
         website: { hosts: ['docs.x.io'], pages: 12 },
         files: 12,
       },
@@ -1340,6 +1793,76 @@ describe('Sources citation link', () => {
     await render('/settings/knowledge?source=src-9&chunk=c1&q=x');
     expect(where()).toBe('?source=src-9&chunk=c1&q=x');
     expect(viewOf('chunks')).toBeNull();
+  });
+
+  // A pasted or bookmarked link to a source of another workspace goes there
+  // first; the source then opens from that workspace's lists.
+  describe('a source not in this workspace', () => {
+    beforeEach(() => {
+      service.getSourceWorkspace.mockClear();
+      follow.mockClear();
+    });
+    // Back to the defaults: no source found, no follow.
+    afterEach(() => {
+      service.getSourceWorkspace.mockImplementation(async () => ({
+        ok: false,
+        status: 404,
+      }));
+      follow.mockImplementation(async () => false);
+    });
+    const team = { kind: 'team', team_id: 't1' };
+
+    it("follows it into the source's workspace and keeps the link", async () => {
+      service.getSourceWorkspace.mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({ success: true, workspace: team }),
+      } as never);
+      follow.mockResolvedValue(true);
+      await render('/settings/knowledge?source=src-t&chunk=c1&q=x');
+      expect(service.getSourceWorkspace).toHaveBeenCalledWith('src-t', null);
+      expect(follow).toHaveBeenCalledWith(team);
+      expect(where()).toBe('?source=src-t&chunk=c1&q=x');
+    });
+
+    it('drops the link quietly when the caller cannot see it', async () => {
+      service.getSourceWorkspace.mockResolvedValue({
+        ok: false,
+        status: 404,
+      } as never);
+      await render('/settings/knowledge?source=gone');
+      expect(follow).not.toHaveBeenCalled();
+      expect(where()).toBe('');
+      expect(viewOf('chunks')).toBeNull();
+    });
+
+    it('drops the link quietly when the app cannot go there', async () => {
+      service.getSourceWorkspace.mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({ success: true, workspace: team }),
+      } as never);
+      follow.mockResolvedValue(false);
+      await render('/settings/knowledge?source=src-t');
+      expect(follow).toHaveBeenCalledWith(team);
+      expect(where()).toBe('');
+    });
+
+    it('asks once, so a source still missing after the follow drops the link', async () => {
+      service.getSourceWorkspace.mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({ success: true, workspace: team }),
+      } as never);
+      follow.mockResolvedValue(true);
+      await render('/settings/knowledge?source=src-t');
+      expect(where()).toBe('?source=src-t');
+      // The team's lists come back without it.
+      knowledge.docs = [doc({ id: 'other' })];
+      await render('/settings/knowledge?source=src-t');
+      expect(service.getSourceWorkspace).toHaveBeenCalledTimes(1);
+      expect(where()).toBe('');
+    });
   });
 
   it('shows the list for a source the caller cannot see', async () => {
@@ -1376,13 +1899,7 @@ describe('Sources citation link', () => {
     });
 
     it('keeps the link while it indexes, then opens the source once listed', async () => {
-      // The store applies the list read back, as the real slice does.
-      dispatch.mockImplementation(
-        (action: { type?: string; payload?: unknown }) => {
-          if (action?.type === 'preference/setSourceDocs')
-            knowledge.docs = action.payload;
-        },
-      );
+      applyKnowledge();
       await render('/settings/knowledge?source=src-new');
       // Not listed yet: the list shows and the link waits.
       expect(viewOf('file-tree')).toBeNull();
@@ -1392,7 +1909,7 @@ describe('Sources citation link', () => {
       // the source opens from it; the link is spent.
       const fresh = {
         ...doc({ id: 'src-new', name: 'Handbook' }),
-        is_nested: true,
+        isNested: true,
       };
       vi.mocked(getDocs).mockResolvedValue([fresh] as never);
       connectors.events = [ingest('source.ingest.completed')];
@@ -1400,6 +1917,26 @@ describe('Sources citation link', () => {
       expect(getDocs).toHaveBeenCalledTimes(1);
       expect(viewOf('file-tree')).not.toBeNull();
       expect(where()).toBe('');
+    });
+
+    it('applies no list read for a workspace the app has left', async () => {
+      applyKnowledge();
+      let answer: ((docs: Doc[]) => void) | null = null;
+      vi.mocked(getDocs).mockReturnValue(
+        new Promise<Doc[]>((resolve) => (answer = resolve)),
+      );
+      knowledge.docs = [];
+      connectors.events = [ingest('source.ingest.completed')];
+      try {
+        await render('/settings/knowledge?source=src-new');
+        await vi.waitFor(() => expect(answer).not.toBeNull());
+        // The user switches workspace while the list is out.
+        setRequestWorkspace('t1', 1);
+        await act(async () => answer!([doc({ id: 'src-new' })]));
+        expect(knowledge.docs).toEqual([]);
+      } finally {
+        setRequestWorkspace('personal', 0);
+      }
     });
 
     it('drops the link when the first sync fails', async () => {
@@ -1430,7 +1967,7 @@ describe('Sources citation link', () => {
     };
     const fresh = {
       ...doc({ id: 'src-new', name: 'Handbook' }),
-      is_nested: true,
+      isNested: true,
     };
     const ingest = (type: string) => ({
       id: `evt-${type}`,
@@ -1454,13 +1991,7 @@ describe('Sources citation link', () => {
       });
       vi.setSystemTime(new Date(START));
       dispatch.mockReset();
-      // The store applies the list read back, as the real slice does.
-      dispatch.mockImplementation(
-        (action: { type?: string; payload?: unknown }) => {
-          if (action?.type === 'preference/setSourceDocs')
-            knowledge.docs = action.payload;
-        },
-      );
+      applyKnowledge();
       vi.mocked(getDocs).mockReset();
       vi.mocked(getDocs).mockResolvedValue([]);
       withConnection('connected', { id: 'conn-drive' });
@@ -1712,6 +2243,7 @@ describe('Sources filters and usage', () => {
     expect(fetchPage.mock.calls[0][6]).toEqual({
       kind: 'websites',
       usage: 'in_use',
+      origin: 'own',
     });
   });
 
@@ -1728,7 +2260,6 @@ describe('Sources filters and usage', () => {
       ['settings.sources.kinds.files', '4'],
       ['settings.sources.kinds.websites', '2'],
       ['settings.sources.kinds.wikis', '1'],
-      ['settings.sources.kinds.shared', '1'],
     ]);
     // The page toolbar's size.
     expect(
@@ -1749,6 +2280,7 @@ describe('Sources filters and usage', () => {
     expect(fetchPage.mock.calls[0][6]).toEqual({
       kind: 'websites',
       usage: 'all',
+      origin: 'own',
     });
   });
 
@@ -1806,7 +2338,7 @@ describe('Sources filters and usage', () => {
       name: 'Graph',
       access: 'viewer',
       ownership: 'team',
-      tokens: '0',
+      tokens: 0,
       config: { kind: 'graphrag' },
       ingestStatus: 'failed',
     } as Partial<Doc>);
@@ -2064,17 +2596,390 @@ describe('Sources toolbar', () => {
     document.body.innerHTML = '';
   });
 
-  it('offers Add knowledge alone: no Select mode, the card keeps its menu', async () => {
+  it('offers New folder and Add knowledge: no Select mode, the card keeps its menu', async () => {
     await mount(root, [owned]);
     const labels = Array.from(
       container.querySelectorAll<HTMLButtonElement>(
         '[data-slot="page-toolbar"] button',
       ),
     ).map((button) => button.textContent);
-    expect(labels).toEqual(['settings.sources.addSource']);
+    expect(labels).toEqual(['folders.newFolder', 'settings.sources.addSource']);
     expect(container.querySelector('[role="checkbox"]')).toBeNull();
     expect(
       container.querySelector('[data-testid="menu-button-a"]'),
     ).not.toBeNull();
+  });
+});
+
+describe('Sources folders', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  const fetchPage = vi.mocked(getDocsWithPagination);
+
+  const FOLDERS = [
+    {
+      id: 'f-car',
+      name: 'Carriers',
+      parent_id: null,
+      item_count: 3,
+      folder_count: 1,
+    },
+    { id: 'f-rate', name: 'Rate archive', parent_id: 'f-car', item_count: 4 },
+    { id: 'f-cus', name: 'Customs', parent_id: null, item_count: 0 },
+  ];
+  const CAR = { id: 'f-car', name: 'Carriers' };
+  const RATE = { id: 'f-rate', name: 'Rate archive' };
+  const tenders = doc({
+    id: 't',
+    name: 'Tenders',
+    folder_id: 'f-car',
+    folder_path: [CAR],
+  });
+  const sheet = doc({
+    id: 's',
+    name: 'Rate sheet',
+    folder_id: 'f-rate',
+    folder_path: [CAR, RATE],
+  });
+  const loose = doc({ id: 'l', name: 'Loose', folder_id: null });
+
+  const answer = (docs: Doc[], total = docs.length) =>
+    fetchPage.mockResolvedValue({
+      docs,
+      totalDocuments: total,
+      totalPages: 1,
+      currentPage: 1,
+      nextCursor: '',
+    });
+
+  beforeEach(() => {
+    localStorage.clear();
+    dispatch.mockReset();
+    fetchPage.mockReset();
+    uploadProps.mockReset();
+    answer([loose]);
+    service.getConfig.mockResolvedValue({ json: async () => ({}) });
+    folderState.items = FOLDERS;
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+    document.body.innerHTML = '';
+    folderState.items = undefined;
+    folderState.failed = false;
+    knowledge.docs = undefined;
+    connectors.startedSyncs = [];
+  });
+
+  const where = () =>
+    container.querySelector('[data-testid="where"]')!.textContent;
+  const headings = () =>
+    Array.from(container.querySelectorAll('section h2')).map(
+      (h) => h.textContent,
+    );
+  const folderTiles = () =>
+    Array.from(container.querySelectorAll('[data-folder-tile]')).map(
+      (tile) => tile.querySelector('button')!.textContent,
+    );
+  /** The folder meta item on a source's card, by the source's name. */
+  const folderMetaOf = (name: string) => {
+    const card = container
+      .querySelector(`[aria-label="${name}"]`)!
+      .closest('[data-slot="card"]')!;
+    return (
+      card.querySelector('[data-slot="meta-item"][data-folder]')?.textContent ??
+      null
+    );
+  };
+  const button = (label: string) =>
+    Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
+      (b) => b.textContent === label,
+    );
+  const searchLabel = () =>
+    container.querySelector('label[for="document-search-input"]')?.textContent;
+
+  it('lists the folders, then the sources in none, at the root', async () => {
+    await mount(root, [loose]);
+    expect(fetchPage.mock.calls[0][6]).toEqual({
+      kind: 'all',
+      usage: 'all',
+      scope: { folder: 'root', direct: true },
+      origin: 'own',
+    });
+    // Top-level folders only, by name; the loose sources under Sources.
+    expect(folderTiles()).toEqual(['Carriers', 'Customs']);
+    expect(headings()).toEqual([
+      'settings.sources.sections.folders2',
+      'settings.sources.sections.sources1',
+    ]);
+    expect(folderMetaOf('Loose')).toBeNull();
+  });
+
+  it('keeps one unheaded grid with no folders', async () => {
+    folderState.items = [];
+    await mount(root, [loose]);
+    expect(folderTiles()).toEqual([]);
+    expect(headings()).toEqual([]);
+  });
+
+  it('says the folders failed to load, with Retry, above the unfiled sources', async () => {
+    folderState.items = [];
+    folderState.failed = true;
+    await mount(root, [loose]);
+    // The root lists only sources in no folder: without the error the
+    // filed ones would vanish without a word.
+    expect(container.textContent).toContain('folders.errors.loadFailed');
+    expect(button('retry')).toBeDefined();
+    expect(container.textContent).toContain('Loose');
+  });
+
+  it('shows folders on page 1 only', async () => {
+    fetchPage.mockResolvedValue({
+      docs: [loose],
+      totalDocuments: 40,
+      totalPages: 2,
+      currentPage: 2,
+      nextCursor: '',
+    });
+    await mount(root, [loose], { entry: '/settings/knowledge?page=2' });
+    expect(folderTiles()).toEqual([]);
+  });
+
+  it('opens a folder as a place: crumbs, a scoped toolbar and its contents', async () => {
+    knowledge.docs = [doc({ id: 'x', name: 'Broken', ingestStatus: 'failed' })];
+    answer([tenders]);
+    await mount(root, [tenders]);
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[data-folder-tile="f-car"] button')!
+        .click(),
+    );
+    expect(where()).toBe('?folder=f-car');
+    expect(fetchPage.mock.lastCall![6]).toEqual({
+      kind: 'all',
+      usage: 'all',
+      scope: { folder: 'f-car', direct: true },
+    });
+    const crumbs = container.querySelector('[data-slot="folder-crumb-row"]')!;
+    expect(crumbs.textContent).toContain('folders.root.source');
+    expect(crumbs.textContent).toContain('Carriers');
+    expect(
+      crumbs.querySelector('button[aria-label="folders.menuLabel"]'),
+    ).not.toBeNull();
+    expect(searchLabel()).toBe('folders.searchIn');
+    expect(
+      Array.from(
+        container.querySelectorAll<HTMLButtonElement>(
+          '[data-slot="page-toolbar"] button',
+        ),
+      ).map((b) => b.textContent),
+    ).toEqual(['folders.newFolder', 'settings.sources.addSource']);
+    // Its own folders and sources; nothing from outside it.
+    expect(folderTiles()).toEqual(['Rate archive']);
+    expect(headings()).toEqual([
+      'settings.sources.sections.folders1',
+      'settings.sources.sections.sources1',
+    ]);
+    expect(container.textContent).not.toContain(
+      'settings.sources.needsAttention',
+    );
+    expect(folderMetaOf('Tenders')).toBeNull();
+  });
+
+  it('searches a folder and its subfolders, paths relative to it', async () => {
+    answer([tenders, sheet]);
+    await mount(root, [tenders, sheet], {
+      entry: '/settings/knowledge?folder=f-car',
+    });
+    await typeSearch('rate');
+    const [, , , , search, , options] = fetchPage.mock.lastCall!;
+    expect(search).toBe('rate');
+    expect(options).toEqual({
+      kind: 'all',
+      usage: 'all',
+      scope: { folder: 'f-car', direct: false },
+    });
+    expect(folderTiles()).toEqual(['Rate archive']);
+    expect(folderMetaOf('Rate sheet')).toBe('Rate archive');
+    expect(folderMetaOf('Tenders')).toBeNull();
+  });
+
+  it('offers Add knowledge in an empty folder, filing into it', async () => {
+    answer([], 0);
+    await mount(root, [], { entry: '/settings/knowledge?folder=f-cus' });
+    const empty = container.querySelector('[data-slot="empty-state"]')!;
+    expect(empty.textContent).toContain('folders.emptyTitle');
+    expect(empty.textContent).toContain('settings.sources.folders.emptyHint');
+    const add = Array.from(empty.querySelectorAll('button')).find(
+      (b) => b.textContent === 'settings.sources.addSource',
+    )!;
+    await act(async () => add.click());
+    expect(uploadProps.mock.lastCall![0]).toMatchObject({ folderId: 'f-cus' });
+  });
+
+  it('offers to search all knowledge when nothing in the folder matches', async () => {
+    answer([], 0);
+    await mount(root, [], { entry: '/settings/knowledge?folder=f-car' });
+    await typeSearch('tariff');
+    const empty = container.querySelector('[data-slot="empty-state"]')!;
+    expect(empty.textContent).toContain('settings.sources.noResults');
+    await act(async () =>
+      Array.from(empty.querySelectorAll('button'))
+        .find((b) => b.textContent === 'settings.sources.folders.searchAll')!
+        .click(),
+    );
+    expect(where()).toBe('');
+    expect(
+      container.querySelector<HTMLInputElement>('#document-search-input')!
+        .value,
+    ).toBe('tariff');
+    const [, , , , search, , options] = fetchPage.mock.lastCall!;
+    expect(search).toBe('tariff');
+    expect(options).toEqual({ kind: 'all', usage: 'all', origin: 'own' });
+  });
+
+  it('searches every folder from the root: matching folders first, each source with its folder', async () => {
+    answer([sheet, loose]);
+    await mount(root, [sheet, loose]);
+    await typeSearch('rate');
+    expect(fetchPage.mock.lastCall![6]).toEqual({
+      kind: 'all',
+      usage: 'all',
+      origin: 'own',
+    });
+    expect(folderTiles()).toEqual(['Rate archive']);
+    expect(
+      container.querySelector('[data-folder-tile="f-rate"]')!.textContent,
+    ).toContain('folders.inParent');
+    expect(folderMetaOf('Rate sheet')).toBe('Carriers › Rate archive');
+    expect(folderMetaOf('Loose')).toBeNull();
+  });
+
+  it('comes back to the root without the search it left there', async () => {
+    answer([sheet, loose]);
+    await mount(root, [sheet, loose]);
+    await typeSearch('rate');
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[data-folder-tile="f-rate"] button')!
+        .click(),
+    );
+    expect(where()).toBe('?folder=f-rate');
+    const crumbs = container.querySelector('[data-slot="folder-crumb-row"]')!;
+    await act(async () =>
+      Array.from(crumbs.querySelectorAll<HTMLButtonElement>('button'))
+        .find((b) => b.textContent === 'folders.root.source')!
+        .click(),
+    );
+    expect(where()).toBe('');
+    expect(
+      container.querySelector<HTMLInputElement>('#document-search-input')!
+        .value,
+    ).toBe('');
+    const [, , , , search, , options] = fetchPage.mock.lastCall!;
+    expect(search).toBe('');
+    expect(options).toEqual({
+      kind: 'all',
+      usage: 'all',
+      scope: { folder: 'root', direct: true },
+      origin: 'own',
+    });
+  });
+
+  it('goes flat under a filter at the root, with no folder tiles', async () => {
+    await mount(root, [sheet], { entry: '/settings/knowledge?kind=files' });
+    expect(fetchPage.mock.calls[0][6]).toEqual({
+      kind: 'files',
+      usage: 'all',
+      origin: 'own',
+    });
+    expect(folderTiles()).toEqual([]);
+    expect(folderMetaOf('Rate sheet')).toBe('Carriers › Rate archive');
+  });
+
+  it('names the folder of a filed source that needs attention', async () => {
+    const failed = doc({
+      id: 'f',
+      name: 'Failed',
+      ingestStatus: 'failed',
+      allowed_actions: ['edit'],
+      folder_id: 'f-car',
+      folder_path: [CAR],
+    });
+    knowledge.docs = [failed, loose];
+    answer([loose], 1);
+    await mount(root, [loose]);
+    // The failed source isn't one of the root's own: Sources stays at 1.
+    expect(headings()).toEqual([
+      'settings.sources.needsAttention1',
+      'settings.sources.sections.folders2',
+      'settings.sources.sections.sources1',
+    ]);
+    expect(folderMetaOf('Failed')).toBe('Carriers');
+  });
+
+  it('keeps the folder in a source opened inside it, and returns to it', async () => {
+    answer([tenders]);
+    await mount(root, [tenders], { entry: '/settings/knowledge?folder=f-car' });
+    await act(async () =>
+      container.querySelector<HTMLElement>('[aria-label="Tenders"]')!.click(),
+    );
+    const trail = container.querySelector('[data-testid="folder-trail"]')!;
+    expect(trail.textContent).toBe('Carriers');
+    await act(async () => trail.querySelector('button')!.click());
+    expect(container.querySelector('[data-testid="chunks"]')).toBeNull();
+    expect(where()).toBe('?folder=f-car');
+    // The Knowledge crumb leaves the folder for the root.
+    await act(async () =>
+      container.querySelector<HTMLElement>('[aria-label="Tenders"]')!.click(),
+    );
+    await act(async () => button('VIEW BACK')!.click());
+    expect(where()).toBe('');
+  });
+
+  it('shows a sync started in a folder there, not at the root', async () => {
+    connectors.startedSyncs = [
+      {
+        id: 'sync-1',
+        name: 'Drive sync',
+        connectionId: 'conn-1',
+        startedAt: new Date().toISOString(),
+        folderId: 'f-car',
+      },
+    ];
+    knowledge.docs = [];
+    await mount(root, [], { entry: '/settings/knowledge?folder=f-car' });
+    expect(container.textContent).toContain('Drive sync');
+    await act(async () => button('folders.root.source')!.click());
+    expect(where()).toBe('');
+    expect(container.textContent).not.toContain('Drive sync');
+  });
+
+  it('offers Move to folder after Share with team, before Delete', async () => {
+    const owned = doc({
+      access: 'owner',
+      allowed_actions: [...OWNER, 'use', 'move_folder'],
+    });
+    answer([owned]);
+    await mount(root, [owned]);
+    const items = await openMenu('menu-button-src-1');
+    expect(items.slice(-3)).toEqual([
+      'settings.sources.shareWithTeam',
+      'folders.moveToFolder',
+      'settings.sources.delete',
+    ]);
+  });
+
+  it('leaves Move to folder out without move_folder', async () => {
+    const viewer = doc({ access: 'viewer', allowed_actions: VIEWER });
+    answer([viewer]);
+    await mount(root, [viewer]);
+    expect(await openMenu('menu-button-src-1')).not.toContain(
+      'folders.moveToFolder',
+    );
   });
 });

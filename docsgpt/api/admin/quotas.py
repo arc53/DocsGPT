@@ -13,10 +13,10 @@ from typing import Any, Optional
 from flask import jsonify, make_response, request
 from flask_restx import Resource
 
-from docsgpt.api.admin.routes import _actor, admin_ns
+from docsgpt.api.admin.routes import _actor, admin_ns, not_a_person, not_a_person_response
 from docsgpt.api.user.authz import admin_required
 from docsgpt.core.settings import settings
-from docsgpt.pricing import is_priced
+from docsgpt.pricing import COST_DECIMALS, is_priced
 from docsgpt.quotas.service import REQUEST_BUCKETS, QuotaService
 from docsgpt.quotas.windows import window_bounds
 from docsgpt.storage.db.base_repository import looks_like_uuid
@@ -85,6 +85,12 @@ def _parse_policy(data: Any) -> tuple[Optional[dict], Optional[str]]:
     )
     if problem:
         return None, problem
+    if cost_limit is not None:
+        stored_cost_limit = round(float(cost_limit), COST_DECIMALS)
+        # A limit of 0 blocks the user, so an amount too small to store must not turn into one.
+        if cost_limit > 0 and stored_cost_limit == 0:
+            return None, f"cost_limit_usd is below the smallest limit, {10 ** -COST_DECIMALS:.{COST_DECIMALS}f}"
+        cost_limit = stored_cost_limit
     flags = {key: data.get(key, default) for key, default in _FLAG_DEFAULTS.items()}
     for key, value in flags.items():
         if not isinstance(value, bool):
@@ -105,7 +111,7 @@ def _parse_policy(data: Any) -> tuple[Optional[dict], Optional[str]]:
         "bucket": bucket,
         "token_limit": token_limit,
         "token_unlimited": flags["token_unlimited"],
-        "cost_limit_usd": round(float(cost_limit), 4) if cost_limit is not None else None,
+        "cost_limit_usd": cost_limit,
         "cost_unlimited": flags["cost_unlimited"],
         "enabled": flags["enabled"],
         "note": (note.strip()[:_MAX_NOTE_LENGTH] or None) if note else None,
@@ -321,10 +327,15 @@ class AdminTeamQuotaResource(Resource):
 class AdminUserQuotaResource(Resource):
     @admin_required
     def get(self, user_id):
-        """A user's overrides and the limits and usage they resolve to."""
+        """A user's overrides and the limits and usage they resolve to. 409 for a team or the system."""
+        if not_a_person(user_id):
+            return not_a_person_response()
         with db_readonly() as conn:
-            if UsersRepository(conn).get(user_id) is None:
+            user = UsersRepository(conn).get(user_id)
+            if user is None:
                 return _error("User not found", 404)
+            if not_a_person(user_id, user):
+                return not_a_person_response()
             rows = QuotaPoliciesRepository(conn).list_for_subject("user", user_id)
         statuses = QuotaService.status(user_id, ("all", *REQUEST_BUCKETS))
         return make_response(
@@ -341,10 +352,15 @@ class AdminUserQuotaResource(Resource):
 
     @admin_required
     def put(self, user_id):
-        """Set one user's override, which beats team allowances and the default."""
+        """Set one user's override, which beats team allowances and the default. 409 for a team or the system."""
+        if not_a_person(user_id):
+            return not_a_person_response()
         with db_readonly() as conn:
-            if UsersRepository(conn).get(user_id) is None:
+            user = UsersRepository(conn).get(user_id)
+            if user is None:
                 return _error("User not found", 404)
+            if not_a_person(user_id, user):
+                return not_a_person_response()
         return _put_policy("user", user_id)
 
     @admin_required

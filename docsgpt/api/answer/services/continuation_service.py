@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Mapping, Optional
 from sqlalchemy import Connection
 
 from docsgpt.agents.tools.ask_user import AWAITING_ANSWER, is_awaiting_answer, question_payload
+from docsgpt.connectors.attribution import client_sources
 from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.repositories.conversations import (
     ConversationsRepository,
@@ -117,6 +118,9 @@ _NOT_ANSWERED_TEXT = {
 #: Statuses of a call still waiting for the user or the client.
 _WAITING = frozenset({"awaiting_approval", "requires_client_execution", AWAITING_ANSWER})
 
+#: The decisions a call that waits for approval (or the client) takes.
+_DECISIONS = frozenset({"approved", "denied"})
+
 #: Fields of a pending call the chat keeps on a call it shows (device, service).
 _SHOWN_PENDING_KEYS = ("device_id", "connector_key", "connector_name", "access", "sent_arguments")
 
@@ -168,17 +172,33 @@ def not_run_entry(pending: Mapping[str, Any], reason: str) -> Dict[str, Any]:
     return entry
 
 
-def question_action_problem(pending_tool_calls: Any, tool_actions: Any) -> Optional[str]:
-    """What is wrong with the resume actions for a pause's question and other calls, if anything.
+def _known_decision(action: Mapping[str, Any]) -> bool:
+    """Whether a resume action carries ``decision`` ``approved`` or ``denied``."""
+    decision = action.get("decision")
+    return isinstance(decision, str) and decision in _DECISIONS
+
+
+def question_action_problem(
+    pending_tool_calls: Any, tool_actions: Any, *, result_denies_approval: bool = False
+) -> Optional[str]:
+    """What is wrong with the resume actions for a pause's question, approval and other calls, if anything.
 
     A call waiting on questions (``awaiting_answer``) takes exactly one of a
     non-empty ``answer`` or ``skipped: true``, and never a ``decision`` or a
-    ``result``; any other call never takes ``answer`` or ``skipped``. Actions
-    naming calls the pause does not wait on are checked elsewhere.
+    ``result``; any other call never takes ``answer`` or ``skipped``. A call
+    waiting for approval takes a ``decision`` of ``approved`` or ``denied``,
+    never a ``result``: a reply can't stand in for the approval. Any other
+    call takes a ``result`` or one of those decisions. So every call an
+    action names gets an answer in the transcript. Actions naming calls the
+    pause does not wait on are checked elsewhere (a call no action names is
+    denied).
 
     Args:
         pending_tool_calls: The calls the pause waits on.
         tool_actions: The request's ``tool_actions``.
+        result_denies_approval: Let a ``result`` through for an approval call,
+            which the resumed turn then denies (``/v1``, whose clients can only
+            send a tool message).
 
     Returns:
         The problem, addressed to the client, or None when the actions fit.
@@ -204,6 +224,14 @@ def question_action_problem(pending_tool_calls: Any, tool_actions: Any) -> Optio
                 return "A question call takes either a non-empty answer or skipped: true."
         elif "answer" in action or "skipped" in action:
             return "Only a question call takes an answer or skipped."
+        elif pending.get("pause_type") == "awaiting_approval":
+            if "result" in action:
+                if not result_denies_approval:
+                    return "An approval call takes a decision, approved or denied, not a result."
+            elif not _known_decision(action):
+                return "An approval call takes a decision: approved or denied."
+        elif "result" not in action and not _known_decision(action):
+            return "A call takes a result, or a decision: approved or denied."
     return None
 
 
@@ -274,8 +302,9 @@ def retire_paused_message(conn: Connection, state: Mapping[str, Any], reason: st
     if exposed:
         response, thought, tool_calls = secret_refs.redact((response, thought, tool_calls), exposed)
 
-    sources = [dict(doc) for doc in (agent_config.get("retrieved_docs") or partial["sources"] or [])
-               if isinstance(doc, dict)]
+    sources = client_sources(
+        [doc for doc in (agent_config.get("retrieved_docs") or partial["sources"] or []) if isinstance(doc, dict)]
+    )
     for source in sources:
         if isinstance(source.get("text"), str):
             source["text"] = source["text"][:1000]

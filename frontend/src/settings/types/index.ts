@@ -1,6 +1,6 @@
 import type { WorkflowProgress } from '../../activity/types';
 import { ConfigRequirements } from '../../modals/types';
-import type { Access } from '../../utils/accessUtils';
+import type { Access, AccessFields } from '../../utils/accessUtils';
 
 /**
  * A chunk's prompt-injection review state (`get_chunks`): the sha256 of its
@@ -21,16 +21,36 @@ export type ChunkType = {
   /** Null while the operator has the prompt-injection model off. */
   injection?: ChunkInjection | null;
   /**
-   * Chunk metadata as the vector store recorded it. Values are strings for
-   * most backends, but numbers (`token_count`) survive the round trip on the
-   * JSON-typed ones, so consumers must handle both.
+   * The chunk's allowlisted metadata (`get_chunks`): its document's identity
+   * (`doc_id`, `path`, `filename`, `title`, `url`, the older `source` /
+   * `file_path`), its place (`loc`, `ordinal`), the document's dates and
+   * `author`, `chunk_origin` and `token_count`. Values are strings for most
+   * backends, but numbers survive the round trip on the JSON-typed ones, so
+   * consumers must handle both; read the facts through `chunkUtils`.
    */
   metadata: {
     title?: string;
     source?: string;
     token_count?: number | string;
-    [key: string]: number | string | undefined;
+    loc?: ChunkLoc;
+    [key: string]: unknown;
   };
+};
+
+/**
+ * Where a chunk sits in its document (`metadata.loc`): pages, a heading path,
+ * a time range in seconds, a sheet and its rows. Any part may be missing,
+ * and a store may hand numbers back as strings.
+ */
+export type ChunkLoc = {
+  page_start?: number | string;
+  page_end?: number | string;
+  heading_path?: unknown[];
+  t_start?: number | string;
+  t_end?: number | string;
+  sheet?: string;
+  row_start?: number | string;
+  row_end?: number | string;
 };
 
 export type LogEventType =
@@ -44,6 +64,7 @@ export type TraceCounts = {
   retrieval_ms?: number;
   input_tokens?: number;
   output_tokens?: number;
+  cost_usd?: number;
   errors?: number;
 };
 
@@ -154,6 +175,9 @@ export type LogData = {
   // A run still going: listed at its start time until its finished row
   // replaces it (answers, scheduled, workflow and webhook runs).
   running?: boolean;
+  // A workflow run stopped at an Ask a Person step until someone answers: not
+  // finished, but not work going on (no clock, no reload while it waits).
+  waiting?: boolean;
   /**
    * A chat row's conversation labels that clear the filter threshold:
    * `docs_gap`, `not_answered`, `frustrated`, `asks_human`,
@@ -203,6 +227,11 @@ export type ResourceUsage = {
    * for the caller's own resources; 0 otherwise.
    */
   others: number;
+  /**
+   * How many of `others` are workflows (missing from an older server, which
+   * reads as none).
+   */
+  others_workflows?: number;
 };
 
 export type UserToolType = {
@@ -233,6 +262,9 @@ export type UserToolType = {
   connection_id?: string | null;
   // Whether team members use the owner's account or their own.
   credential_mode?: 'owner' | 'member';
+  // The service a team tool on each person's own account (no connection)
+  // signs in to; it groups the tool with that service.
+  connector_key?: string | null;
   // Caller's role and what it may do (`utils/accessUtils` `can`).
   access?: Access | null;
   allowed_actions?: string[];
@@ -243,6 +275,10 @@ export type UserToolType = {
   shared_via?: string | null;
   // The owner's email or name, when the server can resolve it.
   owner_label?: string | null;
+  // How it reached this list; `team_shared` with `shared_from` is another
+  // team's tool shared with this team.
+  origin?: AccessFields['origin'];
+  shared_from?: AccessFields['shared_from'];
   // The agents that use it. An older server leaves it out: unknown, read
   // as used by none.
   used_by?: ResourceUsage;

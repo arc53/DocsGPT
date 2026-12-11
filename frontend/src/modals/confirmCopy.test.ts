@@ -78,7 +78,7 @@ describe('confirm dialog copy', () => {
   it.each([
     'convTile.deleteWarning',
     'agents.deleteConfirmation',
-    'agents.folders.deleteConfirm',
+    'folders.deleteConfirm',
     'agents.schedules.deleteConfirm',
     'modals.prompts.deleteConfirmation',
     'modals.agentDetails.resetKeyConfirm',
@@ -100,9 +100,10 @@ describe('confirm dialog copy', () => {
   });
 
   it.each([
-    'modals.deleteConv.confirm',
+    'workspace.chat.deleteAll.confirm',
     'modals.chunk.deleteConfirmation',
     'agents.workflow.builder.deleteConfirmUnnamed',
+    'agents.form.leave.title',
   ])('%s is a short question with no warning in it', (key) => {
     const value = String(get(key));
     expect(value).toMatch(/^[A-Z][^.?]*\?$/);

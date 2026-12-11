@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List, Optional
 
+from docsgpt.agents.tools.action_contracts import arr, contract, obj, scalar
 from docsgpt.agents.tools.base import Tool
 from docsgpt.monitors import service
 
@@ -99,6 +100,64 @@ class MonitorTool(Tool):
         else:
             result = {"error": f"Unknown action: {action_name}"}
         return json.dumps(result, default=str)
+
+    # Each answers in JSON text; ``error`` alone when nothing was done.
+    action_contracts = {
+        service.CREATE: contract(
+            obj(
+                {
+                    "monitor_id": scalar("string"),
+                    "status": scalar("string"),
+                    "description": scalar("string"),
+                    "watching": scalar("string"),
+                    "expires_at": scalar(["string", "null"]),
+                    "interval": scalar("string"),
+                    "next_check_at": scalar(["string", "null"]),
+                    "error": scalar("string"),
+                },
+                description="The monitor created (a link or approval source adds its own fields), or an error.",
+            ),
+            read_only=False,
+        ),
+        service.LIST: contract(
+            obj(
+                {
+                    "monitors": arr(
+                        obj(
+                            {
+                                "monitor_id": scalar("string"),
+                                "description": scalar(["string", "null"]),
+                                "status": scalar(["string", "null"]),
+                                "source_type": scalar(["string", "null"]),
+                                "watching": scalar("string"),
+                                "created_at": scalar(["string", "null"]),
+                                "expires_at": scalar(["string", "null"]),
+                                "next_check_at": scalar(["string", "null"]),
+                                "last_checked_at": scalar(["string", "null"]),
+                                "check_count": scalar("integer"),
+                                "wake_count": scalar("integer"),
+                                "last_error": scalar(["string", "null"]),
+                                "links": arr(scalar("object")),
+                            }
+                        ),
+                        "This conversation's monitors, newest first.",
+                    ),
+                    "error": scalar("string"),
+                }
+            ),
+            read_only=True,
+        ),
+        service.CANCEL: contract(
+            obj(
+                {
+                    "monitor_id": scalar("string"),
+                    "status": scalar("string", enum=["cancelled"]),
+                    "error": scalar("string"),
+                }
+            ),
+            read_only=False,
+        ),
+    }
 
     def get_actions_metadata(self) -> List[Dict[str, Any]]:
         """Action schemas for the LLM tool catalogue."""

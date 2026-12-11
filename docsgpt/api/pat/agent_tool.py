@@ -15,7 +15,7 @@ so a new endpoint is given to agents, or kept from them, on purpose.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Optional
 
 from docsgpt.api.pat.rules import RULES
@@ -94,6 +94,9 @@ _AGENT_ID = "The agent's id, from list_agents."
 _AGENT_FILTER = "The agent's id, from list_agents. Leave empty for the whole account."
 _SOURCE_ID = "The source's id, from list_sources."
 _SCHEDULE_ID = "The schedule's id, from list_schedules."
+_FOLDER_ID = "The folder's id, from list_folders."
+_FOLDER_TYPE = "agent, source (Knowledge), tool or prompt: the kind of the items."
+_FOLDER_COUNT_TYPE = "agent, source, tool or prompt: the kind item_count counts. Leave empty to count every kind."
 _PERIOD = "One of last_hour, last_24_hour, last_7_days, last_15_days, last_30_days."
 _SYNC = "How often to re-fetch: never, daily, weekly or monthly."
 _WEBSITE_ENTRIES = (
@@ -117,6 +120,7 @@ def _agent_fields(*, creating: bool) -> dict:
         "agent_type": _param("classic (the default), react or workflow."),
         "prompt_id": _param("A prompt id from list_prompts, or a preset: default, creative or strict."),
         "sources": _list("Ids of the sources the agent answers from, from list_sources."),
+        "folders": _list("Ids of knowledge folders the agent reads every source in, from list_folders (type source)."),
         "tools": _list("Ids of the tools the agent may use, from list_tools."),
         "chunks": _int("How many retrieved chunks each answer gets."),
         "retriever": _param("Retriever id; leave empty for the default."),
@@ -158,7 +162,14 @@ CATALOG: tuple[Action, ...] = (
     Action("get_account", "GET", "/api/user/me", "Who this token acts as: user id, roles, email and name."),
     Action("get_quota", "GET", "/api/user/quota", "The account's usage limits: tokens and cost used, and when each resets."),
     Action("list_models", "GET", "/api/models", "List the models this account can use, with their ids and capabilities."),
-    Action("list_custom_models", "GET", "/api/user/models", "List the custom models this account registered."),
+    Action(
+        "list_custom_models",
+        "GET",
+        "/api/user/models",
+        "List the custom models this account registered, or with owner=team and a workspace, the team's.",
+        {"owner": _param("team to list the custom models of the team named by workspace. Leave empty for "
+                         "this account's own.")},
+    ),
     Action(
         "get_custom_model",
         "GET",
@@ -236,7 +247,7 @@ CATALOG: tuple[Action, ...] = (
         },
     ),
     Action("delete_agent_folder", "DELETE", "/api/agents/folders/<string:folder_id>",
-           "Delete a folder. Its agents are kept, outside any folder.",
+           "Delete a folder. What was in it moves to its parent.",
            {"folder_id": _req("The folder's id, from list_agent_folders.")}, active=False),
     Action("move_agent_to_folder", "POST", "/api/agents/folders/move_agent", "Move one agent into a folder, or out of its folder.",
            {}, {"agent_id": _req(_AGENT_ID), "folder_id": _param("Target folder id. Leave out to take it out of its folder.")}),
@@ -313,6 +324,13 @@ CATALOG: tuple[Action, ...] = (
     ),
     Action("get_source_files", "GET", "/api/directory_structure", "Read the file tree of a source.", {"id": _req(_SOURCE_ID)}),
     Action(
+        "get_source_document",
+        "GET",
+        "/api/sources/<string:source_id>/documents",
+        "Read one document of a source: its title, link, author, dates, parser and failed fetches.",
+        {"source_id": _req(_SOURCE_ID), "path": _req("The file's path in the source's file tree.")},
+    ),
+    Action(
         "list_chunks",
         "GET",
         "/api/get_chunks",
@@ -328,6 +346,7 @@ CATALOG: tuple[Action, ...] = (
     ),
     Action("get_cited_chunk", "GET", "/api/sources/<string:source_id>/chunk", "Read the chunk behind a citation.",
            {"source_id": _req(_SOURCE_ID), "chunk_key": _param("The citation's chunk_key."),
+            "doc_id": _param("The citation's doc_id, when it has one: opens that document's copy of the text."),
             "excerpt": _param("The start of the cited passage, searched when the key finds nothing.")}),
     Action(
         "search_source",
@@ -368,6 +387,17 @@ CATALOG: tuple[Action, ...] = (
            "Run ingestion for a source again, to recover a stalled one or apply a chunking change.", {},
            {"source_id": _req(_SOURCE_ID)}),
     Action(
+        "update_source_details",
+        "PATCH",
+        "/api/sources/<string:source_id>",
+        "Rename a source or change its description. Send only the fields to change.",
+        {"source_id": _req(_SOURCE_ID)},
+        {
+            "name": _param("The new name."),
+            "description": _param("A note about what the source holds; empty clears it."),
+        },
+    ),
+    Action(
         "update_source_config",
         "PATCH",
         "/api/sources/<string:source_id>/config",
@@ -405,11 +435,12 @@ CATALOG: tuple[Action, ...] = (
     Action("remove_website_pages", "POST", "/api/website/remove", "Remove pages or a folder from a Website source.", {},
            {"source_id": _req(_SOURCE_ID), "file_paths": _list("File-tree paths of the pages to remove."),
             "directory_path": _param("File-tree path of a folder to remove.")}),
-    Action("add_chunk", "POST", "/api/add_chunk", "Add a chunk of text to a source.", {},
-           {"id": _req(_SOURCE_ID), "text": _req("The chunk's text."), "metadata": _obj("Metadata to store with it, e.g. {\"title\": …}.")}),
-    Action("update_chunk", "PUT", "/api/update_chunk", "Change a chunk's text or metadata.", {},
+    Action("add_chunk", "POST", "/api/add_chunk",
+           "Add a chunk of text to a source. Not to a wiki source: write the text to a page with write_wiki_page.", {},
+           {"id": _req(_SOURCE_ID), "text": _req("The chunk's text."), "metadata": _obj("{\"title\": …, \"path\": …}: its title and the file it belongs to. Other keys are ignored.")}),
+    Action("update_chunk", "PUT", "/api/update_chunk", "Change a chunk's text or title.", {},
            {"id": _req(_SOURCE_ID), "chunk_id": _req("The chunk's id, from list_chunks."), "text": _param("New text."),
-            "metadata": _obj("New metadata.")}),
+            "metadata": _obj("{\"title\": …}: the new title. Other keys are ignored.")}),
     Action("delete_chunk", "DELETE", "/api/delete_chunk", "Delete one chunk from a source.",
            {"id": _req(_SOURCE_ID), "chunk_id": _req("The chunk's id, from list_chunks.")}, active=False),
     Action("review_flagged_chunk", "POST", "/api/sources/<string:source_id>/injection_review",
@@ -434,9 +465,32 @@ CATALOG: tuple[Action, ...] = (
             "expected_version": _int("The version from get_wiki_page; the write is refused if the page changed since."),
         },
     ),
+    Action("list_wiki_revisions", "GET", "/api/sources/<string:source_id>/wiki/revisions",
+           "List a wiki page's revisions, newest first: who changed it, how, and when (deleted pages too, "
+           "with write access to the wiki).",
+           {"source_id": _req(_SOURCE_ID), "path": _param("The page's path, e.g. /index.md."),
+            "page_id": _param("The page's id, instead of its path.")}),
+    Action("list_deleted_wiki_pages", "GET", "/api/sources/<string:source_id>/wiki/deleted",
+           "List a wiki's deleted pages, newest first (needs write access to the wiki); restore one with "
+           "restore_wiki_revision and its id. "
+           "When has_more is true, call again with after set to the last id returned for the next ones.",
+           {"source_id": _req(_SOURCE_ID), "limit": _int("Most to return, up to 200 (default 200)."),
+            "after": _param("The id of the last deleted page returned: only the ones after it.")}),
+    Action("get_wiki_revision", "GET", "/api/sources/<string:source_id>/wiki/revisions/<string:revision_id>",
+           "Read one revision of a wiki page, with its text; a deleted page's revisions need write access to the "
+           "wiki.",
+           {"source_id": _req(_SOURCE_ID), "revision_id": _req("The revision's id, from list_wiki_revisions.")}),
+    Action("restore_wiki_revision", "POST",
+           "/api/sources/<string:source_id>/wiki/revisions/<string:revision_id>/restore",
+           "Restore a wiki page to a revision's text and title; a deleted page comes back at its old path.",
+           {"source_id": _req(_SOURCE_ID), "revision_id": _req("The revision's id, from list_wiki_revisions.")},
+           {"expected_version": _int("The page's version from get_wiki_page; refused if the page changed since. "
+                                     "0 for a deleted page: refused if it was brought back meanwhile.")}),
     Action("convert_source_to_wiki", "POST", "/api/sources/<string:source_id>/wiki/convert",
-           "Turn an ingested source into a wiki. Returns a task_id when it has files to convert.",
-           {"source_id": _req(_SOURCE_ID)}),
+           "Copy an ingested source into a new wiki source; the original stays as it is. "
+           "Returns a task_id and the copy's source_id when it has files to convert.",
+           {"source_id": _req(_SOURCE_ID)},
+           {"move_agents": _bool("Point your agents that use the original at the copy.")}),
     Action("enable_source_graph", "POST", "/api/sources/<string:source_id>/graphrag/enable",
            "Switch a source to graph retrieval and start building its knowledge graph.", {"source_id": _req(_SOURCE_ID)}),
     Action("get_source_graph", "GET", "/api/sources/<string:source_id>/graph",
@@ -445,8 +499,32 @@ CATALOG: tuple[Action, ...] = (
     Action("list_source_graph_nodes", "GET", "/api/sources/<string:source_id>/graph/nodes",
            "List a page of a source's knowledge-graph nodes, most connected first.", {"source_id": _req(_SOURCE_ID)}),
     Action("get_source_graph_node", "GET", "/api/sources/<string:source_id>/graph/node/<string:node_id>",
-           "Read one knowledge-graph node: its description and the chunks it links to.",
+           "Read one knowledge-graph node: its description, its relationships with the chunks cited behind each, "
+           "and the chunks it links to.",
            {"source_id": _req(_SOURCE_ID), "node_id": _req("The node's id, from get_source_graph.")}),
+    Action("get_source_graph_chunk", "GET", "/api/sources/<string:source_id>/graph/chunk/<string:chunk_id>",
+           "Read one chunk a knowledge-graph citation names, with the relationships it supports.",
+           {"source_id": _req(_SOURCE_ID),
+            "chunk_id": _req("The chunk's id, from a citation in get_source_graph_node.")}),
+    # --- Folders (agents and knowledge) ---
+    Action("list_folders", "GET", "/api/folders",
+           "List this account's folders: one tree holding agents, sources, tools and prompts, with counts of each "
+           "kind; a folder names the agents that read its sources.",
+           {"type": _param(_FOLDER_COUNT_TYPE)}),
+    Action("create_folder", "POST", "/api/folders",
+           "Create a folder. Any kind of item can be filed in it. Folders nest up to 3 levels deep.", {},
+           {"name": _req("Name of the folder."), "parent_id": _param("Id of the folder to put it in.")}),
+    Action("update_folder", "PUT", "/api/folders/<string:folder_id>",
+           "Rename a folder or move it. Send only the fields to change.",
+           {"folder_id": _req(_FOLDER_ID)},
+           {"name": _param("New name."), "parent_id": _param("Id of the folder to move it into.")}),
+    Action("delete_folder", "DELETE", "/api/folders/<string:folder_id>",
+           "Delete a folder. What was in it moves to its parent; agents reading it lose it.",
+           {"folder_id": _req(_FOLDER_ID)}, active=False),
+    Action("file_in_folder", "POST", "/api/folders/items",
+           "File agents, sources, tools or prompts of one kind in a folder, or take them out.", {},
+           {"type": _req(_FOLDER_TYPE), "ids": _list("Ids of the items, all of that kind.", required=True),
+            "folder_id": _param("Target folder id. Leave out to take them out of their folder.")}),
     # --- Prompts ---
     Action("list_prompts", "GET", "/api/get_prompts", "List the prompts of this account with their ids and names."),
     Action("get_prompt", "GET", "/api/get_single_prompt", "Read one prompt's content.",
@@ -566,7 +644,7 @@ CATALOG: tuple[Action, ...] = (
         {
             "agent_id": _param("Only runs of this agent."),
             "since": _param("Only runs started at or after this ISO 8601 moment."),
-            "status": _param("One of pending, running, completed, failed."),
+            "status": _param("One of pending, running, waiting, completed, failed."),
             "limit": _int("Most runs to return, 1 to 100 (default 20)."),
         },
     ),
@@ -668,6 +746,8 @@ CATALOG: tuple[Action, ...] = (
            {"agent_id": _req(_AGENT_ID)}),
     # --- Teams ---
     Action("list_teams", "GET", "/api/teams", "List the teams this account belongs to, with its role in each."),
+    Action("list_workspaces", "GET", "/api/workspaces",
+           "List the workspaces this account works in: Personal, then each team with its role there."),
     Action("get_team", "GET", "/api/teams/<string:team_id>", "Read one team with its members.",
            {"team_id": _req("The team's id, from list_teams.")}),
     Action("list_team_members", "GET", "/api/teams/<string:team_id>/members", "List or search the members of a team.",
@@ -675,6 +755,10 @@ CATALOG: tuple[Action, ...] = (
             "page": _int("Page number, from 1."), "page_size": _int("Rows per page, up to 100.")}),
     Action("list_team_resources", "GET", "/api/teams/<string:team_id>/grants", "List what is shared with a team.",
            {"team_id": _req("The team's id, from list_teams."), "resource_type": _param("Only agent, source, prompt or tool.")}),
+    Action("list_team_outside", "GET", "/api/teams/<string:team_id>/outside",
+           "List what a team takes outside it: its items shared with other teams, and its agents with an API key, "
+           "public link or webhook on.",
+           {"team_id": _req("The team's id, from list_teams.")}),
     Action("list_resource_shares", "GET", "/api/resource_shares", "List the teams one agent, source, prompt or tool is shared with.",
            {"resource_type": _req("agent, source, prompt or tool."), "resource_id": _req("The resource's id.")}),
     Action("get_resource_sharing_settings", "GET", "/api/resource_settings", "Read the sharing switches of one agent, source, prompt or tool.",
@@ -698,15 +782,35 @@ CATALOG: tuple[Action, ...] = (
     ),
 )
 
+#: Actions that list or create in one workspace. An API tool can't set the workspace header, so each takes
+#: the ``workspace`` query parameter instead; the route checks the token's person is in that team, as for
+#: the header. Left empty, the action works in Personal.
+WORKSPACE_ACTIONS = frozenset({
+    "list_agents", "create_agent", "list_agent_folders", "create_agent_folder", "list_schedules",
+    "list_sources", "search_sources_list", "create_wiki_source", "list_folders", "create_folder",
+    "file_in_folder", "list_prompts", "create_prompt", "list_tools", "create_tool", "list_artifacts",
+    "list_conversations", "search_conversations", "list_custom_models",
+})
+_WORKSPACE = "A team id from list_workspaces to work in that team. Leave empty for Personal."
+CATALOG = tuple(
+    replace(entry, query={**entry.query, "workspace": _param(_WORKSPACE)}) if entry.name in WORKSPACE_ACTIONS
+    else entry
+    for entry in CATALOG
+)
+
 #: Token routes that are not actions, by reason. Every route in ``RULES`` is here or in ``CATALOG``.
 LEFT_OUT: dict[str, tuple[tuple[str, str], ...]] = {
     "wipes the whole account's history in one call": (("/api/delete_all_conversations", "GET"),),
+    "read only by the app's delete confirm, and a token can't delete a custom model": (
+        ("/api/user/models/<string:model_id>/usage", "GET"),
+    ),
     "custom models carry a provider key and a base URL that every chat is sent to": (
         ("/api/user/models", "POST"),
         ("/api/user/models/<string:model_id>", "PATCH"),
         ("/api/user/models/<string:model_id>", "DELETE"),
         ("/api/user/models/test", "POST"),
         ("/api/user/models/<string:model_id>/test", "POST"),
+        ("/api/user/models/<string:model_id>/copy", "POST"),
     ),
     "needs a file upload, a stream, or an agent API key the tool does not have": (
         ("/api/upload", "POST"),
@@ -730,10 +834,14 @@ LEFT_OUT: dict[str, tuple[tuple[str, str], ...]] = {
         ("/api/guardrails/catalog", "GET"),
         ("/api/agents/defaults", "GET"),
         ("/api/sources/defaults", "GET"),
+        ("/api/sources/<string:source_id>/workspace", "GET"),
         ("/api/analytics/topic_folders", "GET"),
         ("/api/user/preferences", "GET"),
         ("/api/user/preferences", "PUT"),
         ("/api/mcp_server/oauth_cancel", "POST"),
+    ),
+    "a team tool on each person's own account needs its creator signed in to the service first, in the app": (
+        ("/api/tools/member", "POST"),
     ),
     "covered by update_tool": (
         ("/api/update_tool_config", "POST"),

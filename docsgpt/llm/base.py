@@ -2,7 +2,6 @@ import logging
 from abc import ABC, abstractmethod
 from typing import Any, Callable, ClassVar, Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
 
-import httpx
 import httpx2
 import openai
 
@@ -10,6 +9,7 @@ from docsgpt.cache import gen_cache, stream_cache
 
 from docsgpt.core.settings import settings
 from docsgpt.core.run_budget import check_round, is_budget_exhausted
+from docsgpt.core.transport_errors import RETRYABLE_TRANSPORT_ERRORS
 from docsgpt.llm.deadlines import (
     StreamLengthNoAnswerError,
     StreamNoAnswerError,
@@ -19,6 +19,7 @@ from docsgpt.llm.deadlines import (
     timed_stream,
 )
 from docsgpt.error import bounded_error_text, provider_failure_text
+from docsgpt.quotas.payer import current_run_billing
 from docsgpt.usage import gen_token_usage, stream_token_usage
 
 logger = logging.getLogger(__name__)
@@ -40,25 +41,29 @@ class StreamDeadlines(NamedTuple):
 # retries — RateLimitError needs backoff, BadRequestError won't get any
 # better on retry, and the existing fallback handles both.
 # Both HTTP stacks are listed because the providers are split across them and
-# the two libraries' exception classes are unrelated types: openai, anthropic
-# and the MCP client run on httpx2, while google-genai, elevenlabs,
+# the two libraries' exception classes are unrelated types: openai, anthropic,
+# google-genai and the MCP client run on httpx2, while elevenlabs,
 # qdrant-client and daytona are still on httpx. Naming only one silently stops
 # matching for half the providers — the retry just never fires.
-_TRANSPORT_ERROR_NAMES = (
-    "RemoteProtocolError",
-    "ReadError",
-    "ReadTimeout",
-    "WriteError",
-    "WriteTimeout",
-    "ConnectError",
-    "ConnectTimeout",
-    "PoolTimeout",
-)
-_STREAM_RETRYABLE_TRANSPORT_ERRORS = tuple(
-    getattr(module, name)
-    for module in (httpx2, httpx)
-    for name in _TRANSPORT_ERROR_NAMES
-) + (openai.APIConnectionError,)
+_STREAM_RETRYABLE_TRANSPORT_ERRORS = RETRYABLE_TRANSPORT_ERRORS + (openai.APIConnectionError,)
+
+# Private gen kwarg: the output tokens a caller wants room for, mapped to
+# ``max_tokens`` through the model that answers, the fallback included
+# (``_with_output_limit``). ``_execute_with_fallback`` pops it before any
+# provider call, and the usage decorators drop it too, so it never reaches
+# a provider SDK that forwards kwargs verbatim.
+OUTPUT_TOKENS_WANTED = "_output_tokens_wanted"
+
+
+def _check_run_limits() -> None:
+    """Refuse the next model call of the run in progress when one of its limits is used up.
+
+    Raises:
+        RunLimitReached: From the run's ``RunLimits.check_call``.
+    """
+    billing = current_run_billing()
+    if billing is not None and billing.limits is not None:
+        billing.limits.check_call()
 
 
 def fallback_reason(error: BaseException) -> str:
@@ -118,6 +123,31 @@ def optional_int(value) -> Optional[int]:
         return None
 
 
+def _with_output_limit(llm: Any, kwargs: Dict, wanted: Optional[int]) -> Dict:
+    """``kwargs`` with the ``max_tokens`` that ``llm`` should get for ``wanted`` output tokens.
+
+    The limit is asked of the model that will answer (``output_token_limit``),
+    since providers differ: one that applies a default limit gets ``wanted``
+    lowered to its cap, one that sends none gets none, whatever the primary got.
+
+    Args:
+        llm: The LLM about to be called, primary or fallback.
+        kwargs: The call's kwargs.
+        wanted: The output tokens the caller wants room for, or None when it named none.
+
+    Returns:
+        ``kwargs`` itself when ``wanted`` is None, else a copy whose ``max_tokens`` is the
+        model's limit, or absent when the model sends none.
+    """
+    if wanted is None:
+        return kwargs
+    mapped = {key: value for key, value in kwargs.items() if key != "max_tokens"}
+    limit = llm.output_token_limit(wanted)
+    if limit is not None:
+        mapped["max_tokens"] = limit
+    return mapped
+
+
 def _clear_finish(llm: Any) -> None:
     """Forget the finish signal of ``llm``'s previous streamed call before the next one starts.
 
@@ -138,6 +168,11 @@ class BaseLLM(ABC):
     # Google, "output_format" for Anthropic); None = the provider has no
     # structured-output kwarg.
     structured_output_kwarg: ClassVar[Optional[str]] = None
+
+    # The output-token limit the provider sends on a call that names none;
+    # None = it sends none, so the model's own maximum applies (see
+    # ``output_token_limit``).
+    default_max_tokens: ClassVar[Optional[int]] = None
 
     # One-shot callers (graph extraction, titles, compression) reuse an
     # instance across unrelated calls: a stateless one never chains them on
@@ -729,10 +764,17 @@ class BaseLLM(ABC):
             method_name: Name of the raw method ('_raw_gen' or '_raw_gen_stream')
             decorators: List of decorators to apply
             *args: Positional arguments
-            **kwargs: Keyword arguments
+            **kwargs: Keyword arguments. ``OUTPUT_TOKENS_WANTED`` is popped
+                here and becomes each model's own ``max_tokens``.
         """
+        wanted = kwargs.pop(OUTPUT_TOKENS_WANTED, None)
+        kwargs = _with_output_limit(self, kwargs, wanted)
 
         check_round()
+        # The run's limits, before the primary and again before a retry or a
+        # fallback: the call that crossed a limit has completed, so the next
+        # one is refused.
+        _check_run_limits()
 
         def decorated_method():
             method = getattr(self, method_name)
@@ -744,7 +786,7 @@ class BaseLLM(ABC):
 
         if is_stream:
             return self._stream_with_fallback(
-                decorated_method, method_name, decorators, *args, **kwargs
+                decorated_method, method_name, decorators, *args, output_tokens_wanted=wanted, **kwargs
             )
 
         self._responding_provider = self.provider_name
@@ -762,6 +804,9 @@ class BaseLLM(ABC):
             fallback_kwargs = self._fallback_request(fallback, kwargs, e)
             if fallback_kwargs is None:
                 raise
+            fallback_kwargs = _with_output_limit(fallback, fallback_kwargs, wanted)
+            # The primary may have recorded usage before it failed.
+            _check_run_limits()
             self._responding_provider = fallback.provider_name
             logger.warning(
                 "Primary LLM failed. Falling back to %s. Error: %s", fallback.model_id, provider_failure_text(e)
@@ -808,6 +853,25 @@ class BaseLLM(ABC):
         if isinstance(requested, (int, float)) and not isinstance(requested, bool) and 0 < requested < cap:
             return requested
         return cap
+
+    def output_token_limit(self, wanted: int) -> Optional[int]:
+        """The ``max_tokens`` to send for an answer that may need ``wanted`` tokens, or None to send none.
+
+        Only a provider that applies a default limit (``default_max_tokens``)
+        gets one. Elsewhere no limit is sent today, and naming one can break the
+        call: reasoning and thinking models count their thinking against it, a
+        value over the model's limit is refused, and a local server refuses a
+        prompt plus limit over its context window.
+
+        Args:
+            wanted: The output tokens the caller wants room for.
+
+        Returns:
+            ``wanted`` lowered to the model's ``max_output_tokens``, or None.
+        """
+        if self.default_max_tokens is None:
+            return None
+        return int(self._capped_output_tokens(wanted))
 
     def _stream_deadlines(self) -> StreamDeadlines:
         """This model's first-token, inter-chunk and time-to-answer deadlines.
@@ -887,7 +951,7 @@ class BaseLLM(ABC):
             raise StreamLengthNoAnswerError("The output-token limit was reached before the answer started.")
 
     def _stream_with_fallback(
-        self, decorated_method, method_name, decorators, *args, **kwargs
+        self, decorated_method, method_name, decorators, *args, output_tokens_wanted=None, **kwargs
     ):
         """
         Wrapper generator that catches mid-stream errors and falls back.
@@ -904,6 +968,10 @@ class BaseLLM(ABC):
         idempotent. Once we've yielded anything, retrying would duplicate
         delivered content; those errors go straight to the fallback path
         as before.
+
+        ``output_tokens_wanted`` is the ``OUTPUT_TOKENS_WANTED`` value
+        ``_execute_with_fallback`` popped: the fallback's ``max_tokens`` is
+        mapped from it, not copied from the primary's.
         """
         self._responding_provider = self.provider_name
         # A finish signal belongs to the call that received it. Adapters clear
@@ -954,6 +1022,7 @@ class BaseLLM(ABC):
                     f"Primary LLM transport error before any output; "
                     f"retrying once. Error: {str(e)}"
                 )
+                _check_run_limits()
                 # Emit a fresh stream-start so dashboards get one start/
                 # finish pair per attempt (stream_token_usage fires a
                 # finish per decorated_method invocation).
@@ -1006,6 +1075,9 @@ class BaseLLM(ABC):
             fallback_kwargs = self._fallback_request(fallback, kwargs, e)
             if fallback_kwargs is None:
                 raise
+            fallback_kwargs = _with_output_limit(fallback, fallback_kwargs, output_tokens_wanted)
+            # The primary may have recorded usage before it failed.
+            _check_run_limits()
             self._responding_provider = fallback.provider_name
             logger.warning(
                 "Primary LLM failed mid-stream. Falling back to %s. Error: %s",

@@ -7,6 +7,7 @@ All methods take a ``Connection`` and do not manage their own transactions.
 
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Optional
 
 from sqlalchemy import Connection, text
@@ -121,6 +122,8 @@ class QuotaPoliciesRepository:
     ) -> dict:
         """Create or replace the policy for ``(scope, subject_id, bucket)``.
 
+        ``cost_limit_usd`` is stored to eight decimal places (``docsgpt.pricing.COST_DECIMALS``).
+
         Raises:
             ValueError: On an unknown scope or bucket, a subject that does not
                 match the scope, a negative limit, or a budget that is both
@@ -161,7 +164,8 @@ class QuotaPoliciesRepository:
                 "bucket": bucket,
                 "token_limit": token_limit,
                 "token_unlimited": token_unlimited,
-                "cost_limit_usd": cost_limit_usd,
+                # As a decimal: a float is sent as float8, whose cast to numeric keeps 15 digits.
+                "cost_limit_usd": Decimal(repr(float(cost_limit_usd))) if cost_limit_usd is not None else None,
                 "cost_unlimited": cost_unlimited,
                 "enabled": enabled,
                 "note": note,

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from contextlib import contextmanager
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from flask import Flask
@@ -51,13 +51,15 @@ def _db(conn):
 
 
 def _connection(conn, user="alice", provider="telegram", status="connected", auth_kind="api_key",
-                server_url=None, secrets=None) -> str:
+                server_url=None, secrets=None, connector_key=None) -> str:
+    """A connection row; ``connector_key`` defaults to ``provider`` as an API-key row stores it."""
     return str(conn.execute(
         text(
             "INSERT INTO connector_sessions (user_id, provider, connector_key, auth_kind, status, account_label, "
-            "server_url, encrypted_credentials) VALUES (:u, :p, :p, :a, :s, :l, :url, :e) RETURNING id"
+            "server_url, encrypted_credentials) VALUES (:u, :p, :k, :a, :s, :l, :url, :e) RETURNING id"
         ),
-        {"u": user, "p": provider, "a": auth_kind, "s": status, "l": f"{user}@example.com", "url": server_url,
+        {"u": user, "p": provider, "k": connector_key or provider, "a": auth_kind, "s": status,
+         "l": f"{user}@example.com", "url": server_url,
          "e": encrypt_json(secrets or {"credentials": {"token": "tok"}}, user)},
     ).scalar())
 
@@ -83,6 +85,69 @@ class TestPresets:
         row = {"provider": "mcp:https://mcp.linear.app", "server_url": "https://mcp.linear.app",
                "connector_key": "custom_mcp"}
         assert catalog.connector_key_for_row(row) == "mcp:linear"
+
+    def test_a_new_preset_does_not_revive_a_disabled_custom_connection(
+        self, app, pg_conn, tmp_path, monkeypatch,
+    ):
+        """Shipping a preset must not re-enable a custom server an admin turned off.
+
+        A custom MCP connection is stored as ``custom_mcp``. Once a preset
+        claims its origin the row is *reported* as that preset, and a preset
+        needs no server settings, so it is on by default. Policy must not
+        follow that far: the admin switched off the connector this row is
+        stored under, and nobody signed in again, so the connection stays
+        unavailable while custom MCP is off. What lifts that is the admin
+        turning custom MCP back on, or the connection being re-established
+        under the preset — never the preset merely shipping, which is what
+        this test pins.
+        """
+        from docsgpt.api.admin.connectors import AdminConnectorsResource
+        from docsgpt.connectors.resolve import resolve_connection
+        from docsgpt.storage.db.repositories.connector_sessions import ConnectorSessionsRepository
+
+        connection_id = _connection(
+            pg_conn, provider="mcp:https://mcp.example.com", auth_kind="mcp_oauth",
+            server_url="https://mcp.example.com", connector_key="custom_mcp",
+            secrets={"tokens": {"access_token": "tok"}},
+        )
+        resource = {"connection_id": connection_id, "user_id": "alice"}
+
+        with _db(pg_conn):
+            # Turned off the way an admin does it, through the admin endpoint.
+            resp = _call(app, AdminConnectorsResource, "put", "/api/admin/connectors",
+                         roles=["admin"], body={"allow_custom_mcp": False})
+            assert resp.status_code == 200
+            before = resolve_connection(resource, "alice")
+        assert before.connector_key == "custom_mcp"
+        assert before.enabled is False
+        assert before.available is False
+
+        (tmp_path / "example.yaml").write_text(
+            "key: mcp:example\n"
+            "name: Example\n"
+            "description: Example records.\n"
+            "icon: example\n"
+            "category: knowledge\n"
+            "mcp_url: https://mcp.example.com/mcp\n"
+            "auth_kind: mcp_oauth\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(catalog, "_PRESETS_DIR", tmp_path)
+        catalog.reset_registry_for_tests()
+        try:
+            with _db(pg_conn):
+                after = resolve_connection(resource, "alice")
+            # Identity still follows the server: the row is the preset's now.
+            assert after.connector_key == "mcp:example"
+            # ...but the admin's decision survives the preset shipping.
+            assert after.enabled is False
+            assert after.available is False
+            # The gate the worker and background access checks use agrees,
+            # so a sync or a scheduled run cannot reach it either.
+            row = ConnectorSessionsRepository(pg_conn).get(connection_id)
+            assert service.connector_enabled(pg_conn, row) is False
+        finally:
+            catalog.reset_registry_for_tests()
 
 
 class TestAdminPolicies:
@@ -403,6 +468,33 @@ class TestSharedWrites:
             assert _pause(_executor("alice"), self._tool(cid), "postgres_execute_sql") is None
 
 
+#: A chunk of each source type whose ``source`` is its address, as its loader and the document contract stamp it:
+#: ``(sources.type, metadata)``. The url, crawler and sitemap types are older Website sources.
+LINKED_CHUNKS = [
+    (source_type, {
+        "source": "https://docs.example.com/guide/install", "url": "https://docs.example.com/guide/install",
+        "path": "guide/install.md", "title": "Install guide", "doc_id": "1b4e28ba-2fa1-51d2-883f-0016d3cca427",
+    })
+    for source_type in ("website", "url", "crawler", "sitemap")
+] + [
+    ("github", {
+        "source": "https://github.com/acme/app/blob/main/docs/setup.md",
+        "url": "https://github.com/acme/app/blob/main/docs/setup.md",
+        "path": "docs/setup.md", "title": "setup.md", "doc_id": "6fa459ea-ee8a-5ca4-894e-db77e160355e",
+    }),
+    ("reddit", {
+        "source": "https://www.reddit.com/r/acme/comments/abc123/how_to/",
+        "url": "https://www.reddit.com/r/acme/comments/abc123/how_to/",
+        "path": "How to (abc123).md", "title": "How to", "doc_id": "886313e1-3b8a-5372-9b90-0c9aee199e5d",
+    }),
+    ("linear", {
+        "source": "https://linear.app/acme/issue/ENG-1/login-fails",
+        "url": "https://linear.app/acme/issue/ENG-1/login-fails",
+        "path": "ENG/ENG-1.md", "title": "ENG-1 Login fails", "doc_id": "a8098c1a-f86e-51a0-81bd-a8fcd0e9a1e1",
+    }),
+]
+
+
 class TestAttribution:
     def test_tool_call_events_name_the_connector_not_the_account(self, pg_conn):
         cid = _connection(pg_conn, provider="mcp:https://mcp.notion.com", auth_kind="mcp_oauth",
@@ -451,6 +543,8 @@ class TestAttribution:
             labels = connector_labels([source, upload, "not-a-uuid"])
         assert labels == {
             source: {"connector_key": "google_drive", "connector_name": "Google Drive", "show_links": True},
+            # Not from a connection: no connector, but its own link switch (M08: links per source).
+            upload: {"show_links": True},
         }
 
     def test_citations_follow_the_sources_link_switch(self, pg_conn):
@@ -488,6 +582,141 @@ class TestAttribution:
         with patch("docsgpt.connectors.attribution.connector_labels", return_value={}), \
                 patch("docsgpt.connectors.attribution.source_names", return_value={}):
             assert ConnectorLabelCache().for_source("s1", {"url": "https://example.com/x"}) == {}
+
+    @pytest.mark.parametrize("show_links", [True, False])
+    def test_a_crawled_pages_url_reaches_the_prefetch_prompt_while_links_are_on(self, pg_conn, show_links):
+        """G11: the model sees a crawled page's address, and only while its source shows links."""
+        from docsgpt.api.answer.services.prompt_renderer import format_docs_for_prompt
+        from docsgpt.retriever.classic_rag import ClassicRAG
+        from docsgpt.vectorstore.document_class import Document
+
+        source = str(pg_conn.execute(text(
+            "INSERT INTO sources (user_id, name, type, config) VALUES ('alice', 'Docs site', 'website', "
+            "CAST(:cfg AS jsonb)) RETURNING id"
+        ), {"cfg": json.dumps({"retrieval": {"show_links": show_links}})}).scalar())
+        page = Document(page_content="Install with pip.", metadata={
+            "title": "Install guide", "url": "https://docs.example.com/install", "path": "install.md",
+            "source": "https://docs.example.com/install",
+        })
+        store = MagicMock()
+        store.search.return_value = [page]
+        with _db(pg_conn), patch("docsgpt.retriever.classic_rag.VectorCreator") as vc, patch(
+            "docsgpt.retriever.classic_rag.LLMCreator.create_llm", return_value=MagicMock(),
+        ):
+            vc.create_vectorstore.return_value = store
+            docs = ClassicRAG(source={"question": "install", "active_docs": [source]}, chunks=2).search()
+
+        prompt = format_docs_for_prompt(docs)
+        assert '<source>"Install guide"</source>' in prompt
+        assert ('<url>"https://docs.example.com/install"</url>' in prompt) is show_links
+
+    @pytest.mark.parametrize("source_type, metadata", LINKED_CHUNKS, ids=[case[0] for case in LINKED_CHUNKS])
+    @pytest.mark.parametrize("show_links", [True, False])
+    def test_off_means_no_link_in_the_chat_sources(self, pg_conn, source_type, metadata, show_links):
+        """With the switch off, a chunk whose ``source`` is its address carries its path there instead."""
+        from docsgpt.api.answer.services.prompt_renderer import format_docs_for_prompt
+        from docsgpt.connectors.attribution import client_sources
+        from docsgpt.retriever.classic_rag import ClassicRAG
+        from docsgpt.vectorstore.document_class import Document
+
+        source = str(pg_conn.execute(text(
+            "INSERT INTO sources (user_id, name, type, config) VALUES ('alice', 'Docs', :t, CAST(:cfg AS jsonb)) "
+            "RETURNING id"
+        ), {"t": source_type, "cfg": json.dumps({"retrieval": {"show_links": show_links}})}).scalar())
+        store = MagicMock()
+        store.search.return_value = [Document(page_content="The passage.", metadata=dict(metadata))]
+        with _db(pg_conn), patch("docsgpt.retriever.classic_rag.VectorCreator") as vc, patch(
+            "docsgpt.retriever.classic_rag.LLMCreator.create_llm", return_value=MagicMock(),
+        ):
+            vc.create_vectorstore.return_value = store
+            docs = ClassicRAG(source={"question": "q", "active_docs": [source]}, chunks=2).search()
+
+        [sent] = client_sources(docs)
+        address = metadata["url"]
+        if show_links:
+            assert sent["source"] == metadata["source"]
+            assert sent["url"] == address
+        else:
+            assert sent["source"] == metadata["path"]
+            assert "url" not in sent
+            assert "://" not in json.dumps(sent)
+            assert "://" not in format_docs_for_prompt(docs)
+        # The rest of the citation is what it was.
+        assert (sent["title"], sent["doc_id"], sent["source_id"]) == (metadata["title"], metadata["doc_id"], source)
+
+    @pytest.mark.parametrize("show_links", [True, False])
+    def test_a_synced_files_source_is_its_path_either_way(self, pg_conn, show_links):
+        """A connector chunk's ``source`` is never its link: off only drops ``url``, as before."""
+        from docsgpt.connectors.attribution import client_sources
+        from docsgpt.retriever.classic_rag import ClassicRAG
+        from docsgpt.vectorstore.document_class import Document
+
+        cid = _connection(pg_conn, provider="google_drive", auth_kind="oauth")
+        source = str(pg_conn.execute(text(
+            "INSERT INTO sources (user_id, name, type, connection_id, config) VALUES ('alice', 'Handbook', "
+            "'connector:file', CAST(:c AS uuid), CAST(:cfg AS jsonb)) RETURNING id"
+        ), {"c": cid, "cfg": json.dumps({"retrieval": {"show_links": show_links}})}).scalar())
+        metadata = {
+            "source": "Team/Handbook.docx", "path": "Team/Handbook.docx", "title": "Handbook",
+            "url": "https://drive.google.com/file/d/1/view", "doc_id": "0c6f7d4e-6b1e-5b8e-9a51-6a3e0f1d2c3a",
+        }
+        store = MagicMock()
+        store.search.return_value = [Document(page_content="The passage.", metadata=metadata)]
+        with _db(pg_conn), patch("docsgpt.retriever.classic_rag.VectorCreator") as vc, patch(
+            "docsgpt.retriever.classic_rag.LLMCreator.create_llm", return_value=MagicMock(),
+        ):
+            vc.create_vectorstore.return_value = store
+            docs = ClassicRAG(source={"question": "q", "active_docs": [source]}, chunks=2).search()
+
+        [sent] = client_sources(docs)
+        assert sent["source"] == "Team/Handbook.docx"
+        assert sent.get("url") == ("https://drive.google.com/file/d/1/view" if show_links else None)
+        assert sent["connector_key"] == "google_drive"
+
+    @pytest.mark.parametrize("metadata, expected", [
+        # A page crawled before chunks carried a path: its title stands in.
+        ({"source": "https://docs.example.com/install", "title": "Install guide"}, "Install guide"),
+        # Nor a title: the last part of its address, as the title already shows it.
+        ({"source": "https://docs.example.com/install/"}, "install"),
+        ({"source": "https://docs.example.com/a", "path": "docs.example.com/a.md", "title": "A"},
+         "docs.example.com/a.md"),
+        # Not an address: nothing to hide.
+        ({"source": "manuals/setup.md", "url": "https://drive.google.com/x"}, None),
+        ({"source": "s3://bucket/key.txt"}, None),
+        ({}, None),
+    ])
+    def test_a_hidden_links_source_is_its_path_else_its_title(self, metadata, expected):
+        from docsgpt.connectors.attribution import ConnectorLabelCache, linkless_source
+
+        assert linkless_source(metadata) == expected
+        with patch("docsgpt.connectors.attribution.connector_labels", return_value={"s1": {"show_links": False}}), \
+                patch("docsgpt.connectors.attribution.source_names", return_value={}):
+            labels = ConnectorLabelCache().for_source("s1", metadata)
+        assert labels.get("source") == expected
+        assert "url" not in labels
+
+    def test_a_source_that_cannot_be_looked_up_shows_no_link(self):
+        # As for ``url``: no answer about the switch is read as off.
+        from docsgpt.connectors.attribution import ConnectorLabelCache
+
+        metadata = {"source": "https://docs.example.com/a", "path": "a.md", "url": "https://docs.example.com/a"}
+        with patch("docsgpt.connectors.attribution.connector_labels", return_value={}), \
+                patch("docsgpt.connectors.attribution.source_names", return_value={}):
+            assert ConnectorLabelCache().for_source("s1", metadata) == {"source": "a.md"}
+
+    @pytest.mark.parametrize("metadata, expected", [
+        ({"url": "https://docs.example.com/a"}, "https://docs.example.com/a"),
+        # A page crawled before chunks carried ``url``: its address is its ``source``.
+        ({"source": "https://docs.example.com/b"}, "https://docs.example.com/b"),
+        ({"source": "docs/b.md"}, None),
+        ({"source": "s3://bucket/key.txt"}, None),
+    ])
+    def test_a_chunks_link_comes_from_the_chunk(self, metadata, expected):
+        from docsgpt.connectors.attribution import ConnectorLabelCache
+
+        with patch("docsgpt.connectors.attribution.connector_labels", return_value={"s1": {"show_links": True}}), \
+                patch("docsgpt.connectors.attribution.source_names", return_value={}):
+            assert ConnectorLabelCache().for_source("s1", metadata).get("url") == expected
 
     def test_source_names_cover_uploads_and_synced_sources(self, pg_conn):
         from docsgpt.connectors.attribution import source_names
@@ -546,6 +775,35 @@ class TestAttribution:
             # A failed prefetch caches nothing, so the per-source lookup still runs.
             assert cache.for_source("s1") == {"source_name": "test-1"}
 
+    def test_client_sources_leave_out_the_path_the_model_sees(self):
+        # D54: the document's path is shown to the model; what leaves the server is unchanged.
+        from docsgpt.connectors.attribution import client_sources
+
+        docs = [{"text": "T", "title": "setup.md", "filename": "setup.md", "path": "manuals/TS-1653-D/setup.md"}]
+        assert client_sources(docs) == [{"text": "T", "title": "setup.md", "filename": "setup.md"}]
+        assert docs[0]["path"] == "manuals/TS-1653-D/setup.md"
+
+    def test_client_sources_send_the_loc_beside_the_location_it_words(self):
+        from docsgpt.connectors.attribution import client_sources
+
+        loc = {"page_start": 3, "heading_path": ["Setup"]}
+        docs = [{"text": "T", "location": "p. 3, § Setup", "loc": loc}]
+        assert client_sources(docs) == docs
+
+    @pytest.mark.parametrize("doc", [
+        # A screen that masked the location: its parts would say what it hid.
+        {"text": "T", "location": "p. 3, § [REDACTED]", "loc": {"page_start": 3, "heading_path": ["ada@example.com"]}},
+        # One that took the location out altogether.
+        {"text": "T", "loc": {"heading_path": ["ada@example.com"]}},
+        {"text": "T", "location": "p. 3", "loc": "p. 3"},
+    ])
+    def test_client_sources_drop_a_loc_that_does_not_word_the_location(self, doc):
+        from docsgpt.connectors.attribution import client_sources
+
+        [sent] = client_sources([doc])
+        assert "loc" not in sent and "ada@example.com" not in repr(sent)
+        assert sent.get("location") == doc.get("location")
+
     def test_client_sources_leave_out_the_knowledge_name(self):
         from docsgpt.connectors.attribution import client_sources
 
@@ -554,6 +812,48 @@ class TestAttribution:
         assert sent == [{"text": "x", "connector_name": "Google Drive"}, "not-a-dict"]
         # The caller's chunks still carry the name for the prompt.
         assert docs[0]["source_name"] == "test-1"
+
+    def test_client_sources_use_matched_text_for_the_snippet(self):
+        from docsgpt.connectors.attribution import client_sources
+
+        docs = [{"text": "PARENT CHILD", "matched_text": "CHILD", "filename": "a.pdf"}]
+
+        sent = client_sources(docs)
+
+        assert sent == [{"text": "CHILD", "filename": "a.pdf"}]
+        assert docs[0]["text"] == "PARENT CHILD"
+        assert docs[0]["matched_text"] == "CHILD"
+
+    @pytest.mark.parametrize("matched", [None, ""])
+    def test_client_sources_ignore_empty_matched_text(self, matched):
+        from docsgpt.connectors.attribution import client_sources
+
+        docs = [{"text": "PARENT", "matched_text": matched, "filename": "a.pdf"}]
+
+        assert client_sources(docs) == [{"text": "PARENT", "filename": "a.pdf"}]
+
+    def test_client_sources_are_idempotent(self):
+        from docsgpt.connectors.attribution import client_sources
+
+        docs = [{"text": "PARENT CHILD", "matched_text": "CHILD", "filename": "a.pdf"}]
+
+        once = client_sources(docs)
+
+        assert client_sources(once) == once
+
+    def test_client_sources_ignore_matched_text_not_in_current_text(self):
+        from docsgpt.connectors.attribution import client_sources
+
+        docs = [{"text": "Guardrail-screened parent", "matched_text": "raw child", "filename": "a.pdf"}]
+
+        assert client_sources(docs) == [{"text": "Guardrail-screened parent", "filename": "a.pdf"}]
+
+    def test_client_sources_without_matched_text_are_unchanged(self):
+        from docsgpt.connectors.attribution import client_sources
+
+        docs = [{"text": "standalone chunk", "filename": "a.pdf"}]
+
+        assert client_sources(docs) == docs
 
     @pytest.mark.parametrize("docs", [None, [], "oops"])
     def test_client_sources_pass_non_lists_through(self, docs):

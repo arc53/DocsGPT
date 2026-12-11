@@ -322,10 +322,11 @@ class TestLists:
 
     def test_folder_listing(self, app, pg_conn):
         from docsgpt.api.user.agents.folders import AgentFolder
-        from docsgpt.storage.db.repositories.agent_folders import AgentFoldersRepository
+        from docsgpt.storage.db.repositories.folders import FolderItemsRepository, FoldersRepository
 
-        folder = AgentFoldersRepository(pg_conn).create(OWNER, "F")
-        agent_id = _agent(pg_conn, share=False, starters=STARTERS, folder_id=str(folder["id"]))
+        folder = FoldersRepository(pg_conn).create(OWNER, "F")
+        agent_id = _agent(pg_conn, share=False, starters=STARTERS)
+        FolderItemsRepository(pg_conn).file(OWNER, "agent", agent_id, str(folder["id"]))
         data = _json(_call(app, pg_conn, AgentFolder, "get", f"/api/agents/folders/{folder['id']}", OWNER,
                            args=(str(folder["id"]),)))
         assert {a["id"]: a for a in data["agents"]}[agent_id]["starters"] == STARTERS
@@ -340,6 +341,18 @@ class TestLists:
         response = _call(app, pg_conn, AdoptAgent, "post", f"/api/adopt_agent?id={template['id']}", "s-adopter")
         assert _status(response) == 200, _json(response)
         assert AgentsRepository(pg_conn).list_for_user("s-adopter")[0]["starters"] == STARTERS
+
+    def test_a_template_adopted_into_personal_asks_its_owner_to_approve(self, app, pg_conn):
+        from docsgpt.api.user.agents.routes import AdoptAgent
+
+        setting = {"mode": "ask", "ask": {"mode": "roles", "role": "admin", "people": []}, "wait": "1d"}
+        template = AgentsRepository(pg_conn).create(
+            "__system__", "Tpl", "template", description="d", config={"unattended_approvals": setting}
+        )
+        response = _call(app, pg_conn, AdoptAgent, "post", f"/api/adopt_agent?id={template['id']}", "s-adopter")
+        assert _status(response) == 200, _json(response)
+        adopted = AgentsRepository(pg_conn).list_for_user("s-adopter")[0]
+        assert adopted["config"]["unattended_approvals"]["ask"]["mode"] == "starter"
 
 
 # ---------------------------------------------------------------------------

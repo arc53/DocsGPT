@@ -853,6 +853,34 @@ class TestWorkflowNodeExecutionException:
         failed_steps = [e for e in events if e.get("status") == "failed"]
         assert len(failed_steps) >= 1
 
+    def test_a_time_limit_inside_a_node_fails_the_step_and_reaches_the_task(self):
+        # The task's own handler records the run as timed out, so the engine must not swallow it.
+        from celery.exceptions import SoftTimeLimitExceeded
+
+        nodes = [
+            _make_node("n1", NodeType.START),
+            _make_node("n2", NodeType.AGENT, "Agent"),
+        ]
+        engine = WorkflowEngine(_make_graph(nodes, [_make_edge("e1", "n1", "n2")]), _make_agent())
+        original_execute = engine._execute_node
+
+        def patched_execute(node):
+            if node.type == NodeType.AGENT:
+                raise SoftTimeLimitExceeded()
+            yield from original_execute(node)
+
+        engine._execute_node = patched_execute
+        events = []
+        with pytest.raises(SoftTimeLimitExceeded):
+            for event in engine.execute({}, "test query"):
+                events.append(event)
+
+        (failed,) = [e for e in events if e.get("status") == "failed"]
+        assert failed["error"] == "This step ran out of time."
+        assert not [e for e in events if e.get("type") == "error"]
+        assert engine.execution_log[-1]["status"] == ExecutionStatus.FAILED.value
+        assert engine.execution_log[-1]["error"] == "This step ran out of time."
+
 
 @pytest.mark.unit
 class TestWorkflowMaxStepsReached:

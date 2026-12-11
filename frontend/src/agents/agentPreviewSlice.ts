@@ -33,16 +33,16 @@ import {
   resumeQuestionCall,
 } from '../conversation/questionCall';
 import { NOT_PENDING_CODE } from '../conversation/conversationSlice';
+import { readChatRequest } from '../personRequests/chatRequest';
 import store from '../store';
 import {
   clearAttachments,
   selectSendableAttachmentIds,
 } from '../upload/uploadSlice';
 
-const initialState: ConversationState = {
+const initialState: Omit<ConversationState, 'conversationId'> = {
   queries: [],
   status: 'idle',
-  conversationId: null,
 };
 
 const API_STREAMING = envVar('VITE_API_STREAMING') === 'true';
@@ -85,7 +85,6 @@ export const fetchPreviewAnswer = createAsyncThunk<
           state.preference.selectedDocs,
           null, // No conversation ID for previews
           state.preference.prompt.id,
-          state.preference.chunks,
           previewEventHandler(
             dispatch,
             indx ?? state.agentPreview.queries.length - 1,
@@ -104,7 +103,6 @@ export const fetchPreviewAnswer = createAsyncThunk<
           state.preference.selectedDocs,
           null,
           state.preference.prompt.id,
-          state.preference.chunks,
           state.preference.selectedAgent?.id,
           attachmentIds,
           false,
@@ -203,6 +201,11 @@ function previewEventHandler(
     } else if (data.type === 'tool_calls_pending') {
       // Nothing generates while the turn waits for the user.
       dispatch(agentPreviewSlice.actions.setStatus('awaiting_tool_actions'));
+    } else if (data.type === 'person_request') {
+      // A workflow stopped to ask a person: the preview says it waits.
+      const personRequest = readChatRequest(data.request);
+      if (personRequest)
+        dispatch(updateQuery({ index: targetIndex, query: { personRequest } }));
     } else if (data.type === 'error') {
       dispatch(agentPreviewSlice.actions.setStatus('failed'));
       dispatch(
@@ -323,6 +326,7 @@ export const agentPreviewSlice = createSlice({
       delete state.queries[index].structured;
       delete state.queries[index].schema;
       delete state.queries[index].feedback;
+      delete state.queries[index].personRequest;
     },
     updateStreamingQuery(
       state,
@@ -431,7 +435,6 @@ export const agentPreviewSlice = createSlice({
     resetPreview: (state) => {
       state.queries = initialState.queries;
       state.status = initialState.status;
-      state.conversationId = initialState.conversationId;
       handlePreviewAbort();
     },
   },

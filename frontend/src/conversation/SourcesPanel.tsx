@@ -18,10 +18,13 @@ import SourceRelevance from './SourceRelevance';
  */
 export default function SourcesPanel({
   sources,
+  answeredAt,
   openIndex = null,
   onOpenIndexChange,
 }: {
   sources: AnswerSource[];
+  /** When the answer was saved; see `CitationReader`. */
+  answeredAt?: string;
   /** The source whose reader is showing, or null for the list. */
   openIndex?: number | null;
   onOpenIndexChange: (index: number | null) => void;
@@ -35,6 +38,7 @@ export default function SourcesPanel({
         key={openIndex}
         source={open}
         number={openIndex + 1}
+        answeredAt={answeredAt}
         onBack={() => onOpenIndexChange(null)}
       />
     );

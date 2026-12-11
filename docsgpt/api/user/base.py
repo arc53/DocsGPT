@@ -201,6 +201,46 @@ def resolve_prompt_name(prompt_id) -> Optional[str]:
     return row[0] if row is not None else None
 
 
+def is_prompt_preset(prompt_id) -> bool:
+    """Whether ``prompt_id`` names a built-in prompt (``default``, ``creative``, ``strict``).
+
+    Args:
+        prompt_id: A prompt id or preset name.
+
+    Returns:
+        True for a preset name.
+    """
+    return str(prompt_id or "") in _BUILTIN_PROMPT_NAMES
+
+
+def resolve_prompt_details(prompt_ids) -> list[dict]:
+    """Resolve prompt ids to ``[{"id", "name"}]`` by id (owner-agnostic), like :func:`resolve_source_details`.
+
+    Order-preserving. A preset gets its label; an id with no prompt row (a
+    deleted prompt) gets ``name: None``, so the client can fall back.
+
+    Args:
+        prompt_ids: Prompt ids and preset names.
+
+    Returns:
+        list[dict]: One ``{"id", "name"}`` per id given that is a preset or a UUID.
+    """
+    ids = [str(p) for p in (prompt_ids or []) if p and (is_prompt_preset(p) or looks_like_uuid(str(p)))]
+    uuids = [pid for pid in ids if looks_like_uuid(pid)]
+    by_id: dict[str, str] = {}
+    if uuids:
+        with db_readonly() as conn:
+            result = conn.execute(
+                _sql_text("SELECT id, name FROM prompts WHERE id = ANY(CAST(:ids AS uuid[]))"),
+                {"ids": uuids},
+            )
+            by_id = {str(r[0]).lower(): r[1] for r in result.fetchall()}
+    return [
+        {"id": pid, "name": _BUILTIN_PROMPT_NAMES.get(pid) or by_id.get(pid.lower())}
+        for pid in ids
+    ]
+
+
 def resolve_source_details(source_ids) -> list[dict]:
     """Resolve source ids to ``[{"id", "name"}]`` by id (owner-agnostic).
 
@@ -415,14 +455,23 @@ def require_agent(func):
             return make_response(
                 jsonify({"success": False, "message": "Webhook token missing"}), 400
             )
+        from docsgpt.api.owner_pause import outside_access_refusal
+
         with db_readonly() as conn:
             agent = AgentsRepository(conn).find_by_webhook_token(webhook_token)
+            paused = outside_access_refusal(conn, agent)
         if not agent:
             current_app.logger.warning(
                 f"Webhook attempt with invalid token: {webhook_token}"
             )
             return make_response(
                 jsonify({"success": False, "message": "Agent not found"}), 404
+            )
+        if paused is not None:
+            # The webhook pauses while the agent's owner or payer is deactivated,
+            # or nobody pays for it; the sender is not told whose account it is.
+            return make_response(
+                jsonify({"success": False, "message": paused.message, "code": paused.code}), 403
             )
         kwargs["agent"] = agent
         kwargs["agent_id_str"] = str(agent["id"])

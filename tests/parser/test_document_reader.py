@@ -818,3 +818,58 @@ def test_binary_office_suffix_without_anydoc_is_an_error_not_text(monkeypatch):
     out = parse_document_bytes(b"\xd0\xcf\x11\xe0 OLE bytes", "legacy.doc", output="text")
 
     assert "firecrawl-anydoc" in out["error"]
+
+
+class _TextLayerOnly:
+    """Stands in for the OCR PDF parser when OCR is refused: the text layer, and what was left out."""
+
+    parser_config_set = True
+
+    def __init__(self, metadata, error=None) -> None:
+        self.metadata, self.error = metadata, error
+
+    def parse_file(self, path, errors="ignore"):
+        if self.error is not None:
+            raise self.error
+        return "the pages with a text layer"
+
+    def get_file_metadata(self, path):
+        return dict(self.metadata)
+
+
+@pytest.mark.unit
+class TestOcrNotRun:
+    def _read(self, monkeypatch, parser, **kwargs):
+        monkeypatch.setattr(dr, "_pick_parser", lambda suffix, ocr_enabled, engine: parser)
+        return parse_document_bytes(b"%PDF-1.4 x", "scan.pdf", include_tables=False, **kwargs)
+
+    def test_a_result_read_without_ocr_says_so(self, monkeypatch):
+        parser = _TextLayerOnly({"ocr_refused": "budget", "ocr_pages_refused": 4})
+
+        result = self._read(monkeypatch, parser)
+
+        assert result["content"] == "the pages with a text layer"
+        assert result["ocr_skipped"] == {"reason": "budget", "pages": 4}
+        assert "OCR was not run on 4 scanned page(s)" in result["note"] and "usage quota" in result["note"]
+
+    def test_the_note_survives_the_bounded_view(self, monkeypatch):
+        parser = _TextLayerOnly({"ocr_refused": "no_payer", "ocr_pages_refused": 1})
+        result = bound_parse_payload(self._read(monkeypatch, parser), max_chars=10)
+        assert result["ocr_skipped"]["reason"] == "no_payer" and "nobody can be billed" in result["note"]
+
+    def test_chunks_carry_it_too(self, monkeypatch):
+        parser = _TextLayerOnly({"ocr_refused": "budget", "ocr_pages_refused": 2})
+        assert self._read(monkeypatch, parser, output="chunks")["ocr_skipped"]["pages"] == 2
+
+    def test_a_document_read_whole_says_nothing(self, monkeypatch):
+        result = self._read(monkeypatch, _TextLayerOnly({"ocr_pages": 3}))
+        assert "ocr_skipped" not in result and "note" not in result
+
+    def test_a_scan_with_no_text_at_all_is_an_error_that_says_why(self, monkeypatch):
+        from docsgpt.parser.file.base_parser import OcrRefusedError
+
+        refused = OcrRefusedError("budget", "OCR was not run: Usage quota reached ($5.00 of $5.00).")
+        result = self._read(monkeypatch, _TextLayerOnly({}, error=refused))
+        assert result["code"] == "ocr_budget"
+        assert result["error"].startswith("OCR was not run: Usage quota reached")
+        assert "no text that can be read without OCR" in result["error"]

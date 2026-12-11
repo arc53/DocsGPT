@@ -10,10 +10,18 @@ from flask_restx import Namespace, Resource
 from sqlalchemy import text as sql_text
 
 from docsgpt.agents.workflows.schemas import (
+    ASK_FIELD_TYPES,
+    ASK_MODES,
+    ASK_PERSON_MAX_ANSWERS,
+    ASK_PERSON_RESERVED_KEYS,
+    ASK_ROLES,
+    DEFAULT_WAIT,
     LOOP_BODY_NODE_TYPES,
     LOOP_RESERVED_VARIABLES,
+    NO_ANSWER_HANDLE,
     NodeType,
     STREAM_OUTPUT_VALUES,
+    WAIT_SECONDS,
     parent_id_of,
 )
 from docsgpt.agents.workflows.retry import validate_retry_config
@@ -27,7 +35,10 @@ from docsgpt.api.user.resource_access import (
     AccessDenied,
     SponsorPlan,
     best_effort,
+    borrowed_refs,
+    borrowed_refusal,
     cached_resolves,
+    holder_has_outside_access,
     named_ref_keys,
     parse_confirmations,
     plan_sponsors,
@@ -44,6 +55,11 @@ from docsgpt.storage.db.repositories.workflow_edges import WorkflowEdgesReposito
 from docsgpt.storage.db.repositories.workflow_nodes import WorkflowNodesRepository
 from docsgpt.storage.db.repositories.workflows import WorkflowsRepository
 from docsgpt.storage.db.session import db_readonly, db_session
+from docsgpt.workspaces.context import WorkspaceError, current_workspace, require_workspace_role
+from docsgpt.workspaces.locks import lock_owner_items
+from docsgpt.workspaces.outside import team_policy
+from docsgpt.workspaces.principal import is_principal_id, team_of_principal
+from docsgpt.workspaces.roles import team_role_for
 from docsgpt.core.json_schema_utils import (
     JsonSchemaValidationError,
     normalize_json_schema_payload,
@@ -104,6 +120,18 @@ def _workflow_access(conn, workflow_id: str, user_id: str, action: str):
     workflow = repo.get_by_id(str(workflow_id))
     if workflow is None:
         raise AccessDenied(404, "Workflow not found")
+    if is_principal_id(workflow.get("user_id")):
+        # A team's workflow, with or without an agent on it, answers from the
+        # caller's team role, the same as the team's agents.
+        role = None if is_principal_id(user_id) else team_role_for(
+            conn, user_id, team_of_principal(workflow["user_id"])
+        )
+        if role is None:
+            raise AccessDenied(404, "Workflow not found")
+        team_id = team_of_principal(workflow["user_id"])
+        if action not in resource_access.workspace_allowed_actions("agent", role, policy=team_policy(conn, team_id)):
+            raise AccessDenied(403, "Your access to this item doesn't allow that")
+        return workflow, workflow["user_id"]
     agent_ids = conn.execute(
         sql_text(
             "SELECT id FROM agents WHERE workflow_id = CAST(:wid AS uuid) AND user_id = :owner"
@@ -124,14 +152,17 @@ def _workflow_access(conn, workflow_id: str, user_id: str, action: str):
 
 
 def _node_refs(nodes: List[Dict]) -> List[Tuple[str, str]]:
-    """The ``(type, id)`` tools and sources a workflow's agent nodes reference.
+    """The ``(type, id)`` tools, sources and saved prompts a workflow's agent nodes reference.
+
+    A node's prompt (``prompt_id``) is a ref like an agent's: a preset name
+    counts too, and the checks that take these pairs pass presets as nobody's.
 
     Args:
         nodes: Nodes as the builder sends them (config under ``data`` or
             ``data.config``, like the engine reads it).
 
     Returns:
-        list: ``("tool", id)`` and ``("source", id)`` pairs.
+        list: ``("tool", id)``, ``("source", id)`` and ``("prompt", id)`` pairs, node by node.
     """
     refs: List[Tuple[str, str]] = []
     for node in nodes or []:
@@ -144,56 +175,114 @@ def _node_refs(nodes: List[Dict]) -> List[Tuple[str, str]]:
             if isinstance(values, (str, int)):
                 values = [values]
             refs.extend((resource_type, str(v)) for v in values if v)
+        prompt_id = cfg.get("prompt_id")
+        if isinstance(prompt_id, str) and prompt_id.strip():
+            refs.append(("prompt", prompt_id.strip()))
     return refs
 
 
-def _node_ref_details(nodes: List[Dict], visible: Optional[Set[str]] = None) -> Dict[str, List[Dict]]:
-    """Names of the tools and sources the graph's agent nodes reference.
+def _node_folder_refs(nodes: List[Dict]) -> List[str]:
+    """The knowledge folders a workflow's agent nodes read (``config.folders``), lower-case, each once.
+
+    Kept apart from :func:`_node_refs`: a folder reads as its owner's filing,
+    so it never needs a sponsor and has no run state of its own.
+
+    Args:
+        nodes: Nodes in builder shape.
+
+    Returns:
+        list: Folder ids, in node order.
+    """
+    out: List[str] = []
+    for node in nodes or []:
+        if not isinstance(node, dict) or node.get("type") != "agent":
+            continue
+        data = node.get("data") or {}
+        cfg = data.get("config") if isinstance(data.get("config"), dict) else data
+        values = cfg.get("folders") or []
+        if isinstance(values, (str, int)):
+            values = [values]
+        for value in values:
+            key = str(value).strip().lower() if value else ""
+            if key and key not in out:
+                out.append(key)
+    return out
+
+
+def _node_ref_details(
+    nodes: List[Dict],
+    visible: Optional[Set[str]] = None,
+    viewer: Optional[str] = None,
+    workflow: Optional[Dict] = None,
+) -> Dict[str, List[Dict]]:
+    """Names of the tools, sources and saved prompts the graph's agent nodes reference.
 
     Looked up by id whoever owns them, so an editor's node pickers can show
-    (and remove) the owner's private tools and sources. Builtin tool ids
-    always resolve; any other id only when its ``"<type>:<id>"`` key is in
-    ``visible`` (see ``resource_access.named_ref_keys``), so a node naming
-    someone else's resource never reveals its name.
+    (and remove) the owner's private tools, sources and prompts. Builtin tool
+    ids and prompt presets always resolve; any other id only when its
+    ``"<type>:<id>"`` key is in ``visible`` (see ``resource_access.named_ref_keys``),
+    so a node naming someone else's resource never reveals its name.
+
+    Knowledge folders (``config.folders``) are named whoever owns them, as on
+    an agent (``folder_knowledge.folder_details``).
 
     Args:
         nodes: Nodes in builder shape.
         visible: Keys whose names may be read; None allows every id.
+        viewer: Who reads the folder details (``owner_id`` and ``owner_name`` name other owners).
+        workflow: The workflow row the nodes belong to (a teammate's folder stops with their edit access).
 
     Returns:
-        dict: ``tools`` as ``[{id, name, display_name}]`` and ``sources`` as
-        ``[{id, name}]``, each id once.
+        dict: ``tools`` as ``[{id, name, display_name}]``, ``sources`` and
+        ``prompts`` as ``[{id, name}]`` (a preset by its label, a deleted prompt
+        with ``name`` None) and ``folders`` as
+        ``[{id, name, owner_id?, owner_name?, source_count}]``, each id once.
     """
     from docsgpt.agents.default_tools import is_synthesized_tool_id
-    from docsgpt.api.user.base import resolve_source_details, resolve_tool_details
+    from docsgpt.api.user.base import (
+        is_prompt_preset,
+        resolve_prompt_details,
+        resolve_source_details,
+        resolve_tool_details,
+    )
 
-    tool_ids: List[str] = []
-    source_ids: List[str] = []
+    def _nobodys(resource_type: str, resource_id: str) -> bool:
+        if resource_type == "tool":
+            return is_synthesized_tool_id(resource_id)
+        return resource_type == "prompt" and is_prompt_preset(resource_id)
+
+    buckets: Dict[str, List[str]] = {"tool": [], "source": [], "prompt": []}
     for resource_type, resource_id in _node_refs(nodes):
         if (
             visible is not None
-            and not (resource_type == "tool" and is_synthesized_tool_id(resource_id))
+            and not _nobodys(resource_type, resource_id)
             and f"{resource_type}:{resource_id.lower()}" not in visible
         ):
             continue
-        bucket = tool_ids if resource_type == "tool" else source_ids
+        bucket = buckets[resource_type]
         if resource_id not in bucket:
             bucket.append(resource_id)
+    from docsgpt.api.user.folder_knowledge import resolve_folder_details
+
     return {
-        "tools": resolve_tool_details(tool_ids),
-        "sources": resolve_source_details(source_ids),
+        "tools": resolve_tool_details(buckets["tool"]),
+        "sources": resolve_source_details(buckets["source"]),
+        "prompts": resolve_prompt_details(buckets["prompt"]),
+        "folders": resolve_folder_details(
+            _node_folder_refs(nodes), viewer, "workflow" if workflow else None, workflow
+        ),
     }
 
 
 def _new_node_ref_denied(
-    conn, previous_nodes: List[Dict], new_nodes: List[Dict], caller: str
+    conn, previous_nodes: List[Dict], new_nodes: List[Dict], caller: str, owner_id: Optional[str] = None
 ) -> Optional[AccessDenied]:
-    """403 for the first node tool/source ``caller`` newly adds but can't use.
+    """403 for the first node tool, source or prompt ``caller`` newly adds but can't use.
 
     A workflow runs as its owner, so an editor saving the owner's graph must
-    not reference the owner's private tools or sources: the caller's own
-    access counts (``use_in_own`` for a tool, ``use`` for a source), not the
-    owner's. The owner's own saves are checked the same way, so no graph
+    not reference the owner's private tools, sources or prompts: the caller's
+    own access counts (``use_in_own`` for a tool, ``use`` for a source or a
+    prompt), not the owner's. Prompt presets pass. The owner's own saves are checked the same way, so no graph
     names a resource its owner never could use. Refs already in the stored
     graph stay, like an agent's.
 
@@ -203,6 +292,7 @@ def _new_node_ref_denied(
             when creating the workflow).
         new_nodes: The nodes being saved.
         caller: The user saving, owner or editor.
+        owner_id: The workflow's owner; a team's principal attaches the team's own folders.
 
     Returns:
         An :class:`AccessDenied` to return, or None when every new ref is fine.
@@ -213,11 +303,64 @@ def _new_node_ref_denied(
             continue
         if not ref_attachable(conn, resource_type, resource_id, caller):
             return AccessDenied(403, f"{resource_type.capitalize()} not accessible")
+    # A knowledge folder reads as its owner's filing: only its owner attaches it.
+    from docsgpt.api.user.folder_knowledge import unattachable_folder
+
+    if unattachable_folder(
+        conn, _node_folder_refs(new_nodes), caller, _node_folder_refs(previous_nodes), holder_owner=owner_id,
+    ):
+        return AccessDenied(403, "Folder not accessible")
     return None
 
 
+class GraphRefused(AccessDenied):
+    """A refused graph save that answers with its own JSON body (a workspace mismatch)."""
+
+    def __init__(self, body: Dict, status: int) -> None:
+        super().__init__(status, body["message"])
+        self.body = body
+
+
+def workspace_graph_refusal(
+    conn, owner_id: Optional[str], previous_nodes: List[Dict], new_nodes: List[Dict], caller: str
+) -> Optional[GraphRefused]:
+    """400 ``workspace_mismatch`` for node refs a team's workflow may not hold, or None.
+
+    A team's workflow runs as the team's principal, so a node may name only the
+    team's own sources, tools and folders (builtin tools always pass). Only
+    refs the save adds are judged, as for the other node checks; a personal
+    workflow is never judged here.
+
+    Args:
+        conn: Open database connection.
+        owner_id: The workflow's owner.
+        previous_nodes: The stored graph's nodes (empty when creating it).
+        new_nodes: The nodes being saved.
+        caller: The user saving (names in the refusal follow what they can reach).
+
+    Returns:
+        The refusal, or None.
+    """
+    if not is_principal_id(owner_id):
+        return None
+    before = set(_node_refs(previous_nodes)) | {("folder", f) for f in _node_folder_refs(previous_nodes)}
+    added = [
+        ref for ref in _node_refs(new_nodes) + [("folder", f) for f in _node_folder_refs(new_nodes)]
+        if ref not in before
+    ]
+    bad = resource_access.workspace_mismatches(conn, owner_id, added)
+    if not bad:
+        return None
+    body, status = resource_access.workspace_mismatch_refusal(conn, bad, caller)
+    return GraphRefused(body, status)
+
+
 def _denied(err: AccessDenied):
-    """403/404 in this module's ``error`` shape, plus the shared ``message`` key."""
+    """403/404 in this module's ``error`` shape, plus the shared ``message`` key; a :class:`GraphRefused` keeps its
+    own body."""
+    body = getattr(err, "body", None)
+    if body is not None:
+        return make_response(jsonify(body), err.status)
     return make_response(
         jsonify({"success": False, "error": err.message, "message": err.message}), err.status
     )
@@ -337,6 +480,16 @@ def workflow_graph_shape_errors(nodes: Any, edges: Any) -> List[str]:
         if isinstance(data, dict) and data.get("config") is not None and not isinstance(data["config"], dict):
             # The engine reads a node's settings from ``data.config`` when present.
             errors.append(f"Node {node_id} config must be an object")
+        elif node_type == "agent" and isinstance(data, dict):
+            settings_ = data["config"] if isinstance(data.get("config"), dict) else data
+            folders = settings_.get("folders")
+            if folders is not None and (
+                not isinstance(folders, list) or not all(isinstance(f, str) and looks_like_uuid(f) for f in folders)
+            ):
+                errors.append(f"Node {node_id} folders must be a list of folder ids")
+            prompt_id = settings_.get("prompt_id")
+            if prompt_id is not None and not isinstance(prompt_id, str):
+                errors.append(f"Node {node_id} prompt_id must be a prompt id or a preset name")
         for key in ("title", "description"):
             if node.get(key) is not None and not isinstance(node.get(key), str):
                 errors.append(f"Node {node_id} {key} must be text")
@@ -381,15 +534,27 @@ def parse_workflow_graph(raw: Any) -> Tuple[Optional[Dict], Optional[str]]:
 
 
 def workflow_graph_errors(
-    graph: Dict, *, draft: bool, user_id: Optional[str], editor_id: Optional[str] = None
+    graph: Dict,
+    *,
+    draft: bool,
+    user_id: Optional[str],
+    editor_id: Optional[str] = None,
+    ask_scope: bool = True,
+    stored_nodes: Optional[List[Dict]] = None,
 ) -> List[str]:
-    """Why a graph can't be saved: shape only for a draft, the full validation to publish.
+    """Why a graph can't be saved: the shape for a draft, the full validation to publish.
+
+    A draft also checks that the people its Ask a Person steps name are in the team: publishing exempts
+    every name the stored graph holds, so each one must have been checked when it was named.
 
     Args:
         graph: ``{nodes, edges, retry_defaults?}``.
-        draft: True to check the shape only.
+        draft: True to check the shape and the people named only.
         user_id: Whose models the nodes run with (the owner).
         editor_id: A team editor saving the owner's graph, if any.
+        ask_scope: False when ``user_id`` is not yet the owner: the caller then runs
+            :func:`ask_person_scope_errors` once it knows the owner.
+        stored_nodes: The graph's nodes as stored before this save, when it replaces one.
 
     Returns:
         list[str]: The errors, empty when the graph may be saved.
@@ -397,8 +562,11 @@ def workflow_graph_errors(
     errors = workflow_graph_shape_errors(graph.get("nodes"), graph.get("edges"))
     if not errors and not draft:
         errors = validate_workflow_structure(
-            graph["nodes"], graph["edges"], user_id=user_id, editor_id=editor_id
+            graph["nodes"], graph["edges"], user_id=user_id, editor_id=editor_id, ask_scope=ask_scope,
+            stored_nodes=stored_nodes,
         )
+    elif not errors and ask_scope:
+        errors = ask_person_scope_errors(graph["nodes"], user_id, stored=stored_nodes, named_only=True)
     retry_error = retry_config_error(graph.get("retry_defaults"))
     if retry_error:
         errors.append(f"Workflow retry defaults {retry_error}")
@@ -417,9 +585,25 @@ def stored_graph(conn, workflow: Dict) -> Tuple[List[Dict], List[Dict]]:
     """
     wid = str(workflow["id"])
     version = get_workflow_graph_version(workflow)
-    nodes = [serialize_node(n) for n in WorkflowNodesRepository(conn).find_by_version(wid, version)]
     edges = [serialize_edge(e) for e in WorkflowEdgesRepository(conn).find_by_version(wid, version)]
-    return nodes, edges
+    return stored_nodes(conn, workflow), edges
+
+
+def stored_nodes(conn, workflow: Optional[Dict]) -> List[Dict]:
+    """The current graph version's nodes in builder shape.
+
+    Args:
+        conn: Open database connection.
+        workflow: The workflow row, or None (no nodes).
+
+    Returns:
+        list: The nodes.
+    """
+    if not workflow:
+        return []
+    wid = str(workflow["id"])
+    version = get_workflow_graph_version(workflow)
+    return [serialize_node(n) for n in WorkflowNodesRepository(conn).find_by_version(wid, version)]
 
 
 @dataclass
@@ -439,7 +623,13 @@ class GraphSave:
 
 
 def plan_graph_save(
-    conn, workflow: Optional[Dict], owner_id: str, caller: str, graph: Dict, confirmed: Set[str]
+    conn,
+    workflow: Optional[Dict],
+    owner_id: str,
+    caller: str,
+    graph: Dict,
+    confirmed: Set[str],
+    confirmed_folders: Set[str] = frozenset(),
 ) -> "GraphSave | AccessDenied":
     """Check a graph save without writing anything: the node ref gate, then the sponsor plan.
 
@@ -455,19 +645,68 @@ def plan_graph_save(
         caller: The user saving, owner or editor.
         graph: A graph that passed :func:`workflow_graph_errors`.
         confirmed: ``confirm_sponsor`` keys.
+        confirmed_folders: Folder ids the caller confirmed
+            (``folder_knowledge.folder_confirmations``).
 
     Returns:
         The :class:`GraphSave`, or the :class:`AccessDenied` to answer with.
     """
+    team_items = connection_tools = False
     if workflow is not None:
+        # Lazy: graph_checks imports this module.
+        from docsgpt.api.user.agents.graph_checks import node_team_connection_tools, workflow_team_refs
+
+        # Another team's item on a node is checked below against who the workflow's agents are shared with;
+        # a share made at the same time takes the same lock.
+        team_items = bool(workflow_team_refs(conn, workflow, owner_id, graph["nodes"]))
+        # A tool on a team's account is checked below against who the workflow's agents reach.
+        connection_tools = bool(node_team_connection_tools(conn, graph["nodes"]))
+        if team_items or connection_tools or holder_has_outside_access(conn, "workflow", workflow):
+            # The borrowed-item check below runs wholly before or after a move of the owner's items. Taken
+            # before the row lock, which a move waits on too.
+            lock_owner_items(conn, owner_id)
         workflow = WorkflowsRepository(conn).get_for_update(str(workflow["id"])) or workflow
     nodes = normalize_agent_node_json_schemas(graph["nodes"])
     previous_nodes = stored_graph(conn, workflow)[0] if workflow is not None else []
+    # A team's workflow holds only the team's own items.
+    mismatch = workspace_graph_refusal(conn, owner_id, previous_nodes, nodes, caller)
+    if mismatch is not None:
+        return mismatch
     # Every newly referenced node tool or source must be one the caller may
     # use, the owner included.
-    denied = _new_node_ref_denied(conn, previous_nodes, nodes, caller)
+    denied = _new_node_ref_denied(conn, previous_nodes, nodes, caller, owner_id)
     if denied is not None:
         return denied
+    # A team's item reaches only people who already reach it: none is added to
+    # a graph whose agents are shared with a team, or a person, who can't use it.
+    if team_items:
+        from docsgpt.api.user.agents.graph_checks import workflow_team_items_refusal
+
+        refusal = workflow_team_items_refusal(conn, workflow, owner_id, previous_nodes, nodes, caller)
+        if refusal is not None:
+            return GraphRefused(*refusal)
+    # A tool on a team's account stays inside the team: none is added to a graph whose agents reach outside it.
+    if workflow is not None and connection_tools:
+        from docsgpt.api.user.agents.graph_checks import workflow_team_connection_refusal
+
+        refusal = workflow_team_connection_refusal(conn, workflow, previous_nodes, nodes)
+        if refusal is not None:
+            return GraphRefused(*refusal)
+    # Someone else's tool or source, reached through a grant, never goes out
+    # through the key, link or webhook of an agent that runs this graph; one
+    # already on a node stays.
+    if holder_has_outside_access(conn, "workflow", workflow):
+        def _borrowed(graph_nodes: List[Dict]) -> list:
+            return borrowed_refs(
+                conn, owner_id, _node_refs(graph_nodes), _node_folder_refs(graph_nodes),
+                holder_type="workflow", holder=workflow,
+            )
+
+        before = set(_borrowed(previous_nodes))
+        added = [ref for ref in _borrowed(nodes) if ref not in before]
+        if added:
+            body, status = borrowed_refusal(conn, added, caller, workflow, attaching=True)
+            return AccessDenied(status, body["message"])
     # A node tool/source the owner can't use runs as the editor who attached
     # it (its sponsor): only someone who owns or edits it, and only once
     # ``confirm_sponsor`` lists it.
@@ -475,10 +714,18 @@ def plan_graph_save(
         conn, "workflow", workflow, owner_id, caller, _node_refs(nodes),
         previous_refs=_node_refs(previous_nodes), confirmed=confirmed,
     )
+    # A teammate's own knowledge folder on a node: confirmed like a sponsored source.
+    from docsgpt.api.user.folder_knowledge import plan_folder_confirmations
+
+    plan_folder_confirmations(
+        plan, owner_id, caller, _node_folder_refs(nodes), _node_folder_refs(previous_nodes), confirmed_folders,
+    )
     return GraphSave(workflow=workflow, graph={**graph, "nodes": nodes}, plan=plan)
 
 
-def write_graph_save(conn, save: GraphSave, owner_id: str, name: str, description: Optional[str]) -> str:
+def write_graph_save(
+    conn, save: GraphSave, owner_id: str, name: str, description: Optional[str], created_by: Optional[str] = None,
+) -> str:
     """Write a checked graph save: a new workflow at version 1, or the next version of the stored one.
 
     Args:
@@ -487,6 +734,7 @@ def write_graph_save(conn, save: GraphSave, owner_id: str, name: str, descriptio
         owner_id: The workflow's owner.
         name: The workflow's name.
         description: Its description.
+        created_by: Who adds a new workflow (needed when ``owner_id`` is a team's principal).
 
     Returns:
         str: The workflow id.
@@ -494,7 +742,9 @@ def write_graph_save(conn, save: GraphSave, owner_id: str, name: str, descriptio
     graph = save.graph
     repo = WorkflowsRepository(conn)
     if save.workflow is None:
-        workflow = repo.create(owner_id, name, description=description, retry_defaults=graph.get("retry_defaults"))
+        workflow = repo.create(
+            owner_id, name, description=description, retry_defaults=graph.get("retry_defaults"), created_by=created_by,
+        )
         workflow_id = str(workflow["id"])
         _write_graph(conn, workflow_id, 1, graph["nodes"], graph["edges"])
         if save.plan.sponsors:
@@ -644,6 +894,133 @@ def _editor_only_model(model_id: Any, owner_id: str | None, editor_id: str | Non
     )
 
 
+#: The refusal code of a team item that names a person's custom model.
+CODE_CUSTOM_MODEL_PERSONAL_ONLY = "custom_model_personal_only"
+CUSTOM_MODEL_PERSONAL_ONLY_MESSAGE = (
+    "A team's agents and workflows can use the team's custom models only. "
+    "Pick one of the team's models or a model the whole instance offers."
+)
+#: The refusal of a personal item, or another team's, that names a team's custom model.
+CUSTOM_MODEL_TEAM_ONLY_MESSAGE = (
+    "A team's custom model can be used only by that team's agents and workflows. "
+    "Pick one of your own models or a model the whole instance offers."
+)
+
+
+def graph_model_ids(nodes: Any) -> List[str]:
+    """The ``model_id`` of every agent node of a graph (from ``data.config`` when present).
+
+    Args:
+        nodes: The graph's nodes, as the builder sends them.
+
+    Returns:
+        The non-empty model ids, in node order.
+    """
+    out: List[str] = []
+    for node in nodes if isinstance(nodes, list) else []:
+        if not isinstance(node, dict) or node.get("type") != "agent":
+            continue
+        cfg = node.get("data") or {}
+        if isinstance(cfg, dict) and isinstance(cfg.get("config"), dict):
+            cfg = cfg["config"]
+        model_id = cfg.get("model_id") if isinstance(cfg, dict) else None
+        if isinstance(model_id, str) and model_id.strip():
+            out.append(model_id.strip())
+    return out
+
+
+@dataclass(frozen=True)
+class CustomModelRefusal:
+    """Why a save that names custom models its owner can't run with is refused.
+
+    Attributes:
+        code: ``custom_model_personal_only`` or ``custom_model_team_only``.
+        message: The message shown to the person saving.
+        models: The offending model ids, as given.
+    """
+
+    code: str
+    message: str
+    models: List[str]
+
+
+def _refused_custom_models(conn, owner_id: Optional[str], model_ids: List[Any]) -> Tuple[List[str], List[str]]:
+    """The custom models an item owned by ``owner_id`` may not name: ``(people's, teams')``.
+
+    A custom model resolves in its owner's account, so an item runs only on
+    its own owner's. A team's item may name none of a person's, and no item
+    may name a team's model unless it is that team's. A person's item naming
+    someone else's personal model is left to the checks it had before (a
+    personal workflow's editor gets a validation error).
+
+    Args:
+        conn: Open database connection.
+        owner_id: The item's owner: a person or a team's principal.
+        model_ids: Model ids the item names (blank, non-string and catalog ids are ignored).
+
+    Returns:
+        The refused ids, as given: people's models and teams' models.
+    """
+    from docsgpt.storage.db.repositories.user_custom_models import UserCustomModelsRepository
+    from docsgpt.workspaces.team_models import is_team_model, unowned_custom_models
+
+    unowned = unowned_custom_models(conn, owner_id, model_ids)
+    if not unowned:
+        return [], []
+    repo = UserCustomModelsRepository(conn)
+    teams = [m for m in unowned if is_team_model(repo.get_by_id(m))]
+    people = [m for m in unowned if m not in teams] if is_principal_id(owner_id) else []
+    return people, teams
+
+
+def refused_custom_models(conn, owner_id: Optional[str], model_ids: List[Any]) -> List[str]:
+    """Every custom model among ``model_ids`` that an item owned by ``owner_id`` may not name.
+
+    Args:
+        conn: Open database connection.
+        owner_id: The item's owner: a person or a team's principal.
+        model_ids: Model ids the item names.
+
+    Returns:
+        The refused ids, as given (see :func:`custom_model_refusal`).
+    """
+    people, teams = _refused_custom_models(conn, owner_id, model_ids)
+    return people + teams
+
+
+def custom_model_refusal(conn, owner_id: Optional[str], model_ids: List[Any]) -> Optional[CustomModelRefusal]:
+    """Why a save naming ``model_ids`` on an item owned by ``owner_id`` is refused, or None.
+
+    A person's model on a team's item is ``custom_model_personal_only``; a
+    team's model on a personal item or on another team's item is
+    ``custom_model_team_only``. When both kinds are named, the person's
+    models are reported first.
+
+    Args:
+        conn: Open database connection.
+        owner_id: The item's owner: a person or a team's principal.
+        model_ids: Model ids the item names.
+
+    Returns:
+        The :class:`CustomModelRefusal`, or None when the save may go ahead.
+    """
+    from docsgpt.workspaces.team_models import CODE_CUSTOM_MODEL_TEAM_ONLY
+
+    people, teams = _refused_custom_models(conn, owner_id, model_ids)
+    if people:
+        return CustomModelRefusal(CODE_CUSTOM_MODEL_PERSONAL_ONLY, CUSTOM_MODEL_PERSONAL_ONLY_MESSAGE, people)
+    if teams:
+        return CustomModelRefusal(CODE_CUSTOM_MODEL_TEAM_ONLY, CUSTOM_MODEL_TEAM_ONLY_MESSAGE, teams)
+    return None
+
+
+def _model_refusal_response(refusal: CustomModelRefusal):
+    """The 400 of a workflow save refused for its custom models: ``code``, ``message``, ``errors`` and ``models``."""
+    return error_response(
+        refusal.message, code=refusal.code, message=refusal.message, errors=[refusal.message], models=refusal.models,
+    )
+
+
 #: What a team editor's node model picker reads of the owner's custom models: what
 #: it shows (name, provider) and checks (structured output for a node with a schema).
 _OWNER_MODEL_FIELDS = ("id", "display_name", "provider", "source", "supports_structured_output", "context_window")
@@ -669,12 +1046,19 @@ def _owner_models(owner_id: str) -> List[Dict]:
     return [
         {k: v for k, v in model.to_dict().items() if k in _OWNER_MODEL_FIELDS}
         for model in models
-        if model.source == "user"
+        # A team workflow's owner is the team's principal, whose models are the team's.
+        if model.source in ("user", "team")
     ]
 
 
 def validate_workflow_structure(
-    nodes: List[Dict], edges: List[Dict], user_id: str | None = None, editor_id: str | None = None
+    nodes: List[Dict],
+    edges: List[Dict],
+    user_id: str | None = None,
+    editor_id: str | None = None,
+    *,
+    ask_scope: bool = True,
+    stored_nodes: Optional[List[Dict]] = None,
 ) -> List[str]:
     """Validate workflow graph structure.
 
@@ -688,6 +1072,11 @@ def validate_workflow_structure(
         editor_id: A team editor saving the owner's workflow, if any. A node
             set to one of the editor's own custom models is refused: the owner
             has no copy of it, so the node would fail for everyone.
+        ask_scope: Whether to check who Ask a Person steps ask against the
+            owner's workspace (:func:`ask_person_scope_errors`). A caller that
+            doesn't know the owner yet passes False and runs that check itself.
+        stored_nodes: The graph as stored before this save, if any: the people
+            its Ask a Person steps already name are not checked again.
 
     Returns:
         The errors found; empty when the graph is valid.
@@ -930,6 +1319,10 @@ def validate_workflow_structure(
         if retry_error:
             errors.append(f"Code node '{code_title}' retry {retry_error}")
 
+    errors.extend(_ask_person_errors(nodes, edges, node_map, end_ids))
+    if ask_scope:
+        errors.extend(ask_person_scope_errors(nodes, user_id, stored=stored_nodes))
+
     errors.extend(_loop_errors(nodes, edges))
 
     for node in nodes:
@@ -946,6 +1339,229 @@ def validate_workflow_structure(
                 f"use one of: {', '.join(STREAM_OUTPUT_VALUES)}"
             )
 
+    return errors
+
+
+def _node_settings(node: Dict) -> Dict:
+    """A node's settings as the engine reads them: ``data.config`` when it is an object, else ``data``."""
+    data = node.get("data") or {}
+    if not isinstance(data, dict):
+        return {}
+    nested = data.get("config")
+    return nested if isinstance(nested, dict) else data
+
+
+def _handle(value: Any) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _ask_person_errors(nodes: List[Dict], edges: List[Dict], node_map: Dict, end_ids: Set) -> List[str]:
+    """Problems with the graph's Ask a Person steps, apart from who they ask (:func:`ask_person_scope_errors`).
+
+    A step needs a message and 1 to 4 answers with a label and a unique handle (``no_answer`` is the reserved
+    way out when nobody answers); its fields need a label, a unique key that is a variable name and not one the
+    answer itself takes, a known type, and options when they are a choice; ``wait`` and ``ask`` take known
+    values. Connections leave the step only from its answers' handles and ``no_answer``, one each; every
+    answer is connected, and every way out reaches an end node.
+
+    Args:
+        nodes: Nodes in builder shape.
+        edges: The graph's edges.
+        node_map: Nodes by id.
+        end_ids: The end nodes' ids.
+
+    Returns:
+        list: One message per problem.
+    """
+    errors: List[str] = []
+    for node in nodes:
+        if not isinstance(node, dict) or node.get("type") != NodeType.ASK_PERSON.value:
+            continue
+        title = node.get("title") or node.get("id") or "unknown"
+        prefix = f"Ask a Person step '{title}'"
+        config = _node_settings(node)
+
+        message = config.get("message")
+        if not isinstance(message, str) or not message.strip():
+            errors.append(f"{prefix} needs a message")
+
+        answers = config.get("answers")
+        answers = answers if isinstance(answers, list) else []
+        if not 1 <= len(answers) <= ASK_PERSON_MAX_ANSWERS:
+            errors.append(f"{prefix} needs 1 to {ASK_PERSON_MAX_ANSWERS} answers")
+        handles: List[str] = []
+        for answer in answers:
+            answer = answer if isinstance(answer, dict) else {}
+            handle = _handle(answer.get("sourceHandle"))
+            if not handle:
+                errors.append(f"{prefix} has an answer without a handle")
+            elif handle == NO_ANSWER_HANDLE:
+                errors.append(f"{prefix} cannot use '{NO_ANSWER_HANDLE}' for an answer: it is reserved for No answer")
+            elif handle in handles:
+                errors.append(f"{prefix} has a duplicate answer '{handle}'")
+            else:
+                handles.append(handle)
+            if not _handle(answer.get("label")):
+                errors.append(f"{prefix} has an answer without a label")
+
+        fields = config.get("fields")
+        if "fields" in config and not isinstance(fields, list):
+            errors.append(f"{prefix} fields must be a list")
+        keys: Set[str] = set()
+        for field in fields if isinstance(fields, list) else []:
+            field = field if isinstance(field, dict) else {}
+            label = _handle(field.get("label"))
+            key = field.get("key") if isinstance(field.get("key"), str) else ""
+            if not label:
+                errors.append(f"{prefix} has a field without a label")
+            if not _IDENTIFIER_RE.match(key):
+                errors.append(
+                    f"{prefix} cannot use field key '{key}': use letters, digits and underscores, "
+                    "not starting with a digit"
+                )
+            elif key in ASK_PERSON_RESERVED_KEYS:
+                errors.append(f"{prefix} cannot use field key '{key}': the answer itself is saved under it")
+            elif key in keys:
+                errors.append(f"{prefix} has a duplicate field '{key}'")
+            keys.add(key)
+            field_type = field.get("type", "text")
+            if field_type not in ASK_FIELD_TYPES:
+                errors.append(f"{prefix} field '{label or key}' has an unknown type '{field_type}'")
+            elif field_type == "choice":
+                options = field.get("options")
+                if not isinstance(options, list) or not any(_handle(o) for o in options):
+                    errors.append(f"{prefix} field '{label or key}' is a choice and needs options")
+
+        wait = config.get("wait", DEFAULT_WAIT)
+        if wait not in WAIT_SECONDS:
+            errors.append(f"{prefix} has an unknown wait '{wait}'; use one of {', '.join(WAIT_SECONDS)}")
+        if "ask" in config and not isinstance(config["ask"], dict):
+            errors.append(f"{prefix} ask must be an object")
+        ask = config.get("ask") if isinstance(config.get("ask"), dict) else {}
+        mode = ask.get("mode", "starter")
+        if mode not in ASK_MODES:
+            errors.append(f"{prefix} has an unknown choice of who is asked: '{mode}'")
+        elif mode == "roles" and ask.get("role", "admin") not in ASK_ROLES:
+            errors.append(f"{prefix} asks an unknown role '{ask.get('role')}'; use admin or editor")
+        if "people" in ask and not (
+            isinstance(ask["people"], list) and all(isinstance(p, str) and p for p in ask["people"])
+        ):
+            errors.append(f"{prefix} people must be a list of user ids")
+
+        outgoing: Dict[str, List[Dict]] = {}
+        for edge in edges:
+            if edge.get("source") == node.get("id"):
+                outgoing.setdefault(_handle(edge.get("sourceHandle")), []).append(edge)
+        for handle, handle_edges in outgoing.items():
+            if not handle:
+                errors.append(f"{prefix} has a connection without an answer")
+                continue
+            if handle != NO_ANSWER_HANDLE and handle not in handles:
+                errors.append(f"{prefix} has a connection from unknown answer '{handle}'")
+            if len(handle_edges) > 1:
+                errors.append(f"{prefix} has more than one connection from '{handle}'")
+        for handle in handles:
+            if handle not in outgoing:
+                errors.append(f"{prefix} answer '{handle}' is not connected")
+        for handle, handle_edges in outgoing.items():
+            if not handle:
+                continue
+            for out_edge in handle_edges:
+                target = out_edge.get("target")
+                if target and not _can_reach_end(target, edges, node_map, end_ids):
+                    errors.append(f"Way out '{handle}' of '{title}' must eventually reach an end node")
+    return errors
+
+
+def _ask_people(node: Dict) -> List[str]:
+    """The people an Ask a Person node names, whatever its mode."""
+    ask = _node_settings(node).get("ask")
+    people = ask.get("people") if isinstance(ask, dict) else None
+    return [p for p in people or [] if isinstance(p, str) and p]
+
+
+def ask_person_scope_errors(
+    nodes: List[Dict],
+    owner_id: Optional[str],
+    conn=None,
+    *,
+    stored: Optional[List[Dict]] = None,
+    named_only: bool = False,
+) -> List[str]:
+    """Whom the graph's Ask a Person steps may ask, given the workflow's owner.
+
+    In Personal a step asks only whoever started the run (there is nobody else). In a team it may ask roles,
+    or named people, who must be in the team (its owner, or a member of any role); that is read from the
+    database, and newly named people are refused when it can't be read: a draft stores the names it checked,
+    and publishing does not check them again. An unknown owner skips the check. Someone the
+    same step named before who has since left does not block an unrelated save (the run then skips them),
+    the rule tool approvals follow (``unattended_approvals.scope_errors``).
+
+    Args:
+        nodes: Nodes in builder shape.
+        owner_id: The workflow's owner: a person (Personal) or a team's principal.
+        conn: An open connection to read the team with; one is opened when needed and not given.
+        stored: The graph's nodes as stored before this save, if any (builder or stored shape); the
+            people a step already names in Specific people mode are not checked again. Names it kept
+            under another mode were never checked, so they are.
+        named_only: True for a draft: check only that named people are in the team, not that a step
+            is finished (names somebody) or that Personal asks only the starter.
+
+    Returns:
+        list: One message per problem.
+    """
+    if not owner_id:
+        return []
+    team_id = team_of_principal(owner_id)
+    if named_only and team_id is None:
+        return []
+    known: Dict[str, set] = {}
+    for old in stored or []:
+        if isinstance(old, dict) and old.get("type") == NodeType.ASK_PERSON.value and old.get("id"):
+            old_ask = _node_settings(old).get("ask")
+            if isinstance(old_ask, dict) and old_ask.get("mode") == "people":
+                known[str(old["id"])] = set(_ask_people(old))
+    errors: List[str] = []
+    named: Dict[str, List[str]] = {}
+    for node in nodes:
+        if not isinstance(node, dict) or node.get("type") != NodeType.ASK_PERSON.value:
+            continue
+        title = node.get("title") or node.get("id") or "unknown"
+        ask = _node_settings(node).get("ask")
+        ask = ask if isinstance(ask, dict) else {}
+        mode = ask.get("mode", "starter")
+        if mode not in ("roles", "people"):
+            continue
+        if team_id is None:
+            errors.append(
+                f"Ask a Person step '{title}' can only ask whoever started the run in Personal. "
+                "Move the workflow to a team to ask other people."
+            )
+            continue
+        if mode == "people":
+            people = _ask_people(node)
+            if not people:
+                if not named_only:
+                    errors.append(f"Ask a Person step '{title}' asks specific people but names nobody")
+                continue
+            new = [p for p in people if p not in known.get(str(node.get("id")), set())]
+            if new:
+                named.setdefault(title, []).extend(new)
+    if not named:
+        return errors
+    from docsgpt.person_requests.asked import people_outside_team
+
+    strangers = people_outside_team(team_id, [p for people in named.values() for p in people], conn)
+    if strangers is None:
+        errors.extend(
+            f"Ask a Person step '{title}' names people who could not be checked against the team. Try again."
+            for title in named
+        )
+        return errors
+    for title, people in named.items():
+        outside = sorted({p for p in people if p in strangers})
+        if outside:
+            errors.append(f"Ask a Person step '{title}' names people who are not in the team: {', '.join(outside)}")
     return errors
 
 
@@ -1071,7 +1687,19 @@ class WorkflowList(Resource):
         retry_defaults = data.get("retry_defaults")
 
         graph = {"nodes": nodes_data, "edges": edges_data, "retry_defaults": retry_defaults}
-        validation_errors = workflow_graph_errors(graph, draft=False, user_id=user_id)
+        # Created in the current workspace: a team's needs its Editor role and
+        # is owned by the team's principal.
+        try:
+            with db_readonly() as conn:
+                workspace = current_workspace(conn)
+                require_workspace_role(workspace, "editor")
+                owner_id, created_by = workspace.owner_for_create(user_id)
+                model_refusal = custom_model_refusal(conn, owner_id, graph_model_ids(nodes_data))
+        except WorkspaceError as err:
+            return err.response()
+        if model_refusal is not None:
+            return _model_refusal_response(model_refusal)
+        validation_errors = workflow_graph_errors(graph, draft=False, user_id=owner_id, editor_id=user_id)
         if validation_errors:
             return error_response(
                 "Workflow validation failed", errors=validation_errors
@@ -1079,10 +1707,10 @@ class WorkflowList(Resource):
 
         try:
             with db_session() as conn:
-                save = plan_graph_save(conn, None, user_id, user_id, graph, set())
+                save = plan_graph_save(conn, None, owner_id, user_id, graph, set())
                 if isinstance(save, AccessDenied):
                     return _denied(save)
-                pg_workflow_id = write_graph_save(conn, save, user_id, name, description)
+                pg_workflow_id = write_graph_save(conn, save, owner_id, name, description, created_by=created_by)
         except Exception as err:
             return _workflow_error_response("Failed to create workflow", err)
 
@@ -1139,9 +1767,9 @@ class WorkflowDetail(Resource):
                         )
                         visible = named_ref_keys(states)
             ref_details = (
-                _node_ref_details(serialized_nodes, visible)
+                _node_ref_details(serialized_nodes, visible, user_id, workflow)
                 if visible is not None
-                else {"tools": [], "sources": []}
+                else {"tools": [], "sources": [], "prompts": [], "folders": []}
             )
         except Exception as err:
             return _workflow_error_response("Failed to fetch workflow", err)
@@ -1181,15 +1809,22 @@ class WorkflowDetail(Resource):
                 graph = {"nodes": nodes_data, "edges": edges_data}
                 if "retry_defaults" in data:
                     graph["retry_defaults"] = data.get("retry_defaults")
+                model_refusal = custom_model_refusal(conn, acting, graph_model_ids(nodes_data))
+                if model_refusal is not None:
+                    return _model_refusal_response(model_refusal)
                 validation_errors = workflow_graph_errors(
-                    graph, draft=False, user_id=acting, editor_id=user_id
+                    graph, draft=False, user_id=acting, editor_id=user_id,
+                    stored_nodes=stored_nodes(conn, workflow),
                 )
                 if validation_errors:
                     return error_response(
                         "Workflow validation failed", errors=validation_errors
                     )
+                from docsgpt.api.user.folder_knowledge import folder_confirmations
+
                 save = plan_graph_save(
                     conn, workflow, acting, user_id, graph, parse_confirmations(data.get("confirm_sponsor")),
+                    confirmed_folders=folder_confirmations(data.get("confirm_sponsor")),
                 )
                 if isinstance(save, AccessDenied):
                     return _denied(save)

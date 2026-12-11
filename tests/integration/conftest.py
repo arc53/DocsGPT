@@ -27,10 +27,25 @@ instead of red tests.
 
 from __future__ import annotations
 
+import os
+import sys
+
 import pytest
 from sqlalchemy import Engine, create_engine, text
 
-from docsgpt.core.settings import settings
+from tests.conftest import DEVELOPER_ENV_FILE
+
+# The root conftest points settings at an empty env file so the unit suite
+# never reads a developer's .env; these tests need it for POSTGRES_URI, so put
+# back whatever was configured before settings first load. In a run that also
+# collects unit tests, settings are usually loaded by then and stay isolated.
+if "docsgpt.core.settings" not in sys.modules:
+    if DEVELOPER_ENV_FILE is None:
+        os.environ.pop("DOCSGPT_ENV_FILE", None)
+    else:
+        os.environ["DOCSGPT_ENV_FILE"] = DEVELOPER_ENV_FILE
+
+from docsgpt.core.settings import settings  # noqa: E402
 
 
 @pytest.fixture(scope="session")

@@ -6,6 +6,7 @@ import {
   collideRadius,
   escapeDeselects,
   foldGraphTypes,
+  formatEdgeWeight,
   graphTypeKey,
   groupRelationships,
   maxDegree,
@@ -277,6 +278,38 @@ describe('groupRelationships', () => {
       ['a', ['manages']],
       ['d', []],
     ]);
+  });
+
+  it("keeps each neighbour's edges, strongest first, and its strongest weight", () => {
+    const edge = (edge_id: string, edge_weight: number | null) => ({
+      id: 'm',
+      name: 'Meridian',
+      degree: 3,
+      edge_type: 'customer_of',
+      edge_id,
+      edge_weight,
+    });
+    const [row] = groupRelationships([
+      edge('e1', 6),
+      edge('e2', null),
+      edge('e3', 9),
+    ]);
+    expect(row.edges.map((e) => e.edge_id)).toEqual(['e3', 'e1', 'e2']);
+    expect(row.strongest).toBe(9);
+
+    const [unweighted] = groupRelationships([edge('e4', null)]);
+    expect(unweighted.strongest).toBeNull();
+  });
+});
+
+describe('formatEdgeWeight', () => {
+  it('rounds a 0–10 weight and gives null for none', () => {
+    expect(formatEdgeWeight(8.6)).toBe('9');
+    expect(formatEdgeWeight(0)).toBe('0');
+    expect(formatEdgeWeight(14)).toBe('10');
+    expect(formatEdgeWeight(null)).toBeNull();
+    expect(formatEdgeWeight(undefined)).toBeNull();
+    expect(formatEdgeWeight(Number.NaN)).toBeNull();
   });
 });
 
