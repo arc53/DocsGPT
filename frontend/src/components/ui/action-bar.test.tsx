@@ -874,6 +874,36 @@ describe('ActionBar', () => {
     expect(button('Publish')!.textContent).toContain('Publish');
   });
 
+  it('re-fits when only the gap class changes', async () => {
+    // No CSS here: the row's own gap is 48px with gap-x-12, else none.
+    const computed = window.getComputedStyle;
+    const style = vi
+      .spyOn(window, 'getComputedStyle')
+      .mockImplementation((element, pseudo) => {
+        const gap =
+          element.getAttribute('data-slot') === 'action-bar' &&
+          element.classList.contains('gap-x-12')
+            ? '48px'
+            : '0px';
+        return new Proxy(computed(element, pseudo), {
+          get: (target, key) =>
+            key === 'columnGap' ? gap : Reflect.get(target, key),
+        });
+      });
+    try {
+      widths = builderWidths();
+      // Every part in full, no gaps: 363 + 436 + 123 + 126 + 111 + 89 + 36.
+      available = 1284;
+      await render(bar());
+      expect(live().getAttribute('data-step')).toBe('0');
+      // The same width and copies; 48px between the halves no longer fits.
+      await render(bar({ className: 'gap-x-12' }));
+      expect(live().getAttribute('data-step')).toBe('1');
+    } finally {
+      style.mockRestore();
+    }
+  });
+
   it("puts the items it moved first in the ⋯, before the row's own", async () => {
     widths = builderWidths();
     // No CSS, so no gaps: step 4 on one row, both items in the ⋯.

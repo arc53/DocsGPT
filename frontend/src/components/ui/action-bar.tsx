@@ -442,6 +442,8 @@ function ActionBar({
     if (!layer) return;
     const inputs = [
       available,
+      // The row's own gap comes from it, and is read only past this check.
+      className,
       menu.length > 0,
       others.map((item) =>
         isRender(item) ? item.priority : [item.priority, item.firstInto],
