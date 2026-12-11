@@ -295,10 +295,7 @@ describe('RemoteDeviceConfig', () => {
     expect(goBack).not.toHaveBeenCalled();
   });
 
-  const rename = async (value: string) => {
-    const input = Array.from(container.querySelectorAll('input')).find(
-      (el) => el.value === 'Laptop',
-    )!;
+  const typeInto = async (input: HTMLInputElement, value: string) => {
     const setValue = Object.getOwnPropertyDescriptor(
       HTMLInputElement.prototype,
       'value',
@@ -307,6 +304,13 @@ describe('RemoteDeviceConfig', () => {
       setValue.call(input, value);
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
+  };
+
+  const rename = async (value: string) => {
+    const input = Array.from(container.querySelectorAll('input')).find(
+      (el) => el.value === 'Laptop',
+    )!;
+    await typeInto(input, value);
     return input;
   };
 
@@ -375,6 +379,28 @@ describe('RemoteDeviceConfig', () => {
     const after = new Event('beforeunload', { cancelable: true });
     window.dispatchEvent(after);
     expect(after.defaultPrevented).toBe(true);
+  });
+
+  // A blank name can't be saved, but the edits made with it are still unsaved.
+  it('asks before leaving an edit whose name was cleared', async () => {
+    await render(device({}));
+    const description = container.querySelector<HTMLInputElement>(
+      'input[placeholder="settings.devices.descriptionPlaceholder"]',
+    )!;
+    await typeInto(description, 'On my desk');
+    await rename('');
+    const save = Array.from(container.querySelectorAll('button')).find(
+      (el) => el.textContent === 'settings.tools.save',
+    )!;
+    expect(save.disabled).toBe(true);
+
+    const reload = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(reload);
+    expect(reload.defaultPrevented).toBe(true);
+    await clickCrumb();
+    expect(goBack).not.toHaveBeenCalled();
+    expect(leaveDialog()).toBeDefined();
+    expect(description.value).toBe('On my desk');
   });
 
   it('a failed save keeps the device and the edit, and shows an error', async () => {

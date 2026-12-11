@@ -110,10 +110,11 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
 
   const hasUnsavedChanges =
     !!device &&
-    !!name.trim() &&
     ((device.name || '') !== name ||
       (device.description || '') !== description ||
       device.approval_mode !== approvalMode);
+  // A blank name can't be saved; leaving still asks about the edit.
+  const canSave = hasUnsavedChanges && !!name.trim();
 
   // The crumb goes back through a callback, not a route, so it asks here;
   // the guard covers a reload or a closed tab.
@@ -127,7 +128,7 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
   };
 
   const handleSaveChanges = async () => {
-    if (!deviceId || !device || !hasUnsavedChanges) return;
+    if (!deviceId || !device || !canSave) return;
     const payload: Partial<
       Pick<Device, 'name' | 'description' | 'approval_mode'>
     > = {};
@@ -205,7 +206,7 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
             size="field"
             shape="pill"
             onClick={handleSaveChanges}
-            disabled={!hasUnsavedChanges || loading}
+            disabled={!canSave || loading}
             loading={saving}
           >
             {t('settings.tools.save')}
