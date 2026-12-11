@@ -36,6 +36,14 @@ describe('SourceMarkdown', () => {
     expect(html.match(/<mark/g)).toHaveLength(1);
   });
 
+  it('marks a Greek word ending in sigma in any case', () => {
+    // A whole word lowercases its last Σ to the final ς, one letter to σ.
+    const html = render('ΟΔΟΣ Αθηνάς and οδος', 'ΟΔΟΣ');
+    expect(html.match(/<mark/g)).toHaveLength(2);
+    expect(html).toContain('>ΟΔΟΣ</mark>');
+    expect(html).toContain('>οδος</mark>');
+  });
+
   it('renders no marks without a highlight or for a blank one', () => {
     expect(render('plain text')).not.toContain('<mark');
     expect(render('plain text', '  ')).not.toContain('<mark');

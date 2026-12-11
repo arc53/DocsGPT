@@ -125,14 +125,22 @@ class TestGitHubLoaderLoadData:
 
         assert len(docs) == 2
         assert docs[0].text == "content for README.md"
+        # Keyed by repository and path; titled by the file name when its identity is stamped.
         assert docs[0].extra_info == {
-            "title": "README.md",
+            "file_path": "README.md",
             "source": "https://github.com/owner/repo/blob/main/README.md",
+            "doc_key": "owner/repo:README.md",
+            "url": "https://github.com/owner/repo/blob/main/README.md",
+            # No tarball, so no commit: the link stays on the branch.
+            "origin": {"branch": "main"},
         }
         assert docs[1].text == "content for src/main.py"
         assert docs[1].extra_info == {
-            "title": "src/main.py",
+            "file_path": "src/main.py",
             "source": "https://github.com/owner/repo/blob/main/src/main.py",
+            "doc_key": "owner/repo:src/main.py",
+            "url": "https://github.com/owner/repo/blob/main/src/main.py",
+            "origin": {"branch": "main"},
         }
 
 
@@ -291,6 +299,86 @@ class TestGitHubLoaderLoadDataSkipsNone:
         docs = loader.load_data("https://github.com/o/r")
         assert len(docs) == 1
         assert docs[0].doc_id == "a.py"
+
+
+class TestGitHubLoaderFetchFailures:
+    def test_a_file_whose_fetch_fails_is_reported_and_a_gone_one_is_not(self, monkeypatch):
+        import requests
+
+        loader = GitHubLoader()
+        monkeypatch.setattr(loader, "_read_archive", lambda repo, branch: None)
+        monkeypatch.setattr(loader, "get_default_branch", lambda repo: "main")
+        monkeypatch.setattr(
+            loader, "fetch_repo_tree", lambda repo, branch: ([("a.py", 5), ("down.py", 5), ("gone.py", 5)], False),
+        )
+
+        def fetch(repo, path):
+            if path == "down.py":
+                raise requests.ConnectionError("connection reset")
+            if path == "gone.py":
+                response = requests.Response()
+                response.status_code = 404
+                raise requests.HTTPError("404 Not Found", response=response)
+            return "code"
+
+        monkeypatch.setattr(loader, "fetch_file_content", fetch)
+
+        docs = loader.load_data("https://github.com/o/r")
+
+        assert [d.doc_id for d in docs] == ["a.py"]
+        assert loader.fetch_failed == {"down.py": "connection reset"}
+
+
+class TestGitHubLoaderListingComplete:
+    """``listing_complete`` lets a sync read an empty load as a repository emptied of its files."""
+
+    def test_a_repository_listed_whole_is_complete_even_when_empty(self, monkeypatch):
+        loader = GitHubLoader()
+        assert loader.listing_complete is False
+        monkeypatch.setattr(loader, "get_default_branch", lambda repo: "main")
+        monkeypatch.setattr(loader, "fetch_repo_tree", lambda repo, branch: ([("logo.png", 5)], False))
+
+        assert loader.load_data("owner/repo") == []
+        assert loader.listing_complete is True
+
+    def test_a_load_stopped_by_a_rate_limit_is_not_complete(self, monkeypatch):
+        from docsgpt.parser.remote.github_loader import GitHubRateLimited
+
+        loader = GitHubLoader()
+        monkeypatch.setattr(loader, "get_default_branch", lambda repo: "main")
+        monkeypatch.setattr(loader, "fetch_repo_tree", lambda repo, branch: ([("a.py", 5)], False))
+        monkeypatch.setattr(loader, "fetch_file_content", lambda repo, path: "code")
+        loader.load_data("owner/repo")
+        assert loader.listing_complete is True
+
+        def limited(repo, path):
+            raise GitHubRateLimited(datetime.datetime(2099, 1, 1, tzinfo=datetime.timezone.utc))
+
+        monkeypatch.setattr(loader, "fetch_file_content", limited)
+        with pytest.raises(GitHubRateLimited):
+            loader.load_data("owner/repo")
+        assert loader.listing_complete is False
+
+    def test_a_walk_that_fails_part_way_is_not_complete(self, monkeypatch):
+        loader = GitHubLoader()
+        loader.listing_complete = True
+        monkeypatch.setattr(loader, "get_default_branch", lambda repo: "main")
+        monkeypatch.setattr(loader, "fetch_repo_tree", lambda repo, branch: ([], True))
+
+        def walk(repo, path=""):
+            raise requests.ConnectionError("connection reset")
+
+        monkeypatch.setattr(loader, "fetch_repo_entries", walk)
+        with pytest.raises(requests.ConnectionError):
+            loader.load_data("owner/repo")
+        assert loader.listing_complete is False
+
+    @patch("docsgpt.parser.remote.github_loader.requests.get")
+    def test_a_tree_answer_without_a_tree_is_not_read_as_an_empty_repository(self, mock_get):
+        mock_get.return_value = make_response({"sha": "abc"})
+
+        with pytest.raises(Exception, match="no tree"):
+            GitHubLoader().fetch_repo_tree("owner/repo", "main")
 
 
 class TestGitHubLoaderRobustness:
@@ -804,3 +892,70 @@ class TestGitHubLoaderFileCap:
         with pytest.raises(IngestTooLarge):
             loader.load_data("https://github.com/owner/repo")
         fetch.assert_not_called()
+
+
+@pytest.mark.unit
+class TestGitHubLoaderFacts:
+    def test_the_per_file_path_keeps_each_files_blob_id_from_the_tree_and_contents(self, monkeypatch):
+        """M04: the tree and contents responses name each blob; no request is made for it."""
+        loader = GitHubLoader()
+        monkeypatch.setattr(loader, "get_default_branch", lambda repo: "main")
+        tree = MagicMock(status_code=200)
+        tree.json.return_value = {"tree": [
+            {"type": "blob", "path": "a.md", "size": 3, "sha": "a" * 40},
+            {"type": "blob", "path": "b.md", "size": 3, "sha": "b" * 40},
+        ]}
+        contents = {
+            "a.md": {"encoding": "base64", "content": "YWFh", "sha": "a" * 40},
+            "b.md": {"encoding": "base64", "content": "YmJi", "sha": "c" * 40},
+        }
+
+        def request(url, max_retries=3):
+            if "/git/trees/" in url:
+                return tree
+            response = MagicMock(status_code=200)
+            response.json.return_value = contents[url.rsplit("/", 1)[-1]]
+            return response
+
+        monkeypatch.setattr(loader, "_make_request", request)
+        monkeypatch.setattr(loader, "_read_archive", lambda repo, branch: None)
+
+        docs = loader.load_data("owner/repo")
+
+        # The contents response read last wins: it names the bytes that were indexed.
+        assert [d.extra_info.get("version") for d in docs] == ["a" * 40, "c" * 40]
+
+    def test_a_default_branch_changed_after_the_fingerprint_still_reads_the_pinned_branch_and_commit(
+        self, monkeypatch,
+    ):
+        """The fingerprint names ``branch@commit``: the load reads that pair, not the new branch's head."""
+        sha = "d" * 40
+        loader = GitHubLoader()
+        repository = {"default_branch": "master"}
+        tree = MagicMock(status_code=200)
+        tree.json.return_value = {"tree": [{"type": "blob", "path": "a.md", "size": 3, "sha": "a" * 40}]}
+        asked = []
+
+        def request(url, max_retries=3):
+            asked.append(url)
+            response = MagicMock(status_code=200)
+            if url.endswith("/repos/owner/repo"):
+                response.json.return_value = dict(repository)
+            elif "/branches/" in url:
+                response.json.return_value = {"commit": {"sha": sha}}
+            elif "/git/trees/" in url:
+                return tree
+            else:
+                response.json.return_value = {"encoding": "base64", "content": "YWFh", "sha": "a" * 40}
+            return response
+
+        monkeypatch.setattr(loader, "_make_request", request)
+        assert loader.sync_fingerprint("owner/repo") == f"owner/repo@master:{sha}"
+        repository["default_branch"] = "main"
+
+        (doc,) = loader.load_data("owner/repo")
+
+        assert any(f"/git/trees/{sha}" in url for url in asked)
+        assert all(url.endswith(f"?ref={sha}") for url in asked if "/contents/" in url)
+        assert doc.extra_info["origin"]["branch"] == "master"
+        assert doc.extra_info["source"] == f"https://github.com/owner/repo/blob/{sha}/a.md"

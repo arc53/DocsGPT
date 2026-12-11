@@ -1,14 +1,17 @@
 """Tests for the shared web-ingest path helpers in docsgpt/parser/remote/base.py."""
 
 import pytest
+import requests
 
 from docsgpt.parser.remote.base import (
     MAX_QUERY_SEGMENT_LENGTH,
     dedupe_virtual_paths,
     normalize_page_url,
+    unreachable_for_now,
     url_to_virtual_path,
 )
 from docsgpt.parser.schema.base import Document
+from docsgpt.security.safe_url import UnresolvableHostError, UnsafeUserUrlError
 
 
 @pytest.mark.unit
@@ -138,6 +141,12 @@ class TestDedupeVirtualPaths:
 
         assert _paths(dedupe_virtual_paths(docs)) == ["g/a-2.md", "g/a.md", "g/a-3.md"]
 
+    def test_a_reserved_path_is_never_taken(self):
+        # ``/a`` was kept unchanged at ``a.md``: ``/a.html`` goes back to ``a-2.md``, or past it when that is held too.
+        assert _paths(dedupe_virtual_paths([_doc("https://x.io/a.html")], {"a.md"})) == ["a-2.md"]
+        assert _paths(dedupe_virtual_paths([_doc("https://x.io/a.html")], {"a.md", "a-2.md"})) == ["a-3.md"]
+        assert _paths(dedupe_virtual_paths([_doc("https://x.io/b")], {"a.md"})) == ["b.md"]
+
     def test_the_same_page_reached_twice_keeps_one_path(self):
         # A crawler that followed ``#section`` fetched the same page again.
         docs = [_doc("https://x.io/a"), _doc("https://x.io/a#section")]
@@ -175,3 +184,25 @@ class TestDedupeReorderedQuery:
         docs = [_doc("https://x.com/p?a=1&b=2"), _doc("https://x.com/p?b=2&a=1")]
 
         assert _paths(dedupe_virtual_paths(docs)) == ["p__a=1&b=2.md", "p__a=1&b=2.md"]
+
+
+def _http_error(status: int) -> requests.HTTPError:
+    response = requests.Response()
+    response.status_code = status
+    return requests.HTTPError(f"{status} error", response=response)
+
+
+@pytest.mark.unit
+class TestUnreachableForNow:
+    @pytest.mark.parametrize("error", [
+        _http_error(503), _http_error(429), requests.Timeout("read timed out"), requests.ConnectionError("reset"),
+        UnresolvableHostError("could not resolve hostname 'x.io'"),
+    ])
+    def test_a_failure_that_may_pass(self, error):
+        assert unreachable_for_now(error) is True
+
+    @pytest.mark.parametrize("error", [
+        _http_error(401), _http_error(403), _http_error(404), UnsafeUserUrlError("blocked address 10.0.0.5"),
+    ])
+    def test_an_answer_that_says_what_is_there(self, error):
+        assert unreachable_for_now(error) is False

@@ -252,3 +252,32 @@ def test_real_cjk_drop_survives_the_cross_check():
     fixture = FIXTURES / "nda_en_zh_cid_font.pdf"
     problems = verify_pdf_file(fixture, "English only, the Chinese column is gone.")
     assert any(p.startswith("PDF declares CJK fonts") for p in problems)
+
+
+class TestWarningCodes:
+    """Each problem ``verify_extraction`` reports reads back as a stable code, for the UI to word."""
+
+    def test_every_problem_reads_back_as_its_code(self):
+        from docsgpt.parser.file.pdf_trust import (
+            CJK_TEXT_MISSING,
+            FONTS_WITHOUT_TOUNICODE,
+            warning_code,
+        )
+
+        problems = verify_extraction(TYPE0_BARE + GB1_ORDERING, "english")
+        assert [warning_code(problem) for problem in problems] == [
+            (FONTS_WITHOUT_TOUNICODE, 1),
+            (CJK_TEXT_MISSING, 0),
+        ]
+
+    def test_no_fonts_reads_back_without_a_count(self):
+        from docsgpt.parser.file.pdf_trust import NO_FONTS, warning_code
+
+        (problem,) = verify_extraction(b"%PDF-1.4 no resources here", "text")
+        assert warning_code(problem) == (NO_FONTS, None)
+
+    def test_text_it_did_not_write_has_no_code(self):
+        from docsgpt.parser.file.pdf_trust import warning_code
+
+        assert warning_code("Something else went wrong") is None
+        assert warning_code(None) is None

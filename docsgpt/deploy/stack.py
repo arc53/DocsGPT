@@ -132,7 +132,8 @@ def plan(
     once, and the database password and the credential encryption key are only set
     for a database that does not exist yet: Postgres reads the password when the
     volume is created, and credentials an existing database already holds are
-    sealed with the key it ran with.
+    sealed with the key it ran with. A new database also gets ``VECTOR_STORE=pgvector``;
+    an existing one keeps the store its sources are in.
 
     ``decider`` turns the decider sidecar on (its Compose profile, and ``DECISION_BASE_URL``
     pointing at it) or off, leaving a ``DECISION_BASE_URL`` that names another server alone;
@@ -193,6 +194,10 @@ def plan(
         for key in ("POSTGRES_PASSWORD", "ENCRYPTION_SECRET_KEY"):
             if not existing.get(key):
                 wanted[key] = secret()
+        # The stack's Postgres image carries pgvector. Only a new database gets it: one that ran
+        # without VECTOR_STORE has its sources in FAISS, the code default.
+        if not existing.get("VECTOR_STORE"):
+            wanted["VECTOR_STORE"] = "pgvector"
     if "VITE_API_STREAMING" not in existing:
         wanted["VITE_API_STREAMING"] = "true"
     if port is not None:

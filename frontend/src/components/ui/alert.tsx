@@ -1,10 +1,11 @@
 import * as React from 'react';
 import { cva, type VariantProps } from 'class-variance-authority';
-import { CircleAlert, CircleCheck, Info, TriangleAlert, X } from 'lucide-react';
+import { X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { Button } from '@/components/ui/button';
 import { IconButton } from '@/components/ui/icon-button';
+import { TONE_ICONS } from '@/components/ui/status-level';
 import { cn } from '@/lib/utils';
 
 const alertVariants = cva(
@@ -27,13 +28,11 @@ const alertVariants = cva(
 type AlertIcon = React.ComponentType<React.SVGProps<SVGSVGElement>>;
 type AlertVariant = NonNullable<VariantProps<typeof alertVariants>['variant']>;
 
-/** The icon each variant draws unless `icon` overrides it. */
-const alertIcons: Record<AlertVariant, AlertIcon> = {
-  destructive: CircleAlert,
-  warning: TriangleAlert,
-  success: CircleCheck,
-  info: Info,
-};
+/**
+ * The icon each variant draws unless `icon` overrides it: the status tones'
+ * glyphs, shared with StatusMark and StatusTag (DESIGN.md › Status marks).
+ */
+const alertIcons: Record<AlertVariant, AlertIcon> = TONE_ICONS;
 
 type AlertProps = React.ComponentProps<'div'> & {
   /** The status: there is no quiet default, so every notice picks one. */

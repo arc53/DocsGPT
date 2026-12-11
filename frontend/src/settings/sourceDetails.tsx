@@ -25,6 +25,13 @@ export const formatTokens = (tokens: number): string => {
   return tokens.toString();
 };
 
+/**
+ * When a source's index was last built: its last ingest, sync or reingest
+ * (`last_synced_at`; `date` from an older backend). Not a document's date.
+ */
+export const lastSyncedAt = (doc: Doc): string | undefined =>
+  doc.last_synced_at || doc.date || undefined;
+
 /** Where a website source reads from: its one host, or "N sites". */
 export const websiteHostsLabel = (
   t: TFunction,
@@ -79,6 +86,7 @@ export const sourceDetailLine = (
   doc: Doc,
   connection?: Pick<Connection, 'name'>,
 ): string => {
+  const synced = lastSyncedAt(doc);
   const schedule = scheduleLabel(t, doc);
   const parts: (string | null | undefined)[] = doc.website
     ? [
@@ -89,8 +97,8 @@ export const sourceDetailLine = (
     : connection
       ? [connectionLabel(t, connection, doc.files), schedule]
       : [
-          schedule ?? (doc.date ? formatDate(doc.date) : null),
-          doc.tokens
+          schedule ?? (synced ? formatDate(synced) : null),
+          doc.tokens != null
             ? t('settings.sources.tokenCount', {
                 tokens: formatTokens(+doc.tokens),
               })
@@ -118,11 +126,12 @@ export const sourceCardLine = (
   doc: Doc,
   connection?: Pick<Connection, 'name'>,
 ): string => {
+  const synced = lastSyncedAt(doc);
   const frequency = scheduleLabel(t, doc);
   const schedule = frequency
     ? t('settings.sources.website.synced', {
         frequency,
-        when: formatRelative(doc.date) ?? EMPTY_VALUE,
+        when: formatRelative(synced) ?? EMPTY_VALUE,
       })
     : null;
   const parts: (string | null | undefined)[] = doc.website
@@ -133,7 +142,7 @@ export const sourceCardLine = (
       ]
     : connection
       ? [connectionLabel(t, connection, doc.files), schedule]
-      : [schedule ?? (doc.date ? formatDate(doc.date) : null)];
+      : [schedule ?? (synced ? formatDate(synced) : null)];
   return parts.filter(Boolean).join(' · ');
 };
 

@@ -2,7 +2,7 @@
 title: docsgpt CLI Reference
 sidebarTitle: ⌨️ docsgpt CLI Reference
 description: Every docsgpt subcommand and its main options, for the installer, pip installs, the Docker image and a source checkout.
-lastUpdated: 2026-11-02
+lastUpdated: 2026-12-08
 ---
 
 # docsgpt CLI Reference
@@ -47,7 +47,7 @@ directory; without it they use `DOCSGPT_HOME`, else `~/.docsgpt/server`
 | `docsgpt backup [--out DIR] [--with-settings]` | Write an archive of the database and the data volumes (Docker installs). See [Backups](/Deploying/Docker-Deploying#backups). |
 | `docsgpt restore ARCHIVE [-y] [--force]` | Put a backup back over this install (Docker installs). |
 | `docsgpt uninstall [-y] [--purge]` | Remove the containers or services; `--purge` also deletes the settings and all data. |
-| `docsgpt doctor [--postgres-uri URI] [--redis-url URL]` | Check what this machine needs: the settings file, Postgres, Redis, the model provider, the default model and the decision model. While `DECISION_ANALYTICS_ENABLED` is on, it also warns when messages pile up on the `analytics` queue with no worker taking them; see [The analytics queue](/Deploying/Background-Jobs#the-analytics-queue). It reads the `.env` DocsGPT would load, or the stack's with `--dir`. |
+| `docsgpt doctor [--postgres-uri URI] [--redis-url URL]` | Check what this machine needs: the settings file, Postgres, Redis, the model provider, the default model, the decision model, and the vector store with its tier (warning when a setting such as `GRAPHRAG_ENABLED` asks for something the store can't do; see [Vector Stores](/Deploying/Vector-Stores)). While `DECISION_ANALYTICS_ENABLED` is on, it also warns when messages pile up on the `analytics` queue with no worker taking them; see [The analytics queue](/Deploying/Background-Jobs#the-analytics-queue). It reads the `.env` DocsGPT would load, or the stack's with `--dir`. |
 
 ### `docsgpt up` options
 
@@ -83,7 +83,7 @@ and print the data home and env file they use.
 
 ## Database and maintenance commands
 
-`migrate`, `grant-admin`, `connectors reencrypt`, `reembed` and `ingest orphans` act on the database in `POSTGRES_URI`. On a Docker install, including the installer's default,
+`migrate`, `grant-admin`, `connectors reencrypt`, `reembed`, `ingest orphans` and `stamp-documents` act on the database in `POSTGRES_URI`. On a Docker install, including the installer's default,
 the host has neither that setting nor a route to the stack's Postgres, so run them inside the backend
 container from the stack directory, for example
 `docker compose exec backend python -m docsgpt grant-admin <user_id>`.
@@ -94,6 +94,8 @@ container from the stack directory, for example
 | `docsgpt grant-admin USER_ID [--revoke\|--force]`, `docsgpt grant-admin --list` | Grant, revoke or list the admin role. Takes effect under `AUTH_TYPE=oidc`; `USER_ID` is the OIDC `sub`. See [Access Control](/Deploying/Access-Control#bootstrapping-the-first-admin). |
 | `docsgpt connectors reencrypt` | Rewrite stored connections, tool secrets and custom-model keys with the current `ENCRYPTION_SECRET_KEY` after a key rotation. |
 | `docsgpt ingest orphans` | List vectors that no source owns and whether the hourly `cleanup-orphaned-ingests` task deletes them. On pgvector it counts each source's chunks, which reads the whole vectors table; on other stores it lists the ingests that ended without a source, without counts. Read-only. See [Vectors of failed ingests](/Deploying/Background-Jobs#vectors-of-failed-ingests). |
+| `docsgpt stamp-documents [--source ID] [--limit N] [--dry-run]` | Give the chunks of sources indexed before document identity their document id, and each document its catalog row, now instead of a few sources at a time through the `stamp-documents` task. Nothing is fetched or embedded: the ids come from what each source already stores. On Milvus, Elasticsearch or MongoDB, where rewriting chunk metadata embeds again, it only rebuilds from the chunks the rows of a source marked for a catalog repair; their sources gain ids as a sync or re-ingest indexes their files again (a re-ingest that finds nothing changed leaves them as they are). `--source` runs on one source even if it was stamped before, or the task left it after three visits that never finished; `--dry-run` prints what would be written. See [Periodic tasks](/Deploying/Background-Jobs#periodic-tasks). |
+| `docsgpt lexical-index [--source ID] [--limit N]` | Write the `hybrid` retriever's [keyword index](/Sources/Per-source-configuration#how-hybrid-ranks) for chunks written before it, now instead of a few sources at a time through the `index-lexical` task. Without `--source` it indexes every source with chunks missing from the index, fewest missing first, at most `--limit` sources; with it, that whole source. Until a source's index holds every chunk, `hybrid` searches it with the plain keyword search. Only pgvector keeps this index; on another store the command does nothing. Acts on the vectors database (`PGVECTOR_CONNECTION_STRING`, else `POSTGRES_URI`). See [Periodic tasks](/Deploying/Background-Jobs#periodic-tasks). |
 | `docsgpt reembed [--dry-run] [--sources IDS] [--batch-size N]` | Re-embed every index after changing `EMBEDDINGS_NAME`. See [Upgrading](/upgrading). |
 | `docsgpt prefetch-models [MODEL ...]` | Download the embedding models and their tokenizers ahead of time. See [Air-Gapped Deployment](/Deploying/Air-Gapped). |
 | `docsgpt decisions prefetch [--runtime onnx\|torch]` | Download the decision model's pinned files into `DECISION_CACHE_DIR` ahead of time (`torch`: the weights `decide-server --device mps\|cuda` reads). Every decision feature ships off, and nothing downloads until one is turned on. See [Air-Gapped Deployment](/Deploying/Air-Gapped). |

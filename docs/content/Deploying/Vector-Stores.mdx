@@ -1,0 +1,71 @@
+---
+title: Vector Stores
+sidebarTitle: 🧮 Vector Stores
+description: The six vector stores DocsGPT can keep its chunks in, what each one promises (full, standard and basic tiers), and which features need which store.
+lastUpdated: 2026-12-08
+---
+
+# Vector Stores
+
+DocsGPT keeps every source's chunks and their embeddings in one vector store, picked with `VECTOR_STORE`. The six stores don't do the same things, and they won't: each sits in a tier that says what it promises.
+
+| Tier | Stores | Install | What it promises |
+| --- | --- | --- | --- |
+| **Full** | pgvector | Core install | Every feature. |
+| **Standard** | FAISS, Qdrant | Core install | Every feature except hybrid (keyword) retrieval and GraphRAG. |
+| **Basic** | Milvus, Elasticsearch, MongoDB Atlas | Extras | Ingest, vector search, deleting a source, and listing, adding and deleting single chunks. The rest works more slowly or is off, as the table below says. |
+
+pgvector is the reference: when two stores behave differently, pgvector's behaviour is the intended one. The default is still FAISS, so an existing install doesn't change store on upgrade; pick pgvector for a new install if you can. It runs in the PostgreSQL that DocsGPT already needs for user data (see [PostgreSQL for User Data](/Deploying/Postgres-Migration)).
+
+```dotenv title=".env"
+VECTOR_STORE=pgvector
+```
+
+Changing `VECTOR_STORE` later doesn't move the existing chunks, and a reingest alone won't fill the new store: it re-embeds only the files that changed since the last ingest, so a source whose files haven't changed reports no changes and stays empty on the new store. A sync of a website, GitHub or connector source does the same. To rebuild a source on the new store, do one of these:
+
+- Change one of its [chunking settings](/Sources/Per-source-configuration#chunking-configuration) in the source's **Settings**, save, and accept the reingest the dialog offers. The first reingest after a chunking change rebuilds every file of an uploaded source, and for a website, GitHub or connector source it runs a sync that rebuilds the source in full. Change the setting back afterwards if you like; the next reingest then rebuilds the source once more.
+- Delete the source and add it again. It gets a new ID, so attach it to its agents again.
+
+A wiki isn't reingested: each of its pages is embedded on the new store the next time its text changes; a save that changes nothing doesn't embed it.
+
+## Capabilities
+
+✓ works · **slower** works, at the cost stated · – not offered
+
+| Capability | What needs it | pgvector | Qdrant | FAISS | Milvus | Elasticsearch | MongoDB Atlas |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| List, add and delete single chunks | Wiki pages, **Refresh page**, file-by-file sync, the chunk editor, reopening a citation | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Edit a chunk and keep its id | The chunk editor, graph links | ✓ | ✓ | ✓ | slower: the chunk gets a new id | slower: the chunk gets a new id | slower: the chunk gets a new id |
+| Change chunk metadata without embedding again | Metadata-only sync | ✓ | ✓ | ✓ | – (the chunks take it when they are next embedded) | – (the chunks take it when they are next embedded) | – (the chunks take it when they are next embedded) |
+| Rebuild beside the live index, then swap | A sync or re-ingest that never shows a half-built source | ✓ | ✓ (for a moment a search finds both sets) | ✓ (a new index file) | – (rebuilds in place) | – (rebuilds in place) | – (rebuilds in place) |
+| Cosine scores and the similarity threshold | **Similarity threshold**, **Test retrieval** scores | ✓ | ✓ with `QDRANT_DISTANCE_FUNC=Cosine` (the default); other distances report Qdrant's own score | per index: cosine when its vectors are unit length, else L2 distance | ✓ | – (the store's own score) | – (the store's own score) |
+| Keyword search | The `hybrid` retriever | ✓ | – | – | – | – | – |
+| Word-rarity keyword index | The `hybrid` retriever's [ranking](/Sources/Per-source-configuration#how-hybrid-ranks) and [excerpt windows](/Sources/Per-source-configuration#excerpt-windows) | ✓ | – | – | – | – | – |
+| Find a cited chunk without scanning the source | Opening a citation | ✓ | ✓ (chunks stored before 1.3.0: slower, scans) | ✓ (in memory) | slower: scans | slower: scans | slower: scans |
+| Search only some documents | The search tool's document, name, path and date filters, **Test retrieval** filters, the [automatic name lookup](/Sources/Per-source-configuration#the-automatic-name-lookup), which does not run where this row says slower | ✓ | ✓ | ✓ (exact, in memory) | slower: a wider search, filtered after | slower: a wider search, filtered after | slower: a wider search, filtered after |
+| GraphRAG | [Graph sources](/Sources/GraphRAG) and the graph tool | ✓ | – | – | – | – | – |
+| Operations tooling | The [re-embed script](/Models/embeddings#a-matching-dimension-is-not-a-matching-model), the orphan sweep, the embedding-width check at startup | ✓ | ✓ (the re-embed script keeps the collection's width) | ✓ (re-embed script; each index's width is checked when it opens) | – | – | – |
+
+Rebuilding in place means a sync that rebuilds the whole index clears the source's chunks first, so searches return part of the source until it finishes.
+
+On pgvector the word-rarity index is a table beside the vectors, `documents_lexical`: one row per chunk with the words of its text and its document's names, at most 4,000 distinct words of the first 200,000 characters, written in the same transaction as the chunk and deleted with it. It is created empty at startup, like the vectors table; chunks written before it exist are indexed by the `index-lexical` background task, a few sources every 15 minutes, or by `docsgpt lexical-index`. Measured on a test cluster, writing it adds about 0.13 s per 1,000 chunks to an ingest. Plan for roughly half the size of the chunk text again, plus its GIN index. A failure to write a row never fails the chunk it belongs to: the source counts as not indexed and is searched without the index until the task writes it.
+
+The excerpt windows and `read_document` read a document's chunks through an index on the vectors table, `documents_source_doc_key_idx` (the source and a hash of the document's key). A new install creates it at startup with the empty table. On an existing table a plain build would hold chunk writes until it finished, so the `index-lexical` task, or `docsgpt lexical-index`, builds it with `CREATE INDEX CONCURRENTLY` the first time it runs, and builds it again if a build failed; chunk writes go on during the build. Measured on a test cluster with 280,000 chunks, the build took 4 s and reading four documents of a 103,000-chunk source went from 1.5 s to 10 ms. Until the index exists those reads use the `source_id` index and return the same chunks, more slowly.
+
+Without a metadata rewrite, a sync leaves the chunks of a file whose metadata alone changed (a title, a link, a date, a size) as they are, since rewriting them would embed each one again. The source's document list takes the change at once; the chunks, and so search results and citations, take it when the file's text next changes or the source is rebuilt in full (change a chunking setting, as above).
+
+Qdrant needs a Qdrant server 1.12 or later: `docsgpt ingest orphans` and the re-embed script without `--sources` count the chunks of every source with an API older servers don't have, and stop with an error that says so.
+
+On Qdrant, a rebuild embeds beside the live points and then moves them in, so searches read the old chunks until it finishes; for the moment between moving the new points in and deleting the old ones, a search can find both. If deleting the old points keeps failing, the sync fails and both sets stay searchable until the source's next sync, which rebuilds it in full and replaces them. The re-embed script rewrites vectors in place, so it needs a model of the collection's width: for a model of another width, point `QDRANT_COLLECTION_NAME` at a new collection and fill it as for a new store (above). The new collection starts empty like one: a website, GitHub or connector source rebuilds in full on its next sync, since the embedding model changed, but a reingest of an unchanged uploaded source finds nothing to do.
+
+FAISS reports cosine similarity for an index whose vectors are all unit length, which the bundled local models and OpenAI's produce; it records that when the index is saved and checks an index saved before 1.3.0 once when it opens. An index of other vectors reports L2 distance (lower is better) and ignores the threshold.
+
+## What the app does with this
+
+The app asks the store what it can do, never its name:
+
+- `/api/config` returns `vector_store` with the store's `name`, `tier` and `capabilities`. The source settings hide what the store can't honour: the **Similarity threshold** shows only with cosine scores, or once one is set, with a note that it may do nothing here, so you can clear it; the **Retriever** picker is left out where the store runs only `classic`, unless the source already uses another retriever. Nothing says why a control is missing: the store is the operator's choice. `hybrid_available` and `graphrag_available` are still returned, for frontends built before `vector_store`.
+- Saving a `score_threshold` on a store without cosine scores returns a `warnings` entry, and the threshold is ignored. On FAISS the threshold depends on the index, so the source settings show it only once one is set; a saved one applies wherever the index reports cosine, and **Test retrieval** labels each score.
+- `docsgpt doctor` prints the store and its tier, and warns when a setting asks for something the store can't do, such as `GRAPHRAG_ENABLED` on FAISS or Qdrant.
+
+The capability names are `stable_chunk_ids`, `metadata_rewrite`, `staged_rebuild`, `score_threshold`, `keyword_search`, `lexical_index`, `keyed_lookup`, `filtered_search`, `graphrag` and `ops_tooling`, in the order of the rows above after the first. Each store declares them in [`docsgpt/vectorstore/`](https://github.com/arc53/DocsGPT/tree/main/docsgpt/vectorstore).

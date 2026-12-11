@@ -14,6 +14,9 @@ vi.mock('react-i18next', () => ({
       if (key === 'settings.sources.graphrag.view.relationshipCount' && opts) {
         return `${opts.formatted} ${opts.count === 1 ? 'relationship' : 'relationships'}`;
       }
+      if (key === 'settings.sources.graphrag.view.notExtracted' && opts) {
+        return `${opts.formatted} not extracted`;
+      }
       if (opts && 'pct' in opts) return `${key}:${opts.pct}`;
       return opts && 'count' in opts ? `${key}:${opts.count}` : key;
     },
@@ -245,6 +248,8 @@ vi.mock('../../api/services/userService', () => ({
     getSourceGraph: vi.fn(),
     getSourceGraphNodes: vi.fn(),
     getSourceGraphNode: vi.fn(),
+    // A chunk's facts load behind the reader; failing leaves it as it is.
+    getSourceGraphChunk: vi.fn(async () => ({ ok: false, status: 404 })),
   },
 }));
 
@@ -401,6 +406,48 @@ describe('GraphSourceView', () => {
     );
     await render();
     expect(container.textContent).toContain('1 entity · 1 relationship');
+  });
+
+  it('says how many chunks the graph does not cover', async () => {
+    service.getSourceGraph.mockResolvedValue(
+      ok({ ...OVERVIEW, stats: { nodes: 1, edges: 1, not_extracted: 40 } }),
+    );
+    await render();
+    expect(container.textContent).toContain(
+      '1 entity · 1 relationship · 40 not extracted',
+    );
+  });
+
+  it('says a graph built before evidence was kept can be rebuilt to get it', async () => {
+    service.getSourceGraph.mockResolvedValue(
+      ok({
+        ...OVERVIEW,
+        stats: { nodes: 1, edges: 1, needs_evidence_rebuild: true },
+      }),
+    );
+    await render();
+    expect(container.textContent).toContain(
+      '1 entity · 1 relationship · settings.sources.graphrag.view.rebuildForEvidence',
+    );
+  });
+
+  it('says nothing of evidence when every fact has it', async () => {
+    service.getSourceGraph.mockResolvedValue(
+      ok({
+        ...OVERVIEW,
+        stats: { nodes: 1, edges: 1, needs_evidence_rebuild: false },
+      }),
+    );
+    await render();
+    expect(container.textContent).not.toContain('rebuildForEvidence');
+  });
+
+  it('leaves the count out when every chunk is extracted', async () => {
+    service.getSourceGraph.mockResolvedValue(
+      ok({ ...OVERVIEW, stats: { nodes: 1, edges: 1, not_extracted: 0 } }),
+    );
+    await render();
+    expect(container.textContent).not.toContain('not extracted');
   });
 
   it("puts the source's menu last in the title row", async () => {

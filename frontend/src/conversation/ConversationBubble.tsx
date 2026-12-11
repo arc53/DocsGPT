@@ -108,6 +108,8 @@ const ConversationBubble = forwardRef<
     handleFeedback?: (feedback: FEEDBACK) => void;
     thought?: string;
     sources?: AnswerSource[];
+    /** When the answer was saved, so its sources can tell a later re-index. */
+    answeredAt?: string;
     toolCalls?: ToolCallsType[];
     /** Arrival order of the answer's parts; drives inline rendering. */
     segments?: AnswerSegment[];
@@ -178,6 +180,7 @@ const ConversationBubble = forwardRef<
     handleFeedback,
     thought,
     sources,
+    answeredAt,
     toolCalls,
     segments,
     workflowRunId,
@@ -229,13 +232,13 @@ const ConversationBubble = forwardRef<
   const openSources = useCallback(
     (index?: number) => {
       if (companion?.openSources && sources)
-        companion.openSources(sources, index);
+        companion.openSources(sources, index, answeredAt);
       else {
         setOpenSourceIndex(index ?? null);
         setIsSidebarOpen(true);
       }
     },
-    [companion, sources],
+    [companion, sources, answeredAt],
   );
   const editableQueryRef = useRef<HTMLDivElement>(null);
   const [isQuestionCollapsed, setIsQuestionCollapsed] = useState(true);
@@ -373,18 +376,23 @@ const ConversationBubble = forwardRef<
                   </div>
                 </div>
                 {canEdit && (
-                  <IconButton
-                    label={t('conversation.edit.label')}
-                    icon={Pencil}
-                    variant="ghost"
-                    size="icon-xs"
-                    shape="pill"
-                    onClick={() => {
-                      setIsEditClicked(true);
-                      setEditInputBox(message ?? '');
-                    }}
-                    className="invisible mt-3 shrink-0 cursor-pointer group-hover:visible"
-                  />
+                  // Opacity, not visibility, keeps Edit in the tab order;
+                  // focus shows it, and a touch screen (no hover) always does.
+                  // On the wrapper: IconButton owns its effects.
+                  <div className="mt-3 flex shrink-0 items-start opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100">
+                    <IconButton
+                      label={t('conversation.edit.label')}
+                      icon={Pencil}
+                      variant="ghost"
+                      size="icon-xs"
+                      shape="pill"
+                      onClick={() => {
+                        setIsEditClicked(true);
+                        setEditInputBox(message ?? '');
+                      }}
+                      className="cursor-pointer"
+                    />
+                  </div>
                 )}
               </>
             )}
@@ -862,6 +870,7 @@ const ConversationBubble = forwardRef<
           <SidePanel open={isSidebarOpen} onOpenChange={setIsSidebarOpen}>
             <SourcesPanel
               sources={sources}
+              answeredAt={answeredAt}
               openIndex={openSourceIndex}
               onOpenIndexChange={setOpenSourceIndex}
             />

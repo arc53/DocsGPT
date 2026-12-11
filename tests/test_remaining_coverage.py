@@ -749,7 +749,7 @@ class TestElasticsearchStoreGaps:
         from docsgpt.vectorstore.elasticsearch import ElasticsearchStore
 
         with patch.dict("sys.modules", {"elasticsearch": None}):
-            with pytest.raises(ImportError, match="Could not import elasticsearch"):
+            with pytest.raises(ImportError, match="'elasticsearch' extra"):
                 ElasticsearchStore.connect_to_elasticsearch(es_url="http://localhost:9200")
 
     def test_add_texts_with_data(self):

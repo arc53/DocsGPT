@@ -529,11 +529,6 @@ describe('WebsiteTree page management', () => {
     ],
     [
       400,
-      { code: 'chunks_unsupported', error: 'no' },
-      'settings.sources.website.chunksUnsupported',
-    ],
-    [
-      400,
       { code: 'last_entry', error: 'last' },
       'settings.sources.website.removeLast',
     ],
@@ -561,7 +556,7 @@ describe('WebsiteTree page management', () => {
 
   it('a refused refresh toasts why', async () => {
     service.refreshWebsitePage.mockResolvedValue(
-      refused(400, { code: 'chunks_unsupported', error: 'no' }),
+      refused(400, { code: 'wiki', error: 'no' }),
     );
     await render();
     const refresh = extraMenu().find(
@@ -572,7 +567,7 @@ describe('WebsiteTree page management', () => {
       expect.objectContaining({
         payload: expect.objectContaining({
           variant: 'destructive',
-          message: 'settings.sources.website.chunksUnsupported',
+          message: 'settings.sources.website.wikiSource',
         }),
       }),
     );

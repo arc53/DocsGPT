@@ -32,6 +32,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '../components/ui/select';
+import { useLeaveGuard } from '../hooks/useLeaveGuard';
 import ConfirmationModal from '../modals/ConfirmationModal';
 import { ActiveState } from '../models/misc';
 import { selectToken } from '../preferences/preferenceSlice';
@@ -67,6 +68,7 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
   const loadRequestId = React.useRef(0);
 
   const [revokeState, setRevokeState] = React.useState<ActiveState>('INACTIVE');
+  const [showLeaveModal, setShowLeaveModal] = React.useState(false);
   const [auditOpen, setAuditOpen] = React.useState(false);
   const [auditLoaded, setAuditLoaded] = React.useState(false);
   const auditId = React.useId();
@@ -106,15 +108,30 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
     };
   }, [loadDevice]);
 
+  // A failed reload shows only its error, and Retry replaces the form: no
+  // edit is left to keep.
   const hasUnsavedChanges =
     !!device &&
-    !!name.trim() &&
+    !loadFailed &&
     ((device.name || '') !== name ||
       (device.description || '') !== description ||
       device.approval_mode !== approvalMode);
+  // A blank name can't be saved; leaving still asks about the edit.
+  const canSave = hasUnsavedChanges && !!name.trim();
+
+  // The crumb goes back through a callback, not a route, so it asks here;
+  // the guard covers a reload or a closed tab.
+  useLeaveGuard(hasUnsavedChanges);
+  const handleBackClick = () => {
+    if (hasUnsavedChanges) {
+      setShowLeaveModal(true);
+    } else {
+      handleGoBack();
+    }
+  };
 
   const handleSaveChanges = async () => {
-    if (!deviceId || !device || !hasUnsavedChanges) return;
+    if (!deviceId || !device || !canSave) return;
     const payload: Partial<
       Pick<Device, 'name' | 'description' | 'approval_mode'>
     > = {};
@@ -163,7 +180,7 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
           <DetailBreadcrumb
             parentLabel={t('settings.tools.label')}
             currentLabel={tool.customName || tool.displayName || tool.name}
-            onParentClick={handleGoBack}
+            onParentClick={handleBackClick}
           />
         </div>
         <EmptyState
@@ -184,7 +201,7 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
           currentLabel={
             device?.name || tool.customName || tool.displayName || tool.name
           }
-          onParentClick={handleGoBack}
+          onParentClick={handleBackClick}
         />
         <div className="flex shrink-0 items-center gap-2">
           <Button
@@ -192,7 +209,7 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
             size="field"
             shape="pill"
             onClick={handleSaveChanges}
-            disabled={!hasUnsavedChanges || loading}
+            disabled={!canSave || loading}
             loading={saving}
           >
             {t('settings.tools.save')}
@@ -393,6 +410,20 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
         submitLabel={t('settings.devices.revoke')}
         variant="destructive"
       />
+      {showLeaveModal && (
+        <ConfirmationModal
+          message={t('agents.form.leave.title')}
+          description={t('agents.form.leave.description')}
+          modalState="ACTIVE"
+          setModalState={(state) => setShowLeaveModal(state === 'ACTIVE')}
+          submitLabel={t('agents.form.leave.submit')}
+          variant="destructive"
+          handleSubmit={() => {
+            setShowLeaveModal(false);
+            handleGoBack();
+          }}
+        />
+      )}
     </div>
   );
 }

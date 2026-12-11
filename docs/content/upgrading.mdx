@@ -2,7 +2,7 @@
 title: Upgrading DocsGPT
 sidebarTitle: Upgrading
 description: "Upgrade DocsGPT installed with the installer, pip, Docker Compose or Kubernetes: back up, run database migrations, roll back, and read each release's notes."
-lastUpdated: 2026-11-24
+lastUpdated: 2026-12-08
 ---
 
 # Upgrading DocsGPT
@@ -137,7 +137,7 @@ kubectl rollout status deployment/docsgpt-api
 kubectl rollout status deployment/docsgpt-worker
 ```
 
-A finished Job can't be changed, so delete it before `apply` to let the new image run its migrations. The new API and worker pods wait for them, and the old pods keep serving until then. See [Kubernetes: Upgrading](/Deploying/Kubernetes-Deploying#upgrading).
+A finished Job can't be changed, so delete it before `apply` to let the new image run its migrations. The new API and worker pods wait for them, and the old pods keep serving until then. See [Kubernetes: Upgrading](/Deploying/Kubernetes-Deploying#upgrading). Upgrading from 1.2.0 or earlier to 1.3.0 stops the API and the worker first, on every Kubernetes install: see [its note](#kubernetes-stop-the-api-and-the-worker-first).
 
 ## Migrations
 
@@ -167,6 +167,452 @@ docker compose run --rm backend alembic -c docsgpt/alembic.ini downgrade <revisi
 ## Upgrade notes
 
 Newest first. Each note says what an existing deployment has to do.
+
+### Upgrading to 1.3.0
+
+These apply to the release after 1.2.0.
+
+#### Kubernetes: stop the API and the worker first
+
+Every Kubernetes install, on the bundled Postgres or an external database, stops the API and the worker for
+this upgrade and starts them again once the `postgres-init` Job has finished, instead of following the usual
+[Kubernetes](#kubernetes) steps, where the old pods keep serving until the new ones are ready. Two changes
+make running old and new pods side by side unsafe:
+
+- **Two `sources` columns are dropped.** The migrations remove `retriever` and `credential_mode` from the
+  `sources` table. A 1.2.0 pod reads both by name, so once the Job has migrated, every source read in an
+  old pod fails, and an old API refuses the indexes a new worker hands it.
+- **The bundled Postgres restarts on a new image**, and the Job rebuilds its text indexes
+  ([see below](#the-bundled-postgres-runs-our-own-image)). Pods running in between would read and write
+  through indexes in the wrong order.
+
+With the bundled Postgres:
+
+```bash
+kubectl scale deployment/docsgpt-api deployment/docsgpt-worker --replicas=0
+kubectl wait --for=delete pod -l 'app in (docsgpt-api,docsgpt-worker)' --timeout=180s
+kubectl apply -f deployment/k8s/docsgpt-secrets.yaml -f deployment/k8s/deployments/postgres-deploy.yaml
+kubectl rollout status deployment/postgres
+kubectl delete job postgres-init --ignore-not-found
+kubectl apply -f deployment/k8s/jobs/postgres-init-job.yaml
+kubectl wait --for=condition=complete job/postgres-init --timeout=600s
+kubectl apply -k deployment/k8s/
+kubectl rollout status deployment/docsgpt-api
+kubectl rollout status deployment/docsgpt-worker
+```
+
+With an external database, the same steps without the two Postgres lines:
+
+```bash
+kubectl scale deployment/docsgpt-api deployment/docsgpt-worker --replicas=0
+kubectl wait --for=delete pod -l 'app in (docsgpt-api,docsgpt-worker)' --timeout=180s
+kubectl delete job postgres-init --ignore-not-found
+kubectl apply -f deployment/k8s/jobs/postgres-init-job.yaml
+kubectl wait --for=condition=complete job/postgres-init --timeout=600s
+kubectl apply -k deployment/k8s/
+kubectl rollout status deployment/docsgpt-api
+kubectl rollout status deployment/docsgpt-worker
+```
+
+`kubectl scale` returns before the pods have stopped, so the first `kubectl wait` holds the migration (and
+the Postgres restart) until the last of them has exited. `kubectl apply -k` starts the API and the worker
+again at the replica counts in the manifests; scale them back to your own if you run more.
+
+#### pip installs: stop the API and the worker first
+
+The [pip install](#pip-install) steps migrate while the old `docsgpt api` and `docsgpt worker` keep running,
+and once the migration has dropped the two `sources` columns every source read in them fails. For this
+upgrade, stop the API, the worker and the analytics worker if you run one, then run `pip install -U docsgpt`
+and `docsgpt migrate`, then start them again. On a `docsgpt up --native` install, `docsgpt upgrade` and
+`docsgpt up` now stop its services before they migrate and start them afterwards, so run `docsgpt up` rather
+than `docsgpt migrate` and `docsgpt restart`.
+
+On every install the migration locks the `sources` and `wiki_pages` tables until it commits, so nothing reads
+a source or a wiki page while it runs. It takes a few seconds, longer the more wiki pages the install holds
+(about 15 seconds for 200,000 pages on a local SSD).
+
+#### GraphRAG: graph entities merge on name and type
+
+With GraphRAG on pgvector, the first API or worker process of this release to start moves every graph's
+entities from a key of name alone to one of name and type, and drops the old key. From then on a worker of
+the previous release can't write graph entities, and its graph builds fail. Stop every worker of the
+previous release before the first process of this release starts, as the Kubernetes and pip steps above do.
+
+A rollback does not move the key back, and neither does the `0073_document_identity` downgrade. If you
+restore a backup of the database that holds the graph, there is nothing more to do. Otherwise (you
+downgraded with Alembic, or the graph is in its own database through `PGVECTOR_CONNECTION_STRING`), run
+this in the database that holds the graph, with the API and the worker stopped, before the previous release
+starts:
+
+```sql
+BEGIN;
+CREATE TEMP TABLE graph_rollback_sources ON COMMIT DROP AS
+  SELECT DISTINCT source_id FROM graph_nodes GROUP BY source_id, normalized_name HAVING count(*) > 1;
+SELECT source_id FROM graph_rollback_sources;
+DELETE FROM graph_edges WHERE source_id IN (SELECT source_id FROM graph_rollback_sources);
+DELETE FROM graph_node_chunks WHERE source_id IN (SELECT source_id FROM graph_rollback_sources);
+DELETE FROM graph_ingest_progress WHERE source_id IN (SELECT source_id FROM graph_rollback_sources);
+DELETE FROM graph_pending_chunk_remaps WHERE source_id IN (SELECT source_id FROM graph_rollback_sources);
+DELETE FROM graph_nodes WHERE source_id IN (SELECT source_id FROM graph_rollback_sources);
+DROP TABLE IF EXISTS graph_assertions;
+ALTER TABLE graph_nodes DROP COLUMN IF EXISTS type_key;
+ALTER TABLE graph_nodes ADD CONSTRAINT graph_nodes_source_id_normalized_name_key UNIQUE (source_id, normalized_name);
+COMMIT;
+```
+
+The `SELECT` lists the sources whose graph holds one name under two types, which the old key can't hold:
+their graphs are deleted. Run **Enable GraphRAG** on each of them in the previous release to build it
+again. Every other graph is kept as it is, and upgrading again moves the key again.
+
+#### The bundled Postgres runs our own image
+
+The Compose files and the Kubernetes manifests now run `arc53/docsgpt-postgres:16-0.8.7` (also at
+`ghcr.io/arc53/docsgpt-postgres`): the official `postgres:16-alpine` image with the pgvector extension,
+rebuilt every week so Postgres minor releases and Alpine fixes arrive without a DocsGPT release. Pull it
+with the rest of the stack.
+
+- **Compose** (`docker-compose-standalone.yaml`, `docker-compose-hub.yaml`, `docker-compose.yaml`,
+  `docker-compose-dev.yaml`, and `docsgpt up`): the base is the same Alpine image as before, so an existing
+  volume keeps its text sort order and needs nothing. The stack's Postgres can now hold vectors; your
+  install keeps the store it uses (see below).
+- **Kubernetes**: since 1.0.0 the manifests ran the Debian `pgvector/pgvector` image, which sorts text
+  differently from Alpine. The first `postgres-init` Job on the new image notices the change and rebuilds the
+  database's text indexes once (the log says `rebuilding the indexes on text`); the vector indexes are left
+  alone. Pods that are already running don't wait for the Job, and between the Postgres restart and the
+  rebuild they would read and write through indexes in the wrong order, which is one reason to
+  [stop the API and the worker first](#kubernetes-stop-the-api-and-the-worker-first). If an index can't be
+  rebuilt, the Job fails without migrating and its log says which (`could not be rebuilt`): usually a unique
+  index that holds a duplicate the old sort order let in. Remove the duplicate row, then run the Job again
+  (the `delete job`, `apply` and `wait --for=condition=complete` lines of those steps) and wait for it to
+  complete before going on.
+
+DocsGPT now records the server's C library (`musl` on Alpine, `gnu` on Debian, Ubuntu and most managed
+services) in the database each time it migrates, and rebuilds the text indexes whenever it changes, in
+either direction. A database migrated with `AUTO_MIGRATE` off and no `docsgpt migrate` is not checked.
+
+The first check has nothing to compare with. On an Alpine server it rebuilds when the database was created
+under glibc or already has pgvector, which covers the Kubernetes case above (an Alpine image of your own
+with pgvector gets one rebuild it did not need, which is harmless); otherwise it only records the library.
+So if you moved a data directory from an Alpine server to a Debian one yourself before this release,
+rebuild the indexes once by hand:
+
+```bash
+docker compose exec postgres psql -U docsgpt -d docsgpt -c 'REINDEX DATABASE docsgpt'
+kubectl exec deploy/postgres -- psql -U docsgpt -d docsgpt -c 'REINDEX DATABASE docsgpt'
+```
+
+The check covers only the database `POSTGRES_URI` names. A second database on the same server is not
+checked: for example a vector database created on the bundled Postgres next to `docsgpt` and used through
+`PGVECTOR_CONNECTION_STRING`. Its text indexes keep the old sort order, and with GraphRAG on the graph can
+then store one entity twice. On Kubernetes, rebuild it once by hand after the Job has completed and before
+`kubectl apply -k` starts the pods again, with its name in place of `docsgpt_vectors` (twice):
+
+```bash
+kubectl exec deploy/postgres -- psql -U docsgpt -d docsgpt_vectors -c 'REINDEX DATABASE docsgpt_vectors'
+```
+
+Do the same after moving a data directory between Alpine and Debian yourself. A vector database in a
+separate cluster keeps its own server's C library, so this upgrade doesn't affect it.
+
+#### New installs store vectors in pgvector
+
+`setup.sh`, `setup.ps1`, `docsgpt up` on a new database, `.env-template` and the standalone `.env` example
+now set `VECTOR_STORE=pgvector`, so a new install gets hybrid search, GraphRAG and the other features that
+need pgvector. The default when `VECTOR_STORE` is unset stays `faiss`, and none of the Compose files sets
+it, so an existing install keeps its store. Rerunning `setup.sh` or `setup.ps1` keeps the `VECTOR_STORE` of
+the `.env` it replaces, and leaves it unset when that `.env` had none. It also keeps the store's settings
+from that `.env` (`PGVECTOR_*`, `QDRANT_*`, `MILVUS_*`, `ELASTIC_*` and `MONGO_URI`) and `EXTRAS`.
+
+The setup scripts list pgvector, FAISS and Qdrant first, then Milvus, Elasticsearch and MongoDB as
+community-supported. Choosing one of those three with locally built images adds its extra to `EXTRAS`
+(`milvus`, `elasticsearch` or `mongodb`); the pre-built images leave those clients out.
+
+#### Saved FAISS thresholds start filtering
+
+FAISS now reports cosine similarity, and applies a source's `score_threshold`, for an index whose vectors are
+all unit length, which the bundled local models and OpenAI's produce. Before, it reported L2 distance and
+ignored the threshold. A threshold saved on a FAISS source is left as it is, so it starts dropping results
+the first time the source's index reports cosine; that is checked once when an index saved before this release
+opens, and recorded at the next save. If **Test retrieval** shows a source returning fewer chunks than
+before, lower or clear its **Similarity threshold** in the source's settings. On FAISS that field shows only
+while a threshold is saved, since whether it applies depends on the index, and its note says it may do
+nothing and that clearing the field removes it. An index of other vectors keeps reporting distance and
+ignoring the threshold.
+
+The FAISS sidecar (`index.json`) now writes a metadata value JSON has no type for, a date for one, as a
+string (ISO 8601 for dates) instead of failing the save.
+
+#### Qdrant reaches the standard tier
+
+Qdrant now changes chunk metadata without embedding again, rebuilds a synced source beside its live
+points, finds a cited chunk through an indexed chunk key, and works with the re-embed script, the orphan
+sweep and the embedding-width check at startup (see [Vector Stores](/Deploying/Vector-Stores)). The first
+start creates payload indexes on `chunk_key` and `metadata.doc_id` in the collection; on a large collection
+Qdrant builds them in the background. Chunks stored before this release carry no key until they are re-ingested or their
+metadata changes, so opening a citation in a source that still holds one scans the source. With a `QDRANT_DISTANCE_FUNC` other
+than `Cosine`, Qdrant now reports its own score, labelled as such, and ignores `score_threshold`.
+
+#### The basic stores keep to the basic contract
+
+- **MongoDB and Elasticsearch** no longer edit a chunk in place: an edited chunk gets a new id.
+- **MongoDB** no longer applies `score_threshold` and reports its own score (`vectorSearchScore`), labelled
+  as such. It refuses metadata keys with a dot, a leading `$` or a reserved name when a chunk is added.
+- **Elasticsearch** searches by plain kNN and returns its own score; the text-match blend is gone.
+- **The Elasticsearch and MongoDB clients** are now the `elasticsearch` and `mongodb` extras, like `milvus`.
+  Without the extra, the store fails at its first use with the install command. Install it with
+  `uv sync --extra elasticsearch` (or `mongodb`), or build the image with `EXTRAS=elasticsearch`.
+
+#### Uploaded documents keep their title and path
+
+Migration `0073_document_identity` adds the `source_documents` table: one row per document of a source.
+An uploaded file (a folder file, an archive member or an attachment added to Knowledge too) now gets a
+row when it is indexed, and its chunks carry `doc_id`, `doc_key`, `path`, `filename` and `title`. `path`
+and `filename` are the names it was uploaded with, also when they are not in Latin letters. `title` is
+the document's own title (an HTML page's `<title>`, a PDF's) where it has one, and the file name
+otherwise; before, it was always the file name. `source` keeps the value it had. On pgvector, FAISS and
+Qdrant, files indexed before this release gain their rows and these fields from the periodic
+`stamp-documents` task (or `docsgpt stamp-documents`), which reads what the source already stores and
+embeds nothing. On Milvus, Elasticsearch and MongoDB, where rewriting chunk metadata embeds again, they
+keep their chunks as they are until they are indexed again.
+
+Run the migrations before any process of this release starts. The API and the worker do it themselves
+when they start (`AUTO_MIGRATE`, on by default), and the Kubernetes pods wait for the `postgres-init` Job;
+with `AUTO_MIGRATE` off anywhere else, run `docsgpt migrate` first. Until `0073_document_identity` has run,
+every wiki page write fails, and so does every full rebuild of a source on pgvector in the app database,
+which keeps its previous index.
+
+Web pages, GitHub files, S3 objects, Reddit posts and Linear issues and documents get the same rows and
+fields, plus `url` where the document has a link. A page is keyed by its address, so pages at one path
+on two hosts stay two documents. A GitHub file's `title` is now its file name (its path is in `path`).
+An existing source of these kinds gains its rows and fields on its next sync, without re-embedding on
+pgvector, FAISS and Qdrant. Reddit is the exception: a post is now filed under its title and id, so two
+posts with one title stay two documents and a `/` in a title no longer makes a folder, and each post is
+embedded again once.
+
+Google Drive, SharePoint and Confluence files get the same rows and fields, keyed by the provider's
+item id, so a file renamed or moved upstream stays the same document; `url` is its link in the service.
+A Confluence page is titled by its page title. Two Confluence pages or attachments with the same name
+used to overwrite each other in a source; each now keeps its own file, named with its Confluence id
+(`Overview (123456).html`). The next sync of such a source indexes the one that was lost.
+
+#### Each document keeps its parse record, and each chunk its place
+
+A file's row now keeps its parse record in `parse`: the engine that read it and its version, a
+fingerprint of the parse settings, when it was parsed, its page count, the PDF trust check's warnings,
+and the file's OCR (`pages`, `requests`, tokens, pages failed or refused) and transcript (language,
+duration, provider) numbers. These were copied onto every chunk as `ocr_*`, `transcript_*` (the whole
+timed transcript included), `pdf_pages`, `parse_engine` and `parse_warnings`; new chunks no longer carry
+them. Word, Excel, PowerPoint, OpenDocument and EPUB files also give their row the document's own title,
+author and dates. Each new chunk carries `ordinal` (its place in its document, from 0), `char_start` and
+`char_end` (its range of the parsed text), `parent_id` (parent-child chunking) and, where the format
+says, `loc`: `page_start`/`page_end` for PDFs read through pypdfium2, pypdf or native OCR (not anydoc,
+which does not mark pages), `heading_path` for Markdown, reStructuredText, HTML and other Markdown output,
+`t_start`/`t_end` for audio, and `sheet`/`row_start`/`row_end` for spreadsheets. Chunks stored before
+keep their metadata until their file is indexed again; a sync adds none of this to a file that did not
+change, and embeds nothing for it.
+
+Three changes alter chunk text, so an affected file is embedded again the next time it is indexed: a
+Markdown or reStructuredText file with heading sections smaller than `min_tokens` (they merge now),
+a source using `classic_chunk` with a `chunk_overlap` (it is applied now), and a workbook read by the
+fallback Excel parser (every sheet that is not hidden is read now, not the first).
+
+The overlap repeats text at the start of the next chunk, so a source's chunks can now hold up to twice the
+tokens of its text (an overlap of half `max_tokens` or more doubles it), and `INGEST_MAX_TOKENS` counts them
+with the overlap. A source with an overlap that was near that cap:
+
+- **A website, GitHub, S3, Reddit or Linear source** can fail its next sync with `too_many_tokens`, even
+  with nothing changed upstream, and its schedule pauses. It keeps answering from its last index. Lower its
+  `chunk_overlap` and run **Sync now**: changing the setting alone does not lift the pause.
+- **A Google Drive, SharePoint or Confluence source** may leave out the files that no longer fit under the
+  cap instead, as it does for any selection over it, and index the rest.
+- **An upload source** is not refused: its re-ingest is not held to the cap.
+
+The parse cache keeps nothing of a PDF's pages from before, so the first time each PDF is indexed after
+the upgrade it is parsed again rather than read from the cache. A scanned PDF is OCR'd again, which a
+hosted OCR engine bills. The exception is a PDF that docling's own PDF parser reads (docling installed,
+with OCR off or docling doing the OCR): it keeps its stored parse. Every `.xlsx` workbook is parsed again
+once as well, under either parser engine, because the cache's key covers the parser and the parser it
+falls back to, and both Excel parsers are marked as changed. Images, audio and other documents keep their
+stored parses.
+
+#### The search tool's path filter is now a name filter
+
+The search tool's `path_filter` parameter is now `name_contains`; the old name is still accepted and
+means the same. It used to keep the results of a search whose address, file name or title contained the
+value. It now keeps the documents whose title, file name or path contains it, and searches inside those
+documents, so their best passages come back rather than whatever of a wider search they held. The
+value is read as words that must all be found, in any order, with case and the separators space, `-`,
+`_`, `.`, `/` and `\` ignored, so `X-1241241` finds `X1241241.pdf`. A name that more than 200 documents
+of a source match leaves that source unsearched, and the tool asks for more of the name. See
+[Finding a document by its name](/Sources/Per-source-configuration#finding-a-document-by-its-name).
+
+To search only the files under a folder, use the new `path_prefix`: the path from the top of the
+source's file tree, which the tool's `list_files` action shows, with a trailing `/` for a folder. When
+`path_filter` and `path_prefix` are both sent, both apply.
+
+#### The name search gets an index, which needs `pg_trgm`
+
+Migration `0074_name_trigram_index` enables the `pg_trgm` extension and adds the index
+`source_documents_name_trgm_idx` on the document list, so a name filter or the automatic name lookup finds
+its documents in a few milliseconds instead of reading every document of the source (about 165 ms per word
+on a source of 100,000 documents). The build does not block writes and takes about a second per 100,000
+documents. `pg_trgm` ships with PostgreSQL's contrib package, which the official images, `arc53/docsgpt-postgres`
+and the managed services include, and since PostgreSQL 13 a role with `CREATE` on the database may enable it,
+as the first migration needed for `pgcrypto` and `citext`.
+
+Where the extension can't be enabled (the role may not, or the server lacks contrib), the upgrade still
+succeeds without the index and logs a warning naming it. Finding a document by name gives the same answers,
+only slower on a large source. To add the index later, connect to the DocsGPT database as a superuser and
+run these two statements, one at a time:
+
+```sql
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+CREATE INDEX CONCURRENTLY IF NOT EXISTS source_documents_name_trgm_idx ON source_documents USING gin ((translate(lower(coalesce(title, '') || chr(10) || coalesce(filename, '') || chr(10) || coalesce(path, '')), E' -_./\\', '')) gin_trgm_ops);
+```
+
+The index must be written exactly like this, or searches don't use it.
+
+#### The model sees each passage's document path
+
+Retrieved passages now carry their document's path in its source (`<path>` in the documents sent with the
+question, `path:` in search-tool results), so a code that is only in a folder name reaches the model. It
+costs about 15 tokens per passage and is left out when it is only the title or the file name. Nothing the
+API or the chat returns changes.
+
+#### The search API puts documents named by a code first
+
+`POST /api/search`, which the search widget and the MCP server's `search_docs` tool call, now runs the
+[automatic name lookup](/Sources/Per-source-configuration#the-automatic-name-lookup) as an answer does. When
+the query holds a code-like term such as `X1241241` or `KD-4410-B`, the passages of the documents whose title,
+file name or path holds that code lead each source's results on pgvector, FAISS and Qdrant, followed by the
+usual results. The response's shape is unchanged. `RETRIEVAL_NAME_LOOKUP_ENABLED=false` keeps the previous
+order, for answers too.
+
+#### Link to the original files hides web addresses too
+
+The **Link to the original files** switch (`retrieval.show_links`) now covers Website (and the older web
+sources), GitHub, Reddit and Linear sources too, not only Google Drive, SharePoint and Confluence. While it is
+off, a chunk carries no `url`, and a chunk whose `source` is a web address carries its document's path in the
+source there instead (its title when it was stored without one): in an answer's sources, in `POST /api/search`
+and in the MCP server's `search_docs`. Every source keeps the setting it had, on by default. See
+[Retrieval configuration](/Sources/Per-source-configuration#retrieval-configuration).
+
+#### Wiki pages name their authors only to the wiki's owners
+
+A wiki page's `updated_by` (and the new `created_by`), in `GET /wiki/pages`, `GET` and `PUT /wiki/page` and a
+restore's answer, is sent to the wiki's owner, or for a team's wiki to its members. Someone the wiki is shared
+with now gets an id only when it is their own, and `null` otherwise. See
+[Reading and editing pages directly](/Sources/Wiki-sources#reading-and-editing-pages-directly).
+
+#### Wiki pages left waiting to be indexed are queued again
+
+The `reconciliation` task now looks every five minutes for wiki pages still waiting to be indexed 15 minutes
+after their last change and queues them again, oldest first and up to 50 at a time, each logged as a warning. A
+page whose first task is still waiting in the queue is indexed once all the same. A page still waiting after
+six tries is marked failed. Pages left
+waiting by an earlier release are picked up on the first runs after the upgrade. The task also sends again
+the removal of a deleted or renamed page's old text from search when that removal was lost. Both keep their
+five-minute window in Redis (`CACHE_REDIS_URL`): while Redis can't be reached they don't run. See
+[Periodic tasks](/Deploying/Background-Jobs#periodic-tasks).
+
+#### Chunks can't be added to a wiki by hand
+
+`POST /api/add_chunk` (and the API tool's `add_chunk` action) on a wiki source now answers 409 with code
+`wiki` and stores nothing. A wiki's chunks are made from its pages, and a page's change replaced a chunk added
+at its path, so such a chunk was lost after the add had answered success. Add the text to a page with
+`PUT /api/sources/<source_id>/wiki/page` instead. Chunks added to a wiki before the upgrade are left as they
+are. The app never offered **Add chunk** on a wiki. See
+[Reading and editing pages directly](/Sources/Wiki-sources#reading-and-editing-pages-directly).
+
+#### Retrieval guardrails that block or flag run on search tools
+
+A `retrieval` control that blocks or flags now runs on the hits of an agent's search tools, not only on
+prefetched documents. A local check (`denylist`, `url`, `pii`, `secrets`, `injection`) reads each hit on its own
+and withholds that hit alone; a label it blocks (a title, an author) is left out of what the model reads and the
+hit stays. `policy` reads each search's hits once and withholds all of them; the graph tool's judge reads the
+chunks it cites one source at a time, so a block withholds only that source's chunks. A block on the graph tool's
+entities or a search's notes withholds the whole result. So an agent that searches by tool may start
+withholding hits it used to show. In `monitor_only` mode, and for `flag` controls, these controls now record
+their flags for search hits, one journal row per matching chunk, and for the rest of a search's result. A
+`retrieval` control that redacts now masks a document's title, author and file name in the answer's sources and
+the stored conversation too, not only in the prompt; its location (`source`, link, page) is left as stored. See
+[Search tools](/Agents/guardrails#search-tools).
+
+#### The search API and search_docs run the retrieval guardrails
+
+`POST /api/search`, which the search widget calls, and the MCP server's `search_docs` tool now run the agent's
+`retrieval` controls, with the instance floor and the agent's mode, on the passages they return. A passage a
+control withholds is left out of the response, and so is one whose title or `source` a block control matches; a
+`policy` block returns an empty list. A redaction masks a passage's text and title, not its `source`. So a search
+may return fewer passages than before. A `policy` control adds one model call to each search request, billed
+to the agent's owner (to its published-access payer for a team agent) and checked against the limits an answer
+through the agent's key meets: once the payer's allowance or the agent's token limit is used up, every search is
+refused, whether or not it matched anything: `/api/search` answers `429`, as an answer does, and `search_docs`
+raises a permission error with the limit's message. The request waits for the call up to the agent's guardrail timeout
+(`timeout_ms`). An `injection_model` control asks the decision model about passages it has no stored score for.
+If the agent's guardrails cannot be set up, the search fails (`500` from `/api/search`, a tool error from
+`search_docs`) instead of returning unscreened passages. Agents with no `retrieval` control,
+and no floor that adds one, get the same response as before. The decisions are recorded in the agent's
+guardrail journal with no message. See [Guardrails](/Agents/guardrails#how-a-turn-is-scanned).
+
+#### The hybrid retriever ranks by word rarity, with a keyword index on pgvector
+
+On pgvector the `hybrid` retriever now ranks with a keyword index of each chunk's text and its document's
+title, file name and path, weighing words by how rare they are, then ranks inside the top documents, and
+adds excerpt windows of the top documents and, for a question asking for a list, the list of matching
+files. See [How hybrid ranks](/Sources/Per-source-configuration#how-hybrid-ranks). The `classic` retriever
+is unchanged.
+
+- **The index fills after the upgrade.** At startup the app creates the empty table `documents_lexical`
+  beside the vectors table, with no migration step, so `AUTO_MIGRATE=false` doesn't matter. With
+  `AUTO_VECTOR_SCHEMA=false` and a runtime role without DDL rights, create it as the
+  [hardened setup](/Deploying/Postgres-Migration) describes: start the app once with a privileged role and
+  `AUTO_VECTOR_SCHEMA=true`, then set it back to `false`. Chunks written
+  from then on are indexed with them. Older chunks are indexed by the `index-lexical` task, up to five
+  sources and 50,000 chunks every 15 minutes on the `ingest` queue, so beat and an ingest worker must run.
+  To index a source at once, run `docsgpt lexical-index --source <id>`, or `docsgpt lexical-index` for
+  every source. Until a source is fully indexed, `hybrid` ranks it as before and logs it once.
+- **An index on the vectors table is built after the upgrade.** The excerpt windows and `read_document`
+  read a document's chunks through `documents_source_doc_key_idx`. On an existing table the first run of
+  the `index-lexical` task, or of `docsgpt lexical-index`, builds it with `CREATE INDEX CONCURRENTLY`, so
+  chunk writes go on during the build; a new install creates it at startup. Until it exists those reads
+  return the same chunks, more slowly.
+- **Rankings of `hybrid` sources change** once they are indexed: a question no longer needs all its words
+  in one chunk, names count, and one document gives at most half of a source's chunks. A `hybrid` source no
+  longer uses the automatic name lookup: names are in the index.
+- **Answers of `hybrid` sources may carry more context**: up to four excerpt windows of about 600
+  characters, and on a list question a file list of at most 1,500 tokens, within the same token budget as
+  the chunks. Turn them off per source with `retrieval.excerpts: false` and `retrieval.catalogue: false`.
+- **Size:** the index takes roughly half the size of the chunk text again, plus its GIN index, and writing
+  it adds about 0.13 s per 1,000 chunks to an ingest (measured on a test cluster).
+
+#### The search tool returns excerpts, and gains list_documents and read_document
+
+Each `internal_search` result now shows the part of its passage that matched (about 1,300 characters)
+instead of the whole chunk; the answer's sources still carry the whole chunk. The tool also offers
+`list_documents` (the documents of the sources' document list, filtered, with counts of their types,
+folders and dates) and `read_document` (the passages inside one document that match a query). See
+[Exposure](/Sources/Per-source-configuration#exposure-prefetch-vs-agentic-tool).
+
+#### Limits on an agent's searches and tool rounds
+
+- **Search calls per turn are limited.** An agent turn now runs at most 20 `internal_search` calls
+  (`INTERNAL_SEARCH_MAX_CALLS`, 0 for no limit; per agent `config.max_search_calls`). A search past the
+  limit isn't run and the model answers from what it found. Within a turn, an `internal_search` call
+  repeating an earlier one with the same arguments returns the earlier result without searching again.
+- **Each search has a timeout.** One `internal_search` call may take 60 seconds
+  (`INTERNAL_SEARCH_TIMEOUT_SECONDS`, 0 for none).
+- **New optional limits, off unless set.** `AGENT_TURN_DEADLINE_SECONDS` (default 0) makes the model answer
+  after that many seconds of tool rounds; per agent, `config.turn_deadline_seconds` and
+  `config.max_tool_rounds` override it and `MAX_TOOL_ITERATIONS`.
+- **A content-filter refusal after a tool round no longer fails the turn.** That round's results are
+  withheld and the model answers once without tools.
+- **The loop's notes to the model are reworded** as plain statements. Tests or prompts that matched the old
+  "You have reached the tool call limit…" wording need updating.
+- **New source exposure `prefetch_and_tool`**, which pre-fetches a source and offers the search tool over
+  it. See [Exposure](/Sources/Per-source-configuration#exposure-prefetch-vs-agentic-tool).
+
+See [Limits on a turn's tool calls](/Agents/basics#tool-call-limits).
 
 ### Upgrading to 1.2.0
 

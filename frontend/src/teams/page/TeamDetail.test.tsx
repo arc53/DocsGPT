@@ -47,7 +47,11 @@ vi.mock('react-i18next', () => ({
 vi.mock('../../navigation/SectionShell', () => ({
   default: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
-vi.mock('../../navigation/DetailBreadcrumb', () => ({ default: () => null }));
+vi.mock('../../navigation/DetailBreadcrumb', () => ({
+  default: ({ onParentClick }: { onParentClick: () => void }) => (
+    <button type="button" data-testid="crumb" onClick={onParentClick} />
+  ),
+}));
 
 // Each tab is a marker naming the role it was given.
 vi.mock('./MembersTab', () => ({
@@ -68,11 +72,29 @@ vi.mock('./SharedItemsTab', () => ({
     <div data-testid="tab-shared" data-role={role} />
   ),
 }));
-vi.mock('./SettingsTab', () => ({
-  default: ({ role }: { role: string }) => (
-    <div data-testid="tab-settings" data-role={role} />
-  ),
-}));
+vi.mock('./SettingsTab', async () => {
+  const { useEffect } = await import('react');
+  return {
+    default: function MockSettingsTab({
+      role,
+      onDirtyChange,
+    }: {
+      role: string;
+      onDirtyChange?: (dirty: boolean) => void;
+    }) {
+      useEffect(() => () => onDirtyChange?.(false), []);
+      return (
+        <div data-testid="tab-settings" data-role={role}>
+          <button
+            type="button"
+            data-testid="settings-edit"
+            onClick={() => onDirtyChange?.(true)}
+          />
+        </div>
+      );
+    },
+  };
+});
 vi.mock('./UsageTab', () => ({
   default: ({ role }: { role: string }) => (
     <div data-testid="tab-usage" data-role={role} />
@@ -224,6 +246,69 @@ describe('TeamDetail', () => {
     act(() => (shared as HTMLAnchorElement).click());
     await flush();
     expect(where()).toBe('/teams/t1/shared');
+  });
+
+  const leaveDialog = () =>
+    Array.from(body().querySelectorAll<HTMLElement>('[role="dialog"]')).find(
+      (el) => el.textContent?.includes('agents.form.leave.title'),
+    );
+  const dialogButton = (label: string) =>
+    Array.from(leaveDialog()!.querySelectorAll('button')).find(
+      (el) => el.textContent === label,
+    )!;
+  const editSettings = () =>
+    act(() =>
+      body()
+        .querySelector<HTMLButtonElement>('[data-testid="settings-edit"]')!
+        .click(),
+    );
+
+  it('asks before a tab link leaves unsaved Settings, and Leave goes', async () => {
+    await render('/teams/t1/settings');
+    editSettings();
+    const members = tabLinks()[0].closest('a') ?? tabLinks()[0];
+    act(() => (members as HTMLAnchorElement).click());
+    await flush();
+    expect(where()).toBe('/teams/t1/settings');
+    expect(leaveDialog()).toBeDefined();
+    act(() => dialogButton('agents.form.leave.submit').click());
+    await flush();
+    expect(where()).toBe('/teams/t1');
+    expect(leaveDialog()).toBeUndefined();
+  });
+
+  it('Cancel on the leave prompt stays on Settings', async () => {
+    await render('/teams/t1/settings');
+    editSettings();
+    const members = tabLinks()[0].closest('a') ?? tabLinks()[0];
+    act(() => (members as HTMLAnchorElement).click());
+    await flush();
+    act(() => dialogButton('cancel').click());
+    await flush();
+    expect(where()).toBe('/teams/t1/settings');
+    expect(leaveDialog()).toBeUndefined();
+  });
+
+  it('asks before the crumb leaves unsaved Settings for the teams list', async () => {
+    await render('/teams/t1/settings');
+    editSettings();
+    act(() =>
+      body().querySelector<HTMLButtonElement>('[data-testid="crumb"]')!.click(),
+    );
+    await flush();
+    expect(where()).toBe('/teams/t1/settings');
+    act(() => dialogButton('agents.form.leave.submit').click());
+    await flush();
+    expect(where()).toBe('/teams');
+  });
+
+  it('leaves a clean Settings tab without asking', async () => {
+    await render('/teams/t1/settings');
+    const members = tabLinks()[0].closest('a') ?? tabLinks()[0];
+    act(() => (members as HTMLAnchorElement).click());
+    await flush();
+    expect(where()).toBe('/teams/t1');
+    expect(leaveDialog()).toBeUndefined();
   });
 
   it('gives a Viewer no Settings tab, and its path goes to Members', async () => {

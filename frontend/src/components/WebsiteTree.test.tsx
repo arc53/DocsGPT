@@ -183,7 +183,7 @@ describe('WebsiteTree', () => {
     expect(byline.textContent).toContain('settings.sources.website.synced');
   });
 
-  it("a one-page source's bar has Open and Refresh, but no Remove", async () => {
+  it("a one-page source's bar has Details, Open and Refresh, but no Remove", async () => {
     await render({}, { 'upgrading.md': SITE['upgrading.md'] });
     const trigger = container.querySelector<HTMLButtonElement>(
       '[data-testid="item-bar"] button[aria-label="settings.sources.menuAlt"]',
@@ -199,6 +199,7 @@ describe('WebsiteTree', () => {
         (el) => el.textContent,
       ),
     ).toEqual([
+      'settings.sources.details.action',
       'settings.sources.website.openPage',
       'settings.sources.website.refreshPage',
     ]);

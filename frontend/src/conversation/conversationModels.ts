@@ -48,6 +48,11 @@ export interface ConversationState {
   queries: Query[];
   status: Status;
   conversationId: string | null;
+  /**
+   * The open chat's name, as its load returned it: the title for a chat the
+   * sidebar's loaded page doesn't hold. Dropped when the chat changes.
+   */
+  conversationName?: string | null;
 }
 
 export interface Answer {
@@ -137,6 +142,10 @@ export interface Query {
   personRequest?: ChatRequestView;
   // WAL placeholder id; lets the client tail an in-flight stream.
   messageId?: string;
+  // When the server saved the turn, before its answer ran (the
+  // ``timestamp`` the conversation API returns, and a live stream's
+  // ``message_id`` event carries).
+  timestamp?: string;
   // A compression summary an earlier version stored as a message. Not shown,
   // but kept in place: edits and feedback address messages by index.
   compressionSummary?: boolean;

@@ -3,6 +3,14 @@ from unittest.mock import MagicMock, Mock, patch
 import pytest
 
 
+def _store_calls(mock_cursor):
+    """The cursor's statements, without the keyword index's own (its savepoint and its table)."""
+    return [
+        call for call in mock_cursor.execute.call_args_list
+        if "SAVEPOINT" not in str(call.args[0]) and "documents_lexical" not in str(call.args[0])
+    ]
+
+
 def _make_store(
     source_id="test-source",
     embeddings_key="key",
@@ -89,8 +97,8 @@ class TestPGVectorStoreSearch:
     def test_search_returns_documents(self):
         store, mock_conn, mock_cursor, mock_emb = _make_store()
         mock_cursor.fetchall.return_value = [
-            ("hello world", {"source": "test.txt"}, 0.1),
-            ("foo bar", {"source": "test2.txt"}, 0.2),
+            (1, "hello world", {"source": "test.txt"}, 0.1),
+            (2, "foo bar", {"source": "test2.txt"}, 0.2),
         ]
 
         results = store.search("query", k=2)
@@ -109,7 +117,7 @@ class TestPGVectorStoreSearch:
 
     def test_search_handles_null_metadata(self):
         store, _, mock_cursor, _ = _make_store()
-        mock_cursor.fetchall.return_value = [("text", None, 0.5)]
+        mock_cursor.fetchall.return_value = [(3, "text", None, 0.5)]
 
         results = store.search("query")
         assert len(results) == 1
@@ -119,8 +127,8 @@ class TestPGVectorStoreSearch:
         # similarity = 1 - distance; threshold 0.85 → keep distance <= 0.15.
         store, _, mock_cursor, _ = _make_store()
         mock_cursor.fetchall.return_value = [
-            ("close", {}, 0.10),   # sim 0.90 → kept
-            ("far", {}, 0.40),     # sim 0.60 → dropped
+            (4, "close", {}, 0.10),   # sim 0.90 → kept
+            (5, "far", {}, 0.40),     # sim 0.60 → dropped
         ]
         results = store.search("query", k=5, score_threshold=0.85)
         assert [r.page_content for r in results] == ["close"]
@@ -128,8 +136,8 @@ class TestPGVectorStoreSearch:
     def test_no_score_threshold_keeps_all(self):
         store, _, mock_cursor, _ = _make_store()
         mock_cursor.fetchall.return_value = [
-            ("a", {}, 0.10),
-            ("b", {}, 0.90),
+            (6, "a", {}, 0.10),
+            (7, "b", {}, 0.90),
         ]
         results = store.search("query", k=5)
         assert len(results) == 2
@@ -165,6 +173,21 @@ class TestPGVectorStoreKeywordSearch:
         # Question is bound twice (rank + WHERE), then source_id and k.
         assert params == ("DROP TABLE documents; --", "src1", "DROP TABLE documents; --", 7)
 
+    def test_keyword_search_scopes_documents_before_its_limit(self):
+        store, _, mock_cursor, _ = _make_store(source_id="src1")
+        mock_cursor.fetchall.return_value = []
+
+        store.keyword_search("rates", k=7, doc_ids=frozenset({"b", "a"}))
+
+        sql, params = mock_cursor.execute.call_args[0]
+        assert "->>'doc_id' = ANY(%s)" in sql
+        assert params == ("rates", "src1", ["a", "b"], "rates", 7)
+
+    def test_keyword_search_in_no_document_finds_nothing(self):
+        store, _, mock_cursor, _ = _make_store()
+        assert store.keyword_search("rates", doc_ids=frozenset()) == []
+        mock_cursor.execute.assert_not_called()
+
     def test_keyword_search_handles_null_metadata(self):
         store, _, mock_cursor, _ = _make_store()
         mock_cursor.fetchall.return_value = [("text", None, 0.5)]
@@ -181,6 +204,7 @@ class TestPGVectorStoreKeywordSearch:
 
     def test_ensure_table_exists_creates_fts_index(self):
         store, mock_conn, mock_cursor, _ = _make_store()
+        mock_cursor.fetchall.return_value = [("documents_text_fts_idx",)]  # missing, so created
         store._ensure_table_exists()
 
         executed = " ".join(
@@ -200,7 +224,7 @@ class TestPGVectorStoreAddTexts:
         ids = store.add_texts(["text1", "text2"], [{"a": 1}, {"b": 2}])
 
         assert ids == ["1", "2"]
-        assert mock_cursor.execute.call_count == 2
+        assert len(_store_calls(mock_cursor)) == 2
         mock_conn.commit.assert_called_once()
 
     def test_add_texts_empty_returns_empty(self):
@@ -304,7 +328,7 @@ class TestPGVectorStoreAddChunk:
         store.add_chunk("hello", metadata={"key": "val"})
 
         # Verify source_id is passed as a parameter to the INSERT
-        insert_call = mock_cursor.execute.call_args
+        insert_call = _store_calls(mock_cursor)[-1]
         params = insert_call[0][1]
         # source_id is the 4th param in the insert
         assert params[3] == "src1"
@@ -372,6 +396,16 @@ class TestPGVectorStoreChunksBySourcePaths:
         assert "metadata->>'source' = ANY(%s)" in sql
         assert params == ("src1", ["/a", "/b"])
 
+    def test_chunks_added_by_hand_can_be_left_out(self):
+        store, _, mock_cursor, _ = _make_store(source_id="src1")
+        mock_cursor.fetchall.return_value = [(4,)]
+
+        assert store.chunk_ids_by_source_paths(["/a"], manual=False) == ["4"]
+        sql, params = mock_cursor.execute.call_args[0]
+        assert "metadata->>'source' = ANY(%s)" in sql
+        assert "COALESCE(metadata->>'chunk_origin', '') <> %s" in sql
+        assert params == ("src1", ["/a"], "manual")
+
     def test_no_paths_runs_no_query(self):
         store, _, mock_cursor, _ = _make_store()
         assert store.chunk_ids_by_source_paths([]) == []
@@ -413,6 +447,15 @@ class TestPGVectorStoreChunksBySourcePaths:
         assert "COALESCE(NULLIF(metadata->>'file_path', ''), NULLIF(metadata->>'key', '')" in sql
         assert "NULLIF(metadata->>'title', '')) = ANY(%s)" in sql and "source_id = %s" in sql
         assert params == ("src1", ["a.md", "b/c.md"])
+
+    def test_file_path_lookup_can_leave_out_the_chunks_added_by_hand(self):
+        store, _, mock_cursor, _ = _make_store(source_id="src1")
+        mock_cursor.fetchall.return_value = [(3,)]
+
+        assert store.chunk_ids_by_file_paths(["a.md"], manual=False) == ["3"]
+        sql, params = mock_cursor.execute.call_args[0]
+        assert "COALESCE(metadata->>'chunk_origin', '') <> %s" in sql
+        assert params == ("src1", ["a.md"], "manual")
 
     def test_the_mutation_scan_raises_while_get_chunks_stays_lenient(self):
         store, _, mock_cursor, _ = _make_store()
@@ -467,8 +510,8 @@ class TestPGVectorSearchWithScores:
     def test_reports_cosine_similarity(self):
         store, _, mock_cursor, _ = _make_store()
         mock_cursor.fetchall.return_value = [
-            ("close", {"source": "a.txt"}, 0.10),
-            ("far", {"source": "b.txt"}, 0.40),
+            (1, "close", {"source": "a.txt"}, 0.10),
+            (2, "far", {"source": "b.txt"}, 0.40),
         ]
 
         results = store.search_with_scores("query", k=2)
@@ -482,8 +525,8 @@ class TestPGVectorSearchWithScores:
     def test_honours_score_threshold(self):
         store, _, mock_cursor, _ = _make_store()
         mock_cursor.fetchall.return_value = [
-            ("close", {}, 0.10),  # sim 0.90 → kept
-            ("far", {}, 0.40),  # sim 0.60 → dropped
+            (3, "close", {}, 0.10),  # sim 0.90 → kept
+            (4, "far", {}, 0.40),  # sim 0.60 → dropped
         ]
 
         results = store.search_with_scores("query", k=5, score_threshold=0.85)
@@ -496,6 +539,16 @@ class TestPGVectorSearchWithScores:
 
         assert store.search_with_scores("query") == []
 
+    def test_hits_carry_their_row_id(self):
+        store, _, mock_cursor, _ = _make_store()
+        mock_cursor.fetchall.return_value = [(41, "close", {}, 0.10), (7, "far", {}, 0.40)]
+
+        results = store.search_with_scores("query", k=2)
+
+        assert [doc.doc_id for doc, _ in results] == ["41", "7"]
+        sql = mock_cursor.execute.call_args_list[0].args[0]
+        assert sql.lstrip().startswith("SELECT id, ")
+
 
 @pytest.mark.unit
 class TestPGVectorPrecomputedQueryVector:
@@ -507,7 +560,7 @@ class TestPGVectorPrecomputedQueryVector:
 
     def test_search_with_scores_skips_embedding(self):
         store, _, mock_cursor, mock_emb = _make_store()
-        mock_cursor.fetchall.return_value = [("hello world", {}, 0.1)]
+        mock_cursor.fetchall.return_value = [(1, "hello world", {}, 0.1)]
 
         results = store.search_with_scores("query", k=2, query_vector=[0.9, 0.8, 0.7])
 
@@ -516,7 +569,7 @@ class TestPGVectorPrecomputedQueryVector:
 
     def test_search_skips_embedding(self):
         store, _, mock_cursor, mock_emb = _make_store()
-        mock_cursor.fetchall.return_value = [("hello world", {}, 0.1)]
+        mock_cursor.fetchall.return_value = [(2, "hello world", {}, 0.1)]
 
         results = store.search("query", k=2, query_vector=[0.9, 0.8, 0.7])
 
@@ -525,7 +578,7 @@ class TestPGVectorPrecomputedQueryVector:
 
     def test_supplied_vector_is_what_the_query_binds(self):
         store, _, mock_cursor, _ = _make_store(source_id="src1")
-        mock_cursor.fetchall.return_value = [("a", {}, 0.1)]
+        mock_cursor.fetchall.return_value = [(3, "a", {}, 0.1)]
 
         store.search_with_scores("query", k=1, query_vector=[0.9, 0.8, 0.7])
 
@@ -604,7 +657,7 @@ class TestPGVectorStoreUpdateChunk:
             returned = store.update_chunk("42", "new text", {"key": "val"})
 
         assert returned == "42"
-        sql, params = mock_cursor.execute.call_args[0]
+        sql, params = _store_calls(mock_cursor)[-1][0]
         assert sql.strip().upper().startswith("UPDATE")
         assert "WHERE id = %s AND source_id = %s" in sql
         assert "INSERT" not in sql.upper() and "DELETE" not in sql.upper()
@@ -691,7 +744,7 @@ class TestPGVectorStoreStripsNulBytes:
         with self._jsonb():
             write(store, "he\x00llo", dict(self._METADATA))
 
-        params = mock_cursor.execute.call_args[0][1]
+        params = _store_calls(mock_cursor)[-1][0][1]
         assert params[0] == "hello"
         assert params[2] == ("jsonb", {**self._CLEAN, **stored_extra})
         mock_emb.embed_documents.assert_called_once_with(["hello"])
@@ -738,8 +791,12 @@ class TestPGVectorStoreGetChunkByKey:
         assert found["doc_id"] == "7"
         sql, params = mock_cursor.execute.call_args[0]
         sql = " ".join(sql.split())
-        assert "WHERE source_id = %s AND strpos(lower(text), %s) > 0 ORDER BY id LIMIT 1" in sql
-        assert params == ("src1", "late pickup")
+        # The chunk where the excerpt sits earliest, not an overlapping chunk before it.
+        assert (
+            "WHERE source_id = %s AND strpos(lower(text), %s) > 0 ORDER BY strpos(lower(text), %s), id LIMIT 1"
+            in sql
+        )
+        assert params == ("src1", "late pickup", "late pickup")
 
     def test_null_metadata_reads_as_empty(self):
         store, _, mock_cursor, _ = _make_store()
@@ -886,7 +943,12 @@ class TestPGVectorPromoteStaged:
         mock_cursor.rowcount = 2
 
         assert store.promote_staged("live:staging") == 2
-        assert [call.args[0].split()[0] for call in mock_cursor.execute.call_args_list] == ["DELETE", "UPDATE"]
+        assert [call.args[0].split()[0] for call in _store_calls(mock_cursor)] == ["DELETE", "UPDATE"]
+        # The staged chunks' keyword index rows move with them.
+        lexical = [call.args for call in mock_cursor.execute.call_args_list if "documents_lexical" in call.args[0]]
+        assert lexical == [
+            ("UPDATE documents_lexical SET source_id = %s WHERE source_id = %s;", ("live", "live:staging")),
+        ]
         mock_conn.commit.assert_called_once()
 
     def test_a_short_staging_set_is_refused_and_the_live_chunks_kept(self):
@@ -926,3 +988,50 @@ class TestPGVectorPromoteStaged:
         with pytest.raises(RuntimeError, match="connection lost"):
             store.promote_staged("live:staging")
         mock_cursor.close.assert_called_once()
+
+    def test_the_document_catalog_is_written_inside_the_swap(self):
+        """D39: on pgvector the rebuilt index and its document rows become current in one transaction."""
+        store, mock_conn, mock_cursor, _ = _make_store(source_id="live")
+        mock_cursor.fetchone.return_value = (3,)
+        mock_cursor.rowcount = 3
+        seen = []
+
+        def _catalog(cursor):
+            seen.append((cursor, len(_store_calls(mock_cursor)), mock_conn.commit.called))
+            cursor.execute("DELETE FROM source_documents ...", {})
+
+        assert store.promote_staged("live:staging", expected=3, in_swap=_catalog) == 3
+
+        # After the count, the delete and the move; before the commit, on the same cursor.
+        assert seen == [(mock_cursor, 3, False)]
+        assert mock_cursor.execute.call_args_list[-1].args[0].startswith("DELETE FROM source_documents")
+        mock_conn.commit.assert_called_once()
+
+    def test_a_failed_catalog_write_keeps_the_old_index(self):
+        store, mock_conn, mock_cursor, _ = _make_store(source_id="live")
+        mock_cursor.rowcount = 3
+
+        def _catalog(cursor):
+            raise RuntimeError("source deleted meanwhile")
+
+        with pytest.raises(RuntimeError, match="source deleted"):
+            store.promote_staged("live:staging", in_swap=_catalog)
+        mock_conn.rollback.assert_called_once()
+        mock_conn.commit.assert_not_called()
+
+    @pytest.mark.parametrize("vector_dsn, app_uri, shares", [
+        ("postgresql://u:p@db:5432/docsgpt", "postgresql+psycopg://u:p@db:5432/docsgpt", True),
+        ("postgresql://u:p@vectors:5432/vec", "postgresql+psycopg://u:p@db:5432/docsgpt", False),
+        ("postgresql://u:p@db:5432/docsgpt", None, False),
+    ])
+    def test_it_shares_the_catalog_transaction_only_in_the_catalogs_database(self, vector_dsn, app_uri, shares):
+        store, _, _, _ = _make_store(source_id="live", connection_string=vector_dsn)
+        with patch("docsgpt.vectorstore.pgvector.settings") as mock_settings:
+            mock_settings.POSTGRES_URI = app_uri
+            assert store.shares_catalog_transaction() is shares
+
+    def test_other_stores_never_share_it(self):
+        from docsgpt.vectorstore.base import BaseVectorStore
+
+        # The base answer, which every store but pgvector keeps.
+        assert BaseVectorStore.shares_catalog_transaction(None) is False

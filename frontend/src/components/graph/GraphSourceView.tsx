@@ -23,6 +23,7 @@ import ConnectorTree from '../ConnectorTree';
 import FileTree from '../FileTree';
 import GraphView, { type GraphLoadStatus } from '../GraphView';
 import PathHeader, { type Crumb } from '../tree/PathHeader';
+import { useDocumentDetails } from '../tree/useDocumentDetails';
 import WebsiteTree from '../WebsiteTree';
 import { type WebsiteSync, useWebsiteChanges } from '../tree/useWebsiteChanges';
 import { Badge } from '../ui/badge';
@@ -161,6 +162,8 @@ export default function GraphSourceView({
   const [openChunkPosition, setOpenChunkPosition] =
     useState<OpenChunkPosition>(null);
   const chunksControllerRef = useRef<ChunksController | null>(null);
+  // A flat source's chunk names its document: its Details open here.
+  const documentDetails = useDocumentDetails(docId);
 
   useEffect(() => {
     let cancelled = false;
@@ -284,6 +287,7 @@ export default function GraphSourceView({
       controllerRef={chunksControllerRef}
       onOpenChunkChange={setOpenChunkPosition}
       linkedChunk={linked}
+      onOpenDocument={documentDetails.open}
     />
   ) : website ? (
     // Before the connector tree: a website on a schedule is synced too, but
@@ -362,20 +366,33 @@ export default function GraphSourceView({
         }
         byline={
           stats
-            ? t('settings.sources.graphrag.view.stats', {
-                entities: t('settings.sources.graphrag.view.entityCount', {
-                  count: stats.nodes,
-                  formatted: formatCount(stats.nodes),
+            ? [
+                t('settings.sources.graphrag.view.stats', {
+                  entities: t('settings.sources.graphrag.view.entityCount', {
+                    count: stats.nodes,
+                    formatted: formatCount(stats.nodes),
+                  }),
+                  relationships: t(
+                    'settings.sources.graphrag.view.relationshipCount',
+                    {
+                      count: stats.edges,
+                      formatted: formatCount(stats.edges),
+                    },
+                  ),
+                  interpolation: { escapeValue: false },
                 }),
-                relationships: t(
-                  'settings.sources.graphrag.view.relationshipCount',
-                  {
-                    count: stats.edges,
-                    formatted: formatCount(stats.edges),
-                  },
-                ),
-                interpolation: { escapeValue: false },
-              })
+                ...(stats.not_extracted
+                  ? [
+                      t('settings.sources.graphrag.view.notExtracted', {
+                        count: stats.not_extracted,
+                        formatted: formatCount(stats.not_extracted),
+                      }),
+                    ]
+                  : []),
+                ...(stats.needs_evidence_rebuild
+                  ? [t('settings.sources.graphrag.view.rebuildForEvidence')]
+                  : []),
+              ].join(' · ')
             : undefined
         }
         actions={
@@ -446,6 +463,7 @@ export default function GraphSourceView({
           <div key={filesPath ?? ''}>{files}</div>
         </TabsContent>
       </Tabs>
+      {documentDetails.panel}
     </div>
   );
 }

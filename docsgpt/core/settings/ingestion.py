@@ -171,8 +171,9 @@ class IngestionSettings(SettingsGroup):
             "Trust-check anydoc's PDF output (docsgpt/parser/file/pdf_trust.py): flag composite (Type0) fonts "
             "without a ToUnicode map, and CJK-declaring PDFs whose extracted text has almost no CJK, the two "
             "classes where anydoc drops text silently. A flagged file re-parses on the docling fallback when "
-            "docling is installed; otherwise the anydoc output is kept and the document gets "
-            'extra_info["parse_warnings"]. ~30 ms per scanned MB.'
+            "docling is installed; otherwise the anydoc output is kept and the findings go to the document's "
+            "parse record (source_documents.parse warnings), or for a chat attachment to its row's "
+            "metadata.parse_warnings. ~30 ms per scanned MB."
         ),
     )
     ANYDOC_TABLEIZE: bool = Field(

@@ -408,11 +408,14 @@ describe('ConnectorTree and FileTree headers', () => {
           canEdit
         />,
       );
+      // The file's own bar keeps its ⋯ (Details); the title row has none.
       expect(
-        container.querySelector(
-          'button[aria-label="settings.sources.menuAlt"]',
-        ),
-      ).toBeNull();
+        Array.from(
+          container.querySelectorAll(
+            'button[aria-label="settings.sources.menuAlt"]',
+          ),
+        ).filter((menu) => !menu.closest('[data-testid="item-bar"]')),
+      ).toEqual([]);
     } finally {
       tree.structure = {
         'a.docx': { type: 'docx' },
@@ -432,11 +435,14 @@ describe('ConnectorTree and FileTree headers', () => {
           canEdit={false}
         />,
       );
+      // The file's own bar keeps its ⋯ (Details); the title row has none.
       expect(
-        container.querySelector(
-          'button[aria-label="settings.sources.menuAlt"]',
-        ),
-      ).toBeNull();
+        Array.from(
+          container.querySelectorAll(
+            'button[aria-label="settings.sources.menuAlt"]',
+          ),
+        ).filter((menu) => !menu.closest('[data-testid="item-bar"]')),
+      ).toEqual([]);
       expect(container.textContent).not.toContain('settings.sources.addChunk');
     } finally {
       tree.structure = {

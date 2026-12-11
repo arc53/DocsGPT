@@ -1,8 +1,8 @@
 import json
 import logging
 import re
-from typing import Any, Dict, Optional
-from urllib.parse import quote, urlencode
+from typing import Any, Dict, Iterable, Optional
+from urllib.parse import quote, unquote, urlencode, urljoin, urlsplit, urlunsplit
 
 import requests
 
@@ -16,6 +16,49 @@ from docsgpt.security.safe_url import UnsafeUserUrlError, pinned_request
 logger = logging.getLogger(__name__)
 
 DEFAULT_TIMEOUT = 90  # seconds
+
+_REDIRECT_STATUS_CODES = frozenset({301, 302, 303, 307, 308})
+
+
+def _display_url(url: str, secrets: Optional[Iterable[str]] = None) -> str:
+    """Reduce a URL to scheme://host[:port]/path for messages and logs.
+
+    Query strings and fragments are dropped because redirects commonly echo the
+    request query and the configured query parameters often hold credentials
+    (for example ``Location: /v1/orders/?api_key=...``). Values substituted from
+    ``query_params`` are masked in the path, since they can also appear there
+    (``/bot{token}/sendMessage``). Userinfo is never printed.
+
+    Args:
+        url: Absolute or relative URL to reduce.
+        secrets: Values to mask wherever they appear in the path.
+
+    Returns:
+        URL without userinfo, query or fragment, with secret values masked.
+    """
+    parsed = urlsplit(url)
+    host = parsed.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    netloc = host
+    try:
+        port = parsed.port
+    except ValueError:
+        # A malformed Location port must not turn a redirect into a generic error.
+        port = None
+    if port:
+        netloc = f"{netloc}:{port}"
+
+    # Decode first so a token escaped with either case (%3A or %3a) still matches,
+    # and mask the longest values first so a short value cannot chew into a longer
+    # one that contains it.
+    path = unquote(parsed.path)
+    values = sorted((str(secret) for secret in secrets or ()), key=len, reverse=True)
+    for value in values:
+        if value and value in path:
+            path = path.replace(value, "***")
+
+    return urlunsplit((parsed.scheme, netloc, path, "", ""))
 
 
 class APITool(Tool):
@@ -68,7 +111,7 @@ class APITool(Tool):
             encoding_rules: OpenAPI encoding rules
 
         Returns:
-            Dict with status_code, data, and message
+            Dict with status, status_code, data, and message
         """
         _VALID_METHODS = {"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"}
 
@@ -78,6 +121,7 @@ class APITool(Tool):
 
         if method.upper() not in _VALID_METHODS:
             return {
+                "status": "error",
                 "status_code": None,
                 "message": f"Unsupported HTTP method: {method}",
                 "data": None,
@@ -111,6 +155,7 @@ class APITool(Tool):
                 except ValueError as e:
                     logger.error(f"Body serialization failed: {str(e)}")
                     return {
+                        "status": "error",
                         "status_code": None,
                         "message": f"Body serialization error: {str(e)}",
                         "data": None,
@@ -134,6 +179,31 @@ class APITool(Tool):
                 headers=request_headers,
                 timeout=DEFAULT_TIMEOUT,
             )
+
+            if response.status_code in _REDIRECT_STATUS_CODES:
+                raw_location = response.headers.get("Location", "")
+                if raw_location:
+                    target_url = _display_url(
+                        urljoin(request_url, raw_location),
+                        secrets=[str(query_params[name]) for name in path_params_used],
+                    )
+                    msg = (
+                        f"The API redirects to '{target_url}'. "
+                        "The tool's URL needs updating in its settings."
+                    )
+                else:
+                    target_url = ""
+                    msg = "URL responded with a redirect but no target location."
+                logger.warning(
+                    f"API call redirect (not followed): {response.status_code} -> {target_url}"
+                )
+                return {
+                    "status": "error",
+                    "status_code": response.status_code,
+                    "message": msg,
+                    "data": None,
+                }
+
             response.raise_for_status()
 
             data = self._parse_response(response)
@@ -146,22 +216,27 @@ class APITool(Tool):
         except UnsafeUserUrlError as e:
             logger.error(f"URL validation failed: {e}")
             return {
+                "status": "error",
                 "status_code": None,
                 "message": f"URL validation error: {e}",
                 "data": None,
             }
         except requests.exceptions.Timeout:
-            logger.error(f"Request timeout for {request_url}")
+            logger.error(
+                f"Request timeout for {_display_url(request_url, secrets=[str(query_params[name]) for name in path_params_used])}"
+            )
             return {
+                "status": "error",
                 "status_code": None,
                 "message": f"Request timeout ({DEFAULT_TIMEOUT}s exceeded)",
                 "data": None,
             }
         except requests.exceptions.ConnectionError as e:
-            logger.error(f"Connection error: {str(e)}")
+            logger.error(f"Connection error while calling the API: {type(e).__name__}")
             return {
+                "status": "error",
                 "status_code": None,
-                "message": f"Connection error: {str(e)}",
+                "message": "Connection error: could not reach the API.",
                 "data": None,
             }
         except requests.exceptions.HTTPError as e:
@@ -171,20 +246,23 @@ class APITool(Tool):
             except (json.JSONDecodeError, ValueError):
                 error_data = response.text
             return {
+                "status": "error",
                 "status_code": response.status_code,
                 "message": f"HTTP Error {response.status_code}",
                 "data": error_data,
             }
         except requests.exceptions.RequestException as e:
-            logger.error(f"Request failed: {str(e)}")
+            logger.error(f"Request failed: {type(e).__name__}")
             return {
+                "status": "error",
                 "status_code": response.status_code if response else None,
-                "message": f"API call failed: {str(e)}",
+                "message": "API call failed.",
                 "data": None,
             }
         except Exception as e:
             logger.error(f"Unexpected error in API call: {str(e)}", exc_info=True)
             return {
+                "status": "error",
                 "status_code": None,
                 "message": f"Unexpected error: {str(e)}",
                 "data": None,
