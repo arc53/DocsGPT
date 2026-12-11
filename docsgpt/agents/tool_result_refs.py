@@ -75,6 +75,11 @@ def is_ref(value: Any) -> bool:
     return isinstance(value, str) and _REF_RE.match(value) is not None
 
 
+def reader_enabled() -> bool:
+    """Whether stored results can be read independently of the write budget."""
+    return bool(getattr(settings, "TOOL_RESULT_REFS_ENABLED", True))
+
+
 def enabled(max_tokens: Optional[int] = None) -> bool:
     """Whether large results are stored by reference rather than cut.
 
@@ -83,7 +88,7 @@ def enabled(max_tokens: Optional[int] = None) -> bool:
             available even when the global cap is off; otherwise the global cap
             decides, as before.
     """
-    if not bool(getattr(settings, "TOOL_RESULT_REFS_ENABLED", True)):
+    if not reader_enabled():
         return False
     if isinstance(max_tokens, int) and not isinstance(max_tokens, bool) and max_tokens > 0:
         return True

@@ -718,19 +718,22 @@ class TestLaterTurns:
         assert not refs.history_has_refs([{"tool_calls": [{"result": "x"}]}, {"prompt": "p"}])
         assert not refs.history_has_refs(None)
 
+    @pytest.mark.parametrize(("cap", "refs_enabled"), [(200, True), (0, True), (0, False)])
     def test_a_conversation_with_a_stored_result_offers_the_query_tool(
-        self, agent_base_params, mock_llm_creator, mock_llm_handler_creator
+        self, agent_base_params, mock_llm_creator, mock_llm_handler_creator, monkeypatch, cap, refs_enabled
     ):
         from docsgpt.agents.classic_agent import ClassicAgent
 
+        monkeypatch.setattr(refs.settings, "TOOL_RESULT_MAX_TOKENS", cap)
+        monkeypatch.setattr(refs.settings, "TOOL_RESULT_REFS_ENABLED", refs_enabled)
         history = [{"prompt": "p", "response": "r", "tool_calls": [{"result_ref": "res-20260101-aaaaaaaaaaaa"}]}]
         agent = ClassicAgent(**{**agent_base_params, "chat_history": history})
         agent._llm_supports_tools = lambda: True
         agent.tool_executor.conversation_id = "conv-1"
         tools = {}
         agent._prepare_tools(tools)
-        assert QUERY_TOOL_RESULT in tools
-        assert any(t["function"]["name"] == QUERY_TOOL_RESULT for t in agent.tools)
+        assert (QUERY_TOOL_RESULT in tools) is refs_enabled
+        assert any(t["function"]["name"] == QUERY_TOOL_RESULT for t in agent.tools) is refs_enabled
 
     def test_a_job_event_naming_a_ref_offers_the_query_tool_without_history(
         self, agent_base_params, mock_llm_creator, mock_llm_handler_creator
