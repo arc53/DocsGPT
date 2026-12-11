@@ -1,5 +1,5 @@
 import { FileDown } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
 import { useNavigate } from 'react-router-dom';
@@ -33,6 +33,7 @@ import { RadioGroup, RadioGroupItem } from '../../components/ui/radio-group';
 import { SectionHeader } from '../../components/ui/section-header';
 import { Textarea } from '../../components/ui/textarea';
 import { useDebouncedValue } from '../../hooks';
+import { useQueuedSave } from '../../hooks/useQueuedSave';
 import ConfirmationModal from '../../modals/ConfirmationModal';
 import { ActiveState } from '../../models/misc';
 import { showActionToast } from '../../notifications/actionToastSlice';
@@ -219,7 +220,9 @@ export default function SettingsTab({
   useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
 
   // Rejects with the message to show, so the leave dialog can keep it open.
-  const saveTeam = useCallback(async () => {
+  // The inline Save and the leave dialog's share one queue: a save asked
+  // for while another runs waits, then sends the form as it stands.
+  const saveTeam = useQueuedSave(async () => {
     setSaving(true);
     try {
       let res;
@@ -242,7 +245,7 @@ export default function SettingsTab({
     } finally {
       setSaving(false);
     }
-  }, [team.id, name, description, token, t, dispatch]);
+  });
 
   const canSave = dirty && name.trim() !== '';
   useEffect(() => {

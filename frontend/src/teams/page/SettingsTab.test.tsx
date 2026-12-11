@@ -465,6 +465,109 @@ describe('SettingsTab', () => {
     expect(onLeaveSave).toHaveBeenLastCalledWith(null);
   });
 
+  // The inline Save is running: the leave dialog's save waits for it, then
+  // saves what the form holds, so the older edit can't land last.
+  it('runs the leave save after a running save, with the newer edit', async () => {
+    const onLeaveSave = vi.fn();
+    let finishFirst!: (value: { success: boolean }) => void;
+    update
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          finishFirst = resolve;
+        }),
+      )
+      .mockResolvedValue({ success: true });
+    act(() =>
+      root.render(
+        <MemoryRouter initialEntries={['/teams/t1/settings']}>
+          <SettingsTab team={TEAM} role="owner" onLeaveSave={onLeaveSave} />
+        </MemoryRouter>,
+      ),
+    );
+    await flush();
+    const name = body().querySelector<HTMLInputElement>(
+      'input[name="team-name"]',
+    )!;
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!;
+    const type = (value: string) =>
+      act(() => {
+        setter.call(name, value);
+        name.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    type('First');
+    act(() => button('settings.teams.save')!.click());
+    await flush();
+    type('Second');
+    const leaveSave = onLeaveSave.mock.lastCall![0] as () => Promise<void>;
+    let saved!: Promise<void>;
+    await act(async () => {
+      saved = leaveSave();
+    });
+    await flush();
+    expect(update).toHaveBeenCalledTimes(1);
+
+    await act(async () => finishFirst({ success: true }));
+    await act(async () => saved);
+    expect(update).toHaveBeenCalledTimes(2);
+    expect(update).toHaveBeenLastCalledWith(
+      't1',
+      { name: 'Second', description: 'Freight desk' },
+      TOKEN,
+    );
+  });
+
+  it('runs the leave save even when the running save fails', async () => {
+    const onLeaveSave = vi.fn();
+    let failFirst!: (reason: unknown) => void;
+    update
+      .mockReturnValueOnce(
+        new Promise((_, reject) => {
+          failFirst = reject;
+        }),
+      )
+      .mockResolvedValue({ success: true });
+    act(() =>
+      root.render(
+        <MemoryRouter initialEntries={['/teams/t1/settings']}>
+          <SettingsTab team={TEAM} role="owner" onLeaveSave={onLeaveSave} />
+        </MemoryRouter>,
+      ),
+    );
+    await flush();
+    const name = body().querySelector<HTMLInputElement>(
+      'input[name="team-name"]',
+    )!;
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!;
+    const type = (value: string) =>
+      act(() => {
+        setter.call(name, value);
+        name.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    type('First');
+    act(() => button('settings.teams.save')!.click());
+    await flush();
+    type('Second');
+    const leaveSave = onLeaveSave.mock.lastCall![0] as () => Promise<void>;
+    let saved!: Promise<void>;
+    await act(async () => {
+      saved = leaveSave();
+    });
+    await act(async () => failFirst(new Error('down')));
+    await act(async () => expect(saved).resolves.toBeUndefined());
+    expect(update).toHaveBeenCalledTimes(2);
+    expect(update).toHaveBeenLastCalledWith(
+      't1',
+      { name: 'Second', description: 'Freight desk' },
+      TOKEN,
+    );
+  });
+
   it('reports nothing unsaved once it closes', async () => {
     const onDirtyChange = vi.fn();
     act(() =>
