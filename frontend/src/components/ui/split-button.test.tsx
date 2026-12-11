@@ -135,6 +135,22 @@ describe('SplitButton', () => {
     expect(tooltip()).toBeNull();
   });
 
+  it('is a plain Main, whole pill and no chevron, with no other ways to offer', async () => {
+    await render(split({ options: [] }));
+    const buttons = container.querySelectorAll<HTMLButtonElement>('button');
+    expect(buttons).toHaveLength(1);
+    const [main] = buttons;
+    expect(main.textContent).toBe('Approve');
+    expect(main.getAttribute('data-variant')).toBe('default');
+    expect(main.getAttribute('data-size')).toBe('sm');
+    expect(main.className).not.toContain('rounded-r-none');
+    expect(
+      container.querySelector('[data-slot="dropdown-menu-trigger"]'),
+    ).toBeNull();
+    await act(async () => main.click());
+    expect(onApprove).toHaveBeenCalled();
+  });
+
   it('turns both halves off while busy or disabled', async () => {
     await render(split({ loading: true }));
     let [main, chevron] = halves();

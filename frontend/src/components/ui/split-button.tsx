@@ -32,6 +32,19 @@ function SplitButton({
   loading = false,
   disabled = false,
 }: SplitButtonProps) {
+  // No other ways to offer: a plain Main, whole pill and no empty menu.
+  if (options.length === 0)
+    return (
+      <Button
+        type="button"
+        place={place}
+        loading={loading}
+        disabled={disabled}
+        onClick={onClick}
+      >
+        {label}
+      </Button>
+    );
   return (
     <div data-slot="split-button" className="inline-flex shrink-0 gap-px">
       <Button
