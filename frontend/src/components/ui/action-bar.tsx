@@ -216,8 +216,10 @@ function rowWidths(measure: ActionBarMeasure, forms: ActionBarForms): number[] {
  * the actions on row 2, the views on row 1 when they fit there at the
  * start's floor, else first on row 2. Where that would need a third row,
  * the lead collapses instead (step 7): the crumbs become one ‹ and the
- * picker its icon. A row still too wide after that `overflows`; it never
- * takes a third row.
+ * picker its icon. Once stacked, the items take steps 3 and 4 again from
+ * their labels, on row 2 alone; the status stays the dot and the views
+ * keep their place and form. A row still too wide after that `overflows`;
+ * it never takes a third row.
  *
  * @param available The row's own width.
  * @param measure The natural width of every part, in each of its forms.
@@ -254,30 +256,43 @@ function fitActionBar(
   const order = measure.items
     .map((item, index) => ({ ...item, index }))
     .sort((a, b) => a.priority - b.priority || a.index - b.index);
-  for (const item of order) {
-    if (item.firstIntoMenu) continue;
-    forms.items[item.index] = 'icon';
-    forms.step = 3;
-    if (fits()) return forms;
-  }
-  for (const item of order) {
-    if (!item.movable) continue;
-    forms.items[item.index] = 'menu';
-    forms.step = 4;
-    if (fits()) return forms;
-  }
+  // Steps 3 and 4 from the items' labels, until the row fits. Stacked
+  // (`again`), only row 2 changes, and the step stays 6 or 7.
+  const shrinkItems = (again: boolean) => {
+    forms.items = measure.items.map(() => 'label');
+    if (again && fits()) return true;
+    for (const item of order) {
+      if (item.firstIntoMenu) continue;
+      forms.items[item.index] = 'icon';
+      if (!again) forms.step = 3;
+      if (fits()) return true;
+    }
+    for (const item of order) {
+      if (!item.movable) continue;
+      forms.items[item.index] = 'menu';
+      if (!again) forms.step = 4;
+      if (fits()) return true;
+    }
+    return false;
+  };
+  if (shrinkItems(false)) return forms;
   if (measure.start) {
     forms.title = 'truncated';
     forms.step = 5;
     if (fits()) return forms;
   }
-  // The views on row 1 if they fit there, else first on row 2.
+  // The views on row 1 if they fit there, else first on row 2; then row 2
+  // takes the items' steps again with the room it has. The forms step 4
+  // left fit, so this ends at them at the latest.
   const placeViews = () => {
     forms.viewsRow = 1;
-    if (fits()) return true;
-    if (!measure.views) return false;
-    forms.viewsRow = 2;
-    return fits();
+    if (!fits()) {
+      if (!measure.views) return false;
+      forms.viewsRow = 2;
+      if (!fits()) return false;
+    }
+    shrinkItems(true);
+    return true;
   };
   if (measure.start || measure.views) {
     forms.rows = 2;

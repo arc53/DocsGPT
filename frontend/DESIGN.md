@@ -356,15 +356,19 @@ on the row's own width, never the viewport, until it fits:
    Save draft).
 5. The title truncates, down to about 12 characters.
 6. The row stacks: the lead (crumbs, title, views) on row 1, where the name
-   truncates with an ellipsis, and the actions, in their step-5 forms, on
-   row 2 at the end. Views that don't fit row 1 beside the title at its 12
-   characters start row 2.
+   truncates with an ellipsis, and the actions on row 2 at the end. Views
+   that don't fit row 1 beside the title at its 12 characters start row 2.
+   Row 2 then takes steps 3 and 4 again on its own, from the labels, so
+   the items it has room for come back out of the ⋯ (a `»` with nothing
+   left in it goes). The status stays a dot, and the views keep the place
+   and form row 1 gave them.
 7. Never three rows: where step 6 would need one (Übersicht, Veröffentlichen
    and ⋯ on a 390 phone), the lead collapses instead. The crumbs become one
    back `ChevronLeft` (a ghost pill named by the parent crumb, its tooltip
    too, going where it goes) and the views picker its icon and
    `ChevronDown`, named by the current value. The picker stays on row 1 when
-   it fits there, else it starts row 2.
+   it fits there, else it starts row 2, and row 2 retakes steps 3 and 4 as
+   at step 6.
 
 Main keeps its label. A row of actions never splits its buttons over two
 rows (step 6 moves them all under the lead) and never truncates a button's

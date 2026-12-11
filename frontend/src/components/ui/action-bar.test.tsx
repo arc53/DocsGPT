@@ -112,8 +112,11 @@ describe('fitActionBar: the steps, in order', () => {
   it('step 4 never moves an item that cannot go into a menu', () => {
     const measure = base();
     measure.items[0].movable = false;
-    const forms = fitActionBar(400, measure);
-    expect(forms.items).toEqual(['icon', 'menu']);
+    // After step 4: 324 + 16 + 38 + 96 + 36 + 2×8 = 526; any narrower, it stacks.
+    const forms = fitActionBar(526, measure);
+    expect(forms).toMatchObject({ step: 4, items: ['icon', 'menu'] });
+    // Nor does row 2, once stacked: 38 + 96 + 36 + 16 = 186.
+    expect(fitActionBar(10, measure).items).toEqual(['icon', 'menu']);
   });
 
   it('step 5: the title truncates once nothing else can go', () => {
@@ -131,10 +134,11 @@ describe('fitActionBar: the steps, in order', () => {
     const stacked = fitActionBar(379, base());
     expect(stacked).toEqual({
       step: 6,
-      // The actions keep their step-5 forms.
+      // The status stays the dot; row 2 runs the items' steps again on its
+      // own and has room for both labels: 100 + 100 + 96 + 36 + 3×8 = 356.
       status: 'dot',
       views: 'picker',
-      items: ['menu', 'menu'],
+      items: ['label', 'label'],
       title: 'truncated',
       rows: 2,
       // Row 1: 100 + 24 + 100 = 224, the views still beside the start.
@@ -143,6 +147,35 @@ describe('fitActionBar: the steps, in order', () => {
       overflows: false,
     });
     expect(fitActionBar(224, base()).viewsRow).toBe(1);
+  });
+
+  it('step 6: row 2 takes the items through labels, icons and the ⋯ again', () => {
+    // Row 2 alone (row 1 needs 224): one label off at 355 (294), both at
+    // 293 (232), one in the ⋯ at 231 (186).
+    expect(fitActionBar(355, base()).items).toEqual(['label', 'icon']);
+    expect(fitActionBar(293, base()).items).toEqual(['icon', 'icon']);
+    expect(fitActionBar(231, base())).toMatchObject({
+      step: 6,
+      rows: 2,
+      viewsRow: 1,
+      items: ['icon', 'menu'],
+    });
+    // Row 2 as full as step 4 left it (the picker, then the Main and the
+    // ⋯: 256): the same forms as before the stack.
+    expect(fitActionBar(256, wideStart()).items).toEqual(['menu', 'menu']);
+  });
+
+  it('step 6: row 2 keeps firstInto, priorities, and drops an empty »', () => {
+    const measure = base();
+    measure.items[1].firstIntoMenu = true;
+    // Item 1 skips the icon: once item 0's icon is not enough (294), it goes
+    // straight from its label into the ⋯ (186).
+    expect(fitActionBar(355, measure).items).toEqual(['icon', 'label']);
+    expect(fitActionBar(293, measure).items).toEqual(['icon', 'menu']);
+    // A row with no ⋯ of its own draws no » while nothing is in it.
+    const bare = { ...base(), menu: { trigger: 36, own: false } };
+    // Row 2: 100 + 38 + 96 + 2×8 = 250, no » (it would be 294).
+    expect(fitActionBar(250, bare).items).toEqual(['label', 'icon']);
   });
 
   // A start of 200 at its floor: row 1 with the picker is 324, row 2 is the
@@ -377,6 +410,53 @@ describe('fitActionBar: the builder toolbar strips of mock row 9', () => {
 // The /design demo frame (mock-audit section 2): its px-6 and border are the
 // strip's, so `row` holds. Every width stays on two rows at most and clips
 // nothing.
+// The /design "Action bar in a row" demo at a 340 frame (306px row): no ⋯
+// of its own, so moved items go into a ». The items and the Main are the
+// mock's measure-layer widths (Test retrieval 132, Reconnect 116, either
+// icon 32, Sync now 90); the start and views are round numbers that put the
+// picker on row 1, as the mock found.
+describe('fitActionBar: the Action bar in a row demo', () => {
+  const rowDemo = (): ActionBarMeasure => ({
+    start: { full: 170, min: 100 },
+    views: { tabs: 130, picker: 110 },
+    main: { plain: 90, dotted: 106 },
+    items: [
+      // Test retrieval
+      {
+        label: 132,
+        icon: 32,
+        priority: 1,
+        movable: true,
+        firstIntoMenu: false,
+      },
+      // Reconnect
+      {
+        label: 116,
+        icon: 32,
+        priority: 0,
+        movable: true,
+        firstIntoMenu: false,
+      },
+    ],
+    menu: { trigger: 32, own: false },
+    gaps: { cluster: 8, start: 24, between: 16 },
+  });
+
+  it('340: Test retrieval keeps its label, Reconnect is icon-only, no »', () => {
+    // Both labelled: 132 + 116 + 90 + 16 = 354 of 306; Reconnect (priority
+    // 0) drops its label first: 270. Nothing is in the », so it goes.
+    const forms = fitActionBar(306, rowDemo());
+    expect(forms).toMatchObject({
+      step: 6,
+      rows: 2,
+      viewsRow: 1,
+      items: ['label', 'icon'],
+      overflows: false,
+    });
+    expect(forms.items).not.toContain('menu');
+  });
+});
+
 describe('fitActionBar: the /design frame past step 5', () => {
   const langs = ['en', 'de', 'ru'] as const;
 
@@ -403,9 +483,29 @@ describe('fitActionBar: the /design frame past step 5', () => {
         viewsRow: 1,
         views: 'picker',
         status: 'dot',
-        items: ['menu', 'menu'],
         overflows: false,
       });
+  });
+
+  // Recheck R3 (mock-recheck rm2): row 2 runs the items' steps again on its
+  // own width. The status stays the dot, the views keep row 1's place.
+  it('600: row 2 has room, so the items take their labels back', () => {
+    // en: 126 + 111 + 105 + 36 + 3×8 = 402 of 550 (the mock: 404).
+    expect(fitActionBar(row(600), builder('en')).items).toEqual([
+      'label',
+      'label',
+    ]);
+    // de: 179 + 120 + 157 + 36 + 24 = 516 of 550 (the mock: 522).
+    expect(fitActionBar(row(600), builder('de')).items).toEqual([
+      'label',
+      'label',
+    ]);
+    // ru: 578 with both; Preview (priority 2) goes before Save draft only
+    // because Save draft skips the icon step.
+    expect(fitActionBar(row(600), builder('ru')).items).toEqual([
+      'label',
+      'icon',
+    ]);
   });
 
   it('390 en: the picker starts row 2', () => {
@@ -429,6 +529,25 @@ describe('fitActionBar: the /design frame past step 5', () => {
       viewsRow: 2,
       overflows: false,
     });
+  });
+
+  it('390 en: row 2 is as full as step 4 left it, so nothing changes', () => {
+    // The picker starts row 2: 139 + 16 + 38 + 105 + 36 + 16 = 350 > 340
+    // with Preview's icon, so both stay in the ⋯.
+    expect(fitActionBar(row(390), builder('en')).items).toEqual([
+      'menu',
+      'menu',
+    ]);
+  });
+
+  it("390 de: the picker as its icon frees room for Preview's icon", () => {
+    // 74 + 16 + 38 + 157 + 36 + 16 = 337 of 340. Narrowing from 600, de's
+    // Preview goes into the ⋯ at step 6 and comes back here at step 7: the
+    // rule, accepted in the recheck, not a special case.
+    expect(fitActionBar(row(390), builder('de')).items).toEqual([
+      'menu',
+      'icon',
+    ]);
   });
 
   it('390: two rows in every language, with either name', () => {
@@ -665,7 +784,8 @@ describe('ActionBar', () => {
 
   it("puts the items it moved first in the ⋯, before the row's own", async () => {
     widths = builderWidths();
-    available = 400;
+    // No CSS, so no gaps: step 4 on one row, both items in the ⋯.
+    available = 660;
     await render(bar());
     const trigger = button('More actions')!;
     await act(async () => {
@@ -718,6 +838,9 @@ describe('ActionBar', () => {
     expect(lead().className).toContain('basis-full');
     expect(cluster().className).toContain('ml-auto');
     expect(lead().contains(button('Overview')!)).toBe(true);
+    // Row 2 has room again (126 + 111 + 105 + 36 = 378): the labels are back.
+    expect(button('Save draft')!.textContent).toContain('Save draft');
+    expect(button('Preview')!.textContent).toContain('Preview');
     available = row(1440);
     await act(async () => resize?.());
     expect(live().getAttribute('data-step')).toBe('0');
