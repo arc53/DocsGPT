@@ -1019,6 +1019,52 @@ class TestPickStoredNames:
         assert self._pick([("a.txt", "a.txt")], {"a.txt": "a.txt"}) == ["a.txt"]
         assert self._pick([("a.txt", "a.txt")], stored={"a.txt"}) == ["a.txt"]
 
+    def test_a_numbered_long_name_is_no_longer_than_the_cleaned_name(self):
+        # 241 bytes is as long as a cleaned name can be and still be saved by
+        # LocalStorage, whose temporary name adds 14 bytes; "_2" must not
+        # push the second file past that.
+        cleaned = "a" * 237 + ".txt"
+        names = self._pick([(cleaned, cleaned), (cleaned, " " + cleaned)])
+        assert names[0] == cleaned
+        assert names[1].endswith("_2.txt")
+        assert len(names[1].encode()) == len(cleaned.encode())
+        # Added again, each file is found at the name it was given.
+        file_name_map = {names[0]: cleaned, names[1]: " " + cleaned}
+        assert self._pick([(cleaned, " " + cleaned)], file_name_map) == [names[1]]
+
+    def test_a_short_name_is_numbered_without_being_cut(self):
+        assert self._pick([("ab.txt", "x"), ("ab.txt", "y")]) == [
+            "ab.txt",
+            "ab_2.txt",
+        ]
+
+    def test_each_name_is_looked_up_in_storage_once(self):
+        from docsgpt.api.user.sources.upload import _pick_stored_names
+
+        looked_up = []
+
+        def exists(name):
+            looked_up.append(name)
+            return name in {"2024_2.pdf", "2024_3.pdf"}
+
+        files = [("2024.pdf", f"{index} 2024.pdf") for index in range(4)]
+        assert _pick_stored_names(files, {}, "", exists) == [
+            "2024.pdf",
+            "2024_4.pdf",
+            "2024_5.pdf",
+            "2024_6.pdf",
+        ]
+        assert sorted(looked_up) == sorted(set(looked_up))
+
+    def test_a_failed_storage_lookup_is_not_taken_as_a_free_name(self):
+        from docsgpt.api.user.sources.upload import _pick_stored_names
+
+        def exists(name):
+            raise RuntimeError("storage unreachable")
+
+        with pytest.raises(RuntimeError):
+            _pick_stored_names([("2024.pdf", "a"), ("2024.pdf", "b")], {}, "", exists)
+
 
 class TestManageSourceFiles:
     def test_returns_401_unauthenticated(self, app):

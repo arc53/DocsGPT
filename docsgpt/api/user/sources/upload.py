@@ -581,6 +581,21 @@ def _file_name_map_of(source: dict) -> dict:
     return file_name_map if isinstance(file_name_map, dict) else {}
 
 
+# A numbered name is kept within this many bytes, or within the length of the
+# name it numbers when that is longer: a cleaned name that could be stored
+# still can once it takes a suffix, and the margin is left for what storage
+# adds to it, such as LocalStorage's temporary name.
+_NUMBERED_NAME_MAX_BYTES = 200
+
+
+def _numbered_name(stem: str, count: int, ext: str, limit: int) -> str:
+    """``{stem}_{count}{ext}``, its stem cut so the name fits in ``limit`` bytes."""
+    suffix = f"_{count}{ext}"
+    room = max(limit - len(suffix.encode()), 1)
+    stem = stem.encode()[:room].decode(errors="ignore") or stem[:1]
+    return f"{stem}{suffix}"
+
+
 def _pick_stored_names(
     files: list[tuple[str, str]],
     file_name_map: dict,
@@ -594,13 +609,15 @@ def _pick_stored_names(
     file already has in the source is reused, so adding it again replaces it.
     A different original file that cleans up to a name in use takes the next
     free ``_2``, ``_3``, ... suffix, which is neither taken in this request,
-    nor mapped to another file, nor stored.
+    nor mapped to another file, nor stored. A numbered name is no longer than
+    the cleaned name, or ``_NUMBERED_NAME_MAX_BYTES``, whichever is longer.
 
     Args:
         files: ``(cleaned name, original name)`` of each added file, in order.
         file_name_map: The source's map from relative path to original name.
         parent_dir: The folder the files are added to, ``""`` for the root.
-        exists: Whether a name is already stored in that folder.
+        exists: Whether a name is already stored in that folder. Asked once
+            per name; a lookup that fails must raise, not answer ``False``.
 
     Returns:
         The stored name of each file, in the order given.
@@ -613,18 +630,37 @@ def _pick_stored_names(
         key_folder, _, key_name = sync_manifest.normalize_path(key).rpartition("/")
         if key_folder == folder:
             held[key_name] = original
+    stored: dict[str, bool] = {}
+
+    def is_stored(name: str) -> bool:
+        # Many files cleaning up to one name would otherwise look up the
+        # same _2, _3, ... in storage again for each file.
+        if name not in stored:
+            stored[name] = exists(name)
+        return stored[name]
+
     claimed: set[str] = set()
     names: list[str] = []
     for cleaned, original in files:
         stem, ext = posixpath.splitext(cleaned)
-        variant = re.compile(rf"{re.escape(stem)}(_\d+)?{re.escape(ext)}")
+        limit = max(len(cleaned.encode()), _NUMBERED_NAME_MAX_BYTES)
+        numbered = re.compile(rf".*_(\d+){re.escape(ext)}")
+
+        def is_variant(held_name: str) -> bool:
+            if held_name == cleaned:
+                return True
+            match = numbered.fullmatch(held_name)
+            return bool(match) and held_name == _numbered_name(
+                stem, int(match.group(1)), ext, limit
+            )
+
         name = next(
             (
                 held_name
                 for held_name, held_original in held.items()
                 if held_original == original
                 and held_name not in claimed
-                and variant.fullmatch(held_name)
+                and is_variant(held_name)
             ),
             None,
         )
@@ -633,12 +669,11 @@ def _pick_stored_names(
             if name in claimed or held.get(name, original) != original:
                 count = 2
                 while (
-                    f"{stem}_{count}{ext}" in claimed
-                    or f"{stem}_{count}{ext}" in held
-                    or exists(f"{stem}_{count}{ext}")
+                    (name := _numbered_name(stem, count, ext, limit)) in claimed
+                    or name in held
+                    or is_stored(name)
                 ):
                     count += 1
-                name = f"{stem}_{count}{ext}"
         claimed.add(name)
         names.append(name)
     return names
