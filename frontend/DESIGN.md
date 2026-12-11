@@ -354,7 +354,47 @@ lone action beside a name that doesn't fit on a phone (the shared agent
 card's Edit, in a long locale) is two elements, an `IconButton` with
 `sm:hidden` and the labelled `Button` with `hidden sm:inline-flex`.
 
-<!-- API: ActionBar goes here when it lands. -->
+In code the row is one `ActionBar` (`ui/action-bar.tsx`); never hand-build
+it. `<ActionBar place start views status items menu menuLabel />`:
+
+- `place` is `chrome` or `row`, and sizes every button in it.
+- `start` is the title or crumbs. The part that truncates is an
+  `ActionBarTitle` (an object's name, 32ch at most): step 5 takes it down to
+  12ch, and no further; a start without one never truncates.
+- `views` is tabs or a segmented group as data: `{ label, value, options,
+  onValueChange?, onNavigate? }`, each option `{ value, label, icon?,
+  group?, to? }`. Options with `to` are route tabs (`NavTab` links, through
+  `onNavigate`), without it a `ToggleGroup`. Step 2 makes them one picker,
+  the current value and `ChevronDown`; the option's `icon` shows in the
+  picker and its menu only, under each `group` heading.
+- `status` is the state's words ("Unsaved changes"). Step 1 makes it a dot
+  on the Main, and the words go to the Main's tooltip and description; with
+  no Main it keeps its words.
+- `items` are `{ look: 'main', label }` (at most one: a second throws in
+  development and tests), `{ look: 'secondary' | 'quiet', label, icon,
+  priority?, tint?, firstInto? }` (the icon is required: it is what the
+  button turns into), or `{ render: (form) => element, priority? }` for a
+  popover trigger, which drops its label but never moves. All take
+  `onClick`, `loading` and `disabled`. Higher `priority` stays longer (equal
+  ones go in row order); `firstInto: 'menu'` skips the icon step. The bar
+  draws the items in order, then the Main, then the ⋯.
+- `menu` is the object's `MenuOption[]` and `menuLabel` the ⋯'s name. Items
+  that don't fit go in above the object's own, after a rule; a row with no
+  `menu` grows a `»` (`ChevronsRight`) for them.
+
+It reads the row's own width (a `ResizeObserver`, never the viewport) and
+each part's width in both forms from a hidden `inert` copy, so labels,
+language and fonts count; `fitActionBar(available, measure)` decides, in a
+layout effect, so nothing flickers. Where nothing has a width (a test DOM, a
+hidden row) every part is drawn in full. The gaps are the builder's: 8px
+between buttons, 24px between the start and the views, 16px between the
+halves.
+
+**Split button** (`ui/split-button.tsx`): a Main with a chevron half that
+opens a menu of its variants, one filled pill split by a 1px gap that
+shows the surface (no colour of its own). `<SplitButton place label onClick menuLabel options />`: Approve,
+with "Approve, don't ask again" in the menu. It is an answer, so it is never
+in an `ActionBar` and never drops its label.
 
 #### Which icon
 
@@ -1168,6 +1208,10 @@ or dialog; `right` on the collapsed sidebar rail, where a top tooltip would
 cover the button above; the default `top` everywhere else (under an answer,
 in the composer, in rows). Toast close and collapse buttons are plain `Button`s with
 an `aria-label` and no tooltip.
+
+An icon that turns a view on and off (the code frame's Code) is an
+`IconButton` with `pressed`: it sets `aria-pressed`, and it is `ghost-muted`
+while off and the `secondary` tint while on, like a `ToggleChip`.
 
 Tooltip text is 12px in a box at most 320px wide (`max-w-xs`) that wraps
 with `text-pretty`, so a two-line tooltip fills its box; `text-balance` would
@@ -2268,7 +2312,9 @@ is for a host that turns `accent` itself, which a panel header doesn't.
 A menu behind a labelled button ("Actions" as an `outline` pill with a
 `ChevronDown`, "Download", a title button) passes that Button as `trigger`
 instead of `triggerLabel`; its clicks propagate as usual and it has no
-tooltip. Don't hand-build this menu from `DropdownMenu`, and don't declare a
+tooltip. `overflow` takes the rows an `ActionBar` moved in (drawn first,
+a rule after them) and `icon` swaps the trigger's glyph (the bar's `»`);
+both are the bar's, not a call site's. Don't hand-build this menu from `DropdownMenu`, and don't declare a
 local option type. A raw `DropdownMenu` is only for custom content (Help, the
 team switcher, and the account menu: `ProfileButton`, whose header is a
 `DropdownMenuLabel` (avatar, name and email) over a separator and Sign

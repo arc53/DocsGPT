@@ -1,5 +1,6 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { ACTIONS, actionVariant } from '@/components/ui/actions';
@@ -29,8 +30,9 @@ afterEach(async () => {
   container.remove();
 });
 
+// ButtonSection's ActionBar draws route tabs.
 const render = async (element: React.ReactElement) => {
-  await act(async () => root.render(element));
+  await act(async () => root.render(<MemoryRouter>{element}</MemoryRouter>));
 };
 
 // The matrix columns: text sizes only (icon and link sizes have their own demos).

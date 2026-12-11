@@ -1,6 +1,12 @@
 import {
   ArrowRight,
+  CalendarClock,
+  ChartNoAxesColumn,
   Check,
+  CodeXml,
+  Lightbulb,
+  ScrollText,
+  ShieldCheck,
   Copy,
   ExternalLink,
   Mic,
@@ -21,6 +27,7 @@ import {
   X,
 } from 'lucide-react';
 import { useState } from 'react';
+import { ActionBar, ActionBarTitle } from '@/components/ui/action-bar';
 import {
   ACTIONS,
   ActionButton,
@@ -28,7 +35,15 @@ import {
   type ActionVerb,
 } from '@/components/ui/actions';
 import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Avatar } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
+import {
+  Breadcrumb,
+  BreadcrumbItem,
+  BreadcrumbLink,
+  BreadcrumbList,
+  BreadcrumbSeparator,
+} from '@/components/ui/breadcrumb';
 import {
   Button,
   buttonPlaceNames,
@@ -48,6 +63,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { SplitButton } from '@/components/ui/split-button';
 import { NavTab } from '@/components/ui/tabs';
 import { ToggleChip } from '@/components/ui/toggle-chip';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
@@ -82,6 +98,172 @@ const ICON_SIZES = buttonSizeNames.filter(
   (size): size is Extract<typeof size, `icon${string}`> =>
     size.startsWith('icon'),
 );
+
+// The workflow builder's toolbar in the three languages mock row 9 measured.
+const BAR_COPY = {
+  en: {
+    agents: 'Agents',
+    draft: 'Draft',
+    tabs: ['Overview', 'Schedules', 'Analytics', 'Insights', 'Logs'],
+    monitoring: 'Monitoring',
+    unsaved: 'Unsaved changes',
+    saveDraft: 'Save draft',
+    preview: 'Preview',
+    publish: 'Publish',
+  },
+  de: {
+    agents: 'Agenten',
+    draft: 'Entwurf',
+    tabs: ['Übersicht', 'Zeitpläne', 'Analytik', 'Einblicke', 'Protokolle'],
+    monitoring: 'Überwachung',
+    unsaved: 'Nicht gespeicherte Änderungen',
+    saveDraft: 'Entwurf speichern',
+    preview: 'Vorschau',
+    publish: 'Veröffentlichen',
+  },
+  ru: {
+    agents: 'Агенты',
+    draft: 'Черновик',
+    tabs: ['Обзор', 'Расписания', 'Аналитика', 'Инсайты', 'Логи'],
+    monitoring: 'Мониторинг',
+    unsaved: 'Несохранённые изменения',
+    saveDraft: 'Сохранить черновик',
+    preview: 'Предпросмотр',
+    publish: 'Опубликовать',
+  },
+};
+const BAR_TAB_ICONS = [
+  SquarePen,
+  CalendarClock,
+  ChartNoAxesColumn,
+  Lightbulb,
+  ScrollText,
+];
+const BAR_NAMES = {
+  short: 'Customer Renewal Desk',
+  long: 'Carrier onboarding and customs paperwork review (EU lanes)',
+};
+
+function ActionBarDemo() {
+  const [lang, setLang] = useState<keyof typeof BAR_COPY>('en');
+  const [name, setName] = useState<keyof typeof BAR_NAMES>('short');
+  const copy = BAR_COPY[lang];
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center gap-3">
+        <ToggleGroup
+          type="single"
+          size="xs"
+          aria-label="Language"
+          value={lang}
+          onValueChange={(value) =>
+            value && setLang(value as keyof typeof BAR_COPY)
+          }
+        >
+          <ToggleGroupItem value="en">en</ToggleGroupItem>
+          <ToggleGroupItem value="de">de</ToggleGroupItem>
+          <ToggleGroupItem value="ru">ru</ToggleGroupItem>
+        </ToggleGroup>
+        <ToggleGroup
+          type="single"
+          size="xs"
+          aria-label="Name"
+          value={name}
+          onValueChange={(value) =>
+            value && setName(value as keyof typeof BAR_NAMES)
+          }
+        >
+          <ToggleGroupItem value="short">Short name</ToggleGroupItem>
+          <ToggleGroupItem value="long">60 characters</ToggleGroupItem>
+        </ToggleGroup>
+        <span className="text-muted-foreground text-xs">
+          Drag the bottom-right corner to narrow the row.
+        </span>
+      </div>
+      {/* The row's own width decides, not the viewport: resize the frame. */}
+      <div className="bg-background w-full max-w-full min-w-72 resize-x overflow-hidden rounded-lg border px-6 py-4">
+        <ActionBar
+          place="chrome"
+          start={
+            <>
+              <Breadcrumb className="min-w-0">
+                <BreadcrumbList>
+                  <BreadcrumbItem>
+                    <BreadcrumbLink asChild>
+                      <a href="#buttons">{copy.agents}</a>
+                    </BreadcrumbLink>
+                  </BreadcrumbItem>
+                  <BreadcrumbSeparator />
+                  <BreadcrumbItem>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="min-w-0 shrink"
+                    >
+                      <Avatar
+                        alt=""
+                        shape="circle"
+                        className="shrink-0 overflow-hidden"
+                        imgClassName="size-5 object-contain"
+                      />
+                      <ActionBarTitle>{BAR_NAMES[name]}</ActionBarTitle>
+                      <ChevronDown className="text-muted-foreground" />
+                    </Button>
+                  </BreadcrumbItem>
+                </BreadcrumbList>
+              </Breadcrumb>
+              <Badge variant="neutral">{copy.draft}</Badge>
+            </>
+          }
+          views={{
+            label: 'Agent pages',
+            value: 'overview',
+            options: copy.tabs.map((label, index) => ({
+              value: ['overview', 'schedules', 'analytics', 'insights', 'logs'][
+                index
+              ],
+              label,
+              icon: BAR_TAB_ICONS[index],
+              group: index >= 2 ? copy.monitoring : undefined,
+              to: '/design',
+            })),
+            onNavigate: (event) => event.preventDefault(),
+          }}
+          status={copy.unsaved}
+          items={[
+            {
+              look: 'secondary',
+              label: copy.saveDraft,
+              icon: ACTIONS.saveDraft.icon,
+              priority: 1,
+              firstInto: 'menu',
+            },
+            {
+              look: 'secondary',
+              label: copy.preview,
+              icon: ACTIONS.preview.icon,
+              priority: 2,
+            },
+            { look: 'main', label: copy.publish },
+          ]}
+          menu={[
+            { icon: Pencil, label: 'Edit details', onClick: () => {} },
+            { icon: Link, label: 'Access details', onClick: () => {} },
+            { icon: Users, label: 'Share with team', onClick: () => {} },
+            {
+              icon: Trash2,
+              label: 'Delete',
+              variant: 'destructive',
+              onClick: () => {},
+            },
+          ]}
+          menuLabel="More actions"
+        />
+      </div>
+    </div>
+  );
+}
 
 export default function ButtonSection() {
   const [sectionOpen, setSectionOpen] = useState(false);
@@ -429,7 +611,7 @@ export default function ButtonSection() {
       </Example>
       <Example
         title="Pressed toggles"
-        code='variant={active ? "secondary" : "ghost-muted"}'
+        code='<IconButton pressed={on} place="row"> (aria-pressed: the code frame&#x2019;s Code) · labelled: ToggleChip'
       >
         <div className="grid gap-4 md:grid-cols-3">
           {(['card', 'background', 'muted'] as const).map((surface) => (
@@ -444,19 +626,12 @@ export default function ButtonSection() {
               }
             >
               <IconButton
-                variant="ghost-muted"
-                size="icon-sm"
-                shape="pill"
-                label="Copy"
-                icon={Copy}
+                place="row"
+                pressed={false}
+                label="Code"
+                icon={CodeXml}
               />
-              <IconButton
-                variant="secondary"
-                size="icon-sm"
-                shape="pill"
-                label="Copied"
-                icon={Check}
-              />
+              <IconButton place="row" pressed label="Code" icon={CodeXml} />
               <Button variant="secondary" size="xs" shape="pill">
                 <Check />
                 Copied
@@ -873,6 +1048,35 @@ export default function ButtonSection() {
               },
             ]}
           />
+        </div>
+      </Example>
+      <Example
+        title="Action bar"
+        code='<ActionBar place="chrome" start={…<ActionBarTitle>} views status items menu menuLabel />: status → dot, views → picker, labels → tooltips, items → ⋯, then the title'
+      >
+        <ActionBarDemo />
+      </Example>
+      <Example
+        title="Split button"
+        code='<SplitButton place="row" label onClick menuLabel options /> (an answer: never in an ActionBar)'
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <SplitButton
+            place="row"
+            label="Approve"
+            onClick={() => {}}
+            menuLabel="More ways to approve"
+            options={[
+              {
+                icon: ShieldCheck,
+                label: "Approve, don't ask again",
+                onClick: () => {},
+              },
+            ]}
+          />
+          <Button variant="ghost" place="row">
+            Deny
+          </Button>
         </div>
       </Example>
       <Example title="States" code="disabled · asChild">

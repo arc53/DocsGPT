@@ -255,6 +255,21 @@ type MenuOption = {
   disabled?: boolean;
 };
 
+function MenuOptionItem({ option }: { option: MenuOption }) {
+  return (
+    <DropdownMenuItem
+      variant={option.variant}
+      disabled={option.disabled}
+      onSelect={(event) => option.onClick(event)}
+    >
+      {React.isValidElement(option.icon)
+        ? option.icon
+        : option.icon && <option.icon aria-hidden="true" />}
+      <span>{option.label}</span>
+    </DropdownMenuItem>
+  );
+}
+
 type ActionMenuSize = 'row' | 'toolbar' | 'panel';
 
 // The three dots by host: a 32 pill in a row or a panel header, a 36 pill in
@@ -273,6 +288,8 @@ const stopPropagation = (event: React.SyntheticEvent) =>
 
 type ActionMenuProps = {
   options: MenuOption[];
+  /** Rows a shrunk ActionBar moved in: drawn first, a rule after them. */
+  overflow?: MenuOption[];
   align?: 'start' | 'center' | 'end';
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -289,6 +306,8 @@ type ActionMenuProps = {
       className?: string;
       triggerTestId?: string;
       size?: ActionMenuSize;
+      /** The trigger's glyph: ActionBar's » overflow is `ChevronsRight`. */
+      icon?: LucideIcon;
     }
   | {
       /**
@@ -302,6 +321,7 @@ type ActionMenuProps = {
       className?: undefined;
       triggerTestId?: undefined;
       size?: undefined;
+      icon?: undefined;
     }
 );
 
@@ -321,15 +341,18 @@ type ActionMenuProps = {
  * rule above it, unless it is the only one.
  *
  * @param options The menu rows.
+ * @param overflow Rows an ActionBar moved in, drawn above `options`.
  * @param trigger A labelled trigger element instead of the three dots.
  * @param size `row` (a card, tile or row; the default), `toolbar` or `panel`.
  * @param triggerLabel The three-dots trigger's accessible name.
  * @param className Layout classes for the three-dots trigger.
  * @param triggerTestId A `data-testid` for the three-dots trigger.
  * @param menuWidth The menu panel's width.
+ * @param icon The three-dots trigger's glyph.
  */
 function ActionMenu({
   options,
+  overflow = [],
   trigger,
   triggerLabel,
   align = 'end',
@@ -340,6 +363,7 @@ function ActionMenu({
   triggerTestId,
   size = 'row',
   menuWidth = 'default',
+  icon: Icon = EllipsisVertical,
 }: ActionMenuProps) {
   // Toolbar and panel triggers stand on a plain surface: ghost-muted, tooltip below.
   const plain = size !== 'row';
@@ -385,7 +409,7 @@ function ActionMenu({
                 onClick={stopPropagation}
                 onKeyDown={stopPropagation}
               >
-                <EllipsisVertical aria-hidden="true" />
+                <Icon aria-hidden="true" />
               </Button>
             </TooltipTrigger>
           </DropdownMenuTrigger>
@@ -408,6 +432,12 @@ function ActionMenu({
         onClick={stopPropagation}
         onKeyDown={stopPropagation}
       >
+        {overflow.map((option) => (
+          <MenuOptionItem key={option.label} option={option} />
+        ))}
+        {overflow.length > 0 && options.length > 0 ? (
+          <DropdownMenuSeparator />
+        ) : null}
         {options.map((option, index) => (
           <React.Fragment key={option.label}>
             {/* A rule sets a destructive last row apart; an only row has none. */}
@@ -416,16 +446,7 @@ function ActionMenu({
             index === options.length - 1 ? (
               <DropdownMenuSeparator />
             ) : null}
-            <DropdownMenuItem
-              variant={option.variant}
-              disabled={option.disabled}
-              onSelect={(event) => option.onClick(event)}
-            >
-              {React.isValidElement(option.icon)
-                ? option.icon
-                : option.icon && <option.icon aria-hidden="true" />}
-              <span>{option.label}</span>
-            </DropdownMenuItem>
+            <MenuOptionItem option={option} />
           </React.Fragment>
         ))}
       </DropdownMenuContent>

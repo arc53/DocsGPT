@@ -11,6 +11,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
+import { cn } from '@/lib/utils';
 
 type IconButtonPlace = Exclude<ButtonPlace, 'footer'>;
 type IconButtonSize = Extract<
@@ -70,6 +71,11 @@ type IconButtonProps = Omit<
   place?: IconButtonPlace;
   /** For `ui/` parts; app code names the place instead. */
   size?: IconButtonSize;
+  /**
+   * Makes it a toggle (the code frame's Code): `aria-pressed`, `ghost-muted`
+   * while off and the `secondary` tint while on, like a ToggleChip.
+   */
+  pressed?: boolean;
 };
 
 /**
@@ -86,8 +92,11 @@ function IconButton({
   place,
   size,
   shape,
-  variant = 'default',
+  pressed,
+  // After `pressed`: a toggle defaults to ghost-muted.
+  variant = pressed === undefined ? 'default' : 'ghost-muted',
   type = 'button',
+  className,
   children,
   ...props
 }: IconButtonProps) {
@@ -106,6 +115,12 @@ function IconButton({
           size={size ?? resolved?.size ?? 'icon'}
           shape={shape ?? resolved?.shape ?? 'pill'}
           type={type}
+          aria-pressed={pressed}
+          className={cn(
+            pressed !== undefined &&
+              'aria-pressed:bg-secondary aria-pressed:text-secondary-foreground aria-pressed:hover:bg-secondary/80',
+            className,
+          )}
           {...props}
         >
           {children ?? (Icon ? <Icon aria-hidden="true" /> : null)}

@@ -183,6 +183,45 @@ describe('ActionMenu', () => {
     expect(separators()).toHaveLength(0);
   });
 
+  // ActionBar's shrunk items: first, then a rule, then the object's own.
+  it('draws the overflow options first, set apart by a rule', async () => {
+    await render(
+      <ActionMenu
+        overflow={[{ label: 'Save draft', onClick: vi.fn() }]}
+        options={options()}
+        triggerLabel="Menu"
+        open
+      />,
+    );
+    expect(items().map((item) => item.textContent)).toEqual([
+      'Save draft',
+      'Edit',
+      'Delete',
+    ]);
+    // The overflow's rule, and the destructive last option's.
+    expect(separators()).toHaveLength(2);
+    expect(separators()[0].nextElementSibling?.textContent).toBe('Edit');
+  });
+
+  it('draws no rule after an overflow with nothing below it', async () => {
+    await render(
+      <ActionMenu
+        overflow={[{ label: 'Save draft', onClick: vi.fn() }]}
+        options={[]}
+        triggerLabel="Menu"
+        open
+      />,
+    );
+    expect(separators()).toHaveLength(0);
+  });
+
+  it('draws the trigger with another glyph', async () => {
+    await render(
+      <ActionMenu options={options()} triggerLabel="Menu" icon={ChevronDown} />,
+    );
+    expect(trigger().querySelector('.lucide-chevron-down')).not.toBeNull();
+  });
+
   it('marks a disabled option', async () => {
     await render(
       <ActionMenu

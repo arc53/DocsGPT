@@ -108,3 +108,32 @@ describe('IconButton place', () => {
     expect(element.props.place).toBe('footer');
   });
 });
+
+describe('IconButton pressed', () => {
+  const parse = (element: React.ReactElement) => {
+    const host = document.createElement('div');
+    host.innerHTML = renderToStaticMarkup(element);
+    return host.querySelector('button')!;
+  };
+
+  // The code frame's Code: a toggle, off ghost-muted, on the secondary tint.
+  it('is a ghost-muted toggle that says whether it is on', () => {
+    const off = parse(
+      <IconButton place="row" pressed={false} label="Code" icon={Copy} />,
+    );
+    expect(off.getAttribute('aria-pressed')).toBe('false');
+    expect(off.getAttribute('data-variant')).toBe('ghost-muted');
+    expect(off.className).toContain('aria-pressed:bg-secondary');
+    const on = parse(
+      <IconButton place="row" pressed label="Code" icon={Copy} />,
+    );
+    expect(on.getAttribute('aria-pressed')).toBe('true');
+    expect(on.getAttribute('data-size')).toBe('icon-sm');
+  });
+
+  it('is no toggle without pressed', () => {
+    const button = parse(<IconButton label="Copy" icon={Copy} />);
+    expect(button.hasAttribute('aria-pressed')).toBe(false);
+    expect(button.className).not.toContain('aria-pressed:bg-secondary');
+  });
+});
