@@ -186,26 +186,218 @@ size="xs"`. It is the same tint as a pressed toggle; the difference is that
 
 ### Button (`ui/button.tsx`)
 
-| Prop      | Values                                                                                                                                                                                                                                          |
-| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `variant` | `default`, `secondary`, `outline`, `outline-primary`, `ghost`, `ghost-muted`, `ghost-destructive`, `ghost-on-accent`, `ghost-destructive-on-accent`, `link`, `destructive`, `destructive-outline`, `combobox`, `sidebar-item`, `section-toggle` |
-| `size`    | `default`, `xs`, `sm`, `lg`, `field`, `icon`, `icon-xs`, `icon-sm`, `inline`, `text`; the type (size and weight) lives on the size, and `text` has none, so it inherits                                                                         |
-| `shape`   | `default` (rounded-md), `pill` (rounded-full, wider padding at `default`, `lg` and `field`)                                                                                                                                                     |
-| `tone`    | unset (the variant's colour) or `current` (the text colour of what it sits in, hover included)                                                                                                                                                  |
+Three tests pick a button, in this order: **which look** (its job), **which
+place** (which sets its size, shape and order) and **which icon**. Ask them
+of the job, not of how it looks best on this screen: the same job is drawn
+one way everywhere. PATTERNS.md has how each area applies them.
 
-- Round brand buttons (`rounded-3xl px-5`, `rounded-full px-6`): `shape="pill"`,
-  plus `size="lg"` if they were `px-6`.
-- Muted icon buttons (`text-muted-foreground hover:text-foreground`):
-  `variant="ghost-muted"`.
-- Icon actions that remove something (a trash can on a member or shared
-  resource row) are `variant="ghost-destructive"`: muted at rest, red on
-  hover, so the warning shows even where the click deletes without asking.
+#### Which look: the job
+
+| Look          | Variant                                         | Job                                                     | Examples                                            |
+| ------------- | ----------------------------------------------- | ------------------------------------------------------- | --------------------------------------------------- |
+| **Main**      | `default` (filled)                              | The one thing this group exists for                     | Save, Publish, Add tool, Create, Approve            |
+| **Secondary** | `outline`                                       | Any other action that does something here               | Preview, Test retrieval, Import, Run now, Reconnect |
+| **Quiet**     | `ghost` with a label, `ghost-muted` icon-only   | A way out, and every button that is icon-only by design | Cancel, Close, Skip, Not now; Copy, Expand, ⋯       |
+| **Link**      | `link` at `inline` or `text` (see Links, below) | Takes you somewhere else                                | Go to Tools, Open schedule, Show all 9, Learn more  |
+
+Ask in order: does it take you somewhere else? Link. Is it the one thing
+this group is for? Main. Is it a way out, or icon-only by design? Quiet.
+Otherwise Secondary. Does it lose work or access? Add the red tint.
+
+- **At most one Main per view region** (a page header, a dialog, a card). A
+  child list's add (Add chunk under a header that already has Add file) is
+  Secondary. Navigation is never Main, except a dead-end page's way back
+  (the 404's Go home).
+- **Red is a tint, not a look.** Anything that loses work or access keeps its
+  look and turns red: filled `destructive` only as a confirm dialog's submit
+  (`ModalActions destructive`, `ConfirmationModal variant="destructive"`),
+  `destructive-outline` only on the danger-zone card (see Card › Danger
+  zone), and `ghost-destructive` everywhere else, always with its glyph so it
+  differs from its neighbours at rest. A labelled `ghost-destructive` is red
+  at rest, because grey-until-hover is never red on touch; an icon-only one
+  (a row's trash) stays muted until hover. The same act may be Quiet red in a
+  dialog that also offers Save, and a filled red submit in a dialog where
+  leaving is the only answer.
+- **Two looks per group:** Main plus one other, Quiet in a footer and
+  Secondary in page chrome and rows. Icon-only Quiet buttons, the ⋯ and one
+  red Quiet extra (Don't save, Discard, Cancel request) don't count. So a
+  footer's third action (Test, Sync now, New folder, Don't save) is Quiet
+  with its leading icon at the footer's start, set apart; never `outline`.
+  A person request's answers are exempt: all `outline`, text-only, with no
+  Main, in the chat card and the Request panel alike.
+- Quiet is every button that is icon-only by design. A Secondary that has
+  dropped its label to fit (see When a row runs out of room) keeps its
+  frame, and Send / Stop in the composer is the one icon-only Main.
 - Icon buttons on a row that is already `bg-accent` or `bg-sidebar-accent`
   while you point at it (a highlighted Command item, a card or tile with
   `hover:bg-accent`, a hovered sidebar row) are `variant="ghost-on-accent"`
   (delete: `ghost-destructive-on-accent`). They hover with a
   `foreground/15` (`destructive/15`) tint, which shows on accent where
   ghost's accent square would not.
+- Retired for app code: `outline-primary`, `secondary`, `link` at the `xs`,
+  `sm` and `default` sizes, and the 28px sizes `xs` and `icon-xs` (a 28px
+  button takes its place's size). That leaves the four looks, their red
+  tints and the `-on-accent` twins.
+
+**One look per role.** Each role is drawn one way, sized by its place:
+
+| Role                                                 | Look                                                                                                            |
+| ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| Add to a list (one more item, not the page's create) | Secondary with `Plus`, in every place, a picker's footer included                                               |
+| Remove from a row (nothing stored is lost)           | Icon-only `ghost-destructive`, `X`                                                                              |
+| Retry                                                | Secondary with `RotateCcw`; a dialog's Try again is its Main                                                    |
+| Cancel that dismisses                                | Quiet, text-only                                                                                                |
+| Discard (unsaved edits)                              | Labelled `ghost-destructive` with `Undo2`, red at rest; it resets in place and never navigates                  |
+| Cancel or Stop something running                     | Labelled `ghost-destructive` with its glyph, last in its row; a list row puts it in its ⋯                       |
+| Done                                                 | Main, the footer's last button                                                                                  |
+| Reconnect                                            | Secondary with `PlugZap`; its own wizard's submit is Main                                                       |
+| Take over                                            | Secondary with `Wallet`; Main in its confirm                                                                    |
+| Sync now                                             | Main and text-only in a synced source's header; with `RefreshCw` as a footer's Quiet extra or a row's Secondary |
+| Edit                                                 | Secondary with `Pencil`; a reader's lone footer Edit is its Main                                                |
+| Download                                             | Icon-only Quiet; an export in page chrome is one Secondary Export, its formats in a menu                        |
+| Copy                                                 | `CopyButton`; Copy link is a footer's Main where copying is the dialog's point                                  |
+| Open / Go to                                         | A Link; a list row that opens something is the link itself, with no Open button                                 |
+| Delete an object                                     | Its ⋯'s last item, red, after a rule (see ActionMenu); filled `destructive` only as its confirm's submit        |
+
+Leaving with unsaved work is one dialog. Where saving is possible: "Save
+changes before leaving?" · Don't save (the red Quiet extra, `Undo2`) ·
+Cancel · Save (Main). Where it is not: "Leave without saving?" · Cancel ·
+Leave (filled red). On a phone it stays a centred dialog (see Modal).
+
+#### On a tinted surface
+
+A status `Alert` (`info`, `warning`, `success`, `destructive`) or a `Card
+tone="destructive"`: its actions take the surface's colour, never purple. A
+link is `link text tone="current"`, underlined at rest, since in the text's
+own colour the underline is all that marks it (`AlertAction` draws this; see
+Alert). A button is the tone's own look: `destructive-outline` on the danger
+card, `ghost-destructive-on-accent` for an icon on a destructive row. No
+`text-link`, and no filled or `outline` Button on the tinted box: a purple
+or framed control there reads as a second surface stacked on the notice. A
+way past the problem that isn't a fix goes under the box, in its own row.
+Any other link that takes the colour of what it sits in (the Mermaid dark
+overlay) adds `tone="current"` too.
+
+#### Which place: size, shape and order
+
+The place sets a button's size and shape; the job never does.
+
+| Place                                                                                   | Size                 | Shape  | Order                                                                                                               |
+| --------------------------------------------------------------------------------------- | -------------------- | ------ | ------------------------------------------------------------------------------------------------------------------- |
+| Page chrome: toolbar, crumb row, page and section headers                               | `field` (38)         | pill   | Right-aligned: Secondary … Main, then the ⋯                                                                         |
+| Modal and panel footer (`ModalActions`, see Modal)                                      | `lg` (40)            | pill   | The extra at the start; Cancel, then Main at the end. Phone: stacked, Main on top, Cancel at the bottom             |
+| Rows and cards: list and table rows, tiles, chat cards, toasts, panel and frame headers | `sm` (32), `icon-sm` | pill   | Main at the end of a right-aligned row, first in a left-aligned one; one labelled action, the others in the row's ⋯ |
+| Inside a form: beside a field, in a form table, in a sheet's or modal's body            | `field` (38)         | square | Cancel, then Save                                                                                                   |
+| Inside text                                                                             | `link text`          |        |                                                                                                                     |
+
+<!-- API: Button `place` goes here when it lands. -->
+
+- **One row, one height** for framed controls (filled, outlined, fields).
+  `Input` and `SelectTrigger` are 38px too (Input `default`, SelectTrigger's
+  default `field`, Combobox and MultiSelect always `field`), so a form
+  column has one height. A borderless icon button at 36 beside 38px fields
+  reads level and stays; an icon-only `outline` button in a form row is 38.
+  Icon-only buttons are pills, except a framed one in a form, which is square
+  like the fields beside it. Fields follow the same places: `SearchInput`
+  and a page's filters are pills in page chrome; Input, SelectTrigger, a
+  combobox and Textarea are square in forms, modals and sheets.
+- Page actions beside a page's search field (Add knowledge, Add tool, Test
+  retrieval, Sync now) take the chrome place, with no min-width or hand
+  height. A pill's text starts 21px in, like the Input and Select pills
+  beside it.
+- A footer's lone button is its Main, text-only (Done, Close, a reader's
+  Edit). A picker's footer is a footer: `lg`, since there is no 36px place.
+  The footer's extra (see Two looks per group) is Quiet with its icon.
+- Where a role's look and a place's default disagree, the role wins: an
+  empty state's Retry is `outline sm` even on a page with no Main.
+- A button sets its own font family; it never inherits `font-mono` from a
+  log row or a code block around it.
+- The answers to a question (Approve / Deny, a person request's options) are
+  plain row buttons: a card too narrow for them stacks them, and they never
+  drop their labels.
+- **The ⋯ is last in its row.** A destructive item is its last, after a rule.
+  A list row with two or more actions puts them in its ⋯, and the row itself
+  is the Open link; a detail page ends its crumb row with the object's ⋯
+  (see ActionMenu, and PATTERNS.md › Page chrome).
+
+**When a row runs out of room.** Any row of actions (a toolbar, a header, a
+card's or chat card's action row, the composer) shrinks by steps, measured
+on the row's own width, never the viewport, until it fits:
+
+1. Status text becomes a mark (Unsaved changes becomes a dot on Save).
+2. A segmented group or a set of tabs becomes one picker: its current value
+   and `ChevronDown`. Tabs that don't fit become this picker, never a
+   sideways scroll that hides the last tab.
+3. Secondary actions drop their labels, lowest priority first; the label
+   moves to the tooltip, and the frame stays.
+4. Icon-only actions move into the ⋯ (or a `»` overflow when the row has no
+   ⋯). An item may skip step 3 and go straight in (the workflow builder's
+   Save draft).
+5. The title truncates, down to about 12 characters.
+
+Main keeps its label. A row of actions never wraps into a second row of
+buttons and never truncates a button's label; filters (pickers, a kind
+track) may take their own row under the actions on a phone, buttons may
+not. Never hide a Button's label span, which leaves an icon-only Button
+with no name: the collapsed form is an `IconButton` named by the label. A
+lone action beside a name that doesn't fit on a phone (the shared agent
+card's Edit, in a long locale) is two elements, an `IconButton` with
+`sm:hidden` and the labelled `Button` with `hidden sm:inline-flex`.
+
+<!-- API: ActionBar goes here when it lands. -->
+
+#### Which icon
+
+An icon is what a button turns into when there is no room. Ask in order:
+
+1. Main, a Cancel / Save pair (footers, inline editors, confirms), or an
+   answer to a question? **No icon.**
+2. A link? A trailing `ArrowRight` (in the app) or `ExternalLink` (a new
+   tab) only. A picker? A trailing `ChevronDown` only; a leading icon only
+   when it replaced tabs that had icons, or its value has no words for what
+   it filters ("All 16", "v2").
+3. Any other labelled button, in chrome, rows, cards, forms or modal bodies,
+   and a footer's start extra: **a leading icon from the list below,
+   always.** No glyph for the verb: add one to the list, don't ship it
+   text-only.
+
+So these are text-only on purpose: Main everywhere (a busy Sync now keeps its
+spinner and "42%" in the icon's place), footer verbs (Cancel, Save, Move,
+Done, Close, Leave, Delete), answers (Approve, Deny, Skip, a person
+request's own labels), pickers and view controls (the Calendar's Today ‹ ›),
+tabs and segmented items, and the danger-zone button. An empty state's call
+to action follows its look: an `outline` one has its glyph, a Main one has
+none. Menu items always have an icon, and an icon-only button is always an
+`IconButton` with a tooltip.
+
+One glyph per verb:
+
+| Verb             | Glyph        | Verb                       | Glyph                             |
+| ---------------- | ------------ | -------------------------- | --------------------------------- |
+| Add, Generate    | `Plus`       | Save as prompt             | `BookmarkPlus`                    |
+| New folder       | `FolderPlus` | Discard, Don't save, Reset | `Undo2`                           |
+| Add member       | `UserPlus`   | Test retrieval             | `SearchCheck`                     |
+| Import           | `Upload`     | Review                     | `MessageSquareReply`              |
+| Export, Download | `Download`   | View trace                 | `Activity`                        |
+| Sync now         | `RefreshCw`  | Take over                  | `Wallet`                          |
+| Reconnect, Test  | `PlugZap`    | Transfer                   | `ArrowRightLeft`                  |
+| Retry            | `RotateCcw`  | Version picker             | `History`                         |
+| Edit             | `Pencil`     | Filter picker              | `ListFilter`                      |
+| Preview          | `Eye`        | Settings                   | `Settings2`                       |
+| Run              | `Play`       | Improve (the drafter)      | `WandSparkles`, in `text-primary` |
+| Stop a chat      | `Square`     | Delete something stored    | `Trash2`                          |
+| Save draft       | `Save`       | Remove from a row          | `X`                               |
+| Cancel a job     | `CircleX`    | Cancel a monitor           | `CircleStop`                      |
+
+<!-- API: the verb table (`ui/actions.ts`) and ActionButton go here when they land. -->
+
+**Labels:** one verb, at most two words, sentence case. Add the object only
+when two buttons in the group would otherwise read the same (Save / Save
+draft, Save / Save as prompt); the title or the row carries the rest. New
+for a thing made from scratch (agent, schedule, team, folder, token), Add
+for a thing brought in or attached (tool, knowledge, model, member, chunk),
+Create only as a form's submit.
+
 - Icons are `lucide-react` at the default stroke (2). Don't pass
   `strokeWidth`, and don't use an `<img>` for a glyph lucide has. The one
   exception is a tiny glyph inside a status circle or chip (the custom-model
@@ -219,78 +411,73 @@ size="xs"`. It is the same tint as a pressed toggle; the difference is that
   `CodeXml`, `Search`), no `as` aliases. Inside a Button the size comes from
   the Button: 16px, 14px at `xs`, 20px at `size="icon"`; write a `size-N`
   only to differ from it, since any `size-` class switches the default off.
-- Bordered purple buttons (`border-primary text-primary hover:bg-primary`):
-  `variant="outline-primary"`.
-- Tiny inline actions (`h-auto px-2 py-1 text-xs`): `size="xs"`.
-- A link inside running text (an artifact link in an answer, a link in
-  markdown, a hint's "Learn more", a Cancel in a status line) is
-  `variant="link" size="text"`, with `asChild` around the `<a>`: no height or
-  padding and no type of its own, so it takes the sentence's size, weight and
-  line-height and keeps `link`; underlined on hover, the shared focus ring.
-  A bare label is inline text, so a long one breaks across lines with the
-  sentence; with an icon it stays an inline-flex row. A web link in a chat
-  answer opens a new tab with no icon; `aria-describedby` points at one hidden
-  "Opens in a new tab" per answer (`conversation.opensInNewTab`).
-  A standalone link ("Learn more" with `ExternalLink`, "Go to Tools" with
+
+#### Props and recipes
+
+| Prop      | Values                                                                                                                                                                                                                                          |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `variant` | `default`, `secondary`, `outline`, `outline-primary`, `ghost`, `ghost-muted`, `ghost-destructive`, `ghost-on-accent`, `ghost-destructive-on-accent`, `link`, `destructive`, `destructive-outline`, `combobox`, `sidebar-item`, `section-toggle` |
+| `size`    | `default`, `xs`, `sm`, `lg`, `field`, `icon`, `icon-xs`, `icon-sm`, `inline`, `text`; the type (size and weight) lives on the size, and `text` has none, so it inherits                                                                         |
+| `shape`   | `default` (rounded-md), `pill` (rounded-full, wider padding at `default`, `lg` and `field`)                                                                                                                                                     |
+| `tone`    | unset (the variant's colour) or `current` (the text colour of what it sits in, hover included)                                                                                                                                                  |
+
+The variants and sizes marked retired above are still in the file for the
+sites that use them; new code doesn't add to them.
+
+- **Links.** A link inside running text (an artifact link in an answer, a
+  link in markdown, a hint's "Learn more", a Cancel in a status line) is
+  `variant="link" size="text"`, with `asChild` around the `<a>`: no height
+  or padding and no type of its own, so it takes the sentence's size, weight
+  and line-height and keeps `link`; underlined on hover, the shared focus
+  ring. A bare label is inline text, so a long one breaks across lines with
+  the sentence; with an icon it stays an inline-flex row. A web link in a
+  chat answer opens a new tab with no icon; `aria-describedby` points at one
+  hidden "Opens in a new tab" per answer (`conversation.opensInNewTab`). A
+  standalone link ("Learn more" with `ExternalLink`, "Go to Tools" with
   `ArrowRight`, the icon a child) is `size="inline"`: the same, but 14px
-  medium, so it reads as a control. A link that takes the colour of what it
-  sits in (a status Alert, the Mermaid dark overlay) adds `tone="current"`.
-  A trailing link icon (`ArrowRight`, `ExternalLink`) is 12px, and `inline`
-  and `text` set it, so don't add `size-3`; a leading icon in a link sets
-  `size-4`. Toggles and crumbs keep a normal size. Never style a raw `<a>` as
-  a link (enforced).
+  medium, so it reads as a control. On a tinted surface it adds
+  `tone="current"` (see On a tinted surface). A trailing link icon
+  (`ArrowRight`, `ExternalLink`) is 12px, and `inline` and `text` set it, so
+  don't add `size-3`; a leading icon in a link sets `size-4`. Toggles and
+  crumbs keep a normal size. Never style a raw `<a>` as a link (enforced).
 - Icon-only buttons: see IconButton below. A `title` on a `Button` is
   rejected (enforced).
-- An action whose label doesn't fit beside a name on a phone (the shared
-  agent card's Edit, in a long locale) is two elements: an `IconButton`
-  with `sm:hidden` and the labelled `Button` with `hidden sm:inline-flex`.
-  Never hide a Button's label span, which leaves an icon-only Button.
 - A Button that holds a user-supplied name (a chat, agent or source) in a
   flex row: Button's base is `shrink-0 whitespace-nowrap`, so `min-w-0` alone
-  does nothing. Pass `min-w-0 shrink` (or `flex-1` when it should fill the row) and put the name in the
-  `truncate` span; its icons stay `shrink-0`. `w-full` doesn't count: a
-  `w-full shrink-0` Button takes the whole row and pushes its neighbour out,
-  under the next control (an `outline` Button's fill is translucent in dark, so
-  it shows through there and hides in light). `variant="combobox"` already
-  carries `min-w-0 shrink`, like the fields it sits among. The phone top bar's
-  title is the worked example (PATTERNS.md › App chrome).
-- Roles for dangerous and dismissive actions: a delete on a page (a "Danger
-  zone" card's Delete all; see Card › Danger zone) is
-  `destructive-outline`;
-  the submit of a confirm dialog is `destructive` (`ModalActions destructive`,
-  `ConfirmationModal variant="destructive"`); Cancel is `ghost` at the size and
-  shape of the button beside it, in a modal footer, a form header or an inline
-  editor. A Cancel inside a line of text (the composer's queued send) is
-  `link text`.
-- The composer controls under the chat field: see PATTERNS.md › Chat composer.
+  does nothing. Pass `min-w-0 shrink` (or `flex-1` when it should fill the
+  row) and put the name in the `truncate` span; its icons stay `shrink-0`.
+  `w-full` doesn't count: a `w-full shrink-0` Button takes the whole row and
+  pushes its neighbour out, under the next control (an `outline` Button's
+  fill is translucent in dark, so it shows through there and hides in
+  light). `variant="combobox"` already carries `min-w-0 shrink`, like the
+  fields it sits among. The phone top bar's title is the worked example
+  (PATTERNS.md › App chrome).
+- A button that is busy (saving, creating, testing) takes `loading`: it
+  disables itself, sets `aria-busy`, and draws a 16px spinner over the label,
+  which stays in the layout (invisible) so the width doesn't jump. Keep the
+  idle label; never hand-place a `Spinner` in a button, swap the label for
+  "Saving…", or pin a fixed width to stop the jump. A busy link (`size="text"`
+  or `inline`) has no frame to hold that empty space, so `loading` keeps its
+  label readable in place, faded, with the spinner after it. The one
+  exception is a button whose busy state says something the user needs: a
+  progress figure (a synced source's Sync now shows "42%") or a mode (the
+  composer's Voice button shows "Transcribing"). It keeps its busy label with
+  a `Spinner size="xs"` (the 16px icon step, with a `label` so it doesn't
+  announce "Loading") where its icon was.
+- Drop `text-white` on default and destructive buttons; the foreground token
+  already provides it. Drop `disabled:cursor-not-allowed` on buttons; the
+  base disables pointer events. Fields are the other way round (see Focus,
+  elevation and stacking: "Disabled"). A disabled primary button just fades
+  (`disabled:opacity-50`); never hand-roll a grey disabled state.
+- The composer controls under the chat field: see PATTERNS.md › Chat
+  composer. Buttons on the agent pages (Overview, Schedules, Analytics,
+  Insights, Logs, the workflow builder's toolbar): see PATTERNS.md › Agent
+  pages.
 - `variant="combobox"` is the trigger of a popover picker and matches
   `SelectTrigger`: card fill, normal weight, muted text while
   `data-placeholder` is set, a ChevronDown that turns while open. App code
   doesn't draw it by hand: a single-select picker is `ui/combobox` and a
   multi-pick is `MultiSelect`, which both draw it (see Combobox).
-- A button or picker that sits in a row of fields is `size="field"`: 38px.
-  `Input` and `SelectTrigger` are 38px too (Input `default`,
-  SelectTrigger's default `field`, Combobox and MultiSelect always `field`),
-  so a form column has one height. Page actions beside a
-  page's search field (Add knowledge, Add Tool, Test retrieval, Sync now) are
-  `size="field" shape="pill"`, with no min-width or hand height. With
-  `shape="pill"` its text starts 21px in, like the Input and Select pills
-  beside it. The agent form's pickers are `combobox field`, each labelled by
-  a `FormField`; the Prompt picker is a `Combobox` with the pickers' `title`,
-  row lines, kind track and phone sheet, whose footer goes to Prompts or adds
-  one, like the tool and knowledge pickers. It takes one column, as Default
-  model does, with nothing under it: a row's Edit or View opens a prompt,
-  and the agent's Improve changes the one it uses. Their footers'
-  Add is the only `outline-primary` on the agent pages themselves (the Access
-  details modal they open has its own).
-- **Shape by place.** Form controls (Input, SelectTrigger, a combobox Button,
-  Textarea, and a button inline with a field such as Add or Run) are square
-  in forms, modals and sheets. Pill is for page chrome: header and toolbar
-  actions, `SearchInput`, page filters (Logs, Analytics, GuardrailEvents,
-  the admin Audit log toolbar, whose CSV / NDJSON exports are `outline field
-pill`). Modal footers (`ModalActions`) stay `lg pill`.
-- Buttons on the agent pages (Overview, Schedules, Analytics, Insights, Logs, the
-  workflow builder's toolbar): see PATTERNS.md › Agent pages.
 - Rows in the navigation sidebar (`hover:bg-sidebar-accent … pl-3 gap-2.5
 rounded-3xl`) are `variant="sidebar-item"`: left-aligned, full-radius, normal
   weight, `bg-sidebar-accent` on hover and while `aria-current="page"`. Use it
@@ -303,7 +490,9 @@ rounded-3xl`) are `variant="sidebar-item"`: left-aligned, full-radius, normal
   the same variant.
 - Inline disclosure toggles ("Advanced settings", "Show advanced options",
   a device's audit log, the connect wizard's tool count): use
-  `CollapsibleTrigger` (see Disclosure).
+  `CollapsibleTrigger` (see Disclosure). A section panel's disclosure header
+  (NewAgent's Advanced and Guardrails panels, `variant="section-toggle"`):
+  use `CollapsibleTrigger look="section"` (see Disclosure).
 - Tabs are `ui/tabs`, and the underline is their only look (no `variant`
   prop): muted text on a transparent 2px bottom border, square corners, no
   hover fill; the active tab gets `foreground` text and a `primary`
@@ -328,29 +517,8 @@ rounded-3xl`) are `variant="sidebar-item"`: left-aligned, full-radius, normal
   sidebar (the phone menu below `lg`) and the agent tile's ⋯ also opens Logs.
   Panels unmount when hidden, except one whose state is costly to rebuild
   (the graph source view's laid-out canvas and zoom): that `TabsContent`
-  takes `forceMount` plus `data-[state=inactive]:hidden`.
-- A section panel's disclosure header (NewAgent's Advanced and Guardrails
-  panels, `variant="section-toggle"`): use `CollapsibleTrigger
-look="section"` (see Disclosure).
-- Drop `text-white` on default and destructive buttons; the foreground token
-  already provides it. Drop `disabled:cursor-not-allowed` on buttons; the
-  base disables pointer events. Fields are the other way round (see Focus,
-  elevation and stacking: "Disabled"). A disabled primary button just fades
-  (`disabled:opacity-50`); never hand-roll a grey disabled state.
-- A text button that removes something (Remove on a row) is
-  `ghost-destructive size="xs"`: grey at rest, red on hover.
-- A button that is busy (saving, creating, testing) takes `loading`: it
-  disables itself, sets `aria-busy`, and draws a 16px spinner over the label,
-  which stays in the layout (invisible) so the width doesn't jump. Keep the
-  idle label; never hand-place a `Spinner` in a button, swap the label for
-  "Saving…", or pin a fixed width to stop the jump. A busy link (`size="text"`
-  or `inline`) has no frame to hold that empty space, so `loading` keeps its
-  label readable in place, faded, with the spinner after it. The one exception is a
-  button whose busy state says something the user needs: a progress figure
-  (a synced source's Sync now shows "42%") or a mode (the composer's Voice button shows
-  "Transcribing"). It keeps its busy label with a `Spinner size="xs"` (the
-  16px icon step, with a `label` so it doesn't announce "Loading") where its
-  icon was.
+  takes `forceMount` plus `data-[state=inactive]:hidden`. Tabs that don't fit
+  their row become a picker (see When a row runs out of room).
 
 ### Card (`ui/card.tsx`)
 
@@ -432,7 +600,8 @@ overflow-hidden` holding `ListRows`.
   (`flex-row flex-wrap items-center justify-between`), a `SectionHeader
 tone="destructive"` (the title, and the consequence as its `description`)
   and one `destructive-outline field pill` Button whose label is the action
-  ("Delete all"), which opens the confirm (see Confirm dialogs).
+  ("Delete all"), text-only, which opens the confirm (see Confirm dialogs).
+  Its actions follow Button › On a tinted surface.
   A failing stat is `tone="destructive"` too. Muted text fails AA on the red fill, so the tone turns
   every `text-muted-foreground` inside it to `foreground`, except a hovered
   Button, which keeps its hover colour (a `ghost-destructive` Remove still
@@ -1397,9 +1566,8 @@ description's `<p>` ("… Nothing in the form changed. Try again"), with
 `asChild` around a router `<Link>` or an `<a>` when it navigates and
 `loading` while it runs. `AlertDescription` underlines
 it at rest, not only on hover: in the text's own colour, the underline is all
-that marks it as a link. Never a framed Button
-(`outline`, `default`, `secondary`) inside an Alert: a filled or bordered
-control on the tinted box reads as a second surface stacked on the notice.
+that marks it as a link. Never a framed Button inside an Alert: actions on a
+status box follow Button › On a tinted surface.
 A way past the problem that isn't a fix (the drafter's "Continue: <step>"
 during a guided build) goes under the Alert, as its own `flex flex-wrap
 gap-2` row with its own variant.
@@ -1843,6 +2011,9 @@ onSubmit pending disabled destructive />}`: a ghost Cancel and a primary
 the submit's `loading` spinner. A left-hand extra (Test connection) is
 `footerStart`, and `submitProps` / `cancelProps` carry `type="submit"`,
 `form` or a test id. A lone button is a `size="lg" shape="pill"` Button.
+Which look each footer button takes is Button › Which look and Which place.
+
+<!-- API: ModalActions' typed extra goes here when it lands. -->
 
 **Async submits.** A submit whose handler awaits the server passes `pending`
 while it runs and closes only when it resolves; a failure stays in the dialog
@@ -1875,6 +2046,10 @@ right only for work that reports its own progress (a sync fires and closes).
 - **When to confirm**: a remove that loses data or someone else's access
   confirms, unsharing from a team included; a remove the user can redo in
   one click (unpin, their own chip) doesn't.
+
+Leaving with unsaved work has its own wording (see Button › Which look).
+
+<!-- API: UnsavedChangesDialog goes here when it lands. -->
 
 A Popover, date picker or picker opened inside a Modal or Sheet takes
 `modal` (Radix's, or `MultiSelect`'s; Combobox is modal by default), or its
@@ -2037,6 +2212,9 @@ page header; `panel` in a panel or reader header. The default
 `triggerTestId` puts a `data-testid` on it. `className` takes layout only (position, margin) and lands on the trigger.
 `menuWidth` sets the panel: `default` (at least 144px, growing with its
 labels), `sm` (128px), `lg` (192px) or `fixed` (160px). `open`/`onOpenChange` make it controlled.
+Where the ⋯ goes in its row: Button › Which place.
+
+<!-- API: ActionMenu's own rule before a destructive last item and its trigger sizes go here when they land. -->
 
 A menu behind a labelled button ("Actions" as an `outline` pill with a
 `ChevronDown`, "Download", a title button) passes that Button as `trigger`
