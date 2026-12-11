@@ -805,6 +805,86 @@ describe('ActionBar', () => {
     },
   );
 
+  // The builder's bar with its Main disabled or loading (or neither).
+  const busyBar = (state: { disabled?: boolean; loading?: boolean } = {}) =>
+    bar({
+      items: [
+        ...items().filter((item) => item.look !== 'main'),
+        { look: 'main', label: 'Publish', ...state },
+      ],
+    });
+  const mainTrigger = () =>
+    live()
+      .querySelector('[data-slot="action-bar-items"] [data-variant="default"]')!
+      .closest<HTMLElement>('[data-slot="tooltip-trigger"]')!;
+
+  it('an enabled dotted Main is one tab stop', async () => {
+    widths = builderWidths();
+    available = row(1100);
+    await render(busyBar());
+    expect(live().getAttribute('data-step')).toBe('2');
+    expect(mainTrigger().hasAttribute('tabindex')).toBe(false);
+    await act(async () => button('Publish')!.focus());
+    expect(
+      document.querySelector('[data-slot="tooltip-content"]')?.textContent,
+    ).toContain('Unsaved changes');
+  });
+
+  it.each(['disabled', 'loading'] as const)(
+    'a focused dotted Main that turns %s keeps focus on its wrapper',
+    async (state) => {
+      widths = builderWidths();
+      available = row(1100);
+      await render(busyBar());
+      await act(async () => button('Publish')!.focus());
+      await render(busyBar({ [state]: true }));
+      expect(document.activeElement).toBe(mainTrigger());
+      expect(mainTrigger().tabIndex).toBe(0);
+    },
+  );
+
+  it.each(['disabled', 'loading'] as const)(
+    'a dotted Main that stops being %s hands focus to its button',
+    async (state) => {
+      widths = builderWidths();
+      available = row(1100);
+      await render(busyBar({ [state]: true }));
+      await act(async () => mainTrigger().focus());
+      await render(busyBar());
+      // Enter and Space work at once.
+      expect(document.activeElement).toBe(button('Publish'));
+      expect(mainTrigger().hasAttribute('tabindex')).toBe(false);
+    },
+  );
+
+  it('never pulls focus onto the Main when it turns busy or ready', async () => {
+    widths = builderWidths();
+    available = row(1100);
+    await render(busyBar());
+    await act(async () => button('Preview')!.focus());
+    await render(busyBar({ loading: true }));
+    expect(document.activeElement).toBe(button('Preview'));
+    await render(busyBar());
+    expect(document.activeElement).toBe(button('Preview'));
+  });
+
+  it('a focused busy Main keeps its focus when the row widens past the dot', async () => {
+    widths = builderWidths();
+    available = row(1100);
+    await render(busyBar({ loading: true }));
+    // The open tooltip observes its own size: keep the row's observer.
+    const rowResize = resize;
+    const wrapper = mainTrigger();
+    await act(async () => wrapper.focus());
+    available = row(1440);
+    await act(async () => rowResize?.());
+    expect(live().getAttribute('data-step')).toBe('0');
+    expect(document.activeElement).toBe(wrapper);
+    expect(wrapper.tabIndex).toBe(0);
+    await render(busyBar());
+    expect(document.activeElement).toBe(button('Publish'));
+  });
+
   // A popover trigger (the composer's): the bar measures it in both forms.
   it('tells a render item which copies only measure it', async () => {
     widths = builderWidths();

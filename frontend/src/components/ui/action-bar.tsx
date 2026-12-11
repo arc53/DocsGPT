@@ -600,54 +600,15 @@ function ActionBar({
     );
   };
 
-  const renderMain = (item: MainItem, dot: boolean) => {
-    const button = (
-      <Button
-        type="button"
-        place={place}
-        onClick={item.onClick}
-        loading={item.loading}
-        disabled={item.disabled}
-        aria-describedby={dot ? statusId : undefined}
-      >
-        {dot ? (
-          <span
-            aria-hidden="true"
-            data-slot="action-bar-dot"
-            className="bg-primary-foreground size-2 rounded-full"
-          />
-        ) : null}
-        {item.label}
-      </Button>
-    );
-    return (
-      <Tooltip>
-        <TooltipTrigger asChild>
-          {dot && (item.disabled || item.loading) ? (
-            // A disabled button gets no pointer events, so the tooltip
-            // hangs on a focusable wrapper.
-            <span
-              tabIndex={0}
-              className={cn(
-                'flex flex-col rounded-full outline-none',
-                focusRing,
-              )}
-            >
-              {button}
-            </span>
-          ) : (
-            button
-          )}
-        </TooltipTrigger>
-        {/* The status moved onto the Main: its words go to the tooltip. */}
-        {dot ? (
-          <TooltipContent side={place === 'chrome' ? 'bottom' : undefined}>
-            {status}
-          </TooltipContent>
-        ) : null}
-      </Tooltip>
-    );
-  };
+  const renderMain = (item: MainItem, dot: boolean) => (
+    <BarMain
+      item={item}
+      dot={dot}
+      place={place}
+      status={status}
+      statusId={statusId}
+    />
+  );
 
   const statusText = (
     <span
@@ -845,6 +806,78 @@ function Measure({
     >
       {children}
     </div>
+  );
+}
+
+/**
+ * The Main inside a wrapper that never unmounts, so a state change keeps
+ * keyboard focus. A disabled button gets no pointer events and no focus:
+ * dotted and disabled or loading, the wrapper takes the tab stop and the
+ * status tooltip; ready again, focus goes back to the button.
+ */
+function BarMain({
+  item,
+  dot,
+  place,
+  status,
+  statusId,
+}: {
+  item: MainItem;
+  dot: boolean;
+  place: 'chrome' | 'row';
+  status?: string;
+  statusId: string;
+}) {
+  const wrapperRef = React.useRef<HTMLSpanElement>(null);
+  const buttonRef = React.useRef<HTMLButtonElement>(null);
+  // The wrapper holds focus: it stays a stop when the dot goes (a wider row).
+  const [held, setHeld] = React.useState(false);
+  const busy = Boolean(item.disabled || item.loading);
+  const stop = busy && (dot || held);
+
+  // Only focus that was already on the Main moves, between its two parts.
+  React.useLayoutEffect(() => {
+    if (!wrapperRef.current?.contains(document.activeElement)) return;
+    (stop ? wrapperRef : buttonRef).current?.focus();
+  }, [stop]);
+
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span
+          ref={wrapperRef}
+          tabIndex={stop ? 0 : undefined}
+          onFocus={(event) => setHeld(event.target === event.currentTarget)}
+          onBlur={() => setHeld(false)}
+          className={cn('flex flex-col rounded-full outline-none', focusRing)}
+        >
+          <Button
+            ref={buttonRef}
+            type="button"
+            place={place}
+            onClick={item.onClick}
+            loading={item.loading}
+            disabled={item.disabled}
+            aria-describedby={dot ? statusId : undefined}
+          >
+            {dot ? (
+              <span
+                aria-hidden="true"
+                data-slot="action-bar-dot"
+                className="bg-primary-foreground size-2 rounded-full"
+              />
+            ) : null}
+            {item.label}
+          </Button>
+        </span>
+      </TooltipTrigger>
+      {/* The status moved onto the Main: its words go to the tooltip. */}
+      {dot ? (
+        <TooltipContent side={place === 'chrome' ? 'bottom' : undefined}>
+          {status}
+        </TooltipContent>
+      ) : null}
+    </Tooltip>
   );
 }
 
