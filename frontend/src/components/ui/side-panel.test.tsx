@@ -115,6 +115,19 @@ describe('SidePanel variant="modal"', () => {
     expect(close.dataset.variant).toBe(back.dataset.variant);
   });
 
+  // Live check: a Details panel opened from a ⋯ row lit its Settings pencil
+  // (ring and tooltip), and Escape took two presses to close it.
+  it('opens with focus on the panel, not on its first header action', async () => {
+    await render(
+      panel({}, { actions: <button aria-label="settings">Settings</button> }),
+    );
+    const content = document.querySelector<HTMLElement>(
+      '[data-slot="sheet-content"]',
+    )!;
+    expect(document.activeElement).toBe(content);
+    expect(document.activeElement).not.toBe(button('settings'));
+  });
+
   it('never offers Expand, and its types refuse expandable', async () => {
     await render(
       // @ts-expect-error expandable is docked-only

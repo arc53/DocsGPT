@@ -2254,8 +2254,8 @@ remembered per surface (the artifact, a workflow node, a graph entity).
 `atLeast="half"` widens it for a second level that needs room (an AI Agent
 step's prompt view, its crumb back to the step) without changing the width
 it remembers. A modal panel never expands. Below `lg` both variants are the same full-width
-right sheet; a docked panel's sheet opens on the panel, without a ring on
-its first control.
+right sheet. Every sheet (a modal panel, a docked one below `lg`) opens on
+the panel itself, without a ring on its first control.
 
 The panel is itself a place: it paints no card of its own, panels in it are
 `subtle` and tiles `filled` (see Card surfaces). The anatomy never changes:
@@ -2562,8 +2562,9 @@ shows.
   `onCloseAutoFocus` from app code to remember focus yourself (ESLint rejects
   it); the primitive already does. `onOpenAutoFocus` with `preventDefault()`
   is still how a phone picker keeps the keyboard down (`MultiSelectPopover`),
-  and how a docked side panel's phone sheet opens without a focus ring on its
-  first control (`SidePanel` does it).
+  and how every side panel (a modal one, and a docked one's phone sheet)
+  opens on the panel itself, without a focus ring or a tooltip on its first
+  control, so one Escape closes it (`SidePanel` does it).
   A dialog panel is a `tabIndex=-1` focus target that Radix can focus, so it
   carries `outline-none`: Safari draws its own blue `outline: auto` there and
   ignores our `outline-color`. Any new focusable container needs the same.

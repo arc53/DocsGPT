@@ -163,9 +163,9 @@ type SidePanelProps = SidePanelBaseProps &
   );
 
 /**
- * A docked panel's phone sheet opening: focus goes to the sheet itself (it
- * draws no ring) instead of its first control, and a control inside that
- * already took focus keeps it.
+ * A side panel's sheet opening (a modal panel, a docked panel's phone sheet):
+ * focus goes to the sheet itself (it draws no ring) instead of its first
+ * control, and a control inside that already took focus keeps it.
  *
  * Args:
  *   event: Radix's open auto-focus event, dispatched on the sheet.
@@ -304,12 +304,11 @@ function SidePanel({
           side="right"
           size={size}
           className={cn('gap-0 p-0', variant === 'modal' && className)}
-          // A docked panel's phone sheet opens on the panel, not with a ring
-          // on its first control (DESIGN.md "Focus"): the sheet itself takes
-          // focus, so it doesn't stay on the page behind it.
-          onOpenAutoFocus={
-            onOpenAutoFocus ?? (variant === 'docked' ? focusSheet : undefined)
-          }
+          // Every side panel opens on the panel, not with a ring and a
+          // tooltip on its first control (a header action), which also took
+          // a second Escape (DESIGN.md "Focus"). The sheet itself takes focus,
+          // so it doesn't stay on the page behind it.
+          onOpenAutoFocus={onOpenAutoFocus ?? focusSheet}
           focusFallback={focusFallback}
           {...contentProps}
         >
