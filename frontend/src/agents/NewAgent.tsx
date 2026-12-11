@@ -2471,6 +2471,9 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
           variant="ghost"
           size="field"
           shape="pill"
+          // Held while a save is out: its prompt would outlive the save and
+          // still say the changes are lost.
+          disabled={publishLoading || draftLoading}
           onClick={handleCancel}
         >
           {t('agents.form.buttons.cancel')}

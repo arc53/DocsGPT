@@ -1041,6 +1041,33 @@ describe('NewAgent form', () => {
     expect(where.pathname).toBe(agentsListPath());
   });
 
+  // Asked mid-save, the prompt would still say the changes are lost once the
+  // save has kept them.
+  it('holds the header Cancel while a save is out', async () => {
+    let answer: (value: {
+      ok: boolean;
+      json: () => Promise<unknown>;
+    }) => void = () => undefined;
+    mocks.createAgent.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    );
+    await render();
+    await typeName('Support bot');
+    expect(buttonByText('agents.form.buttons.cancel').disabled).toBe(false);
+    await pickMenuItem(container, 'agents.form.buttons.saveDraft');
+    expect(buttonByText('agents.form.buttons.cancel').disabled).toBe(true);
+    await click(buttonByText('agents.form.buttons.cancel'));
+    expect(asked()).toBe(false);
+    await act(async () =>
+      answer({ ok: true, json: () => Promise.resolve({ id: 'agent-9' }) }),
+    );
+    expect(buttonByText('agents.form.buttons.cancel')).toBeUndefined();
+    expect(asked()).toBe(false);
+  });
+
   it("takes the instance's default model with no uncontrolled Select warning", async () => {
     const error = vi
       .spyOn(console, 'error')
