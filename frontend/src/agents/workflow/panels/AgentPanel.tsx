@@ -460,9 +460,11 @@ export default function AgentPanel({
     setSavingAs(false);
     promptView.openPrompt(prompt);
   };
-  // The step's own text opens in the prompt view too, without a name.
+  // The step's own text opens in the prompt view too; its leave dialog
+  // names the step.
   const ownPrompt = useStepPromptView({
     text: stepText,
+    name: stepTitle,
     onSave: (text) => {
       const { node: current, onUpdate: update } = latest.current;
       update({

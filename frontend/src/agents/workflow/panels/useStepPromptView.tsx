@@ -7,6 +7,8 @@ import { templateBroken } from '../../../prompts/promptTemplate';
 export type StepPromptViewOptions = {
   /** The step's own text as the graph holds it. */
   text: string;
+  /** The step's title, which the leave dialog names. */
+  name?: string;
   /** Put the text on the step (Save, here or in the leave dialog). */
   onSave: (text: string) => void;
   /** The prompt picker's trigger: closing the view hands focus back to it. */
@@ -19,8 +21,8 @@ export type StepPromptViewOptions = {
  * with unsaved text asks first (`renderDialog`). The host draws the view.
  *
  * Args:
- *   options: The step's text, how a save puts it on the step, and where
- *     focus goes back on close.
+ *   options: The step's text and title, how a save puts it on the step,
+ *     and where focus goes back on close.
  *
  * Returns:
  *   Whether it is `open` and `dirty`, the `draft` and `setDraft`, whether
@@ -29,6 +31,7 @@ export type StepPromptViewOptions = {
  */
 export function useStepPromptView({
   text,
+  name,
   onSave,
   returnFocusId,
 }: StepPromptViewOptions) {
@@ -108,6 +111,7 @@ export function useStepPromptView({
   const renderDialog = () =>
     leaving ? (
       <UnsavedChangesDialog
+        name={name}
         onSave={async () => {
           if (draft !== null && templateBroken(draft))
             throw new Error('template');

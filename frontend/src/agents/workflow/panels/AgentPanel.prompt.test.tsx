@@ -17,7 +17,9 @@ vi.mock('react-i18next', () => ({
     t: (key: string, opts?: Record<string, unknown>) =>
       opts && typeof opts === 'object' && 'usage' in opts
         ? `${key}:${String(opts.usage)}`
-        : key,
+        : key === 'components.unsavedChanges.saveDescriptionNamed'
+          ? `${key}:${String(opts?.name)}`
+          : key,
     i18n: { language: 'en' },
   }),
 }));
@@ -655,6 +657,10 @@ describe('AgentPanel prompt', () => {
       await act(async () => leaveRef.current!(then));
       expect(then).not.toHaveBeenCalled();
       expect(shownView()).not.toBeNull();
+      // The dialog names the step, as it names a saved prompt.
+      expect(document.body.textContent).toContain(
+        'components.unsavedChanges.saveDescriptionNamed:People Ops answer',
+      );
       const saveAndLeave = Array.from(
         document.body.querySelectorAll('button'),
       ).find((item) => item.textContent === 'components.unsavedChanges.save')!;
