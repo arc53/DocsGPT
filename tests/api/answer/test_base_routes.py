@@ -3,7 +3,7 @@
 Additional coverage beyond tests/api/answer/routes/test_base.py:
   - _prepare_tool_calls_for_logging: truncation, non-dict items
   - complete_stream: tool_calls, thoughts, structured output, metadata,
-    isNoneDoc, GeneratorExit handling, compression metadata
+    saved sources, GeneratorExit handling, compression metadata
   - process_response_stream: structured answer, incomplete stream
   - error_stream_generate: format
   - check_usage: string boolean parsing ("True" strings)
@@ -213,36 +213,78 @@ class TestCompleteStreamMetadata:
 
 
 @pytest.mark.unit
-class TestCompleteStreamIsNoneDoc:
-    pass
+class TestCompleteStreamSavedSources:
+    """The stored turn keeps the sources the stream sent (an ``isNoneDoc`` request once stored them as ``"None"``)."""
 
-    def test_isNoneDoc_sets_source_to_none(self, mock_mongo_db, flask_app):
+    @staticmethod
+    def _resource():
         from docsgpt.api.answer.routes.base import BaseAnswerResource
+        from docsgpt.storage.db.repositories.conversations import MessageUpdateOutcome
 
+        resource = BaseAnswerResource()
+        resource.conversation_service = MagicMock()
+        resource.conversation_service.finalize_message.return_value = MessageUpdateOutcome.UPDATED
+        resource.conversation_service.save_user_question.return_value = {
+            "conversation_id": "conv1",
+            "message_id": "msg1",
+            "request_id": "req1",
+        }
+        return resource
+
+    @staticmethod
+    def _agent():
+        agent = MagicMock()
+        agent.gen.return_value = iter(
+            [
+                {"answer": "answer"},
+                {"sources": [{"text": "doc", "source": "docs/guide.md", "url": "https://example.com/guide"}]},
+            ]
+        )
+        agent.compression_metadata = None
+        agent.compression_saved = False
+        agent.tool_calls = []
+        return agent
+
+    def test_a_finished_turn_saves_each_sources_own_source(self, mock_mongo_db, flask_app):
         with flask_app.app_context():
-            resource = BaseAnswerResource()
-            mock_agent = MagicMock()
-            mock_agent.gen.return_value = iter(
-                [
-                    {"answer": "answer"},
-                    {"sources": [{"text": "doc", "source": "real_source"}]},
-                ]
-            )
-
+            resource = self._resource()
             stream = list(
                 resource.complete_stream(
                     question="Q",
-                    agent=mock_agent,
-                    conversation_id=None,
+                    agent=self._agent(),
+                    conversation_id="conv1",
                     user_api_key=None,
                     decoded_token={"sub": "u"},
-                    isNoneDoc=True,
-                    should_persist=False,
+                    should_persist=True,
+                    model_id="gpt-4",
                 )
             )
-            # Verify stream completes without error
-            end_chunks = [s for s in stream if '"type": "end"' in s]
-            assert len(end_chunks) == 1
+        assert any('"type": "end"' in chunk for chunk in stream)
+        [call] = resource.conversation_service.finalize_message.call_args_list
+        assert call.kwargs["sources"] == [
+            {"text": "doc", "source": "docs/guide.md", "url": "https://example.com/guide"}
+        ]
+
+    def test_a_stopped_turn_saves_each_sources_own_source(self, mock_mongo_db, flask_app):
+        with flask_app.app_context():
+            resource = self._resource()
+            gen = resource.complete_stream(
+                question="Q",
+                agent=self._agent(),
+                conversation_id="conv1",
+                user_api_key=None,
+                decoded_token={"sub": "u"},
+                should_persist=True,
+                model_id="gpt-4",
+            )
+            next(gen)  # message_id frame
+            next(gen)  # answer frame
+            next(gen)  # source frame
+            gen.close()
+        [call] = resource.conversation_service.finalize_message.call_args_list
+        assert call.kwargs["sources"] == [
+            {"text": "doc", "source": "docs/guide.md", "url": "https://example.com/guide"}
+        ]
 
 
 @pytest.mark.unit
@@ -558,7 +600,6 @@ class TestCompleteStreamGeneratorExit:
                 decoded_token={"sub": "u"},
                 should_persist=True,
                 model_id="gpt-4",
-                isNoneDoc=True,
             )
 
             # Skip past the early ``message_id`` event.
