@@ -604,11 +604,6 @@
         "name": "名称",
         "sources": "知识库"
       },
-      "leave": {
-        "description": "您在此处所做的更改将会丢失。",
-        "submit": "离开",
-        "title": "不保存就离开？"
-      },
       "modelsPopup": {
         "noOptionsMessage": "没有可用的模型",
         "searchPlaceholder": "搜索模型...",
@@ -1611,6 +1606,16 @@
     },
     "profile": {
       "avatarAlt": "用户头像"
+    },
+    "unsavedChanges": {
+      "dontSave": "不保存",
+      "leave": "离开",
+      "leaveDescription": "您在此处所做的更改将会丢失。",
+      "leaveTitle": "不保存就离开？",
+      "save": "保存",
+      "saveDescription": "如果不保存，您的更改将会丢失。",
+      "saveDescriptionNamed": "如果不保存，您对“{{name}}”的更改将会丢失。",
+      "saveTitle": "离开前保存更改？"
     }
   },
   "convTile": {
@@ -4497,7 +4502,6 @@
         "shared": "共享"
       },
       "label": "提示词",
-      "leaveWithoutSaving": "不保存离开",
       "loadError": "无法加载你的提示词。",
       "loadPromptError": "无法加载这个提示词。",
       "manage": "前往提示词",
@@ -4507,14 +4511,12 @@
         "default": "根据你的文档回答并注明出处。文档无法回答时会说明，再用通用知识作答。",
         "strict": "只根据你的文档、工具和聊天内容回答。缺少信息时会说明，而不是猜测。"
       },
-      "saveAndLeave": "保存并离开",
       "saveAsCopy": "另存为副本",
       "saveBlocked": {
         "content": "请填写提示词文本后再保存。",
         "name": "请为提示词命名后再保存。",
         "review": "请先完成审阅：在侧边面板中选择“全部接受”或“放弃”。"
       },
-      "saveCopyAndLeave": "另存为副本并离开",
       "saveFailed": "无法保存此提示词。",
       "searchPlaceholder": "搜索提示词…",
       "sections": {
@@ -4527,7 +4529,6 @@
       "select": "选择提示词",
       "shareWithTeam": "共享",
       "subtitle": "系统提示词决定模型如何回答。你选择的提示词用于不使用智能体的聊天；智能体使用各自的提示词。",
-      "unsavedChanges": "您有未保存的更改，如果不保存就离开将会丢失。",
       "useInChats": "在聊天中使用 {{name}}",
       "view": "查看",
       "viewNamed": "查看 {{name}}"
@@ -4710,8 +4711,6 @@
       "editConfig": "设置",
       "editor": {
         "cancel": "取消",
-        "discard": "放弃",
-        "discardMessage": "放弃未保存的更改？",
         "preview": "预览",
         "previewEmpty": "暂无可预览的内容。",
         "write": "编辑"
@@ -5924,7 +5923,6 @@
       "inMyChats": "在我的聊天中",
       "kindFilterLabel": "按类型筛选",
       "label": "工具",
-      "leaveWithoutSaving": "不保存离开",
       "loadError": "无法加载你的工具。",
       "manageInConnectors": "在连接器中管理",
       "manageTools": "前往工具",
@@ -6011,7 +6009,6 @@
       "queryParameters": "查询参数",
       "reconnect": "重新连接",
       "save": "保存",
-      "saveAndLeave": "保存并离开",
       "saveFailed": "保存工具配置失败",
       "savedSecretPlaceholder": "已保存 · 输入新值以替换",
       "searchActions": "搜索操作...",
@@ -6043,7 +6040,6 @@
       "triggerLabel_one": "工具，已选 {{formatted}} 个",
       "triggerLabel_other": "工具，已选 {{formatted}} 个",
       "type": "类型",
-      "unsavedChanges": "您有未保存的更改，如果不保存就离开将会丢失。",
       "url": "URL",
       "urlPlaceholder": "输入url",
       "useInMyChatsAria": "在我的聊天中使用 {{toolName}}",

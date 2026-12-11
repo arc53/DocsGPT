@@ -61,6 +61,7 @@ import {
   SheetTrigger,
 } from '@/components/ui/sheet';
 
+import UnsavedChangesDialog from '@/components/UnsavedChangesDialog';
 import ConfirmationModal from '@/modals/ConfirmationModal';
 import { Example, Section } from '../shared';
 import AgentPreviewDemo from './recipes/AgentPreviewDemo';
@@ -76,6 +77,7 @@ export default function OverlaySection() {
   const [confirmDemo, setConfirmDemo] = useState<'succeeds' | 'fails' | null>(
     null,
   );
+  const [leaveDemo, setLeaveDemo] = useState<'save' | 'leave' | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [sortBy, setSortBy] = useState('recent');
   return (
@@ -371,6 +373,43 @@ export default function OverlaySection() {
               )
             }
           />
+        </div>
+      </Example>
+      <Example
+        title="Unsaved changes"
+        code="<UnsavedChangesDialog name onSave submitLabel error onClose onLeave> · with onSave: Don't save (red Quiet extra) · Cancel · Save · without: Leave without saving? · Cancel · Leave (filled red) · open while rendered"
+      >
+        <div className="flex flex-wrap items-center gap-3">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setLeaveDemo('save')}
+          >
+            Saving possible
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setLeaveDemo('leave')}
+          >
+            Saving not possible
+          </Button>
+          {leaveDemo === 'save' && (
+            <UnsavedChangesDialog
+              name="Notes"
+              onSave={() =>
+                new Promise<void>((resolve) => window.setTimeout(resolve, 1200))
+              }
+              onClose={() => setLeaveDemo(null)}
+              onLeave={() => undefined}
+            />
+          )}
+          {leaveDemo === 'leave' && (
+            <UnsavedChangesDialog
+              onClose={() => setLeaveDemo(null)}
+              onLeave={() => undefined}
+            />
+          )}
         </div>
       </Example>
       <Example

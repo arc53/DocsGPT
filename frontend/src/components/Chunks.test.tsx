@@ -894,7 +894,7 @@ describe('Chunks', () => {
         buttonByText('settings.sources.editor.cancel')!.click(),
       );
       await act(async () =>
-        buttonByText('settings.sources.editor.discard')!.click(),
+        buttonByText('components.unsavedChanges.leave')!.click(),
       );
       expect(drawer()).toBeNull();
       expect(tile()).not.toBeNull();
@@ -1271,7 +1271,7 @@ describe('Chunks', () => {
       buttonByText('settings.sources.editor.cancel')!.click(),
     );
     expect(document.body.textContent).not.toContain(
-      'settings.sources.editor.discardMessage',
+      'components.unsavedChanges.leaveTitle',
     );
     expect(drawer()).toBeNull();
   });

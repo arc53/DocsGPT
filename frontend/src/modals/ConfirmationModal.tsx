@@ -36,7 +36,6 @@ export default function ConfirmationModal({
   variant = 'default',
   error,
   extra,
-  footerStart,
   children,
 }: {
   message: string;
@@ -60,12 +59,6 @@ export default function ConfirmationModal({
    * action is off while the submit is pending, as Cancel is.
    */
   extra?: ModalExtra;
-  /**
-   * A raw node in the extra's place, as a function of whether the submit is
-   * pending. Only the two leave-without-saving dialogs still pass it, until
-   * UnsavedChangesDialog replaces them; use `extra`.
-   */
-  footerStart?: ReactNode | ((pending: boolean) => ReactNode);
   /** A body under the title and description (choices, a list). */
   children?: ReactNode;
 }) {
@@ -159,11 +152,6 @@ export default function ConfirmationModal({
             extra?.kind === 'action' && pending && !extra.disabled
               ? { ...extra, disabled: true, disabledReason: undefined }
               : extra
-          }
-          footerStart={
-            typeof footerStart === 'function'
-              ? footerStart(pending)
-              : footerStart
           }
           cancelProps={{ disabled: pending }}
         />

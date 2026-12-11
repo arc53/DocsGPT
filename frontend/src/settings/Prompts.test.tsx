@@ -87,12 +87,11 @@ const confirm = vi.hoisted(() => ({
     handleSubmit: () => void | Promise<unknown>;
     handleCancel?: () => void;
     setModalState?: (state: string) => void;
-    footerStart?: (pending: boolean) => { props: { onClick: () => void } };
+    extra?: { kind: string; onClick?: () => void };
   },
 }));
-// The leave confirm's third choice, pinned left of Cancel and Save and leave.
-const leaveWithoutSaving = () =>
-  act(async () => confirm.props!.footerStart!(false).props.onClick());
+// The leave confirm's third choice, Don't save, left of Cancel and Save.
+const dontSave = () => act(async () => confirm.props!.extra!.onClick!());
 vi.mock('../modals/ConfirmationModal', () => ({
   // Only an open confirm counts: the folder dialogs keep a closed one.
   default: (
@@ -885,7 +884,7 @@ describe('Prompts page', () => {
     await type(textArea()!, 'Changed.');
     await click(save());
     await click(button('settings.prompts.label', view()!)!);
-    await leaveWithoutSaving();
+    await dontSave();
     await openCard('Vendor checks');
     expect(view()!.querySelector('[data-slot="prompt-conflict"]')).toBeNull();
     expect(save()).toBeDefined();
@@ -942,14 +941,16 @@ describe('Prompts page', () => {
     await type(textArea()!, 'Changed.');
     await click(button('settings.prompts.label', view()!)!);
     expect(view()).not.toBeNull();
-    expect(confirm.props!.message).toBe('agents.form.leave.title');
-    expect(confirm.props!.description).toBe('settings.prompts.unsavedChanges');
+    expect(confirm.props!.message).toBe('components.unsavedChanges.saveTitle');
+    expect(confirm.props!.description).toBe(
+      'components.unsavedChanges.saveDescriptionNamed:{"name":"Vendor checks"}',
+    );
     // Cancel stays, with the changes.
     await act(async () => confirm.props!.setModalState!('INACTIVE'));
     expect(view()).not.toBeNull();
     expect(textArea()!.value).toBe('Changed.');
     await click(button('settings.prompts.label', view()!)!);
-    await leaveWithoutSaving();
+    await dontSave();
     expect(view()).toBeNull();
   });
 
@@ -966,7 +967,7 @@ describe('Prompts page', () => {
     await type(textArea()!, 'Changed.');
     await click(save());
     await click(button('settings.prompts.label', view()!)!);
-    await leaveWithoutSaving();
+    await dontSave();
     expect(view()).toBeNull();
     withText('Summarise for tier 2.');
     await openCard('Escalation summary');
@@ -1002,9 +1003,7 @@ describe('Prompts page', () => {
     expect(view()).not.toBeNull();
     // Another try doesn't hit the same refusal: it saves a copy and leaves.
     service.createPrompt.mockImplementation(() => response({ id: 'p-copy' }));
-    expect(confirm.props!.submitLabel).toBe(
-      'settings.prompts.saveCopyAndLeave',
-    );
+    expect(confirm.props!.submitLabel).toBe('settings.prompts.saveAsCopy');
     await act(async () => confirm.props!.handleSubmit());
     expect(service.updatePrompt).toHaveBeenCalledTimes(1);
     expect(service.createPrompt).toHaveBeenCalledWith(

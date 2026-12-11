@@ -286,15 +286,13 @@ describe('ModalActions', () => {
     expect(submit.hasAttribute('aria-busy')).toBe(false);
   });
 
-  it('pushes footerStart to the left edge from sm up', async () => {
-    await renderActions({
-      footerStart: <Button variant="outline">Test connection</Button>,
-    });
+  it('pushes the extra to the left edge from sm up', async () => {
+    await renderActions({ extra: { kind: 'note', text: 'Run the test' } });
     const start = document.querySelector('[data-slot="modal-footer-start"]')!;
     expect(start.className).toContain('sm:mr-auto');
-    // A link, shorter than the buttons, centres on their row.
+    // A note, shorter than the buttons, centres on their row.
     expect(start.className).toContain('sm:justify-center');
-    expect(start.textContent).toBe('Test connection');
+    expect(start.textContent).toBe('Run the test');
   });
 
   const start = () =>

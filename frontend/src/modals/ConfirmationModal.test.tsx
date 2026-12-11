@@ -66,15 +66,20 @@ describe('ConfirmationModal async submit', () => {
     return { promise, resolve, reject };
   };
 
+  const dontSave = {
+    kind: 'action',
+    label: "Don't save",
+    icon: Undo2,
+    onClick: () => undefined,
+    destructive: true,
+  } as const;
+
   const renderModal = async (
     handleSubmit: () => void | Promise<unknown>,
     setModalState = vi.fn(),
     extra: {
       error?: string | ((reason: unknown) => string);
       children?: React.ReactNode;
-      footerStart?: React.ComponentProps<
-        typeof ConfirmationModal
-      >['footerStart'];
       extra?: React.ComponentProps<typeof ConfirmationModal>['extra'];
     } = {},
   ) => {
@@ -87,7 +92,6 @@ describe('ConfirmationModal async submit', () => {
           submitLabel="Delete"
           handleSubmit={handleSubmit}
           error={extra.error}
-          footerStart={extra.footerStart}
           extra={extra.extra}
         >
           {extra.children}
@@ -158,26 +162,21 @@ describe('ConfirmationModal async submit', () => {
   // stay.
   it('holds the dialog while the submit is pending', async () => {
     const request = deferred();
-    const footerStart = vi.fn((pending: boolean) => (
-      <button type="button" disabled={pending}>
-        Leave without saving
-      </button>
-    ));
     const setModalState = await renderModal(() => request.promise, vi.fn(), {
-      footerStart,
+      extra: dontSave,
     });
     const button = (label: string) =>
       Array.from(document.querySelectorAll('button')).find(
         (b) => b.textContent === label,
       )!;
     expect(button('cancel').disabled).toBe(false);
-    expect(button('Leave without saving').disabled).toBe(false);
+    expect(button("Don't save").disabled).toBe(false);
     const closeButton = () =>
       document.querySelector('button[aria-label="close"]');
     expect(closeButton()).not.toBeNull();
     await act(async () => submitButton().click());
     expect(button('cancel').disabled).toBe(true);
-    expect(button('Leave without saving').disabled).toBe(true);
+    expect(button("Don't save").disabled).toBe(true);
     // No close button, and Escape is ignored.
     expect(closeButton()).toBeNull();
     await act(async () => {
@@ -220,11 +219,7 @@ describe('ConfirmationModal async submit', () => {
   it('gives back the choices after a failed submit', async () => {
     const request = deferred();
     await renderModal(() => request.promise, vi.fn(), {
-      footerStart: (pending) => (
-        <button type="button" disabled={pending}>
-          Leave without saving
-        </button>
-      ),
+      extra: dontSave,
     });
     await act(async () => submitButton().click());
     await act(async () => request.reject(new Error('boom')));
@@ -234,7 +229,7 @@ describe('ConfirmationModal async submit', () => {
     expect(cancel.disabled).toBe(false);
     expect(
       Array.from(document.querySelectorAll('button')).find(
-        (b) => b.textContent === 'Leave without saving',
+        (b) => b.textContent === "Don't save",
       )!.disabled,
     ).toBe(false);
   });

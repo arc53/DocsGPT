@@ -1,8 +1,7 @@
 import { useEffect, useState, type MouseEvent, type ReactNode } from 'react';
-import { useTranslation } from 'react-i18next';
 import { type NavigateOptions, useNavigate } from 'react-router-dom';
 
-import ConfirmationModal from '../modals/ConfirmationModal';
+import UnsavedChangesDialog from '../components/UnsavedChangesDialog';
 
 /**
  * How a programmatic exit leaves: the router's options, plus `beforeLeave`,
@@ -36,9 +35,9 @@ export function leaveNow(
 /**
  * Asks before a builder's own exits leave unsaved work: a picker footer's
  * "Go to Tools / Knowledge / Prompts" link and Upload's Browse connectors.
- * With nothing unsaved they go at once; otherwise a confirm asks "Leave
- * without saving?" with Leave or Cancel. A link opened in a new tab (Cmd,
- * Ctrl, Shift or middle click) never asks. The app's router
+ * With nothing unsaved they go at once; otherwise UnsavedChangesDialog asks
+ * "Leave without saving?" with Leave or Cancel. A link opened in a new tab
+ * (Cmd, Ctrl, Shift or middle click) never asks. The app's router
  * can't block every navigation, so it covers the exits the builder draws;
  * a reload, a closed tab or a typed URL gets the browser's own prompt
  * (`beforeunload`) while something is unsaved, and none once it's saved.
@@ -58,7 +57,6 @@ export function useLeaveGuard(dirty: boolean): {
   leaveTo: LeaveTo;
   dialog: ReactNode;
 } {
-  const { t } = useTranslation();
   const navigate = useNavigate();
   const [pending, setPending] = useState<{
     path: string;
@@ -97,17 +95,9 @@ export function useLeaveGuard(dirty: boolean): {
     onNavigate,
     leaveTo,
     dialog: pending ? (
-      <ConfirmationModal
-        message={t('agents.form.leave.title')}
-        description={t('agents.form.leave.description')}
-        modalState="ACTIVE"
-        setModalState={(state) => state !== 'ACTIVE' && setPending(null)}
-        submitLabel={t('agents.form.leave.submit')}
-        variant="destructive"
-        handleSubmit={() => {
-          setPending(null);
-          leaveNow(navigate, pending.path, pending.options);
-        }}
+      <UnsavedChangesDialog
+        onClose={() => setPending(null)}
+        onLeave={() => leaveNow(navigate, pending.path, pending.options)}
       />
     ) : null,
   };

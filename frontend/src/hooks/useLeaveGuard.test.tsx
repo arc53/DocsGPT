@@ -86,9 +86,15 @@ describe('useLeaveGuard', () => {
     // The picker closes either way; the page stays until the reader says.
     expect(close).toHaveBeenCalled();
     expect(container.textContent).toContain('go');
-    expect(dialog()!.textContent).toContain('agents.form.leave.title');
-    expect(dialog()!.textContent).toContain('agents.form.leave.description');
-    await act(async () => dialogButton('agents.form.leave.submit').click());
+    expect(dialog()!.textContent).toContain(
+      'components.unsavedChanges.leaveTitle',
+    );
+    expect(dialog()!.textContent).toContain(
+      'components.unsavedChanges.leaveDescription',
+    );
+    await act(async () =>
+      dialogButton('components.unsavedChanges.leave').click(),
+    );
     expect(container.textContent).toBe('tools page');
   });
 
@@ -141,7 +147,9 @@ describe('useLeaveGuard', () => {
     await act(async () => dialogButton('cancel').click());
     expect(beforeLeave).not.toHaveBeenCalled();
     await act(async () => chat().click());
-    await act(async () => dialogButton('agents.form.leave.submit').click());
+    await act(async () =>
+      dialogButton('components.unsavedChanges.leave').click(),
+    );
     expect(beforeLeave).toHaveBeenCalledTimes(1);
     expect(container.textContent).toBe('connectors page');
   });
@@ -165,7 +173,9 @@ describe('useLeaveGuard', () => {
         .find((b) => b.textContent === 'browse')!
         .click(),
     );
-    await act(async () => dialogButton('agents.form.leave.submit').click());
+    await act(async () =>
+      dialogButton('components.unsavedChanges.leave').click(),
+    );
     expect(container.textContent).toBe('connectors page');
   });
   // A reload, a closed tab or a typed URL leaves too: the browser's own

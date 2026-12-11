@@ -334,7 +334,7 @@ describe('RemoteDeviceConfig', () => {
 
   const leaveDialog = () =>
     Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]')).find(
-      (el) => el.textContent?.includes('agents.form.leave.title'),
+      (el) => el.textContent?.includes('components.unsavedChanges.leaveTitle'),
     );
 
   it('the crumb goes back at once with nothing unsaved', async () => {
@@ -351,9 +351,11 @@ describe('RemoteDeviceConfig', () => {
     expect(goBack).not.toHaveBeenCalled();
     const dialog = leaveDialog()!;
     expect(dialog).toBeDefined();
-    expect(dialog.textContent).toContain('agents.form.leave.description');
+    expect(dialog.textContent).toContain(
+      'components.unsavedChanges.leaveDescription',
+    );
     const leave = Array.from(dialog.querySelectorAll('button')).find(
-      (el) => el.textContent === 'agents.form.leave.submit',
+      (el) => el.textContent === 'components.unsavedChanges.leave',
     )!;
     await act(async () => leave.click());
     expect(goBack).toHaveBeenCalledTimes(1);

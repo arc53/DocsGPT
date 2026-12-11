@@ -627,11 +627,6 @@
         "name": "Name",
         "sources": "Knowledge"
       },
-      "leave": {
-        "description": "The changes you made here will be lost.",
-        "submit": "Leave",
-        "title": "Leave without saving?"
-      },
       "modelsPopup": {
         "noOptionsMessage": "No models available",
         "searchPlaceholder": "Search models...",
@@ -1641,6 +1636,16 @@
     },
     "profile": {
       "avatarAlt": "User avatar"
+    },
+    "unsavedChanges": {
+      "dontSave": "Don't save",
+      "leave": "Leave",
+      "leaveDescription": "The changes you made here will be lost.",
+      "leaveTitle": "Leave without saving?",
+      "save": "Save",
+      "saveDescription": "If you don't save, your changes will be lost.",
+      "saveDescriptionNamed": "If you don't save, your changes to \"{{name}}\" will be lost.",
+      "saveTitle": "Save changes before leaving?"
     }
   },
   "convTile": {
@@ -4564,7 +4569,6 @@
         "shared": "Shared"
       },
       "label": "Prompts",
-      "leaveWithoutSaving": "Leave without saving",
       "loadError": "Couldn't load your prompts.",
       "loadPromptError": "Couldn't load this prompt.",
       "manage": "Go to Prompts",
@@ -4574,14 +4578,12 @@
         "default": "Answers from your documents and cites them. When they don't cover the question, it says so, then answers from general knowledge.",
         "strict": "Answers only from your documents, tools and the chat. Says what is missing instead of guessing."
       },
-      "saveAndLeave": "Save and leave",
       "saveAsCopy": "Save as a copy",
       "saveBlocked": {
         "content": "Write the prompt's text to save it.",
         "name": "Give the prompt a name to save it.",
         "review": "Finish the review first: Accept all or Discard in the drawer."
       },
-      "saveCopyAndLeave": "Save as a copy and leave",
       "saveFailed": "Couldn't save this prompt.",
       "searchPlaceholder": "Search prompts…",
       "sections": {
@@ -4594,7 +4596,6 @@
       "select": "Select a prompt",
       "shareWithTeam": "Share",
       "subtitle": "System prompts tell the model how to answer. The one you pick is used in chats without an agent; agents choose their own.",
-      "unsavedChanges": "You have unsaved changes that will be lost if you leave without saving.",
       "useInChats": "Use {{name}} in chats",
       "view": "View",
       "viewNamed": "View {{name}}"
@@ -4777,8 +4778,6 @@
       "editConfig": "Settings",
       "editor": {
         "cancel": "Cancel",
-        "discard": "Discard",
-        "discardMessage": "Discard your unsaved changes?",
         "preview": "Preview",
         "previewEmpty": "Nothing to preview yet.",
         "write": "Write"
@@ -5993,7 +5992,6 @@
       "inMyChats": "In my chats",
       "kindFilterLabel": "Filter by kind",
       "label": "Tools",
-      "leaveWithoutSaving": "Leave without saving",
       "loadError": "Could not load your tools.",
       "manageInConnectors": "Manage in Connectors",
       "manageTools": "Go to Tools",
@@ -6080,7 +6078,6 @@
       "queryParameters": "Query Parameters",
       "reconnect": "Reconnect",
       "save": "Save",
-      "saveAndLeave": "Save and leave",
       "saveFailed": "Failed to save tool configuration",
       "savedSecretPlaceholder": "Saved · enter a new value to replace",
       "searchActions": "Search actions...",
@@ -6112,7 +6109,6 @@
       "triggerLabel_one": "Tools, {{formatted}} selected",
       "triggerLabel_other": "Tools, {{formatted}} selected",
       "type": "Type",
-      "unsavedChanges": "You have unsaved changes that will be lost if you leave without saving.",
       "url": "URL",
       "urlPlaceholder": "Enter URL",
       "useInMyChatsAria": "Use {{toolName}} in my chats",

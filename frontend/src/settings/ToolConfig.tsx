@@ -7,6 +7,7 @@ import userService from '../api/services/userService';
 import ConfigFields from '../components/ConfigFields';
 import ViewOnlyNotice from '../components/ViewOnlyNotice';
 import SearchInput from '../components/SearchInput';
+import UnsavedChangesDialog from '../components/UnsavedChangesDialog';
 import { Alert, AlertDescription } from '../components/ui/alert';
 import {
   Select,
@@ -990,15 +991,11 @@ export default function ToolConfig({
           onImport={handleImportActions}
         />
         {showUnsavedModal && (
-          <ConfirmationModal
-            message={t('agents.form.leave.title')}
-            description={t('settings.tools.unsavedChanges')}
-            modalState="ACTIVE"
-            setModalState={(state) => setShowUnsavedModal(state === 'ACTIVE')}
-            submitLabel={t('settings.tools.saveAndLeave')}
-            // Pending while the save runs; a failed save rejects, so the
-            // error stays in this dialog and the page stays put.
-            handleSubmit={async () => {
+          <UnsavedChangesDialog
+            name={tool.customName || tool.displayName || tool.name}
+            // A failed save rejects, so the error stays in the dialog and
+            // the page stays put.
+            onSave={async () => {
               if (!validateConfig()) {
                 setShowUnsavedModal(false);
                 return;
@@ -1016,23 +1013,8 @@ export default function ToolConfig({
               handleGoBack();
             }}
             error={t('settings.tools.saveFailed')}
-            // Cancel, the ghost beside Save and leave, stays on the tool.
-            // Both are off while Save and leave runs.
-            footerStart={(pending) => (
-              <Button
-                type="button"
-                variant="outline"
-                size="lg"
-                shape="pill"
-                disabled={pending}
-                onClick={() => {
-                  setShowUnsavedModal(false);
-                  handleGoBack();
-                }}
-              >
-                {t('settings.tools.leaveWithoutSaving')}
-              </Button>
-            )}
+            onClose={() => setShowUnsavedModal(false)}
+            onLeave={handleGoBack}
           />
         )}
       </div>

@@ -213,7 +213,7 @@ describe('usePromptView', () => {
     expect(left).toBe(false);
     expect(view().open).toBe(true);
     expect(document.body.textContent).toContain(
-      'settings.prompts.leaveWithoutSaving',
+      'components.unsavedChanges.dontSave',
     );
 
     await mount({ onLeave: () => true });
@@ -256,7 +256,7 @@ describe('usePromptView', () => {
       );
     });
     expect(document.body.textContent).not.toContain(
-      'settings.prompts.leaveWithoutSaving',
+      'components.unsavedChanges.dontSave',
     );
     expect(view().open).toBe(true);
     await act(async () => {
@@ -276,17 +276,19 @@ describe('usePromptView', () => {
     });
     const dialog = document.body.querySelector('[role="dialog"]')!;
     expect(dialog.querySelector('h2')?.textContent).toBe(
-      'agents.form.leave.title',
+      'components.unsavedChanges.saveTitle',
     );
-    expect(dialog.textContent).toContain('settings.prompts.unsavedChanges');
+    expect(dialog.textContent).toContain(
+      'components.unsavedChanges.saveDescriptionNamed',
+    );
     const buttons = Array.from(dialog.querySelectorAll('button')).map(
       (button) => button.textContent,
     );
     expect(buttons).toEqual(
       expect.arrayContaining([
-        'settings.prompts.leaveWithoutSaving',
+        'components.unsavedChanges.dontSave',
         'cancel',
-        'settings.prompts.saveAndLeave',
+        'components.unsavedChanges.save',
       ]),
     );
     const cancel = Array.from(dialog.querySelectorAll('button')).find(
@@ -299,7 +301,7 @@ describe('usePromptView', () => {
     expect(next).not.toHaveBeenCalled();
   });
 
-  it('goes on after Leave without saving', async () => {
+  it("goes on after Don't save", async () => {
     await mount();
     const next = vi.fn();
     await act(async () => view().openPrompt(own));
@@ -308,7 +310,7 @@ describe('usePromptView', () => {
       view().leave(false, next);
     });
     const discard = Array.from(document.body.querySelectorAll('button')).find(
-      (button) => button.textContent === 'settings.prompts.leaveWithoutSaving',
+      (button) => button.textContent === 'components.unsavedChanges.dontSave',
     )!;
     await act(async () => discard.click());
     expect(view().open).toBe(false);
@@ -507,10 +509,10 @@ describe('usePromptView', () => {
       Array.from(document.body.querySelectorAll('button')).find(
         (b) => b.textContent === label,
       )!;
-    await act(async () => button('settings.prompts.saveAndLeave').click());
+    await act(async () => button('components.unsavedChanges.save').click());
     expect(view().detail.saving).toBe(true);
     expect(button('cancel').disabled).toBe(true);
-    expect(button('settings.prompts.leaveWithoutSaving').disabled).toBe(true);
+    expect(button('components.unsavedChanges.dontSave').disabled).toBe(true);
     await act(async () => {
       document.body.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),

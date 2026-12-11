@@ -1041,9 +1041,9 @@ function WorkflowBuilderInner() {
   }, [selectedNode, deleteLeaving]);
 
   // Clone the open node beside itself and open the copy, once the open
-  // node lets go. The copy waits for the render after that: Save and leave
-  // puts the prompt view's text on the node just before it lets go, so the
-  // copy holds it.
+  // node lets go. The copy waits for the render after that: the leave
+  // dialog's Save puts the prompt view's text on the node just before it
+  // lets go, so the copy holds it.
   const [duplicateOf, setDuplicateOf] = useState<string | null>(null);
   const handleDuplicateNode = useCallback(() => {
     if (!selectedNode || selectedNode.type === 'start') return;

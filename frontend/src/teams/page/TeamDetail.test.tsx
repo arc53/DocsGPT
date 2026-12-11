@@ -250,7 +250,7 @@ describe('TeamDetail', () => {
 
   const leaveDialog = () =>
     Array.from(body().querySelectorAll<HTMLElement>('[role="dialog"]')).find(
-      (el) => el.textContent?.includes('agents.form.leave.title'),
+      (el) => el.textContent?.includes('components.unsavedChanges.leaveTitle'),
     );
   const dialogButton = (label: string) =>
     Array.from(leaveDialog()!.querySelectorAll('button')).find(
@@ -271,7 +271,7 @@ describe('TeamDetail', () => {
     await flush();
     expect(where()).toBe('/teams/t1/settings');
     expect(leaveDialog()).toBeDefined();
-    act(() => dialogButton('agents.form.leave.submit').click());
+    act(() => dialogButton('components.unsavedChanges.leave').click());
     await flush();
     expect(where()).toBe('/teams/t1');
     expect(leaveDialog()).toBeUndefined();
@@ -297,7 +297,7 @@ describe('TeamDetail', () => {
     );
     await flush();
     expect(where()).toBe('/teams/t1/settings');
-    act(() => dialogButton('agents.form.leave.submit').click());
+    act(() => dialogButton('components.unsavedChanges.leave').click());
     await flush();
     expect(where()).toBe('/teams');
   });

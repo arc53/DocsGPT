@@ -9,6 +9,7 @@ import devicesService, {
 } from '../api/services/devicesService';
 import CopyButton from '../components/CopyButton';
 import ToolIcon from '../components/ToolIcon';
+import UnsavedChangesDialog from '../components/UnsavedChangesDialog';
 import DetailBreadcrumb from '../navigation/DetailBreadcrumb';
 import DeviceAuditList from './DeviceAuditList';
 import { Alert, AlertDescription } from '../components/ui/alert';
@@ -411,17 +412,9 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
         variant="destructive"
       />
       {showLeaveModal && (
-        <ConfirmationModal
-          message={t('agents.form.leave.title')}
-          description={t('agents.form.leave.description')}
-          modalState="ACTIVE"
-          setModalState={(state) => setShowLeaveModal(state === 'ACTIVE')}
-          submitLabel={t('agents.form.leave.submit')}
-          variant="destructive"
-          handleSubmit={() => {
-            setShowLeaveModal(false);
-            handleGoBack();
-          }}
+        <UnsavedChangesDialog
+          onClose={() => setShowLeaveModal(false)}
+          onLeave={handleGoBack}
         />
       )}
     </div>

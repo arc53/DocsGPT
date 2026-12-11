@@ -2090,7 +2090,15 @@ right only for work that reports its own progress (a sync fires and closes).
 
 Leaving with unsaved work has its own wording (see Button › Which look).
 
-<!-- API: UnsavedChangesDialog goes here when it lands. -->
+`components/UnsavedChangesDialog` is that dialog, on `ConfirmationModal`
+(a centred dialog on phones too). Render it while asking: `onClose` closes
+it (Cancel, and before leaving), `onLeave` leaves. Pass `onSave` where
+saving is possible: it saves and leaves, and a rejection keeps the dialog
+open with `error` (a string, or a function of the rejection); while it
+runs, Don't save and Cancel are off. `submitLabel` renames Save (Save as
+copy after a conflict), and `name`, the saved name, goes in the
+description. Never build a leave dialog by hand, nor give it an `outline`
+"Leave without saving".
 
 A Popover, date picker or picker opened inside a Modal or Sheet takes
 `modal` (Radix's, or `MultiSelect`'s; Combobox is modal by default), or its

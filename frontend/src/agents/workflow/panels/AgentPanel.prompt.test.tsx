@@ -589,7 +589,7 @@ describe('AgentPanel prompt', () => {
     const openView = () => openPromptView('p1');
     const leaveButton = () =>
       Array.from(document.body.querySelectorAll('button')).find(
-        (item) => item.textContent === 'settings.prompts.leaveWithoutSaving',
+        (item) => item.textContent === 'components.unsavedChanges.dontSave',
       );
 
     it('goes on at once with nothing unsaved', async () => {
@@ -657,7 +657,7 @@ describe('AgentPanel prompt', () => {
       expect(shownView()).not.toBeNull();
       const saveAndLeave = Array.from(
         document.body.querySelectorAll('button'),
-      ).find((item) => item.textContent === 'settings.prompts.saveAndLeave')!;
+      ).find((item) => item.textContent === 'components.unsavedChanges.save')!;
       await act(async () => saveAndLeave.click());
       await act(async () => undefined);
       expect(onUpdate).toHaveBeenLastCalledWith({

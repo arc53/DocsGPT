@@ -274,12 +274,6 @@ type ModalActionsProps = {
   destructive?: boolean;
   /** The third choice, pinned to the footer's start from sm up. */
   extra?: ModalExtra;
-  /**
-   * A raw node in the extra's place. Only the two leave-without-saving
-   * dialogs still pass it, until UnsavedChangesDialog replaces them; use
-   * `extra`.
-   */
-  footerStart?: React.ReactNode;
   /** Extra props for the submit (type="submit", form, data-testid). */
   submitProps?: Omit<
     React.ComponentProps<typeof Button>,
@@ -348,14 +342,12 @@ function ModalActions({
   disabled = false,
   destructive = false,
   extra,
-  footerStart,
   submitProps,
   cancelProps,
 }: ModalActionsProps) {
-  const start = extra ? <ModalExtraNode extra={extra} /> : footerStart;
   return (
     <>
-      {start ? (
+      {extra ? (
         // Centred on the row from sm up, so a link or note (shorter than
         // the buttons) lines up with Cancel and Save. The footer is
         // flex-col-reverse on phones: order-1 puts it above Cancel (order
@@ -364,7 +356,7 @@ function ModalActions({
           data-slot="modal-footer-start"
           className="flex flex-col max-sm:order-1 sm:mr-auto sm:justify-center"
         >
-          {start}
+          <ModalExtraNode extra={extra} />
         </div>
       ) : null}
       <Button

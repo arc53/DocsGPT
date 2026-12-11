@@ -667,7 +667,7 @@ describe('WorkflowBuilder canvas', () => {
       );
     const asked = () =>
       container.querySelector('[data-testid="confirm"]')?.textContent ===
-      'agents.form.leave.title';
+      'components.unsavedChanges.leaveTitle';
     const addAgent = async () =>
       act(async () =>
         container
@@ -1660,7 +1660,7 @@ describe('WorkflowBuilder canvas', () => {
       );
       expect(
         container.querySelector('[data-testid="confirm"]')?.textContent,
-      ).toBe('agents.form.leave.title');
+      ).toBe('components.unsavedChanges.leaveTitle');
       expect(nodeButton('end')).not.toBeNull();
     });
 

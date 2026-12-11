@@ -606,11 +606,6 @@
         "name": "Name",
         "sources": "Wissen"
       },
-      "leave": {
-        "description": "Deine Änderungen hier gehen verloren.",
-        "submit": "Verlassen",
-        "title": "Ohne Speichern verlassen?"
-      },
       "modelsPopup": {
         "noOptionsMessage": "Keine Modelle verfügbar",
         "searchPlaceholder": "Modelle suchen...",
@@ -1620,6 +1615,16 @@
     },
     "profile": {
       "avatarAlt": "Benutzeravatar"
+    },
+    "unsavedChanges": {
+      "dontSave": "Nicht speichern",
+      "leave": "Verlassen",
+      "leaveDescription": "Deine Änderungen hier gehen verloren.",
+      "leaveTitle": "Ohne Speichern verlassen?",
+      "save": "Speichern",
+      "saveDescription": "Wenn du nicht speicherst, gehen deine Änderungen verloren.",
+      "saveDescriptionNamed": "Wenn du nicht speicherst, gehen deine Änderungen an \"{{name}}\" verloren.",
+      "saveTitle": "Änderungen vor dem Verlassen speichern?"
     }
   },
   "convTile": {
@@ -4543,7 +4548,6 @@
         "shared": "Geteilt"
       },
       "label": "Prompts",
-      "leaveWithoutSaving": "Ohne Speichern verlassen",
       "loadError": "Deine Prompts konnten nicht geladen werden.",
       "loadPromptError": "Dieser Prompt konnte nicht geladen werden.",
       "manage": "Zu den Prompts",
@@ -4553,14 +4557,12 @@
         "default": "Antwortet aus deinen Dokumenten und zitiert sie. Decken sie die Frage nicht ab, sagt er das und antwortet dann aus allgemeinem Wissen.",
         "strict": "Antwortet nur aus deinen Dokumenten, Werkzeugen und dem Chat. Sagt, was fehlt, statt zu raten."
       },
-      "saveAndLeave": "Speichern und verlassen",
       "saveAsCopy": "Als Kopie speichern",
       "saveBlocked": {
         "content": "Schreib den Text des Prompts, um ihn zu speichern.",
         "name": "Gib dem Prompt einen Namen, um ihn zu speichern.",
         "review": "Schließe zuerst die Prüfung ab: „Alle übernehmen“ oder „Verwerfen“ im Seitenbereich."
       },
-      "saveCopyAndLeave": "Als Kopie speichern und verlassen",
       "saveFailed": "Dieser Prompt konnte nicht gespeichert werden.",
       "searchPlaceholder": "Prompts suchen…",
       "sections": {
@@ -4573,7 +4575,6 @@
       "select": "Prompt auswählen",
       "shareWithTeam": "Teilen",
       "subtitle": "System-Prompts legen fest, wie das Modell antwortet. Der ausgewählte gilt für Chats ohne Agent; Agenten wählen ihren eigenen.",
-      "unsavedChanges": "Du hast ungespeicherte Änderungen, die verloren gehen, wenn du ohne Speichern verlässt.",
       "useInChats": "{{name}} in Chats verwenden",
       "view": "Ansehen",
       "viewNamed": "{{name}} ansehen"
@@ -4756,8 +4757,6 @@
       "editConfig": "Einstellungen",
       "editor": {
         "cancel": "Abbrechen",
-        "discard": "Verwerfen",
-        "discardMessage": "Ungespeicherte Änderungen verwerfen?",
         "preview": "Vorschau",
         "previewEmpty": "Noch nichts für die Vorschau.",
         "write": "Schreiben"
@@ -5972,7 +5971,6 @@
       "inMyChats": "In meinen Chats",
       "kindFilterLabel": "Nach Art filtern",
       "label": "Werkzeuge",
-      "leaveWithoutSaving": "Ohne Speichern verlassen",
       "loadError": "Deine Werkzeuge konnten nicht geladen werden.",
       "manageInConnectors": "In Konnektoren verwalten",
       "manageTools": "Zu den Werkzeugen",
@@ -6059,7 +6057,6 @@
       "queryParameters": "Abfrageparameter",
       "reconnect": "Erneut verbinden",
       "save": "Speichern",
-      "saveAndLeave": "Speichern und verlassen",
       "saveFailed": "Werkzeug-Konfiguration konnte nicht gespeichert werden",
       "savedSecretPlaceholder": "Gespeichert · neuen Wert eingeben zum Ersetzen",
       "searchActions": "Aktionen suchen...",
@@ -6091,7 +6088,6 @@
       "triggerLabel_one": "Werkzeuge, {{formatted}} ausgewählt",
       "triggerLabel_other": "Werkzeuge, {{formatted}} ausgewählt",
       "type": "Typ",
-      "unsavedChanges": "Du hast ungespeicherte Änderungen, die verloren gehen, wenn du ohne Speichern verlässt.",
       "url": "URL",
       "urlPlaceholder": "URL eingeben",
       "useInMyChatsAria": "{{toolName}} in meinen Chats verwenden",
