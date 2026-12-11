@@ -1923,5 +1923,16 @@ describe('ConnectWizard', () => {
       // Syncing is why it opened: no question about it.
       expect(knowledgeSwitch()).toBeNull();
     });
+
+    it('offers the file-link switch by the ingest the preset syncs with, on', async () => {
+      await render(linear, vi.fn(), {
+        mode: 'sync',
+        connectionId: 'conn-lin',
+      });
+      await click('settings.connectors.wizard.retrievalSettings');
+      const links = document.body.querySelector('#retrieval-show-links');
+      expect(links).not.toBeNull();
+      expect(links!.getAttribute('aria-checked')).toBe('true');
+    });
   });
 });

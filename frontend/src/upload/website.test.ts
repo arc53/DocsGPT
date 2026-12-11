@@ -285,9 +285,6 @@ describe('websiteRefusal', () => {
     expect(websiteRefusal(t, 400, { code: 'wiki', error: 'x' })).toBe(
       key('wikiSource'),
     );
-    expect(
-      websiteRefusal(t, 400, { code: 'chunks_unsupported', error: 'x' }),
-    ).toBe(key('chunksUnsupported'));
     expect(websiteRefusal(t, 400, { code: 'last_entry', error: 'x' })).toBe(
       key('removeLast'),
     );

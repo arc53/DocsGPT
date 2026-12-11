@@ -1022,10 +1022,10 @@ counts are an `sr-only` span the icon button names with `aria-describedby`.
 `useActivitySummary` is the one count for the row and the Now page.
 
 A Now row's leading icon is the `Avatar variant="icon" size="sm"
-shape="square"` tile; in Needs you a waiting row's tile is `bg-warning/10
-text-warning` and a failed one's `bg-destructive/10 text-destructive`, the
-same `size-8 rounded-md` square (Avatar has no status tone). Running rows end
-in an `info` Badge.
+shape="square"` tile; in Needs you a waiting row's tile is `Avatar
+variant="warning"` and a failed one's `variant="destructive"`, the same 32px
+square in Badge's status tints (`activity/Now.tsx` `KindIcon`; DESIGN.md ›
+Avatar). Running rows end in an `info` Badge.
 
 Calendar events take their look from `calendar/layout.ts`, never inline
 classes: `STATE_CLASS` per run state and `SYNC_CLASS` for a knowledge sync,

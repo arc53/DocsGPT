@@ -27,7 +27,7 @@ silent-drop cases with zero false positives on the other 14 PDFs, and cost
 import re
 import zlib
 from pathlib import Path
-from typing import Dict, Iterator, List, Optional, Union
+from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
 
 _OBJ_HEADER = re.compile(rb"\d+\s+\d+\s+obj")
 _TYPE0 = re.compile(rb"/Subtype\s*/Type0")
@@ -49,6 +49,21 @@ _WINDOW_BEFORE, _WINDOW_AFTER = 200, 800
 # declares CJK fonts, is treated as a silent drop.
 _MIN_CJK_CHARS = 10
 _CJK_PROBLEM_PREFIX = "PDF declares CJK fonts"
+
+# Stable codes for the problems ``verify_extraction`` reports. A problem is
+# stored as its English text (the parse record's ``warnings``);
+# ``warning_code`` reads the code and its number back from that text, rows
+# written before the codes existed included, so a reader can word it in its
+# own language and show the text as written for a code it doesn't know.
+FONTS_WITHOUT_TOUNICODE = "pdf_fonts_without_tounicode"
+NO_FONTS = "pdf_no_fonts"
+CJK_TEXT_MISSING = "pdf_cjk_text_missing"
+
+_WARNING_PATTERNS = (
+    (FONTS_WITHOUT_TOUNICODE, re.compile(r"(\d+) composite \(Type0\) font\(s\) carry no ToUnicode map")),
+    (NO_FONTS, re.compile(r"no font resources detected")),
+    (CJK_TEXT_MISSING, re.compile(re.escape(_CJK_PROBLEM_PREFIX) + r" but the extracted text contains only (\d+) CJK")),
+)
 
 _CJK_RANGES = (
     ("一", "鿿"),  # CJK Unified Ideographs
@@ -220,6 +235,26 @@ def verify_extraction(data: bytes, markdown: str) -> List[str]:
                 f"{cjk} CJK character(s)"
             )
     return problems
+
+
+def warning_code(message: Any) -> Optional[Tuple[str, Optional[int]]]:
+    """The stable code of a problem ``verify_extraction`` reported, read back from its text.
+
+    Args:
+        message: A stored parse warning.
+
+    Returns:
+        ``(code, number)``: the number the text carries (fonts without a map,
+        CJK characters found), or None when it carries none; None for text
+        this module did not write.
+    """
+    if not isinstance(message, str):
+        return None
+    for code, pattern in _WARNING_PATTERNS:
+        match = pattern.match(message)
+        if match:
+            return code, int(match.group(1)) if match.groups() else None
+    return None
 
 
 def _text_layer_cjk_chars(file: Path, up_to: int) -> Optional[int]:

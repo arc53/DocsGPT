@@ -7,7 +7,7 @@ import os.path
 from functools import partial
 from typing import Any, Callable, Optional
 
-from openai import BadRequestError, OpenAI
+from openai import APIError, BadRequestError, OpenAI
 
 from docsgpt.attachment_names import normalize_attachment_filename
 from docsgpt.core import log_context
@@ -178,6 +178,28 @@ def _truncate_base64_for_logging(messages):
         truncated.append(msg_copy)
 
     return truncated
+
+
+class ResponsesAPIError(RuntimeError):
+    """A Responses call the provider failed, with the provider's error code.
+
+    Attributes:
+        code: The provider's error code (``server_error``, ...), or None
+            when it sent none.
+        param: The request field the error names, or None.
+    """
+
+    def __init__(self, message: str, code: Optional[str] = None, param: Optional[str] = None) -> None:
+        """Keep the message as the exception text, and the code and param beside it.
+
+        Args:
+            message: The error text.
+            code: The provider's error code.
+            param: The request field the error names.
+        """
+        super().__init__(message)
+        self.code = code
+        self.param = param
 
 
 class _RespFunction:
@@ -1257,6 +1279,20 @@ class OpenAILLM(BaseLLM):
                             setattr(delta, key, None)
 
                 content = getattr(delta, "content", None)
+                finish_reason = getattr(choice, "finish_reason", None)
+                if finish_reason:
+                    # Recorded before the text branch below can ``continue``,
+                    # since a text chunk can carry the reason too. The answer
+                    # is complete; only trailing frames (usage chunk, [DONE])
+                    # remain. ``_stream_with_fallback`` reads
+                    # this to refuse restreaming a delivered answer when a
+                    # trailing frame fails.
+                    self._stream_reached_finish = True
+                    # Capture the reason itself (not just the bool) so the save
+                    # path can classify an empty answer: a ``stop`` with no
+                    # content is a genuine dead-end, ``tool_calls`` is a tool
+                    # request, and the cache does not store a ``length`` stop.
+                    self._last_finish_reason = finish_reason
                 if isinstance(content, list):
                     thought, text = self._split_content_parts(content)
                     if thought:
@@ -1276,18 +1312,6 @@ class OpenAILLM(BaseLLM):
                     delta.content = content = None
 
                 has_tool_calls = bool(getattr(delta, "tool_calls", None))
-                finish_reason = getattr(choice, "finish_reason", None)
-                if finish_reason:
-                    # The answer is complete; only trailing frames (usage
-                    # chunk, [DONE]) remain. ``_stream_with_fallback`` reads
-                    # this to refuse restreaming a delivered answer when a
-                    # trailing frame fails.
-                    self._stream_reached_finish = True
-                    # Capture the reason itself (not just the bool) so the save
-                    # path can classify an empty answer: a ``stop`` with no
-                    # content is a genuine dead-end, ``tool_calls`` is a tool
-                    # request. Previously the chat path discarded this.
-                    self._last_finish_reason = finish_reason
 
                 # Yield non-content chunks only when needed for tool-call handling.
                 if has_tool_calls or finish_reason == "tool_calls":
@@ -2093,8 +2117,12 @@ class OpenAILLM(BaseLLM):
         func_calls = {}
         reasoning_items = []
         refusal_delta_seen = False
+        # A ``response.failed`` whose ``error`` is empty: Azure sends the
+        # reason in an ``error`` event right after it, so the stream is read
+        # on to that event before the failure is raised.
+        failed = None
         try:
-            for event in response:
+            for event in self._responses_events(response, lambda: failed):
                 provider_event()
                 etype = getattr(event, "type", "")
                 if etype == "response.output_text.delta":
@@ -2194,18 +2222,60 @@ class OpenAILLM(BaseLLM):
                     raise RuntimeError(
                         status_error or "Responses API incomplete: unknown reason"
                     )
-                elif etype in ("response.failed", "error"):
+                elif etype == "response.failed":
                     resp = getattr(event, "response", None)
-                    err = self._responses_status_error(resp)
-                    if err is None:
-                        err = (
-                            getattr(event, "message", None)
-                            or "Responses API stream error"
-                        )
-                    raise RuntimeError(err)
+                    error = getattr(resp, "error", None)
+                    if error is None:
+                        failed = resp
+                        continue
+                    raise ResponsesAPIError(
+                        self._responses_status_error(resp) or "Responses API failed: unknown error",
+                        code=getattr(error, "code", None),
+                    )
+                elif etype == "error":
+                    raise ResponsesAPIError(
+                        getattr(event, "message", None) or "Responses API stream error",
+                        code=getattr(event, "code", None),
+                        param=getattr(event, "param", None),
+                    )
+            if failed is not None:
+                raise ResponsesAPIError(
+                    f"Responses API failed: unknown error (response {getattr(failed, 'id', None)})"
+                )
         finally:
             if hasattr(response, "close"):
                 response.close()
+
+    @staticmethod
+    def _responses_events(response, failed: Callable[[], Any]):
+        """Yield a Responses stream's events, naming the reason a failed response gives after it.
+
+        The SDK raises an ``APIError`` for an ``error`` event whose data
+        nests the error (``{"error": {...}}``), which is how Azure sends the
+        reason for a ``response.failed`` that carries none. That error is
+        raised as the failure itself; any other error passes through as is.
+
+        Args:
+            response: The stream the SDK returned.
+            failed: Returns the failed response the stream reported without
+                an error, or None.
+
+        Yields:
+            The stream's events.
+
+        Raises:
+            ResponsesAPIError: The reason for a failure reported without one.
+        """
+        try:
+            yield from response
+        except APIError as exc:
+            if failed() is None:
+                raise
+            raise ResponsesAPIError(
+                f"Responses API failed: {exc.message}",
+                code=getattr(exc, "code", None),
+                param=getattr(exc, "param", None),
+            ) from exc
 
     def _supports_tools(self):
         # A 400 already told us this endpoint can't serve tool calling

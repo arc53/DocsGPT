@@ -17,7 +17,7 @@ from docsgpt.parser.remote.sitemap_loader import (
     _read_entries,
 )
 from docsgpt.parser.schema.base import Document
-from docsgpt.security.safe_url import UnsafeUserUrlError
+from docsgpt.security.safe_url import UnresolvableHostError, UnsafeUserUrlError
 
 NS = "http://www.sitemaps.org/schemas/sitemap/0.9"
 
@@ -141,6 +141,41 @@ class TestCollectUrls:
         with patch.object(sitemap_loader, "fetch_page", side_effect=error):
             assert SitemapLoader().collect_urls(["http://169.254.169.254/"]) == []
 
+    @pytest.mark.parametrize("error, failed", [
+        (UnsafeUserUrlError("hostname 'x.io' resolves to blocked address 10.0.0.5"), False),
+        (UnresolvableHostError("could not resolve hostname 'x.io'"), True),
+    ])
+    def test_only_a_host_that_did_not_resolve_is_a_failed_listing(self, error, failed):
+        loader = SitemapLoader()
+        with patch.object(sitemap_loader, "fetch_page", side_effect=error):
+            loader.collect_urls(["https://x.io/sitemap.xml"])
+        assert loader.listing_failed is failed
+
+    @pytest.mark.parametrize("body, failed", [
+        (_urlset("https://e.io/a", "https://e.io/b"), False),
+        (_urlset("https://e.io/a", "https://e.io/b")[:-30], True),
+        (b'<?xml version="1.0"?><urlset><url><loc>https://e.io/a</loc></url>' + b"<a>" * 20 + b"</urlset>", True),
+    ], ids=["whole", "cut-off", "nested-too-deep"])
+    def test_a_sitemap_read_only_in_part_is_a_failed_listing(self, body, failed):
+        url = "https://e.io/sitemap.xml"
+        loader = SitemapLoader()
+        with patch.object(sitemap_loader, "fetch_page", _serve({url: body})):
+            assert loader.collect_urls([url])[0] == "https://e.io/a"
+        assert loader.listing_failed is failed
+
+    def test_a_child_sitemap_left_without_fetch_budget_is_a_failed_listing(self):
+        from docsgpt.parser.remote.page_content import FetchBudget
+
+        sites = {
+            "https://e.io/index.xml": _sitemap_index("https://e.io/1.xml", "https://e.io/2.xml"),
+            "https://e.io/1.xml": _urlset("https://e.io/a"),
+            "https://e.io/2.xml": _urlset("https://e.io/b"),
+        }
+        loader = SitemapLoader(budget=FetchBudget(2))
+        with patch.object(sitemap_loader, "fetch_page", _serve(sites)):
+            assert loader.collect_urls(["https://e.io/index.xml"]) == ["https://e.io/a"]
+        assert loader.listing_failed is True
+
 
 @pytest.mark.unit
 class TestLoadPages:
@@ -159,7 +194,9 @@ class TestLoadPages:
         assert len(docs) == 1 and isinstance(docs[0], Document)
         assert docs[0].text == "Page body"
         assert docs[0].extra_info == {
-            "source": "https://example.com/page1", "file_path": "page1.md", "requested_urls": [],
+            "source": "https://example.com/page1", "file_path": "page1.md", "doc_key": "https://example.com/page1",
+            "url": "https://example.com/page1", "requested_urls": [],
+            "media_type": "text/html",
         }
 
     @pytest.mark.parametrize("limit, loaded", [(2, 2), (None, 5)])
@@ -194,7 +231,10 @@ class TestLoadPages:
             docs = SitemapLoader().load_pages(["http://[bad", "https://example.com/good"])
 
         assert [d.extra_info for d in docs] == [
-            {"source": "https://example.com/good", "file_path": "good.md", "requested_urls": []}
+            {
+            "source": "https://example.com/good", "file_path": "good.md", "doc_key": "https://example.com/good", "url": "https://example.com/good", "requested_urls": [],
+            "media_type": "text/html",
+        }
         ]
         mock_fetch.assert_called_once()
 

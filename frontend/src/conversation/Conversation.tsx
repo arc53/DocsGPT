@@ -78,7 +78,12 @@ type ChatCompanion =
       open: OpenArtifactRequest | null;
     }
   // `index` is the source whose reader shows; null shows the list.
-  | { kind: 'sources'; sources: AnswerSource[]; index: number | null };
+  | {
+      kind: 'sources';
+      sources: AnswerSource[];
+      index: number | null;
+      answeredAt?: string;
+    };
 
 export default function Conversation() {
   const { t } = useTranslation();
@@ -552,8 +557,17 @@ export default function Conversation() {
     companion?.kind === 'artifacts' ? companion.key : null;
   const companionContext = useMemo(
     () => ({
-      openSources: (sources: AnswerSource[], index?: number) =>
-        setCompanion({ kind: 'sources', sources, index: index ?? null }),
+      openSources: (
+        sources: AnswerSource[],
+        index?: number,
+        answeredAt?: string,
+      ) =>
+        setCompanion({
+          kind: 'sources',
+          sources,
+          index: index ?? null,
+          answeredAt,
+        }),
       openArtifact: openArtifactId
         ? { id: openArtifactId, version: openArtifactVersion }
         : null,
@@ -600,6 +614,7 @@ export default function Conversation() {
     ) : shownCompanion?.kind === 'sources' ? (
       <SourcesPanel
         sources={shownCompanion.sources}
+        answeredAt={shownCompanion.answeredAt}
         openIndex={shownCompanion.index}
         onOpenIndexChange={(index) =>
           setCompanion((current) =>

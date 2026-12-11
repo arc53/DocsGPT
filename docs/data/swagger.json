@@ -11,7 +11,7 @@
           "type": "string"
         },
         "metadata": {
-          "description": "Metadata associated with the chunk",
+          "description": "Only ``title`` and the file it is added under (``path``, ``source``, ``filename``, ``file_path``, ``file_name``), each text or null, and ``doc_id`` to name its document are read; other keys are ignored",
           "type": "object"
         },
         "text": {
@@ -1258,6 +1258,26 @@
       ],
       "type": "object"
     },
+    "PersonRequestAnswer": {
+      "properties": {
+        "answer": {
+          "description": "The chosen answer's id (answers[].sourceHandle).",
+          "type": "string"
+        },
+        "comment": {
+          "description": "A comment the starter sees with the answer.",
+          "type": "string"
+        },
+        "field_values": {
+          "description": "{field key: value} for the details the request asks for; blank = default.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "answer"
+      ],
+      "type": "object"
+    },
     "PresenceReport": {
       "properties": {
         "closing": {
@@ -1338,6 +1358,10 @@
     },
     "ReingestSourceModel": {
       "properties": {
+        "remove_manual": {
+          "description": "Also delete the chunks added by hand (kept by default). 409 source_busy while a sync or an edit holds the source. They go before the reingest is queued, so the answer carries manual_chunks_removed, a failure to queue it included. When they can't be removed (the index can't be opened or listed) the reingest is queued all the same and keeps the ones still there; the answer then carries manual_chunks_error instead.",
+          "type": "boolean"
+        },
         "source_id": {
           "description": "Source ID",
           "type": "string"
@@ -1350,6 +1374,10 @@
     },
     "RemoteUploadModel": {
       "properties": {
+        "allow_duplicate": {
+          "description": "Add the source although the owner already has one of the same selection (409 duplicate_source otherwise): two chunking configs of one folder, say",
+          "type": "boolean"
+        },
         "data": {
           "description": "JSON loader config. For source=website: {entries: [{url, mode: page|site, max_pages, path_prefix, include_subdomains, discovery: auto|sitemap|links, sitemap_url}], skip: [url or https://host/path/*], keep_links}",
           "type": "string"
@@ -1532,9 +1560,26 @@
           "description": "Behavior selector (e.g. classic)",
           "type": "string"
         },
+        "parsing": {
+          "description": "How the source's files are read: {ocr: auto | off}. off leaves scanned pages and images out; back to auto reads only those again, on the next sync or reingest",
+          "type": "object"
+        },
         "retrieval": {
           "description": "Query-time retrieval config",
           "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "SourceDetailsModel": {
+      "properties": {
+        "description": {
+          "description": "A note about the source, at most 2000 characters; empty clears it",
+          "type": "string"
+        },
+        "name": {
+          "description": "The new name, 1 to 255 characters",
+          "type": "string"
         }
       },
       "type": "object"
@@ -1563,6 +1608,10 @@
         "compare": {
           "description": "Also return `candidates`: every chunk the stages received, in retriever order, with its relevance and whether it was kept.",
           "type": "boolean"
+        },
+        "filter": {
+          "description": "Narrow the search to documents: `doc_ids` (list), `name_contains` (words that must all be in the document's title, file name or path, in any order; case and the separators space - _ . / \\ are ignored; at most 200 characters and 8 words), `path_prefix` (a path in the source; ending in / names a folder), `date_from` / `date_to` (YYYY-MM-DD, the document's origin date). The response's `filter.applied` says whether the store applied it in the search or it ran after the search on a wider pool, and `filter.matched_documents` how many documents it resolved to (null when not known). A name that matches more than 200 documents is refused with 400.",
+          "type": "object"
         },
         "query": {
           "description": "The query to retrieve for",
@@ -1857,7 +1906,7 @@
           "type": "string"
         },
         "metadata": {
-          "description": "Updated metadata associated with the chunk",
+          "description": "Metadata to change: only ``title`` (text or null) is applied, other keys are ignored",
           "type": "object"
         },
         "text": {
@@ -2117,11 +2166,15 @@
           "type": "string"
         },
         "expected_version": {
-          "description": "Optimistic-lock version from the last read",
+          "description": "Optimistic-lock version from the last read; 0 creates the page only",
           "type": "integer"
         },
         "path": {
           "description": "Page path",
+          "type": "string"
+        },
+        "title": {
+          "description": "Page title (512 characters at most); omitted keeps the current title",
           "type": "string"
         }
       },
@@ -2129,6 +2182,15 @@
         "content",
         "path"
       ],
+      "type": "object"
+    },
+    "WikiRevisionRestoreModel": {
+      "properties": {
+        "expected_version": {
+          "description": "The live page's version from the last read, or 0 when the page was read as deleted; a stale one returns 409",
+          "type": "integer"
+        }
+      },
       "type": "object"
     },
     "WorkspaceMove": {
@@ -2161,17 +2223,17 @@
   "paths": {
     "/api/activity/history": {
       "get": {
-        "description": "The caller's finished runs of every kind, newest first: scheduled, webhook and workflow runs, background jobs, and monitor wakes, with one status vocabulary.\nReturns:\n    A Flask response with ``runs`` and ``has_more``, or 400 for an\n    unknown ``kind`` or ``status``.",
+        "description": "The caller's finished runs of every kind, newest first: scheduled, webhook and workflow runs, background jobs, monitor wakes, and closed requests they were asked or started (status answered, expired or cancelled), with one status vocabulary.\nReturns:\n    A Flask response with ``runs`` and ``has_more``, or 400 for an\n    unknown ``kind`` or ``status``.",
         "operationId": "get_activity_history",
         "parameters": [
           {
-            "description": "One of schedule, webhook, workflow, job, monitor; all when left out.",
+            "description": "One of schedule, webhook, workflow, job, monitor, request; all when left out.",
             "in": "query",
             "name": "kind",
             "type": "string"
           },
           {
-            "description": "One of success, failed, timeout, skipped, cancelled (failed includes timed out); all when left out.",
+            "description": "One of success, failed, timeout, skipped, cancelled, answered, expired, denied (failed includes timed out); all when left out.",
             "in": "query",
             "name": "status",
             "type": "string"
@@ -2215,7 +2277,7 @@
     },
     "/api/activity/now": {
       "get": {
-        "description": "What runs for the caller now (chat answers, background jobs, scheduled, webhook and workflow runs, ingests), what waits for them (tool approvals, schedules paused after failures), what runs in the next 24 hours, and the 24-hour counts.\nReturns:\n    A Flask response with ``running``, ``needs_you``, ``up_next``,\n    ``approval_conversations``, ``failed_conversations`` and ``stats``.",
+        "description": "What runs for the caller now (chat answers, background jobs, scheduled, webhook and workflow runs, ingests; a run waiting for someone's answer says who), what waits for them (requests they may answer, tool approvals, questions, schedules paused after failures), what runs in the next 24 hours, and the 24-hour counts.\nReturns:\n    A Flask response with ``running``, ``needs_you``, ``up_next``,\n    ``approval_conversations``, ``failed_conversations`` and ``stats``.",
         "operationId": "get_activity_now",
         "responses": {
           "200": {
@@ -2231,7 +2293,7 @@
     },
     "/api/activity/planned": {
       "get": {
-        "description": "The caller's calendar for a window: planned schedule runs (from cron or run_at), past and in-flight runs with their status, coming knowledge syncs (one event per frequency each time it fires, kind sync), and monitors as date ranges. The window may span at most 62 days. A frequent schedule with more events than one schedule may list is summed up per day in tz: one event per day and routine state, with count and until.\nReturns:\n    A Flask response with ``from``, ``to``, ``events`` (schedule and\n    sync events, by ``kind``), ``monitors`` and ``truncated``, or 400\n    for a bad window or time zone.",
+        "description": "The caller's calendar for a window: planned schedule runs (from cron or run_at), past and in-flight runs with their status, coming knowledge syncs (kind sync: one event each time the sources of a frequency that sync in the same hour do, or in the same day in a window longer than eight days), and monitors as date ranges. The window may span at most 62 days. A frequent schedule with more events than one schedule may list is summed up per day in tz: one event per day and routine state, with count and until.\nReturns:\n    A Flask response with ``from``, ``to``, ``events`` (schedule and\n    sync events, by ``kind``), ``monitors`` and ``truncated``, or 400\n    for a bad window or time zone.",
         "operationId": "get_activity_planned",
         "parameters": [
           {
@@ -2267,9 +2329,25 @@
         "x-pat-denied": true
       }
     },
+    "/api/activity/waiting_for_you": {
+      "get": {
+        "description": "What waits for the caller in every workspace they belong to, for the \"Waiting for you\" toast: open requests they may answer and their chat turns paused on a tool approval or on questions, each with its workspace, and how many wait in each workspace, for the workspace switcher (exact, where the rows stop at 50 open requests and 50 paused chats, the approval and question chats sharing those 50), with `more`, how many both leave out. Not per workspace: the workspace header is ignored.\nReturns:\n    A Flask response with ``items`` (``request``, ``approval`` and ``question`` rows), ``counts``\n    (``{workspaces: {\"personal\" | team id: {requests, turns, total}}, total}``) and ``more`` (how many\n    wait past the rows).",
+        "operationId": "get_activity_waiting_for_you",
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "summary": "Return what waits for the caller across workspaces",
+        "tags": [
+          "activity"
+        ],
+        "x-pat-denied": true
+      }
+    },
     "/api/add_chunk": {
       "post": {
-        "description": "Adds a new chunk to the document. 409 (code source_busy) while a sync or page change on the source runs.",
+        "description": "Adds a new chunk to the document. 400 when ``metadata`` is not an object or its title or file fields are not text. 409 (code source_busy) while a sync or page change on the source runs. 409 (code embedding_model_mismatch, with source_model and current_model) when the source was indexed with another embedding model: re-ingest it to edit its chunks.",
         "operationId": "post_add_chunk",
         "parameters": [
           {
@@ -3934,8 +4012,45 @@
         }
       ],
       "post": {
-        "description": "Apply the connect wizard's choices: {create_tools, allow_writes?, tool_permissions?, sync?: {items, frequency, name?, config?, folder_id?}}. allow_writes points GitHub's tool at its write endpoint. config is the synced source's retrieval settings, validated like an upload's; folder_id files the new source in one of the owner's source folders (404 folder_not_found). Honours an Idempotency-Key header for the sync. On a team's connection: Admins; the sync only by the Admin who connected it (403 connection_picker_owner_only); 409 connection_paused while the account is paused. The source and tools are the team's.",
+        "description": "Apply the connect wizard's choices: {create_tools, allow_writes?, tool_permissions?, sync?: {items, frequency, name?, config?, folder_id?, allow_duplicate?}}. allow_writes points GitHub's tool at its write endpoint. config is the synced source's retrieval settings, validated like an upload's; folder_id files the new source in one of the owner's source folders (404 folder_not_found). Honours an Idempotency-Key header for the sync. On a team's connection: Admins; the sync only by the Admin who connected it (403 connection_picker_owner_only); 409 connection_paused while the account is paused. The source and tools are the team's. A file or folder selection is listed before its sync is queued: one over INGEST_MAX_FILES, or estimated clearly over INGEST_MAX_TOKENS, is refused with 413 and code too_many_files or too_big_estimated (with the estimate). That check needs the listing to finish in time (INGEST_PREFLIGHT_TIMEOUT; 0 turns it off): without it the sync is queued, and the worker applies the same limits. A sync that is refused creates no tools. A selection the owner already has a source of is refused with 409, code duplicate_source and source: {id, name, type} of that source, unless sync.allow_duplicate is true; one still in its first ingest answers with that ingest's source.\nThe sync is checked first (``_prepare_sync``): a bad request, a copy\nof a source the owner has, or a selection over a size cap is answered\nbefore any tool is discovered or made. Then the tools are made, then\nthe sync is queued.\n\nArgs:\n    connection_id: The connection being set up.\n\nReturns:\n    200 ``{success, tools, sources}``; a source may be the ingest\n    already running for the same selection. Otherwise the refusal:\n    401, 403, 404, 409 (``reconnect``, ``connection_paused``,\n    ``duplicate_source``), 413 (a size cap), 502 (the service's tools\n    could not be read) or 500.",
         "operationId": "post_connection_setup",
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "summary": "Create the connection's tools and queue its first sync, as the connect wizard asks",
+        "tags": [
+          "connections"
+        ],
+        "x-pat-denied": true
+      }
+    },
+    "/api/connections/{connection_id}/tell-admins": {
+      "get": {
+        "description": "When a member last told a broken team connection's Admins ({told_at, told_until}, null when they may be told; told_until is when they may be told again). Any member.",
+        "operationId": "get_connection_tell_admins",
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "tags": [
+          "connections"
+        ],
+        "x-pat-denied": true
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "connection_id",
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "post": {
+        "description": "Tell a broken team connection's owner and Admins it needs reconnecting (the connection.reconnect_needed notice). At most once a day per connection: a later call answers {told: false, told_at} with the earlier time; told_until is when they may be told again. Any member; 400 not_a_team_connection, 409 connection_working.",
+        "operationId": "post_connection_tell_admins",
         "responses": {
           "200": {
             "description": "Success"
@@ -4532,7 +4647,7 @@
     },
     "/api/directory_structure": {
       "get": {
-        "description": "Get the directory structure for a document",
+        "description": "Get the directory structure for a document. Also fetch_failures ({path: {failures, error, since, stale}}) for files whose last syncs could not fetch them, and manual_chunks ({total, unattached, unattached_tokens}) when the source holds chunks added by hand: unattached are those whose document is gone, with their tokens.",
         "operationId": "get_directory_structure",
         "parameters": [
           {
@@ -4955,7 +5070,7 @@
     },
     "/api/get_chunks": {
       "get": {
-        "description": "Retrieves chunks from a document, optionally filtered by file path and search term",
+        "description": "Retrieves chunks from a document, optionally filtered by file path and search term. Each document's chunks come in their order in it (``ordinal``); chunks without one follow in the store's order. A chunk's ``metadata`` holds only its document's identity (``doc_id``, ``path``, ``filename``, ``title``, ``url``, the older ``source``), its place (``loc``, ``ordinal``), the document's dates and ``author``, ``chunk_origin`` and ``token_count``",
         "operationId": "get_get_chunks",
         "parameters": [
           {
@@ -4992,6 +5107,18 @@
             "description": "Optional: `flagged` keeps the chunks whose cached prompt-injection score is suspected or high (marked safe ones included)",
             "in": "query",
             "name": "injection",
+            "type": "string"
+          },
+          {
+            "description": "Optional: `unattached` lists only the chunks added by hand whose document the source no longer holds (the file tree's Added by hand group)",
+            "in": "query",
+            "name": "manual",
+            "type": "string"
+          },
+          {
+            "description": "Optional: a chunk id. The page returned is the one that holds it (``page`` is then ignored) and ``position`` is its 1-based place in the list; ``position`` is null when the list doesn't hold it (the page asked for is returned) or no id was sent",
+            "in": "query",
+            "name": "locate",
             "type": "string"
           }
         ],
@@ -5513,7 +5640,7 @@
     },
     "/api/manage_source_files": {
       "post": {
-        "description": "Add files, remove files, remove directories, or replace the whole file set (sync) of an existing source. The source is then re-ingested: only added, removed and edited files are re-embedded.",
+        "description": "Add files, remove files, remove directories, or replace the whole file set (sync) of an existing source. The source is then re-ingested: only added, removed and edited files are re-embedded. A source built with another embedding model has its stored chunks re-embedded first.",
         "operationId": "post_manage_source_files",
         "parameters": [
           {
@@ -6020,6 +6147,85 @@
         ]
       }
     },
+    "/api/person_requests/{request_id}": {
+      "get": {
+        "description": "One request as the caller sees it: the message, answers and fields, who was asked, the deadline, and once settled who answered, with what and their comment. `you` says whether the caller was asked, started it, and may answer or cancel it now. The run and chat ids are the starter's only. 404 for anyone neither asked nor its starter, or no longer in its workspace.",
+        "operationId": "get_person_request",
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "tags": [
+          "person_requests"
+        ],
+        "x-pat-denied": true
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "request_id",
+          "required": true,
+          "type": "string"
+        }
+      ]
+    },
+    "/api/person_requests/{request_id}/answer": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "request_id",
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "post": {
+        "description": "Answer a request. The first answer wins: a later one gets 409 `already_answered` with the request, which names who answered. 409 `expired` once the deadline has passed (even before the sweep ran), 409 `cancelled` after the starter cancelled. 403 `not_allowed` when the caller is not asked or no longer holds the role asked; 400 `bad_answer`, `bad_field_values` (with `errors`), `comment_too_long` or `bad_request` for what was sent.",
+        "operationId": "post_answer_person_request",
+        "parameters": [
+          {
+            "in": "body",
+            "name": "payload",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/PersonRequestAnswer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "tags": [
+          "person_requests"
+        ],
+        "x-pat-denied": true
+      }
+    },
+    "/api/person_requests/{request_id}/cancel": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "request_id",
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "post": {
+        "description": "Cancel a request: its starter only (403 `not_starter` for others asked), only while it is open and before its deadline (409 `already_answered`, `expired` or `cancelled` otherwise). The run that waits on it ends as cancelled.",
+        "operationId": "post_cancel_person_request",
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "tags": [
+          "person_requests"
+        ],
+        "x-pat-denied": true
+      }
+    },
     "/api/pin_agent": {
       "post": {
         "description": "Pin or unpin an agent",
@@ -6184,7 +6390,7 @@
     },
     "/api/remote": {
       "post": {
-        "description": "Uploads remote source for vectorization. Honors an optional ``Idempotency-Key`` header: a repeat request with the same key within 24h returns the original cached response without re-enqueuing.",
+        "description": "Uploads remote source for vectorization. Honors an optional ``Idempotency-Key`` header: a repeat request with the same key within 24h returns the original cached response without re-enqueuing. A connector selection (Google Drive, SharePoint...) is listed first: one with more files than INGEST_MAX_FILES, or whose estimated size is clearly over INGEST_MAX_TOKENS, is refused with 413 and code too_many_files or too_big_estimated, the latter with the estimate. A selection the owner (the caller, or the team it creates in) already has a source of is refused with 409, code duplicate_source and source: {id, name, type} of that source: the same connector account, files, folders and subfolder setting; the same repository; the same bucket and prefix; the same site addresses. allow_duplicate adds a copy anyway. The same selection still in its first ingest answers 200 with that ingest's task_id and source_id and in_flight: true.",
         "operationId": "post_upload_remote",
         "parameters": [
           {
@@ -6727,7 +6933,7 @@
     },
     "/api/sources/paginated": {
       "get": {
-        "description": "Get sources with pagination, sorting and filtering. Each row carries ``used_by`` (the agents using it) and the caller's filing (``folder_id``, ``folder_path`` [{id, name}] from the top-level folder down) and ``sync_paused`` ({reason, since} while a team source's scheduled sync is skipped for want of a payer; {reason, until, left_team, connection_id} while the team connection it reads through is paused; else null), and ``filesFailed`` (how many files a connector source's last sync could not read; its next sync retries them). ``kind_counts`` counts every kind with the search and usage filters applied; ``usage_counts`` counts all/in_use/unused with the search and kind filters applied. Both follow ``origin``; ``origin_counts`` counts own/shared with the search, kind and usage filters applied. With ``folder``, the counts and ``subtree_total`` cover the folder's whole subtree, while ``total``/``totalPages`` describe the listed rows.",
+        "description": "Get sources with pagination, sorting and filtering. Each row carries ``used_by`` (the agents using it) and the caller's filing (``folder_id``, ``folder_path`` [{id, name}] from the top-level folder down) and ``sync_paused`` ({reason, since} while a team source's scheduled sync is skipped for want of a payer; {reason, until, left_team, connection_id} while the team connection it reads through is paused; {reason, since, detail} while its sync is paused after failing in a way that would repeat (too_many_files, too_many_tokens, too_big_estimated, nothing_fits, ocr_refused) or too often (repeated_failures, with detail.retry_at: when its schedule tries it again, at its first scheduled sync after the wait), until Sync now, a changed selection or a raised limit resumes it; else null), ``filesFailed`` (how many files a connector source's last sync could not read; its next sync retries them), ``ocr`` (what its remote OCR was billed: {pages, cost_usd, last_run_at} of the last ingest or sync, {period_start, period_pages, period_cost_usd} for the current quota window; null when none was), ``ingest_limit`` ({state: partial, indexed_files, total_files, skipped_files, indexed_tokens, limit, at} while files are left out as over the source's token limit; else null) and ``ocr_skipped`` ({reason: budget | no_payer | off, files, since} while files wait for OCR that may not run, or that the source has turned off; else null). ``blank`` is true for a source with no files, which a wiki conversion enables in place (its editors may), not copies. ``kind_counts`` counts every kind with the search and usage filters applied; ``usage_counts`` counts all/in_use/unused with the search and kind filters applied. Both follow ``origin``; ``origin_counts`` counts own/shared with the search, kind and usage filters applied. With ``folder``, the counts and ``subtree_total`` cover the folder's whole subtree, while ``total``/``totalPages`` describe the listed rows.",
         "operationId": "get_paginated_sources",
         "parameters": [
           {
@@ -6743,7 +6949,7 @@
             "type": "string"
           },
           {
-            "description": "date (default), name, tokens, type, created_at or updated_at",
+            "description": "date (default; last_synced_at is the same), name, tokens, type, created_at or updated_at",
             "in": "query",
             "name": "sort",
             "type": "string"
@@ -6833,7 +7039,7 @@
     },
     "/api/sources/wiki": {
       "post": {
-        "description": "Create an LLM-editable wiki source. No ingestion task is enqueued; pages are authored via the WikiTool. An optional initial_content seeds /index.md and triggers its per-page re-embed.",
+        "description": "Create an LLM-editable wiki source. No ingestion task is enqueued; pages are authored via the WikiTool. An optional initial_content seeds /index.md and triggers its per-page re-embed; one over the page size cap (1,000,000 UTF-8 bytes) returns 413.",
         "operationId": "post_create_wiki_source",
         "parameters": [
           {
@@ -6858,15 +7064,57 @@
         ]
       }
     },
+    "/api/sources/{source_id}": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "source_id",
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "patch": {
+        "description": "Rename a source or change its description. Owner or editor (a viewer gets 403, a caller who can't see the source 404); a field the body leaves out keeps its value. Agents and folders refer to the source by id, so a rename changes only the name they show. Audited as source.updated. Returns {success, id, name, description, updated_at}; 400 with code nothing_to_change, invalid_name or invalid_description.\nArgs:\n    source_id: The source's id.\n\nReturns:\n    Response: The saved fields, or the refusal.",
+        "operationId": "patch_source_details",
+        "parameters": [
+          {
+            "in": "body",
+            "name": "payload",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/SourceDetailsModel"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "summary": "Change a source's name and description",
+        "tags": [
+          "sources"
+        ],
+        "x-pat-scopes": [
+          "sources:write"
+        ]
+      }
+    },
     "/api/sources/{source_id}/chunk": {
       "get": {
-        "description": "The chunk behind a citation, found by its content key, else by its excerpt, with what the reader needs about its source. 404 when the caller cannot see the source, or with reason chunk_missing when neither finds the chunk (the source was edited); 501 with reason unsupported when the vector store cannot look chunks up.\nArgs:\n    source_id: The source the citation names.\n\nReturns:\n    Response: ``{\"success\", \"chunk\", \"source\", \"page_path\"}``, or an\n    error with ``reason`` ``chunk_missing`` (404) or ``unsupported``\n    (501) the reader tells apart from a source out of reach.",
+        "description": "The chunk behind a citation, found by its content key (its document's copy first, when the citation names its document), else by its excerpt (the cited document's chunks before any other document's), with what the reader needs about its source. 404 when the caller cannot see the source, or with reason chunk_missing when neither finds the chunk (the source was edited); 501 with reason unsupported when the vector store cannot look chunks up. ``matched`` says how it was found: ``key`` (the very chunk the answer read), ``recut`` (found by the excerpt, and the whole cited text is still in its document word for word: the document was only cut into chunks differently) or ``excerpt`` (only its opening words were found: its text changed). ``other_document`` is true when the citation names a document and the chunk is another document's (the cited one holds neither the key nor the excerpt): the chunk's facts are then not the cited passage's. ``indexed_at`` is when the chunk's document's current revision was indexed (null for a chunk without a document), and ``labels`` the chunk's current location, origin date and author.\nArgs:\n    source_id: The source the citation names.\n\nReturns:\n    Response: ``{\"success\", \"chunk\", \"source\", \"page_path\", \"matched\",\n    \"other_document\", \"indexed_at\", \"labels\"}``, or an\n    error with ``reason`` ``chunk_missing`` (404) or ``unsupported``\n    (501) the reader tells apart from a source out of reach.",
         "operationId": "get_chunk_by_key",
         "parameters": [
           {
             "description": "The citation's ``chunk_key``: the MD5 of the chunk text",
             "in": "query",
             "name": "chunk_key",
+            "type": "string"
+          },
+          {
+            "description": "Optional: the citation's ``doc_id``, its document, so text other documents share reopens the one cited. Citations saved before documents had ids have none",
+            "in": "query",
+            "name": "doc_id",
             "type": "string"
           },
           {
@@ -6908,7 +7156,7 @@
         }
       ],
       "patch": {
-        "description": "Edit a source's behavior config. Retrieval-time fields take effect live; chunking changes require an explicit re-ingest (surfaced as requires_reingest). A section the body leaves out (chunking, retrieval, graph) keeps its saved value, so a body with only `retrieval` saves just that.",
+        "description": "Edit a source's behavior config. Retrieval-time fields take effect live; chunking changes require an explicit re-ingest (surfaced as requires_reingest). A section the body leaves out (chunking, retrieval, graph, parsing) keeps its saved value, so a body with only `retrieval` saves just that. `parsing.ocr` (auto | off) needs no re-ingest: off keeps the text already extracted, and auto reads the files that were left out on the source's next sync or reingest. An upload has no sync, so the answer's `reingest_for_ocr` is true when turning it back to auto left files that only a reingest (POST /api/sources/reingest) will read. When either asks for a reingest, `manual_chunks` ({total, unattached}) counts the chunks added by hand that its remove_manual would delete, from the source's record (the index is not read); it is left out when they can't be counted that way.",
         "operationId": "patch_source_config_resource",
         "parameters": [
           {
@@ -6933,9 +7181,49 @@
         ]
       }
     },
+    "/api/sources/{source_id}/documents": {
+      "get": {
+        "description": "One document of a source, by its path in the source's file tree (read access: owner or shared). Returns {success, path, document, unavailable, shared_path, fetch_failure}: document is its catalog row (id, title, filename, path, url, media_type, upstream_id, version, origin_created_at, origin_modified_at, author, fetched_at, indexed_at, parse {engine, engine_version, parsed_at, duration_ms, cached, pages, partial, ocr, transcript, warnings [{code, message, count}]}), or null for a document indexed before the catalog or when it could not be looked up; unavailable is true when the lookup failed (the details may exist, try again later), false otherwise; shared_path is true when several documents have this path and no doc_id picked one (document is then the first by key); fetch_failure is {failures, error, since, stale} while its last syncs could not fetch it, else null. 400 without a path.\nArgs:\n    source_id: The source's id.\n\nReturns:\n    Response: The document, or the refusal.",
+        "operationId": "get_source_document",
+        "parameters": [
+          {
+            "description": "The file's path in the source's directory_structure",
+            "in": "query",
+            "name": "path",
+            "type": "string"
+          },
+          {
+            "description": "Optional: the document id a chunk carries; its row wins over the path's",
+            "in": "query",
+            "name": "doc_id",
+            "type": "string"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "summary": "Return one document's catalog row",
+        "tags": [
+          "sources"
+        ],
+        "x-pat-scopes": [
+          "sources:read"
+        ]
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "source_id",
+          "required": true,
+          "type": "string"
+        }
+      ]
+    },
     "/api/sources/{source_id}/graph": {
       "get": {
-        "description": "Bounded knowledge-graph overview for a graphrag source: top nodes by degree and the edges among them (read access: owner or shared). Returns empty lists when no graph has been built yet.",
+        "description": "Bounded knowledge-graph overview for a graphrag source: top nodes by degree and the edges among them, and stats with the whole graph's node and edge counts, how many chunks are not extracted and whether a rebuild would add evidence for each fact (read access: owner or shared). Returns empty lists when no graph has been built yet.",
         "operationId": "get_source_graph",
         "responses": {
           "200": {
@@ -6958,9 +7246,41 @@
         }
       ]
     },
+    "/api/sources/{source_id}/graph/chunk/{chunk_id}": {
+      "get": {
+        "description": "One chunk of a graphrag source, named by its document, with the strongest relationships it supports (read access: owner or shared). 404 when the source holds no such chunk.\nArgs:\n    source_id: The source.\n    chunk_id: The chunk's id in the vector store.\n\nReturns:\n    Response: ``{\"success\", \"chunk\": {chunk_id, text, metadata\n    (allowlisted, ``allowlisted_chunk_metadata``), document_title,\n    location, doc_id}, \"facts\": [{id, source, type,\n    target, description, weight, source_node_id, target_node_id}]}``.",
+        "operationId": "get_source_graph_chunk",
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "summary": "Return a chunk a graph citation opens, and its facts",
+        "tags": [
+          "sources"
+        ],
+        "x-pat-scopes": [
+          "sources:read"
+        ]
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "source_id",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "in": "path",
+          "name": "chunk_id",
+          "required": true,
+          "type": "string"
+        }
+      ]
+    },
     "/api/sources/{source_id}/graph/node/{node_id}": {
       "get": {
-        "description": "A graph node's description and its linked chunks (read access: owner or shared).",
+        "description": "A graph node's description, its relationships with the chunks cited behind each edge (quote, document, extraction model and run), its linked chunks named by their document, how many documents they come from and how many of the source's chunks are not extracted (read access: owner or shared).",
         "operationId": "get_source_graph_node",
         "responses": {
           "200": {
@@ -7121,7 +7441,7 @@
         }
       ],
       "post": {
-        "description": "Convert an ingested source into a wiki. A blank source is enabled inline; a source with files runs a conversion task (poll its status for the per-file summary). Write access required (owner/editor).",
+        "description": "Convert an ingested source into a wiki. A blank source is enabled inline; a source with files is copied into a new wiki source ('<name> (wiki)', at the root, same settings, graph off) by a task, and the original keeps its chunks, graph and sync (poll the task for the per-file summary; source_id names the copy). Body: move_agents (bool) points the owner's agents that use the original at the copy; it needs the source's owner (or, for a team's source, a team role that edits the team's agents) and, for a token, agents:write with no agent allowlist. Write access required (owner/editor); copying a source takes its owner, or a member of the team that owns it, and a token with no source allowlist. Honours an Idempotency-Key header: a repeat with the same key names the same copy and makes no second one.",
         "operationId": "post_convert_source_to_wiki",
         "responses": {
           "200": {
@@ -7135,6 +7455,51 @@
           "sources:write"
         ]
       }
+    },
+    "/api/sources/{source_id}/wiki/deleted": {
+      "get": {
+        "description": "A wiki's deleted pages, newest first (write access): each one's tombstone revision, without the text. Its id restores the page; its page_id lists the page's history. One page of them at a time: has_more says whether another follows; ask for it with after = the last id returned (a page restored meanwhile shifts an offset, never after).",
+        "operationId": "get_wiki_deleted_pages",
+        "parameters": [
+          {
+            "description": "Pages per response (default and most 200).",
+            "in": "query",
+            "name": "limit",
+            "type": "string"
+          },
+          {
+            "description": "The id of the last deleted page you have: only the ones after it, newest first.",
+            "in": "query",
+            "name": "after",
+            "type": "string"
+          },
+          {
+            "description": "Deleted pages skipped, newest first (after is safer).",
+            "in": "query",
+            "name": "offset",
+            "type": "string"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "tags": [
+          "sources"
+        ],
+        "x-pat-scopes": [
+          "sources:read"
+        ]
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "source_id",
+          "required": true,
+          "type": "string"
+        }
+      ]
     },
     "/api/sources/{source_id}/wiki/page": {
       "get": {
@@ -7169,7 +7534,7 @@
         }
       ],
       "put": {
-        "description": "Create or overwrite a wiki page (human edit). Write access required; a stale expected_version returns 409.",
+        "description": "Create or overwrite a wiki page (human edit). Write access required; a stale expected_version, or one for a page deleted since, returns 409. expected_version 0 creates the page only, and returns 409 when the path holds one.",
         "operationId": "put_wiki_page",
         "parameters": [
           {
@@ -7218,6 +7583,117 @@
           "type": "string"
         }
       ]
+    },
+    "/api/sources/{source_id}/wiki/revisions": {
+      "get": {
+        "description": "A wiki page's history, newest first, without the text (read access; a deleted page's history needs write access). Pass the page's path (every page that was at it, deleted ones included for write access) or its page_id. Each revision names its action, version, actor, channel (human, agent, api_key, widget, conversion) and agent.",
+        "operationId": "get_wiki_revisions",
+        "parameters": [
+          {
+            "description": "Page path (e.g. /index.md)",
+            "in": "query",
+            "name": "path",
+            "type": "string"
+          },
+          {
+            "description": "Page id",
+            "in": "query",
+            "name": "page_id",
+            "type": "string"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "tags": [
+          "sources"
+        ],
+        "x-pat-scopes": [
+          "sources:read"
+        ]
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "source_id",
+          "required": true,
+          "type": "string"
+        }
+      ]
+    },
+    "/api/sources/{source_id}/wiki/revisions/{revision_id}": {
+      "get": {
+        "description": "One revision of a wiki page, with its text (read access; a deleted page's revisions need write access, 404 otherwise).",
+        "operationId": "get_wiki_revision",
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "tags": [
+          "sources"
+        ],
+        "x-pat-scopes": [
+          "sources:read"
+        ]
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "source_id",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "in": "path",
+          "name": "revision_id",
+          "required": true,
+          "type": "string"
+        }
+      ]
+    },
+    "/api/sources/{source_id}/wiki/revisions/{revision_id}/restore": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "source_id",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "in": "path",
+          "name": "revision_id",
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "post": {
+        "description": "Restore a page to a revision's text and title: a new human write (write access). A tombstone restores the deleted page under its id and path; 409 when another page holds that path now, or expected_version is stale (0 for a deleted page: 409 once it is back).",
+        "operationId": "post_wiki_revision_restore",
+        "parameters": [
+          {
+            "in": "body",
+            "name": "payload",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/WikiRevisionRestoreModel"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "tags": [
+          "sources"
+        ],
+        "x-pat-scopes": [
+          "sources:write"
+        ]
+      }
     },
     "/api/sources/{source_id}/wiki/settings": {
       "get": {
@@ -8000,7 +8476,7 @@
     },
     "/api/update_chunk": {
       "put": {
-        "description": "Updates an existing chunk in the document. 409 (code source_busy) while a sync or page change on the source runs.",
+        "description": "Updates an existing chunk in the document. A changed text drops the chunk's location in the old text (``loc``, ``char_start``, ``char_end``); its ``ordinal`` stays. 400 when ``metadata`` is not an object or its ``title`` is not text. 409 (code source_busy) while a sync or page change on the source runs. 409 (code embedding_model_mismatch, with source_model and current_model) when the source was indexed with another embedding model: re-ingest it to edit its chunks.",
         "operationId": "put_update_chunk",
         "parameters": [
           {
@@ -8770,7 +9246,7 @@
             "type": "string"
           },
           {
-            "description": "Only runs in this status: pending, running, completed or failed",
+            "description": "Only runs in this status: pending, running, waiting (for a person's answer), completed or failed",
             "in": "query",
             "name": "status",
             "type": "string"
@@ -9139,6 +9615,10 @@
     {
       "description": "The caller's monitors (Settings > Monitors)",
       "name": "monitors"
+    },
+    {
+      "description": "Requests a run makes of a person (Ask a Person)",
+      "name": "person_requests"
     },
     {
       "description": "Prompt management operations",

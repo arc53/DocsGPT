@@ -180,6 +180,7 @@ class TestMakeApiCall:
     def test_unsupported_method(self):
         tool = APITool(config={"url": "https://example.com", "method": "CUSTOM"})
         result = tool.execute_action("any")
+        assert result["status"] == "error"
         assert result["status_code"] is None
         assert "Unsupported" in result["message"]
 
@@ -198,6 +199,7 @@ class TestSSRFValidation:
 
         mock_pinned.side_effect = UnsafeUserUrlError("blocked")
         result = get_tool.execute_action("any")
+        assert result["status"] == "error"
         assert result["status_code"] is None
         assert "URL validation error" in result["message"]
 
@@ -213,6 +215,7 @@ class TestSSRFValidation:
 
         mock_pinned.side_effect = UnsafeUserUrlError("blocked")
         result = tool.execute_action("any")
+        assert result["status"] == "error"
         assert result["status_code"] is None
         assert "URL validation error" in result["message"]
 
@@ -294,6 +297,310 @@ class TestErrorHandling:
         ):
             result = tool.execute_action("any", key="val")
             assert "serialization error" in result["message"].lower()
+            assert result["status"] == "error"
+
+    @patch("docsgpt.agents.tools.api_tool.pinned_request")
+    def test_redirect_3xx_with_location(self, mock_pinned, get_tool):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 307
+        mock_resp.headers = {"Location": "https://api.example.com/v2/data"}
+        mock_pinned.return_value = mock_resp
+
+        result = get_tool.execute_action("any")
+        assert result["status"] == "error"
+        assert result["status_code"] == 307
+        assert result["data"] is None
+        assert "The API redirects to 'https://api.example.com/v2/data'" in result["message"]
+
+    @patch("docsgpt.agents.tools.api_tool.pinned_request")
+    def test_redirect_3xx_with_relative_location(self, mock_pinned, get_tool):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 307
+        mock_resp.headers = {"Location": "/v2/orders/"}
+        mock_pinned.return_value = mock_resp
+
+        result = get_tool.execute_action("any")
+        assert result["status"] == "error"
+        assert result["status_code"] == 307
+        assert result["data"] is None
+        assert (
+            "The API redirects to 'https://api.example.com/v2/orders/'" in result["message"]
+        )
+
+    @patch("docsgpt.agents.tools.api_tool.pinned_request")
+    def test_redirect_3xx_strips_credentials_from_target(self, mock_pinned):
+        tool = APITool(
+            config={
+                "url": "https://user:secret@api.example.com/data",
+                "method": "GET",
+            }
+        )
+        mock_resp = MagicMock()
+        mock_resp.status_code = 307
+        mock_resp.headers = {"Location": "/v2/orders/"}
+        mock_pinned.return_value = mock_resp
+
+        result = tool.execute_action("any")
+        assert result["status"] == "error"
+        assert result["status_code"] == 307
+        assert "user" not in result["message"]
+        assert "secret" not in result["message"]
+        assert (
+            "The API redirects to 'https://api.example.com/v2/orders/'" in result["message"]
+        )
+
+    @patch("docsgpt.agents.tools.api_tool.pinned_request")
+    def test_redirect_3xx_strips_credentials_with_ipv6(self, mock_pinned):
+        tool = APITool(
+            config={
+                "url": "https://api.example.com/data",
+                "method": "GET",
+            }
+        )
+        mock_resp = MagicMock()
+        mock_resp.status_code = 307
+        mock_resp.headers = {
+            "Location": "https://user:secret@[2001:db8::1]:8080/v2/orders/"
+        }
+        mock_pinned.return_value = mock_resp
+
+        result = tool.execute_action("any")
+        assert result["status"] == "error"
+        assert result["status_code"] == 307
+        assert "user" not in result["message"]
+        assert "secret" not in result["message"]
+        assert (
+            "The API redirects to 'https://[2001:db8::1]:8080/v2/orders/'"
+            in result["message"]
+        )
+
+    @patch("docsgpt.agents.tools.api_tool.logger")
+    @patch("docsgpt.agents.tools.api_tool.pinned_request")
+    def test_redirect_3xx_log_sanitizes_credentials(self, mock_pinned, mock_logger):
+        tool = APITool(
+            config={
+                "url": "https://api.example.com/data",
+                "method": "GET",
+            }
+        )
+        mock_resp = MagicMock()
+        mock_resp.status_code = 307
+        mock_resp.headers = {
+            "Location": "https://user:secret@api.example.com/v2/orders/"
+        }
+        mock_pinned.return_value = mock_resp
+
+        tool.execute_action("any")
+        mock_logger.warning.assert_called_with(
+            "API call redirect (not followed): 307 -> https://api.example.com/v2/orders/"
+        )
+
+    @patch("docsgpt.agents.tools.api_tool.logger")
+    @patch("docsgpt.agents.tools.api_tool.pinned_request")
+    def test_redirect_3xx_drops_query_string_from_target(
+        self, mock_pinned, mock_logger
+    ):
+        tool = APITool(
+            config={
+                "url": "https://api.example.com/data",
+                "method": "GET",
+            }
+        )
+        mock_resp = MagicMock()
+        mock_resp.status_code = 308
+        mock_resp.headers = {"Location": "/v1/orders/?api_key=topsecret"}
+        mock_pinned.return_value = mock_resp
+
+        result = tool.execute_action("any")
+        assert result["status"] == "error"
+        assert result["status_code"] == 308
+        assert "api_key" not in result["message"]
+        assert "topsecret" not in result["message"]
+        assert (
+            "The API redirects to 'https://api.example.com/v1/orders/'" in result["message"]
+        )
+        mock_logger.warning.assert_called_with(
+            "API call redirect (not followed): 308 -> https://api.example.com/v1/orders/"
+        )
+
+    @patch("docsgpt.agents.tools.api_tool.pinned_request")
+    def test_redirect_3xx_masks_lowercase_percent_escape(self, mock_pinned):
+        tool = APITool(
+            config={
+                "url": "https://api.example.com/bot{token}/sendMessage",
+                "method": "GET",
+                "query_params": {"token": "123:ABC"},
+            }
+        )
+        mock_resp = MagicMock()
+        mock_resp.status_code = 307
+        mock_resp.headers = {"Location": "/bot123%3aABC/sendMessage"}
+        mock_pinned.return_value = mock_resp
+
+        result = tool.execute_action("any")
+        assert "123:ABC" not in result["message"]
+        assert "123%3aABC" not in result["message"]
+        assert (
+            "The API redirects to 'https://api.example.com/bot***/sendMessage'"
+            in result["message"]
+        )
+
+    @patch("docsgpt.agents.tools.api_tool.pinned_request")
+    def test_redirect_3xx_masks_longest_value_first(self, mock_pinned):
+        tool = APITool(
+            config={
+                "url": "https://api.example.com/bot{token}/sendMessage",
+                "method": "GET",
+                "query_params": {"page": "1", "token": "123:ABC"},
+            }
+        )
+        mock_resp = MagicMock()
+        mock_resp.status_code = 307
+        mock_resp.headers = {"Location": "/bot123:ABC/sendMessage"}
+        mock_pinned.return_value = mock_resp
+
+        result = tool.execute_action("any")
+        assert "23:ABC" not in result["message"]
+        assert "123:ABC" not in result["message"]
+        assert (
+            "The API redirects to 'https://api.example.com/bot***/sendMessage'"
+            in result["message"]
+        )
+
+    @patch("docsgpt.agents.tools.api_tool.pinned_request")
+    def test_redirect_3xx_keeps_short_values_not_used_in_path(self, mock_pinned):
+        tool = APITool(
+            config={
+                "url": "https://api.example.com/data",
+                "method": "GET",
+                "query_params": {"page": "1"},
+            }
+        )
+        mock_resp = MagicMock()
+        mock_resp.status_code = 307
+        mock_resp.headers = {"Location": "/v1/items/"}
+        mock_pinned.return_value = mock_resp
+
+        result = tool.execute_action("any")
+        assert (
+            "The API redirects to 'https://api.example.com/v1/items/'" in result["message"]
+        )
+
+    @patch("docsgpt.agents.tools.api_tool.pinned_request")
+    def test_redirect_3xx_without_location(self, mock_pinned, get_tool):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 301
+        mock_resp.headers = {}
+        mock_pinned.return_value = mock_resp
+
+        result = get_tool.execute_action("any")
+        assert result["status"] == "error"
+        assert result["status_code"] == 301
+        assert result["data"] is None
+        assert (
+            "URL responded with a redirect but no target location" in result["message"]
+        )
+
+    @patch("docsgpt.agents.tools.api_tool.pinned_request")
+    def test_304_not_modified_is_not_a_redirect(self, mock_pinned, get_tool):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 304
+        mock_resp.headers = {"Content-Type": "text/plain"}
+        mock_resp.content = b""
+        mock_pinned.return_value = mock_resp
+
+        result = get_tool.execute_action("any")
+        assert result["status_code"] == 304
+        assert "redirect" not in result["message"].lower()
+        assert "status" not in result
+
+    @patch("docsgpt.agents.tools.api_tool.pinned_request")
+    def test_redirect_3xx_with_invalid_port_in_location(self, mock_pinned, get_tool):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 307
+        mock_resp.headers = {"Location": "https://api.example.com:99999/v2/orders/"}
+        mock_pinned.return_value = mock_resp
+
+        result = get_tool.execute_action("any")
+        assert result["status"] == "error"
+        assert result["status_code"] == 307
+        assert "Unexpected error" not in result["message"]
+        assert (
+            "The API redirects to 'https://api.example.com/v2/orders/'"
+            in result["message"]
+        )
+
+    @patch("docsgpt.agents.tools.api_tool.pinned_request")
+    def test_redirect_3xx_masks_path_parameter_values(self, mock_pinned):
+        tool = APITool(
+            config={
+                "url": "https://api.example.com/bot{token}/sendMessage",
+                "method": "GET",
+                "query_params": {"token": "ABC123"},
+            }
+        )
+        mock_resp = MagicMock()
+        mock_resp.status_code = 307
+        mock_resp.headers = {"Location": "/botABC123/sendMessage?api_key=topsecret"}
+        mock_pinned.return_value = mock_resp
+
+        result = tool.execute_action("any")
+        assert result["status"] == "error"
+        assert "ABC123" not in result["message"]
+        assert "topsecret" not in result["message"]
+        assert (
+            "The API redirects to 'https://api.example.com/bot***/sendMessage'"
+            in result["message"]
+        )
+
+    @patch("docsgpt.agents.tools.api_tool.logger")
+    @patch("docsgpt.agents.tools.api_tool.pinned_request")
+    def test_connection_error_does_not_leak_request_url(
+        self, mock_pinned, mock_logger
+    ):
+        tool = APITool(
+            config={
+                "url": "https://api.example.com/data",
+                "method": "GET",
+                "query_params": {"api_key": "topsecret"},
+            }
+        )
+        mock_pinned.side_effect = requests.exceptions.ConnectionError(
+            "Max retries exceeded with url: /data?api_key=topsecret"
+        )
+
+        result = tool.execute_action("any")
+        assert result["status"] == "error"
+        assert "topsecret" not in result["message"]
+        assert "api_key" not in result["message"]
+        mock_logger.error.assert_called_with(
+            "Connection error while calling the API: ConnectionError"
+        )
+
+    @patch("docsgpt.agents.tools.api_tool.pinned_request")
+    def test_redirect_result_status_is_error(self, mock_pinned, get_tool):
+        from docsgpt.agents.tool_executor import result_status
+
+        mock_resp = MagicMock()
+        mock_resp.status_code = 302
+        mock_resp.headers = {"Location": "/v2/orders/"}
+        mock_pinned.return_value = mock_resp
+
+        result = get_tool.execute_action("any")
+        assert result["status"] == "error"
+        assert result_status(result) == "error"
+
+    @patch("docsgpt.agents.tools.api_tool.pinned_request")
+    def test_transport_failures_report_error_status(self, mock_pinned, get_tool):
+        for side_effect in (
+            requests.exceptions.Timeout(),
+            requests.exceptions.ConnectionError("conn refused"),
+            requests.exceptions.RequestException("failed"),
+            RuntimeError("boom"),
+        ):
+            mock_pinned.side_effect = side_effect
+            result = get_tool.execute_action("any")
+            assert result["status"] == "error"
 
 
 # =====================================================================

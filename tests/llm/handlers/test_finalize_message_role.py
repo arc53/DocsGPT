@@ -21,6 +21,7 @@ from types import SimpleNamespace
 from typing import Any, Dict, Generator
 
 from docsgpt.llm.handlers.base import (
+    _CONTEXT_LIMIT_NOTE,
     _FINALIZE_INSTRUCTION,
     MAX_TOOL_ITERATIONS,
     LLMHandler,
@@ -44,10 +45,10 @@ class _ScriptHandler(LLMHandler):
         yield from response
 
 
-def _tool_call_response() -> LLMResponse:
+def _tool_call_response(arguments=None) -> LLMResponse:
     return LLMResponse(
         content="",
-        tool_calls=[ToolCall(id="c1", name="dummy_tool", arguments={}, index=None)],
+        tool_calls=[ToolCall(id="c1", name="dummy_tool", arguments=arguments or {}, index=None)],
         finish_reason="tool_calls",
         raw_response=None,
     )
@@ -150,7 +151,7 @@ class TestFinalizeMessageRole:
         assert llm.gen_stream_tools_seen == [None]
 
     def test_streaming_context_limit_injects_user_turn(self):
-        """Site: handle_streaming context-limit path (its own inline wording)."""
+        """Site: handle_streaming context-limit path (its own wording)."""
         llm = _FakeLLM(next_stream=["wrapped up", _stop_response()])
         agent = _fake_agent(llm)
         agent.context_limit_reached = True
@@ -167,7 +168,7 @@ class TestFinalizeMessageRole:
         )
 
         sent = llm.gen_stream_messages_seen[-1]
-        injected = _injected(sent, "Context window limit has been reached")
+        injected = _injected(sent, _CONTEXT_LIMIT_NOTE)
         assert len(injected) == 1
         assert injected[0]["role"] == "user"
         assert _no_system_past_position_zero(sent)
@@ -175,10 +176,11 @@ class TestFinalizeMessageRole:
 
     def test_non_streaming_cap_injects_user_turn(self):
         """Site: handle_non_streaming cap path — 25 tool rounds then the
-        forced tool-less finalize call."""
+        forced tool-less finalize call. Each round's arguments differ, so
+        the cap ends the loop, not loop detection."""
         llm = _FakeLLM(
             gen_responses=(
-                [_tool_call_response()] * (MAX_TOOL_ITERATIONS - 1)
+                [_tool_call_response({"q": i}) for i in range(1, MAX_TOOL_ITERATIONS)]
                 + [
                     LLMResponse(
                         content="capped answer",

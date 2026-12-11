@@ -351,6 +351,7 @@ export default function ConnectWizard({
   const {
     graphRAGAvailable,
     hybridAvailable,
+    storeCapabilities,
     availableModels,
     decision,
     sourceOcr,
@@ -1364,9 +1365,10 @@ export default function ConnectWizard({
         onChange={setRetrievalOptions}
         hybridAvailable={hybridAvailable}
         graphRAGAvailable={graphRAGAvailable}
+        storeCapabilities={storeCapabilities}
         availableModels={availableModels}
         decision={decision}
-        linksAvailable={sourceHasFileLinks(connector.key)}
+        linksAvailable={sourceHasFileLinks(connector.sync_ingestor)}
         // A drive or a bucket holds files that may be scans; a repo's code
         // or a feed's posts do not.
         sourceOcr={

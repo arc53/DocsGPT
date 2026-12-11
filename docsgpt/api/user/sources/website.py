@@ -40,7 +40,6 @@ from docsgpt.parser.remote.website_tree import (
 )
 from docsgpt.storage.db.repositories.sources import SourcesRepository
 from docsgpt.storage.db.session import db_readonly, db_session
-from docsgpt.vectorstore.vector_creator import VectorCreator
 
 #: How many tree paths one removal may name; a folder is one path however many pages it holds.
 MAX_REMOVE_PATHS = 1000
@@ -164,7 +163,7 @@ def _read_body(required: List[str]) -> dict:
 
 
 def _load_website(
-    conn, source_id: Optional[str], user: str, action: str, *, lock: bool = False, edits_chunks: bool = False,
+    conn, source_id: Optional[str], user: str, action: str, *, lock: bool = False
 ) -> Tuple[dict, ResourceAccess, dict]:
     """The Website source a route acts on, checked, with its config (an older web source's converted).
 
@@ -176,7 +175,6 @@ def _load_website(
         lock: Re-read the row under a row lock, so a route that writes its
             ``remote_data`` back builds on a change committed meanwhile and
             the next writer waits for this one.
-        edits_chunks: The change edits single pages' chunks.
 
     Returns:
         ``(row, ResourceAccess, Website config)``.
@@ -185,9 +183,7 @@ def _load_website(
         AccessDenied: As ``load_source``; a 404 too for an id holding a NUL,
             which no source has and the database can't be asked for.
         _Refused: ``not_website``; for a change, ``wiki`` (a converted
-            source's pages are the wiki's now) and, when it edits chunks on a
-            store that can't change single chunks (Elasticsearch, where it
-            would report success and leave them), ``chunks_unsupported``.
+            source's pages are the wiki's now).
     """
     if source_id and "\x00" in source_id:
         raise AccessDenied(404, "Source not found")
@@ -199,11 +195,6 @@ def _load_website(
         _refuse("Not a website source", "not_website")
     if action != "view_config" and _is_wiki(doc):
         _refuse(_WIKI_NO_SYNC, "wiki")
-    if edits_chunks and not VectorCreator.supports_chunk_edits(settings.VECTOR_STORE):
-        _refuse(
-            f"The {settings.VECTOR_STORE} vector store can't change single pages; sync the source instead",
-            "chunks_unsupported",
-        )
     return doc, ra, config
 
 
@@ -447,7 +438,7 @@ class RemoveWebsitePages(Resource):
         directory_path = (data.get("directory_path") or "").strip("/")
         try:
             with db_session() as conn:
-                doc, ra, stored = _load_website(conn, data["source_id"], user, "edit", lock=True, edits_chunks=True)
+                doc, ra, stored = _load_website(conn, data["source_id"], user, "edit", lock=True)
                 structure = doc.get("directory_structure") or {}
                 if not isinstance(structure, dict):
                     structure = {}
@@ -576,12 +567,7 @@ class AddWebsitePages(Resource):
         new_hosts = hosts | {urlparse(_with_scheme(url)).netloc for url in page_urls}
         # A site can bring any number of pages, and a first second host puts
         # every page under a host folder: both rebuild rather than append.
-        # A store that can't add single chunks (Elasticsearch) rebuilds too.
-        needs_sync = (
-            adds_site
-            or (bool(hosts) and (len(hosts) > 1) != (len(new_hosts) > 1))
-            or not VectorCreator.supports_chunk_edits(settings.VECTOR_STORE)
-        )
+        needs_sync = adds_site or (bool(hosts) and (len(hosts) > 1) != (len(new_hosts) > 1))
         source_id = str(doc["id"])
         try:
             if needs_sync:
@@ -591,7 +577,7 @@ class AddWebsitePages(Resource):
                     user=ra.owner_id,
                     loader="website",
                     sync_frequency=doc.get("sync_frequency") or "never",
-                    retriever=doc.get("retriever") or "classic",
+                    retriever="classic",
                     doc_id=source_id,
                     actor_id=user,
                 )
@@ -640,7 +626,7 @@ class RefreshWebsitePage(Resource):
     def post(self, user: str) -> Response:
         data = _read_body(["source_id", "file_path"])
         with db_readonly() as conn:
-            doc, ra, _config = _load_website(conn, data["source_id"], user, "edit", edits_chunks=True)
+            doc, ra, _config = _load_website(conn, data["source_id"], user, "edit")
         structure = doc.get("directory_structure") if isinstance(doc.get("directory_structure"), dict) else {}
         page = _find_page(web_pages(structure), data["file_path"], data.get("url"), _requested_urls(structure))
         if page is None:

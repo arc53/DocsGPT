@@ -143,7 +143,7 @@ describe('toSourcePickerItems', () => {
         website: { hosts: ['docs.docsgpt.cloud'], pages: 9 },
         syncFrequency: 'weekly',
       }),
-      doc({ id: 'u', date: '2026-10-23 13:36', tokens: '224' }),
+      doc({ id: 'u', date: '2026-10-23 13:36', tokens: 224 }),
     ]);
     expect(website.description).toBe(
       'settings.sources.website.pageCount:{"count":9}'
@@ -161,7 +161,7 @@ describe('toSourcePickerItems', () => {
         doc({ id: 'f', ingestStatus: 'failed', date: '2026-10-23 13:36' }),
         doc({ id: 'p', ingestStatus: 'processing' }),
         doc({ id: 'r', connectionId: 'c-s3' }),
-        doc({ id: 'ok', tokens: '1' }),
+        doc({ id: 'ok', tokens: 1 }),
       ],
       [{ ...s3, status: 'reconnect_needed' } as Connection],
     );

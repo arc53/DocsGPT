@@ -62,14 +62,14 @@ def _seed_docs():
 def make_store(storage):
     """Opens (or with ``docs_init`` builds) a store on ``on``, the ``storage`` fixture by default."""
 
-    def _make(on=None, source_id="src", docs_init=None):
+    def _make(on=None, source_id="src", docs_init=None, **kwargs):
         with patch(
             "docsgpt.vectorstore.base.BaseVectorStore._get_embeddings", return_value=_FakeEmbeddings(),
         ), patch(
             "docsgpt.vectorstore.faiss.StorageCreator.get_storage", return_value=on or storage,
         ), patch("docsgpt.vectorstore.faiss.settings") as mock_settings:
             mock_settings.EMBEDDINGS_NAME = "test_model"
-            return FaissStore(source_id, "key", docs_init=docs_init)
+            return FaissStore(source_id, "key", docs_init=docs_init, **kwargs)
 
     return _make
 
@@ -92,16 +92,18 @@ class TestFaissStore:
         assert "Paris" in str(hits[0])
         assert hits[0].metadata["source"] == "geo.txt"
 
-    def test_search_with_scores_reports_l2(self, populated):
-        scored = populated.search_with_scores("Tell me about Paris", k=3)
-        assert populated.score_kind == "l2_distance"
+    def test_search_with_scores_reports_l2_on_unnormalised_vectors(self, make_store):
+        store = make_store(docs_init=[*_seed_docs(), _SeedDoc("Something else.", {})])
+        scored = store.search_with_scores("Tell me about Paris", k=4)
+        assert store.score_kind == "l2_distance"
         # L2 is lower-is-better, so the ranking must be ascending.
         assert [s for _, s in scored] == sorted(s for _, s in scored)
         assert scored[0][1] == pytest.approx(0.0, abs=1e-4)
 
-    def test_search_drops_score_threshold(self, populated):
-        """FAISS has no threshold knob; the kwarg must be ignored, not raise."""
-        assert populated.search("Paris", k=1, score_threshold=0.9)
+    def test_search_drops_score_threshold_on_unnormalised_vectors(self, make_store):
+        """Without a cosine score the threshold means nothing; the kwarg must be ignored, not raise."""
+        store = make_store(docs_init=[*_seed_docs(), _SeedDoc("Something else.", {})])
+        assert len(store.search("Paris", k=4, score_threshold=0.9)) == 4
 
     def test_search_on_empty_index_returns_empty(self, make_store):
         store = make_store(docs_init=[_SeedDoc("only doc", {})])
@@ -173,6 +175,30 @@ class TestFaissPersistence:
     def test_missing_index_raises(self, make_store):
         with pytest.raises(Exception, match="Error loading FAISS index"):
             make_store(source_id="never-written")
+
+    def test_an_index_file_faiss_cannot_read_is_a_value_error(self, populated, make_store, tmp_path):
+        """Bytes that were read but are no index: unreadable for good, unlike a storage error."""
+        (tmp_path / "indexes" / "src" / "index.faiss").write_bytes(b"not an index")
+        with pytest.raises(Exception, match="Error loading FAISS index") as raised:
+            make_store()
+        assert isinstance(raised.value.__context__, ValueError)
+
+    def test_create_if_missing_starts_an_empty_index_the_first_add_stores(self, make_store):
+        store = make_store(source_id="new-wiki", create_if_missing=True)
+        assert store.get_chunks() == []
+        assert store.delete_chunks_by_source_path("p.md") == 0
+
+        store.add_chunks(["The capital of France is Paris."], [{"source": "p.md"}])
+
+        reloaded = make_store(source_id="new-wiki")
+        assert [c["metadata"]["source"] for c in reloaded.get_chunks()] == ["p.md"]
+
+    def test_create_if_missing_still_refuses_a_sidecar_without_its_index(self, make_store, tmp_path):
+        folder = tmp_path / "indexes" / "half-written"
+        folder.mkdir(parents=True)
+        (folder / "index.json").write_text("{}")
+        with pytest.raises(Exception, match="Error loading FAISS index"):
+            make_store(source_id="half-written", create_if_missing=True)
 
     def test_save_local_writes_to_path(self, populated, tmp_path):
         target = tmp_path / "exported"
@@ -662,6 +688,40 @@ class TestFaissSaveIsNeverMisaligned:
         assert sorted(_ids_by_source(reloaded)) == ["db.txt", "queue.txt"]
         _assert_rows_match_documents(reloaded)
 
+    def test_a_sidecar_storage_could_not_read_for_now_falls_back_to_the_pickle(self, flaky_store, flaky, make_store):
+        real_get = flaky.get_file
+
+        def get_file(path):
+            if path.endswith("index.json"):
+                raise TimeoutError("read timed out")
+            return real_get(path)
+
+        flaky.get_file = get_file
+        reloaded = make_store(flaky)
+
+        assert reloaded._paired_sidecar == "index.pkl"
+        _assert_rows_match_documents(reloaded)
+
+    def test_sidecars_storage_could_not_read_are_no_index_out_of_step(self, flaky_store, flaky, make_store):
+        """A read that timed out may pass next time: it must not read as an index that can never be read."""
+        real_get = flaky.get_file
+
+        def get_file(path):
+            if not path.endswith("index.faiss"):
+                raise TimeoutError("read timed out")
+            return real_get(path)
+
+        flaky.get_file = get_file
+        with pytest.raises(Exception) as raised:
+            make_store(flaky)
+
+        chain, error = [], raised.value
+        while error is not None:
+            chain.append(error)
+            error = error.__cause__ or error.__context__
+        assert any(isinstance(e, TimeoutError) for e in chain)
+        assert not any(isinstance(e, (ValueError, FileNotFoundError)) for e in chain)
+
     def test_an_index_that_matches_no_sidecar_fails_loudly(self, flaky_store, flaky, make_store, tmp_path):
         folder = tmp_path / "indexes" / "src"
         old_pkl = (folder / "index.pkl").read_bytes()
@@ -981,3 +1041,219 @@ class TestStoreUploadedIndex:
             store_uploaded_index(legacy, "indexes/src", b"faiss", b"not a pickle")
 
         assert legacy.written == []
+
+
+def _norm_docs():
+    """Three seed docs plus one whose vector is not unit length ([0.5, 0.5, 0.5])."""
+    return [*_seed_docs(), _SeedDoc("Something else.", {"source": "other.txt"})]
+
+
+@pytest.mark.unit
+class TestFaissScores:
+    """D24: an index of unit vectors reports cosine (1 - d²/2) and honours the threshold; others keep L2."""
+
+    def test_unit_vectors_report_cosine(self, populated):
+        scored = populated.search_with_scores("Paris", k=3)
+        assert populated.score_kind == "cosine_similarity"
+        assert scored[0][1] == pytest.approx(1.0, abs=1e-5)
+        assert [s for _, s in scored[1:]] == pytest.approx([0.0, 0.0], abs=1e-5)
+
+    def test_unit_vectors_honour_the_threshold(self, populated):
+        assert [d.page_content for d in populated.search("Paris", k=3, score_threshold=0.8)] == [
+            "The capital of France is Paris.",
+        ]
+
+    def test_a_query_of_any_length_reports_its_cosine(self, populated):
+        """The query is normalised before the search, so ``1 - d²/2`` is the cosine for it too."""
+        scaled = populated.search_with_scores("x", k=3, query_vector=[2.0, 0.0, 0.0])
+        assert [s for _, s in scaled] == pytest.approx([1.0, 0.0, 0.0], abs=1e-5)
+        tilted = populated.search_with_scores("x", k=1, query_vector=[3.0, 4.0, 0.0])
+        assert tilted[0][1] == pytest.approx(0.8, abs=1e-5)
+
+        kept = populated.search("x", k=3, score_threshold=0.6, query_vector=[2.0, 0.0, 0.0])
+        assert [d.page_content for d in kept] == ["The capital of France is Paris."]
+        kept = populated.search("x", k=3, score_threshold=0.5, query_vector=[3.0, 4.0, 0.0])
+        assert [d.page_content for d in kept] == ["Postgres is a relational database.", "The capital of France is Paris."]
+        assert populated.search("x", k=3, score_threshold=0.9, query_vector=[3.0, 4.0, 0.0]) == []
+
+    def test_a_zero_query_scores_zero(self, populated):
+        scored = populated.search_with_scores("x", k=3, query_vector=[0.0, 0.0, 0.0])
+        assert [s for _, s in scored] == [0.0, 0.0, 0.0]
+        assert populated.search("x", k=3, score_threshold=0.1, query_vector=[0.0, 0.0, 0.0]) == []
+
+    def test_a_query_on_an_unnormalised_index_is_not_normalised(self, make_store):
+        store = make_store(docs_init=_norm_docs())
+        scored = store.search_with_scores("x", k=1, query_vector=[2.0, 0.0, 0.0])
+        assert scored[0][1] == pytest.approx(1.0, abs=1e-5)  # L2² from [1, 0, 0]
+
+    def test_hits_carry_their_chunk_id(self, populated):
+        ids = {c["text"]: c["doc_id"] for c in populated.get_chunks()}
+        for doc, _ in populated.search_with_scores("Paris", k=3):
+            assert doc.doc_id == ids[doc.page_content]
+
+    def test_adding_an_unnormalised_vector_falls_back_to_distance(self, populated, make_store):
+        populated.add_chunk("Something else.", {})
+        assert populated.score_kind == "l2_distance"
+        assert make_store().score_kind == "l2_distance"
+
+    def test_an_edit_to_an_unnormalised_vector_falls_back_to_distance(self, populated):
+        chunk = populated.get_chunks()[0]
+        populated.update_chunk(chunk["doc_id"], "Something else.", chunk["metadata"])
+        assert populated.score_kind == "l2_distance"
+
+    def test_editing_the_one_unnormalised_vector_back_to_unit_reports_cosine(self, make_store):
+        store = make_store(docs_init=_norm_docs())
+        store.save_local()
+        odd = next(c for c in store.get_chunks() if c["text"] == "Something else.")
+
+        store.update_chunk(odd["doc_id"], "More about Paris.", odd["metadata"])
+
+        assert store.score_kind == "cosine_similarity"
+        assert make_store().score_kind == "cosine_similarity"
+
+    def test_deleting_the_one_unnormalised_vector_reports_cosine(self, make_store):
+        store = make_store(docs_init=_norm_docs())
+        store.save_local()
+        odd = next(c for c in store.get_chunks() if c["text"] == "Something else.")
+
+        assert store.delete_chunk(odd["doc_id"]) is True
+
+        assert store.score_kind == "cosine_similarity"
+        assert make_store().score_kind == "cosine_similarity"
+
+    def test_deleting_one_of_two_unnormalised_vectors_keeps_distance(self, make_store):
+        store = make_store(docs_init=[*_norm_docs(), _SeedDoc("Yet another thing.", {})])
+        store.save_local()
+        odd = next(c for c in store.get_chunks() if c["text"] == "Something else.")
+
+        store.delete_chunk(odd["doc_id"])
+
+        assert store.score_kind == "l2_distance"
+        assert make_store().score_kind == "l2_distance"
+
+    def test_a_unit_index_is_not_read_back_on_an_edit_or_delete(self, populated):
+        from docsgpt.vectorstore import faiss
+
+        chunks = populated.get_chunks()
+        with patch.object(faiss, "_index_has_unit_vectors", side_effect=AssertionError("read the index back")):
+            populated.update_chunk(chunks[0]["doc_id"], "Paris again.", chunks[0]["metadata"])
+            populated.delete_chunk(chunks[1]["doc_id"])
+        assert populated.score_kind == "cosine_similarity"
+
+    def test_the_sidecar_records_it_at_build(self, populated, make_store, tmp_path):
+        from docsgpt.vectorstore import faiss
+
+        payload = json.loads((tmp_path / "indexes" / "src" / "index.json").read_text())
+        assert payload["unit_vectors"] is True
+        with patch.object(faiss, "_index_has_unit_vectors", side_effect=AssertionError("checked again")):
+            assert make_store().score_kind == "cosine_similarity"
+
+    def test_an_unnormalised_index_records_false(self, make_store, tmp_path):
+        make_store(docs_init=_norm_docs()).save_local()
+        payload = json.loads((tmp_path / "indexes" / "src" / "index.json").read_text())
+        assert payload["unit_vectors"] is False
+
+    @pytest.mark.parametrize("sidecar", ["json", "pickle"])
+    def test_an_older_index_is_checked_once_on_load(self, populated, make_store, tmp_path, sidecar):
+        from docsgpt.vectorstore import faiss
+
+        folder = tmp_path / "indexes" / "src"
+        if sidecar == "json":
+            payload = json.loads((folder / "index.json").read_text())
+            del payload["unit_vectors"]
+            (folder / "index.json").write_text(json.dumps(payload))
+        else:
+            (folder / "index.json").unlink()
+        faiss._UNIT_VECTORS_BY_INDEX.clear()
+        check = Mock(wraps=faiss._index_has_unit_vectors)
+        with patch.object(faiss, "_index_has_unit_vectors", check):
+            assert make_store().score_kind == "cosine_similarity"
+            assert make_store().score_kind == "cosine_similarity"
+        assert check.call_count == 1
+
+    def test_an_upload_records_it(self, storage, tmp_path, make_store):
+        from docsgpt.vectorstore.faiss import store_uploaded_index
+
+        built = make_store(docs_init=_norm_docs())
+        folder = tmp_path / "built"
+        built._write_index_files(str(folder))
+        store_uploaded_index(
+            storage, "indexes/src", (folder / "index.faiss").read_bytes(), (folder / "index.pkl").read_bytes(),
+        )
+        payload = json.loads((tmp_path / "indexes" / "src" / "index.json").read_text())
+        assert payload["unit_vectors"] is False
+
+    @staticmethod
+    def _flat_index(rows):
+        import faiss as faiss_lib
+        import numpy as np
+
+        array = np.asarray(rows, dtype=np.float32)
+        index = faiss_lib.IndexFlatL2(array.shape[1])
+        index.add(array)
+        return index, array
+
+    @pytest.mark.parametrize("odd_row", [None, 0, 4, 9])
+    @pytest.mark.parametrize("length", [1.0 + 0.9e-3, 1.0 - 0.9e-3, 1.0 + 1.1e-3, 1.0 - 1.1e-3, 2.0, 0.0])
+    @pytest.mark.parametrize("budget", [1, 48, 64, 10_000])
+    def test_the_index_check_reads_slices_sized_by_bytes_with_the_same_answer(
+        self, monkeypatch, odd_row, length, budget,
+    ):
+        """A tiny byte budget gives the answer one whole-index norm gives, for any row across slice boundaries."""
+        import numpy as np
+
+        from docsgpt.vectorstore import faiss
+
+        rng = np.random.default_rng(7)
+        rows = rng.normal(size=(10, 4))
+        rows /= np.linalg.norm(rows, axis=1, keepdims=True)
+        if odd_row is not None:
+            rows[odd_row] *= length
+        index, array = self._flat_index(rows)
+        whole = bool(np.all(np.abs(np.linalg.norm(array, axis=1) - 1.0) <= faiss.UNIT_NORM_TOLERANCE))
+
+        monkeypatch.setattr(faiss, "_UNIT_CHECK_BYTES", budget)
+        reads = []
+        real_reconstruct = index.reconstruct_n
+        monkeypatch.setattr(index, "reconstruct_n", lambda start, n: reads.append(n) or real_reconstruct(start, n))
+
+        assert faiss._index_has_unit_vectors(index) is whole
+        assert whole is (odd_row is None or abs(length - 1.0) < 1e-3)
+        rows_per_slice = max(1, budget // (4 * 4))
+        assert reads and max(reads) == min(rows_per_slice, 10)
+
+    def test_the_vector_check_keeps_its_tolerance(self):
+        from docsgpt.vectorstore import faiss
+
+        assert faiss._vectors_are_unit([[1.0 + 0.9e-3, 0.0]]) is True
+        assert faiss._vectors_are_unit([[1.0 + 1.1e-3, 0.0]]) is False
+        assert faiss._vectors_are_unit([[0.6, 0.8], [0.0, 1.0]]) is True
+        assert faiss._vectors_are_unit([]) is True
+        assert faiss._vectors_are_unit([[0.0, 0.0]]) is False
+
+
+@pytest.mark.unit
+class TestFaissSidecarValues:
+    def test_dates_and_other_values_serialise_instead_of_failing_the_save(self, make_store, tmp_path):
+        import datetime
+        import decimal
+        import uuid
+
+        store = make_store(docs_init=_seed_docs())
+        when = datetime.datetime(2026, 12, 5, 10, 30, tzinfo=datetime.timezone.utc)
+        ident = uuid.UUID(int=7)
+        store.add_chunk("About Paris.", {
+            "at": when, "day": datetime.date(2026, 12, 5), "amount": decimal.Decimal("1.50"),
+            "id": ident, "tags": {"b"}, "nested": {"at": when},
+        })
+        store.save_local()
+
+        payload = json.loads((tmp_path / "indexes" / "src" / "index.json").read_text())
+        [meta] = [d["metadata"] for d in payload["documents"].values() if d["page_content"] == "About Paris."]
+        assert meta == {
+            "at": "2026-12-05T10:30:00+00:00", "day": "2026-12-05", "amount": "1.50",
+            "id": str(ident), "tags": ["b"], "nested": {"at": "2026-12-05T10:30:00+00:00"}, "source_id": "src",
+        }
+        reloaded = make_store()
+        assert reloaded._paired_sidecar == "index.json"
+        assert len(reloaded.get_chunks()) == 4

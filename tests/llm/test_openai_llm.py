@@ -447,6 +447,22 @@ def test_raw_gen_stream_drops_reasoning_already_sent_with_text_and_a_tool_call(o
     assert openai_llm._last_finish_reason == "tool_calls"
 
 
+@pytest.mark.unit
+def test_raw_gen_stream_keeps_the_finish_reason_of_a_text_chunk(openai_llm):
+    # The last frame can hold both the answer's final words and why it ended;
+    # the cache and the fallback read that reason, so the text must not cost it.
+    openai_llm.client.chat.completions.create = lambda **kwargs: iter([
+        _mistral_chunk({"content": "half an "}),
+        _mistral_chunk({"content": "answer"}, finish_reason="length"),
+    ])
+
+    chunks = list(openai_llm._raw_gen_stream(openai_llm, model="mistral", messages=[{"role": "user", "content": "hi"}]))
+
+    assert chunks == ["half an ", "answer"]
+    assert openai_llm._last_finish_reason == "length"
+    assert openai_llm._stream_reached_finish is True
+
+
 def _history_with_thoughts():
     return [
         {"role": "user", "content": "q1"},

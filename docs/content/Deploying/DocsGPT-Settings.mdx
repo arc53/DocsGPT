@@ -2,7 +2,7 @@
 title: App Configuration
 sidebarTitle: ⚙️ App Configuration
 description: "Configure DocsGPT through .env: LLM provider and keys, custom models, upload limits, document parsing, speech-to-text, authentication and production secrets."
-lastUpdated: 2026-11-23
+lastUpdated: 2026-12-08
 ---
 
 # App Configuration
@@ -260,7 +260,7 @@ for the engines and flows.
 | `DOCLING_TABULAR_MAX_BYTES` | `2000000` | Docling engine: CSV/XLSX larger than this (by content) use the lightweight tabular parsers. |
 | `DOCLING_MARKUP_MAX_BYTES` | `8000000` | Docling engine: HTML/VTT larger than this are head-truncated before parsing. |
 | `MARKUP_MAX_BYTES` | `8000000` | anydoc engine: HTML/XHTML larger than this are head-truncated before the `markdownify` parser runs (its tree costs ~50x the input). `0` disables the gate. |
-| `PDF_TRUST_CHECK` | `true` | Trust-check anydoc's PDF output for the two silent-loss classes (Type0 fonts without ToUnicode, CJK-declaring PDFs with CJK-less text). Flagged files re-parse on Docling when installed, else carry `parse_warnings` metadata. |
+| `PDF_TRUST_CHECK` | `true` | Trust-check anydoc's PDF output for the two silent-loss classes (Type0 fonts without ToUnicode, CJK-declaring PDFs with CJK-less text). Flagged files re-parse on Docling when installed, else the findings go to the document's parse record (`warnings`). |
 | `ANYDOC_TABLEIZE` | `false` | Rewrite dot-leader / whitespace-aligned table runs in anydoc's PDF markdown into GFM tables. |
 | `OCR_ENGINE` | `tesseract` | OCR engine when OCR is on: `tesseract` (recommended, both backends; optional system package — build with `INSTALL_TESSERACT=true` or `apt`/`brew` install it), `deepseek` (DeepSeek-OCR on a local or hosted endpoint; always the native backend), or the Docling-only `auto`, `ocrmac`, `rapidocr`. Unavailable engines degrade with a warning. See the [OCR guide](/Sources/ocr). |
 | `OCR_LANGS` | `eng` | Tesseract language packs, `+`-separated (e.g. `eng+chi_sim+deu`). |
@@ -541,8 +541,8 @@ and `AUTO_VECTOR_SCHEMA` set to `false`, migrations gated by CI/CD).
   `MONGO_URI` is **opt-in**. It is only consulted when you select the
   MongoDB Atlas vector-store backend (`VECTOR_STORE=mongodb`) or when
   running the one-shot `scripts/db/backfill.py` migration from a legacy
-  Mongo-based install. Installing the optional Mongo client libraries
-  requires `pip install 'pymongo>=4.6'`. See
+  Mongo-based install. The Mongo client library is the `mongodb` extra
+  (`pip install -r docsgpt/requirements-mongodb.txt`, or `uv sync --extra mongodb`). See
   [PostgreSQL for User Data](/Deploying/Postgres-Migration) for the
   migration path.
 </Callout>
@@ -613,7 +613,7 @@ See [Access Control, Roles & Teams](/Deploying/Access-Control) for the full mode
 DocsGPT keeps LLM answers in Redis (`CACHE_REDIS_URL`) and replays a cached answer when an identical request comes in: same model, same messages, same generation parameters. This holds at any temperature, so an identical request gets the identical answer while the entry lives.
 
 - **What is cached**: the text of calls made without tools. Ordinary chat passes the [default chat tools](/Tools/basics#default-chat-tools), so it mostly bypasses the cache; tool-less agents, models without tool support, and helper calls such as query rephrasing, compression and guardrail checks are cached.
-- **Never cached**: calls that pass tools, calls chained to provider-side state (`previous_response_id`), streams that produced no text, and [Draft with DocsGPT](/Agents/draft-with-docsgpt)'s model calls, even on a model without tool support, so its **Try again** asks the model again.
+- **Never cached**: calls that pass tools, calls chained to provider-side state (`previous_response_id`), streams that produced no text or were cut off at the model's output limit, and [Draft with DocsGPT](/Agents/draft-with-docsgpt)'s model calls, even on a model without tool support, so its **Try again** asks the model again.
 - **How long**: `LLM_CACHE_TTL` seconds (default `1800`, 30 minutes), then Redis drops the entry.
 - **Privacy**: cached entries hold answer text in Redis for that long, so protect Redis like the database.
 
