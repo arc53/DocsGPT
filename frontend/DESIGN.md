@@ -2550,9 +2550,10 @@ shows.
   ignores our `outline-color`. Any new focusable container needs the same.
 - **Close buttons**: every Modal and DialogContent uses its built-in close
   (a phone sheet has none; the scrim closes it), a `ghost-muted`
-  `size="icon-sm"` Button (32px, accent square on hover) at `top-2 right-2`,
-  labelled `t('close')`; a side panel's is the same Button in `PanelHeader`'s
-  title row. Never hand-place another X.
+  `size="icon-sm"` IconButton (a 32 pill with a "Close" tooltip, like the
+  Back beside it) at `top-2 right-2`, labelled `t('close')`; a side panel's
+  is the same IconButton in `PanelHeader`'s title row, labelled
+  `t('sidePanel.close')`. Never hand-place another X.
 - **Disabled**: buttons (Button, Tabs) use
   `disabled:pointer-events-none disabled:opacity-50`, so the pointer passes
   through, and so do targets that act like one: the Dropzone and the Command,

@@ -160,3 +160,22 @@ describe('DialogContent focus return', () => {
     expect(document.activeElement).toBe(opener());
   });
 });
+
+describe('DialogContent close button', () => {
+  it('is a 32 pill IconButton with a tooltip, never a native title', async () => {
+    await render(
+      <Dialog open>
+        <DialogContent aria-describedby={undefined}>
+          <DialogTitle>Search</DialogTitle>
+        </DialogContent>
+      </Dialog>,
+    );
+    const close = document.querySelector<HTMLButtonElement>(
+      '[data-slot="dialog-content"] > button[aria-label]',
+    )!;
+    expect(close.dataset.slot).toBe('tooltip-trigger');
+    expect(close.dataset.shape).toBe('pill');
+    expect(close.dataset.size).toBe('icon-sm');
+    expect(close.hasAttribute('title')).toBe(false);
+  });
+});

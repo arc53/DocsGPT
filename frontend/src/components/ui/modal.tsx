@@ -220,14 +220,14 @@ const Modal = React.forwardRef<HTMLDivElement, ModalProps>(function Modal(
           ) : null}
           {shouldShowCloseButton && !isMobileSheet && (
             <DialogClose asChild>
-              <Button
+              <IconButton
                 variant="ghost-muted"
                 size="icon-sm"
-                aria-label={t('close')}
+                side="bottom"
+                label={t('close')}
+                icon={XIcon}
                 className="absolute top-2 right-2"
-              >
-                <XIcon />
-              </Button>
+              />
             </DialogClose>
           )}
         </DialogPrimitive.Content>

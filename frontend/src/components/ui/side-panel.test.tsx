@@ -104,6 +104,17 @@ describe('SidePanel variant="modal"', () => {
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
+  it('draws the X as a 32 pill IconButton with a tooltip, like Back', async () => {
+    await render(panel({}, { onBack: () => undefined }));
+    const close = button('sidePanel.close')!;
+    const back = button('sidePanel.back')!;
+    expect(close.dataset.slot).toBe('tooltip-trigger');
+    expect(close.dataset.shape).toBe('pill');
+    expect(close.dataset.size).toBe('icon-sm');
+    expect(close.dataset.size).toBe(back.dataset.size);
+    expect(close.dataset.variant).toBe(back.dataset.variant);
+  });
+
   it('never offers Expand, and its types refuse expandable', async () => {
     await render(
       // @ts-expect-error expandable is docked-only

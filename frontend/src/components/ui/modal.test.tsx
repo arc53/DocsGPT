@@ -56,6 +56,32 @@ describe('Modal close button', () => {
     )!;
     expect(close.getAttribute('aria-label')).toBe('t:close');
   });
+
+  it('is a 32 pill IconButton with a tooltip, like the Back beside it', async () => {
+    await render(
+      <Modal
+        open
+        onOpenChange={() => undefined}
+        title="Upload"
+        onBack={() => undefined}
+      >
+        Body
+      </Modal>,
+    );
+    const close = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="t:close"]',
+    )!;
+    const back = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="t:sidePanel.back"]',
+    )!;
+    // DialogClose names the slot; the tooltip trigger's state shows it.
+    expect(close.dataset.slot).toBe('dialog-close');
+    expect(close.dataset.state).toBe('closed');
+    expect(close.dataset.shape).toBe('pill');
+    expect(close.dataset.size).toBe(back.dataset.size);
+    expect(close.dataset.shape).toBe(back.dataset.shape);
+    expect(close.hasAttribute('title')).toBe(false);
+  });
 });
 
 describe('Modal header', () => {

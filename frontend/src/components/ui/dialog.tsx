@@ -2,7 +2,7 @@ import { XIcon } from 'lucide-react';
 import * as React from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { Button } from '@/components/ui/button';
+import { IconButton } from '@/components/ui/icon-button';
 import { useFocusReturn } from '@/components/ui/use-focus-return';
 import { cn, overlayScrim } from '@/lib/utils';
 import { Dialog as DialogPrimitive } from 'radix-ui';
@@ -74,14 +74,14 @@ function DialogContent({
         {children}
         {showCloseButton && (
           <DialogPrimitive.Close asChild>
-            <Button
+            <IconButton
               variant="ghost-muted"
               size="icon-sm"
-              aria-label={t('close')}
+              side="bottom"
+              label={t('close')}
+              icon={XIcon}
               className="absolute top-2 right-2"
-            >
-              <XIcon />
-            </Button>
+            />
           </DialogPrimitive.Close>
         )}
       </DialogPrimitive.Content>

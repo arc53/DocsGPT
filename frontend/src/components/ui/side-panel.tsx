@@ -3,7 +3,6 @@ import { ArrowLeft, Maximize2, Minimize2, XIcon } from 'lucide-react';
 import { Dialog as SheetPrimitive } from 'radix-ui';
 import { useTranslation } from 'react-i18next';
 
-import { Button } from '@/components/ui/button';
 import { IconButton } from '@/components/ui/icon-button';
 import { Separator } from '@/components/ui/separator';
 import { Sheet, SheetContent } from '@/components/ui/sheet';
@@ -455,14 +454,14 @@ function PanelHeader({
                 onClick={expand.next}
               />
             ) : null}
-            <Button
+            <IconButton
               variant="ghost-muted"
               size="icon-sm"
-              aria-label={t('sidePanel.close')}
+              side="bottom"
+              label={t('sidePanel.close')}
+              icon={XIcon}
               onClick={close}
-            >
-              <XIcon />
-            </Button>
+            />
           </div>
         </div>
         {children}
