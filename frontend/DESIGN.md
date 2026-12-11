@@ -388,7 +388,9 @@ language and fonts count; `fitActionBar(available, measure)` decides, in a
 layout effect, so nothing flickers. Where nothing has a width (a test DOM, a
 hidden row) every part is drawn in full. The gaps are the builder's: 8px
 between buttons, 24px between the start and the views, 16px between the
-halves.
+halves. Only a row still too wide with its title at 12ch (`overflows`)
+clips its start under the actions, so the crumbs' focus rings stay whole
+otherwise.
 
 **Split button** (`ui/split-button.tsx`): a Main with a chevron half that
 opens a menu of its variants, one filled pill split by a 1px gap that

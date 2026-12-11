@@ -38,6 +38,7 @@ describe('fitActionBar: the steps, in order', () => {
       views: 'tabs',
       items: ['label', 'label'],
       title: 'full',
+      overflows: false,
     });
   });
 
@@ -120,6 +121,26 @@ describe('fitActionBar: the steps, in order', () => {
     // The Main and the ⋯ never go, however narrow the row.
     expect(fitActionBar(10, base()).items).toEqual(['menu', 'menu']);
   });
+
+  it('says the row overflows only when the truncated title still does not fit', () => {
+    // After step 5, the title at its floor: 480 - (200 - 100) = 380.
+    expect(fitActionBar(479, base()).overflows).toBe(false);
+    expect(fitActionBar(380, base()).overflows).toBe(false);
+    const over = fitActionBar(379, base());
+    expect(over.step).toBe(5);
+    expect(over.overflows).toBe(true);
+    // Every earlier step leaves a row that fits.
+    expect(fitActionBar(571, base()).overflows).toBe(false);
+  });
+
+  it('a row with no title overflows once step 4 leaves it too wide', () => {
+    const measure = { ...base(), start: undefined };
+    // After step 4: 100 + 16 + 140 = 256.
+    expect(fitActionBar(256, measure).overflows).toBe(false);
+    const over = fitActionBar(255, measure);
+    expect(over.step).toBe(4);
+    expect(over.overflows).toBe(true);
+  });
 });
 
 // The workflow builder toolbar, mock row 9 (Proposed). Natural widths, in
@@ -200,6 +221,7 @@ describe('fitActionBar: the builder toolbar strips of mock row 9', () => {
       views: 'tabs',
       items: ['label', 'label'],
       title: 'full',
+      overflows: false,
     });
   });
 
@@ -498,6 +520,28 @@ describe('ActionBar', () => {
     const trigger = button('More actions')!;
     expect(trigger).toBeDefined();
     expect(trigger.querySelector('.lucide-chevrons-right')).not.toBeNull();
+  });
+
+  // No CSS here, so no gaps. After step 4: 363 + 139 + 105 + 36 = 643;
+  // the title at its 312px floor: 592.
+  it('clips the lead only when the row overflows at the last step', async () => {
+    const lead = () =>
+      live().querySelector<HTMLElement>('[data-slot="action-bar-lead"]')!;
+    widths = builderWidths();
+    available = row(1440);
+    await render(bar());
+    expect(lead().className).not.toContain('overflow-hidden');
+    available = 592;
+    await act(async () => resize?.());
+    expect(live().getAttribute('data-step')).toBe('5');
+    expect(lead().className).not.toContain('overflow-hidden');
+    available = 591;
+    await act(async () => resize?.());
+    expect(live().getAttribute('data-step')).toBe('5');
+    expect(lead().className).toContain('overflow-hidden');
+    available = row(1440);
+    await act(async () => resize?.());
+    expect(lead().className).not.toContain('overflow-hidden');
   });
 
   it('floors the title at its 12ch width', async () => {

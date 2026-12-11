@@ -93,6 +93,8 @@ type ActionBarForms = {
   /** One per item that is not the Main, in row order. */
   items: ItemForm[];
   title: 'full' | 'truncated';
+  /** Too wide even after the last step: the lead clips under the actions. */
+  overflows: boolean;
 };
 
 type ItemMeasure = {
@@ -129,7 +131,10 @@ const sum = (widths: number[], gap: number) =>
 
 function rowWidth(measure: ActionBarMeasure, forms: ActionBarForms): number {
   const left: number[] = [];
-  if (measure.start) left.push(measure.start.full);
+  if (measure.start)
+    left.push(
+      forms.title === 'truncated' ? measure.start.min : measure.start.full,
+    );
   if (measure.views)
     left.push(
       forms.views === 'picker' ? measure.views.picker : measure.views.tabs,
@@ -160,7 +165,7 @@ function rowWidth(measure: ActionBarMeasure, forms: ActionBarForms): number {
  * items drop their labels, lowest priority first (equal ones in row order);
  * icon-only items move into the ⋯, the same order, `firstIntoMenu` ones
  * straight from their label; the title truncates. The Main and the ⋯ never
- * change.
+ * change. A row still too wide after that `overflows`.
  *
  * @param available The row's own width.
  * @param measure The natural width of every part, in each of its forms.
@@ -176,6 +181,7 @@ function fitActionBar(
     views: measure.views ? 'tabs' : null,
     items: measure.items.map(() => 'label'),
     title: 'full',
+    overflows: false,
   };
   const fits = () => rowWidth(measure, forms) <= available;
   if (fits()) return forms;
@@ -208,6 +214,7 @@ function fitActionBar(
     forms.title = 'truncated';
     forms.step = 5;
   }
+  forms.overflows = !fits();
   return forms;
 }
 
@@ -408,6 +415,7 @@ function ActionBar({
     views: hasViews ? 'tabs' : null,
     items: others.map(() => 'label'),
     title: 'full',
+    overflows: false,
   };
   const formOf = (index: number): ItemForm => forms.items[index] ?? 'label';
   const dotted = forms.status === 'dot' && Boolean(main);
@@ -522,7 +530,12 @@ function ActionBar({
       {start || hasViews ? (
         <div
           data-slot="action-bar-lead"
-          className="flex min-w-0 items-center gap-6"
+          // Clipped only past the last step, so the crumbs' focus rings
+          // stay whole while the row fits.
+          className={cn(
+            'flex min-w-0 items-center gap-6',
+            forms.overflows && 'overflow-hidden',
+          )}
         >
           {start ? (
             <div
