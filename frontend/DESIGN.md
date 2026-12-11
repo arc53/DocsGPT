@@ -119,8 +119,10 @@ One tint scale, by purpose:
 - Brand soft fill: `bg-secondary text-secondary-foreground` (Badge `default`,
   Avatar `primary`, the OptionCard icon square), never `bg-primary/10`
   (enforced).
-- Status soft fill: `bg-<role>/10` in both themes (Badge, Alert, ToastHeader,
-  a danger-zone panel); no `dark:` twin.
+- Status soft fill: `bg-<role>/10` in both themes (Badge, Alert, ToastHeader);
+  no `dark:` twin. `Card tone="destructive"` (a danger zone, a red stat tile)
+  is lighter, `bg-destructive/5`, so red text on it (a `destructive-outline`
+  label) reaches AA: 4.51:1 in light, 4.23 at `/10`.
 - Status border: `border-<role>/50`. A calendar event's state stripe is the
   one full-strength border (see PATTERNS.md › Activity).
 - Tinted hover on a row that is already accent: `/15` light, `/20` dark
@@ -619,7 +621,7 @@ rounded-3xl`) are `variant="sidebar-item"`: left-aligned, full-radius, normal
 | Prop          | Values                                                                                                                                                                                                                                                 |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `variant`     | `outline` (border + card surface, the default), `filled` (muted fill, no border), `subtle` (border on the page background); which one is decided by role, below                                                                                        |
-| `tone`        | `default`, `destructive` (the status soft fill and border, `border-destructive/50 bg-destructive/10`, over any variant)                                                                                                                                |
+| `tone`        | `default`, `destructive` (the status border on a lighter red tint, `border-destructive/50 bg-destructive/5`, so red text on it reaches AA; over any variant)                                                                                           |
 | `padding`     | `none`, `sm` (p-3, row boxes; code wells are `CodeBlock` / `CopyField`, which draw it), `default` (p-4), `lg` (p-6, tiles, panels, stat tiles, a danger zone)                                                                                          |
 | `interactive` | `true`: whole card is the target: hover and focus ring; pair with `asChild` around a `<button>` or `<Link>`. `within`: a stretched child `<button>` is the target and the card draws its hover and focus ring (see A clickable card that holds a link) |
 

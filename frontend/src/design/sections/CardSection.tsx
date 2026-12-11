@@ -287,8 +287,9 @@ export default function CardSection() {
           <Card tone="destructive" padding="lg">
             <CardTitle>Danger zone</CardTitle>
             <CardDescription>
-              tone=&quot;destructive&quot;: the status soft fill and border, for
-              danger zones and a red stat tile.
+              tone=&quot;destructive&quot;: the status border on a lighter red
+              tint (/5, so red text on it reaches AA), for danger zones and a
+              red stat tile.
             </CardDescription>
           </Card>
           <Card padding="none" className="overflow-hidden">
