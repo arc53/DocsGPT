@@ -398,7 +398,8 @@ it. `<ActionBar place start views status items menu menuLabel />`:
   the current value and `ChevronDown`; the option's `icon` shows in the
   picker and its menu only, under each `group` heading.
 - `status` is the state's words ("Unsaved changes"). Step 1 makes it a dot
-  on the Main, and the words go to the Main's tooltip and description; with
+  on the Main, and the words go to the Main's tooltip and description; a
+  disabled or loading Main carries that tooltip on a focusable wrapper. With
   no Main it keeps its words.
 - `items` are `{ look: 'main', label }` (at most one: a second throws in
   development and tests), `{ look: 'secondary' | 'quiet', label, icon,

@@ -34,7 +34,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import { cn } from '@/lib/utils';
+import { cn, focusRing } from '@/lib/utils';
 
 type MainItem = {
   look: 'main';
@@ -589,35 +589,54 @@ function ActionBar({
     );
   };
 
-  const renderMain = (item: MainItem, dot: boolean) => (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <Button
-          type="button"
-          place={place}
-          onClick={item.onClick}
-          loading={item.loading}
-          disabled={item.disabled}
-          aria-describedby={dot ? statusId : undefined}
-        >
-          {dot ? (
+  const renderMain = (item: MainItem, dot: boolean) => {
+    const button = (
+      <Button
+        type="button"
+        place={place}
+        onClick={item.onClick}
+        loading={item.loading}
+        disabled={item.disabled}
+        aria-describedby={dot ? statusId : undefined}
+      >
+        {dot ? (
+          <span
+            aria-hidden="true"
+            data-slot="action-bar-dot"
+            className="bg-primary-foreground size-2 rounded-full"
+          />
+        ) : null}
+        {item.label}
+      </Button>
+    );
+    return (
+      <Tooltip>
+        <TooltipTrigger asChild>
+          {dot && (item.disabled || item.loading) ? (
+            // A disabled button gets no pointer events, so the tooltip
+            // hangs on a focusable wrapper.
             <span
-              aria-hidden="true"
-              data-slot="action-bar-dot"
-              className="bg-primary-foreground size-2 rounded-full"
-            />
-          ) : null}
-          {item.label}
-        </Button>
-      </TooltipTrigger>
-      {/* The status moved onto the Main: its words go to the tooltip. */}
-      {dot ? (
-        <TooltipContent side={place === 'chrome' ? 'bottom' : undefined}>
-          {status}
-        </TooltipContent>
-      ) : null}
-    </Tooltip>
-  );
+              tabIndex={0}
+              className={cn(
+                'flex flex-col rounded-full outline-none',
+                focusRing,
+              )}
+            >
+              {button}
+            </span>
+          ) : (
+            button
+          )}
+        </TooltipTrigger>
+        {/* The status moved onto the Main: its words go to the tooltip. */}
+        {dot ? (
+          <TooltipContent side={place === 'chrome' ? 'bottom' : undefined}>
+            {status}
+          </TooltipContent>
+        ) : null}
+      </Tooltip>
+    );
+  };
 
   const statusText = (
     <span

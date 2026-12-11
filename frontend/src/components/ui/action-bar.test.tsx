@@ -763,6 +763,42 @@ describe('ActionBar', () => {
     expect(picker.querySelector('svg')).not.toBeNull();
   });
 
+  it.each(['disabled', 'loading'] as const)(
+    'a %s Main shows the status words from a focusable wrapper',
+    async (state) => {
+      widths = builderWidths();
+      available = row(1100);
+      await render(
+        bar({
+          items: [
+            ...items().filter((item) => item.look !== 'main'),
+            { look: 'main', label: 'Publish', [state]: true },
+          ],
+        }),
+      );
+      expect(live().getAttribute('data-step')).toBe('2');
+      const publish = live().querySelector<HTMLButtonElement>(
+        '[data-slot="action-bar-items"] [data-variant="default"]',
+      )!;
+      expect(publish.disabled).toBe(true);
+      expect(
+        document.getElementById(publish.getAttribute('aria-describedby')!)
+          ?.textContent,
+      ).toBe('Unsaved changes');
+      // A disabled button gets no pointer events and no focus: the tooltip
+      // hangs on a focusable wrapper.
+      const trigger = publish.closest<HTMLElement>(
+        '[data-slot="tooltip-trigger"]',
+      )!;
+      expect(trigger).not.toBe(publish);
+      expect(trigger.tabIndex).toBe(0);
+      await act(async () => trigger.focus());
+      expect(
+        document.querySelector('[data-slot="tooltip-content"]')?.textContent,
+      ).toContain('Unsaved changes');
+    },
+  );
+
   it('re-reads its width when the row resizes', async () => {
     widths = builderWidths();
     available = row(1440);
