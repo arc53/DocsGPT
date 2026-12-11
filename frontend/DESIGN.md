@@ -2142,7 +2142,8 @@ up; a call site names its kind and never draws the button:
   retrieval's "Run the test to save these settings").
 
 On a phone the stack reads Main on top, the extra second and Cancel last,
-so the dismiss closes the stack. Below 640px (`useSmallScreen`, not
+so the dismiss closes the stack; a lone Main (no `submitLabel`, Done) stays
+on top of its extra. Below 640px (`useSmallScreen`, not
 `useMediaQuery().isMobile`, which is below 1024px) `ModalActions` renders
 its DOM in that order and Modal's footer is a plain `flex-col`, so Tab and a
 screen reader follow the stack; from `sm` up the DOM is the extra, Cancel,

@@ -593,6 +593,45 @@ describe('ModalActions', () => {
       expect(looks()).toEqual(wide);
     });
 
+    // A lone Main (no submitLabel) with a link: Done and "Open in Knowledge".
+    const renderLoneMain = () =>
+      render(
+        <MemoryRouter>
+          <Modal
+            open
+            onOpenChange={() => undefined}
+            title="GitHub is connected"
+            footer={
+              <ModalActions
+                cancelLabel="Done"
+                onCancel={() => undefined}
+                extra={{ kind: 'link', label: 'Open in Knowledge', to: '/kb' }}
+              />
+            }
+          >
+            Body
+          </Modal>
+        </MemoryRouter>,
+      );
+
+    // The footer's Tab stops, in DOM order.
+    const tabStops = () =>
+      Array.from(footer().querySelectorAll('a, button')).map(
+        (el) => el.textContent,
+      );
+
+    it('keeps a lone Main above its extra below 640px', async () => {
+      setSmallScreen(true);
+      await renderLoneMain();
+      expect(tabStops()).toEqual(['Done', 'Open in Knowledge']);
+    });
+
+    it('keeps the extra before a lone Main from 640px up', async () => {
+      setSmallScreen(false);
+      await renderLoneMain();
+      expect(tabStops()).toEqual(['Open in Knowledge', 'Done']);
+    });
+
     it('keeps a footer that is not ModalActions reversed', async () => {
       setSmallScreen(true);
       await render(

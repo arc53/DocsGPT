@@ -403,7 +403,9 @@ function ModalActions({
   // The footer is a plain column below sm (Modal sees ModalActions), so the
   // DOM order is the stack's: Tab and a screen reader read it top down.
   // Keyed, so a resize across sm moves the buttons instead of remounting.
-  return <>{stacked ? [submit, start, cancel] : [start, cancel, submit]}</>;
+  // Without a submit the lone button is the Main, so it stays on top.
+  const stack = submit ? [submit, start, cancel] : [cancel, start];
+  return <>{stacked ? stack : [start, cancel, submit]}</>;
 }
 
 export { Modal, ModalActions };
