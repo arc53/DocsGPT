@@ -31,6 +31,7 @@ import {
   isTouchPrimary,
   isWebSource,
   processMarkdownString,
+  sourceHref,
   sourceLabel,
 } from '../utils/helper';
 import DOMPurify from 'dompurify';
@@ -518,7 +519,7 @@ const Footer = styled.div`
   border-top: 1px solid ${(props) => props.theme.border};
 `;
 
-type Item = { kind: 'ask' } | { kind: 'result'; result: Result };
+type Item = { kind: 'ask' } | { kind: 'result'; result: Result; href: string };
 
 type DropdownBox = {
   top: number;
@@ -737,13 +738,15 @@ const SearchBarInner = ({
       })),
     [results, query],
   );
-  // Rows the keyboard can land on, in order: Ask, then every web page.
+  // Rows the keyboard can land on, in order: Ask, then every result that
+  // links (a web page, or a file the server sent a link for).
   const items: Item[] = React.useMemo(
     () => [
       { kind: 'ask' },
-      ...results
-        .filter((result) => isWebSource(result.source))
-        .map((result) => ({ kind: 'result' as const, result })),
+      ...results.flatMap((result) => {
+        const href = sourceHref(result);
+        return href ? [{ kind: 'result' as const, result, href }] : [];
+      }),
     ],
     [results],
   );
@@ -765,7 +768,7 @@ const SearchBarInner = ({
   const activate = (item: Item | undefined) => {
     if (!item) return;
     if (item.kind === 'ask') openWidget();
-    else window.open(item.result.source, '_blank', 'noopener,noreferrer');
+    else window.open(item.href, '_blank', 'noopener,noreferrer');
   };
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
@@ -795,7 +798,7 @@ const SearchBarInner = ({
   };
 
   const optionId = (index: number) => `${listId}-option-${index}`;
-  const webIndex = (result: Result) =>
+  const linkIndex = (result: Result) =>
     items.findIndex((item) => item.kind === 'result' && item.result === result);
 
   const shortcut = browserOS === 'mac' ? '⌘K' : `${t('ctrlKey')} K`;
@@ -862,7 +865,8 @@ const SearchBarInner = ({
       )}
       {!loading &&
         snippets.map(({ result, lines }, key) => {
-          if (!isWebSource(result.source))
+          const href = sourceHref(result);
+          if (!href)
             return (
               <Row key={key}>
                 <FileText size={16} />
@@ -874,11 +878,11 @@ const SearchBarInner = ({
                 </RowText>
               </Row>
             );
-          const index = webIndex(result);
+          const index = linkIndex(result);
           return (
             <RowLink
               key={key}
-              href={result.source}
+              href={href}
               target="_blank"
               rel="noopener noreferrer"
               tabIndex={-1}
@@ -891,7 +895,11 @@ const SearchBarInner = ({
                 $active={activeIndex === index}
                 onMouseMove={() => setActiveIndex(index)}
               >
-                <Globe size={16} />
+                {isWebSource(result.source) ? (
+                  <Globe size={16} />
+                ) : (
+                  <FileText size={16} />
+                )}
                 <RowText>
                   <RowTitle>
                     {sourceLabel(result.title, result.source)}
