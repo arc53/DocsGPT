@@ -405,6 +405,7 @@ _API_ACTION_SAFE_KEYS = (
     "method",
     "active",
     "require_approval",
+    "max_result_tokens",
     "body_content_type",
     "body_encoding_rules",
 )

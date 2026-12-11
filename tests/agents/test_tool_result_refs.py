@@ -63,6 +63,22 @@ class TestStorage:
         assert "query_tool_result" in offloaded.text
         assert len(offloaded.text) < len(json.dumps(ITEMS))
 
+    def test_an_explicit_budget_sets_the_limit_in_the_message(self, storage, small_cap):
+        """A per-action budget is what the model is told, not the global one."""
+        from docsgpt.utils import num_tokens_from_string
+
+        text = str(ITEMS)
+        offloaded = refs.offload_result(
+            ITEMS,
+            executor=_executor(),
+            tool="list_items",
+            tokens=num_tokens_from_string(text),
+            text=text,
+            max_tokens=500,
+        )
+
+        assert "the limit is 500" in offloaded.text
+
     def test_round_trip_keeps_the_whole_result(self, storage, small_cap):
         executor = _executor()
         offloaded = _store(ITEMS, executor)

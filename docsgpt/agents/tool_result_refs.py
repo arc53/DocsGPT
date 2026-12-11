@@ -407,9 +407,23 @@ def offload_result(
     tool: str,
     tokens: int,
     text: str,
+    max_tokens: Optional[int] = None,
     structured: Optional[Callable[[], Any]] = None,
 ) -> Optional[Offloaded]:
-    """Store an over-limit result and return the ref text the model gets instead, or None to cut it."""
+    """Store an over-limit result and return the ref text the model gets instead, or None to cut it.
+
+    Args:
+        value: The result the tool returned.
+        executor: The turn's executor, which scopes storage and supplies secrets.
+        tool: The action (or tool) name the result came from.
+        tokens: The result's token count.
+        text: Its text form, used to size the preview.
+        max_tokens: The limit this result exceeded; the global one when omitted.
+        structured: The result's structured content, when the tool supplied it.
+
+    Returns:
+        The ref text, or None when refs are off or the result could not be stored.
+    """
     if not enabled() or result_scope(executor) is None:
         return None
     value = stored_value(value, structured)
@@ -428,14 +442,14 @@ def offload_result(
     stored = store_result(value, executor=executor, tool=tool)
     if stored is None:
         return None
-    max_tokens = int(settings.TOOL_RESULT_MAX_TOKENS)
+    limit = int(max_tokens if max_tokens is not None else settings.TOOL_RESULT_MAX_TOKENS)
     chars_per_token = len(text) / tokens if tokens > 0 else 4
-    preview_tokens = min(int(settings.TOOL_RESULT_PREVIEW_TOKENS), max(max_tokens // 2, 1))
+    preview_tokens = min(int(settings.TOOL_RESULT_PREVIEW_TOKENS), max(limit // 2, 1))
     head = (
         f"The result of {tool or 'this tool'} is too large for the context ({tokens:,} tokens; the limit is "
-        f"{max_tokens:,}), so it was stored whole as ref {stored.ref}."
+        f"{limit:,}), so it was stored whole as ref {stored.ref}."
     )
-    message = _fitted_ref_text(stored, head, int(preview_tokens * chars_per_token), max_tokens)
+    message = _fitted_ref_text(stored, head, int(preview_tokens * chars_per_token), limit)
     return Offloaded(ref=stored.ref, text=message)
 
 

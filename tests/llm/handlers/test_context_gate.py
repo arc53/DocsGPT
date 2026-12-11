@@ -239,6 +239,28 @@ def _split(bounded):
     return json.loads(body), note
 
 
+def _api_tool_with_budget(budget=None, *, tool_name="api_tool", action_name="list_items"):
+    """One API tool whose action may carry a per-action token budget."""
+    action = {"name": action_name, "active": True}
+    if budget is not None:
+        action["max_result_tokens"] = budget
+    tool_id = f"id-{tool_name}"
+    return {
+        tool_id: {
+            "id": tool_id,
+            "name": tool_name,
+            "config": {"actions": {action_name: action}},
+        }
+    }
+
+
+def _executor_named(llm_name="list_items", *, tool_id="id-api_tool", action_name="list_items"):
+    """An executor that resolves an LLM tool name to its tool row and action, as the real one does."""
+    executor = type("Executor", (), {})()
+    executor._name_to_tool = {llm_name: (tool_id, action_name)}
+    return executor
+
+
 def _note(tokens, cap, *kept):
     return (
         f"[... tool result truncated: {tokens:,} tokens exceeded the {cap:,}-token per-result limit; "
@@ -430,6 +452,142 @@ class TestJsonAwareBound:
         assert trimmed["status_code"] == 200
         assert kept == result["data"]["items"][: len(kept)]
         assert num_tokens_from_string(bounded) <= 500
+
+
+@pytest.mark.unit
+class TestPerActionTokenBudget:
+    """An API action's ``max_result_tokens`` replaces the global per-result cap for that call."""
+
+    def test_an_action_budget_overrides_a_larger_global_cap(self, monkeypatch):
+        from docsgpt.llm.handlers.base import bound_tool_result_for_llm
+
+        _set_cap(monkeypatch, 20_000)
+        result = _api_result(400)
+
+        bounded = bound_tool_result_for_llm(
+            None,
+            _api_tool_with_budget(300),
+            "call_1",
+            result,
+            tool="list_items",
+            executor=_executor_named(),
+        )
+
+        assert num_tokens_from_string(bounded) <= 300
+        trimmed, note = _split(bounded)
+        assert "300-token" in note
+        *kept, _ = trimmed["data"]["items"]
+        assert kept == result["data"]["items"][: len(kept)]
+        assert len(kept) < 400
+
+    def test_an_action_budget_above_the_global_cap_is_honored(self, monkeypatch):
+        """The action's value replaces the global cap, it is not clamped to it."""
+        from docsgpt.llm.handlers.base import bound_tool_result_for_llm
+
+        _set_cap(monkeypatch, 300)
+        result = _api_result(400)
+
+        bounded = bound_tool_result_for_llm(
+            None,
+            _api_tool_with_budget(20_000),
+            "call_1",
+            result,
+            tool="list_items",
+            executor=_executor_named(),
+        )
+
+        assert bounded is result
+
+    def test_no_action_budget_keeps_the_global_cap(self, monkeypatch):
+        from docsgpt.llm.handlers.base import bound_tool_result_for_llm
+
+        _set_cap(monkeypatch, 300)
+        result = _api_result(400)
+
+        bounded = bound_tool_result_for_llm(
+            None,
+            _api_tool_with_budget(),
+            "call_1",
+            result,
+            tool="list_items",
+            executor=_executor_named(),
+        )
+
+        assert num_tokens_from_string(bounded) <= 300
+        _, note = _split(bounded)
+        assert "300-token" in note
+
+    @pytest.mark.parametrize("budget", [0, -100, "many", True, None, float("inf")])
+    def test_an_unusable_budget_falls_back_to_the_global_cap(self, budget, monkeypatch):
+        from docsgpt.llm.handlers.base import bound_tool_result_for_llm
+
+        _set_cap(monkeypatch, 300)
+        result = _api_result(400)
+
+        bounded = bound_tool_result_for_llm(
+            None,
+            _api_tool_with_budget(budget),
+            "call_1",
+            result,
+            tool="list_items",
+            executor=_executor_named(),
+        )
+
+        assert num_tokens_from_string(bounded) <= 300
+        _, note = _split(bounded)
+        assert "300-token" in note
+
+    def test_a_tool_other_than_api_tool_ignores_the_budget_key(self, monkeypatch):
+        from docsgpt.llm.handlers.base import bound_tool_result_for_llm
+
+        _set_cap(monkeypatch, 300)
+        result = _api_result(400)
+
+        bounded = bound_tool_result_for_llm(
+            None,
+            _api_tool_with_budget(20_000, tool_name="mcp_tool"),
+            "call_1",
+            result,
+            tool="list_items",
+            executor=_executor_named(tool_id="id-mcp_tool"),
+        )
+
+        assert num_tokens_from_string(bounded) <= 300
+
+    def test_an_unknown_llm_name_keeps_the_global_cap(self, monkeypatch):
+        from docsgpt.llm.handlers.base import bound_tool_result_for_llm
+
+        _set_cap(monkeypatch, 300)
+        result = _api_result(400)
+
+        bounded = bound_tool_result_for_llm(
+            None,
+            _api_tool_with_budget(20_000),
+            "call_1",
+            result,
+            tool="not_this_turn",
+            executor=_executor_named(),
+        )
+
+        assert num_tokens_from_string(bounded) <= 300
+
+    def test_an_unmapped_call_keeps_the_global_cap(self, monkeypatch):
+        """A call the executor cannot resolve (no name map, or a client tool) uses the global cap."""
+        from docsgpt.llm.handlers.base import bound_tool_result_for_llm
+
+        _set_cap(monkeypatch, 300)
+        result = _api_result(400)
+
+        bounded = bound_tool_result_for_llm(
+            None,
+            _api_tool_with_budget(20_000),
+            "call_1",
+            result,
+            tool="list_items",
+            executor=type("Executor", (), {})(),
+        )
+
+        assert num_tokens_from_string(bounded) <= 300
 
 
 def _escaped_records(count, note):
