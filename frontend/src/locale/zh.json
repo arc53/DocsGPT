@@ -1551,6 +1551,7 @@
       "unsupportedType": "仅支持柱状图和折线图。"
     },
     "label": "图表",
+    "other": "其他",
     "series": "系列 {{number}}"
   },
   "chat": "聊天",

@@ -1581,6 +1581,7 @@
       "unsupportedType": "Only bar and line charts are supported."
     },
     "label": "Chart",
+    "other": "Other",
     "series": "Series {{number}}"
   },
   "chat": "Chat",

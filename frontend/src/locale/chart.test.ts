@@ -21,6 +21,7 @@ const CHART_KEYS = [
   'chart.errors.tooLarge',
   'chart.errors.unsupportedType',
   'chart.label',
+  'chart.other',
   'chart.series',
 ];
 
@@ -28,8 +29,7 @@ function valueAt(tree: Tree, path: string): string | undefined {
   const value = path
     .split('.')
     .reduce<string | Tree | undefined>(
-      (node, key) =>
-        typeof node === 'string' || node === undefined ? node : node[key],
+      (node, key) => (typeof node === 'string' ? undefined : node?.[key]),
       tree,
     );
   return typeof value === 'string' ? value : undefined;
@@ -43,6 +43,12 @@ describe('chart locale strings', () => {
       expect(missing).toEqual([]);
     },
   );
+
+  it('rejects a string before the end of a translation path', () => {
+    const badLocale = { chart: { errors: 'Invalid chart' } };
+    expect(valueAt(badLocale, 'chart.errors.invalidJson')).toBeUndefined();
+    expect(valueAt(badLocale, 'chart.errors')).toBe('Invalid chart');
+  });
 
   it('leaves the series label with its count placeholder', () => {
     expect(valueAt(en as Tree, 'chart.series')).toContain('{{number}}');

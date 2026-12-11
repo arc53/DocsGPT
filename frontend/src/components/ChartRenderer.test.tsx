@@ -134,4 +134,38 @@ describe('ChartRenderer', () => {
     expect(header.textContent).toContain('chart');
     expect(header.className).toContain('bg-answer-surface');
   });
+  it('offers native legend toggles outside the image and tracks each dataset', async () => {
+    await render(
+      JSON.stringify({
+        ...JSON.parse(BAR_SPEC),
+        datasets: [
+          { label: 'Sales', data: [10, 8] },
+          { label: 'Services', data: [15, 16] },
+        ],
+      }),
+    );
+    const buttons = [
+      ...container.querySelectorAll<HTMLButtonElement>('button[aria-pressed]'),
+    ];
+    const [sales] = buttons;
+    expect(buttons.map((button) => button.textContent)).toEqual([
+      'Sales',
+      'Services',
+    ]);
+    expect(sales.closest('[role="img"]')).toBeNull();
+    expect(sales.getAttribute('aria-pressed')).toBe('true');
+    sales.focus();
+    expect(document.activeElement).toBe(sales);
+
+    await act(async () => sales.click());
+    expect(sales.getAttribute('aria-pressed')).toBe('false');
+    expect(chartProps.bar?.data).toMatchObject({
+      datasets: [{ hidden: true }, { hidden: false }],
+    });
+    await act(async () => sales.click());
+    expect(sales.getAttribute('aria-pressed')).toBe('true');
+    expect(chartProps.bar?.data).toMatchObject({
+      datasets: [{ hidden: false }, { hidden: false }],
+    });
+  });
 });

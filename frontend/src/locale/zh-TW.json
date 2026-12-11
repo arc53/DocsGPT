@@ -1551,6 +1551,7 @@
       "unsupportedType": "僅支援長條圖和折線圖。"
     },
     "label": "圖表",
+    "other": "其他",
     "series": "系列 {{number}}"
   },
   "chat": "對話",

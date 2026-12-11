@@ -1551,6 +1551,7 @@
       "unsupportedType": "サポートされるのは棒グラフと折れ線グラフのみです。"
     },
     "label": "グラフ",
+    "other": "その他",
     "series": "系列 {{number}}"
   },
   "chat": "チャット",

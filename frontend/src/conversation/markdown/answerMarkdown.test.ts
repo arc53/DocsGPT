@@ -49,4 +49,9 @@ describe('splitAnswerBlocks chart fences', () => {
     expect(blocks).toHaveLength(1);
     expect(blocks[0].type).toBe('markdown');
   });
+
+  it('does not close an outer chart with a blockquote-prefixed line', () => {
+    const blocks = splitAnswerBlocks('```chart\n{"type":"bar"}\n> ```');
+    expect(blocks.map(({ type }) => type)).toEqual(['markdown']);
+  });
 });

@@ -1560,6 +1560,7 @@
       "unsupportedType": "Nur Balken- und Liniendiagramme werden unterstützt."
     },
     "label": "Diagramm",
+    "other": "Sonstige",
     "series": "Reihe {{number}}"
   },
   "chat": "Chat",

@@ -24,6 +24,7 @@ import {
   answerSyntaxPlugins,
   healStreamingMarkdown,
   normalizeMathFences,
+  remarkNestedDiagrams,
   splitAnswerBlocks,
 } from './markdown/answerMarkdown';
 import { remarkCitations } from './markdown/remarkCitations';
@@ -136,6 +137,7 @@ export default function MarkdownAnswer({
     () => [
       ...answerSyntaxPlugins,
       remarkDisplayMath,
+      remarkNestedDiagrams,
       [remarkCitations, { sourceCount }],
     ],
     [sourceCount],
@@ -171,6 +173,24 @@ export default function MarkdownAnswer({
       ...markdownHeadings,
       ...markdownTables,
       ...markdownCode({ surface: 'answer', isDarkTheme }),
+      pre({ node, children }) {
+        const code = node?.children[0];
+        if (code?.type === 'element' && code.tagName === 'code') {
+          const type = code.properties['data-answer-diagram'];
+          if (type === 'chart' || type === 'mermaid') {
+            const text = code.children
+              .map((child) => (child.type === 'text' ? child.value : ''))
+              .join('')
+              .trim();
+            return type === 'chart' ? (
+              <ChartRenderer code={text} />
+            ) : (
+              <MermaidRenderer code={text} isLoading={isStreaming} />
+            );
+          }
+        }
+        return <pre>{children}</pre>;
+      },
       a({ href, children }) {
         // A generated file is already on the turn as a download
         // chip, but the model links it with a `sandbox:`/`artifact:`
@@ -271,6 +291,7 @@ export default function MarkdownAnswer({
   }, [
     t,
     isDarkTheme,
+    isStreaming,
     artifacts,
     turnArtifacts,
     onOpenArtifact,

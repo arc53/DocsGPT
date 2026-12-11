@@ -124,3 +124,35 @@ export function parseChartSpec(source: string): ChartSpecResult {
     },
   };
 }
+
+/**
+ * Fit generic chart datasets into the five palette slots. Keep the four
+ * largest by total in their original order and sum the rest point by point.
+ */
+export function foldChartDatasets(
+  datasets: ChartDataset[],
+  otherLabel: string,
+): ChartDataset[] {
+  if (datasets.length <= 5) return datasets;
+
+  const retained = new Set(
+    datasets
+      .map(({ data }, index) => ({
+        index,
+        total: data.reduce((sum, value) => sum + value, 0),
+      }))
+      .sort((a, b) => b.total - a.total)
+      .slice(0, 4)
+      .map(({ index }) => index),
+  );
+  const other = datasets[0].data.map((_value, point) =>
+    datasets.reduce(
+      (sum, { data }, index) => (retained.has(index) ? sum : sum + data[point]),
+      0,
+    ),
+  );
+  return [
+    ...datasets.filter((_dataset, index) => retained.has(index)),
+    { label: otherLabel, data: other },
+  ];
+}

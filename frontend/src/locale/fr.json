@@ -1602,6 +1602,7 @@
       "unsupportedType": "Seuls les graphiques en barres et en lignes sont pris en charge."
     },
     "label": "Graphique",
+    "other": "Autres",
     "series": "Série {{number}}"
   },
   "chat": "Conversation",

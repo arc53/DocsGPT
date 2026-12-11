@@ -1602,6 +1602,7 @@
       "unsupportedType": "Solo se admiten gráficos de barras y de líneas."
     },
     "label": "Gráfico",
+    "other": "Otros",
     "series": "Serie {{number}}"
   },
   "chat": "Chat",

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { parseChartSpec } from './chartSpec';
+import { foldChartDatasets, parseChartSpec } from './chartSpec';
 
 const valid = {
   type: 'bar',
@@ -105,5 +105,30 @@ describe('parseChartSpec', () => {
     expect(parseChartSpec(JSON.stringify({ ...valid, yLabel: false }))).toEqual(
       { ok: false, code: 'invalidShape' },
     );
+  });
+});
+
+describe('foldChartDatasets', () => {
+  const datasets = [
+    { label: 'small', data: [1, 2] },
+    { label: 'medium', data: [8, 4] },
+    { label: 'large', data: [12, 9] },
+    { label: 'largest', data: [18, 8] },
+    { label: 'fourth', data: [6, 1] },
+    { label: 'smallest', data: [-1, 2] },
+  ];
+
+  it('keeps up to five series unchanged', () => {
+    const five = datasets.slice(0, 5);
+    expect(foldChartDatasets(five, 'Other')).toBe(five);
+  });
+
+  it('keeps the largest four in source order and sums the rest per point', () => {
+    expect(foldChartDatasets(datasets, 'Other')).toEqual([
+      ...datasets.slice(1, 5),
+      { label: 'Other', data: [0, 4] },
+    ]);
+    expect(datasets).toHaveLength(6);
+    expect(datasets[0].data).toEqual([1, 2]);
   });
 });
