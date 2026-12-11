@@ -1032,7 +1032,8 @@ labels and wires it (see FormField).
   current results.
 - A row's only action opens the item (`rowAction`: the Prompt picker,
   `prompts/PromptPicker`, has Edit, `Pencil`, or View, `Eye`, for a prompt
-  the role can't change). It is a `ghost icon-sm` at the row's end, shown while the row is
+  the role can't change). It is a `ghost` `IconButton place="row"` (a 32
+  pill named by its tooltip) at the row's end, shown while the row is
   hovered or highlighted and always on touch (`pointer-coarse:`, as
   SuggestionRows), follows a `renderItem` body too, closes the picker and
   doesn't pick the row. Only the
