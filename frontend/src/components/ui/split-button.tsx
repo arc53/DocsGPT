@@ -46,6 +46,8 @@ function SplitButton({
       </Button>
       <ActionMenu
         options={options}
+        // Icon-only, so its name is its tooltip too (DESIGN.md).
+        tooltip={menuLabel}
         trigger={
           <Button
             type="button"

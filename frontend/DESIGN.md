@@ -2314,7 +2314,9 @@ is for a host that turns `accent` itself, which a panel header doesn't.
 A menu behind a labelled button ("Actions" as an `outline` pill with a
 `ChevronDown`, "Download", a title button) passes that Button as `trigger`
 instead of `triggerLabel`; its clicks propagate as usual and it has no
-tooltip. `overflow` takes the rows an `ActionBar` moved in (drawn first,
+tooltip. An icon-only `trigger` (`SplitButton`'s chevron) passes `tooltip`
+too, and its tooltip, like the ⋯'s, doesn't reopen on the focus a closing
+menu hands back. `overflow` takes the rows an `ActionBar` moved in (drawn first,
 a rule after them) and `icon` swaps the trigger's glyph (the bar's `»`);
 both are the bar's, not a call site's. Don't hand-build this menu from `DropdownMenu`, and don't declare a
 local option type. A raw `DropdownMenu` is only for custom content (Help, the

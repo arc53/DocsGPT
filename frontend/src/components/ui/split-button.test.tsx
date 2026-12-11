@@ -4,6 +4,7 @@ import { ShieldCheck } from 'lucide-react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SplitButton } from './split-button';
+import { TooltipProvider } from './tooltip';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -87,6 +88,51 @@ describe('SplitButton', () => {
     await act(async () => item.click());
     expect(onAlways).toHaveBeenCalledTimes(1);
     expect(onApprove).toHaveBeenCalledTimes(1);
+  });
+
+  const tooltip = () => document.querySelector('[data-slot="tooltip-content"]');
+
+  it('names the chevron in a tooltip on hover', async () => {
+    await render(
+      <TooltipProvider delayDuration={0}>{split()}</TooltipProvider>,
+    );
+    const [main, chevron] = halves();
+    await act(async () => {
+      chevron.dispatchEvent(
+        new PointerEvent('pointermove', {
+          bubbles: true,
+          pointerType: 'mouse',
+        }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(tooltip()?.textContent).toContain('More ways to approve');
+    // The Main has its words; it needs no tooltip.
+    expect(main.hasAttribute('data-state')).toBe(false);
+  });
+
+  it('names the chevron in a tooltip on focus, not on the focus a closing menu hands back', async () => {
+    await render(
+      <TooltipProvider delayDuration={0}>{split()}</TooltipProvider>,
+    );
+    const [, chevron] = halves();
+    await act(async () => chevron.focus());
+    expect(tooltip()?.textContent).toContain('More ways to approve');
+    await act(async () => chevron.blur());
+    expect(tooltip()).toBeNull();
+    await act(async () => {
+      chevron.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    expect(tooltip()).toBeNull();
+    await act(async () =>
+      document
+        .querySelector<HTMLElement>('[data-slot="dropdown-menu-item"]')!
+        .click(),
+    );
+    await act(async () => chevron.focus());
+    expect(tooltip()).toBeNull();
   });
 
   it('turns both halves off while busy or disabled', async () => {

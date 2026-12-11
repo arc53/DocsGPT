@@ -308,14 +308,17 @@ type ActionMenuProps = {
       size?: ActionMenuSize;
       /** The trigger's glyph: ActionBar's » overflow is `ChevronsRight`. */
       icon?: LucideIcon;
+      tooltip?: undefined;
     }
   | {
       /**
        * A labelled trigger of the caller's (a "Download" or "Actions"
        * Button, a title button) in place of the three dots. It is not on a
-       * clickable card, so no tooltip and its clicks propagate as usual.
+       * clickable card, so its clicks propagate as usual.
        */
       trigger: React.ReactElement;
+      /** The tooltip of an icon-only `trigger` (SplitButton's chevron). */
+      tooltip?: string;
       triggerLabel?: undefined;
       disabled?: undefined;
       className?: undefined;
@@ -343,6 +346,8 @@ type ActionMenuProps = {
  * @param options The menu rows.
  * @param overflow Rows an ActionBar moved in, drawn above `options`.
  * @param trigger A labelled trigger element instead of the three dots.
+ * @param tooltip The tooltip of an icon-only `trigger`; a labelled one has
+ *   none.
  * @param size `row` (a card, tile or row; the default), `toolbar` or `panel`.
  * @param triggerLabel The three-dots trigger's accessible name.
  * @param className Layout classes for the three-dots trigger.
@@ -354,6 +359,7 @@ function ActionMenu({
   options,
   overflow = [],
   trigger,
+  tooltip,
   triggerLabel,
   align = 'end',
   open,
@@ -380,7 +386,7 @@ function ActionMenu({
         onOpenChange?.(next);
       }}
     >
-      {trigger ? (
+      {trigger && !tooltip ? (
         <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
       ) : (
         <Tooltip
@@ -396,25 +402,27 @@ function ActionMenu({
           {/* Menu trigger outermost, so the button keeps its data-slot. */}
           <DropdownMenuTrigger asChild>
             <TooltipTrigger asChild>
-              <Button
-                type="button"
-                variant={plain ? 'ghost-muted' : 'ghost-on-accent'}
-                place={triggerSizes[size].place}
-                size={triggerSizes[size].size}
-                shape="pill"
-                aria-label={triggerLabel}
-                disabled={disabled}
-                data-testid={triggerTestId}
-                className={className}
-                onClick={stopPropagation}
-                onKeyDown={stopPropagation}
-              >
-                <Icon aria-hidden="true" />
-              </Button>
+              {trigger ?? (
+                <Button
+                  type="button"
+                  variant={plain ? 'ghost-muted' : 'ghost-on-accent'}
+                  place={triggerSizes[size].place}
+                  size={triggerSizes[size].size}
+                  shape="pill"
+                  aria-label={triggerLabel}
+                  disabled={disabled}
+                  data-testid={triggerTestId}
+                  className={className}
+                  onClick={stopPropagation}
+                  onKeyDown={stopPropagation}
+                >
+                  <Icon aria-hidden="true" />
+                </Button>
+              )}
             </TooltipTrigger>
           </DropdownMenuTrigger>
           <TooltipContent side={plain ? 'bottom' : undefined}>
-            {triggerLabel}
+            {tooltip ?? triggerLabel}
           </TooltipContent>
         </Tooltip>
       )}
