@@ -875,47 +875,51 @@ export default function ButtonSection() {
         title="Verbs"
         code='<ActionButton verb="retry" place="row" /> · <IconButton icon={ACTIONS.retry.icon} /> · a Main draws no glyph · iconOnly (Download, Copy, the composer&#x2019;s Stop): an IconButton only'
       >
-        <div
-          data-testid="action-verbs"
-          className="grid grid-cols-[8rem_auto_1fr] items-center gap-x-6 gap-y-3"
-        >
-          {VERBS.map(([verb, entry]) => (
-            <div key={verb} className="contents">
-              <span className="text-muted-foreground font-mono text-xs">
-                {verb}
-              </span>
-              <div>
-                {/* The casts pick a side of ActionButton's label union. */}
-                {entry.iconOnly && entry.icon ? (
-                  <IconButton
-                    place="row"
-                    variant={entry.look === 'main' ? 'default' : 'ghost-muted'}
-                    label={verbWords(verb)}
-                    icon={entry.icon}
-                  />
-                ) : entry.labelKey ? (
-                  <ActionButton verb={verb as 'retry'} place="row" />
-                ) : (
-                  <ActionButton
-                    verb={verb as 'saveDraft'}
-                    place="row"
-                    label={verbWords(verb)}
-                  />
-                )}
+        <div className="overflow-x-auto">
+          <div
+            data-testid="action-verbs"
+            className="grid grid-cols-[8rem_auto_1fr] items-center gap-x-6 gap-y-3"
+          >
+            {VERBS.map(([verb, entry]) => (
+              <div key={verb} className="contents">
+                <span className="text-muted-foreground font-mono text-xs">
+                  {verb}
+                </span>
+                <div>
+                  {/* The casts pick a side of ActionButton's label union. */}
+                  {entry.iconOnly && entry.icon ? (
+                    <IconButton
+                      place="row"
+                      variant={
+                        entry.look === 'main' ? 'default' : 'ghost-muted'
+                      }
+                      label={verbWords(verb)}
+                      icon={entry.icon}
+                    />
+                  ) : entry.labelKey ? (
+                    <ActionButton verb={verb as 'retry'} place="row" />
+                  ) : (
+                    <ActionButton
+                      verb={verb as 'saveDraft'}
+                      place="row"
+                      label={verbWords(verb)}
+                    />
+                  )}
+                </div>
+                <span className="text-muted-foreground flex items-center gap-2 font-mono text-xs">
+                  {entry.icon ? <entry.icon className="size-4" /> : null}
+                  {[
+                    entry.look,
+                    entry.tint,
+                    entry.labelKey,
+                    entry.iconOnly && 'iconOnly',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
               </div>
-              <span className="text-muted-foreground flex items-center gap-2 font-mono text-xs">
-                {entry.icon ? <entry.icon className="size-4" /> : null}
-                {[
-                  entry.look,
-                  entry.tint,
-                  entry.labelKey,
-                  entry.iconOnly && 'iconOnly',
-                ]
-                  .filter(Boolean)
-                  .join(' · ')}
-              </span>
-            </div>
-          ))}
+            ))}
+          </div>
         </div>
       </Example>
       <Example
