@@ -181,6 +181,23 @@ describe('UnsavedChangesDialog', () => {
     expect(button('cancel').disabled).toBe(false);
   });
 
+  // Enter right after the dialog appears must not lose the edits.
+  it.each([
+    ['saving is possible', true],
+    ['saving is not possible', false],
+  ])('opens with focus on Cancel where %s', async (_case, canSave) => {
+    await act(async () =>
+      root.render(
+        <UnsavedChangesDialog
+          onSave={canSave ? () => Promise.resolve() : undefined}
+          onClose={vi.fn()}
+          onLeave={vi.fn()}
+        />,
+      ),
+    );
+    expect(document.activeElement).toBe(button('cancel'));
+  });
+
   it('stays a centred dialog on phones', async () => {
     await act(async () =>
       root.render(<UnsavedChangesDialog onClose={vi.fn()} onLeave={vi.fn()} />),

@@ -8,8 +8,9 @@ import ConfirmationModal from '@/modals/ConfirmationModal';
  * look). With `onSave`: "Save changes before leaving?" · Don't save (the
  * red Quiet extra) · Cancel · Save. Without it: "Leave without saving?" ·
  * Cancel · Leave (filled red). It is open while rendered, and stays a
- * centred dialog on phones. While Save runs neither other choice can be
- * picked; a refused save stays in the dialog as `error`.
+ * centred dialog on phones, opening with focus on Cancel. While Save runs
+ * neither other choice can be picked; a refused save stays in the dialog
+ * as `error`.
  *
  * Args:
  *   name: The saved name of what is being left, for the description.

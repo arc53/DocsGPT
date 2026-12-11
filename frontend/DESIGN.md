@@ -2144,6 +2144,8 @@ closed (FileTree's queued file or folder delete): its failure is a destructive
 `showActionToast`. `message` is the title, `description` the muted line
 under it and `children` the body. A sync handler closes it at once, which is
 right only for work that reports its own progress (a sync fires and closes).
+It opens with focus on Cancel, the safe choice, even when an `extra` (Don't
+save) comes first; Modal's `onOpenAutoFocus` does that.
 
 #### Confirm dialogs
 

@@ -22,7 +22,8 @@ function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
  * and Escape, a click outside and the close button do nothing, so what the
  * caller does once the request ends never follows a choice to stay. When
  * the caller closes it (`modalState`) mid-request, the request's late
- * result never reaches the dialog when it is opened again.
+ * result never reaches the dialog when it is opened again. It opens with
+ * focus on Cancel.
  */
 export default function ConfirmationModal({
   message,
@@ -67,6 +68,7 @@ export default function ConfirmationModal({
   const [failure, setFailure] = useState<{ reason: unknown } | null>(null);
   // Bumped on every close; a submit settling under an older one is dropped.
   const generation = useRef(0);
+  const cancelRef = useRef<HTMLButtonElement>(null);
 
   const reset = () => {
     generation.current += 1;
@@ -135,6 +137,11 @@ export default function ConfirmationModal({
       onOpenChange={(open) => {
         if (!open && !pending) close();
       }}
+      // It opens on Cancel, the safe choice, even with an extra before it.
+      onOpenAutoFocus={(event) => {
+        event.preventDefault();
+        cancelRef.current?.focus();
+      }}
       // No close button or outside click while the submit is pending.
       isPerformingTask={pending}
       title={message}
@@ -153,7 +160,7 @@ export default function ConfirmationModal({
               ? { ...extra, disabled: true, disabledReason: undefined }
               : extra
           }
-          cancelProps={{ disabled: pending }}
+          cancelProps={{ disabled: pending, ref: cancelRef }}
         />
       }
     >

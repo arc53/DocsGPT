@@ -64,6 +64,12 @@ export type ModalProps = {
    * confirmation. Desktop is always the centred dialog.
    */
   mobileVariant?: ModalMobileVariant;
+  /**
+   * Where focus goes on open, instead of the first focusable: call
+   * `preventDefault()` and focus it. A phone sheet ignores it (it opens
+   * without autofocus).
+   */
+  onOpenAutoFocus?: (event: Event) => void;
 };
 
 const Modal = React.forwardRef<HTMLDivElement, ModalProps>(function Modal(
@@ -84,6 +90,7 @@ const Modal = React.forwardRef<HTMLDivElement, ModalProps>(function Modal(
     isPerformingTask = false,
     size = 'md',
     mobileVariant = 'sheet',
+    onOpenAutoFocus,
   },
   ref,
 ) {
@@ -93,7 +100,7 @@ const Modal = React.forwardRef<HTMLDivElement, ModalProps>(function Modal(
   const shouldShowCloseButton = showCloseButton && !isPerformingTask;
   // The phone sheet opens without autofocus so the keyboard stays down.
   const focusReturn = useFocusReturn(
-    isMobileSheet ? (event) => event.preventDefault() : undefined,
+    isMobileSheet ? (event) => event.preventDefault() : onOpenAutoFocus,
   );
 
   // When a task is performing, block click-outside / pointer-outside to
