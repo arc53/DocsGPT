@@ -313,6 +313,14 @@ describe('Button variants', () => {
     expect(classes).toContain('dark:hover:bg-destructive/20');
     expect(classes).not.toContain('hover:bg-accent');
   });
+  it('variant="destructive-outline" draws its label in the text-safe red', () => {
+    const classes = buttonVariants({ variant: 'destructive-outline' }).split(
+      ' ',
+    );
+    expect(classes).toContain('text-destructive-text');
+    expect(classes).not.toContain('text-destructive');
+    expect(classes).toContain('border-destructive');
+  });
 });
 
 describe('Button loading', () => {

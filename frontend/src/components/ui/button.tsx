@@ -66,7 +66,7 @@ const buttonVariantOptions = {
       'text-muted-foreground hover:bg-destructive/15 hover:text-destructive dark:hover:bg-destructive/20',
     link: 'text-link underline-offset-4 hover:underline',
     destructive: `bg-destructive text-destructive-foreground hover:bg-destructive/90 ${destructiveRing} dark:bg-destructive/60`,
-    'destructive-outline': `border border-destructive text-destructive bg-transparent hover:bg-destructive hover:text-destructive-foreground ${destructiveRing}`,
+    'destructive-outline': `border border-destructive text-destructive-text bg-transparent hover:bg-destructive hover:text-destructive-foreground ${destructiveRing}`,
     // Popover combobox triggers: mirrors SelectTrigger so the two sit
     // side by side. Set data-placeholder while empty to mute the text.
     // Rows in the navigation sidebar (Help, Settings, section links).

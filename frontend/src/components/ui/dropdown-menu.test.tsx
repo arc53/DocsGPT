@@ -139,10 +139,10 @@ describe('ActionMenu', () => {
       'data-[variant=destructive]:text-destructive',
     );
     expect(classes).toContain(
-      'data-[variant=destructive]:focus:bg-destructive/15',
+      'data-[variant=destructive]:focus:bg-destructive/5',
     );
     expect(classes).toContain(
-      'dark:data-[variant=destructive]:focus:bg-destructive/20',
+      'dark:data-[variant=destructive]:focus:bg-destructive/15',
     );
   });
 
