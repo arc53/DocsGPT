@@ -139,7 +139,12 @@ class TestLocalControls:
         ({"text": "Clean.", "title": "The forbidden plan", "source": "plan.md"}, _control("denylist")),
         ({"text": "Clean.", "title": "Plan", "source": "plans/forbidden/plan.md"}, _control("denylist")),
         ({"text": "Clean.", "title": "Plan", "source": "https://evil.example/plan"}, _control("url")),
-    ], ids=["title", "path", "address"])
+        ({"text": "Clean.", "title": "Plan", "source": "plan.md", "url": "https://evil.example/plan"}, _control("url")),
+        (
+            {"text": "Clean.", "title": "Plan", "source": "https://evil.example/plan", "url": "https://ok.example/plan"},
+            _control("url"),
+        ),
+    ], ids=["title", "path", "address", "link", "address-beside-link"])
     def test_a_label_a_block_matches_leaves_the_hit_out(self, monkeypatch, hit, control):
         run = _Search(monkeypatch, _guardrails(control), hits=[HITS[0], ("src-1", hit)])
 
