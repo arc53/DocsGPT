@@ -187,6 +187,21 @@ describe('SettingsTab', () => {
       (b) => b.textContent === label,
     );
 
+  const nameField = () =>
+    body().querySelector<HTMLInputElement>('input[name="team-name"]')!;
+
+  const typeInto = (
+    field: HTMLInputElement | HTMLTextAreaElement,
+    value: string,
+  ) =>
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        Object.getPrototypeOf(field),
+        'value',
+      )!.set!.call(field, value);
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
   const actions = () =>
     mockDispatch.mock.calls.map(([action]) => action as { type?: string });
 
@@ -566,6 +581,151 @@ describe('SettingsTab', () => {
       { name: 'Second', description: 'Freight desk' },
       TOKEN,
     );
+  });
+
+  // A save reloads the teams list; the reader may type on before it lands.
+  // The refresh takes over only fields nobody has edited since.
+  const settingsPage = (
+    team: Team,
+    props: Partial<Parameters<typeof SettingsTab>[0]> = {},
+  ) => (
+    <MemoryRouter initialEntries={['/teams/t1/settings']}>
+      <SettingsTab team={team} role="owner" {...props} />
+    </MemoryRouter>
+  );
+
+  it('keeps what was typed after a save when its refresh lands', async () => {
+    const onDirtyChange = vi.fn();
+    const onLeaveSave = vi.fn();
+    const page = (team: Team) =>
+      settingsPage(team, { onDirtyChange, onLeaveSave });
+    act(() => root.render(page(TEAM)));
+    await flush();
+    const name = nameField();
+    typeInto(name, 'First');
+    act(() => button('settings.teams.save')!.click());
+    await flush();
+    expect(update).toHaveBeenCalledTimes(1);
+    typeInto(name, 'Second');
+
+    act(() => root.render(page({ ...TEAM, name: 'First' })));
+    await flush();
+    expect(name.value).toBe('Second');
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+    expect(button('settings.teams.save')!.disabled).toBe(false);
+    expect(onLeaveSave.mock.lastCall![0]).toBeTypeOf('function');
+  });
+
+  it('keeps the newer edit when its leave save is refused after an earlier refresh', async () => {
+    const onLeaveSave = vi.fn();
+    let finishFirst!: (value: { success: boolean }) => void;
+    let finishSecond!: (value: { success: boolean; message?: string }) => void;
+    update
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          finishFirst = resolve;
+        }),
+      )
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          finishSecond = resolve;
+        }),
+      );
+    const page = (team: Team) => settingsPage(team, { onLeaveSave });
+    act(() => root.render(page(TEAM)));
+    await flush();
+    const name = nameField();
+    typeInto(name, 'First');
+    act(() => button('settings.teams.save')!.click());
+    await flush();
+    typeInto(name, 'Second');
+    const leaveSave = onLeaveSave.mock.lastCall![0] as () => Promise<void>;
+    let saved!: Promise<void>;
+    await act(async () => {
+      saved = leaveSave();
+    });
+    await act(async () => finishFirst({ success: true }));
+    await flush();
+    expect(update).toHaveBeenCalledTimes(2);
+    expect(update).toHaveBeenLastCalledWith(
+      't1',
+      { name: 'Second', description: 'Freight desk' },
+      TOKEN,
+    );
+
+    // The first save's refresh lands, then the second save is refused.
+    act(() => root.render(page({ ...TEAM, name: 'First' })));
+    await flush();
+    expect(name.value).toBe('Second');
+    const refused = expect(saved).rejects.toThrow('Name taken');
+    await act(async () =>
+      finishSecond({ success: false, message: 'Name taken' }),
+    );
+    await act(async () => refused);
+    await flush();
+    expect(name.value).toBe('Second');
+    expect(button('settings.teams.save')!.disabled).toBe(false);
+    expect(onLeaveSave.mock.lastCall![0]).toBeTypeOf('function');
+  });
+
+  it('takes a change made elsewhere into a field left alone', async () => {
+    act(() => root.render(settingsPage(TEAM)));
+    await flush();
+    const name = nameField();
+    const description = body().querySelector('textarea')!;
+    typeInto(description, 'Quotes desk');
+
+    act(() =>
+      root.render(
+        settingsPage({ ...TEAM, name: 'Ops desk', description: 'Billing' }),
+      ),
+    );
+    await flush();
+    expect(name.value).toBe('Ops desk');
+    expect(description.value).toBe('Quotes desk');
+  });
+
+  it('is clean after a save the refresh brings back trimmed', async () => {
+    const onDirtyChange = vi.fn();
+    const page = (team: Team) => settingsPage(team, { onDirtyChange });
+    act(() => root.render(page(TEAM)));
+    await flush();
+    const name = nameField();
+    typeInto(name, '  Ops desk  ');
+    act(() => button('settings.teams.save')!.click());
+    await flush();
+    expect(update).toHaveBeenCalledWith(
+      't1',
+      { name: 'Ops desk', description: 'Freight desk' },
+      TOKEN,
+    );
+
+    act(() => root.render(page({ ...TEAM, name: 'Ops desk' })));
+    await flush();
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+    expect(button('settings.teams.save')!.disabled).toBe(true);
+  });
+
+  it('shows another team as it is, dropping unsaved edits', async () => {
+    const onDirtyChange = vi.fn();
+    const page = (team: Team) => settingsPage(team, { onDirtyChange });
+    act(() => root.render(page(TEAM)));
+    await flush();
+    const name = nameField();
+    const description = body().querySelector('textarea')!;
+    typeInto(name, 'Ops desk');
+    typeInto(description, 'Quotes desk');
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+
+    act(() =>
+      root.render(
+        page({ ...TEAM, id: 't2', name: 'Sales', description: 'Quotes' }),
+      ),
+    );
+    await flush();
+    expect(name.value).toBe('Sales');
+    expect(description.value).toBe('Quotes');
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false);
   });
 
   it('reports nothing unsaved once it closes', async () => {

@@ -1,5 +1,5 @@
 import { FileDown } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
 import { useNavigate } from 'react-router-dom';
@@ -86,6 +86,10 @@ const TRANSFER_PAGE_SIZE = 100;
 const isTransferCandidate = (m: TeamMember, me?: string): boolean =>
   memberTeamRole(m) !== 'owner' && m.user_id !== me;
 
+/** Whether a field still says what the team says (saves send it trimmed). */
+const matches = (value: string, saved: string): boolean =>
+  value.trim() === saved;
+
 type SettingsTabProps = {
   team: Team;
   /** The caller's role in the team (owner or admin; others never see the tab). */
@@ -158,10 +162,30 @@ export default function SettingsTab({
       : role === 'owner' ||
         (Boolean(currentUserId) && team.owner_id === currentUserId);
 
-  // Another team, or the same one renamed elsewhere: show what it says now.
+  // Another team: show what it says. The same one refreshed (renamed
+  // elsewhere, or reloaded after a save): take the new value only into a
+  // field that still says what the team said before, so what was typed
+  // while a save's refresh was out stays.
+  const synced = useRef({
+    id: team.id,
+    name: team.name,
+    description: team.description ?? '',
+  });
   useEffect(() => {
-    setName(team.name);
-    setDescription(team.description ?? '');
+    const last = synced.current;
+    const next = {
+      id: team.id,
+      name: team.name,
+      description: team.description ?? '',
+    };
+    synced.current = next;
+    const otherTeam = last.id !== next.id;
+    setName((value) =>
+      otherTeam || matches(value, last.name) ? next.name : value,
+    );
+    setDescription((value) =>
+      otherTeam || matches(value, last.description) ? next.description : value,
+    );
   }, [team.id, team.name, team.description]);
 
   // Only the owner transfers, so only they need the member list. The server
@@ -209,8 +233,7 @@ export default function SettingsTab({
   };
 
   const dirty =
-    name.trim() !== team.name ||
-    description.trim() !== (team.description ?? '');
+    !matches(name, team.name) || !matches(description, team.description ?? '');
 
   // The page's exits ask before leaving unsaved changes; once the tab
   // closes there is nothing left to lose.
