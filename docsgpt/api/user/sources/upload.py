@@ -2293,13 +2293,19 @@ class ManageSourceFiles(Resource):
                 # Under the lock syncs hold: a sync must not plan to keep a
                 # file this is about to remove.
                 with _source_files_lock(resolved_source_id):
+                    # Every lookup first: one that fails then stops the
+                    # request before a file is gone, not after some are.
+                    stored = {
+                        file_path: storage.file_exists(f"{source_file_path}/{file_path}")
+                        for file_path in file_paths
+                    }
                     _note_files_changing(resolved_source_id, owner)
                     for file_path in file_paths:
                         full_path = f"{source_file_path}/{file_path}"
 
                         # Remove from storage
 
-                        if storage.file_exists(full_path):
+                        if stored[file_path]:
                             storage.delete_file(full_path)
                             removed_files.append(file_path)
                         if file_path in file_name_map:

@@ -1419,6 +1419,44 @@ class TestManageSourceFiles:
             response = ManageSourceFiles().post()
         assert response.status_code == 400
 
+    def test_remove_deletes_nothing_when_a_lookup_fails(self, app, pg_conn):
+        from docsgpt.api.user.sources.upload import ManageSourceFiles
+
+        user = "u-rm-lookup"
+        src = _seed_source(
+            pg_conn, user=user,
+            file_path="/data/src",
+            file_name_map={"a.txt": "A.txt", "b.txt": "B.txt"},
+        )
+
+        def file_exists(path):
+            if path.endswith("b.txt"):
+                raise RuntimeError("storage unreachable")
+            return True
+
+        fake_storage = MagicMock()
+        fake_storage.file_exists.side_effect = file_exists
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.sources.upload.StorageCreator.get_storage",
+            return_value=fake_storage,
+        ), patch(
+            "docsgpt.api.user.tasks.reingest_source_task.apply_async",
+            return_value=MagicMock(id="reingest-rm"),
+        ), app.test_request_context(
+            "/api/manage_source_files", method="POST",
+            data={
+                "source_id": str(src["id"]),
+                "operation": "remove",
+                "file_paths": json.dumps(["a.txt", "b.txt"]),
+            },
+            content_type="multipart/form-data",
+        ):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            response = ManageSourceFiles().post()
+        assert response.status_code == 500
+        fake_storage.delete_file.assert_not_called()
+
     def test_remove_files_success(self, app, pg_conn):
         from docsgpt.api.user.sources.upload import ManageSourceFiles
 
