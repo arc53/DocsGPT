@@ -776,7 +776,7 @@ def _pick_stored_names(
         file_name_map: The source's map from relative path to original name.
         parent_dir: The folder the files are added to, ``""`` for the root.
         exists: Whether a name is already stored in that folder. Asked once
-            per name; a lookup that fails must raise, not answer ``False``.
+            per name. A name it calls free is written only if still free.
         taken: Names already given to other files of this request.
 
     Returns:
@@ -2334,8 +2334,9 @@ class ManageSourceFiles(Resource):
                             current, _ = load_source(conn, source_id, user, "edit")
                         file_name_map = _file_name_map_of(current)
                         # Names a numbered write found stored after all: a
-                        # lookup that S3 answers 403 reads as free, also for
-                        # a key the app may write but not read.
+                        # lookup can call a stored name free, as S3 does with
+                        # a 403 for a key the app may write but not read, or
+                        # when the lookup itself fails.
                         occupied: set[str] = set()
 
                         def is_stored(name: str) -> bool:
@@ -2675,19 +2676,13 @@ class ManageSourceFiles(Resource):
                 # Under the lock syncs hold: a sync must not plan to keep a
                 # file this is about to remove.
                 with _source_files_lock(resolved_source_id):
-                    # Every lookup first: one that fails then stops the
-                    # request before a file is gone, not after some are.
-                    stored = {
-                        file_path: storage.file_exists(f"{source_file_path}/{file_path}")
-                        for file_path in file_paths
-                    }
                     _note_files_changing(resolved_source_id, owner)
                     for file_path in file_paths:
                         full_path = f"{source_file_path}/{file_path}"
 
                         # Remove from storage
 
-                        if stored[file_path]:
+                        if storage.file_exists(full_path):
                             storage.delete_file(full_path)
                             removed_files.append(file_path)
                         if file_path in file_name_map:

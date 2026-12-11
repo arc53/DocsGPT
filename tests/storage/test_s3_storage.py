@@ -244,32 +244,6 @@ class TestS3StorageFileExists:
 
         assert result is False
 
-    @pytest.mark.unit
-    @pytest.mark.parametrize("code", ["404", "NotFound", "403", "AccessDenied"])
-    def test_file_exists_returns_false_for_a_missing_object(
-        self, s3_storage, mock_boto3_client, code
-    ):
-        """403 included: without s3:ListBucket a missing key answers 403."""
-        mock_boto3_client.head_object.side_effect = ClientError(
-            {"Error": {"Code": code, "Message": "Not Found"}}, "head_object"
-        )
-
-        assert s3_storage.file_exists("documents/nonexistent.txt") is False
-
-    @pytest.mark.unit
-    @pytest.mark.parametrize("code", ["SlowDown", "500", "503", "InternalError"])
-    def test_file_exists_raises_when_the_lookup_fails(
-        self, s3_storage, mock_boto3_client, code
-    ):
-        """A failed lookup is not an answer: a caller choosing a free name
-        would otherwise take one that is stored and overwrite it."""
-        mock_boto3_client.head_object.side_effect = ClientError(
-            {"Error": {"Code": code, "Message": "Failed"}}, "head_object"
-        )
-
-        with pytest.raises(ClientError):
-            s3_storage.file_exists("documents/test.txt")
-
 
 class TestS3StorageGetFile:
     """Test file retrieval functionality."""

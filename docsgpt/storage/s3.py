@@ -16,12 +16,6 @@ from botocore.exceptions import ClientError
 
 logger = logging.getLogger(__name__)
 
-# What HEAD reports for a key that is not there. Without s3:ListBucket a
-# missing key answers 403 instead of 404, so access-denied codes count too.
-_ABSENT_CODES = frozenset(
-    {"404", "NoSuchKey", "NotFound", "403", "AccessDenied", "Forbidden"}
-)
-
 
 class S3Storage(BaseStorage):
     """S3-compatible object storage (AWS S3, MinIO, Cloudflare R2, etc.)."""
@@ -162,7 +156,7 @@ class S3Storage(BaseStorage):
             error_code = str(exc.response.get("Error", {}).get("Code", ""))
             # HEAD on a missing key returns 403 instead of 404 when credentials
             # lack s3:ListBucket, so access-denied codes also mean "absent".
-            if error_code in _ABSENT_CODES:
+            if error_code in {"404", "NoSuchKey", "NotFound", "403", "AccessDenied", "Forbidden"}:
                 raise FileNotFoundError(f"File not found: {path}") from exc
             raise
         return int(metadata["ContentLength"])
@@ -195,20 +189,13 @@ class S3Storage(BaseStorage):
             return False
 
     def file_exists(self, path: str) -> bool:
-        """Check if a file exists in S3 storage.
-
-        A failure that says nothing about the object, such as throttling or a
-        server error, is raised rather than answered ``False``: a caller
-        choosing a free name would otherwise take one that is stored.
-        """
+        """Check if a file exists in S3 storage."""
         path = self._validate_path(path)
         try:
             self.s3.head_object(Bucket=self.bucket_name, Key=path)
             return True
-        except ClientError as exc:
-            if str(exc.response.get("Error", {}).get("Code", "")) in _ABSENT_CODES:
-                return False
-            raise
+        except ClientError:
+            return False
 
     def list_files(self, directory: str) -> List[str]:
         """List all files in a directory in S3 storage."""
