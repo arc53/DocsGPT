@@ -2201,31 +2201,31 @@ side panel (see Side panels). Don't add another pattern.
 
 The three-dots menu on a card, tile or row. Pass `options: MenuOption[]`
 (`label`, `onClick`, optional lucide `icon`, `variant: 'destructive'`,
-`disabled`, `separatorBefore` for a rule above a row, which sets a
-destructive Remove apart from the reversible items (on the first rendered
-row it draws no rule, so a host that leaves out the rows above needn't
-clear it); `icon` also takes an
-element, such as a `ConnectorIcon`) and a `triggerLabel`. It renders a `ghost-on-accent` `icon-xs`
-trigger with `EllipsisVertical`, and stops clicks and keys on the trigger and
-the menu from reaching the host, so it can sit inside a clickable card.
-In a page header or toolbar on a plain surface (an agent page's toolbar row,
-through `AgentPageToolbar menu`; a source view's `PathHeader menu`; the
-workflow builder's toolbar), last after the row's buttons, pass
-`size="toolbar"`: the trigger is a 36px `ghost-muted` icon button like the
-others there, hovering to `accent`, with its tooltip below. In a panel or
-reader header (the workflow node panel's `PanelHeader` actions, the chunk and
-wiki readers' action row) pass `size="panel"`: the same trigger at 32px
-(`icon-sm`), the size of the panel's Expand and X and the reader's `sm`
-pills. Three sizes, by host: `row` on a card, tile or row; `toolbar` in a
-page header; `panel` in a panel or reader header. The default
-`row` trigger's darker hover is only for hosts that turn `accent` themselves.
+`disabled`; `icon` also takes an element, such as a `ConnectorIcon`) and a
+`triggerLabel`. It renders an `EllipsisVertical` trigger, and stops clicks
+and keys on the trigger and the menu from reaching the host, so it can sit
+inside a clickable card.
 `align` (default `end`) places the menu, `disabled` greys the trigger, and
 `triggerTestId` puts a `data-testid` on it. `className` takes layout only (position, margin) and lands on the trigger.
 `menuWidth` sets the panel: `default` (at least 144px, growing with its
 labels), `sm` (128px), `lg` (192px) or `fixed` (160px). `open`/`onOpenChange` make it controlled.
 Where the ⋯ goes in its row: Button › Which place.
 
-<!-- API: ActionMenu's own rule before a destructive last item and its trigger sizes go here when they land. -->
+**The rule is the menu's.** A destructive last option gets a rule above it,
+drawn by `ActionMenu`; a destructive option that is the only one gets none,
+so a host that drops the rows above needn't care. There is no prop for a
+rule: put the delete last (Rule 7) and the rule follows.
+
+**The trigger is a pill at every size**, and `size` names its host:
+
+| `size`          | Host                                                                                                                                                   | Trigger                                      |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------- |
+| `row` (default) | A card, tile, list or sidebar row that turns `accent` under the pointer                                                                                | 32px `icon-sm`, `ghost-on-accent`            |
+| `panel`         | A panel or reader header (the node panel's `PanelHeader` actions, the chunk and wiki readers)                                                          | 32px `icon-sm`, `ghost-muted`, tooltip below |
+| `toolbar`       | A page header or toolbar on a plain surface (`AgentPageToolbar menu`, `PathHeader menu`, the workflow builder's toolbar), last after the row's buttons | 36px `icon`, `ghost-muted`, tooltip below    |
+
+`row` and `panel` are the same size and stay two values: `row`'s darker hover
+is for a host that turns `accent` itself, which a panel header doesn't.
 
 A menu behind a labelled button ("Actions" as an `outline` pill with a
 `ChevronDown`, "Download", a title button) passes that Button as `trigger`

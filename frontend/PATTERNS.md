@@ -111,7 +111,7 @@ Buttons:
   toolbar's own `@2xl` width, the ⋯ at its end). The workflow builder's toolbar keeps its ⋯ at the row's end too, holding Edit details, Access
   details, Share with team and Delete (see Workflow builder). Delete is the
   agent ⋯'s last item on both, a `destructive` item after a rule
-  (`separatorBefore`) that opens the confirm. The menu comes from
+  (`ActionMenu` draws it) that opens the confirm. The menu comes from
   `agents/hooks/useAgentMenu`, which also draws the dialogs; Overview adds
   Preview first and opens its own Access details. The row itself is
   `agents/components/AgentPageToolbar` (see Page chrome). A row's common
@@ -645,7 +645,7 @@ wiki, a knowledge graph) is one shell:
   WebsiteTree and Add pages, with Sync now in its ⋯.
 - **Source menu** (the card's ⋯ and the view's): View, Reingest (a failed
   ingest only), Sync now, Settings, Test retrieval, Convert to wiki, Share with
-  team, then Delete after a rule (`separatorBefore`); never more than that, and
+  team, then Delete after a rule (`ActionMenu`'s own); never more than that, and
   no per-value rows (the schedule is a field in Settings). Settings is one
   dialog, `SourceConfigModal`: its first section depends on the kind (a
   website's pages, skips, Keep links and schedule; a synced source's "Keep up
@@ -922,7 +922,7 @@ A part (Jira & Confluence inside Confluence) is a sibling section with the
 parent's header row and Connect size. It shows `LoadingState` until the
 connections list and this connector's details have loaded, never "No account"
 with a Connect meanwhile. The account ⋯ is Rename, Disconnect, then Remove
-after a separator (`separatorBefore`); both confirmations name the account,
+after a separator (`ActionMenu`'s own); both confirmations name the account,
 say what the account actually has and are async submits (see DESIGN.md ›
 Modal, not Dialog). Disconnect's submit is primary; only
 Remove is destructive. "In my chats" stays as in DESIGN.md › Switch.

@@ -736,7 +736,7 @@ export default function ButtonSection() {
       </Example>
       <Example
         title="Action menu"
-        code='<ActionMenu options triggerLabel /> on a tile (separatorBefore on Delete) · size="toolbar" in a page header · size="panel" in a panel header · trigger={<Button>} menuWidth="sm"'
+        code='<ActionMenu options triggerLabel /> on a tile, 32px (a destructive last item gets its rule) · size="toolbar" 36px in a page header · size="panel" in a panel header · trigger={<Button>} menuWidth="sm"'
       >
         <div className="flex flex-wrap items-center gap-6">
           <div className="bg-muted hover:bg-accent relative h-24 w-48 rounded-2xl p-4 text-sm">
@@ -752,7 +752,6 @@ export default function ButtonSection() {
                   icon: Trash2,
                   label: 'Delete',
                   variant: 'destructive',
-                  separatorBefore: true,
                   onClick: () => {},
                 },
               ]}
@@ -776,7 +775,6 @@ export default function ButtonSection() {
                   icon: Trash2,
                   label: 'Delete',
                   variant: 'destructive',
-                  separatorBefore: true,
                   onClick: () => {},
                 },
               ]}
@@ -821,7 +819,6 @@ export default function ButtonSection() {
                 icon: Trash2,
                 label: 'Delete',
                 variant: 'destructive',
-                separatorBefore: true,
                 onClick: () => {},
               },
             ]}

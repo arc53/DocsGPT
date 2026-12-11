@@ -41,13 +41,16 @@ const items = () =>
   );
 
 describe('ActionMenu', () => {
-  it('renders a labelled ghost-on-accent icon trigger', async () => {
+  // A row's ⋯ is 32 like the row's other buttons, and a pill at every size.
+  it('renders a labelled 32px ghost-on-accent pill trigger', async () => {
     await render(
       <ActionMenu options={options()} triggerLabel="Agent actions" />,
     );
     expect(trigger().getAttribute('aria-label')).toBe('Agent actions');
     expect(trigger().getAttribute('data-variant')).toBe('ghost-on-accent');
-    expect(trigger().getAttribute('data-size')).toBe('icon-xs');
+    expect(trigger().getAttribute('data-size')).toBe('icon-sm');
+    expect(trigger().getAttribute('data-shape')).toBe('pill');
+    expect(trigger().getAttribute('data-place')).toBe('row');
     expect(trigger().querySelector('svg')).not.toBeNull();
   });
 
@@ -63,6 +66,8 @@ describe('ActionMenu', () => {
     );
     expect(trigger().getAttribute('data-variant')).toBe('ghost-muted');
     expect(trigger().getAttribute('data-size')).toBe('icon');
+    expect(trigger().getAttribute('data-shape')).toBe('pill');
+    expect(trigger().getAttribute('data-place')).toBe('chrome');
   });
 
   // A panel or reader header: the same trigger at 32px, the size of the
@@ -77,6 +82,8 @@ describe('ActionMenu', () => {
     );
     expect(trigger().getAttribute('data-variant')).toBe('ghost-muted');
     expect(trigger().getAttribute('data-size')).toBe('icon-sm');
+    expect(trigger().getAttribute('data-shape')).toBe('pill');
+    expect(trigger().getAttribute('data-place')).toBe('row');
   });
 
   it('passes layout classes, disabled and a test id to the trigger', async () => {
@@ -127,50 +134,53 @@ describe('ActionMenu', () => {
     expect(onCard).not.toHaveBeenCalled();
   });
 
-  it('draws a separator before an option that asks for one', async () => {
+  const separators = () =>
+    document.querySelectorAll('[data-slot="dropdown-menu-separator"]');
+
+  // A destructive last item is set apart by a rule the menu draws itself.
+  it('draws a rule before a destructive last option', async () => {
     await render(
       <ActionMenu
         options={[
           { label: 'Rename', onClick: vi.fn() },
           { label: 'Disconnect', onClick: vi.fn() },
-          {
-            label: 'Remove',
-            onClick: vi.fn(),
-            variant: 'destructive',
-            separatorBefore: true,
-          },
+          { label: 'Remove', onClick: vi.fn(), variant: 'destructive' },
         ]}
         triggerLabel="Menu"
         open
       />,
     );
-    const separators = document.querySelectorAll(
-      '[data-slot="dropdown-menu-separator"]',
-    );
-    expect(separators).toHaveLength(1);
-    expect(separators[0].nextElementSibling?.textContent).toBe('Remove');
+    expect(separators()).toHaveLength(1);
+    expect(separators()[0].nextElementSibling?.textContent).toBe('Remove');
   });
 
-  // An item bar drops View, leaving the set-apart Delete first.
-  it('opens on an item, never on a rule, when the first option asks for one', async () => {
+  // An item bar drops View, leaving Delete alone: the menu opens on an item.
+  it('draws no rule when the destructive option is the only one', async () => {
     await render(
       <ActionMenu
         options={[
-          {
-            label: 'Delete',
-            onClick: vi.fn(),
-            variant: 'destructive',
-            separatorBefore: true,
-          },
+          { label: 'Delete', onClick: vi.fn(), variant: 'destructive' },
         ]}
         triggerLabel="Menu"
         open
       />,
     );
-    expect(
-      document.querySelectorAll('[data-slot="dropdown-menu-separator"]'),
-    ).toHaveLength(0);
+    expect(separators()).toHaveLength(0);
     expect(items().map((item) => item.textContent)).toEqual(['Delete']);
+  });
+
+  it('draws no rule when the last option is not destructive', async () => {
+    await render(
+      <ActionMenu
+        options={[
+          { label: 'Deactivate', onClick: vi.fn(), variant: 'destructive' },
+          { label: 'Force logout', onClick: vi.fn() },
+        ]}
+        triggerLabel="Menu"
+        open
+      />,
+    );
+    expect(separators()).toHaveLength(0);
   });
 
   it('marks a disabled option', async () => {

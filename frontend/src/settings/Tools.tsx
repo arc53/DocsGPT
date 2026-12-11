@@ -424,7 +424,6 @@ export default function Tools() {
         label: t('settings.tools.delete'),
         onClick: () => handleDeleteTool(tool),
         variant: 'destructive',
-        separatorBefore: true,
       });
     }
     return options;

@@ -250,13 +250,22 @@ type MenuOption = {
   onClick: (event: Event) => void;
   /** A lucide icon, or an element for anything else (a ConnectorIcon). */
   icon?: LucideIcon | React.ReactElement;
+  /** A destructive last row gets a rule above it from the menu itself. */
   variant?: 'default' | 'destructive';
   disabled?: boolean;
-  /**
-   * A rule above this row, to set a destructive action apart. Left out when
-   * the row is the menu's first (a host dropped the rows above it).
-   */
-  separatorBefore?: boolean;
+};
+
+type ActionMenuSize = 'row' | 'toolbar' | 'panel';
+
+// The three dots by host: a 32 pill in a row or a panel header, a 36 pill in
+// page chrome (IconButton's table for a borderless icon button).
+const triggerSizes: Record<
+  ActionMenuSize,
+  { place: 'row' | 'chrome'; size: 'icon-sm' | 'icon' }
+> = {
+  row: { place: 'row', size: 'icon-sm' },
+  panel: { place: 'row', size: 'icon-sm' },
+  toolbar: { place: 'chrome', size: 'icon' },
 };
 
 const stopPropagation = (event: React.SyntheticEvent) =>
@@ -279,7 +288,7 @@ type ActionMenuProps = {
       disabled?: boolean;
       className?: string;
       triggerTestId?: string;
-      size?: 'row' | 'toolbar' | 'panel';
+      size?: ActionMenuSize;
     }
   | {
       /**
@@ -303,11 +312,13 @@ type ActionMenuProps = {
  *
  * With the three dots, clicks and keys on the trigger and the menu stop
  * propagating, because the menu usually sits inside a clickable card and a
- * portal still bubbles through the React tree. The trigger is
- * `ghost-on-accent`: most hosts turn bg-accent while the pointer is on them.
- * In a page header or toolbar (`size="toolbar"`) it is a 36px `ghost-muted`
- * icon button like the others there, with its tooltip below; in a panel or
- * reader header (`size="panel"`) the same at 32px, beside its Expand and X.
+ * portal still bubbles through the React tree. The trigger is a pill at
+ * every size: in a row a 32px `ghost-on-accent` one, since most hosts turn
+ * bg-accent while the pointer is on them; in a page header or toolbar
+ * (`size="toolbar"`) a 36px `ghost-muted` one like the icon buttons there,
+ * with its tooltip below; in a panel or reader header (`size="panel"`) the
+ * same at 32px, beside its Expand and X. A destructive last option gets a
+ * rule above it, unless it is the only one.
  *
  * @param options The menu rows.
  * @param trigger A labelled trigger element instead of the three dots.
@@ -364,13 +375,9 @@ function ActionMenu({
               <Button
                 type="button"
                 variant={plain ? 'ghost-muted' : 'ghost-on-accent'}
-                size={
-                  size === 'toolbar'
-                    ? 'icon'
-                    : size === 'panel'
-                      ? 'icon-sm'
-                      : 'icon-xs'
-                }
+                place={triggerSizes[size].place}
+                size={triggerSizes[size].size}
+                shape="pill"
                 aria-label={triggerLabel}
                 disabled={disabled}
                 data-testid={triggerTestId}
@@ -403,8 +410,10 @@ function ActionMenu({
       >
         {options.map((option, index) => (
           <React.Fragment key={option.label}>
-            {/* A rule sets a row apart from the rows above; the first has none. */}
-            {option.separatorBefore && index > 0 ? (
+            {/* A rule sets a destructive last row apart; an only row has none. */}
+            {option.variant === 'destructive' &&
+            index > 0 &&
+            index === options.length - 1 ? (
               <DropdownMenuSeparator />
             ) : null}
             <DropdownMenuItem

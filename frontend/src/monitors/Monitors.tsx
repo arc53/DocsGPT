@@ -190,7 +190,6 @@ export default function Monitors() {
         icon: CircleStop,
         label: t('monitors.cancel'),
         variant: 'destructive',
-        separatorBefore: options.length > 0,
         onClick: () => {
           setToCancel(monitor);
           setCancelState('ACTIVE');
