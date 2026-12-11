@@ -1762,6 +1762,8 @@
       "title": "リサーチ"
     },
     "retry": "再試行",
+    "scrollToEnd": "末尾までスクロール",
+    "scrollToStart": "先頭までスクロール",
     "selectModel": "モデルを選択",
     "send": "送信",
     "sources": {

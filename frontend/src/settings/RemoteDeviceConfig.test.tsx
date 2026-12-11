@@ -1,8 +1,10 @@
 import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { MemoryRouter } from 'react-router-dom';
 
+const auth = vi.hoisted(() => ({ token: 'token' }));
 vi.mock('react-redux', () => ({
-  useSelector: () => 'token',
+  useSelector: () => auth.token,
 }));
 
 vi.mock('react-i18next', () => ({
@@ -18,7 +20,19 @@ vi.mock('../hooks', () => ({
 
 vi.mock('../components/ToolIcon', () => ({ default: () => null }));
 vi.mock('../components/CopyButton', () => ({ default: () => null }));
-vi.mock('../navigation/DetailBreadcrumb', () => ({ default: () => null }));
+vi.mock('../navigation/DetailBreadcrumb', () => ({
+  default: ({
+    parentLabel,
+    onParentClick,
+  }: {
+    parentLabel: string;
+    onParentClick: () => void;
+  }) => (
+    <button type="button" data-testid="crumb" onClick={onParentClick}>
+      {parentLabel}
+    </button>
+  ),
+}));
 // Keep the real modal while capturing its props for direct handler checks.
 const confirmProps: { current: Record<string, unknown> | null } = {
   current: null,
@@ -53,6 +67,13 @@ import RemoteDeviceConfig from './RemoteDeviceConfig';
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const goBack = vi.fn();
+
+// The leave guard's beforeunload hook reads the router.
+const page = (selectedTool: UserToolType) => (
+  <MemoryRouter>
+    <RemoteDeviceConfig tool={selectedTool} handleGoBack={goBack} />
+  </MemoryRouter>
+);
 
 const tool = {
   id: 'tool-1',
@@ -95,6 +116,7 @@ describe('RemoteDeviceConfig', () => {
     revokeDevice.mockReset();
     updateDevice.mockReset();
     goBack.mockReset();
+    auth.token = 'token';
     confirmProps.current = null;
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -108,9 +130,7 @@ describe('RemoteDeviceConfig', () => {
 
   const renderTool = async (selectedTool: UserToolType = tool) => {
     await act(async () => {
-      root.render(
-        <RemoteDeviceConfig tool={selectedTool} handleGoBack={goBack} />,
-      );
+      root.render(page(selectedTool));
     });
   };
 
@@ -277,10 +297,7 @@ describe('RemoteDeviceConfig', () => {
     expect(goBack).not.toHaveBeenCalled();
   });
 
-  const rename = async (value: string) => {
-    const input = Array.from(container.querySelectorAll('input')).find(
-      (el) => el.value === 'Laptop',
-    )!;
+  const typeInto = async (input: HTMLInputElement, value: string) => {
     const setValue = Object.getOwnPropertyDescriptor(
       HTMLInputElement.prototype,
       'value',
@@ -289,6 +306,13 @@ describe('RemoteDeviceConfig', () => {
       setValue.call(input, value);
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
+  };
+
+  const rename = async (value: string) => {
+    const input = Array.from(container.querySelectorAll('input')).find(
+      (el) => el.value === 'Laptop',
+    )!;
+    await typeInto(input, value);
     return input;
   };
 
@@ -300,6 +324,86 @@ describe('RemoteDeviceConfig', () => {
   };
 
   const title = () => container.querySelector('h2, h1')?.textContent;
+
+  const clickCrumb = async () => {
+    const crumb = container.querySelector<HTMLButtonElement>(
+      '[data-testid="crumb"]',
+    )!;
+    await act(async () => crumb.click());
+  };
+
+  const leaveDialog = () =>
+    Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]')).find(
+      (el) => el.textContent?.includes('agents.form.leave.title'),
+    );
+
+  it('the crumb goes back at once with nothing unsaved', async () => {
+    await render(device({}));
+    await clickCrumb();
+    expect(goBack).toHaveBeenCalledTimes(1);
+    expect(leaveDialog()).toBeUndefined();
+  });
+
+  it('the crumb asks before leaving an unsaved edit, and Leave goes back', async () => {
+    await render(device({}));
+    await rename('Renamed');
+    await clickCrumb();
+    expect(goBack).not.toHaveBeenCalled();
+    const dialog = leaveDialog()!;
+    expect(dialog).toBeDefined();
+    expect(dialog.textContent).toContain('agents.form.leave.description');
+    const leave = Array.from(dialog.querySelectorAll('button')).find(
+      (el) => el.textContent === 'agents.form.leave.submit',
+    )!;
+    await act(async () => leave.click());
+    expect(goBack).toHaveBeenCalledTimes(1);
+  });
+
+  it('Cancel on the leave prompt stays on the device with the edit', async () => {
+    await render(device({}));
+    const input = await rename('Renamed');
+    await clickCrumb();
+    const cancel = Array.from(leaveDialog()!.querySelectorAll('button')).find(
+      (el) => el.textContent === 'cancel',
+    )!;
+    await act(async () => cancel.click());
+    expect(goBack).not.toHaveBeenCalled();
+    expect(leaveDialog()).toBeUndefined();
+    expect(input.value).toBe('Renamed');
+  });
+
+  it('asks the browser before a reload drops an unsaved edit', async () => {
+    await render(device({}));
+    const before = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(before);
+    expect(before.defaultPrevented).toBe(false);
+    await rename('Renamed');
+    const after = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(after);
+    expect(after.defaultPrevented).toBe(true);
+  });
+
+  // A blank name can't be saved, but the edits made with it are still unsaved.
+  it('asks before leaving an edit whose name was cleared', async () => {
+    await render(device({}));
+    const description = container.querySelector<HTMLInputElement>(
+      'input[placeholder="settings.devices.descriptionPlaceholder"]',
+    )!;
+    await typeInto(description, 'On my desk');
+    await rename('');
+    const save = Array.from(container.querySelectorAll('button')).find(
+      (el) => el.textContent === 'settings.tools.save',
+    )!;
+    expect(save.disabled).toBe(true);
+
+    const reload = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(reload);
+    expect(reload.defaultPrevented).toBe(true);
+    await clickCrumb();
+    expect(goBack).not.toHaveBeenCalled();
+    expect(leaveDialog()).toBeDefined();
+    expect(description.value).toBe('On my desk');
+  });
 
   it('a failed save keeps the device and the edit, and shows an error', async () => {
     updateDevice.mockRejectedValue(new Error('auth'));
@@ -420,7 +524,7 @@ describe('RemoteDeviceConfig', () => {
       .mockRejectedValueOnce(new Error('Request failed (503)'))
       .mockResolvedValueOnce(device({}));
     await act(async () => {
-      root.render(<RemoteDeviceConfig tool={tool} handleGoBack={goBack} />);
+      root.render(page(tool));
     });
 
     const loadError = () =>
@@ -446,6 +550,29 @@ describe('RemoteDeviceConfig', () => {
     ).toBe(true);
   });
 
+  // A renewed token loads the device again. When that load fails only the
+  // error shows, and Retry replaces the form: no edit is left to ask about.
+  it('the crumb goes back from a failed reload, whatever was being edited', async () => {
+    await render(device({}));
+    await rename('Renamed');
+    getDevice.mockRejectedValueOnce(new Error('Request failed (503)'));
+    auth.token = 'renewed';
+    await renderTool();
+
+    expect(getDevice).toHaveBeenLastCalledWith('dev-1', 'renewed');
+    expect(
+      container.querySelector(
+        '[data-slot="empty-state"][data-tone="destructive"]',
+      ),
+    ).not.toBeNull();
+    const reload = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(reload);
+    expect(reload.defaultPrevented).toBe(false);
+    await clickCrumb();
+    expect(goBack).toHaveBeenCalledTimes(1);
+    expect(leaveDialog()).toBeUndefined();
+  });
+
   it('a failed load for another device hides stale settings until Retry succeeds', async () => {
     await render(device({}));
     expect(title()).toBe('Laptop');
@@ -454,7 +581,7 @@ describe('RemoteDeviceConfig', () => {
       .mockRejectedValueOnce(new Error('Request failed (503)'))
       .mockReturnValueOnce(retryRequest.promise);
     await act(async () => {
-      root.render(<RemoteDeviceConfig tool={nextTool} handleGoBack={goBack} />);
+      root.render(page(nextTool));
     });
 
     const loadError = container.querySelector<HTMLElement>(

@@ -755,11 +755,6 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
     navigate(targetPath);
   }, [navigate, validatedFolderId]);
 
-  const handleCancel = () => {
-    if (selectedAgent) dispatch(setSelectedAgent(null));
-    navigateBackToAgents();
-  };
-
   // Fresh sponsor details and run state after a save or a reconnect,
   // without touching unsaved fields.
   const refreshSponsors = useCallback(
@@ -2197,6 +2192,14 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
   const leaveGuard = useLeaveGuard(
     hasChanges || promptDraft !== null || promptView.dirty,
   );
+  // The header's Cancel asks too; Delete's exit (onDeleted) stays unguarded.
+  const handleCancel = () => {
+    leaveGuard.leaveTo(agentsListPath(validatedFolderId), {
+      beforeLeave: () => {
+        if (selectedAgent) dispatch(setSelectedAgent(null));
+      },
+    });
+  };
   // A broken connection signs in again in place, or on its connector page,
   // which is an exit like any other.
   const signInAgain = useSignInAgain({
@@ -2468,6 +2471,9 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
           variant="ghost"
           size="field"
           shape="pill"
+          // Held while a save is out: its prompt would outlive the save and
+          // still say the changes are lost.
+          disabled={publishLoading || draftLoading}
           onClick={handleCancel}
         >
           {t('agents.form.buttons.cancel')}
