@@ -52,18 +52,22 @@ describe('Button variants', () => {
     );
   });
 
-  it('a labelled ghost-destructive is red at rest', () => {
-    // Grey until hover is never red on touch.
+  it('a labelled ghost-destructive is red text at rest, with a red hover tint', () => {
+    // Grey until hover is never red on touch. The text red is the
+    // text-safe token (AA on card), not the fill; the hover is the red
+    // tint a destructive menu item uses, not grey accent.
     const classes = renderedClasses(
       <Button variant="ghost-destructive" size="sm">
         Discard
       </Button>,
     ).split(' ');
-    expect(classes).toContain('text-destructive');
+    expect(classes).toContain('text-destructive-text');
+    expect(classes).not.toContain('text-destructive');
     expect(classes).not.toContain('text-muted-foreground');
-    expect(classes).toContain('hover:text-destructive');
-    expect(classes).toContain('hover:bg-accent');
-    expect(classes).not.toContain('dark:hover:bg-accent/50');
+    expect(classes).toContain('hover:text-destructive-text');
+    expect(classes).toContain('hover:bg-destructive/5');
+    expect(classes).toContain('dark:hover:bg-destructive/15');
+    expect(classes).not.toContain('hover:bg-accent');
   });
 
   it.each(['icon-xs', 'icon-sm', 'icon', 'icon-field'] as const)(
@@ -75,8 +79,10 @@ describe('Button variants', () => {
         </Button>,
       ).split(' ');
       expect(classes).toContain('text-muted-foreground');
-      expect(classes).not.toContain('text-destructive');
-      expect(classes).toContain('hover:text-destructive');
+      expect(classes).not.toContain('text-destructive-text');
+      expect(classes).toContain('hover:text-destructive-text');
+      expect(classes).toContain('hover:bg-destructive/5');
+      expect(classes).toContain('dark:hover:bg-destructive/15');
     },
   );
 
@@ -409,7 +415,7 @@ describe('Button loading with an icon', () => {
 });
 
 describe('Button dark hover', () => {
-  it.each(['ghost', 'ghost-muted', 'ghost-destructive'] as const)(
+  it.each(['ghost', 'ghost-muted'] as const)(
     '%s hovers to solid accent in both themes',
     (variant) => {
       const classes = buttonVariants({ variant }).split(' ');

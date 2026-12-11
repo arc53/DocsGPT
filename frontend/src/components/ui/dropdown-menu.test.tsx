@@ -121,6 +121,31 @@ describe('ActionMenu', () => {
     expect(del.getAttribute('data-variant')).toBe('destructive');
   });
 
+  // A destructive item is a red label, like a labelled ghost-destructive:
+  // the text-safe red for its text and glyph, over the fill's red tint.
+  it('draws a destructive item in the text red over the red tint', async () => {
+    await render(<ActionMenu options={options()} triggerLabel="Menu" open />);
+    const classes = items()[1].className.split(' ');
+    expect(classes).toContain(
+      'data-[variant=destructive]:text-destructive-text',
+    );
+    expect(classes).toContain(
+      'data-[variant=destructive]:focus:text-destructive-text',
+    );
+    expect(classes).toContain(
+      'data-[variant=destructive]:*:[svg]:text-destructive-text!',
+    );
+    expect(classes).not.toContain(
+      'data-[variant=destructive]:text-destructive',
+    );
+    expect(classes).toContain(
+      'data-[variant=destructive]:focus:bg-destructive/15',
+    );
+    expect(classes).toContain(
+      'dark:data-[variant=destructive]:focus:bg-destructive/20',
+    );
+  });
+
   it('calls onClick on select without the click reaching the parent', async () => {
     const onCard = vi.fn();
     const onEdit = vi.fn();

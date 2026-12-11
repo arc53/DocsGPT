@@ -53,9 +53,10 @@ const buttonVariantOptions = {
       'text-muted-foreground hover:bg-accent hover:text-foreground',
     // Actions that lose something: red at rest with a label (grey until
     // hover is never red on touch); an icon size mutes it until hover
-    // (the compound variant below).
+    // (the compound variant below). Text in the text-safe red, hovering
+    // with a red tint like a destructive menu item (light /15 is under AA).
     'ghost-destructive':
-      'text-destructive hover:bg-accent hover:text-destructive',
+      'text-destructive-text hover:bg-destructive/5 hover:text-destructive-text dark:hover:bg-destructive/15',
     // The same two on a row that is already bg-accent or
     // bg-sidebar-accent (a highlighted Command item, a hovered card or
     // sidebar row), where an accent hover would be invisible.

@@ -47,6 +47,7 @@ through `@theme inline`, so `bg-`, `text-`, `border-`, `ring-`, `fill-` and
 | `link`                                  | text links: the Button `link` variant, `text-link`                                                                                                           | `text-primary` on a link                                            |
 | `secondary`, `secondary-foreground`     | pressed and active toggles (a brand tint), secondary buttons, the question bubble                                                                            | `bg-accent` on an active icon button                                |
 | `destructive`, `destructive-foreground` | errors, failed states, dangerous actions                                                                                                                     | `text-red-*`, `bg-red-50/100`, `#B42318`, `#E60000`                 |
+| `destructive-text`                      | red as text, a label at 14px: a labelled `ghost-destructive`, a destructive menu item. `destructive` is the fill                                             | `text-destructive` on a red label                                   |
 | `success`, `success-foreground`         | completed, active, healthy                                                                                                                                   | `text-green-*`, `text-emerald-*`, `bg-green-50/100`                 |
 | `warning`, `warning-foreground`         | paused, pending review, degraded                                                                                                                             | `text-amber-*`, `text-yellow-*`, `text-orange-*`, `bg-amber-50/100` |
 | `info`, `info-foreground`               | running, informational                                                                                                                                       | `text-blue-*`, `bg-blue-50/100`                                     |
@@ -65,7 +66,10 @@ so their contrast is low. Against white in light mode, `destructive` and
 `success` are about 3.8:1, `warning` is 2.9:1 and `info` is 5.2:1. On the
 dark card, `destructive` is 2.9:1 and the others are 5.5:1 or more. Do not
 use them for long body text; they are for badges, icons, short labels and
-fills.
+fills. A red label a person acts on (a labelled `ghost-destructive`, a
+destructive menu item) is `text-destructive-text` instead: #dc2626 in light
+(4.83:1 on white), #f87171 in dark (5.04:1 on the card, 4.61:1 on its hover
+tint). It is a text colour only; fills, borders and tints stay `destructive`.
 
 `muted-foreground` is #6b6b6b in light: 5.33:1 on white, 4.93:1 on `muted`,
 4.51:1 on `accent` and 4.67:1 on `secondary`, so muted text passes AA on a
@@ -121,6 +125,8 @@ One tint scale, by purpose:
   one full-strength border (see PATTERNS.md › Activity).
 - Tinted hover on a row that is already accent: `/15` light, `/20` dark
   (`ghost-on-accent`, `ghost-destructive-on-accent`, a destructive menu item).
+- Red hover on a plain surface: `bg-destructive/5` light, `/15` dark
+  (`ghost-destructive`); light `/15` puts its red label under AA.
 - Neutral hover: solid `bg-accent` in both themes (ghost buttons, combobox,
   SelectTrigger, Card `interactive`, Dropzone, every list-row highlight).
 - Quiet panel inside a page or card: `bg-muted`, not `bg-muted/40` or `/60`.
@@ -214,10 +220,12 @@ Otherwise Secondary. Does it lose work or access? Add the red tint.
   `destructive-outline` only on the danger-zone card (see Card › Danger
   zone), and `ghost-destructive` everywhere else, always with its glyph so it
   differs from its neighbours at rest. A labelled `ghost-destructive` is red
-  at rest, because grey-until-hover is never red on touch; an icon-only one
-  (a row's trash) stays muted until hover. The same act may be Quiet red in a
-  dialog that also offers Save, and a filled red submit in a dialog where
-  leaving is the only answer.
+  at rest (`text-destructive-text`), because grey-until-hover is never red on
+  touch, and hovers with a red tint (`destructive/5` light, `/15` dark), not
+  grey, as a destructive menu item does; an icon-only one (a row's trash)
+  stays muted until hover, then takes the same red and tint. The same act
+  may be Quiet red in a dialog that also offers Save, and a filled red submit
+  in a dialog where leaving is the only answer.
 - **Two looks per group:** Main plus one other, Quiet in a footer and
   Secondary in page chrome and rows. Icon-only Quiet buttons, the ⋯ and one
   red Quiet extra (Don't save, Discard, Cancel request) don't count. So a
