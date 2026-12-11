@@ -3,6 +3,20 @@
     "openNewChat": "開啟新聊天",
     "share": "分享"
   },
+  "actions": {
+    "cancel": "取消",
+    "close": "關閉",
+    "copy": "複製",
+    "discard": "捨棄",
+    "done": "完成",
+    "download": "下載",
+    "edit": "編輯",
+    "reconnect": "重新連線",
+    "remove": "移除",
+    "retry": "重試",
+    "syncNow": "立即同步",
+    "takeOver": "接手"
+  },
   "activity": {
     "calendar": {
       "agentFilter": "代理",

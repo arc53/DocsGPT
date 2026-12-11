@@ -2,6 +2,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import { ACTIONS, actionVariant } from '@/components/ui/actions';
 import { badgeVariantNames } from '@/components/ui/badge';
 import {
   buttonPlaceNames,
@@ -82,6 +83,22 @@ describe('gallery matrices follow the cva config', () => {
       // Labelled and icon-only, except the footer, which has no icon place.
       const iconOnly = buttons.filter((b) => b.hasAttribute('aria-label'));
       expect(iconOnly.length > 0).toBe(buttonPlaceNames[index] !== 'footer');
+    });
+  });
+
+  it('the verb table has one row per ACTIONS entry, drawn from the entry', async () => {
+    await render(<ButtonSection />);
+    const table = container.querySelector('[data-testid="action-verbs"]');
+    expect(table).not.toBeNull();
+    const rows = Array.from(table!.querySelectorAll(':scope > .contents'));
+    expect(rows.map((row) => row.firstElementChild?.textContent)).toEqual(
+      Object.keys(ACTIONS),
+    );
+    rows.forEach((row) => {
+      const entry =
+        ACTIONS[row.firstElementChild!.textContent as keyof typeof ACTIONS];
+      const labelled = row.querySelector('button:not([aria-label])');
+      expect(labelled?.getAttribute('data-variant')).toBe(actionVariant(entry));
     });
   });
 

@@ -3,6 +3,20 @@
     "openNewChat": "Open New Chat",
     "share": "Share"
   },
+  "actions": {
+    "cancel": "Cancel",
+    "close": "Close",
+    "copy": "Copy",
+    "discard": "Discard",
+    "done": "Done",
+    "download": "Download",
+    "edit": "Edit",
+    "reconnect": "Reconnect",
+    "remove": "Remove",
+    "retry": "Retry",
+    "syncNow": "Sync now",
+    "takeOver": "Take over"
+  },
   "activity": {
     "calendar": {
       "agentFilter": "Agent",

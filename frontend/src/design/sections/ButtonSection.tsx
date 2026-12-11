@@ -21,6 +21,12 @@ import {
   X,
 } from 'lucide-react';
 import { useState } from 'react';
+import {
+  ACTIONS,
+  ActionButton,
+  type ActionEntry,
+  type ActionVerb,
+} from '@/components/ui/actions';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import {
@@ -62,6 +68,15 @@ const TRIGGER_TIMEZONES = [
   { value: 'Europe/Berlin', label: 'Europe/Berlin', hint: 'UTC+02:00' },
   { value: 'America/Chicago', label: 'America/Chicago', hint: 'UTC−05:00' },
 ];
+
+// The verb table, drawn from ui/actions so the gallery can't go stale.
+// A verb with no shared label shows its key as words ("saveDraft" → "Save draft").
+const VERBS = Object.entries(ACTIONS) as [ActionVerb, ActionEntry][];
+const verbWords = (verb: ActionVerb) => {
+  if (verb === 'dontSave') return "Don't save";
+  const words = verb.replace(/([A-Z])/g, ' $1').toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+};
 
 const ICON_SIZES = buttonSizeNames.filter(
   (size): size is Extract<typeof size, `icon${string}`> =>
@@ -651,6 +666,41 @@ export default function ButtonSection() {
               current one.
             </span>
           </div>
+        </div>
+      </Example>
+      <Example
+        title="Verbs"
+        code='<ActionButton verb="retry" place="row" /> · <IconButton icon={ACTIONS.retry.icon} /> · a Main draws no glyph'
+      >
+        <div
+          data-testid="action-verbs"
+          className="grid grid-cols-[8rem_auto_1fr] items-center gap-x-6 gap-y-3"
+        >
+          {VERBS.map(([verb, entry]) => (
+            <div key={verb} className="contents">
+              <span className="text-muted-foreground font-mono text-xs">
+                {verb}
+              </span>
+              <div>
+                {/* The casts pick a side of ActionButton's label union. */}
+                {entry.labelKey ? (
+                  <ActionButton verb={verb as 'retry'} place="row" />
+                ) : (
+                  <ActionButton
+                    verb={verb as 'saveDraft'}
+                    place="row"
+                    label={verbWords(verb)}
+                  />
+                )}
+              </div>
+              <span className="text-muted-foreground flex items-center gap-2 font-mono text-xs">
+                {entry.icon ? <entry.icon className="size-4" /> : null}
+                {[entry.look, entry.tint, entry.labelKey]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </span>
+            </div>
+          ))}
         </div>
       </Example>
       <Example

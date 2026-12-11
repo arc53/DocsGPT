@@ -399,7 +399,21 @@ One glyph per verb:
 | Save draft       | `Save`       | Remove from a row          | `X`                               |
 | Cancel a job     | `CircleX`    | Cancel a monitor           | `CircleStop`                      |
 
-<!-- API: the verb table (`ui/actions.ts`) and ActionButton go here when they land. -->
+The list lives in code as `ACTIONS` (`ui/actions.tsx`): one entry per verb
+with its `icon`, its `look` (`main`, `secondary` or `quiet`), a `tint` of
+`destructive` for the red ones, and a `labelKey` (`actions.*`) only where
+the label is the bare verb everywhere (Retry, Edit, Download, Copy,
+Reconnect, Remove, Discard, Done, Close, Cancel, Take over, Sync now). Take
+a verb's glyph from it, never from `lucide-react`:
+`IconButton icon={ACTIONS.remove.icon}`, a menu row's `icon`. A labelled verb is
+`<ActionButton verb="retry" place="row" onClick={…} />`, with `label` to
+override the word (required for a verb with no `labelKey`); it draws the
+look as `default`, `outline` or `ghost`, red as `destructive`,
+`destructive-outline` or `ghost-destructive`, with the glyph first, and a
+Main draws no glyph. Cancel and Done have none at all. An icon-only verb is
+Quiet: an `IconButton`, not an `ActionButton`. Answers, links and pickers
+are not verbs; the drafter's Improve is `WandButton`. /design › Verbs draws
+the whole table.
 
 **Labels:** one verb, at most two words, sentence case. Add the object only
 when two buttons in the group would otherwise read the same (Save / Save

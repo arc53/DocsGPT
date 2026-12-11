@@ -3,6 +3,20 @@
     "openNewChat": "Neuen Chat öffnen",
     "share": "Teilen"
   },
+  "actions": {
+    "cancel": "Abbrechen",
+    "close": "Schließen",
+    "copy": "Kopieren",
+    "discard": "Verwerfen",
+    "done": "Fertig",
+    "download": "Herunterladen",
+    "edit": "Bearbeiten",
+    "reconnect": "Neu verbinden",
+    "remove": "Entfernen",
+    "retry": "Erneut versuchen",
+    "syncNow": "Jetzt synchronisieren",
+    "takeOver": "Übernehmen"
+  },
   "activity": {
     "calendar": {
       "agentFilter": "Agent",

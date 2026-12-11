@@ -3,6 +3,20 @@
     "openNewChat": "打开新聊天",
     "share": "分享"
   },
+  "actions": {
+    "cancel": "取消",
+    "close": "关闭",
+    "copy": "复制",
+    "discard": "放弃",
+    "done": "完成",
+    "download": "下载",
+    "edit": "编辑",
+    "reconnect": "重新连接",
+    "remove": "移除",
+    "retry": "重试",
+    "syncNow": "立即同步",
+    "takeOver": "接管"
+  },
   "activity": {
     "calendar": {
       "agentFilter": "智能体",

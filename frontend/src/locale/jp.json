@@ -3,6 +3,20 @@
     "openNewChat": "新しいチャットを開く",
     "share": "共有"
   },
+  "actions": {
+    "cancel": "キャンセル",
+    "close": "閉じる",
+    "copy": "コピー",
+    "discard": "破棄",
+    "done": "完了",
+    "download": "ダウンロード",
+    "edit": "編集",
+    "reconnect": "再接続",
+    "remove": "削除",
+    "retry": "再試行",
+    "syncNow": "今すぐ同期",
+    "takeOver": "引き継ぐ"
+  },
   "activity": {
     "calendar": {
       "agentFilter": "エージェント",

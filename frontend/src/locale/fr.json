@@ -3,6 +3,20 @@
     "openNewChat": "Ouvrir une nouvelle conversation",
     "share": "Partager"
   },
+  "actions": {
+    "cancel": "Annuler",
+    "close": "Fermer",
+    "copy": "Copier",
+    "discard": "Abandonner",
+    "done": "Terminé",
+    "download": "Télécharger",
+    "edit": "Modifier",
+    "reconnect": "Reconnecter",
+    "remove": "Retirer",
+    "retry": "Réessayer",
+    "syncNow": "Synchroniser maintenant",
+    "takeOver": "Reprendre"
+  },
   "activity": {
     "calendar": {
       "agentFilter": "Agent",
