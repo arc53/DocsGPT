@@ -419,6 +419,52 @@ describe('SettingsTab', () => {
     expect(onDirtyChange).toHaveBeenLastCalledWith(false);
   });
 
+  // The page's leave dialog saves through the tab: offered only while the
+  // edit can be saved, and a refused save rejects with what to show.
+  it("gives the page a save for its leave dialog while the name isn't blank", async () => {
+    const onLeaveSave = vi.fn();
+    act(() =>
+      root.render(
+        <MemoryRouter initialEntries={['/teams/t1/settings']}>
+          <SettingsTab team={TEAM} role="owner" onLeaveSave={onLeaveSave} />
+        </MemoryRouter>,
+      ),
+    );
+    await flush();
+    expect(onLeaveSave).toHaveBeenLastCalledWith(null);
+    const name = body().querySelector<HTMLInputElement>(
+      'input[name="team-name"]',
+    )!;
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!;
+    const type = (value: string) =>
+      act(() => {
+        setter.call(name, value);
+        name.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    type('Ops desk');
+    const save = onLeaveSave.mock.lastCall![0] as () => Promise<void>;
+    expect(save).toBeTypeOf('function');
+    await act(async () => save());
+    expect(update).toHaveBeenCalledWith(
+      't1',
+      { name: 'Ops desk', description: 'Freight desk' },
+      TOKEN,
+    );
+
+    update.mockResolvedValue({ success: false, message: 'Name taken' });
+    await expect(
+      (onLeaveSave.mock.lastCall![0] as () => Promise<void>)(),
+    ).rejects.toThrow('Name taken');
+
+    type('  ');
+    expect(onLeaveSave).toHaveBeenLastCalledWith(null);
+    act(() => root.render(<MemoryRouter />));
+    expect(onLeaveSave).toHaveBeenLastCalledWith(null);
+  });
+
   it('reports nothing unsaved once it closes', async () => {
     const onDirtyChange = vi.fn();
     act(() =>

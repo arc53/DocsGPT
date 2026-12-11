@@ -2173,8 +2173,10 @@ saving is possible: it saves and leaves, and a rejection keeps the dialog
 open with `error` (a string, or a function of the rejection); while it
 runs, Don't save and Cancel are off. `submitLabel` renames Save (Save as
 copy after a conflict), and `name`, the saved name, goes in the
-description. Never build a leave dialog by hand, nor give it an `outline`
-"Leave without saving".
+description. A page whose exits go through `useLeaveGuard` passes the same
+Save as its second argument (`{ onSave, name, error }`) while the form can
+be saved (team Settings; Leave only while the name is blank). Never build a
+leave dialog by hand, nor give it an `outline` "Leave without saving".
 
 A Popover, date picker or picker opened inside a Modal or Sheet takes
 `modal` (Radix's, or `MultiSelect`'s; Combobox is modal by default), or its

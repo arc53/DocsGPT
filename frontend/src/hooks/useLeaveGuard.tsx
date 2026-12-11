@@ -15,6 +15,17 @@ export type LeaveOptions = NavigateOptions & { beforeLeave?: () => void };
 export type LeaveTo = (path: string, options?: LeaveOptions) => void;
 
 /**
+ * The leave dialog's Save, for a form that can be saved right now.
+ * `onSave` rejects to keep the dialog open with `error`; `name` is the
+ * saved name the description quotes.
+ */
+export type LeaveSave = {
+  onSave: () => Promise<void>;
+  name?: string;
+  error?: string | ((reason: unknown) => string);
+};
+
+/**
  * Leave now through the router, running `beforeLeave` first.
  *
  * Args:
@@ -36,7 +47,9 @@ export function leaveNow(
  * Asks before a builder's own exits leave unsaved work: a picker footer's
  * "Go to Tools / Knowledge / Prompts" link and Upload's Browse connectors.
  * With nothing unsaved they go at once; otherwise UnsavedChangesDialog asks
- * "Leave without saving?" with Leave or Cancel. A link opened in a new tab
+ * "Leave without saving?" with Leave or Cancel, or, given `save`, "Save
+ * changes before leaving?", whose Save saves and then goes. A link opened
+ * in a new tab
  * (Cmd, Ctrl, Shift or middle click) never asks. The app's router
  * can't block every navigation, so it covers the exits the builder draws;
  * a reload, a closed tab or a typed URL gets the browser's own prompt
@@ -44,13 +57,18 @@ export function leaveNow(
  *
  * Args:
  *   dirty: Whether leaving now would lose changes.
+ *   save: The dialog's Save, while the form can be saved; absent, the
+ *     dialog offers Leave only.
  *
  * Returns:
  *   `onNavigate(close)`, a link's click handler that closes the picker
  *   first; `leaveTo(path, options)` for a programmatic exit (a dialog's
  *   button, Browse connectors); and `dialog` to render.
  */
-export function useLeaveGuard(dirty: boolean): {
+export function useLeaveGuard(
+  dirty: boolean,
+  save?: LeaveSave | null,
+): {
   onNavigate: (
     close?: () => void,
   ) => (event: MouseEvent<HTMLAnchorElement>) => void;
@@ -96,6 +114,17 @@ export function useLeaveGuard(dirty: boolean): {
     leaveTo,
     dialog: pending ? (
       <UnsavedChangesDialog
+        name={save?.name}
+        onSave={
+          save
+            ? async () => {
+                await save.onSave();
+                setPending(null);
+                leaveNow(navigate, pending.path, pending.options);
+              }
+            : undefined
+        }
+        error={save?.error}
         onClose={() => setPending(null)}
         onLeave={() => leaveNow(navigate, pending.path, pending.options)}
       />

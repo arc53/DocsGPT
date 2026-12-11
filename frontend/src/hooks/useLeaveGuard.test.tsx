@@ -6,7 +6,7 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
-import { useLeaveGuard } from './useLeaveGuard';
+import { type LeaveSave, useLeaveGuard } from './useLeaveGuard';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -16,8 +16,8 @@ describe('useLeaveGuard', () => {
   const close = vi.fn();
 
   const beforeLeave = vi.fn();
-  function Builder({ dirty }: { dirty: boolean }) {
-    const { onNavigate, leaveTo, dialog } = useLeaveGuard(dirty);
+  function Builder({ dirty, save }: { dirty: boolean; save?: LeaveSave }) {
+    const { onNavigate, leaveTo, dialog } = useLeaveGuard(dirty, save);
     return (
       <>
         <Link to="/settings/tools" onClick={onNavigate(close)}>
@@ -37,12 +37,15 @@ describe('useLeaveGuard', () => {
     );
   }
 
-  const render = (dirty: boolean) =>
+  const render = (dirty: boolean, save?: LeaveSave) =>
     act(async () =>
       root.render(
         <MemoryRouter initialEntries={['/agents/new']}>
           <Routes>
-            <Route path="/agents/new" element={<Builder dirty={dirty} />} />
+            <Route
+              path="/agents/new"
+              element={<Builder dirty={dirty} save={save} />}
+            />
             <Route path="/settings/tools" element={<p>tools page</p>} />
             <Route
               path="/settings/connectors"
@@ -104,6 +107,48 @@ describe('useLeaveGuard', () => {
     await act(async () => dialogButton('cancel').click());
     expect(dialog()).toBeNull();
     expect(container.textContent).toContain('go');
+  });
+
+  // A form that can save offers Save first: it saves, then leaves.
+  it('saves and leaves where saving is possible', async () => {
+    const onSave = vi.fn(() => Promise.resolve());
+    await render(true, { onSave, name: 'Operations' });
+    await act(async () => link().click());
+    expect(dialog()!.textContent).toContain(
+      'components.unsavedChanges.saveTitle',
+    );
+    expect(dialog()!.textContent).toContain(
+      'components.unsavedChanges.saveDescriptionNamed',
+    );
+    await act(async () =>
+      dialogButton('components.unsavedChanges.save').click(),
+    );
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toBe('tools page');
+  });
+
+  it('stays with the error when the save is refused', async () => {
+    await render(true, {
+      onSave: () => Promise.reject(new Error('Name taken')),
+      error: (reason) => (reason as Error).message,
+    });
+    await act(async () => link().click());
+    await act(async () =>
+      dialogButton('components.unsavedChanges.save').click(),
+    );
+    expect(dialog()!.textContent).toContain('Name taken');
+    expect(container.textContent).toContain('go');
+  });
+
+  it("leaves without saving on Don't save", async () => {
+    const onSave = vi.fn(() => Promise.resolve());
+    await render(true, { onSave });
+    await act(async () => link().click());
+    await act(async () =>
+      dialogButton('components.unsavedChanges.dontSave').click(),
+    );
+    expect(onSave).not.toHaveBeenCalled();
+    expect(container.textContent).toBe('tools page');
   });
 
   // A new tab leaves the builder where it is, so there is nothing to lose.

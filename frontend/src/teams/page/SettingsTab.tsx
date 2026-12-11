@@ -1,5 +1,5 @@
 import { FileDown } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
 import { useNavigate } from 'react-router-dom';
@@ -91,6 +91,12 @@ type SettingsTabProps = {
   role: TeamRole;
   /** Called with whether the name or description has unsaved changes. */
   onDirtyChange?: (dirty: boolean) => void;
+  /**
+   * Called with the save the page's leave dialog offers: set while the
+   * changes can be saved, null while nothing is unsaved or the name is
+   * blank. It rejects with the message to show when the save fails.
+   */
+  onLeaveSave?: (save: (() => Promise<void>) | null) => void;
 };
 
 /**
@@ -103,6 +109,7 @@ export default function SettingsTab({
   team,
   role,
   onDirtyChange,
+  onLeaveSave,
 }: SettingsTabProps) {
   const { t } = useTranslation();
   const dispatch = useDispatch<AppDispatch>();
@@ -211,27 +218,45 @@ export default function SettingsTab({
   }, [dirty, onDirtyChange]);
   useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
 
-  const handleSave = async () => {
-    if (!name.trim() || saving) return;
+  // Rejects with the message to show, so the leave dialog can keep it open.
+  const saveTeam = useCallback(async () => {
     setSaving(true);
-    setSaveError(null);
     try {
-      const res = await teamsService.update(
-        team.id,
-        { name: name.trim(), description: description.trim() },
-        token,
-      );
-      if (!res || res.success === false) {
-        setSaveError(res?.message ?? t('settings.teams.updateFailed'));
-        return;
+      let res;
+      try {
+        res = await teamsService.update(
+          team.id,
+          { name: name.trim(), description: description.trim() },
+          token,
+        );
+      } catch (error) {
+        throw new Error(
+          teamErrorMessage(t, error, t('settings.teams.updateFailed')),
+          { cause: error },
+        );
       }
-      refreshTeams();
-    } catch (error) {
-      setSaveError(
-        teamErrorMessage(t, error, t('settings.teams.updateFailed')),
-      );
+      if (!res || res.success === false)
+        throw new Error(res?.message ?? t('settings.teams.updateFailed'));
+      dispatch(loadTeams({ token }));
+      dispatch(loadWorkspaces({ token }));
     } finally {
       setSaving(false);
+    }
+  }, [team.id, name, description, token, t, dispatch]);
+
+  const canSave = dirty && name.trim() !== '';
+  useEffect(() => {
+    onLeaveSave?.(canSave ? saveTeam : null);
+  }, [canSave, saveTeam, onLeaveSave]);
+  useEffect(() => () => onLeaveSave?.(null), [onLeaveSave]);
+
+  const handleSave = async () => {
+    if (!name.trim() || saving) return;
+    setSaveError(null);
+    try {
+      await saveTeam();
+    } catch (error) {
+      setSaveError((error as Error).message);
     }
   };
 

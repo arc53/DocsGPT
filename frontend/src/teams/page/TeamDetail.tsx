@@ -61,9 +61,28 @@ export default function TeamDetail() {
   const [liveRole, setLiveRole] = useState<TeamRole | null>(null);
   const [grantsSettled, setGrantsSettled] = useState(false);
   // The Settings tab's unsaved name or description; the page's own exits
-  // (the crumb, the tab links) ask before dropping it.
+  // (the crumb, the tab links) ask before dropping it, offering Save while
+  // the tab can save it (not with a blank name).
   const [settingsDirty, setSettingsDirty] = useState(false);
-  const leaveGuard = useLeaveGuard(settingsDirty);
+  const [settingsSave, setSettingsSave] = useState<{
+    save: () => Promise<void>;
+  } | null>(null);
+  const onSettingsLeaveSave = useCallback(
+    (save: (() => Promise<void>) | null) =>
+      setSettingsSave(save ? { save } : null),
+    [],
+  );
+  const leaveGuard = useLeaveGuard(
+    settingsDirty,
+    settingsSave && {
+      onSave: settingsSave.save,
+      name: team?.name,
+      error: (reason) =>
+        reason instanceof Error && reason.message
+          ? reason.message
+          : t('settings.teams.updateFailed'),
+    },
+  );
 
   useEffect(() => {
     dispatch(loadTeams({ token }));
@@ -253,6 +272,7 @@ export default function TeamDetail() {
             team={team}
             role={role}
             onDirtyChange={setSettingsDirty}
+            onLeaveSave={onSettingsLeaveSave}
           />
         )}
       </div>
