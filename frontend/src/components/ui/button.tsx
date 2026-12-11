@@ -10,26 +10,29 @@ import { cn, destructiveRing, focusRing, invalidState } from '@/lib/utils';
 const buttonVariantOptions = {
   // Size comes before variant so a variant's own weight (combobox's
   // font-normal) wins over the size's font-medium. Type lives on the
-  // size, not the base, so size="text" can inherit it.
+  // size, not the base, so size="text" can inherit it. Every other size
+  // sets font-sans, so a button never inherits font-mono.
   size: {
-    xs: "h-7 gap-1 px-2 text-xs font-medium has-[>svg,>[data-slot=button-label]>svg]:px-1.5 [&_svg:not([class*='size-'])]:size-3.5",
-    sm: 'h-8 gap-1.5 px-3 text-sm font-medium has-[>svg,>[data-slot=button-label]>svg]:px-2.5',
+    xs: "h-7 gap-1 px-2 text-xs font-sans font-medium has-[>svg,>[data-slot=button-label]>svg]:px-1.5 [&_svg:not([class*='size-'])]:size-3.5",
+    sm: 'h-8 gap-1.5 px-3 text-sm font-sans font-medium has-[>svg,>[data-slot=button-label]>svg]:px-2.5',
     default:
-      'h-9 px-4 py-2 text-sm font-medium has-[>svg,>[data-slot=button-label]>svg]:px-3',
-    lg: 'h-10 px-6 text-sm font-medium has-[>svg,>[data-slot=button-label]>svg]:px-4',
+      'h-9 px-4 py-2 text-sm font-sans font-medium has-[>svg,>[data-slot=button-label]>svg]:px-3',
+    lg: 'h-10 px-6 text-sm font-sans font-medium has-[>svg,>[data-slot=button-label]>svg]:px-4',
     // The form-row height (38px), shared with Input default/field and
     // SelectTrigger field, for pickers and buttons that sit among fields.
     field:
-      'h-9.5 px-4 text-sm font-medium has-[>svg,>[data-slot=button-label]>svg]:px-3',
-    'icon-xs': 'size-7 text-sm font-medium',
-    'icon-sm': 'size-8 text-sm font-medium',
-    icon: "size-9 text-sm font-medium [&_svg:not([class*='size-'])]:size-5",
+      'h-9.5 px-4 text-sm font-sans font-medium has-[>svg,>[data-slot=button-label]>svg]:px-3',
+    'icon-xs': 'size-7 text-sm font-sans font-medium',
+    'icon-sm': 'size-8 text-sm font-sans font-medium',
+    icon: "size-9 text-sm font-sans font-medium [&_svg:not([class*='size-'])]:size-5",
+    // A framed icon button among 38px fields or chrome pills (place sets it).
+    'icon-field': 'size-9.5 text-sm font-sans font-medium',
     // A standalone link (Show all, a picker footer): no height or
     // padding, but 14px medium, so it still reads as a control.
     // Both link sizes draw an unsized icon at 12px: a trailing link icon
     // (ArrowRight, ExternalLink) is 12px. A leading icon sets its own size-4.
     inline:
-      "h-auto p-0 text-sm font-medium [&_svg:not([class*='size-'])]:size-3",
+      "h-auto p-0 text-sm font-sans font-medium [&_svg:not([class*='size-'])]:size-3",
     // A link in running text: no height or padding and no type of its
     // own, so it takes the sentence's size, weight and line-height and
     // wraps with the text. The variant's colour stays (the link token for link).
@@ -48,9 +51,11 @@ const buttonVariantOptions = {
     ghost: 'hover:bg-accent hover:text-accent-foreground',
     'ghost-muted':
       'text-muted-foreground hover:bg-accent hover:text-foreground',
-    // Icon actions that remove something: muted at rest, red on hover.
+    // Actions that lose something: red at rest with a label (grey until
+    // hover is never red on touch); an icon size mutes it until hover
+    // (the compound variant below).
     'ghost-destructive':
-      'text-muted-foreground hover:bg-accent hover:text-destructive',
+      'text-destructive hover:bg-accent hover:text-destructive',
     // The same two on a row that is already bg-accent or
     // bg-sidebar-accent (a highlighted Command item, a hovered card or
     // sidebar row), where an accent hover would be invisible.
@@ -91,6 +96,16 @@ const buttonVariantOptions = {
   },
 };
 
+// What each place resolves to (DESIGN.md › Button › Which place). An
+// explicit size or shape on the Button still wins; IconButton has its own
+// table for icon-only buttons.
+const buttonPlaces = {
+  chrome: { size: 'field', shape: 'pill' },
+  footer: { size: 'lg', shape: 'pill' },
+  row: { size: 'sm', shape: 'pill' },
+  form: { size: 'field', shape: 'default' },
+} as const;
+
 const buttonVariants = cva(
   `${focusRing} ${invalidState} inline-flex items-center justify-center gap-2 whitespace-nowrap transition disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg:not([class*='size-'])]:size-4 shrink-0 [&_svg]:shrink-0 outline-none focus-visible:border-ring`,
   // Icon padding (has-[>svg]) also matches an svg inside the invisible label
@@ -115,6 +130,12 @@ const buttonVariants = cva(
         size: 'field',
         class: 'px-5 has-[>svg,>[data-slot=button-label]>svg]:px-4',
       },
+      // An icon-only remove (a row's trash) stays muted until hover.
+      {
+        variant: 'ghost-destructive',
+        size: ['icon-xs', 'icon-sm', 'icon', 'icon-field'],
+        class: 'text-muted-foreground',
+      },
       // A combobox is a field: 16px text on phones (like Input, so the row
       // reads one size), 14px from md. The small sizes stay 14px.
       {
@@ -137,11 +158,14 @@ const buttonVariants = cva(
   },
 );
 
+type ButtonPlace = keyof typeof buttonPlaces;
+
 function Button({
   className,
   variant = 'default',
-  size = 'default',
-  shape = 'default',
+  place,
+  size: sizeProp,
+  shape: shapeProp,
   tone,
   asChild = false,
   loading = false,
@@ -152,6 +176,13 @@ function Button({
   VariantProps<typeof buttonVariants> & {
     asChild?: boolean;
     /**
+     * Where the button sits, which sets its size and shape: `chrome` (page
+     * toolbars and headers), `footer` (modal and panel footers), `row` (rows,
+     * cards, panel headers), `form` (beside a field). An explicit `size` or
+     * `shape` wins.
+     */
+    place?: ButtonPlace;
+    /**
      * Disables the button and draws a 16px spinner over its label. The label
      * stays in the layout (invisible), so the width doesn't jump. A link
      * (`size="text"` or `"inline"`) has no frame to hold that space, so its
@@ -160,12 +191,15 @@ function Button({
     loading?: boolean;
   }) {
   const Comp = asChild ? Slot.Root : 'button';
+  const size = sizeProp ?? (place ? buttonPlaces[place].size : 'default');
+  const shape = shapeProp ?? (place ? buttonPlaces[place].shape : 'default');
   const linkSized = size === 'text' || size === 'inline';
 
   return (
     <Comp
       data-slot="button"
       data-variant={variant}
+      data-place={place}
       data-size={size}
       data-shape={shape}
       data-tone={tone ?? undefined}
@@ -211,4 +245,14 @@ const buttonVariantNames = Object.keys(
 /** Every `size` key, in declaration order. */
 const buttonSizeNames = Object.keys(buttonVariantOptions.size) as ButtonSize[];
 
-export { Button, buttonSizeNames, buttonVariantNames, buttonVariants };
+/** Every `place`, in declaration order. */
+const buttonPlaceNames = Object.keys(buttonPlaces) as ButtonPlace[];
+
+export {
+  Button,
+  buttonPlaceNames,
+  buttonSizeNames,
+  buttonVariantNames,
+  buttonVariants,
+};
+export type { ButtonPlace };

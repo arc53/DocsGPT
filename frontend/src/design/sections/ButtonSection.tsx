@@ -7,6 +7,7 @@ import {
   MoreHorizontal,
   Pencil,
   Pin,
+  RotateCcw,
   Play,
   Plus,
   Settings,
@@ -24,6 +25,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import {
   Button,
+  buttonPlaceNames,
   buttonSizeNames,
   buttonVariantNames,
 } from '@/components/ui/button';
@@ -116,6 +118,52 @@ export default function ButtonSection() {
               </div>
             ))}
           </div>
+        </div>
+      </Example>
+      <Example
+        title="Places"
+        code='<Button place="chrome" | "footer" | "row" | "form"> · <IconButton place="chrome" | "row" | "form">'
+      >
+        <div
+          data-testid="button-places"
+          className="grid grid-cols-[6rem_auto] items-center gap-x-6 gap-y-3"
+        >
+          {buttonPlaceNames.map((place) => (
+            <div key={place} className="contents">
+              <span className="text-muted-foreground font-mono text-xs">
+                {place}
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                {place === 'footer' ? (
+                  <Button place={place} variant="ghost">
+                    Cancel
+                  </Button>
+                ) : (
+                  <Button place={place} variant="outline">
+                    <RotateCcw />
+                    Retry
+                  </Button>
+                )}
+                <Button place={place}>Save</Button>
+                {place !== 'footer' && (
+                  <>
+                    <IconButton
+                      place={place}
+                      variant="ghost-muted"
+                      label="More"
+                      icon={MoreHorizontal}
+                    />
+                    <IconButton
+                      place={place}
+                      variant="outline"
+                      label="Edit"
+                      icon={Pencil}
+                    />
+                  </>
+                )}
+              </div>
+            </div>
+          ))}
         </div>
       </Example>
       <Example
@@ -607,7 +655,7 @@ export default function ButtonSection() {
       </Example>
       <Example
         title="Icon buttons"
-        code='<IconButton label="Edit" icon={Pencil} size="icon-xs" | "icon-sm" | "icon">'
+        code='<IconButton label="Edit" icon={Pencil} size="icon-xs" | "icon-sm" | "icon" | "icon-field"> (ui/ only; app code sets place)'
       >
         <div className="flex flex-wrap items-center gap-6">
           {ICON_SIZES.map((size) => (
@@ -634,7 +682,6 @@ export default function ButtonSection() {
                 <IconButton
                   size={size}
                   variant="ghost-destructive"
-                  shape="pill"
                   label="Delete"
                   icon={Trash2}
                 />

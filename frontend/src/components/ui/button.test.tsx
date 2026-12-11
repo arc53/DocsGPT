@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 import { cn } from '@/lib/utils';
 
-import { Button, buttonVariants } from './button';
+import { Button, buttonPlaceNames, buttonVariants } from './button';
 
 /** The class attribute of the rendered root element. */
 function renderedClasses(element: React.ReactElement): string {
@@ -52,12 +52,52 @@ describe('Button variants', () => {
     );
   });
 
-  it('variant="ghost-destructive" is a muted icon that warns red on hover', () => {
-    const classes = buttonVariants({ variant: 'ghost-destructive' }).split(' ');
-    expect(classes).toContain('text-muted-foreground');
+  it('a labelled ghost-destructive is red at rest', () => {
+    // Grey until hover is never red on touch.
+    const classes = renderedClasses(
+      <Button variant="ghost-destructive" size="sm">
+        Discard
+      </Button>,
+    ).split(' ');
+    expect(classes).toContain('text-destructive');
+    expect(classes).not.toContain('text-muted-foreground');
     expect(classes).toContain('hover:text-destructive');
     expect(classes).toContain('hover:bg-accent');
     expect(classes).not.toContain('dark:hover:bg-accent/50');
+  });
+
+  it.each(['icon-xs', 'icon-sm', 'icon', 'icon-field'] as const)(
+    'an icon-only ghost-destructive (%s) stays muted until hover',
+    (size) => {
+      const classes = renderedClasses(
+        <Button variant="ghost-destructive" size={size} aria-label="Delete">
+          <svg />
+        </Button>,
+      ).split(' ');
+      expect(classes).toContain('text-muted-foreground');
+      expect(classes).not.toContain('text-destructive');
+      expect(classes).toContain('hover:text-destructive');
+    },
+  );
+
+  it('sets its own font family, so it never inherits font-mono', () => {
+    expect(renderedClasses(<Button>Save</Button>).split(' ')).toContain(
+      'font-sans',
+    );
+    expect(
+      renderedClasses(
+        <Button variant="link" size="inline">
+          Show all
+        </Button>,
+      ).split(' '),
+    ).toContain('font-sans');
+  });
+
+  it('size="icon-field" is a 38px icon square with a 16px glyph', () => {
+    const classes = cn(buttonVariants({ size: 'icon-field' })).split(' ');
+    expect(classes).toContain('size-9.5');
+    expect(classes).toContain("[&_svg:not([class*='size-'])]:size-4");
+    expect(classes).not.toContain("[&_svg:not([class*='size-'])]:size-5");
   });
 
   it('size="inline" adds no height or padding, so a link sits mid-sentence', () => {
@@ -127,7 +167,8 @@ describe('Button variants', () => {
     expect(classes).toEqual(
       expect.arrayContaining(['h-auto', 'p-0', 'text-link']),
     );
-    // No type of its own: font-size, weight and line-height inherit.
+    // No type of its own: family, size, weight and line-height inherit
+    // from the sentence, mono included.
     for (const cls of ['h-9', 'px-4', 'py-2']) {
       expect(classes).not.toContain(cls);
     }
@@ -406,5 +447,61 @@ describe('Button size="icon"', () => {
     expect(html).not.toContain(
       '[&amp;_svg:not([class*=&#x27;size-&#x27;])]:size-4',
     );
+  });
+});
+
+describe('Button place', () => {
+  const parse = (element: React.ReactElement) => {
+    const host = document.createElement('div');
+    host.innerHTML = renderToStaticMarkup(element);
+    return host.firstElementChild as HTMLButtonElement;
+  };
+
+  it.each([
+    ['chrome', 'field', 'pill', ['h-9.5', 'rounded-full']],
+    ['footer', 'lg', 'pill', ['h-10', 'rounded-full']],
+    ['row', 'sm', 'pill', ['h-8', 'rounded-full']],
+    ['form', 'field', 'default', ['h-9.5', 'rounded-md']],
+  ] as const)(
+    'place="%s" is size %s, shape %s',
+    (place, size, shape, classes) => {
+      const button = parse(<Button place={place}>Save</Button>);
+      expect(button.getAttribute('data-place')).toBe(place);
+      expect(button.getAttribute('data-size')).toBe(size);
+      expect(button.getAttribute('data-shape')).toBe(shape);
+      expect(button.className.split(' ')).toEqual(
+        expect.arrayContaining([...classes]),
+      );
+    },
+  );
+
+  it('an explicit size or shape wins over the place', () => {
+    const sized = parse(
+      <Button place="row" size="icon-sm" aria-label="Edit">
+        <svg />
+      </Button>,
+    );
+    expect(sized.getAttribute('data-size')).toBe('icon-sm');
+    expect(sized.getAttribute('data-shape')).toBe('pill');
+    expect(sized.getAttribute('data-place')).toBe('row');
+
+    const shaped = parse(
+      <Button place="chrome" shape="default">
+        Save
+      </Button>,
+    );
+    expect(shaped.getAttribute('data-size')).toBe('field');
+    expect(shaped.getAttribute('data-shape')).toBe('default');
+  });
+
+  it('without a place it keeps the default size and shape and sets no data-place', () => {
+    const button = parse(<Button>Save</Button>);
+    expect(button.hasAttribute('data-place')).toBe(false);
+    expect(button.getAttribute('data-size')).toBe('default');
+    expect(button.getAttribute('data-shape')).toBe('default');
+  });
+
+  it('lists the four places', () => {
+    expect(buttonPlaceNames).toEqual(['chrome', 'footer', 'row', 'form']);
   });
 });

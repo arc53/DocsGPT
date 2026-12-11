@@ -1,16 +1,59 @@
 import * as React from 'react';
 import type { VariantProps } from 'class-variance-authority';
 
-import { Button, buttonVariants } from '@/components/ui/button';
+import {
+  Button,
+  buttonVariants,
+  type ButtonPlace,
+} from '@/components/ui/button';
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 
+type IconButtonPlace = Exclude<ButtonPlace, 'footer'>;
+type IconButtonSize = Extract<
+  VariantProps<typeof buttonVariants>['size'],
+  'icon' | 'icon-xs' | 'icon-sm' | 'icon-field'
+>;
+type IconButtonShape = NonNullable<
+  VariantProps<typeof buttonVariants>['shape']
+>;
+
+// What each place resolves to for an icon-only button (DESIGN.md › Button ›
+// Which place). A framed one (filled or outline) is 38 like the fields and
+// pills beside it, and square in a form; a borderless one is a 36 pill.
+const iconPlaces: Record<
+  IconButtonPlace,
+  Record<'bare' | 'framed', { size: IconButtonSize; shape: IconButtonShape }>
+> = {
+  chrome: {
+    bare: { size: 'icon', shape: 'pill' },
+    framed: { size: 'icon-field', shape: 'pill' },
+  },
+  row: {
+    bare: { size: 'icon-sm', shape: 'pill' },
+    framed: { size: 'icon-sm', shape: 'pill' },
+  },
+  form: {
+    bare: { size: 'icon', shape: 'pill' },
+    framed: { size: 'icon-field', shape: 'default' },
+  },
+};
+
+const FRAMED_VARIANTS = new Set<string>([
+  'default',
+  'secondary',
+  'destructive',
+  'outline',
+  'outline-primary',
+  'destructive-outline',
+]);
+
 type IconButtonProps = Omit<
   React.ComponentProps<typeof Button>,
-  'aria-label' | 'title' | 'size'
+  'aria-label' | 'title' | 'size' | 'place'
 > & {
   /** The accessible name, and the tooltip text unless `hint` is set. */
   label: string;
@@ -20,31 +63,51 @@ type IconButtonProps = Omit<
   hint?: React.ReactNode;
   /** Tooltip side: `bottom` for header buttons, `top` (default) under text. */
   side?: React.ComponentProps<typeof TooltipContent>['side'];
-  size?: Extract<
-    VariantProps<typeof buttonVariants>['size'],
-    'icon' | 'icon-xs' | 'icon-sm'
-  >;
+  /**
+   * Where it sits, which sets its size and shape: `chrome`, `row` or `form`.
+   * There is no footer place: a footer holds labelled buttons.
+   */
+  place?: IconButtonPlace;
+  /** For `ui/` parts; app code names the place instead. */
+  size?: IconButtonSize;
 };
 
 /**
  * An icon-only Button with its name and tooltip in one prop. It never sets
  * a native `title`. Pass `children` instead of `icon` for a custom glyph
- * (a spinner, an asset svg); the button stays `aria-label`-named.
+ * (a spinner, an asset svg); the button stays `aria-label`-named. It is a
+ * pill unless a framed one sits in a form.
  */
 function IconButton({
   label,
   icon: Icon,
   hint,
   side,
-  size = 'icon',
+  place,
+  size,
+  shape,
+  variant = 'default',
   type = 'button',
   children,
   ...props
 }: IconButtonProps) {
+  const resolved = place
+    ? iconPlaces[place][
+        FRAMED_VARIANTS.has(variant ?? 'default') ? 'framed' : 'bare'
+      ]
+    : undefined;
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <Button aria-label={label} size={size} type={type} {...props}>
+        <Button
+          aria-label={label}
+          variant={variant}
+          place={place}
+          size={size ?? resolved?.size ?? 'icon'}
+          shape={shape ?? resolved?.shape ?? 'pill'}
+          type={type}
+          {...props}
+        >
           {children ?? (Icon ? <Icon aria-hidden="true" /> : null)}
         </Button>
       </TooltipTrigger>

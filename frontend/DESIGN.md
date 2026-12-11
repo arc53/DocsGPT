@@ -290,7 +290,16 @@ The place sets a button's size and shape; the job never does.
 | Inside a form: beside a field, in a form table, in a sheet's or modal's body            | `field` (38)         | square | Cancel, then Save                                                                                                   |
 | Inside text                                                                             | `link text`          |        |                                                                                                                     |
 
-<!-- API: Button `place` goes here when it lands. -->
+In code the place is a prop: `<Button place="chrome" | "footer" | "row" |
+"form">` resolves to the table's size and shape and sets `data-place`
+(`data-size` and `data-shape` carry the resolved values). `IconButton` takes
+`chrome`, `row` or `form` (a footer has no icon-only button) and resolves
+by its frame: a borderless one is a 36 pill (`icon`) in chrome and forms; a
+filled or `outline` one is 38 (`icon-field`), a pill in chrome and square
+in a form; both are `icon-sm` pills in a row. Without a place an
+`IconButton` is a pill too. An explicit `size` or `shape` still wins, for
+`ui/` parts; app code names the place. `footer` is for `ModalActions`, not
+for a call site.
 
 - **One row, one height** for framed controls (filled, outlined, fields).
   `Input` and `SelectTrigger` are 38px too (Input `default`, SelectTrigger's
@@ -311,7 +320,8 @@ The place sets a button's size and shape; the job never does.
 - Where a role's look and a place's default disagree, the role wins: an
   empty state's Retry is `outline sm` even on a page with no Main.
 - A button sets its own font family; it never inherits `font-mono` from a
-  log row or a code block around it.
+  log row or a code block around it. The exception is `link text`: it is
+  part of the sentence, so it takes the sentence's family too.
 - The answers to a question (Approve / Deny, a person request's options) are
   plain row buttons: a card too narrow for them stacks them, and they never
   drop their labels.
@@ -416,8 +426,9 @@ Create only as a form's submit.
 
 | Prop      | Values                                                                                                                                                                                                                                          |
 | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `place`   | `chrome`, `footer`, `row`, `form`: sets `size` and `shape` (see Which place)                                                                                                                                                                    |
 | `variant` | `default`, `secondary`, `outline`, `outline-primary`, `ghost`, `ghost-muted`, `ghost-destructive`, `ghost-on-accent`, `ghost-destructive-on-accent`, `link`, `destructive`, `destructive-outline`, `combobox`, `sidebar-item`, `section-toggle` |
-| `size`    | `default`, `xs`, `sm`, `lg`, `field`, `icon`, `icon-xs`, `icon-sm`, `inline`, `text`; the type (size and weight) lives on the size, and `text` has none, so it inherits                                                                         |
+| `size`    | `default`, `xs`, `sm`, `lg`, `field`, `icon`, `icon-xs`, `icon-sm`, `icon-field`, `inline`, `text`; the type (size and weight) lives on the size, and `text` has none, so it inherits                                                           |
 | `shape`   | `default` (rounded-md), `pill` (rounded-full, wider padding at `default`, `lg` and `field`)                                                                                                                                                     |
 | `tone`    | unset (the variant's colour) or `current` (the text colour of what it sits in, hover included)                                                                                                                                                  |
 
@@ -1134,7 +1145,7 @@ exceptions).
 ### Tooltip (`ui/tooltip.tsx`) and IconButton (`ui/icon-button.tsx`)
 
 Every icon-only button is an `IconButton`: `<IconButton label icon hint?
-side? variant size />`. `label` is the accessible name and the tooltip text;
+side? variant place />` (`place` as in Button › Which place). `label` is the accessible name and the tooltip text;
 `hint` replaces the tooltip text when it says more than the name ("Undo
 (Ctrl+Z)"); `icon` is a lucide icon, rendered `aria-hidden`, or pass
 `children` for a swapping or custom glyph. It never sets `title`. Tooltip

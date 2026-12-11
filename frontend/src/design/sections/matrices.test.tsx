@@ -3,7 +3,11 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { badgeVariantNames } from '@/components/ui/badge';
-import { buttonSizeNames, buttonVariantNames } from '@/components/ui/button';
+import {
+  buttonPlaceNames,
+  buttonSizeNames,
+  buttonVariantNames,
+} from '@/components/ui/button';
 
 import BadgeSection from './BadgeSection';
 import ButtonSection from './ButtonSection';
@@ -58,6 +62,27 @@ describe('gallery matrices follow the cva config', () => {
       expect.arrayContaining(['default', 'link', 'sidebar-item', 'combobox']),
     );
     expect(MATRIX_SIZES).toEqual(['xs', 'sm', 'default', 'lg', 'field']);
+  });
+
+  it('the Place matrix has one row per place, and every button in it names its place', async () => {
+    await render(<ButtonSection />);
+    const matrix = container.querySelector('[data-testid="button-places"]');
+    expect(matrix).not.toBeNull();
+    const rows = Array.from(matrix!.querySelectorAll(':scope > .contents'));
+    expect(rows.map((row) => row.firstElementChild?.textContent)).toEqual(
+      buttonPlaceNames,
+    );
+    rows.forEach((row, index) => {
+      // An IconButton's data-slot is its tooltip trigger's, so match <button>.
+      const buttons = Array.from(row.querySelectorAll('button'));
+      expect(buttons.length).toBeGreaterThan(0);
+      buttons.forEach((b) =>
+        expect(b.getAttribute('data-place')).toBe(buttonPlaceNames[index]),
+      );
+      // Labelled and icon-only, except the footer, which has no icon place.
+      const iconOnly = buttons.filter((b) => b.hasAttribute('aria-label'));
+      expect(iconOnly.length > 0).toBe(buttonPlaceNames[index] !== 'footer');
+    });
   });
 
   it('shows one Badge per exported variant', async () => {

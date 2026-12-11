@@ -1,3 +1,4 @@
+import type React from 'react';
 import { Copy } from 'lucide-react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
@@ -29,9 +30,11 @@ describe('IconButton', () => {
     expect(html).toContain('aria-label="Undo"');
   });
 
-  it('defaults to a 36px square icon button', () => {
+  it('defaults to a 36px round icon button', () => {
     const html = renderToStaticMarkup(<IconButton label="Copy" icon={Copy} />);
     expect(html).toContain('size-9');
+    expect(html).toContain('rounded-full');
+    expect(html).toContain('data-shape="pill"');
     expect(html).toContain('type="button"');
   });
 
@@ -51,5 +54,57 @@ describe('IconButton', () => {
       </TooltipProvider>,
     );
     expect(html).toContain('aria-label="Copy"');
+  });
+});
+
+describe('IconButton place', () => {
+  const parse = (element: React.ReactElement) => {
+    const host = document.createElement('div');
+    host.innerHTML = renderToStaticMarkup(element);
+    return host.querySelector('button')!;
+  };
+
+  it.each([
+    // [place, variant, size, shape]
+    ['chrome', 'ghost-muted', 'icon', 'pill'],
+    ['chrome', 'outline', 'icon-field', 'pill'],
+    ['chrome', 'default', 'icon-field', 'pill'],
+    ['row', 'ghost-muted', 'icon-sm', 'pill'],
+    ['row', 'ghost-destructive', 'icon-sm', 'pill'],
+    ['row', 'outline', 'icon-sm', 'pill'],
+    ['row', 'default', 'icon-sm', 'pill'],
+    ['form', 'ghost', 'icon', 'pill'],
+    ['form', 'outline', 'icon-field', 'default'],
+    ['form', 'destructive', 'icon-field', 'default'],
+  ] as const)('place="%s" with %s is %s, %s', (place, variant, size, shape) => {
+    const button = parse(
+      <IconButton place={place} variant={variant} label="Edit" icon={Copy} />,
+    );
+    expect(button.getAttribute('data-place')).toBe(place);
+    expect(button.getAttribute('data-size')).toBe(size);
+    expect(button.getAttribute('data-shape')).toBe(shape);
+  });
+
+  it('an explicit size or shape wins over the place', () => {
+    const button = parse(
+      <IconButton
+        place="chrome"
+        variant="outline"
+        size="icon"
+        shape="default"
+        label="Edit"
+        icon={Copy}
+      />,
+    );
+    expect(button.getAttribute('data-size')).toBe('icon');
+    expect(button.getAttribute('data-shape')).toBe('default');
+    expect(button.getAttribute('data-place')).toBe('chrome');
+  });
+
+  it('has no footer place (a footer holds labelled buttons)', () => {
+    // A type check only: the element is never rendered.
+    // @ts-expect-error place="footer" is not allowed on an IconButton
+    const element = <IconButton place="footer" label="Edit" icon={Copy} />;
+    expect(element.props.place).toBe('footer');
   });
 });
