@@ -263,6 +263,14 @@ RULES: dict[tuple[str, str], Rule] = {
     ("/api/analytics/topics", "GET"): _rule(
         "analytics:read", (QUERY, "agent_id"), family="agents", blocked_by=_NON_AGENT_FAMILIES
     ),
+    # One agent's discovered topics read its users' questions (examples), as its docs gaps do.
+    ("/api/analytics/discovered_topics", "GET"): _rule(
+        "analytics:read", (QUERY, "agent_id"), family="agents", blocked_by=_NON_AGENT_FAMILIES
+    ),
+    # Promoting one writes the agent's analytics settings, as saving them does.
+    ("/api/analytics/discovered_topics/<string:topic_id>/promote", "POST"): _rule(
+        "agents:write", (BODY, "agent_id"), blocked_by=_NON_AGENT_FAMILIES
+    ),
     # One folder tree of all four kinds; the route also checks a named kind's own scope.
     ("/api/folders", "GET"): _FOLDER_READ,
     ("/api/folders", "POST"): _FOLDER_WRITE,

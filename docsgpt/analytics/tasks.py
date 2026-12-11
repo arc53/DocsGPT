@@ -211,13 +211,15 @@ class _Agent:
 
 
 class _Lock:
-    """The ``analytics:sweep`` lock; with no Redis the sweep runs unlocked (its writes are idempotent upserts)."""
+    """A Redis lock (``analytics:sweep`` unless another key is given); with no Redis the holder runs unlocked (the
+    sweep's writes are idempotent upserts, as are discovery's)."""
 
-    def __init__(self, ttl: int):
+    def __init__(self, ttl: int, key: str = LOCK_KEY):
         from docsgpt.cache import get_redis_instance
 
         self.redis = get_redis_instance()
         self.ttl = ttl
+        self.key = key
         self.token = f"{socket.gethostname()}:{os.getpid()}:{time.monotonic()}"
         self._checked = time.monotonic()
 
@@ -225,7 +227,7 @@ class _Lock:
         if self.redis is None:
             return True
         try:
-            return bool(self.redis.set(LOCK_KEY, self.token, nx=True, ex=self.ttl))
+            return bool(self.redis.set(self.key, self.token, nx=True, ex=self.ttl))
         except Exception:  # noqa: BLE001 - a Redis outage skips one sweep rather than run uncoordinated
             logger.warning("Analytics sweep skipped: could not take its lock", exc_info=True)
             return False
@@ -246,7 +248,7 @@ class _Lock:
         from docsgpt.cache import LOCK_RENEW_LUA
 
         try:
-            return bool(self.redis.eval(LOCK_RENEW_LUA, 1, LOCK_KEY, self.token, self.ttl))
+            return bool(self.redis.eval(LOCK_RENEW_LUA, 1, self.key, self.token, self.ttl))
         except Exception:  # noqa: BLE001
             logger.debug("Analytics sweep: lock refresh failed", exc_info=True)
             return True
@@ -257,7 +259,7 @@ class _Lock:
         from docsgpt.cache import LOCK_RELEASE_LUA
 
         try:
-            self.redis.eval(LOCK_RELEASE_LUA, 1, LOCK_KEY, self.token)
+            self.redis.eval(LOCK_RELEASE_LUA, 1, self.key, self.token)
         except Exception:  # noqa: BLE001
             logger.debug("Analytics sweep: lock release failed", exc_info=True)
 
@@ -976,14 +978,30 @@ def analytics_sweep(self):
 
 
 @celery.task(bind=True, acks_late=False)
+def analytics_discover_topics(self):
+    """Beat task: one topic discovery run (``docsgpt.analytics.discover``)."""
+    from docsgpt.analytics import discover
+
+    return discover.run()
+
+
+@celery.task(bind=True, acks_late=False)
 def cleanup_conversation_labels(self):
-    """Delete ``conversation_labels`` rows older than ``ANALYTICS_RETENTION_DAYS``, by message time."""
+    """Delete ``conversation_labels`` rows older than ``ANALYTICS_RETENTION_DAYS``, by message time, and with them
+    the discovered questions of that age and the discovered topics nobody has asked about since."""
+    from docsgpt.storage.db.repositories.discovered_topics import DiscoveredTopicsRepository
+
     if not settings.POSTGRES_URI:
         return {"deleted": 0, "skipped": "POSTGRES_URI not set"}
     days = settings.ANALYTICS_RETENTION_DAYS
     with db_session() as conn:
         deleted = ConversationLabelsRepository(conn).purge_older_than(days)
-    return {"deleted": deleted, "ttl_days": days}
+        discovered = DiscoveredTopicsRepository(conn)
+        purged = discovered.purge_older_than(days) if discovered.available() else None
+    report = {"deleted": deleted, "ttl_days": days}
+    if purged is not None:
+        report["discovered"] = purged
+    return report
 
 
 def _count(value: float) -> str:
@@ -991,43 +1009,19 @@ def _count(value: float) -> str:
 
 
 def gap_digest(now: Optional[datetime.datetime] = None) -> dict:
-    """Notify each owner whose agent has analytics and the digest on of its last week's docs gaps.
-
-    The notification (kind ``docs_gaps``) is titled with the agent's name; its body is the top gap topics and
-    their expected counts (owner text and numbers only, so the app words it), or the total for an agent without
-    topics; Open goes to the agent's docs-gap table. An agent with under half an expected gap gets none.
+    """The weekly Insights summary (``docsgpt.analytics.digest.send``); named for the docs-gap digest it grew from.
 
     Returns:
-        ``{"sent": n}``, or ``{"skipped": reason}``.
+        ``{"sent": n, "agents": n}``, or ``{"skipped": reason}``.
     """
-    if not enabled():
-        return {"skipped": "disabled"}
-    if not settings.POSTGRES_URI:
-        return {"skipped": "POSTGRES_URI not set"}
-    from docsgpt.notifications.notify import notify_user
+    from docsgpt.analytics import digest
 
-    now = now or datetime.datetime.now(datetime.timezone.utc)
-    since = now - datetime.timedelta(days=DIGEST_DAYS)
-    sent = 0
-    with db_readonly() as conn:
-        repo = ConversationLabelsRepository(conn)
-        agents = repo.digest_agents()
-        reports = [(agent, repo.docs_gaps(agent["id"], schema.SCHEMA_HASH, since, now)) for agent in agents]
-    for agent, gaps in reports:
-        if gaps["expected"] < 0.5:
-            continue
-        top = sorted(gaps["topics"].items(), key=lambda kv: (-kv[1], kv[0]))
-        top = [(name, value) for name, value in top if name != schema.NONE_OPTION and value >= 0.5][:DIGEST_GROUPS]
-        body = " · ".join(f"{name} {_count(value)}" for name, value in top) or _count(gaps["expected"])
-        notify_user(user_id=agent["user_id"], conversation_id=None, kind="docs_gaps", title=agent["name"],
-                    body=body, url=f"/agents/manage/insights/{agent['id']}#docs-gaps")
-        sent += 1
-    return {"sent": sent}
+    return digest.send(now)
 
 
 @celery.task(bind=True, acks_late=False)
 def analytics_gap_digest(self):
-    """Weekly beat task: ``gap_digest``."""
+    """Weekly beat task: the Insights summary (``gap_digest``)."""
     return gap_digest()
 
 

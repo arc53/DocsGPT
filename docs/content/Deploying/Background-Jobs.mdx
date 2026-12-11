@@ -31,7 +31,7 @@ If you write your own worker command, keep `-B` on it or run `celery -A docsgpt.
 
 ## Periodic tasks
 
-Beat schedules these tasks. Each runs on the worker, so the worker must also be running and consuming the `docsgpt` queue, and for `analytics-sweep` and `analytics-gap-digest` the [`analytics` queue](#the-analytics-queue). The cleanups skip themselves when `POSTGRES_URI` is not set.
+Beat schedules these tasks. Each runs on the worker, so the worker must also be running and consuming the `docsgpt` queue, and for `analytics-sweep`, `analytics-gap-digest` and `analytics-discover-topics` the [`analytics` queue](#the-analytics-queue). The cleanups skip themselves when `POSTGRES_URI` is not set.
 
 | Task | Every | What it does | Controlled by |
 | --- | --- | --- | --- |
@@ -50,7 +50,8 @@ Beat schedules these tasks. Each runs on the worker, so the worker must also be 
 | `cleanup-decision-usage` | day | Deletes the per-day counts of [decision model](/Models/decision-model) calls. | `DECISION_USAGE_RETENTION_DAYS` (`90`). |
 | `analytics-sweep` | 5 min | Labels new and changed conversations for [Insights](/Using/analytics-and-logs#conversation-insights), newest first, for up to 4 minutes. Scheduled only while `DECISION_ANALYTICS_ENABLED` is on, read when beat starts. Runs on the `analytics` queue. | `ANALYTICS_SWEEP_SECONDS` (`300`), `ANALYTICS_SWEEP_BUDGET_SECONDS` (`240`). |
 | `cleanup-conversation-labels` | day | Deletes conversation labels older than the retention window, by message time. Labels are also deleted with their conversation. | `ANALYTICS_RETENTION_DAYS` (`90`). |
-| `analytics-gap-digest` | week | Sends the [weekly docs-gap summary](/Using/analytics-and-logs#weekly-docs-gap-summary) to the owners of agents that turned it on. Scheduled only while `DECISION_ANALYTICS_ENABLED` is on. Runs on the `analytics` queue. | The agent's **Weekly docs-gap summary**. |
+| `analytics-gap-digest` | week | Sends the [weekly Insights summary](/Using/analytics-and-logs#weekly-insights-summary) to everyone who can edit each agent that has it on (the default). Scheduled only while `DECISION_ANALYTICS_ENABLED` is on. Runs on the `analytics` queue. | The agent's **Weekly Insights summary**. |
+| `analytics-discover-topics` | `ANALYTICS_DISCOVERY_SECONDS` (1 hour) | Embeds the questions the sweep analyzed, regroups the agents due and names new [discovered topics](/Using/analytics-and-logs#discovered-topics). Loads granite (about 800 MB) on the worker for the run. Scheduled only while `DECISION_ANALYTICS_ENABLED` and `ANALYTICS_DISCOVERY_ENABLED` are on; does nothing without pgvector in the DocsGPT database. Runs on the `analytics` queue. | `ANALYTICS_DISCOVERY_ENABLED`. |
 | `cleanup-traces` | day | Deletes request traces (the trace viewer and per-agent logs). | `TRACES_RETENTION_DAYS` (`30`). |
 | `cleanup-orphan-memories` | day | Deletes memory entries whose tool was deleted. | None. |
 | `sse-connections-gauge` | 60 s | Logs an `sse_gauge` line with the number of open live-update connections and, for each Celery queue, its depth, head-of-line wait and running tasks. See [Queue and connection gauge](/Deploying/Observability#queue-and-connection-gauge). | None. |

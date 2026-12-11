@@ -114,7 +114,7 @@ class AnalyticsConfig(BaseModel):
         topics: The owner's topics, both kinds, in the order they were added.
         hidden_folders: Source folders left out of the one-pick question (an edited folder is hidden and re-added
             as the owner's own topic).
-        digest: Send the owner the weekly in-app docs-gap digest.
+        digest: Send the agent's editors the weekly Insights summary (new and changing topics, docs gaps).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -122,7 +122,7 @@ class AnalyticsConfig(BaseModel):
     enabled: bool = True
     topics: List[AnalyticsTopic] = []
     hidden_folders: List[str] = []
-    digest: bool = False
+    digest: bool = True
 
     @field_validator("topics")
     @classmethod

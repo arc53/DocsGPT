@@ -25,6 +25,7 @@ class TestHeading:
             ("schedule_paused", "Scheduled task paused"),
             ("schedule_failed", "Scheduled task failed"),
             ("docs_gaps", "Weekly docs-gap summary"),
+            ("insights_digest", "Weekly Insights summary"),
             ("tool_approval", "Tool approval needed"),
             ("question", "A question for you"),
             ("request", "Waiting for you"),

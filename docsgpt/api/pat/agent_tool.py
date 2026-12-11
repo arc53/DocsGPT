@@ -744,6 +744,10 @@ CATALOG: tuple[Action, ...] = (
            {**_PERIOD_BODY, "group_by": _param("One of topic, source, page."), "limit": _int("Most groups to return, 1 to 50.")}),
     Action("list_topics", "GET", "/api/analytics/topics", "List the topics an agent's conversations are about, each with its get_logs label filter.",
            {"agent_id": _req(_AGENT_ID)}),
+    Action("list_discovered_topics", "GET", "/api/analytics/discovered_topics",
+           "List the topics found by grouping an agent's users' questions, and the trend of the agent's own topics: "
+           "what is new, rising or falling this week, and how often each goes unanswered.",
+           {"agent_id": _req(_AGENT_ID)}),
     # --- Teams ---
     Action("list_teams", "GET", "/api/teams", "List the teams this account belongs to, with its role in each."),
     Action("list_workspaces", "GET", "/api/workspaces",
@@ -836,6 +840,7 @@ LEFT_OUT: dict[str, tuple[tuple[str, str], ...]] = {
         ("/api/sources/defaults", "GET"),
         ("/api/sources/<string:source_id>/workspace", "GET"),
         ("/api/analytics/topic_folders", "GET"),
+        ("/api/analytics/discovered_topics/<string:topic_id>/promote", "POST"),
         ("/api/user/preferences", "GET"),
         ("/api/user/preferences", "PUT"),
         ("/api/mcp_server/oauth_cancel", "POST"),

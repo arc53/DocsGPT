@@ -47,7 +47,7 @@ def narrowed_checks(monkeypatch):
 class TestAnalyticsConfigValidation:
     def test_defaults(self):
         assert AgentConfig().model_dump(mode="json")["analytics"] == {
-            "enabled": True, "topics": [], "hidden_folders": [], "digest": False,
+            "enabled": True, "topics": [], "hidden_folders": [], "digest": True,
         }
 
     def test_a_full_config_round_trips(self):

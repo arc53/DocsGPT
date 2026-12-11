@@ -102,6 +102,10 @@ const endpoints = {
       `/api/analytics/topic_folders?agent_id=${encodeURIComponent(agentId)}`,
     AGENT_TOPICS: (agentId: string) =>
       `/api/analytics/topics?agent_id=${encodeURIComponent(agentId)}`,
+    DISCOVERED_TOPICS: (agentId: string) =>
+      `/api/analytics/discovered_topics?agent_id=${encodeURIComponent(agentId)}`,
+    PROMOTE_DISCOVERED_TOPIC: (topicId: string) =>
+      `/api/analytics/discovered_topics/${encodeURIComponent(topicId)}/promote`,
     LOGS: `/api/get_user_logs`,
     TRACES: (params: string) => `/api/traces?${params}`,
     MANAGE_SYNC: '/api/manage_sync',

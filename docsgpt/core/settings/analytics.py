@@ -113,6 +113,138 @@ class AnalyticsSettings(SettingsGroup):
         ),
     )
 
+    ANALYTICS_DISCOVERY_ENABLED: bool = Field(
+        default=True,
+        description=(
+            "Group each agent's questions into discovered topics on Insights, while DECISION_ANALYTICS_ENABLED is "
+            "on. Needs the pgvector extension in the DocsGPT database (migration 0075); without it discovery stays "
+            "off by itself."
+        ),
+    )
+    ANALYTICS_DISCOVERY_MODEL: str = Field(
+        default="ibm-granite/granite-embedding-311m-multilingual-r2",
+        description=(
+            "Embedding model discovery groups questions with, whatever EMBEDDINGS_NAME is: granite is multilingual, "
+            "so a question asked in Spanish joins the same topic as one asked in English. The thresholds below are "
+            "tuned for it. Loaded on the analytics worker, about 800 MB, only while a run is in progress; with "
+            "EMBEDDINGS_BASE_URL set, the remote server must serve this model. Changing it starts every agent's "
+            "discovered topics over."
+        ),
+    )
+    ANALYTICS_DISCOVERY_SECONDS: int = Field(
+        default=3600,
+        ge=300,
+        description=(
+            "Seconds between two discovery runs. Each run embeds the questions labelled since the last one, puts them "
+            "in the agent's existing topics, and regroups the agents due (ANALYTICS_DISCOVERY_REGROUP_DAYS)."
+        ),
+    )
+    ANALYTICS_DISCOVERY_BATCH: int = Field(
+        default=2000,
+        ge=10,
+        description="Most questions one discovery run embeds; a backlog is worked off over the next runs.",
+    )
+    ANALYTICS_DISCOVERY_REGROUP_DAYS: int = Field(
+        default=7,
+        ge=1,
+        description=(
+            "Days between two groupings of an agent's questions. Between them, new questions join the closest "
+            "existing topic; a grouping finds the new ones."
+        ),
+    )
+    ANALYTICS_DISCOVERY_WINDOW_DAYS: int = Field(
+        default=28,
+        ge=7,
+        description="Days of questions a grouping reads, newest first, up to ANALYTICS_DISCOVERY_MAX_QUESTIONS.",
+    )
+    ANALYTICS_DISCOVERY_MAX_QUESTIONS: int = Field(
+        default=4000,
+        ge=100,
+        le=20000,
+        description=(
+            "Most questions one grouping reads per agent. Memory grows with the square: 4000 questions take about "
+            "64 MB for the moment the grouping runs."
+        ),
+    )
+    ANALYTICS_DISCOVERY_MIN_CONVERSATIONS: int = Field(
+        default=10,
+        ge=2,
+        description=(
+            "Distinct conversations a group of questions needs before it is a discovered topic, is named and is "
+            "shown. Keeps rare questions, which could point at one person, out of the topic list."
+        ),
+    )
+    ANALYTICS_DISCOVERY_SIMILARITY: float = Field(
+        default=0.38,
+        gt=0.0,
+        lt=1.0,
+        description=(
+            "Cosine similarity two questions need to start a group, after the model's common direction is removed. "
+            "Higher makes smaller, tighter topics. Tuned for granite on mixed-language support traffic: questions "
+            "about the same thing score about 0.4 to 0.6, unrelated ones about 0.0; at 0.3, neighbouring topics "
+            "(API limits and webhooks) merge."
+        ),
+    )
+    ANALYTICS_DISCOVERY_ASSIGN_SIMILARITY: float = Field(
+        default=0.4,
+        gt=0.0,
+        lt=1.0,
+        description=(
+            "Cosine similarity a question needs to its topic's centre to join it; below, it counts as no topic "
+            "until a grouping finds it one."
+        ),
+    )
+    ANALYTICS_DISCOVERY_MATCH_SIMILARITY: float = Field(
+        default=0.5,
+        gt=0.0,
+        lt=1.0,
+        description=(
+            "Cosine similarity a new grouping's topic needs to an earlier one to keep its id, name and history; "
+            "below, it is a new topic."
+        ),
+    )
+    ANALYTICS_TREND_WEEKS: int = Field(
+        default=8,
+        ge=2,
+        le=12,
+        description=(
+            "Weeks before the last one that a topic's trend compares it with (rising or falling). Must fit in "
+            "ANALYTICS_RETENTION_DAYS with the week itself; a longer value is cut to fit, with a warning."
+        ),
+    )
+    ANALYTICS_TREND_MIN_QUESTIONS: int = Field(
+        default=10,
+        ge=1,
+        description=(
+            "Questions a topic needs in the week to be rising; to be falling, half as many on average in the weeks "
+            "before."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _trend_within_retention(self) -> "AnalyticsSettings":
+        """Cut ANALYTICS_TREND_WEEKS so the week and its baseline fit in ANALYTICS_RETENTION_DAYS.
+
+        A short retention cuts the default quietly; a value the operator set is cut with a warning, once per
+        process. A trend reads only the weeks that hold data, so a baseline that still does not fit (retention
+        under three weeks) only gives fewer trends.
+
+        Returns:
+            These settings, with the trend's weeks no longer than retention allows.
+        """
+        # Fewer than 2 weeks of baseline is no trend at all (trends.MIN_HISTORY), so 2 stays the floor.
+        fit = max(self.ANALYTICS_RETENTION_DAYS // 7 - 1, 2)
+        if self.ANALYTICS_TREND_WEEKS > fit:
+            cut = ("trend", self.ANALYTICS_TREND_WEEKS, self.ANALYTICS_RETENTION_DAYS)
+            if "ANALYTICS_TREND_WEEKS" in self.model_fields_set and cut not in _WARNED_BACKFILL_CUTS:
+                _WARNED_BACKFILL_CUTS.add(cut)
+                logger.warning(
+                    "ANALYTICS_TREND_WEEKS (%d) does not fit in ANALYTICS_RETENTION_DAYS (%d); comparing with %d weeks",
+                    self.ANALYTICS_TREND_WEEKS, self.ANALYTICS_RETENTION_DAYS, fit,
+                )
+            self.ANALYTICS_TREND_WEEKS = fit
+        return self
+
     @model_validator(mode="after")
     def _backfill_within_retention(self) -> "AnalyticsSettings":
         """Cut ANALYTICS_BACKFILL_DAYS to ANALYTICS_RETENTION_DAYS, with a warning, rather than refuse to start.

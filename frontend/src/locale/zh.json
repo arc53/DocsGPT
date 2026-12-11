@@ -424,8 +424,8 @@
       "analytics": {
         "addTopic": "添加主题",
         "countOf": "{{count}}/{{max}}",
-        "digest": "每周文档缺口摘要",
-        "digestDescription": "每周一次，智能体的所有者会收到一条通知，列出主要的文档缺口。",
+        "digest": "每周 Insights 摘要",
+        "digestDescription": "每周一次，所有可以编辑该智能体的人都会收到一条通知，列出其新出现和变化中的主题以及主要文档缺口。",
         "edit": "编辑",
         "empty": {
           "allHidden": "此智能体来源中的文件夹已全部隐藏，因此问题不会被分类。",
@@ -1495,6 +1495,7 @@
         "continuation": "对话已继续",
         "default": "新回复",
         "docs_gaps": "每周文档缺口摘要",
+        "insights_digest": "每周 Insights 摘要",
         "job": "后台任务已完成",
         "lost": "后台任务已中断",
         "monitor": "监控条件已触发",
@@ -3400,6 +3401,51 @@
     },
     "analytics": {
       "completed": "已完成",
+      "discovered": {
+        "columns": {
+          "change": "对比前几周",
+          "notAnswered": "未回答",
+          "open": "示例",
+          "questions": "本周",
+          "status": "状态",
+          "topic": "主题"
+        },
+        "description": "智能体的用户提出的相似问题分组，无需任何人预先命名即可找到。问题每周分组一次；计数涵盖最近 7 天。",
+        "empty": {
+          "description": "当至少 10 个对话中的问题询问同一件事时，就会出现一个主题。问题每周分组一次。",
+          "title": "尚未发现主题"
+        },
+        "examples": "示例问题",
+        "firstSeen": "首次出现",
+        "heading": "发现的主题",
+        "loadError": "无法加载发现的主题。",
+        "noPgvector": {
+          "description": "它们需要 DocsGPT 数据库中的 pgvector 扩展。管理员可以按照升级说明添加它。",
+          "title": "此服务器上已关闭发现的主题"
+        },
+        "openRow": "显示 {{name}} 的示例",
+        "promote": {
+          "button": "添加到主题",
+          "description": "将其添加到智能体自己的主题中：此后符合该主题的新问题会归入其中，并拥有自己的数据和文档缺口。",
+          "done": "已添加到智能体的主题。从现在起，符合该主题的新问题会归入其中。",
+          "errors": {
+            "failed": "无法添加主题。请重试。",
+            "name_taken": "智能体已有同名主题。",
+            "stale_write": "在此期间其他人修改了智能体。请刷新页面后重试。",
+            "topic_limit": "智能体的主题已达上限。请先在 Insights 设置中删除一个。"
+          }
+        },
+        "promoted": "已在你的主题中",
+        "questionsThisWeek_one": "本周 {{formatted}} 个问题",
+        "questionsThisWeek_other": "本周 {{formatted}} 个问题",
+        "status": {
+          "falling": "下降",
+          "new": "新",
+          "rising": "上升",
+          "steady": "平稳"
+        },
+        "unnamed": "未命名主题"
+      },
       "failed": "失败",
       "filterOptions": {
         "hour": "小时",

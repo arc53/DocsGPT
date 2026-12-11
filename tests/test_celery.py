@@ -49,7 +49,7 @@ def test_a_bare_worker_consumes_the_analytics_queue():
 
     assert "docsgpt.analytics.tasks" in celeryconfig.imports
     assert settings.ANALYTICS_QUEUE in {queue.name for queue in celeryconfig.task_queues}
-    for task in ("analytics_sweep", "analytics_gap_digest"):
+    for task in ("analytics_sweep", "analytics_gap_digest", "analytics_discover_topics"):
         assert celeryconfig.task_routes[f"docsgpt.analytics.tasks.{task}"] == {"queue": settings.ANALYTICS_QUEUE}
 
 

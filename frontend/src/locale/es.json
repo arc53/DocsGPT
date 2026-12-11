@@ -443,8 +443,8 @@
       "analytics": {
         "addTopic": "Añadir tema",
         "countOf": "{{count}} de {{max}}",
-        "digest": "Resumen semanal de huecos en la documentación",
-        "digestDescription": "Una vez a la semana, el propietario del agente recibe un aviso con los principales huecos en la documentación.",
+        "digest": "Resumen semanal de Insights",
+        "digestDescription": "Una vez por semana, todas las personas que pueden editar el agente reciben una notificación con sus temas nuevos y cambiantes y sus principales huecos en la documentación.",
         "edit": "Editar",
         "empty": {
           "allHidden": "Todas las carpetas de las fuentes de este agente están ocultas, así que las preguntas no se clasifican.",
@@ -1546,6 +1546,7 @@
         "continuation": "Conversación continuada",
         "default": "Nueva respuesta",
         "docs_gaps": "Resumen semanal de huecos en la documentación",
+        "insights_digest": "Resumen semanal de Insights",
         "job": "Tarea en segundo plano terminada",
         "lost": "Tarea en segundo plano interrumpida",
         "monitor": "El monitor detectó un cambio",
@@ -3567,6 +3568,52 @@
     },
     "analytics": {
       "completed": "Completadas",
+      "discovered": {
+        "columns": {
+          "change": "Vs. semanas anteriores",
+          "notAnswered": "Sin responder",
+          "open": "Ejemplos",
+          "questions": "Esta semana",
+          "status": "Estado",
+          "topic": "Tema"
+        },
+        "description": "Grupos de preguntas parecidas que hicieron los usuarios del agente, encontrados sin que nadie tuviera que nombrarlos antes. Las preguntas se agrupan cada semana; los recuentos cubren los últimos 7 días.",
+        "empty": {
+          "description": "Un tema aparece cuando preguntas de al menos 10 conversaciones preguntan lo mismo. Las preguntas se agrupan cada semana.",
+          "title": "Aún no se encontraron temas"
+        },
+        "examples": "Preguntas de ejemplo",
+        "firstSeen": "Visto por primera vez",
+        "heading": "Temas descubiertos",
+        "loadError": "No se pudieron cargar los temas descubiertos.",
+        "noPgvector": {
+          "description": "Necesitan la extensión pgvector en la base de datos de DocsGPT. Un administrador puede añadirla, como describen las notas de actualización.",
+          "title": "Los temas descubiertos están desactivados en este servidor"
+        },
+        "openRow": "Mostrar ejemplos de {{name}}",
+        "promote": {
+          "button": "Añadir a los temas",
+          "description": "Añádelo a los temas propios del agente: las preguntas nuevas que encajen en él se clasificarán en él, y tendrá sus propias cifras y huecos en la documentación.",
+          "done": "Añadido a los temas del agente. Las preguntas nuevas que encajen en él se clasifican en él a partir de ahora.",
+          "errors": {
+            "failed": "No se pudo añadir el tema. Inténtalo de nuevo.",
+            "name_taken": "El agente ya tiene un tema con este nombre.",
+            "stale_write": "Otra persona cambió el agente mientras tanto. Recarga la página e inténtalo de nuevo.",
+            "topic_limit": "El agente ya tiene todos los temas que puede tener. Elimina uno primero en los ajustes de Insights."
+          }
+        },
+        "promoted": "En tus temas",
+        "questionsThisWeek_many": "{{formatted}} preguntas esta semana",
+        "questionsThisWeek_one": "{{formatted}} pregunta esta semana",
+        "questionsThisWeek_other": "{{formatted}} preguntas esta semana",
+        "status": {
+          "falling": "En descenso",
+          "new": "Nuevo",
+          "rising": "En aumento",
+          "steady": "Estable"
+        },
+        "unnamed": "Tema sin nombre"
+      },
       "failed": "Fallidas",
       "filterOptions": {
         "hour": "Hora",

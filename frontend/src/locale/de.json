@@ -425,8 +425,8 @@
       "analytics": {
         "addTopic": "Thema hinzufügen",
         "countOf": "{{count}} von {{max}}",
-        "digest": "Wöchentliche Übersicht der Doku-Lücken",
-        "digestDescription": "Einmal pro Woche erhält der Eigentümer des Agenten eine Benachrichtigung mit den größten Lücken in der Doku.",
+        "digest": "Wöchentliche Insights-Übersicht",
+        "digestDescription": "Einmal pro Woche erhalten alle, die den Agenten bearbeiten können, eine Benachrichtigung mit neuen und sich ändernden Themen und den größten Doku-Lücken.",
         "edit": "Bearbeiten",
         "empty": {
           "allHidden": "Alle Ordner der Quellen dieses Agenten sind ausgeblendet, daher werden Fragen nicht sortiert.",
@@ -1504,6 +1504,7 @@
         "continuation": "Gespräch fortgesetzt",
         "default": "Neue Antwort",
         "docs_gaps": "Wöchentliche Übersicht der Doku-Lücken",
+        "insights_digest": "Wöchentliche Insights-Übersicht",
         "job": "Hintergrund-Job fertig",
         "lost": "Hintergrund-Job unterbrochen",
         "monitor": "Monitor hat angeschlagen",
@@ -3438,6 +3439,51 @@
     },
     "analytics": {
       "completed": "Abgeschlossen",
+      "discovered": {
+        "columns": {
+          "change": "Ggü. Vorwochen",
+          "notAnswered": "Nicht beantwortet",
+          "open": "Beispiele",
+          "questions": "Diese Woche",
+          "status": "Status",
+          "topic": "Thema"
+        },
+        "description": "Gruppen ähnlicher Fragen der Nutzer des Agenten, gefunden, ohne dass jemand sie vorher benennen musste. Die Fragen werden jede Woche gruppiert; die Zahlen gelten für die letzten 7 Tage.",
+        "empty": {
+          "description": "Ein Thema erscheint, sobald Fragen aus mindestens 10 Unterhaltungen dasselbe fragen. Die Fragen werden jede Woche gruppiert.",
+          "title": "Noch keine Themen gefunden"
+        },
+        "examples": "Beispielfragen",
+        "firstSeen": "Zuerst gesehen",
+        "heading": "Entdeckte Themen",
+        "loadError": "Entdeckte Themen konnten nicht geladen werden.",
+        "noPgvector": {
+          "description": "Sie brauchen die Erweiterung pgvector in der DocsGPT-Datenbank. Ein Administrator kann sie hinzufügen, wie es die Upgrade-Hinweise beschreiben.",
+          "title": "Entdeckte Themen sind auf diesem Server aus"
+        },
+        "openRow": "Beispiele für {{name}} anzeigen",
+        "promote": {
+          "button": "Zu den Themen hinzufügen",
+          "description": "Füge es den eigenen Themen des Agenten hinzu: Neue Fragen, die dazu passen, werden dann ihm zugeordnet, und es bekommt eigene Zahlen und Doku-Lücken.",
+          "done": "Zu den Themen des Agenten hinzugefügt. Neue Fragen, die dazu passen, werden ab jetzt ihm zugeordnet.",
+          "errors": {
+            "failed": "Das Thema konnte nicht hinzugefügt werden. Versuche es erneut.",
+            "name_taken": "Der Agent hat bereits ein Thema mit diesem Namen.",
+            "stale_write": "Jemand anderes hat den Agenten inzwischen geändert. Lade die Seite neu und versuche es erneut.",
+            "topic_limit": "Der Agent hat bereits so viele Themen, wie er haben kann. Entferne zuerst eines in den Insights-Einstellungen."
+          }
+        },
+        "promoted": "In deinen Themen",
+        "questionsThisWeek_one": "{{formatted}} Frage diese Woche",
+        "questionsThisWeek_other": "{{formatted}} Fragen diese Woche",
+        "status": {
+          "falling": "Fallend",
+          "new": "Neu",
+          "rising": "Steigend",
+          "steady": "Stabil"
+        },
+        "unnamed": "Unbenanntes Thema"
+      },
       "failed": "Fehlgeschlagen",
       "filterOptions": {
         "hour": "Stunde",

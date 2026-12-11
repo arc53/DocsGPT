@@ -472,6 +472,31 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS source_documents_name_trgm_idx ON source
 
 The index must be written exactly like this, or searches don't use it.
 
+#### Insights discovers topics, which needs pgvector
+
+Migration `0075_discovered_topics` enables the `vector` extension (pgvector) in the DocsGPT database and adds
+three tables, so Insights can group an agent's questions into
+[discovered topics](/Using/analytics-and-logs#discovered-topics). `arc53/docsgpt-postgres`, the image the Compose files and the
+Kubernetes manifests run, ships pgvector, and so do most managed services. Discovery embeds questions with granite
+on the worker that consumes the `analytics` queue, whatever `EMBEDDINGS_NAME` says; that worker uses about
+800 MB more while a run is in progress.
+
+Where the extension can't be enabled (the server has no pgvector, or the role may not create it), the upgrade
+still succeeds without the tables and logs a warning. Insights works as before, without discovered topics. To
+add them later, install pgvector on the server, then run, from the `docsgpt` directory:
+
+```bash
+alembic downgrade 0074_name_trigram_index
+alembic upgrade head
+```
+
+#### The weekly digest names new and rising topics and reaches editors
+
+The weekly docs-gap notification is now a weekly Insights summary: new discovered topics, topics rising or
+falling against the eight weeks before, and the topics with the most docs gaps. It goes to the agent's owner and
+to everyone who may edit the agent. An agent whose analytics settings were never saved now gets it; one saved
+with the summary off still doesn't.
+
 #### The model sees each passage's document path
 
 Retrieved passages now carry their document's path in its source (`<path>` in the documents sent with the

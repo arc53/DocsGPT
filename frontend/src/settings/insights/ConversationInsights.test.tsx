@@ -61,6 +61,23 @@ vi.mock('../DocsGaps', () => ({
   ),
 }));
 
+// The discovered topics' own fetch and section are tested on their own; here
+// only the owner topics' trends, which mark rows of the Topics panel.
+const discovered = vi.hoisted(() => ({
+  ownerTopics: {} as Record<string, { trend: string }>,
+}));
+vi.mock('./useDiscoveredTopics', () => ({
+  useDiscoveredTopics: () => ({
+    status: 'ready',
+    data: { owner_topics: discovered.ownerTopics, topics: [], reason: null },
+    reload: () => undefined,
+    markPromoted: () => undefined,
+  }),
+}));
+vi.mock('./DiscoveredTopics', () => ({
+  default: () => <div data-testid="discovered-topics-stub" />,
+}));
+
 import ConversationInsights from './ConversationInsights';
 import { insightsState, type InsightsState } from './format';
 
@@ -623,6 +640,29 @@ describe('ConversationInsights', () => {
       },
     };
   };
+
+  it('marks a topic rising this week against the weeks before', () => {
+    const response = data();
+    topicTotals(response);
+    discovered.ownerTopics = { installation: { trend: 'rising' } };
+    try {
+      render(response, { agentProp: agent(['view', 'edit']) });
+    } finally {
+      discovered.ownerTopics = {};
+    }
+    const rows = Array.from(listNamed(`${P}.topics`)!.querySelectorAll('li'));
+    const badge = rows[0].querySelector('[data-slot="badge"]');
+    expect(rows[0].textContent).toContain('installation');
+    expect(badge?.textContent).toBe(
+      'settings.analytics.discovered.status.rising',
+    );
+    expect(rows[1].querySelector('[data-slot="badge"]')).toBeNull();
+    expect(
+      section()!.parentElement!.querySelector(
+        '[data-testid="discovered-topics-stub"]',
+      ),
+    ).not.toBeNull();
+  });
 
   it('splits Topics into one half per kind, a new overlapping topic without a figure', () => {
     const response = data({
