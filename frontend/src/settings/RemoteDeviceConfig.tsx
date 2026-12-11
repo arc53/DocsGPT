@@ -131,7 +131,8 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
     }
   };
 
-  const handleSaveChanges = async () => {
+  // Rejects on failure, so the leave prompt can keep its error open.
+  const saveDevice = async () => {
     if (!deviceId || !device || !canSave) return;
     const payload: Partial<
       Pick<Device, 'name' | 'description' | 'approval_mode'>
@@ -147,11 +148,17 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
     try {
       const next = await devicesService.update(deviceId, payload, token);
       applyDevice(next);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveChanges = async () => {
+    try {
+      await saveDevice();
     } catch (err) {
       console.error('update device failed', err);
       setSaveFailed(true);
-    } finally {
-      setSaving(false);
     }
   };
 
@@ -413,6 +420,18 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
       />
       {showLeaveModal && (
         <UnsavedChangesDialog
+          name={device?.name}
+          // Offered only while the edit can be saved; a blank name can't.
+          onSave={
+            canSave
+              ? async () => {
+                  await saveDevice();
+                  setShowLeaveModal(false);
+                  handleGoBack();
+                }
+              : undefined
+          }
+          error={t('common.actionFailed')}
           onClose={() => setShowLeaveModal(false)}
           onLeave={handleGoBack}
         />

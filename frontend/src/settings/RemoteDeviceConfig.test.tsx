@@ -344,33 +344,94 @@ describe('RemoteDeviceConfig', () => {
     expect(leaveDialog()).toBeUndefined();
   });
 
-  it('the crumb asks before leaving an unsaved edit, and Leave goes back', async () => {
+  const saveDialog = () =>
+    Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]')).find(
+      (el) => el.textContent?.includes('components.unsavedChanges.saveTitle'),
+    );
+
+  const dialogButton = (dialog: HTMLElement, label: string) =>
+    Array.from(dialog.querySelectorAll('button')).find(
+      (el) => el.textContent === label,
+    )!;
+
+  it('the crumb offers to save an unsaved edit before leaving', async () => {
     await render(device({}));
     await rename('Renamed');
     await clickCrumb();
     expect(goBack).not.toHaveBeenCalled();
-    const dialog = leaveDialog()!;
+    expect(leaveDialog()).toBeUndefined();
+    const dialog = saveDialog()!;
     expect(dialog).toBeDefined();
     expect(dialog.textContent).toContain(
-      'components.unsavedChanges.leaveDescription',
+      'components.unsavedChanges.saveDescriptionNamed',
     );
-    const leave = Array.from(dialog.querySelectorAll('button')).find(
-      (el) => el.textContent === 'components.unsavedChanges.leave',
-    )!;
-    await act(async () => leave.click());
+    expect(
+      Array.from(dialog.querySelectorAll('button'))
+        .map((el) => el.textContent)
+        .filter((label) =>
+          [
+            'components.unsavedChanges.dontSave',
+            'cancel',
+            'components.unsavedChanges.save',
+          ].includes(label ?? ''),
+        ),
+    ).toHaveLength(3);
+  });
+
+  it("Don't save on the leave prompt goes back without saving", async () => {
+    await render(device({}));
+    await rename('Renamed');
+    await clickCrumb();
+    await act(async () =>
+      dialogButton(saveDialog()!, 'components.unsavedChanges.dontSave').click(),
+    );
+    expect(updateDevice).not.toHaveBeenCalled();
     expect(goBack).toHaveBeenCalledTimes(1);
+  });
+
+  it('Save on the leave prompt saves the edit, then goes back', async () => {
+    updateDevice.mockResolvedValue(device({ name: 'Renamed' }));
+    await render(device({}));
+    await rename('Renamed');
+    await clickCrumb();
+    await act(async () =>
+      dialogButton(saveDialog()!, 'components.unsavedChanges.save').click(),
+    );
+    expect(updateDevice).toHaveBeenCalledWith(
+      'dev-1',
+      { name: 'Renamed' },
+      'token',
+    );
+    expect(goBack).toHaveBeenCalledTimes(1);
+    expect(saveDialog()).toBeUndefined();
+  });
+
+  it('a failed save on the leave prompt keeps it open with the error', async () => {
+    updateDevice.mockRejectedValue(new Error('auth'));
+    await render(device({}));
+    const input = await rename('Renamed');
+    await clickCrumb();
+    const dialog = saveDialog()!;
+    await act(async () =>
+      dialogButton(dialog, 'components.unsavedChanges.save').click(),
+    );
+    expect(updateDevice).toHaveBeenCalledTimes(1);
+    expect(goBack).not.toHaveBeenCalled();
+    expect(saveDialog()).toBe(dialog);
+    expect(dialog.getAttribute('data-state')).toBe('open');
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toContain(
+      'common.actionFailed',
+    );
+    expect(input.value).toBe('Renamed');
   });
 
   it('Cancel on the leave prompt stays on the device with the edit', async () => {
     await render(device({}));
     const input = await rename('Renamed');
     await clickCrumb();
-    const cancel = Array.from(leaveDialog()!.querySelectorAll('button')).find(
-      (el) => el.textContent === 'cancel',
-    )!;
-    await act(async () => cancel.click());
+    await act(async () => dialogButton(saveDialog()!, 'cancel').click());
     expect(goBack).not.toHaveBeenCalled();
-    expect(leaveDialog()).toBeUndefined();
+    expect(saveDialog()).toBeUndefined();
     expect(input.value).toBe('Renamed');
   });
 
@@ -403,8 +464,18 @@ describe('RemoteDeviceConfig', () => {
     expect(reload.defaultPrevented).toBe(true);
     await clickCrumb();
     expect(goBack).not.toHaveBeenCalled();
-    expect(leaveDialog()).toBeDefined();
+    expect(saveDialog()).toBeUndefined();
+    const dialog = leaveDialog()!;
+    expect(dialog).toBeDefined();
+    expect(dialog.textContent).toContain(
+      'components.unsavedChanges.leaveDescription',
+    );
     expect(description.value).toBe('On my desk');
+    await act(async () =>
+      dialogButton(dialog, 'components.unsavedChanges.leave').click(),
+    );
+    expect(updateDevice).not.toHaveBeenCalled();
+    expect(goBack).toHaveBeenCalledTimes(1);
   });
 
   it('a failed save keeps the device and the edit, and shows an error', async () => {
