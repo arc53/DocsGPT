@@ -1908,10 +1908,11 @@ The pager under a table, tile grid or list. It takes `page`, `pageSize` and
 sources": pass `rangeLabel` with the list's plural key and `pageRangeParams`,
 else the noun-free `pagination.range`), then Previous, five numbered slots
 (`pageSlots`: first, last and current page, an ellipsis always hiding two
-pages or more: `1 2 3 … 8`, `1 … 4 … 8`, `1 … 6 7 8`) and Next. The current
-page is the `outline` button, the others `ghost`. `onPageSizeChange` adds the
-"Per page" select (`pageSizeLabel` renames it, e.g. "Rows per page" on a real
-table); tile grids keep multiples of 12 (`[12, 24, 48]`, the default) so a
+pages or more: `1 2 3 … 8`, `1 … 4 … 8`, `1 … 6 7 8`) and Next, all 32
+pills. The current page is the `outline` button, the others `ghost`.
+`onPageSizeChange` adds the "Per page" select (`pageSizeLabel` renames it,
+e.g. "Rows per page" on a real table); tile grids keep multiples of 12
+(`[12, 24, 48]`, the default) so a
 full page fills 1, 2, 3 or 4 columns. The pager is an `@container`: under
 36rem of its own width (a phone, a side panel) it shows the short range and
 `‹ 2 / 8 ›` instead, without the size select. Render it unconditionally once
