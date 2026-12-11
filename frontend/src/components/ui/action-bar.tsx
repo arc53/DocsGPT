@@ -60,8 +60,16 @@ type ActionItem = {
 };
 
 type RenderItem = {
-  /** A popover trigger (the composer's): it drops its label, never moves. */
-  render: (form: 'label' | 'icon') => React.ReactElement;
+  /**
+   * A popover trigger (the composer's): it drops its label, never moves.
+   * The bar also mounts a hidden copy in each form to measure it, with
+   * `measuring` true: return a static trigger of the same width there, with
+   * no popover root and no effects, that never opens.
+   */
+  render: (
+    form: 'label' | 'icon',
+    context: { measuring: boolean },
+  ) => React.ReactElement;
   priority?: number;
   look?: undefined;
 };
@@ -557,8 +565,9 @@ function ActionBar({
   const renderItem = (
     item: ActionItem | RenderItem,
     form: 'label' | 'icon',
+    measuring = false,
   ): React.ReactElement => {
-    if (isRender(item)) return item.render(form);
+    if (isRender(item)) return item.render(form, { measuring });
     const variant = actionVariant(item);
     if (form === 'icon')
       return (
@@ -804,10 +813,10 @@ function ActionBar({
           {others.map((item, index) => (
             <React.Fragment key={index}>
               <Measure name={`item-${index}-label`}>
-                {renderItem(item, 'label')}
+                {renderItem(item, 'label', true)}
               </Measure>
               <Measure name={`item-${index}-icon`}>
-                {renderItem(item, 'icon')}
+                {renderItem(item, 'icon', true)}
               </Measure>
             </React.Fragment>
           ))}

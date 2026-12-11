@@ -404,25 +404,29 @@ it. `<ActionBar place start views status items menu menuLabel />`:
 - `items` are `{ look: 'main', label }` (at most one: a second throws in
   development and tests), `{ look: 'secondary' | 'quiet', label, icon,
   priority?, tint?, firstInto? }` (the icon is required: it is what the
-  button turns into), or `{ render: (form) => element, priority? }` for a
-  popover trigger, which drops its label but never moves. All take
-  `onClick`, `loading` and `disabled`. Higher `priority` stays longer (equal
-  ones go in row order); `firstInto: 'menu'` skips the icon step. The bar
-  draws the items in order, then the Main, then the ⋯.
+  button turns into), or `{ render: (form, { measuring }) => element,
+  priority? }` for a popover trigger, which drops its label but never
+  moves. All take `onClick`, `loading` and `disabled`. Higher `priority`
+  stays longer (equal ones go in row order); `firstInto: 'menu'` skips the
+  icon step. The bar draws the items in order, then the Main, then the ⋯.
 - `menu` is the object's `MenuOption[]` and `menuLabel` the ⋯'s name. Items
   that don't fit go in above the object's own, after a rule; a row with no
   `menu` grows a `»` (`ChevronsRight`) for them.
 
 It reads the row's own width (a `ResizeObserver`, never the viewport) and
 each part's width in both forms from a hidden `inert` copy, so labels,
-language and fonts count; `fitActionBar(available, measure)` decides, in a
-layout effect, so nothing flickers. Where nothing has a width (a test DOM, a
-hidden row) every part is drawn in full. The gaps are the builder's: 8px
-between buttons, 24px between the start and the views, 16px between the
-halves, 12px between the stacked rows. The step is on the row as
-`data-step`. Nothing is clipped, so focus never scrolls the lead. A row
-still too wide at step 7, or at step 4 with no lead (`overflows`), drops the
-title's floor and lets the actions wrap rather than clip them.
+language and fonts count. That copy mounts every item twice more, and
+`inert` stops neither effects nor a portal, so a `render` item is called
+with `measuring` true there: it returns a static trigger of the same width,
+with no popover root and no effects, that never opens.
+`fitActionBar(available, measure)` decides, in a layout effect, so nothing
+flickers. Where nothing has a width (a test DOM, a hidden row) every part
+is drawn in full. The gaps are the builder's: 8px between buttons, 24px
+between the start and the views, 16px between the halves, 12px between the
+stacked rows. The step is on the row as `data-step`. Nothing is clipped,
+so focus never scrolls the lead. A row still too wide at step 7, or at step
+4 with no lead (`overflows`), drops the title's floor and lets the actions
+wrap rather than clip them.
 
 **Split button** (`ui/split-button.tsx`): a Main with a chevron half that
 opens a menu of its variants, one filled pill split by a 1px gap that

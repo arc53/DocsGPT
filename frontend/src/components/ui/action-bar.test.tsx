@@ -1,4 +1,4 @@
-import { act } from 'react';
+import { act, useEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import { Eye, Pencil, Save, Trash2 } from 'lucide-react';
@@ -11,6 +11,7 @@ import {
   type ActionBarMeasure,
   type BarItem,
 } from './action-bar';
+import { Popover, PopoverContent, PopoverTrigger } from './popover';
 
 // A row of plain numbers: each step below is forced by one number.
 const base = (): ActionBarMeasure => ({
@@ -798,6 +799,61 @@ describe('ActionBar', () => {
       ).toContain('Unsaved changes');
     },
   );
+
+  // A popover trigger (the composer's): the bar measures it in both forms.
+  it('tells a render item which copies only measure it', async () => {
+    widths = builderWidths();
+    available = row(1440);
+    const composer = (
+      form: 'label' | 'icon',
+      context?: { measuring: boolean },
+    ) => (
+      <button type="button" data-measuring={String(context?.measuring)}>
+        {form === 'label' ? 'Compose' : null}
+      </button>
+    );
+    await render(bar({ items: [{ render: composer }, ...items()] }));
+    const layer = live().querySelector('[data-slot="action-bar-measure"]')!;
+    const copies = Array.from(live().querySelectorAll('[data-measuring]'));
+    const flags = (inLayer: boolean) =>
+      copies
+        .filter((el) => layer.contains(el) === inLayer)
+        .map((el) => el.getAttribute('data-measuring'));
+    expect(flags(true)).toEqual(['true', 'true']);
+    expect(flags(false)).toEqual(['false']);
+  });
+
+  it('mounts a render item that honours the flag once: one effect, one popover', async () => {
+    widths = builderWidths();
+    available = row(1440);
+    const mounted = vi.fn();
+    function Composer() {
+      useEffect(() => mounted(), []);
+      return (
+        <Popover open>
+          <PopoverTrigger asChild>
+            <button type="button">Compose</button>
+          </PopoverTrigger>
+          <PopoverContent>Composer body</PopoverContent>
+        </Popover>
+      );
+    }
+    // Measured, it is a static trigger of the same width.
+    const composer = (
+      _form: 'label' | 'icon',
+      context?: { measuring: boolean },
+    ) =>
+      context?.measuring ? (
+        <button type="button">Compose</button>
+      ) : (
+        <Composer />
+      );
+    await render(bar({ items: [{ render: composer }, ...items()] }));
+    expect(mounted).toHaveBeenCalledTimes(1);
+    expect(
+      document.querySelectorAll('[data-slot="popover-content"]'),
+    ).toHaveLength(1);
+  });
 
   it('re-reads its width when the row resizes', async () => {
     widths = builderWidths();
