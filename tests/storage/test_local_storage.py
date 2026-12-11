@@ -155,6 +155,18 @@ class TestLocalStorageInitialization:
             assert f.read() == b"one"
         assert os.listdir(os.path.join(base, "a")) == ["b.bin"]
 
+    def test_save_file_if_absent_without_hard_links_leaves_nothing_when_the_move_fails(
+        self, real_storage
+    ):
+        storage, base = real_storage
+        with patch(
+            "docsgpt.storage.local.os.link", side_effect=PermissionError("no links")
+        ), patch("docsgpt.storage.local.os.replace", side_effect=OSError("boom")):
+            with pytest.raises(OSError, match="boom"):
+                storage.save_file(io.BytesIO(b"one"), "a/b.bin", if_absent=True)
+
+        assert os.listdir(os.path.join(base, "a")) == []
+
     def test_save_file_with_absolute_path_outside_base_raises(self, local_storage):
         file_data = io.BytesIO(b"test content")
         path = "/absolute/path/test.txt"

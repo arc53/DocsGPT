@@ -82,8 +82,16 @@ class LocalStorage(BaseStorage):
                 except OSError:
                     # A filesystem without hard links: claim the name first,
                     # which fails if it is taken, then move the bytes over it.
+                    # The claim is an empty file, so it goes if the move fails.
                     os.close(os.open(full_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, mode))
-                    os.replace(temp_path, full_path)
+                    try:
+                        os.replace(temp_path, full_path)
+                    except BaseException:
+                        try:
+                            os.unlink(full_path)
+                        except OSError:
+                            pass
+                        raise
                 else:
                     os.unlink(temp_path)
             else:
