@@ -36,7 +36,7 @@ class LocalStorage(BaseStorage):
             raise ValueError(f"Path traversal detected: {path}")
         return resolved
 
-    def save_file(self, file_data: BinaryIO, path: str, **kwargs) -> dict:
+    def save_file(self, file_data: BinaryIO, path: str, if_absent: bool = False, **kwargs) -> dict:
         """Save a file, replacing any existing one atomically.
 
         The bytes land on a temporary file beside the destination and are moved
@@ -46,6 +46,9 @@ class LocalStorage(BaseStorage):
         a half-written ``index.faiss`` loads at neither the old width nor the
         new one, and ``docsgpt.scripts.reembed`` rewrites every index it
         touches.
+
+        With ``if_absent`` the temporary file is linked into place instead,
+        which fails with ``FileExistsError`` when a file is already there.
         """
         full_path = self._get_full_path(path)
         directory = os.path.dirname(full_path)
@@ -71,10 +74,31 @@ class LocalStorage(BaseStorage):
             except FileNotFoundError:
                 mode = 0o644
             os.chmod(temp_path, mode)
-            os.replace(temp_path, full_path)
+            if if_absent:
+                try:
+                    os.link(temp_path, full_path)
+                except FileExistsError:
+                    raise
+                except OSError:
+                    # A filesystem without hard links: claim the name first,
+                    # which fails if it is taken, then move the bytes over it.
+                    # The claim is an empty file, so it goes if the move fails.
+                    os.close(os.open(full_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, mode))
+                    try:
+                        os.replace(temp_path, full_path)
+                    except BaseException:
+                        try:
+                            os.unlink(full_path)
+                        except OSError:
+                            pass
+                        raise
+                else:
+                    os.unlink(temp_path)
+            else:
+                os.replace(temp_path, full_path)
         except BaseException:
-            # A successful replace consumes the temp file; every other exit
-            # leaves it behind.
+            # A successful replace or link consumes the temp file; every other
+            # exit leaves it behind.
             try:
                 os.unlink(temp_path)
             except OSError:

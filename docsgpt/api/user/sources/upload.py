@@ -11,7 +11,7 @@ import time
 import uuid
 import zipfile
 from contextlib import ExitStack, contextmanager
-from typing import Any, Container, Iterator, Optional
+from typing import Any, Callable, Container, Iterator, NamedTuple, Optional
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from flask import Response, current_app, jsonify, make_response, request
@@ -713,6 +713,138 @@ def _unique_upload_path(path: str, taken: Container[str]) -> str:
     while f"{stem}_{count}{ext}" in taken:
         count += 1
     return f"{stem}_{count}{ext}"
+
+
+def _file_name_map_of(source: dict) -> dict:
+    """The source's ``file_name_map`` as a dict, whatever shape it was stored in."""
+    file_name_map = source.get("file_name_map") or {}
+    if isinstance(file_name_map, str):
+        try:
+            file_name_map = json.loads(file_name_map)
+        except Exception:
+            file_name_map = {}
+    return file_name_map if isinstance(file_name_map, dict) else {}
+
+
+# Numbered names tried for one file before an add gives up, when each one
+# turns out to be stored although the lookup said it was free.
+_NUMBERED_WRITE_ATTEMPTS = 20
+
+# A numbered name is kept within this many bytes, or within the length of the
+# name it numbers when that is longer: a cleaned name that could be stored
+# still can once it takes a suffix, and the margin is left for what storage
+# adds to it, such as LocalStorage's temporary name.
+_NUMBERED_NAME_MAX_BYTES = 200
+
+
+def _numbered_name(stem: str, count: int, ext: str, limit: int) -> str:
+    """``{stem}_{count}{ext}``, its stem cut so the name fits in ``limit`` bytes."""
+    suffix = f"_{count}{ext}"
+    room = max(limit - len(suffix.encode()), 1)
+    stem = stem.encode()[:room].decode(errors="ignore") or stem[:1]
+    return f"{stem}{suffix}"
+
+
+class _StoredName(NamedTuple):
+    """The name an added file is stored under."""
+
+    name: str
+    # Numbered because the cleaned name was in use, and free only by what the
+    # lookups said: it is written only where nothing is stored yet.
+    numbered: bool
+
+
+def _pick_stored_names(
+    files: list[tuple[str, str]],
+    file_name_map: dict,
+    parent_dir: str,
+    exists: Callable[[str], bool],
+    taken: Container[str] = (),
+) -> list[_StoredName]:
+    """Choose the stored name of each file added in one request.
+
+    ``safe_filename`` drops non-ASCII letters, so ``تقرير 2024.pdf`` and
+    ``فاتورة 2024.pdf`` both clean up to ``2024.pdf``. The name an original
+    file already has in the source is reused, so adding it again replaces it.
+    A different original file that cleans up to a name in use takes the next
+    free ``_2``, ``_3``, ... suffix, which is neither taken in this request,
+    nor mapped to another file, nor stored. A numbered name is no longer than
+    the cleaned name, or ``_NUMBERED_NAME_MAX_BYTES``, whichever is longer.
+
+    Args:
+        files: ``(cleaned name, original name)`` of each added file, in order.
+        file_name_map: The source's map from relative path to original name.
+        parent_dir: The folder the files are added to, ``""`` for the root.
+        exists: Whether a name is already stored in that folder. Asked once
+            per name. A name it calls free is written only if still free.
+        taken: Names already given to other files of this request.
+
+    Returns:
+        The stored name of each file, in the order given.
+    """
+    # As storage resolves it: ``docs/`` and ``./docs`` are the folder ``docs``,
+    # for the folder and for the keys written under either spelling.
+    folder = sync_manifest.normalize_path(parent_dir)
+    held = {}
+    for key, original in file_name_map.items():
+        key_folder, _, key_name = sync_manifest.normalize_path(key).rpartition("/")
+        if key_folder == folder:
+            held[key_name] = original
+    stored: dict[str, bool] = {}
+
+    def is_stored(name: str) -> bool:
+        # Many files cleaning up to one name would otherwise look up the
+        # same _2, _3, ... in storage again for each file.
+        if name not in stored:
+            stored[name] = exists(name)
+        return stored[name]
+
+    claimed: set[str] = set(taken)
+    names: list[_StoredName] = []
+    for cleaned, original in files:
+        stem, ext = posixpath.splitext(cleaned)
+        limit = max(len(cleaned.encode()), _NUMBERED_NAME_MAX_BYTES)
+        numbered = re.compile(rf".*_(\d+){re.escape(ext)}")
+
+        def is_variant(held_name: str) -> bool:
+            if held_name == cleaned:
+                return True
+            match = numbered.fullmatch(held_name)
+            if not match:
+                return False
+            count = int(match.group(1))
+            # Numbered with the whole stem too: names numbered before stems
+            # were cut, and those the upload of a new source gives.
+            return held_name in (
+                f"{stem}_{count}{ext}",
+                _numbered_name(stem, count, ext, limit),
+            )
+
+        name = next(
+            (
+                held_name
+                for held_name, held_original in held.items()
+                if held_original == original
+                and held_name not in claimed
+                and is_variant(held_name)
+            ),
+            None,
+        )
+        is_numbered = False
+        if name is None:
+            name = cleaned
+            if name in claimed or held.get(name, original) != original:
+                is_numbered = True
+                count = 2
+                while (
+                    (name := _numbered_name(stem, count, ext, limit)) in claimed
+                    or name in held
+                    or is_stored(name)
+                ):
+                    count += 1
+        claimed.add(name)
+        names.append(_StoredName(name, is_numbered))
+    return names
 
 
 def _unique_file_path(path: str, taken: set[str]) -> str:
@@ -2111,14 +2243,7 @@ class ManageSourceFiles(Resource):
             storage = StorageCreator.get_storage()
             source_file_path = source.get("file_path", "")
             parent_dir = request.form.get("parent_dir", "")
-            file_name_map = source.get("file_name_map") or {}
-            if isinstance(file_name_map, str):
-                try:
-                    file_name_map = json.loads(file_name_map)
-                except Exception:
-                    file_name_map = {}
-            if not isinstance(file_name_map, dict):
-                file_name_map = {}
+            file_name_map = _file_name_map_of(source)
 
             if parent_dir and (parent_dir.startswith("/") or ".." in parent_dir):
                 return make_response(
@@ -2167,72 +2292,116 @@ class ManageSourceFiles(Resource):
                         cached["source_id"] = resolved_source_id
                         return make_response(jsonify(cached), 200)
 
+                # One spelling of the folder for storage and for the map:
+                # ``docs/`` and ``./docs`` become ``docs``, and ``docs\sub``
+                # becomes ``docs/sub``, which LocalStorage on Linux and S3
+                # would otherwise keep as one name with a backslash in it.
+                # A file_name_map key then names the file that was stored.
+                folder = sync_manifest.normalize_path(parent_dir)
                 target_dir = source_file_path
-                if parent_dir:
-                    target_dir = f"{source_file_path}/{parent_dir}"
+                if folder:
+                    target_dir = f"{source_file_path}/{folder}"
                 added_files = []
                 map_updated = False
                 with tempfile.TemporaryDirectory() as temp_dir:
-                    staged_files: list[tuple[str, str, str, str]] = []
+                    # (staged path, cleaned name, original name). A staged file
+                    # is named by its index alone: the stored name gets a suffix
+                    # later, and a long name plus a prefix or suffix could pass
+                    # the filesystem's limit.
+                    staged_files: list[tuple[str, str, str]] = []
                     for index, file in enumerate(files):
                         if not file.filename:
                             continue
                         original_filename = os.path.basename(file.filename)
                         safe_filename_str = safe_filename(original_filename)
-                        staged_path = os.path.join(
-                            temp_dir, f"{index}-{safe_filename_str}"
-                        )
+                        staged_path = os.path.join(temp_dir, str(index))
                         copy_upload_to_path(file, staged_path)
                         _enforce_audio_path_size_limit(
                             staged_path, safe_filename_str
                         )
                         staged_files.append(
-                            (
-                                staged_path,
-                                f"{target_dir}/{safe_filename_str}",
-                                safe_filename_str,
-                                original_filename,
-                            )
+                            (staged_path, safe_filename_str, original_filename)
                         )
 
                     # All files are bounded before the first storage mutation.
                     # A sync's record of these paths stops vouching for them
                     # first, under the lock syncs hold.
                     with _source_files_lock(resolved_source_id):
+                        # The stored names are chosen here, under the lock: a
+                        # request that ran before this one may have added files
+                        # since the source was read at the top.
+                        with db_readonly() as conn:
+                            current, _ = load_source(conn, source_id, user, "edit")
+                        file_name_map = _file_name_map_of(current)
+                        # Names a numbered write found stored after all: a
+                        # lookup can call a stored name free, as S3 does with
+                        # a 403 for a key the app may write but not read, or
+                        # when the lookup itself fails.
+                        occupied: set[str] = set()
+
+                        def is_stored(name: str) -> bool:
+                            return name in occupied or storage.file_exists(
+                                f"{target_dir}/{name}"
+                            )
+
+                        stored_names = _pick_stored_names(
+                            [(name, original) for _, name, original in staged_files],
+                            file_name_map,
+                            folder,
+                            is_stored,
+                        )
                         _note_files_changing(
                             resolved_source_id, owner,
-                            {
-                                # As storage resolves it: ``docs/`` and
-                                # ``./docs`` are the folder ``docs``.
-                                sync_manifest.normalize_path(f"{parent_dir}/{staged[2]}")
-                                for staged in staged_files
-                            },
+                            {posixpath.join(folder, stored.name) for stored in stored_names},
                         )
-                        for (
-                            staged_path,
-                            file_path,
-                            safe_filename_str,
-                            original_filename,
-                        ) in staged_files:
-                            with open(staged_path, "rb") as staged_file:
-                                storage.save_file(staged_file, file_path)
+                        for index, (staged_path, cleaned_name, original_filename) in enumerate(
+                            staged_files
+                        ):
+                            for _ in range(_NUMBERED_WRITE_ATTEMPTS):
+                                safe_filename_str, numbered = stored_names[index]
+                                file_path = f"{target_dir}/{safe_filename_str}"
+                                try:
+                                    with open(staged_path, "rb") as staged_file:
+                                        storage.save_file(
+                                            staged_file, file_path, if_absent=numbered
+                                        )
+                                    break
+                                except FileExistsError:
+                                    if not numbered:
+                                        raise
+                                occupied.add(safe_filename_str)
+                                stored_names[index] = _pick_stored_names(
+                                    [(cleaned_name, original_filename)],
+                                    file_name_map,
+                                    folder,
+                                    is_stored,
+                                    taken={stored.name for stored in stored_names},
+                                )[0]
+                                _note_files_changing(
+                                    resolved_source_id, owner,
+                                    {posixpath.join(folder, stored_names[index].name)},
+                                )
+                            else:
+                                raise FileExistsError(
+                                    f"No free name for {cleaned_name} in {target_dir}"
+                                )
                             added_files.append(safe_filename_str)
                             if original_filename:
-                                relative_key = (
-                                    f"{parent_dir}/{safe_filename_str}"
-                                    if parent_dir
-                                    else safe_filename_str
+                                relative_key = posixpath.join(
+                                    folder, safe_filename_str
                                 )
                                 file_name_map[relative_key] = original_filename
                                 map_updated = True
+                        # Saved before the lock is released: the next request
+                        # reads the map under the lock, and one that read it
+                        # before this write would hand the same suffix out again.
+                        if map_updated:
+                            with db_session() as conn:
+                                SourcesRepository(conn).update(
+                                    resolved_source_id, owner,
+                                    {"file_name_map": dict(file_name_map)},
+                                )
                         _note_files_changing(resolved_source_id, owner, done=True)
-
-                if map_updated:
-                    with db_session() as conn:
-                        SourcesRepository(conn).update(
-                            resolved_source_id, owner,
-                            {"file_name_map": dict(file_name_map)},
-                        )
                 # Trigger re-ingestion pipeline
 
                 from docsgpt.api.user.tasks import reingest_source_task
