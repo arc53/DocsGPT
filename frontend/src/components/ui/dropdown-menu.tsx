@@ -340,8 +340,8 @@ type ActionMenuProps = {
  * bg-accent while the pointer is on them; in a page header or toolbar
  * (`size="toolbar"`) a 36px `ghost-muted` one like the icon buttons there,
  * with its tooltip below; in a panel or reader header (`size="panel"`) the
- * same at 32px, beside its Expand and X. A destructive last option gets a
- * rule above it, unless it is the only one.
+ * same at 32px, beside its Expand and X. The destructive options at the end
+ * get one rule above the first of them, unless they are all there is.
  *
  * @param options The menu rows.
  * @param overflow Rows an ActionBar moved in, drawn above `options`.
@@ -373,6 +373,10 @@ function ActionMenu({
 }: ActionMenuProps) {
   // Toolbar and panel triggers stand on a plain surface: ghost-muted, tooltip below.
   const plain = size !== 'row';
+  // The first of the trailing run of destructive options (its length when
+  // the last option is not destructive).
+  let ruleAt = options.length;
+  while (ruleAt > 0 && options[ruleAt - 1].variant === 'destructive') ruleAt--;
   // Closing the menu hands focus back to the trigger, which would reopen its
   // tooltip over the next row; that one focus doesn't show it.
   const [tipOpen, setTipOpen] = React.useState(false);
@@ -448,12 +452,9 @@ function ActionMenu({
         ) : null}
         {options.map((option, index) => (
           <React.Fragment key={option.label}>
-            {/* A rule sets a destructive last row apart; an only row has none. */}
-            {option.variant === 'destructive' &&
-            index > 0 &&
-            index === options.length - 1 ? (
-              <DropdownMenuSeparator />
-            ) : null}
+            {/* One rule sets the trailing destructive rows apart; none at the
+                top, so a menu of only destructive rows has none. */}
+            {index > 0 && index === ruleAt ? <DropdownMenuSeparator /> : null}
             <MenuOptionItem option={option} />
           </React.Fragment>
         ))}

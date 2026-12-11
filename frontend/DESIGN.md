@@ -2323,10 +2323,12 @@ inside a clickable card.
 labels), `sm` (128px), `lg` (192px) or `fixed` (160px). `open`/`onOpenChange` make it controlled.
 Where the ⋯ goes in its row: Button › Which place.
 
-**The rule is the menu's.** A destructive last option gets a rule above it,
-drawn by `ActionMenu`; a destructive option that is the only one gets none,
-so a host that drops the rows above needn't care. There is no prop for a
-rule: put the delete last (Rule 7) and the rule follows.
+**The rule is the menu's.** The destructive options at the end get one rule
+above the first of them (Revoke admin and Deactivate share one), drawn by
+`ActionMenu`; a menu whose options are all destructive, an only one
+included, gets none, so a host that drops the rows above needn't care.
+There is no prop for a rule: put the destructive options last (Rule 7) and
+the rule follows.
 
 **The trigger is a pill at every size**, and `size` names its host:
 

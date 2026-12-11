@@ -194,6 +194,40 @@ describe('ActionMenu', () => {
     expect(items().map((item) => item.textContent)).toEqual(['Delete']);
   });
 
+  // Admin › Users: the trailing run of red items sits under one rule.
+  it('draws one rule before a trailing run of destructive options', async () => {
+    await render(
+      <ActionMenu
+        options={[
+          { label: 'View details', onClick: vi.fn() },
+          { label: 'Force logout', onClick: vi.fn() },
+          { label: 'Revoke admin', onClick: vi.fn(), variant: 'destructive' },
+          { label: 'Deactivate', onClick: vi.fn(), variant: 'destructive' },
+        ]}
+        triggerLabel="Menu"
+        open
+      />,
+    );
+    expect(separators()).toHaveLength(1);
+    expect(separators()[0].nextElementSibling?.textContent).toBe(
+      'Revoke admin',
+    );
+  });
+
+  it('draws no rule when every option is destructive', async () => {
+    await render(
+      <ActionMenu
+        options={[
+          { label: 'Revoke admin', onClick: vi.fn(), variant: 'destructive' },
+          { label: 'Deactivate', onClick: vi.fn(), variant: 'destructive' },
+        ]}
+        triggerLabel="Menu"
+        open
+      />,
+    );
+    expect(separators()).toHaveLength(0);
+  });
+
   it('draws no rule when the last option is not destructive', async () => {
     await render(
       <ActionMenu

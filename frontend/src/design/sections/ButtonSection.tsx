@@ -949,7 +949,7 @@ export default function ButtonSection() {
       </Example>
       <Example
         title="Action menu"
-        code='<ActionMenu options triggerLabel /> on a tile, 32px (a destructive last item gets its rule) · size="toolbar" 36px in a page header · size="panel" in a panel header · trigger={<Button>} menuWidth="sm"'
+        code='<ActionMenu options triggerLabel /> on a tile, 32px (the destructive items at the end get one rule) · size="toolbar" 36px in a page header · size="panel" in a panel header · trigger={<Button>} menuWidth="sm"'
       >
         <div className="flex flex-wrap items-center gap-6">
           <div className="bg-muted hover:bg-accent relative h-24 w-48 rounded-2xl p-4 text-sm">
