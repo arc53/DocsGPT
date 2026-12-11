@@ -4189,7 +4189,7 @@
         "pickerGroup": "團隊模型",
         "teamModel": "團隊模型"
       },
-      "testConnection": "測試連線",
+      "test": "測試",
       "testHintNew": "請填寫 Base URL、模型 ID 與 API 金鑰以啟用連線測試。",
       "testSuccess": "連線成功。"
     },
@@ -5996,8 +5996,8 @@
           "teamOnceHint": "團隊中的每個人都使用你登入的帳號。它會成為團隊的連線，由你連線。",
           "whoSignsIn": "由誰登入"
         },
+        "test": "測試",
         "testBeforeSave": "儲存前先測試連線。",
-        "testConnection": "測試連線",
         "timeout": "逾時（秒）",
         "username": "使用者名稱"
       },

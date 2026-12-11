@@ -4231,7 +4231,7 @@
         "pickerGroup": "Team-Modelle",
         "teamModel": "Team-Modell"
       },
-      "testConnection": "Verbindung testen",
+      "test": "Testen",
       "testHintNew": "Fülle Basis-URL, Modell-ID und API-Schlüssel aus, um Verbindungstests zu aktivieren.",
       "testSuccess": "Verbindung erfolgreich."
     },
@@ -6041,8 +6041,8 @@
           "teamOnceHint": "Alle im Team nutzen das Konto, mit dem du dich anmeldest. Es wird die Verbindung des Teams, von dir verbunden.",
           "whoSignsIn": "Wer meldet sich an"
         },
+        "test": "Testen",
         "testBeforeSave": "Teste die Verbindung, bevor du speicherst.",
-        "testConnection": "Verbindung testen",
         "timeout": "Timeout (Sekunden)",
         "username": "Benutzername"
       },

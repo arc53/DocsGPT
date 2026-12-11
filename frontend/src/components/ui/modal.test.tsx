@@ -1,5 +1,7 @@
+import { FolderPlus, PlugZap, Undo2 } from 'lucide-react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const media = { isMobile: false, isDesktop: true };
@@ -12,6 +14,7 @@ vi.mock('react-i18next', () => ({
 
 import { Button } from './button';
 import { Modal, ModalActions } from './modal';
+import { TooltipProvider } from './tooltip';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -254,11 +257,14 @@ describe('ModalActions', () => {
     }
   });
 
-  it('renders only Cancel without a submitLabel', async () => {
-    await renderActions({ submitLabel: undefined });
+  it('draws a lone button as the Main', async () => {
+    await renderActions({ cancelLabel: 'Close', submitLabel: undefined });
     const buttons = footerButtons();
     expect(buttons).toHaveLength(1);
-    expect(buttons[0].textContent).toBe('Cancel');
+    expect(buttons[0].textContent).toBe('Close');
+    expect(buttons[0].dataset.variant).toBe('default');
+    expect(buttons[0].dataset.size).toBe('lg');
+    expect(buttons[0].dataset.shape).toBe('pill');
   });
 
   it('turns the submit red when destructive', async () => {
@@ -289,6 +295,166 @@ describe('ModalActions', () => {
     // A link, shorter than the buttons, centres on their row.
     expect(start.className).toContain('sm:justify-center');
     expect(start.textContent).toBe('Test connection');
+  });
+
+  const start = () =>
+    document.querySelector<HTMLElement>('[data-slot="modal-footer-start"]')!;
+
+  it('draws the extra action Quiet with its icon at the start', async () => {
+    const onClick = vi.fn();
+    await renderActions({
+      extra: { kind: 'action', label: 'Test', icon: PlugZap, onClick },
+    });
+    const [extra, cancel, submit] = footerButtons();
+    expect(start().contains(extra)).toBe(true);
+    expect(start().className).toContain('sm:mr-auto');
+    expect(extra.textContent).toBe('Test');
+    expect(extra.dataset.variant).toBe('ghost');
+    expect(extra.dataset.variant).not.toBe('outline');
+    expect(extra.dataset.size).toBe('lg');
+    expect(extra.dataset.shape).toBe('pill');
+    expect(extra.querySelector('svg.lucide-plug-zap')).not.toBeNull();
+    expect(cancel.textContent).toBe('Cancel');
+    expect(submit.dataset.variant).toBe('default');
+    await act(async () => extra.click());
+    expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
+  it('turns a destructive extra red Quiet', async () => {
+    await renderActions({
+      extra: {
+        kind: 'action',
+        label: "Don't save",
+        icon: Undo2,
+        onClick: () => undefined,
+        destructive: true,
+      },
+    });
+    expect(footerButtons()[0].dataset.variant).toBe('ghost-destructive');
+  });
+
+  it('spins the extra while it runs', async () => {
+    await renderActions({
+      extra: {
+        kind: 'action',
+        label: 'Test',
+        icon: PlugZap,
+        onClick: () => undefined,
+        loading: true,
+      },
+    });
+    const extra = footerButtons()[0];
+    expect(extra.getAttribute('aria-busy')).toBe('true');
+    expect(extra.disabled).toBe(true);
+  });
+
+  it('says why a disabled extra is off in its tooltip', async () => {
+    await render(
+      <TooltipProvider delayDuration={0}>
+        <Modal
+          open
+          onOpenChange={() => undefined}
+          title="Move"
+          footer={
+            <ModalActions
+              cancelLabel="Cancel"
+              onCancel={() => undefined}
+              submitLabel="Move"
+              onSubmit={() => undefined}
+              extra={{
+                kind: 'action',
+                label: 'New folder',
+                icon: FolderPlus,
+                onClick: () => undefined,
+                disabled: true,
+                disabledReason: 'Folders go three levels deep.',
+              }}
+            />
+          }
+        >
+          Body
+        </Modal>
+      </TooltipProvider>,
+    );
+    const extra = footerButtons()[0];
+    expect(extra.disabled).toBe(true);
+    // A disabled button gets no pointer events: the tooltip hangs on a
+    // focusable wrapper.
+    const trigger = start().querySelector<HTMLElement>(
+      '[data-slot="tooltip-trigger"]',
+    )!;
+    expect(trigger.contains(extra)).toBe(true);
+    await act(async () => trigger.focus());
+    expect(
+      document.querySelector('[data-slot="tooltip-content"]')?.textContent,
+    ).toContain('Folders go three levels deep.');
+  });
+
+  it('adds no tooltip while the extra is on', async () => {
+    await renderActions({
+      extra: {
+        kind: 'action',
+        label: 'New folder',
+        icon: FolderPlus,
+        onClick: () => undefined,
+        disabledReason: 'Folders go three levels deep.',
+      },
+    });
+    expect(start().querySelector('[data-slot="tooltip-trigger"]')).toBeNull();
+    expect(footerButtons()[0].disabled).toBe(false);
+  });
+
+  it('stacks Main, the extra, then Cancel on phones', async () => {
+    await renderActions({
+      extra: {
+        kind: 'action',
+        label: 'Test',
+        icon: PlugZap,
+        onClick: () => undefined,
+      },
+    });
+    const [, cancel, submit] = footerButtons();
+    // The footer is flex-col-reverse: the highest order is drawn on top.
+    expect(start().className).toContain('max-sm:order-1');
+    expect(submit.className).toContain('max-sm:order-2');
+    expect(cancel.className).not.toContain('max-sm:order-');
+  });
+
+  it('draws a note as muted text, not a button', async () => {
+    await renderActions({
+      extra: { kind: 'note', text: 'Run the test to save.' },
+    });
+    expect(footerButtons()).toHaveLength(2);
+    const note = start().querySelector('p')!;
+    expect(note.textContent).toBe('Run the test to save.');
+    expect(note.className).toContain('text-muted-foreground');
+  });
+
+  it('draws a link inline with a trailing arrow', async () => {
+    await render(
+      <MemoryRouter>
+        <Modal
+          open
+          onOpenChange={() => undefined}
+          title="GitHub is connected"
+          footer={
+            <ModalActions
+              cancelLabel="Done"
+              onCancel={() => undefined}
+              extra={{ kind: 'link', label: 'Open in Knowledge', to: '/kb' }}
+            />
+          }
+        >
+          Body
+        </Modal>
+      </MemoryRouter>,
+    );
+    const link = start().querySelector('a')!;
+    expect(link.getAttribute('href')).toBe('/kb');
+    expect(link.textContent).toBe('Open in Knowledge');
+    expect(link.dataset.variant).toBe('link');
+    expect(link.dataset.size).toBe('inline');
+    expect(link.querySelector('svg.lucide-arrow-right')).not.toBeNull();
   });
 
   it('passes extra props to the buttons', async () => {

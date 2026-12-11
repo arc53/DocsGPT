@@ -1,3 +1,4 @@
+import { Undo2 } from 'lucide-react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -74,6 +75,7 @@ describe('ConfirmationModal async submit', () => {
       footerStart?: React.ComponentProps<
         typeof ConfirmationModal
       >['footerStart'];
+      extra?: React.ComponentProps<typeof ConfirmationModal>['extra'];
     } = {},
   ) => {
     await act(async () =>
@@ -86,6 +88,7 @@ describe('ConfirmationModal async submit', () => {
           handleSubmit={handleSubmit}
           error={extra.error}
           footerStart={extra.footerStart}
+          extra={extra.extra}
         >
           {extra.children}
         </ConfirmationModal>,
@@ -186,6 +189,32 @@ describe('ConfirmationModal async submit', () => {
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
     await act(async () => request.resolve());
     expect(setModalState).toHaveBeenCalledWith('INACTIVE');
+  });
+
+  it('draws the extra and turns it off while the submit is pending', async () => {
+    const request = deferred();
+    const onClick = vi.fn();
+    await renderModal(() => request.promise, vi.fn(), {
+      extra: {
+        kind: 'action',
+        label: "Don't save",
+        icon: Undo2,
+        onClick,
+        destructive: true,
+      },
+    });
+    const dontSave = () =>
+      Array.from(document.querySelectorAll('button')).find(
+        (b) => b.textContent === "Don't save",
+      )!;
+    expect(dontSave().dataset.variant).toBe('ghost-destructive');
+    expect(dontSave().disabled).toBe(false);
+    await act(async () => submitButton().click());
+    expect(dontSave().disabled).toBe(true);
+    await act(async () => request.reject(new Error('boom')));
+    expect(dontSave().disabled).toBe(false);
+    await act(async () => dontSave().click());
+    expect(onClick).toHaveBeenCalledTimes(1);
   });
 
   it('gives back the choices after a failed submit', async () => {

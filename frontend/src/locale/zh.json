@@ -4186,7 +4186,7 @@
         "pickerGroup": "团队模型",
         "teamModel": "团队模型"
       },
-      "testConnection": "测试连接",
+      "test": "测试",
       "testHintNew": "请填写 Base URL、模型 ID 和 API 密钥以启用连接测试。",
       "testSuccess": "连接成功。"
     },
@@ -5993,8 +5993,8 @@
           "teamOnceHint": "团队中的每个人都使用你登录的账号。它会成为团队的连接，由你连接。",
           "whoSignsIn": "由谁登录"
         },
+        "test": "测试",
         "testBeforeSave": "保存前先测试连接。",
-        "testConnection": "测试连接",
         "timeout": "超时（秒）",
         "username": "用户名"
       },

@@ -2029,16 +2029,32 @@ step (`onBack`, the list's title and a summary as `description`), then the
 search and kind filter (see ToggleGroup).
 
 Buttons go in `footer`, never in `children`. The footer stacks full width on
-phones (primary on top) and sits in a right-aligned row from `sm` up. The
-standard pair is `footer={<ModalActions cancelLabel onCancel submitLabel
-onSubmit pending disabled destructive />}`: a ghost Cancel and a primary
-(or `destructive`) submit, both `size="lg" shape="pill"`; `pending` shows
-the submit's `loading` spinner. A left-hand extra (Test connection) is
-`footerStart`, and `submitProps` / `cancelProps` carry `type="submit"`,
-`form` or a test id. A lone button is a `size="lg" shape="pill"` Button.
-Which look each footer button takes is Button › Which look and Which place.
+phones and sits in a right-aligned row from `sm` up. The standard pair is
+`footer={<ModalActions cancelLabel onCancel submitLabel onSubmit pending
+disabled destructive />}`: a ghost Cancel and a primary (or `destructive`)
+submit, both `place="footer"` (`lg` pills); `pending` shows the submit's
+`loading` spinner. `submitProps` / `cancelProps` carry `type="submit"`,
+`form` or a test id. Without `submitLabel` the one button left (`cancelLabel`:
+Close, Done) is the Main. Which look each footer button takes is Button ›
+Which look and Which place.
 
-<!-- API: ModalActions' typed extra goes here when it lands. -->
+A footer's third choice is `extra`, drawn at the footer's start from `sm`
+up; a call site names its kind and never draws the button:
+
+- `{ kind: 'action', label, icon, onClick, destructive?, loading?,
+  disabled?, disabledReason? }`: Quiet (`ghost`) with its leading glyph from
+  `ACTIONS` (Test `PlugZap`, Sync now `RefreshCw`, New folder `FolderPlus`).
+  `destructive` makes it the red Quiet `ghost-destructive` (Don't save).
+  `disabledReason` is its tooltip while `disabled`, on a focusable wrapper.
+- `{ kind: 'link', label, to }`: a `link inline` with its `ArrowRight`, for
+  the next place (Open in Knowledge beside Done).
+- `{ kind: 'note', text }`: a muted status line, not a button (Test
+  retrieval's "Run the test to save these settings").
+
+On a phone the stack reads Main on top, the extra second and Cancel last
+(`max-sm:order-*` on the extra and the submit), so the dismiss closes the
+stack. `ConfirmationModal` takes the same `extra` and turns its action off
+while the submit is pending.
 
 **Async submits.** A submit whose handler awaits the server passes `pending`
 while it runs and closes only when it resolves; a failure stays in the dialog

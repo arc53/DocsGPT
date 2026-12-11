@@ -4386,7 +4386,7 @@
         "pickerGroup": "Modèles de l’équipe",
         "teamModel": "Modèle de l’équipe"
       },
-      "testConnection": "Tester la connexion",
+      "test": "Tester",
       "testHintNew": "Renseignez l’URL de base, l’ID du modèle et la clé API pour tester la connexion.",
       "testSuccess": "Connexion réussie."
     },
@@ -6284,8 +6284,8 @@
           "teamOnceHint": "Toute l’équipe utilise le compte avec lequel vous vous connectez. Il devient la connexion de l’équipe, connectée par vous.",
           "whoSignsIn": "Qui se connecte"
         },
+        "test": "Tester",
         "testBeforeSave": "Testez la connexion avant d’enregistrer.",
-        "testConnection": "Tester la connexion",
         "timeout": "Délai d’expiration (secondes)",
         "username": "Nom d’utilisateur"
       },

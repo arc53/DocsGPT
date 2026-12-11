@@ -4252,7 +4252,7 @@
         "pickerGroup": "Team models",
         "teamModel": "Team model"
       },
-      "testConnection": "Test connection",
+      "test": "Test",
       "testHintNew": "Fill in Base URL, Model ID, and API key to enable connection tests.",
       "testSuccess": "Connection successful."
     },
@@ -6062,8 +6062,8 @@
           "teamOnceHint": "Everyone in the team uses the account you sign in with. It becomes the team's connection, connected by you.",
           "whoSignsIn": "Who signs in"
         },
+        "test": "Test",
         "testBeforeSave": "Test the connection before you save.",
-        "testConnection": "Test connection",
         "timeout": "Timeout (seconds)",
         "username": "Username"
       },

@@ -4189,7 +4189,7 @@
         "pickerGroup": "チームのモデル",
         "teamModel": "チームのモデル"
       },
-      "testConnection": "接続をテスト",
+      "test": "テスト",
       "testHintNew": "接続テストを有効にするには、ベース URL、モデル ID、API キーを入力してください。",
       "testSuccess": "接続に成功しました。"
     },
@@ -5996,8 +5996,8 @@
           "teamOnceHint": "チームの全員が、あなたがサインインしたアカウントを使います。あなたが接続した、チームの接続になります。",
           "whoSignsIn": "サインインする人"
         },
+        "test": "テスト",
         "testBeforeSave": "保存する前に接続をテストしてください。",
-        "testConnection": "接続をテスト",
         "timeout": "タイムアウト（秒）",
         "username": "ユーザー名"
       },

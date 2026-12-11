@@ -168,7 +168,7 @@ describe('MCP server form in a team', () => {
     expect(radio('team')).toBeNull();
     expect(text()).not.toContain('settings.tools.mcp.team.teamOnce');
     expect(text()).toContain('settings.tools.mcp.team.eachPersonHint');
-    expect(button('settings.tools.mcp.testConnection')).toBeUndefined();
+    expect(button('settings.tools.mcp.test')).toBeUndefined();
     const save = button('settings.tools.mcp.save')!;
     expect(save.disabled).toBe(false);
     await act(async () => save.click());
@@ -199,7 +199,7 @@ describe('MCP server form in a team', () => {
     expect(radio('member')?.getAttribute('aria-checked')).toBe('true');
     await act(async () => radio('team')!.click());
     expect(radio('team')?.getAttribute('aria-checked')).toBe('true');
-    await act(async () => button('settings.tools.mcp.testConnection')!.click());
+    await act(async () => button('settings.tools.mcp.test')!.click());
     expect(api.testMCPConnection).toHaveBeenCalledWith(
       expect.objectContaining({ owner: 'team' }),
       'token',
@@ -246,7 +246,7 @@ describe('MCP server form in a team', () => {
     );
     await render();
     await act(async () => radio('team')!.click());
-    await act(async () => button('settings.tools.mcp.testConnection')!.click());
+    await act(async () => button('settings.tools.mcp.test')!.click());
     expect(text()).toContain(
       'settings.connectors.team.errors.accountAlreadyConnected',
     );
@@ -297,7 +297,7 @@ describe('MCP server form in a team', () => {
       connection_id: 'conn-t',
     });
     expect(radio('team')).toBeNull();
-    await act(async () => button('settings.tools.mcp.testConnection')!.click());
+    await act(async () => button('settings.tools.mcp.test')!.click());
     const body = api.testMCPConnection.mock.calls[0][0];
     expect(body).toEqual(
       expect.objectContaining({ owner: 'team', connection_id: 'conn-t' }),

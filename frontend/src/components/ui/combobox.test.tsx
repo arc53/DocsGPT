@@ -749,6 +749,12 @@ describe('Combobox footer', () => {
       </MemoryRouter>,
     );
     await open();
+    // A picker's footer is a footer: its action is an lg pill.
+    const add = footer()!.querySelector<HTMLButtonElement>('button')!;
+    expect(add.textContent).toBe('Add prompt');
+    expect(add.dataset.place).toBe('footer');
+    expect(add.dataset.size).toBe('lg');
+    expect(add.dataset.shape).toBe('pill');
     const link = footer()!.querySelector('a')!;
     expect(link.getAttribute('href')).toBe('/settings/prompts');
     await act(async () => link.click());

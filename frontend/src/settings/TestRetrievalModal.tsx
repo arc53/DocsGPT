@@ -671,11 +671,10 @@ export default function TestRetrievalModal({
         onSubmit={handleSave}
         pending={saving}
         disabled={!testedShown}
-        footerStart={
-          <p className="text-muted-foreground text-sm">
-            {testedShown ? tr('unsavedChanges') : tr('runToSave')}
-          </p>
-        }
+        extra={{
+          kind: 'note',
+          text: testedShown ? tr('unsavedChanges') : tr('runToSave'),
+        }}
       />
     ) : undefined;
 

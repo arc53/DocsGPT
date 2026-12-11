@@ -249,9 +249,7 @@ describe('CustomModelModal for a team', () => {
     service.createCustomModel.mockResolvedValue({ ...TEAM_MODEL });
     const onSaved = renderModal(null, 'team');
     fillNew();
-    await act(async () =>
-      button('settings.customModels.testConnection').click(),
-    );
+    await act(async () => button('settings.customModels.test').click());
     expect(service.testCustomModelPayload).toHaveBeenCalledWith(
       expect.objectContaining({ owner: 'team', api_key: 'sk-team' }),
       'token',
@@ -282,9 +280,7 @@ describe('CustomModelModal for a team', () => {
     });
     renderModal(null, 'team');
     fillNew();
-    await act(async () =>
-      button('settings.customModels.testConnection').click(),
-    );
+    await act(async () => button('settings.customModels.test').click());
     const alert = document.body.querySelector('[data-slot="alert"]')!;
     expect(alert.textContent).toContain(
       'settings.customModels.team.errors.roleRequired',
@@ -314,9 +310,7 @@ describe('CustomModelModal for a team', () => {
     expect(document.body.textContent).toContain(
       'settings.customModels.hints.apiKeyEdit',
     );
-    await act(async () =>
-      button('settings.customModels.testConnection').click(),
-    );
+    await act(async () => button('settings.customModels.test').click());
     expect(service.testCustomModel).toHaveBeenCalledWith(
       'm1',
       'token',
@@ -334,7 +328,12 @@ describe('CustomModelModal for a team', () => {
     const [, , baseUrl] = inputs();
     // Another path on the same host keeps the saved key.
     type(baseUrl, 'https://llm.example.com/v2');
-    expect(button('settings.customModels.testConnection').disabled).toBe(false);
+    // The footer's Quiet extra, with Test's glyph.
+    expect(button('settings.customModels.test').dataset.variant).toBe('ghost');
+    expect(
+      button('settings.customModels.test').querySelector('svg.lucide-plug-zap'),
+    ).not.toBeNull();
+    expect(button('settings.customModels.test').disabled).toBe(false);
     expect(button('settings.customModels.save').disabled).toBe(false);
     // Another host (or port, or scheme) needs its own key.
     type(baseUrl, 'https://other.example.com/v1');
@@ -344,10 +343,10 @@ describe('CustomModelModal for a team', () => {
     expect(document.body.textContent).not.toContain(
       'settings.customModels.hints.apiKeyEdit',
     );
-    expect(button('settings.customModels.testConnection').disabled).toBe(true);
+    expect(button('settings.customModels.test').disabled).toBe(true);
     expect(button('settings.customModels.save').disabled).toBe(true);
     type(inputs()[3], 'sk-new');
-    expect(button('settings.customModels.testConnection').disabled).toBe(false);
+    expect(button('settings.customModels.test').disabled).toBe(false);
     expect(button('settings.customModels.save').disabled).toBe(false);
   });
 
@@ -358,9 +357,7 @@ describe('CustomModelModal for a team', () => {
       code: 'api_key_required_for_new_host',
     });
     renderModal(TEAM_MODEL);
-    await act(async () =>
-      button('settings.customModels.testConnection').click(),
-    );
+    await act(async () => button('settings.customModels.test').click());
     const alert = document.body.querySelector('[data-slot="alert"]')!;
     expect(alert.textContent).toContain(
       'settings.customModels.errors.apiKeyNewHost',

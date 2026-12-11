@@ -13,6 +13,7 @@ import {
   Folder,
 } from 'lucide-react';
 import { useState } from 'react';
+import { ACTIONS } from '@/components/ui/actions';
 import { Button } from '@/components/ui/button';
 import {
   Command,
@@ -147,14 +148,14 @@ export default function OverlaySection() {
       </Example>
       <Example
         title="Modal sizes and footers"
-        code='size="sm | md | lg | xl" (md is the default) · onBack (a second step: Back beside the real title) · phones: a sheet by default, mobileVariant="dialog" for a yes/no · hideTitle · <ModalActions destructive | pending | footerStart> · no submitLabel = Cancel only'
+        code='size="sm | md | lg | xl" (md is the default) · onBack (a second step: Back beside the real title) · phones: a sheet by default, mobileVariant="dialog" for a yes/no · hideTitle · <ModalActions destructive | pending | extra={{ kind: action | link | note }}> · the action: label, icon (from ACTIONS), destructive, loading, disabled, disabledReason · no submitLabel = one button, the Main · phones stack Main, the extra, Cancel'
       >
         <div className="flex flex-wrap items-center gap-3">
           {(
             [
               ['sm', 'sm, destructive, dialog on phones'],
-              ['lg', 'lg, footerStart'],
-              ['xl', 'xl, cancel only'],
+              ['lg', 'lg, extra'],
+              ['xl', 'xl, one button'],
               ['pending', 'md, pending'],
               ['sheet', 'Sheet on phones (default)'],
               ['hidden', 'hideTitle'],
@@ -199,11 +200,12 @@ export default function OverlaySection() {
             title="Edit MCP server"
             footer={
               <ModalActions
-                footerStart={
-                  <Button variant="outline" size="lg" shape="pill">
-                    Test connection
-                  </Button>
-                }
+                extra={{
+                  kind: 'action',
+                  label: 'Test',
+                  icon: ACTIONS.test.icon,
+                  onClick: () => undefined,
+                }}
                 cancelLabel="Cancel"
                 onCancel={() => setModalDemo(null)}
                 submitLabel="Save"
@@ -224,7 +226,7 @@ export default function OverlaySection() {
             open={modalDemo === 'xl'}
             onOpenChange={(open) => !open && setModalDemo(null)}
             title="Run details"
-            description="Read only: the footer is Cancel alone."
+            description="Read only: the lone Close is the Main."
             footer={
               <ModalActions
                 cancelLabel="Close"

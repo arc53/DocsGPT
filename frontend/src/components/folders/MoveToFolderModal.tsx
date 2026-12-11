@@ -13,6 +13,7 @@ import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
 
 import { useMediaQuery } from '../../hooks';
+import { ACTIONS } from '@/components/ui/actions';
 import { cn } from '@/lib/utils';
 import { Alert, AlertDescription } from '../ui/alert';
 import { Badge } from '../ui/badge';
@@ -50,8 +51,7 @@ import {
   formatFolderPath,
   subtreeIds,
 } from './folderTree';
-import { selectFoldersInTeam } from './folderWorkspace';
-import NewFolderButton from './NewFolderButton';
+import { selectCanEditFolders, selectFoldersInTeam } from './folderWorkspace';
 import type { Folder, ItemKind } from './types';
 import { useFolderActions } from './useFolderActions';
 
@@ -112,6 +112,8 @@ export default function MoveToFolderModal({
   const { isMobile } = useMediaQuery();
   const list = useSelector(selectFolderTree);
   const inTeam = useSelector(selectFoldersInTeam);
+  // Below Editor in a team no folder can be made: no New folder.
+  const canCreate = useSelector(selectCanEditFolders);
   const actions = useFolderActions(kind);
   const tree = useSelector(selectFolderIndex);
 
@@ -343,12 +345,17 @@ export default function MoveToFolderModal({
             onSubmit={submit}
             pending={pending}
             disabled={target === undefined}
-            footerStart={
-              <NewFolderButton
-                look="dialog"
-                atDepthLimit={!canCreateIn(tree, level)}
-                onClick={() => setCreating(true)}
-              />
+            extra={
+              canCreate
+                ? {
+                    kind: 'action',
+                    label: t('folders.newFolder'),
+                    icon: ACTIONS.newFolder.icon,
+                    onClick: () => setCreating(true),
+                    disabled: !canCreateIn(tree, level),
+                    disabledReason: t('folders.depthLimit'),
+                  }
+                : undefined
             }
           />
         }

@@ -4386,7 +4386,7 @@
         "pickerGroup": "Modelos del equipo",
         "teamModel": "Modelo del equipo"
       },
-      "testConnection": "Probar conexión",
+      "test": "Probar",
       "testHintNew": "Completa URL base, ID de modelo y clave API para habilitar las pruebas de conexión.",
       "testSuccess": "Conexión correcta."
     },
@@ -6284,8 +6284,8 @@
           "teamOnceHint": "Todo el equipo usa la cuenta con la que inicias sesión. Pasa a ser la conexión del equipo, conectada por ti.",
           "whoSignsIn": "Quién inicia sesión"
         },
+        "test": "Probar",
         "testBeforeSave": "Prueba la conexión antes de guardar.",
-        "testConnection": "Probar conexión",
         "timeout": "Tiempo de espera (segundos)",
         "username": "Nombre de usuario"
       },

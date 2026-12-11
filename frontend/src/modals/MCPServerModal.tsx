@@ -5,9 +5,9 @@ import { useSelector } from 'react-redux';
 import { baseURL } from '../api/client';
 import connectorsService from '../api/services/connectorsService';
 import userService from '../api/services/userService';
+import { ACTIONS } from '../components/ui/actions';
 import { Alert, AlertAction, AlertDescription } from '../components/ui/alert';
 import { Collapsible, CollapsibleTrigger } from '../components/ui/collapsible';
-import { Button } from '../components/ui/button';
 import { Card } from '../components/ui/card';
 import { Input } from '../components/ui/input';
 import { FormField } from '../components/ui/form-field';
@@ -677,19 +677,16 @@ export default function MCPServerModal({
       footer={
         <ModalActions
           // Each person's own sign-in is tested when they sign in.
-          footerStart={
-            oauthOwnerOnly || memberMode ? undefined : (
-              <Button
-                type="button"
-                variant="outline"
-                onClick={testConnection}
-                loading={testing || oauth.pending}
-                size="lg"
-                shape="pill"
-              >
-                {t('settings.tools.mcp.testConnection')}
-              </Button>
-            )
+          extra={
+            oauthOwnerOnly || memberMode
+              ? undefined
+              : {
+                  kind: 'action',
+                  label: t('settings.tools.mcp.test'),
+                  icon: ACTIONS.test.icon,
+                  onClick: testConnection,
+                  loading: testing || oauth.pending,
+                }
           }
           cancelLabel={t('settings.tools.mcp.cancel')}
           onCancel={() => {

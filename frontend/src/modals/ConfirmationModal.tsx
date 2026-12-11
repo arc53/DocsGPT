@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Alert, AlertDescription } from '../components/ui/alert';
-import { Modal, ModalActions } from '../components/ui/modal';
+import { Modal, ModalActions, type ModalExtra } from '../components/ui/modal';
 import { ActiveState } from '../models/misc';
 
 function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
@@ -15,7 +15,7 @@ function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
 
 /**
  * The yes/no dialog: a title, an optional line and body, Cancel and a
- * submit, and an optional third choice (`footerStart`). A sync `handleSubmit` closes it at once; one that returns a
+ * submit, and an optional third choice (`extra`). A sync `handleSubmit` closes it at once; one that returns a
  * promise keeps it open with a pending submit until the promise settles,
  * then closes on success or shows `error` in a destructive Alert. While it
  * is pending the dialog can't be left: Cancel and the third choice are off
@@ -35,6 +35,7 @@ export default function ConfirmationModal({
   handleCancel,
   variant = 'default',
   error,
+  extra,
   footerStart,
   children,
 }: {
@@ -55,9 +56,14 @@ export default function ConfirmationModal({
    */
   error?: string | ((reason: unknown) => string);
   /**
-   * A third choice pinned to the footer's left from sm up, last on phones
-   * (Leave without saving beside Cancel and Save and leave). A function of
-   * whether the submit is pending, so it can be off meanwhile as Cancel is.
+   * A third choice at the footer's start (ModalActions' `extra`). An
+   * action is off while the submit is pending, as Cancel is.
+   */
+  extra?: ModalExtra;
+  /**
+   * A raw node in the extra's place, as a function of whether the submit is
+   * pending. Only the two leave-without-saving dialogs still pass it, until
+   * UnsavedChangesDialog replaces them; use `extra`.
    */
   footerStart?: ReactNode | ((pending: boolean) => ReactNode);
   /** A body under the title and description (choices, a list). */
@@ -148,6 +154,12 @@ export default function ConfirmationModal({
           onSubmit={handleSubmitClick}
           pending={pending}
           destructive={variant === 'destructive'}
+          extra={
+            // Off while pending, with no reason: the submit running is it.
+            extra?.kind === 'action' && pending && !extra.disabled
+              ? { ...extra, disabled: true, disabledReason: undefined }
+              : extra
+          }
           footerStart={
             typeof footerStart === 'function'
               ? footerStart(pending)

@@ -163,7 +163,7 @@ describe('MCPServerModal', () => {
   it('tests with the saved key while the server is unchanged', async () => {
     testMCPConnection.mockReturnValue(json({ success: true, tools: [] }));
     await render();
-    await act(async () => button('settings.tools.mcp.testConnection').click());
+    await act(async () => button('settings.tools.mcp.test').click());
     expect(testMCPConnection).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'tool-1' }),
       'token',
@@ -177,7 +177,7 @@ describe('MCPServerModal', () => {
       'settings.tools.mcp.serverChangedNotice:{"credential":"settings.tools.mcp.credentialNames.apiKey"}',
     );
     expect(text()).not.toContain('settings.tools.mcp.savedKeyHint');
-    await act(async () => button('settings.tools.mcp.testConnection').click());
+    await act(async () => button('settings.tools.mcp.test').click());
     expect(testMCPConnection).not.toHaveBeenCalled();
     expect(text()).toContain('settings.tools.mcp.errors.apiKeyRequired');
   });
@@ -209,7 +209,7 @@ describe('MCPServerModal', () => {
       json({ success: false, message: 'Invalid server URL' }, false, 400),
     );
     await render();
-    await act(async () => button('settings.tools.mcp.testConnection').click());
+    await act(async () => button('settings.tools.mcp.test').click());
     await act(async () => button('settings.tools.mcp.save').click());
     expect(text()).toContain('Invalid server URL');
   });
@@ -223,7 +223,7 @@ describe('MCPServerModal', () => {
     });
     expect(text()).toContain('settings.tools.mcp.sharedOAuthOwnerOnly');
     expect(urlInput().disabled).toBe(true);
-    expect(button('settings.tools.mcp.testConnection')).toBeUndefined();
+    expect(button('settings.tools.mcp.test')).toBeUndefined();
     const save = button('settings.tools.mcp.save');
     expect(save.disabled).toBe(true);
     await act(async () => save.click());
@@ -233,7 +233,10 @@ describe('MCPServerModal', () => {
   it('keeps OAuth reconnect for the owner', async () => {
     await render({ auth_type: 'oauth', has_encrypted_credentials: false });
     expect(urlInput().disabled).toBe(false);
-    expect(button('settings.tools.mcp.testConnection')).toBeDefined();
+    // The footer's Quiet extra, with Test's glyph.
+    const test = button('settings.tools.mcp.test');
+    expect(test.dataset.variant).toBe('ghost');
+    expect(test.querySelector('svg.lucide-plug-zap')).not.toBeNull();
     expect(text()).not.toContain('settings.tools.mcp.sharedOAuthOwnerOnly');
   });
 
@@ -290,7 +293,7 @@ describe('MCPServerModal', () => {
     await render();
     expect(button('settings.tools.mcp.save').disabled).toBe(true);
     expect(text()).toContain('settings.tools.mcp.testBeforeSave');
-    await act(async () => button('settings.tools.mcp.testConnection').click());
+    await act(async () => button('settings.tools.mcp.test').click());
     expect(button('settings.tools.mcp.save').disabled).toBe(false);
     expect(text()).not.toContain('settings.tools.mcp.testBeforeSave');
   });
@@ -307,7 +310,7 @@ describe('MCPServerModal', () => {
       }),
     );
     await render();
-    await act(async () => button('settings.tools.mcp.testConnection').click());
+    await act(async () => button('settings.tools.mcp.test').click());
     expect(text()).toContain(
       'settings.tools.mcp.discoveredTools:{"count":2,"formatted":"2"}',
     );
@@ -326,7 +329,7 @@ describe('MCPServerModal', () => {
       json({ success: false, message: 'Invalid server URL' }, false, 400),
     );
     await render();
-    await act(async () => button('settings.tools.mcp.testConnection').click());
+    await act(async () => button('settings.tools.mcp.test').click());
     await act(async () => button('settings.tools.mcp.save').click());
     const error = alertWith('Invalid server URL')!;
     expect(error.dataset.variant).toBe('destructive');
@@ -339,7 +342,7 @@ describe('MCPServerModal', () => {
     );
     vi.spyOn(window, 'open').mockReturnValue(null);
     await render({ auth_type: 'oauth', has_encrypted_credentials: false });
-    await act(async () => button('settings.tools.mcp.testConnection').click());
+    await act(async () => button('settings.tools.mcp.test').click());
     expect(
       alertWith('settings.tools.mcp.oauthInProgress')?.dataset.variant,
     ).toBe('info');
@@ -368,7 +371,7 @@ describe('MCPServerModal', () => {
       .spyOn(window, 'open')
       .mockReturnValue(popup as unknown as Window);
     await render({ auth_type: 'oauth', has_encrypted_credentials: false });
-    act(() => button('settings.tools.mcp.testConnection').click());
+    act(() => button('settings.tools.mcp.test').click());
     // Opened before the server answered: still the click's own gesture.
     expect(open).toHaveBeenCalledTimes(1);
     expect(open.mock.calls[0][0]).toBe('about:blank');
@@ -408,7 +411,7 @@ describe('MCPServerModal', () => {
       has_encrypted_credentials: false,
     };
     await renderServer(shown);
-    await act(async () => button('settings.tools.mcp.testConnection').click());
+    await act(async () => button('settings.tools.mcp.test').click());
     expect(testMCPConnection.mock.calls[0][0]).toMatchObject({ id: 'tool-1' });
     events.recent = [
       {
@@ -442,7 +445,7 @@ describe('MCPServerModal', () => {
       has_encrypted_credentials: false,
     };
     await renderServer(shown);
-    await act(async () => button('settings.tools.mcp.testConnection').click());
+    await act(async () => button('settings.tools.mcp.test').click());
     events.recent = [
       {
         id: 'evt-1',
@@ -482,7 +485,7 @@ describe('MCPServerModal', () => {
     );
     vi.spyOn(window, 'open').mockReturnValue(null);
     await render({ auth_type: 'oauth', has_encrypted_credentials: false });
-    await act(async () => button('settings.tools.mcp.testConnection').click());
+    await act(async () => button('settings.tools.mcp.test').click());
     expect(cancelMCPOAuth).not.toHaveBeenCalled();
     await act(async () => button('settings.tools.mcp.cancel').click());
     expect(cancelMCPOAuth).toHaveBeenCalledWith('task-1', 'token');
@@ -493,7 +496,7 @@ describe('MCPServerModal', () => {
       json({ success: false, message: 'Refused' }),
     );
     await render();
-    await act(async () => button('settings.tools.mcp.testConnection').click());
+    await act(async () => button('settings.tools.mcp.test').click());
     expect(alertWith('Refused')?.dataset.variant).toBe('destructive');
     const icons = alerts().flatMap((a) =>
       Array.from(a.querySelectorAll(':scope > svg')),
