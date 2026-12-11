@@ -34,6 +34,7 @@ import {
   SelectValue,
 } from '../components/ui/select';
 import { useLeaveGuard } from '../hooks/useLeaveGuard';
+import { useQueuedSave } from '../hooks/useQueuedSave';
 import ConfirmationModal from '../modals/ConfirmationModal';
 import { ActiveState } from '../models/misc';
 import { selectToken } from '../preferences/preferenceSlice';
@@ -74,7 +75,12 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
   const [auditLoaded, setAuditLoaded] = React.useState(false);
   const auditId = React.useId();
 
+  // The device as the server last stored it, set before the page renders
+  // it: a save queued behind another compares with what that one stored.
+  const storedDevice = React.useRef<Device | null>(null);
+
   const applyDevice = React.useCallback((d: Device) => {
+    storedDevice.current = d;
     setDevice(d);
     setName(d.name || '');
     setDescription(d.description || '');
@@ -131,27 +137,38 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
     }
   };
 
-  // Rejects on failure, so the leave prompt can keep its error open.
-  const saveDevice = async () => {
-    if (!deviceId || !device || !canSave) return;
+  // Rejects on failure, so the leave prompt can keep its error open. The
+  // inline Save and the leave prompt's share one queue: a save asked for
+  // while another runs waits, then sends the edit as it stands.
+  const saveDevice = useQueuedSave(async (queued) => {
+    const stored = storedDevice.current;
+    if (!deviceId || !stored || loadFailed || !name.trim()) return;
     const payload: Partial<
       Pick<Device, 'name' | 'description' | 'approval_mode'>
     > = {};
-    if ((device.name || '') !== name) payload.name = name;
-    if ((device.description || '') !== description)
+    if ((stored.name || '') !== name) payload.name = name;
+    if ((stored.description || '') !== description)
       payload.description = description;
-    if (device.approval_mode !== approvalMode)
+    if (stored.approval_mode !== approvalMode)
       payload.approval_mode = approvalMode;
+    if (Object.keys(payload).length === 0) return;
 
     setSaving(true);
     setSaveFailed(false);
     try {
       const next = await devicesService.update(deviceId, payload, token);
-      applyDevice(next);
+      // A save waiting behind this one sends the edit made meanwhile, so
+      // this answer mustn't put the older values back in the form first.
+      if (queued()) {
+        storedDevice.current = next;
+        setDevice(next);
+      } else {
+        applyDevice(next);
+      }
     } finally {
       setSaving(false);
     }
-  };
+  });
 
   const handleSaveChanges = async () => {
     try {

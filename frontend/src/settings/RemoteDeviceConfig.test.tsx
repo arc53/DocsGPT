@@ -425,6 +425,89 @@ describe('RemoteDeviceConfig', () => {
     expect(input.value).toBe('Renamed');
   });
 
+  // The inline Save is running: the leave prompt's Save waits for it, then
+  // saves what the form holds, so the older edit can't land last.
+  const nameInput = () => container.querySelector('input')!;
+
+  it('Save on the leave prompt waits for a running save, then saves the newer edit', async () => {
+    const running = deferredDevice();
+    updateDevice
+      .mockReturnValueOnce(running.promise)
+      .mockResolvedValueOnce(device({ name: 'Second' }));
+    await render(device({}));
+    await rename('First');
+    await clickSave();
+    await typeInto(nameInput(), 'Second');
+    await clickCrumb();
+    await act(async () =>
+      dialogButton(saveDialog()!, 'components.unsavedChanges.save').click(),
+    );
+    expect(updateDevice).toHaveBeenCalledTimes(1);
+    expect(goBack).not.toHaveBeenCalled();
+
+    await act(async () => running.resolve(device({ name: 'First' })));
+    expect(updateDevice).toHaveBeenCalledTimes(2);
+    expect(updateDevice).toHaveBeenLastCalledWith(
+      'dev-1',
+      { name: 'Second' },
+      'token',
+    );
+    expect(goBack).toHaveBeenCalledTimes(1);
+  });
+
+  // The waiting save compares with what the first one stored, not with the
+  // device as it loaded: a name put back to the loaded one is still sent.
+  it('a waiting save sends what differs from the device the running save stored', async () => {
+    const running = deferredDevice();
+    updateDevice
+      .mockReturnValueOnce(running.promise)
+      .mockResolvedValueOnce(device({ description: 'On my desk' }));
+    await render(device({}));
+    await rename('First');
+    await clickSave();
+    await typeInto(nameInput(), 'Laptop');
+    await typeInto(
+      container.querySelector<HTMLInputElement>(
+        'input[placeholder="settings.devices.descriptionPlaceholder"]',
+      )!,
+      'On my desk',
+    );
+    await clickCrumb();
+    await act(async () =>
+      dialogButton(saveDialog()!, 'components.unsavedChanges.save').click(),
+    );
+    await act(async () => running.resolve(device({ name: 'First' })));
+    expect(updateDevice).toHaveBeenLastCalledWith(
+      'dev-1',
+      { name: 'Laptop', description: 'On my desk' },
+      'token',
+    );
+    expect(goBack).toHaveBeenCalledTimes(1);
+  });
+
+  it('a failed running save does not stop the leave prompt from saving', async () => {
+    const running = deferredDevice();
+    updateDevice
+      .mockReturnValueOnce(running.promise)
+      .mockResolvedValueOnce(device({ name: 'Second' }));
+    await render(device({}));
+    await rename('First');
+    await clickSave();
+    await typeInto(nameInput(), 'Second');
+    await clickCrumb();
+    await act(async () =>
+      dialogButton(saveDialog()!, 'components.unsavedChanges.save').click(),
+    );
+    await act(async () => running.reject(new Error('down')));
+    expect(updateDevice).toHaveBeenCalledTimes(2);
+    expect(updateDevice).toHaveBeenLastCalledWith(
+      'dev-1',
+      { name: 'Second' },
+      'token',
+    );
+    expect(goBack).toHaveBeenCalledTimes(1);
+  });
+
   it('Cancel on the leave prompt stays on the device with the edit', async () => {
     await render(device({}));
     const input = await rename('Renamed');
