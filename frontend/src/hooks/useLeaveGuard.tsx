@@ -1,5 +1,15 @@
-import { useEffect, useState, type MouseEvent, type ReactNode } from 'react';
-import { type NavigateOptions, useNavigate } from 'react-router-dom';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent,
+  type ReactNode,
+} from 'react';
+import {
+  type NavigateOptions,
+  useLocation,
+  useNavigate,
+} from 'react-router-dom';
 
 import UnsavedChangesDialog from '../components/UnsavedChangesDialog';
 
@@ -76,9 +86,23 @@ export function useLeaveGuard(
   dialog: ReactNode;
 } {
   const navigate = useNavigate();
+  // Where the reader is now, and whether the guard is still on screen: a
+  // save that lands after the reader went Back must not take them away.
+  const location = useLocation();
+  const locationKey = useRef(location.key);
+  locationKey.current = location.key;
+  const unmounted = useRef(false);
+  useEffect(() => {
+    unmounted.current = false;
+    return () => {
+      unmounted.current = true;
+    };
+  }, []);
+  // `from` is the location the dialog opened on.
   const [pending, setPending] = useState<{
     path: string;
     options?: LeaveOptions;
+    from: string;
   } | null>(null);
 
   useEffect(() => {
@@ -93,7 +117,7 @@ export function useLeaveGuard(
   }, [dirty]);
 
   const leaveTo: LeaveTo = (path, options) => {
-    if (dirty) setPending({ path, options });
+    if (dirty) setPending({ path, options, from: location.key });
     else leaveNow(navigate, path, options);
   };
   const onNavigate =
@@ -106,7 +130,7 @@ export function useLeaveGuard(
       if (!dirty || newTab) return;
       event.preventDefault();
       const href = event.currentTarget.getAttribute('href');
-      if (href) setPending({ path: href });
+      if (href) setPending({ path: href, from: location.key });
     };
 
   return {
@@ -119,8 +143,12 @@ export function useLeaveGuard(
           save
             ? async () => {
                 await save.onSave();
+                // Gone, or moved on meanwhile: the save stands, the exit
+                // doesn't.
+                if (unmounted.current) return;
                 setPending(null);
-                leaveNow(navigate, pending.path, pending.options);
+                if (locationKey.current === pending.from)
+                  leaveNow(navigate, pending.path, pending.options);
               }
             : undefined
         }

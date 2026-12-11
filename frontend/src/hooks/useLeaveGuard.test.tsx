@@ -1,6 +1,13 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { MemoryRouter, Route, Routes, Link } from 'react-router-dom';
+import {
+  MemoryRouter,
+  Route,
+  Routes,
+  Link,
+  useLocation,
+  useNavigate,
+} from 'react-router-dom';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -138,6 +145,99 @@ describe('useLeaveGuard', () => {
     );
     expect(dialog()!.textContent).toContain('Name taken');
     expect(container.textContent).toContain('go');
+  });
+
+  // The reader goes Back while the save runs: once it lands, the page they
+  // are on stays.
+  describe('a save that lands after the reader went elsewhere', () => {
+    function Back() {
+      const navigate = useNavigate();
+      return (
+        <button type="button" onClick={() => navigate(-1)}>
+          back
+        </button>
+      );
+    }
+    function Where() {
+      return <output>{useLocation().pathname}</output>;
+    }
+
+    const holdSave = () => {
+      let finish!: () => void;
+      const onSave = vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            finish = resolve;
+          }),
+      );
+      return { onSave, finish: () => finish() };
+    };
+
+    const saveThenGoBack = async () => {
+      await act(async () => link().click());
+      await act(async () =>
+        dialogButton('components.unsavedChanges.save').click(),
+      );
+      await act(async () =>
+        Array.from(container.querySelectorAll('button'))
+          .find((b) => b.textContent === 'back')!
+          .click(),
+      );
+    };
+    const where = () => container.querySelector('output')!.textContent;
+
+    it('does nothing once the builder has closed', async () => {
+      const save = holdSave();
+      await act(async () =>
+        root.render(
+          <MemoryRouter initialEntries={['/home', '/agents/new']}>
+            <Back />
+            <Where />
+            <Routes>
+              <Route path="/home" element={<p>home page</p>} />
+              <Route
+                path="/agents/new"
+                element={<Builder dirty save={{ onSave: save.onSave }} />}
+              />
+              <Route path="/settings/tools" element={<p>tools page</p>} />
+            </Routes>
+          </MemoryRouter>,
+        ),
+      );
+      await saveThenGoBack();
+      expect(where()).toBe('/home');
+      await act(async () => save.finish());
+      expect(save.onSave).toHaveBeenCalledTimes(1);
+      expect(where()).toBe('/home');
+      expect(container.textContent).toContain('home page');
+    });
+
+    // The page that holds the guard stays open across its own tabs.
+    it('only closes the dialog while the builder stays open on another page', async () => {
+      const save = holdSave();
+      await act(async () =>
+        root.render(
+          <MemoryRouter
+            initialEntries={['/agents/members', '/agents/settings']}
+          >
+            <Back />
+            <Where />
+            <Routes>
+              <Route
+                path="/agents/:tab"
+                element={<Builder dirty save={{ onSave: save.onSave }} />}
+              />
+              <Route path="/settings/tools" element={<p>tools page</p>} />
+            </Routes>
+          </MemoryRouter>,
+        ),
+      );
+      await saveThenGoBack();
+      expect(where()).toBe('/agents/members');
+      await act(async () => save.finish());
+      expect(where()).toBe('/agents/members');
+      expect(dialog()).toBeNull();
+    });
   });
 
   it("leaves without saving on Don't save", async () => {
