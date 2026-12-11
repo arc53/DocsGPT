@@ -517,7 +517,7 @@ class TestPerActionTokenBudget:
         _, note = _split(bounded)
         assert "300-token" in note
 
-    @pytest.mark.parametrize("budget", [0, -100, "many", True, None, float("inf")])
+    @pytest.mark.parametrize("budget", [0, -5, -100, 1.9, "20000", "many", True, None, float("inf")])
     def test_an_unusable_budget_falls_back_to_the_global_cap(self, budget, monkeypatch):
         from docsgpt.llm.handlers.base import bound_tool_result_for_llm
 
@@ -536,6 +536,26 @@ class TestPerActionTokenBudget:
         assert num_tokens_from_string(bounded) <= 300
         _, note = _split(bounded)
         assert "300-token" in note
+
+    def test_a_positive_integer_budget_of_500_is_honored(self, monkeypatch):
+        """An exact positive integer is a valid override; only non-integers fall back."""
+        from docsgpt.llm.handlers.base import bound_tool_result_for_llm
+
+        _set_cap(monkeypatch, 20_000)
+        result = _api_result(400)
+
+        bounded = bound_tool_result_for_llm(
+            None,
+            _api_tool_with_budget(500),
+            "call_1",
+            result,
+            tool="list_items",
+            executor=_executor_named(),
+        )
+
+        assert num_tokens_from_string(bounded) <= 500
+        _, note = _split(bounded)
+        assert "500-token" in note
 
     def test_a_tool_other_than_api_tool_ignores_the_budget_key(self, monkeypatch):
         from docsgpt.llm.handlers.base import bound_tool_result_for_llm

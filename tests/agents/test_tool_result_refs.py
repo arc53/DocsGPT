@@ -79,6 +79,35 @@ class TestStorage:
 
         assert "the limit is 500" in offloaded.text
 
+    def test_an_explicit_budget_offloads_while_the_global_cap_is_off(self, storage, monkeypatch):
+        """A positive per-call budget is enough to store a reference even with the global cap at zero."""
+        from docsgpt.utils import num_tokens_from_string
+
+        monkeypatch.setattr("docsgpt.core.settings.settings.TOOL_RESULT_MAX_TOKENS", 0, raising=False)
+        monkeypatch.setattr("docsgpt.core.settings.settings.TOOL_RESULT_REFS_ENABLED", True, raising=False)
+        executor = _executor()
+        text = str(ITEMS)
+
+        offloaded = refs.offload_result(
+            ITEMS,
+            executor=executor,
+            tool="list_items",
+            tokens=num_tokens_from_string(text),
+            text=text,
+            max_tokens=500,
+        )
+
+        assert offloaded is not None
+        assert offloaded.ref in offloaded.text
+        assert refs.load_result(offloaded.ref, executor=executor).data == ITEMS
+
+    def test_the_global_cap_off_without_a_budget_stores_nothing(self, storage, monkeypatch):
+        """No explicit budget keeps the old behavior: a disabled global cap means cut, not store."""
+        monkeypatch.setattr("docsgpt.core.settings.settings.TOOL_RESULT_MAX_TOKENS", 0, raising=False)
+        monkeypatch.setattr("docsgpt.core.settings.settings.TOOL_RESULT_REFS_ENABLED", True, raising=False)
+
+        assert _store(ITEMS, _executor()) is None
+
     def test_round_trip_keeps_the_whole_result(self, storage, small_cap):
         executor = _executor()
         offloaded = _store(ITEMS, executor)

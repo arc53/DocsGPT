@@ -75,9 +75,19 @@ def is_ref(value: Any) -> bool:
     return isinstance(value, str) and _REF_RE.match(value) is not None
 
 
-def enabled() -> bool:
-    """Whether large results are stored by reference rather than cut."""
-    return bool(getattr(settings, "TOOL_RESULT_REFS_ENABLED", True)) and int(settings.TOOL_RESULT_MAX_TOKENS or 0) > 0
+def enabled(max_tokens: Optional[int] = None) -> bool:
+    """Whether large results are stored by reference rather than cut.
+
+    Args:
+        max_tokens: An explicit per-call budget. A positive one keeps offloading
+            available even when the global cap is off; otherwise the global cap
+            decides, as before.
+    """
+    if not bool(getattr(settings, "TOOL_RESULT_REFS_ENABLED", True)):
+        return False
+    if isinstance(max_tokens, int) and not isinstance(max_tokens, bool) and max_tokens > 0:
+        return True
+    return int(settings.TOOL_RESULT_MAX_TOKENS or 0) > 0
 
 
 def result_scope(executor: Any) -> Optional[Tuple[str, str]]:
@@ -424,7 +434,7 @@ def offload_result(
     Returns:
         The ref text, or None when refs are off or the result could not be stored.
     """
-    if not enabled() or result_scope(executor) is None:
+    if not enabled(max_tokens) or result_scope(executor) is None:
         return None
     value = stored_value(value, structured)
     exposed = getattr(executor, "exposed_secrets", None)

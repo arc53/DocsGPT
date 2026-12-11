@@ -581,14 +581,15 @@ def _call_record(executor: Any, call_id: Optional[str]) -> Optional[Dict]:
 
 
 def _positive_int(value: Any) -> Optional[int]:
-    """``value`` as a positive token count, or ``None`` when it is not one."""
-    if isinstance(value, bool):
+    """``value`` as a positive token count, or ``None`` when it is not one.
+
+    Only a real positive integer counts; ``bool``, floats, and numeric strings are
+    rejected rather than coerced, so an invalid action value falls back to the
+    global cap instead of silently becoming a different budget.
+    """
+    if isinstance(value, bool) or not isinstance(value, int):
         return None
-    try:
-        number = int(value)
-    except (TypeError, ValueError, OverflowError):
-        return None
-    return number if number > 0 else None
+    return value if value > 0 else None
 
 
 def _action_result_max_tokens(tools_dict: Optional[Dict], executor: Any, llm_name: str) -> Optional[int]:
