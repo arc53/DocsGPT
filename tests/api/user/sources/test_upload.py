@@ -1065,6 +1065,14 @@ class TestPickStoredNames:
         with pytest.raises(RuntimeError):
             _pick_stored_names([("2024.pdf", "a"), ("2024.pdf", "b")], {}, "", exists)
 
+    def test_a_numbered_path_with_the_whole_stem_is_reused(self):
+        # Numbered before long stems were cut, or by the upload of a new
+        # source: "_2" made it longer than the cleaned name.
+        cleaned = "a" * 197 + ".txt"
+        held = "a" * 197 + "_2.txt"
+        file_name_map = {cleaned: "first.txt", held: "second.txt"}
+        assert self._pick([(cleaned, "second.txt")], file_name_map) == [held]
+
 
 class TestManageSourceFiles:
     def test_returns_401_unauthenticated(self, app):

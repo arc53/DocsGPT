@@ -650,8 +650,14 @@ def _pick_stored_names(
             if held_name == cleaned:
                 return True
             match = numbered.fullmatch(held_name)
-            return bool(match) and held_name == _numbered_name(
-                stem, int(match.group(1)), ext, limit
+            if not match:
+                return False
+            count = int(match.group(1))
+            # Numbered with the whole stem too: names numbered before stems
+            # were cut, and those the upload of a new source gives.
+            return held_name in (
+                f"{stem}_{count}{ext}",
+                _numbered_name(stem, count, ext, limit),
             )
 
         name = next(
