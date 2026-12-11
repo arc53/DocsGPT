@@ -855,9 +855,13 @@ function CheckCard({
                     {t('agents.form.guardrails.configure')}
                   </Button>
                 )}
+                {/* On the red needs-setup tint the action takes the
+                    surface's look (Button › On a tinted surface). */}
                 <Button
                   type="button"
-                  variant="ghost-destructive"
+                  variant={
+                    needsSetup ? 'destructive-outline' : 'ghost-destructive'
+                  }
                   size="xs"
                   disabled={disabled}
                   data-testid={`guardrail-remove-${control.check}-${control.stage}`}
