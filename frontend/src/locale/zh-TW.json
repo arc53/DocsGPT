@@ -1541,6 +1541,18 @@
     }
   },
   "cancel": "取消",
+  "chart": {
+    "downloadPng": "下載 PNG",
+    "errors": {
+      "dataLengthMismatch": "每個資料集需要為每個標籤提供一個值。",
+      "invalidJson": "圖表規格不是有效的 JSON。",
+      "invalidShape": "圖表規格格式錯誤。",
+      "tooLarge": "圖表規格的資料點過多，無法繪製。",
+      "unsupportedType": "僅支援長條圖和折線圖。"
+    },
+    "label": "圖表",
+    "series": "系列 {{number}}"
+  },
   "chat": "對話",
   "chats": "對話",
   "close": "關閉",

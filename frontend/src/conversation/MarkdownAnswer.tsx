@@ -10,6 +10,7 @@ import type { PluggableList } from 'unified';
 
 import { markdownCode, markdownHeadings, markdownTables } from '@/lib/markdown';
 
+import ChartRenderer from '../components/ChartRenderer';
 import MermaidRenderer from '../components/MermaidRenderer';
 import { Button } from '../components/ui/button';
 import {
@@ -73,7 +74,9 @@ function useStableArtifacts(list?: SandboxArtifact[]) {
 }
 
 type AnswerGroup =
-  { type: 'markdown'; blocks: string[] } | { type: 'mermaid'; content: string };
+  | { type: 'markdown'; blocks: string[] }
+  | { type: 'mermaid'; content: string }
+  | { type: 'chart'; content: string };
 
 export default function MarkdownAnswer({
   content,
@@ -122,7 +125,7 @@ export default function MarkdownAnswer({
     const grouped: AnswerGroup[] = [];
     for (const block of blocks) {
       const last = grouped[grouped.length - 1];
-      if (block.type === 'mermaid') grouped.push(block);
+      if (block.type !== 'markdown') grouped.push(block);
       else if (last?.type === 'markdown') last.blocks.push(block.content);
       else grouped.push({ type: 'markdown', blocks: [block.content] });
     }
@@ -297,7 +300,11 @@ export default function MarkdownAnswer({
             </div>
           ) : (
             <div className="my-4 w-full min-w-full">
-              <MermaidRenderer code={group.content} isLoading={isStreaming} />
+              {group.type === 'chart' ? (
+                <ChartRenderer code={group.content} />
+              ) : (
+                <MermaidRenderer code={group.content} isLoading={isStreaming} />
+              )}
             </div>
           )}
         </Fragment>

@@ -1550,6 +1550,18 @@
     }
   },
   "cancel": "Abbrechen",
+  "chart": {
+    "downloadPng": "Als PNG herunterladen",
+    "errors": {
+      "dataLengthMismatch": "Jeder Datensatz braucht einen Wert pro Beschriftung.",
+      "invalidJson": "Die Diagrammspezifikation ist kein gültiges JSON.",
+      "invalidShape": "Die Diagrammspezifikation ist fehlerhaft.",
+      "tooLarge": "Die Diagrammspezifikation hat zu viele Punkte zum Zeichnen.",
+      "unsupportedType": "Nur Balken- und Liniendiagramme werden unterstützt."
+    },
+    "label": "Diagramm",
+    "series": "Reihe {{number}}"
+  },
   "chat": "Chat",
   "chats": "Chats",
   "close": "Schließen",

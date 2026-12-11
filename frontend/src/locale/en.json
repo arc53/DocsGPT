@@ -1571,6 +1571,18 @@
     }
   },
   "cancel": "Cancel",
+  "chart": {
+    "downloadPng": "Download PNG",
+    "errors": {
+      "dataLengthMismatch": "Every dataset needs one value per label.",
+      "invalidJson": "The chart specification is not valid JSON.",
+      "invalidShape": "The chart specification is malformed.",
+      "tooLarge": "The chart specification has too many points to draw.",
+      "unsupportedType": "Only bar and line charts are supported."
+    },
+    "label": "Chart",
+    "series": "Series {{number}}"
+  },
   "chat": "Chat",
   "chats": "Chats",
   "close": "Close",

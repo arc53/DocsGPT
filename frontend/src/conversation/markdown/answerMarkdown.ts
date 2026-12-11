@@ -180,7 +180,9 @@ export function healStreamingMarkdown(content: string): string {
 }
 
 export type AnswerBlock =
-  { type: 'markdown'; content: string } | { type: 'mermaid'; content: string };
+  | { type: 'markdown'; content: string }
+  | { type: 'mermaid'; content: string }
+  | { type: 'chart'; content: string };
 
 const parser = unified().use(remarkParse).use(answerSyntaxPlugins);
 
@@ -190,23 +192,32 @@ function lineStart(content: string, offset: number): number {
   return /^[ \t]*$/.test(content.slice(start, offset)) ? start : offset;
 }
 
-// A mermaid fence is drawn once it is closed; until then it streams as code.
-function isDiagram(node: RootContent, source: string): boolean {
-  if (node.type !== 'code' || node.lang !== 'mermaid') return false;
+// A mermaid or chart fence is drawn once it is closed; until then it streams
+// as code. Other fences (json, text, ...) stay markdown.
+function diagramType(
+  node: RootContent,
+  source: string,
+): 'mermaid' | 'chart' | null {
+  if (
+    node.type !== 'code' ||
+    (node.lang !== 'mermaid' && node.lang !== 'chart')
+  ) {
+    return null;
+  }
   const lines = source.trimEnd().split('\n');
   const opening = FENCE_OPEN.exec(lines[0].trim());
-  return (
+  const closed =
     lines.length > 1 &&
     opening !== null &&
-    closesFence(lines[lines.length - 1], opening[1])
-  );
+    closesFence(lines[lines.length - 1], opening[1]);
+  return closed ? node.lang : null;
 }
 
 /**
  * Cuts an answer into its top-level blocks, each rendered on its own, and its
- * closed mermaid fences, drawn as diagrams. An answer with link or footnote
- * definitions stays whole between diagrams, since a reference resolves only
- * against definitions in the same parse.
+ * closed mermaid and chart fences, drawn as diagrams. An answer with link or
+ * footnote definitions stays whole between diagrams, since a reference
+ * resolves only against definitions in the same parse.
  */
 export function splitAnswerBlocks(content: string): AnswerBlock[] {
   const tree: Root = parser.parse(content);
@@ -219,7 +230,11 @@ export function splitAnswerBlocks(content: string): AnswerBlock[] {
   for (const node of tree.children) {
     const start = lineStart(content, node.position?.start.offset ?? 0);
     const end = node.position?.end.offset ?? content.length;
-    if (node.type === 'code' && isDiagram(node, content.slice(start, end))) {
+    const codeNode = node.type === 'code' ? node : null;
+    const type = codeNode
+      ? diagramType(codeNode, content.slice(start, end))
+      : null;
+    if (type && codeNode) {
       if (groupStart !== null) {
         blocks.push({
           type: 'markdown',
@@ -227,7 +242,7 @@ export function splitAnswerBlocks(content: string): AnswerBlock[] {
         });
         groupStart = null;
       }
-      blocks.push({ type: 'mermaid', content: node.value.trim() });
+      blocks.push({ type, content: codeNode.value.trim() });
     } else if (keepWhole) {
       groupStart ??= start;
     } else {

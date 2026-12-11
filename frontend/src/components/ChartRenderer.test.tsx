@@ -1,0 +1,137 @@
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+const chartProps = vi.hoisted(() => ({
+  bar: null as Record<string, unknown> | null,
+  line: null as Record<string, unknown> | null,
+}));
+
+vi.mock('react-chartjs-2', () => {
+  const chart = (kind: 'bar' | 'line') => {
+    const Component = (props: Record<string, unknown>) => {
+      chartProps[kind] = props;
+      return null;
+    };
+    Component.displayName = kind;
+    return Component;
+  };
+  return { Bar: chart('bar'), Line: chart('line') };
+});
+
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({
+    t: (key: string, opts?: { number?: number }) =>
+      opts?.number ? `${key} ${opts.number}` : key,
+  }),
+}));
+
+import ChartRenderer from './ChartRenderer';
+
+const BAR_SPEC = JSON.stringify({
+  type: 'bar',
+  title: 'Revenue',
+  labels: ['Q1', 'Q2'],
+  datasets: [{ label: '2025', data: [12, 18] }],
+  yLabel: 'EUR',
+});
+
+describe('ChartRenderer', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    chartProps.bar = null;
+    chartProps.line = null;
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.restoreAllMocks();
+  });
+
+  const render = async (code: string) => {
+    await act(async () => {
+      root.render(<ChartRenderer code={code} />);
+    });
+  };
+
+  it('renders a valid bar spec with the app theme colours', async () => {
+    await render(BAR_SPEC);
+
+    expect(chartProps.bar).not.toBeNull();
+    expect(chartProps.bar?.data).toEqual({
+      labels: ['Q1', 'Q2'],
+      datasets: [
+        expect.objectContaining({
+          label: '2025',
+          data: [12, 18],
+          backgroundColor: '#7d54d1',
+        }),
+      ],
+    });
+    const options = chartProps.bar?.options as {
+      plugins: { title: { text: string }; tooltip: { enabled: boolean } };
+    };
+    expect(options.plugins.title.text).toBe('Revenue');
+    expect(options.plugins.tooltip.enabled).toBe(true);
+    expect(container.textContent).not.toContain('chart.errors');
+  });
+
+  it('renders a line spec through the line chart', async () => {
+    await render(JSON.stringify({ ...JSON.parse(BAR_SPEC), type: 'line' }));
+    expect(chartProps.line).not.toBeNull();
+    expect(chartProps.bar).toBeNull();
+  });
+
+  it('keeps the code and shows an error for an unsupported spec', async () => {
+    const code = '{"type":"pie","labels":["A"],"datasets":[{"data":[1]}]}';
+    await render(code);
+
+    expect(chartProps.bar).toBeNull();
+    expect(container.textContent).toContain('chart.errors.unsupportedType');
+    expect(container.querySelector('pre')?.textContent).toContain('"pie"');
+  });
+
+  it('keeps the code and shows an error for malformed JSON', async () => {
+    await render('{not json');
+    expect(container.textContent).toContain('chart.errors.invalidJson');
+    expect(container.querySelector('pre')?.textContent).toContain('{not json');
+  });
+
+  it('downloads the canvas as a PNG', async () => {
+    const toDataURL = vi
+      .spyOn(HTMLCanvasElement.prototype, 'toDataURL')
+      .mockReturnValue('data:image/png;base64,abc');
+    const click = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => {});
+
+    await render(BAR_SPEC);
+    container
+      .querySelector('[role="img"]')
+      ?.appendChild(document.createElement('canvas'));
+    const button = Array.from(container.querySelectorAll('button')).find(
+      (element) => element.textContent === 'chart.downloadPng',
+    );
+    expect(button).not.toBeUndefined();
+
+    await act(async () => button?.click());
+
+    expect(toDataURL).toHaveBeenCalledTimes(1);
+    expect(click).toHaveBeenCalledTimes(1);
+  });
+
+  it('draws its header on answer-surface like a chat code block', async () => {
+    await render(BAR_SPEC);
+    const frame = container.firstElementChild as HTMLElement;
+    const header = frame.firstElementChild as HTMLElement;
+    expect(header.textContent).toContain('chart');
+    expect(header.className).toContain('bg-answer-surface');
+  });
+});
