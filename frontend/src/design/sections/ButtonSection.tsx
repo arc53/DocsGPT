@@ -38,13 +38,6 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Avatar } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import {
-  Breadcrumb,
-  BreadcrumbItem,
-  BreadcrumbLink,
-  BreadcrumbList,
-  BreadcrumbSeparator,
-} from '@/components/ui/breadcrumb';
-import {
   Button,
   buttonPlaceNames,
   buttonSizeNames,
@@ -184,35 +177,30 @@ function ActionBarDemo() {
       <div className="bg-background w-full max-w-full min-w-72 resize-x overflow-hidden rounded-lg border px-6 py-4">
         <ActionBar
           place="chrome"
+          crumbs={[
+            {
+              label: copy.agents,
+              to: '/design',
+              onClick: (event) => event.preventDefault(),
+            },
+          ]}
           start={
             <>
-              <Breadcrumb className="min-w-0">
-                <BreadcrumbList>
-                  <BreadcrumbItem>
-                    <BreadcrumbLink asChild>
-                      <a href="#buttons">{copy.agents}</a>
-                    </BreadcrumbLink>
-                  </BreadcrumbItem>
-                  <BreadcrumbSeparator />
-                  <BreadcrumbItem>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      className="min-w-0 shrink"
-                    >
-                      <Avatar
-                        alt=""
-                        shape="circle"
-                        className="shrink-0 overflow-hidden"
-                        imgClassName="size-5 object-contain"
-                      />
-                      <ActionBarTitle>{BAR_NAMES[name]}</ActionBarTitle>
-                      <ChevronDown className="text-muted-foreground" />
-                    </Button>
-                  </BreadcrumbItem>
-                </BreadcrumbList>
-              </Breadcrumb>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="min-w-0 shrink"
+              >
+                <Avatar
+                  alt=""
+                  shape="circle"
+                  className="shrink-0 overflow-hidden"
+                  imgClassName="size-5 object-contain"
+                />
+                <ActionBarTitle>{BAR_NAMES[name]}</ActionBarTitle>
+                <ChevronDown className="text-muted-foreground" />
+              </Button>
               <Badge variant="neutral">{copy.draft}</Badge>
             </>
           }
@@ -1052,7 +1040,7 @@ export default function ButtonSection() {
       </Example>
       <Example
         title="Action bar"
-        code='<ActionBar place="chrome" start={…<ActionBarTitle>} views status items menu menuLabel />: status → dot, views → picker, labels → tooltips, items → ⋯, then the title'
+        code='<ActionBar place="chrome" crumbs start={…<ActionBarTitle>} views status items menu menuLabel />: status → dot, views → picker, labels → tooltips, items → ⋯, the title, then the actions under the lead; never a third row: crumbs → ‹, picker → its icon'
       >
         <ActionBarDemo />
       </Example>

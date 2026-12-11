@@ -2,12 +2,20 @@ import * as React from 'react';
 import {
   Check,
   ChevronDown,
+  ChevronLeft,
   ChevronsRight,
   type LucideIcon,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 
 import { actionVariant } from '@/components/ui/actions';
+import {
+  Breadcrumb,
+  BreadcrumbItem,
+  BreadcrumbLink,
+  BreadcrumbList,
+  BreadcrumbSeparator,
+} from '@/components/ui/breadcrumb';
 import { Button } from '@/components/ui/button';
 import {
   ActionMenu,
@@ -82,18 +90,34 @@ type BarViews = {
   onNavigate?: (event: React.MouseEvent<HTMLAnchorElement>) => void;
 };
 
+/** A parent crumb: a route (`to`) or a callback, as the crumb's own link. */
+type BarCrumb = {
+  label: string;
+  /** A route: the crumb is a `Link`; without it, a button. */
+  to?: string;
+  /** The crumb's click (a leave guard, a view held in state). */
+  onClick?: (event: React.MouseEvent<HTMLElement>) => void;
+};
+
 type ItemForm = 'label' | 'icon' | 'menu';
 
 /** What `fitActionBar` decides: one form per part of the row. */
 type ActionBarForms = {
   /** The last step taken, 0 when the row fits as it is. */
-  step: 0 | 1 | 2 | 3 | 4 | 5;
+  step: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
   status: 'text' | 'dot' | null;
-  views: 'tabs' | 'picker' | null;
+  /** `icon` (step 7): the picker as its glyph and `ChevronDown`. */
+  views: 'tabs' | 'picker' | 'icon' | null;
   /** One per item that is not the Main, in row order. */
   items: ItemForm[];
   title: 'full' | 'truncated';
-  /** Too wide even after the last step: the lead clips under the actions. */
+  /** 2 from step 6: the lead on row 1, the actions under it. */
+  rows: 1 | 2;
+  /** Stacked, the views follow the start on row 1, or start row 2. */
+  viewsRow: 1 | 2;
+  /** `back` (step 7): the parent crumb as one ‹. Null with no crumbs. */
+  crumbs: 'trail' | 'back' | null;
+  /** Too wide even at step 7 (or step 4 with no lead): nothing left to take. */
   overflows: boolean;
 };
 
@@ -108,9 +132,13 @@ type ItemMeasure = {
 
 /** The natural widths `fitActionBar` decides from, in px. */
 type ActionBarMeasure = {
-  /** `min` with the title at ~12ch. */
-  start?: { full: number; min: number };
-  views?: { tabs: number; picker: number };
+  /**
+   * The crumbs and the start: `min` with the title at ~12ch, `back` with the
+   * crumbs as ‹ and the title at ~12ch (absent when there are no crumbs).
+   */
+  start?: { full: number; min: number; back?: number };
+  /** `icon` is absent when the current view has no icon. */
+  views?: { tabs: number; picker: number; icon?: number };
   /** The status text, with its margin. */
   status?: number;
   /** The Main, without and with the status dot. */
@@ -129,33 +157,52 @@ const sum = (widths: number[], gap: number) =>
     : widths.reduce((total, width) => total + width, 0) +
       gap * (widths.length - 1);
 
-function rowWidth(measure: ActionBarMeasure, forms: ActionBarForms): number {
-  const left: number[] = [];
-  if (measure.start)
-    left.push(
-      forms.title === 'truncated' ? measure.start.min : measure.start.full,
-    );
-  if (measure.views)
-    left.push(
-      forms.views === 'picker' ? measure.views.picker : measure.views.tabs,
-    );
-  const right: number[] = [];
+/** The widths of the row's parts in their current forms. */
+function partWidths(measure: ActionBarMeasure, forms: ActionBarForms) {
+  const start = measure.start
+    ? forms.crumbs === 'back' && measure.start.back !== undefined
+      ? measure.start.back
+      : forms.title === 'truncated'
+        ? measure.start.min
+        : measure.start.full
+    : undefined;
+  const views = measure.views
+    ? forms.views === 'icon' && measure.views.icon !== undefined
+      ? measure.views.icon
+      : forms.views === 'picker'
+        ? measure.views.picker
+        : measure.views.tabs
+    : undefined;
+  const actions: number[] = [];
   if (measure.status !== undefined && forms.status === 'text')
-    right.push(measure.status);
+    actions.push(measure.status);
   measure.items.forEach((item, index) => {
     const form = forms.items[index];
-    if (form !== 'menu') right.push(form === 'icon' ? item.icon : item.label);
+    if (form !== 'menu') actions.push(form === 'icon' ? item.icon : item.label);
   });
   if (measure.main)
-    right.push(
+    actions.push(
       forms.status === 'dot' ? measure.main.dotted : measure.main.plain,
     );
   if (measure.menu.own || forms.items.includes('menu'))
-    right.push(measure.menu.trigger);
-  const halves = left.length > 0 && right.length > 0 ? measure.gaps.between : 0;
-  return (
-    sum(left, measure.gaps.start) + halves + sum(right, measure.gaps.cluster)
-  );
+    actions.push(measure.menu.trigger);
+  return { start, views, actions: sum(actions, measure.gaps.cluster) };
+}
+
+/** Each row's width: one row, or the lead's and the actions' when stacked. */
+function rowWidths(measure: ActionBarMeasure, forms: ActionBarForms): number[] {
+  const { start, views, actions } = partWidths(measure, forms);
+  const join = (left: number[], right: number) =>
+    left.length === 0
+      ? right
+      : sum(left, measure.gaps.start) +
+        (right > 0 ? measure.gaps.between + right : 0);
+  const present = (...widths: (number | undefined)[]) =>
+    widths.filter((width): width is number => width !== undefined);
+  if (forms.rows === 1) return [join(present(start, views), actions)];
+  if (forms.viewsRow === 1)
+    return [sum(present(start, views), measure.gaps.start), actions];
+  return [sum(present(start), 0), join(present(views), actions)];
 }
 
 /**
@@ -165,7 +212,12 @@ function rowWidth(measure: ActionBarMeasure, forms: ActionBarForms): number {
  * items drop their labels, lowest priority first (equal ones in row order);
  * icon-only items move into the ⋯, the same order, `firstIntoMenu` ones
  * straight from their label; the title truncates. The Main and the ⋯ never
- * change. A row still too wide after that `overflows`.
+ * change. Past that a row with a lead stacks (step 6): the lead on row 1,
+ * the actions on row 2, the views on row 1 when they fit there at the
+ * start's floor, else first on row 2. Where that would need a third row,
+ * the lead collapses instead (step 7): the crumbs become one ‹ and the
+ * picker its icon. A row still too wide after that `overflows`; it never
+ * takes a third row.
  *
  * @param available The row's own width.
  * @param measure The natural width of every part, in each of its forms.
@@ -181,9 +233,13 @@ function fitActionBar(
     views: measure.views ? 'tabs' : null,
     items: measure.items.map(() => 'label'),
     title: 'full',
+    rows: 1,
+    viewsRow: 1,
+    crumbs: measure.start?.back !== undefined ? 'trail' : null,
     overflows: false,
   };
-  const fits = () => rowWidth(measure, forms) <= available;
+  const fits = () =>
+    rowWidths(measure, forms).every((width) => width <= available);
   if (fits()) return forms;
   if (forms.status && measure.main) {
     forms.status = 'dot';
@@ -213,8 +269,30 @@ function fitActionBar(
   if (measure.start) {
     forms.title = 'truncated';
     forms.step = 5;
+    if (fits()) return forms;
   }
-  forms.overflows = !fits();
+  // The views on row 1 if they fit there, else first on row 2.
+  const placeViews = () => {
+    forms.viewsRow = 1;
+    if (fits()) return true;
+    if (!measure.views) return false;
+    forms.viewsRow = 2;
+    return fits();
+  };
+  if (measure.start || measure.views) {
+    forms.rows = 2;
+    forms.step = 6;
+    if (placeViews()) return forms;
+    const back = forms.crumbs === 'trail';
+    const icon = measure.views?.icon !== undefined;
+    if (back || icon) {
+      if (back) forms.crumbs = 'back';
+      if (icon) forms.views = 'icon';
+      forms.step = 7;
+      if (placeViews()) return forms;
+    }
+  }
+  forms.overflows = true;
   return forms;
 }
 
@@ -223,7 +301,7 @@ const TightTitleContext = React.createContext(false);
 
 /**
  * The part of an ActionBar's `start` that truncates (an object's name): up
- * to 32ch, and down to 12ch before the row gives up. A start without one
+ * to 32ch, and down to 12ch before the row stacks. A start without one
  * never truncates.
  */
 function ActionBarTitle({
@@ -256,7 +334,9 @@ const isRender = (item: BarItem): item is RenderItem => 'render' in item;
 type ActionBarProps = {
   /** `chrome` (a page toolbar or header) or `row` (a card's, a panel header's). */
   place: 'chrome' | 'row';
-  /** The title or crumbs; an `ActionBarTitle` in it truncates, last. */
+  /** The parent crumbs, as data, before `start`: one ‹ at step 7. */
+  crumbs?: BarCrumb[];
+  /** The title (the current crumb); an `ActionBarTitle` in it truncates. */
   start?: React.ReactNode;
   /** Tabs or a segmented group, as data: one picker when they don't fit. */
   views?: BarViews;
@@ -273,8 +353,9 @@ type ActionBarProps = {
 
 /**
  * A row of actions that shrinks instead of wrapping (DESIGN.md › Button ›
- * ActionBar): the title or crumbs, the views, a status, the actions with the
- * Main after them, and the ⋯. It reads its own width with a ResizeObserver
+ * ActionBar): the crumbs and title, the views, a status, the actions with
+ * the Main after them, and the ⋯; past its last step the actions move under
+ * the lead, never to a third row. It reads its own width with a ResizeObserver
  * and the natural width of every part, in each form, from a hidden `inert`
  * copy; `fitActionBar` picks the forms in a layout effect, so nothing
  * flickers. Where nothing has a width (a test DOM, a hidden row) it draws
@@ -282,6 +363,7 @@ type ActionBarProps = {
  */
 function ActionBar({
   place,
+  crumbs = [],
   start,
   views,
   status,
@@ -300,7 +382,11 @@ function ActionBar({
   const statusId = React.useId();
   const [measuring, setMeasuring] = React.useState(false);
   const [decided, setDecided] = React.useState<ActionBarForms | null>(null);
-  const [startMin, setStartMin] = React.useState<number>();
+  // The start's floor: with the crumbs as a trail, and as ‹.
+  const [startMin, setStartMin] = React.useState<{
+    trail: number;
+    back: number;
+  }>();
 
   const main = items.find(isMain);
   const others = items.filter(
@@ -308,6 +394,9 @@ function ActionBar({
   );
   const hasStatus = Boolean(status);
   const hasViews = Boolean(views && views.options.length > 0);
+  const hasCrumbs = crumbs.length > 0;
+  const hasStart = Boolean(start) || hasCrumbs;
+  const viewsIcon = Boolean(views && currentView(views)?.icon);
 
   // The row's width, from the ResizeObserver (read once before it reports),
   // and what the last decision was made from: a render that changes
@@ -348,11 +437,19 @@ function ActionBar({
       return parseFloat(getComputedStyle(element).columnGap) || 0;
     };
     const next = fitActionBar(available, {
-      start: start
-        ? { full: width('start'), min: width('start-min') }
+      start: hasStart
+        ? {
+            full: width('start'),
+            min: width('start-min'),
+            back: hasCrumbs ? width('start-back') : undefined,
+          }
         : undefined,
       views: hasViews
-        ? { tabs: width('views-tabs'), picker: width('views-picker') }
+        ? {
+            tabs: width('views-tabs'),
+            picker: width('views-picker'),
+            icon: viewsIcon ? width('views-icon') : undefined,
+          }
         : undefined,
       status: hasStatus ? width('status') : undefined,
       main: main
@@ -375,7 +472,11 @@ function ActionBar({
     setDecided((prev) =>
       prev && JSON.stringify(prev) === JSON.stringify(next) ? prev : next,
     );
-    setStartMin(start ? width('start-min') : undefined);
+    setStartMin(
+      hasStart
+        ? { trail: width('start-min'), back: width('start-back') }
+        : undefined,
+    );
   };
   const measureRef = React.useRef(measure);
   measureRef.current = measure;
@@ -415,6 +516,9 @@ function ActionBar({
     views: hasViews ? 'tabs' : null,
     items: others.map(() => 'label'),
     title: 'full',
+    rows: 1,
+    viewsRow: 1,
+    crumbs: hasCrumbs ? 'trail' : null,
     overflows: false,
   };
   const formOf = (index: number): ItemForm => forms.items[index] ?? 'label';
@@ -509,12 +613,33 @@ function ActionBar({
     </span>
   );
 
-  const renderViews = (form: 'tabs' | 'picker') =>
+  const renderViews = (form: 'tabs' | 'picker' | 'icon') =>
     views ? <BarViewsPart views={views} form={form} place={place} /> : null;
+
+  const renderStart = (crumbForm: 'trail' | 'back') => (
+    <>
+      {hasCrumbs ? (
+        <BarCrumbs crumbs={crumbs} form={crumbForm} place={place} />
+      ) : null}
+      {start}
+    </>
+  );
 
   const measureMenu = (
     <ActionMenu options={[]} triggerLabel="" size={menuSize} />
   );
+
+  const stacked = forms.rows === 2;
+  const viewsForm = forms.views ?? 'tabs';
+  const viewsBelow = stacked && forms.viewsRow === 2;
+  // The floor: the start with its title at 12ch. A row with nothing left to
+  // take drops it, so the title truncates further instead of clipping.
+  const floor =
+    startMin && !forms.overflows
+      ? forms.crumbs === 'back'
+        ? startMin.back
+        : startMin.trail
+      : undefined;
 
   return (
     <div
@@ -524,44 +649,57 @@ function ActionBar({
       data-step={forms.step}
       className={cn(
         'relative flex w-full min-w-0 items-center gap-4',
+        // Steps 6 and 7: the lead takes row 1, the actions wrap under it.
+        stacked && 'flex-wrap gap-y-3',
         className,
       )}
     >
-      {start || hasViews ? (
+      {hasStart || hasViews ? (
         <div
           data-slot="action-bar-lead"
-          // Clipped only past the last step, so the crumbs' focus rings
-          // stay whole while the row fits.
+          // Never clipped: a focused crumb or name must not scroll it.
           className={cn(
             'flex min-w-0 items-center gap-6',
-            forms.overflows && 'overflow-hidden',
+            stacked && 'basis-full',
           )}
         >
-          {start ? (
+          {hasStart ? (
             <div
               data-slot="action-bar-start"
               data-title={forms.title}
-              // The floor: the start with its title at 12ch.
               className="flex min-w-(--start-min,0) items-center gap-2"
               style={
-                startMin
-                  ? ({ '--start-min': `${startMin}px` } as React.CSSProperties)
+                floor
+                  ? ({ '--start-min': `${floor}px` } as React.CSSProperties)
                   : undefined
               }
             >
-              {start}
+              {renderStart(forms.crumbs === 'back' ? 'back' : 'trail')}
             </div>
           ) : null}
-          {hasViews ? (
+          {hasViews && !viewsBelow ? (
             <div className="flex shrink-0 items-center">
-              {renderViews(forms.views === 'picker' ? 'picker' : 'tabs')}
+              {renderViews(viewsForm)}
             </div>
           ) : null}
         </div>
       ) : null}
+      {hasViews && viewsBelow ? (
+        // Row 2's start, before the actions.
+        <div
+          data-slot="action-bar-views"
+          className="flex shrink-0 items-center"
+        >
+          {renderViews(viewsForm)}
+        </div>
+      ) : null}
       <div
         data-slot="action-bar-items"
-        className="ml-auto flex shrink-0 items-center gap-2"
+        className={cn(
+          'ml-auto flex shrink-0 items-center gap-2',
+          // Nothing left to take: the actions wrap rather than overflow.
+          forms.overflows && 'min-w-0 shrink flex-wrap justify-end',
+        )}
       >
         {hasStatus && forms.status === 'text' ? statusText : null}
         {others.map((item, index) =>
@@ -596,15 +734,20 @@ function ActionBar({
           inert
           className="pointer-events-none invisible absolute top-0 left-0 h-0 overflow-hidden"
         >
-          {start ? (
+          {hasStart ? (
             <>
               <Measure name="start" className="gap-2">
-                {start}
+                {renderStart('trail')}
               </Measure>
               <TightTitleContext.Provider value>
                 <Measure name="start-min" className="gap-2">
-                  {start}
+                  {renderStart('trail')}
                 </Measure>
+                {hasCrumbs ? (
+                  <Measure name="start-back" className="gap-2">
+                    {renderStart('back')}
+                  </Measure>
+                ) : null}
               </TightTitleContext.Provider>
             </>
           ) : null}
@@ -612,6 +755,9 @@ function ActionBar({
             <>
               <Measure name="views-tabs">{renderViews('tabs')}</Measure>
               <Measure name="views-picker">{renderViews('picker')}</Measure>
+              {viewsIcon ? (
+                <Measure name="views-icon">{renderViews('icon')}</Measure>
+              ) : null}
             </>
           ) : null}
           {hasStatus ? <Measure name="status">{statusText}</Measure> : null}
@@ -657,20 +803,94 @@ function Measure({
   );
 }
 
-/** The views as route tabs or a segmented group, or as one picker. */
+/** The option `value` picks, or the first. */
+const currentView = (views: BarViews): BarViewOption | undefined =>
+  views.options.find((option) => option.value === views.value) ??
+  views.options[0];
+
+/**
+ * The parent crumbs as a trail, each one's link and a separator, or (step 7)
+ * the last of them as one ‹: a ghost pill named by that crumb, going where
+ * it goes.
+ */
+function BarCrumbs({
+  crumbs,
+  form,
+  place,
+}: {
+  crumbs: BarCrumb[];
+  form: 'trail' | 'back';
+  place: 'chrome' | 'row';
+}) {
+  if (form === 'back') {
+    const parent = crumbs[crumbs.length - 1];
+    return (
+      <IconButton
+        place={place}
+        variant="ghost"
+        label={parent.label}
+        side={place === 'chrome' ? 'bottom' : undefined}
+        asChild={parent.to !== undefined}
+        onClick={parent.to === undefined ? parent.onClick : undefined}
+        className="shrink-0"
+      >
+        {parent.to !== undefined ? (
+          // A link takes no button type.
+          <Link to={parent.to} onClick={parent.onClick} type={undefined}>
+            <ChevronLeft aria-hidden="true" />
+          </Link>
+        ) : (
+          <ChevronLeft aria-hidden="true" />
+        )}
+      </IconButton>
+    );
+  }
+  return (
+    <Breadcrumb className="shrink-0">
+      <BreadcrumbList>
+        {crumbs.map((crumb) => (
+          <React.Fragment key={`${crumb.label}-${crumb.to ?? ''}`}>
+            <BreadcrumbItem>
+              <BreadcrumbLink asChild>
+                {crumb.to !== undefined ? (
+                  <Link to={crumb.to} onClick={crumb.onClick}>
+                    {crumb.label}
+                  </Link>
+                ) : (
+                  <button type="button" onClick={crumb.onClick}>
+                    {crumb.label}
+                  </button>
+                )}
+              </BreadcrumbLink>
+            </BreadcrumbItem>
+            <BreadcrumbSeparator />
+          </React.Fragment>
+        ))}
+      </BreadcrumbList>
+    </Breadcrumb>
+  );
+}
+
+/**
+ * The views as route tabs or a segmented group, or as one picker: its
+ * current value, or (step 7) its icon, named by the value.
+ */
 function BarViewsPart({
   views,
   form,
   place,
 }: {
   views: BarViews;
-  form: 'tabs' | 'picker';
+  form: 'tabs' | 'picker' | 'icon';
   place: 'chrome' | 'row';
 }) {
+  // Closing the menu hands focus back to the icon picker, which would reopen
+  // its tooltip; that one focus doesn't show it (as ActionMenu's).
+  const [tipOpen, setTipOpen] = React.useState(false);
+  const skipTip = React.useRef(false);
   const routes = views.options.every((option) => option.to !== undefined);
-  const current =
-    views.options.find((option) => option.value === views.value) ??
-    views.options[0];
+  const current = currentView(views);
+  const iconOnly = form === 'icon' && Boolean(current?.icon);
 
   if (form === 'tabs' && routes)
     return (
@@ -707,6 +927,25 @@ function BarViewsPart({
       </ToggleGroup>
     );
 
+  const trigger = (
+    <Button
+      type="button"
+      variant="combobox"
+      place={place}
+      aria-label={iconOnly ? current?.label : undefined}
+      className="group shrink-0"
+    >
+      {current?.icon ? (
+        <current.icon aria-hidden="true" className="text-muted-foreground" />
+      ) : null}
+      {iconOnly ? null : <span>{current?.label}</span>}
+      <ChevronDown
+        aria-hidden="true"
+        className="opacity-50 transition-transform duration-200 group-data-[state=open]:rotate-180"
+      />
+    </Button>
+  );
+
   const Wrapper = routes ? 'nav' : 'div';
   return (
     <Wrapper
@@ -714,27 +953,34 @@ function BarViewsPart({
       role={routes ? undefined : 'group'}
       className="flex items-center"
     >
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button
-            type="button"
-            variant="combobox"
-            place={place}
-            className="group shrink-0"
+      <DropdownMenu
+        onOpenChange={(next) => {
+          if (next) setTipOpen(false);
+          else skipTip.current = iconOnly;
+        }}
+      >
+        {iconOnly ? (
+          <Tooltip
+            open={tipOpen}
+            onOpenChange={(next) => {
+              if (next && skipTip.current) {
+                skipTip.current = false;
+                return;
+              }
+              setTipOpen(next);
+            }}
           >
-            {current?.icon ? (
-              <current.icon
-                aria-hidden="true"
-                className="text-muted-foreground"
-              />
-            ) : null}
-            <span>{current?.label}</span>
-            <ChevronDown
-              aria-hidden="true"
-              className="opacity-50 transition-transform duration-200 group-data-[state=open]:rotate-180"
-            />
-          </Button>
-        </DropdownMenuTrigger>
+            {/* Menu trigger outermost, so the button keeps its data-slot. */}
+            <DropdownMenuTrigger asChild>
+              <TooltipTrigger asChild>{trigger}</TooltipTrigger>
+            </DropdownMenuTrigger>
+            <TooltipContent side={place === 'chrome' ? 'bottom' : undefined}>
+              {current?.label}
+            </TooltipContent>
+          </Tooltip>
+        ) : (
+          <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
+        )}
         <DropdownMenuContent align="start" className="min-w-48">
           {views.options.map((option, index) => {
             const heading =
@@ -790,6 +1036,7 @@ export type {
   ActionBarForms,
   ActionBarMeasure,
   ActionBarProps,
+  BarCrumb,
   BarItem,
   BarViewOption,
   BarViews,

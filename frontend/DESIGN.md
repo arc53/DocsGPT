@@ -352,9 +352,20 @@ on the row's own width, never the viewport, until it fits:
    ⋯). An item may skip step 3 and go straight in (the workflow builder's
    Save draft).
 5. The title truncates, down to about 12 characters.
+6. The row stacks: the lead (crumbs, title, views) on row 1, where the name
+   truncates with an ellipsis, and the actions, in their step-5 forms, on
+   row 2 at the end. Views that don't fit row 1 beside the title at its 12
+   characters start row 2.
+7. Never three rows: where step 6 would need one (Übersicht, Veröffentlichen
+   and ⋯ on a 390 phone), the lead collapses instead. The crumbs become one
+   back `ChevronLeft` (a ghost pill named by the parent crumb, its tooltip
+   too, going where it goes) and the views picker its icon and
+   `ChevronDown`, named by the current value. The picker stays on row 1 when
+   it fits there, else it starts row 2.
 
-Main keeps its label. A row of actions never wraps into a second row of
-buttons and never truncates a button's label; filters (pickers, a kind
+Main keeps its label. A row of actions never splits its buttons over two
+rows (step 6 moves them all under the lead) and never truncates a button's
+label; it never clips the lead under the actions. Filters (pickers, a kind
 track) may take their own row under the actions on a phone, buttons may
 not. Never hide a Button's label span, which leaves an icon-only Button
 with no name: the collapsed form is an `IconButton` named by the label. A
@@ -366,9 +377,13 @@ In code the row is one `ActionBar` (`ui/action-bar.tsx`); never hand-build
 it. `<ActionBar place start views status items menu menuLabel />`:
 
 - `place` is `chrome` or `row`, and sizes every button in it.
-- `start` is the title or crumbs. The part that truncates is an
-  `ActionBarTitle` (an object's name, 32ch at most): step 5 takes it down to
-  12ch, and no further; a start without one never truncates.
+- `crumbs` are the parent crumbs as data, `{ label, to?, onClick? }` (`to`
+  a route, else a button), drawn as a trail before `start`; step 7 makes the
+  last one the ‹.
+- `start` is the title (the current crumb) and what goes with it, a status
+  badge. The part that truncates is an `ActionBarTitle` (an object's name,
+  32ch at most): step 5 takes it down to 12ch, and no further while the row
+  can stack; a start without one never truncates.
 - `views` is tabs or a segmented group as data: `{ label, value, options,
   onValueChange?, onNavigate? }`, each option `{ value, label, icon?,
   group?, to? }`. Options with `to` are route tabs (`NavTab` links, through
@@ -396,9 +411,10 @@ language and fonts count; `fitActionBar(available, measure)` decides, in a
 layout effect, so nothing flickers. Where nothing has a width (a test DOM, a
 hidden row) every part is drawn in full. The gaps are the builder's: 8px
 between buttons, 24px between the start and the views, 16px between the
-halves. Only a row still too wide with its title at 12ch (`overflows`)
-clips its start under the actions, so the crumbs' focus rings stay whole
-otherwise.
+halves, 12px between the stacked rows. The step is on the row as
+`data-step`. Nothing is clipped, so focus never scrolls the lead. A row
+still too wide at step 7, or at step 4 with no lead (`overflows`), drops the
+title's floor and lets the actions wrap rather than clip them.
 
 **Split button** (`ui/split-button.tsx`): a Main with a chevron half that
 opens a menu of its variants, one filled pill split by a 1px gap that

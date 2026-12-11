@@ -38,6 +38,9 @@ describe('fitActionBar: the steps, in order', () => {
       views: 'tabs',
       items: ['label', 'label'],
       title: 'full',
+      rows: 1,
+      viewsRow: 1,
+      crumbs: null,
       overflows: false,
     });
   });
@@ -122,54 +125,147 @@ describe('fitActionBar: the steps, in order', () => {
     expect(fitActionBar(10, base()).items).toEqual(['menu', 'menu']);
   });
 
-  it('says the row overflows only when the truncated title still does not fit', () => {
+  it('step 6: past step 5 the lead takes row 1, the actions row 2', () => {
     // After step 5, the title at its floor: 480 - (200 - 100) = 380.
-    expect(fitActionBar(479, base()).overflows).toBe(false);
-    expect(fitActionBar(380, base()).overflows).toBe(false);
-    const over = fitActionBar(379, base());
-    expect(over.step).toBe(5);
-    expect(over.overflows).toBe(true);
-    // Every earlier step leaves a row that fits.
-    expect(fitActionBar(571, base()).overflows).toBe(false);
+    expect(fitActionBar(380, base())).toMatchObject({ step: 5, rows: 1 });
+    const stacked = fitActionBar(379, base());
+    expect(stacked).toEqual({
+      step: 6,
+      // The actions keep their step-5 forms.
+      status: 'dot',
+      views: 'picker',
+      items: ['menu', 'menu'],
+      title: 'truncated',
+      rows: 2,
+      // Row 1: 100 + 24 + 100 = 224, the views still beside the start.
+      viewsRow: 1,
+      crumbs: null,
+      overflows: false,
+    });
+    expect(fitActionBar(224, base()).viewsRow).toBe(1);
   });
 
-  it('a row with no title overflows once step 4 leaves it too wide', () => {
-    const measure = { ...base(), start: undefined };
-    // After step 4: 100 + 16 + 140 = 256.
-    expect(fitActionBar(256, measure).overflows).toBe(false);
-    const over = fitActionBar(255, measure);
-    expect(over.step).toBe(4);
-    expect(over.overflows).toBe(true);
+  // A start of 200 at its floor: row 1 with the picker is 324, row 2 is the
+  // Main with its dot and the ⋯, 96 + 8 + 36 = 140.
+  const wideStart = (): ActionBarMeasure => ({
+    ...base(),
+    start: { full: 300, min: 200, back: 150 },
+    views: { tabs: 300, picker: 100, icon: 60 },
+  });
+
+  it('step 6: views that do not fit row 1 start row 2', () => {
+    const forms = fitActionBar(300, wideStart());
+    expect(forms).toMatchObject({
+      step: 6,
+      rows: 2,
+      viewsRow: 2,
+      views: 'picker',
+      crumbs: 'trail',
+      overflows: false,
+    });
+    // Row 2: 100 + 16 + 140 = 256.
+    expect(fitActionBar(256, wideStart()).step).toBe(6);
+  });
+
+  it('step 7: where the stack needs a third row, the lead collapses', () => {
+    // Row 2 would need 256: the crumbs become ‹ and the picker its icon.
+    const forms = fitActionBar(255, wideStart());
+    expect(forms).toMatchObject({
+      step: 7,
+      rows: 2,
+      crumbs: 'back',
+      views: 'icon',
+      // Collapsed, row 1 holds the icon picker: 150 + 24 + 60 = 234.
+      viewsRow: 1,
+      overflows: false,
+    });
+    // Narrower, the icon picker starts row 2: 60 + 16 + 140 = 216.
+    expect(fitActionBar(233, wideStart())).toMatchObject({
+      step: 7,
+      rows: 2,
+      viewsRow: 2,
+      overflows: false,
+    });
+  });
+
+  it('step 7: a start too wide for row 1 at its floor collapses its crumbs', () => {
+    const measure = {
+      ...base(),
+      start: { full: 500, min: 400, back: 150 },
+      views: undefined,
+    };
+    expect(fitActionBar(300, measure)).toMatchObject({
+      step: 7,
+      rows: 2,
+      crumbs: 'back',
+      views: null,
+      overflows: false,
+    });
+  });
+
+  it('never takes a third row: past step 7 the row overflows', () => {
+    // Collapsed, row 1 needs 150 and row 2 216.
+    expect(fitActionBar(216, wideStart()).overflows).toBe(false);
+    const over = fitActionBar(215, wideStart());
+    expect(over).toMatchObject({ step: 7, rows: 2, overflows: true });
+  });
+
+  it('a lead with nothing to collapse overflows at step 6', () => {
+    // No crumbs and no icon for the picker: row 2 needs 256.
+    const measure = {
+      ...base(),
+      start: { full: 300, min: 200 },
+    };
+    expect(fitActionBar(255, measure)).toMatchObject({
+      step: 6,
+      rows: 2,
+      crumbs: null,
+      views: 'picker',
+      overflows: true,
+    });
+  });
+
+  it('a row with no lead never stacks: it overflows once step 4 leaves it too wide', () => {
+    const measure = { ...base(), start: undefined, views: undefined };
+    // After step 4: 140.
+    expect(fitActionBar(140, measure).overflows).toBe(false);
+    const over = fitActionBar(139, measure);
+    expect(over).toMatchObject({ step: 4, rows: 1, overflows: true });
   });
 });
 
 // The workflow builder toolbar, mock row 9 (Proposed). Natural widths, in
 // px, read from the mock's strips in Chromium (design-review/concepts/
 // buttons/mock.html, row 9); start = crumb + 8 + status badge, `min` with the
-// name at 12ch. The status text carries its 8px margin.
+// name at 12ch. The status text carries its 8px margin. `back` (the crumb as
+// ‹, the name at 12ch) and `icon` (the picker as its glyph) are read from the
+// one-row bands of mock-audit section 2's Design drawing.
 const BUILDER = {
   en: {
-    start: { std: 363, long: 493, min: 312 },
+    start: { std: 363, long: 493, min: 312, back: 272 },
     tabs: 436,
     picker: 139,
+    icon: 74,
     status: 123,
     saveDraft: 126,
     preview: 111,
     publish: { plain: 89, dotted: 105 },
   },
   de: {
-    start: { std: 388, long: 518, min: 337 },
+    start: { std: 388, long: 518, min: 337, back: 290 },
     tabs: 465,
     picker: 141,
+    icon: 74,
     status: 214,
     saveDraft: 179,
     preview: 120,
     publish: { plain: 141, dotted: 157 },
   },
   ru: {
-    start: { std: 396, long: 526, min: 345 },
+    start: { std: 396, long: 526, min: 345, back: 302 },
     tabs: 454,
     picker: 121,
+    icon: 74,
     status: 195,
     saveDraft: 202,
     preview: 162,
@@ -183,8 +279,8 @@ const builder = (
 ): ActionBarMeasure => {
   const w = BUILDER[lang];
   return {
-    start: { full: w.start[name], min: w.start.min },
-    views: { tabs: w.tabs, picker: w.picker },
+    start: { full: w.start[name], min: w.start.min, back: w.start.back },
+    views: { tabs: w.tabs, picker: w.picker, icon: w.icon },
     status: w.status,
     main: w.publish,
     items: [
@@ -221,6 +317,9 @@ describe('fitActionBar: the builder toolbar strips of mock row 9', () => {
       views: 'tabs',
       items: ['label', 'label'],
       title: 'full',
+      rows: 1,
+      viewsRow: 1,
+      crumbs: 'trail',
       overflows: false,
     });
   });
@@ -272,6 +371,73 @@ describe('fitActionBar: the builder toolbar strips of mock row 9', () => {
       items: ['menu', 'icon'],
       title: 'full',
     });
+  });
+});
+
+// The /design demo frame (mock-audit section 2): its px-6 and border are the
+// strip's, so `row` holds. Every width stays on two rows at most and clips
+// nothing.
+describe('fitActionBar: the /design frame past step 5', () => {
+  const langs = ['en', 'de', 'ru'] as const;
+
+  it('768: en and ru keep one row, de stacks for its 1px', () => {
+    // de at step 5: 337 + 24 + 141 + 16 + 157 + 8 + 36 = 719 of 718.
+    for (const lang of ['en', 'ru'] as const)
+      expect(fitActionBar(row(768), builder(lang))).toMatchObject({
+        rows: 1,
+        overflows: false,
+      });
+    expect(fitActionBar(row(768), builder('de'))).toMatchObject({
+      step: 6,
+      rows: 2,
+      viewsRow: 1,
+      crumbs: 'trail',
+    });
+  });
+
+  it('600: every language stacks with the picker on row 1', () => {
+    for (const lang of langs)
+      expect(fitActionBar(row(600), builder(lang))).toMatchObject({
+        step: 6,
+        rows: 2,
+        viewsRow: 1,
+        views: 'picker',
+        status: 'dot',
+        items: ['menu', 'menu'],
+        overflows: false,
+      });
+  });
+
+  it('390 en: the picker starts row 2', () => {
+    expect(fitActionBar(row(390), builder('en'))).toMatchObject({
+      step: 6,
+      rows: 2,
+      viewsRow: 2,
+      views: 'picker',
+      crumbs: 'trail',
+      overflows: false,
+    });
+  });
+
+  it('390 de: Übersicht + Veröffentlichen + ⋯ would need a third row, so the lead collapses', () => {
+    // Row 2 with the labelled picker: 141 + 16 + 157 + 8 + 36 = 358 > 340.
+    expect(fitActionBar(row(390), builder('de'))).toMatchObject({
+      step: 7,
+      rows: 2,
+      crumbs: 'back',
+      views: 'icon',
+      viewsRow: 2,
+      overflows: false,
+    });
+  });
+
+  it('390: two rows in every language, with either name', () => {
+    for (const lang of langs)
+      for (const name of ['std', 'long'] as const)
+        expect(fitActionBar(row(390), builder(lang, name))).toMatchObject({
+          rows: 2,
+          overflows: false,
+        });
   });
 });
 
@@ -523,25 +689,107 @@ describe('ActionBar', () => {
   });
 
   // No CSS here, so no gaps. After step 4: 363 + 139 + 105 + 36 = 643;
-  // the title at its 312px floor: 592.
-  it('clips the lead only when the row overflows at the last step', async () => {
-    const lead = () =>
-      live().querySelector<HTMLElement>('[data-slot="action-bar-lead"]')!;
+  // the title at its 312px floor: 592. Stacked, row 1 is 312 + 139 = 451
+  // and row 2 105 + 36 = 141.
+  const lead = () =>
+    live().querySelector<HTMLElement>('[data-slot="action-bar-lead"]')!;
+  const cluster = () =>
+    live().querySelector<HTMLElement>('[data-slot="action-bar-items"]')!;
+  const parentCrumb = vi.fn();
+  const crumbs = [{ label: 'Agents', to: '/agents', onClick: parentCrumb }];
+
+  it('never clips the lead: past step 5 it stacks the actions under it', async () => {
     widths = builderWidths();
     available = row(1440);
     await render(bar());
+    expect(live().getAttribute('data-step')).toBe('0');
     expect(lead().className).not.toContain('overflow-hidden');
+    expect(live().className).not.toContain('flex-wrap');
     available = 592;
     await act(async () => resize?.());
     expect(live().getAttribute('data-step')).toBe('5');
-    expect(lead().className).not.toContain('overflow-hidden');
+    expect(live().className).not.toContain('flex-wrap');
     available = 591;
     await act(async () => resize?.());
-    expect(live().getAttribute('data-step')).toBe('5');
-    expect(lead().className).toContain('overflow-hidden');
+    expect(live().getAttribute('data-step')).toBe('6');
+    expect(lead().className).not.toContain('overflow-hidden');
+    // Row 1 is the lead, whole; the actions wrap under it, at the end.
+    expect(live().className).toContain('flex-wrap');
+    expect(lead().className).toContain('basis-full');
+    expect(cluster().className).toContain('ml-auto');
+    expect(lead().contains(button('Overview')!)).toBe(true);
     available = row(1440);
     await act(async () => resize?.());
+    expect(live().getAttribute('data-step')).toBe('0');
+    expect(live().className).not.toContain('flex-wrap');
+  });
+
+  it('step 6: a picker that does not fit row 1 starts row 2', async () => {
+    widths = builderWidths();
+    available = 450;
+    await render(bar());
+    expect(live().getAttribute('data-step')).toBe('6');
+    const picker = button('Overview')!;
+    expect(lead().contains(picker)).toBe(false);
+    // Before the actions, in the same row.
+    const views = live().querySelector('[data-slot="action-bar-views"]')!;
+    expect(views.contains(picker)).toBe(true);
+    expect(views.nextElementSibling).toBe(cluster());
+  });
+
+  it('draws the crumbs as a trail before the start', async () => {
+    widths = { ...builderWidths(), 'start-back': 272, 'views-icon': 74 };
+    available = row(1440);
+    await render(bar({ crumbs }));
+    const trail = lead().querySelector('[data-slot="breadcrumb"]')!;
+    const link = trail.querySelector<HTMLAnchorElement>('a')!;
+    expect(link.textContent).toBe('Agents');
+    expect(link.getAttribute('href')).toBe('/agents');
+    expect(lead().textContent).toContain('Customer Renewal Desk');
+  });
+
+  it('step 7: rather than a third row, the crumbs become ‹ and the picker its icon', async () => {
+    widths = { ...builderWidths(), 'start-back': 272, 'views-icon': 74 };
+    // Row 2 with the labelled picker needs 280; collapsed, 74 + 141 = 215.
+    available = 279;
+    await render(bar({ crumbs }));
+    expect(live().getAttribute('data-step')).toBe('7');
+    expect(lead().querySelector('[data-slot="breadcrumb"]')).toBeNull();
+    // ‹ goes where the parent crumb goes, named by it.
+    const back = lead().querySelector<HTMLAnchorElement>('a[aria-label]')!;
+    expect(back.getAttribute('aria-label')).toBe('Agents');
+    expect(back.getAttribute('href')).toBe('/agents');
+    expect(back.getAttribute('data-size')).toBe('icon');
+    expect(back.getAttribute('data-shape')).toBe('pill');
+    expect(back.getAttribute('data-variant')).toBe('ghost');
+    expect(back.hasAttribute('type')).toBe(false);
+    expect(back.querySelector('.lucide-chevron-left')).not.toBeNull();
+    await act(async () => back.click());
+    expect(parentCrumb).toHaveBeenCalledTimes(1);
+    // The picker keeps its name, drawn as its glyph and the chevron.
+    const picker = button('Overview')!;
+    expect(picker.textContent).toBe('');
+    expect(picker.getAttribute('data-variant')).toBe('combobox');
+    expect(picker.querySelectorAll('svg')).toHaveLength(2);
+    expect(lead().contains(picker)).toBe(false);
+    // The floor is the collapsed start's.
+    const start = live().querySelector<HTMLElement>(
+      '[data-slot="action-bar-start"]',
+    )!;
+    expect(start.style.getPropertyValue('--start-min')).toBe('272px');
+  });
+
+  it('drops the floor rather than clip when even step 7 does not fit', async () => {
+    widths = { ...builderWidths(), 'start-back': 272, 'views-icon': 74 };
+    available = 200;
+    await render(bar({ crumbs }));
+    expect(live().getAttribute('data-step')).toBe('7');
     expect(lead().className).not.toContain('overflow-hidden');
+    const start = live().querySelector<HTMLElement>(
+      '[data-slot="action-bar-start"]',
+    )!;
+    expect(start.style.getPropertyValue('--start-min')).toBe('');
+    expect(cluster().className).toContain('flex-wrap');
   });
 
   it('floors the title at its 12ch width', async () => {
