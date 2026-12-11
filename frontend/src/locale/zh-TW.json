@@ -1762,6 +1762,8 @@
       "title": "研究"
     },
     "retry": "重試",
+    "scrollToEnd": "捲動到結尾",
+    "scrollToStart": "捲動到開頭",
     "selectModel": "選擇模型",
     "send": "傳送",
     "sources": {

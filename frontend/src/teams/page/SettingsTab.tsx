@@ -89,6 +89,8 @@ type SettingsTabProps = {
   team: Team;
   /** The caller's role in the team (owner or admin; others never see the tab). */
   role: TeamRole;
+  /** Called with whether the name or description has unsaved changes. */
+  onDirtyChange?: (dirty: boolean) => void;
 };
 
 /**
@@ -97,7 +99,11 @@ type SettingsTabProps = {
  * allows it; transfer and delete for its owner. A team that still owns items can't be deleted: the page says what
  * it owns and offers to open the team to move them.
  */
-export default function SettingsTab({ team, role }: SettingsTabProps) {
+export default function SettingsTab({
+  team,
+  role,
+  onDirtyChange,
+}: SettingsTabProps) {
   const { t } = useTranslation();
   const dispatch = useDispatch<AppDispatch>();
   const navigate = useNavigate();
@@ -197,6 +203,13 @@ export default function SettingsTab({ team, role }: SettingsTabProps) {
   const dirty =
     name.trim() !== team.name ||
     description.trim() !== (team.description ?? '');
+
+  // The page's exits ask before leaving unsaved changes; once the tab
+  // closes there is nothing left to lose.
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
+  useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
 
   const handleSave = async () => {
     if (!name.trim() || saving) return;

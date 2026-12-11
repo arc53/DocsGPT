@@ -1762,6 +1762,8 @@
       "title": "研究"
     },
     "retry": "重试",
+    "scrollToEnd": "滚动到末尾",
+    "scrollToStart": "滚动到开头",
     "selectModel": "选择模型",
     "send": "发送",
     "sources": {

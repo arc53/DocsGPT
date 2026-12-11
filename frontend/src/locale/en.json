@@ -1796,6 +1796,8 @@
       "title": "Research"
     },
     "retry": "Retry",
+    "scrollToEnd": "Scroll to end",
+    "scrollToStart": "Scroll to start",
     "selectModel": "Select Model",
     "send": "Send",
     "sources": {
