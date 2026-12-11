@@ -22,7 +22,7 @@ class SpeechSettings(SettingsGroup):
     ELEVENLABS_API_KEY: Optional[str] = Field(default=None, description="ElevenLabs API key.")
     ELEVENLABS_VOICE_ID: str = Field(
         default="8dEUmyPMdDdK91vboYih",
-        description="ElevenLabs voice to speak with; an ID from your ElevenLabs voice library.",
+        description="ElevenLabs voice to speak with; an ID from your ElevenLabs voice library. Defaults to Sawyer (an Infinity Voice Library voice), which requires a paid ElevenLabs plan for API use.",
     )
     STT_PROVIDER: Literal["openai", "faster_whisper", "none"] = Field(
         default="openai", description="Speech-to-text provider; none switches it off."
