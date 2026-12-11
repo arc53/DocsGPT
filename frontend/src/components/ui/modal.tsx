@@ -233,6 +233,7 @@ const Modal = React.forwardRef<HTMLDivElement, ModalProps>(function Modal(
                 side="bottom"
                 label={t('close')}
                 icon={XIcon}
+                closesOnEscape
                 className="absolute top-2 right-2"
               />
             </DialogClose>

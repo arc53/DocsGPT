@@ -104,6 +104,79 @@ describe('SidePanel variant="modal"', () => {
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
+  describe('Escape with the pointer on a button', () => {
+    // Rests the pointer on the button, which opens its tooltip.
+    const hover = async (el: HTMLElement | null) => {
+      await act(async () => {
+        const event = new MouseEvent('pointermove', { bubbles: true });
+        Object.defineProperty(event, 'pointerType', { value: 'mouse' });
+        el!.dispatchEvent(event);
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+    };
+    const pressEscape = async () => {
+      await act(async () => {
+        document.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+    };
+    const tooltip = () =>
+      document.querySelector('[data-slot="tooltip-content"]');
+    // Opened by the pointer: no focus moves in, so no tooltip opens on focus.
+    const renderPanel = (
+      onOpenChange: (open: boolean) => void,
+      props: Partial<SidePanelProps> = {},
+    ) =>
+      render(
+        <TooltipProvider delayDuration={0}>
+          {panel(
+            {
+              onOpenChange,
+              onOpenAutoFocus: (event) => event.preventDefault(),
+              ...props,
+            },
+            { onBack: () => undefined },
+          )}
+        </TooltipProvider>,
+      );
+
+    it('closes the X tooltip and the panel in one press', async () => {
+      const onOpenChange = vi.fn();
+      await renderPanel(onOpenChange);
+      await hover(button('sidePanel.close'));
+      expect(tooltip()).not.toBeNull();
+      await pressEscape();
+      expect(onOpenChange).toHaveBeenCalledTimes(1);
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+    });
+
+    it('closes only the tooltip of another button inside', async () => {
+      const onOpenChange = vi.fn();
+      await renderPanel(onOpenChange);
+      await hover(button('sidePanel.back'));
+      expect(tooltip()).not.toBeNull();
+      await pressEscape();
+      expect(tooltip()).toBeNull();
+      expect(onOpenChange).not.toHaveBeenCalled();
+    });
+
+    it('leaves a docked panel open, as Escape does without the tooltip', async () => {
+      const onOpenChange = vi.fn();
+      await renderPanel(onOpenChange, { variant: 'docked' });
+      await hover(button('sidePanel.close'));
+      expect(tooltip()).not.toBeNull();
+      await pressEscape();
+      expect(tooltip()).toBeNull();
+      expect(onOpenChange).not.toHaveBeenCalled();
+    });
+  });
+
   it('draws the X as a 32 pill IconButton with a tooltip, like Back', async () => {
     await render(panel({}, { onBack: () => undefined }));
     const close = button('sidePanel.close')!;

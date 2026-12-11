@@ -460,6 +460,9 @@ function PanelHeader({
               label={t('sidePanel.close')}
               icon={XIcon}
               onClick={close}
+              // Only where Escape closes the panel anyway: a docked panel
+              // beside the page doesn't take Escape.
+              closesOnEscape={inDialog}
             />
           </div>
         </div>

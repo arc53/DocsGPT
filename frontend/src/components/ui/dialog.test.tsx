@@ -1,6 +1,7 @@
+import { Copy } from 'lucide-react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   Dialog,
@@ -9,6 +10,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from './dialog';
+import { IconButton } from './icon-button';
+import { TooltipProvider } from './tooltip';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -177,5 +180,68 @@ describe('DialogContent close button', () => {
     expect(close.dataset.shape).toBe('pill');
     expect(close.dataset.size).toBe('icon-sm');
     expect(close.hasAttribute('title')).toBe(false);
+  });
+});
+
+describe('DialogContent Escape with the pointer on a button', () => {
+  // Rests the pointer on the button, which opens its tooltip.
+  const hover = async (el: HTMLElement) => {
+    await act(async () => {
+      const event = new MouseEvent('pointermove', { bubbles: true });
+      Object.defineProperty(event, 'pointerType', { value: 'mouse' });
+      el.dispatchEvent(event);
+    });
+    await settle();
+  };
+  const pressEscape = async () => {
+    await act(async () => {
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    });
+    await settle();
+  };
+  const tooltip = () => document.querySelector('[data-slot="tooltip-content"]');
+  const renderDialog = (onOpenChange: (open: boolean) => void) =>
+    render(
+      <TooltipProvider delayDuration={0}>
+        <Dialog open onOpenChange={onOpenChange}>
+          {/* Opened by the pointer: no focus moves in, so no tooltip opens
+              on focus. */}
+          <DialogContent
+            aria-describedby={undefined}
+            onOpenAutoFocus={(event) => event.preventDefault()}
+          >
+            <DialogTitle>Search</DialogTitle>
+            <IconButton label="Copy" icon={Copy} />
+          </DialogContent>
+        </Dialog>
+      </TooltipProvider>,
+    );
+
+  it('closes the X tooltip and the dialog in one press', async () => {
+    const onOpenChange = vi.fn();
+    await renderDialog(onOpenChange);
+    await hover(
+      document.querySelector<HTMLButtonElement>(
+        '[data-slot="dialog-content"] > button[aria-label]:not([aria-label="Copy"])',
+      )!,
+    );
+    expect(tooltip()).not.toBeNull();
+    await pressEscape();
+    expect(onOpenChange).toHaveBeenCalledTimes(1);
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it('closes only the tooltip of another button inside', async () => {
+    const onOpenChange = vi.fn();
+    await renderDialog(onOpenChange);
+    await hover(
+      document.querySelector<HTMLButtonElement>('button[aria-label="Copy"]')!,
+    );
+    expect(tooltip()).not.toBeNull();
+    await pressEscape();
+    expect(tooltip()).toBeNull();
+    expect(onOpenChange).not.toHaveBeenCalled();
   });
 });

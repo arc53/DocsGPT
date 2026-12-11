@@ -84,6 +84,79 @@ describe('Modal close button', () => {
   });
 });
 
+describe('Modal Escape with the pointer on a button', () => {
+  // Rests the pointer on the button, which opens its tooltip.
+  const hover = async (el: HTMLElement) => {
+    await act(async () => {
+      const event = new MouseEvent('pointermove', { bubbles: true });
+      Object.defineProperty(event, 'pointerType', { value: 'mouse' });
+      el.dispatchEvent(event);
+    });
+    await settle();
+  };
+  const pressEscape = async () => {
+    await act(async () => {
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    });
+    await settle();
+  };
+  const tooltip = () => document.querySelector('[data-slot="tooltip-content"]');
+  // Opened by the pointer: no focus moves in, so no tooltip opens on focus.
+  const renderModal = (onOpenChange: (open: boolean) => void) =>
+    render(
+      <TooltipProvider delayDuration={0}>
+        <Modal
+          open
+          onOpenChange={onOpenChange}
+          title="Upload"
+          onBack={() => undefined}
+          onOpenAutoFocus={(event) => event.preventDefault()}
+        >
+          Body
+        </Modal>
+      </TooltipProvider>,
+    );
+
+  it('closes the X tooltip and the dialog in one press', async () => {
+    const onOpenChange = vi.fn();
+    await renderModal(onOpenChange);
+    await hover(
+      document.querySelector<HTMLButtonElement>(
+        'button[aria-label="t:close"]',
+      )!,
+    );
+    expect(tooltip()).not.toBeNull();
+    await pressEscape();
+    expect(onOpenChange).toHaveBeenCalledTimes(1);
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it('closes once on Escape with no tooltip open', async () => {
+    const onOpenChange = vi.fn();
+    await renderModal(onOpenChange);
+    expect(tooltip()).toBeNull();
+    await pressEscape();
+    expect(onOpenChange).toHaveBeenCalledTimes(1);
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it('closes only the tooltip of another button inside', async () => {
+    const onOpenChange = vi.fn();
+    await renderModal(onOpenChange);
+    await hover(
+      document.querySelector<HTMLButtonElement>(
+        'button[aria-label="t:sidePanel.back"]',
+      )!,
+    );
+    expect(tooltip()).not.toBeNull();
+    await pressEscape();
+    expect(tooltip()).toBeNull();
+    expect(onOpenChange).not.toHaveBeenCalled();
+  });
+});
+
 describe('Modal header', () => {
   it('draws the title at 20px with the description 8px under it', async () => {
     await render(

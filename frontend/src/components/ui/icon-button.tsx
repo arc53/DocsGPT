@@ -76,6 +76,12 @@ type IconButtonProps = Omit<
    * while off and the `secondary` tint while on, like a ToggleChip.
    */
   pressed?: boolean;
+  /**
+   * For a dialog's or panel's close X only: Escape while its tooltip is open
+   * also clicks it, so one press closes the tooltip and what the X closes.
+   * Without it Escape closes only the tooltip, the top layer.
+   */
+  closesOnEscape?: boolean;
 };
 
 /**
@@ -96,8 +102,10 @@ function IconButton({
   // After `pressed`: a toggle defaults to ghost-muted.
   variant = pressed === undefined ? 'default' : 'ghost-muted',
   type = 'button',
+  closesOnEscape = false,
   className,
   children,
+  ref,
   ...props
 }: IconButtonProps) {
   const resolved = place
@@ -105,10 +113,29 @@ function IconButton({
         FRAMED_VARIANTS.has(variant ?? 'default') ? 'framed' : 'bare'
       ]
     : undefined;
+  // closesOnEscape clicks the button itself, so it runs whatever closes
+  // (the X's onClick, or DialogClose's handler merged into it) exactly as a
+  // click would. The caller's ref (DialogClose passes one) still gets it.
+  const buttonRef = React.useRef<HTMLButtonElement | null>(null);
+  const setRef = React.useCallback(
+    (node: HTMLButtonElement | null) => {
+      buttonRef.current = node;
+      const cleanup = typeof ref === 'function' ? ref(node) : undefined;
+      if (ref && typeof ref !== 'function') ref.current = node;
+      return () => {
+        buttonRef.current = null;
+        if (typeof cleanup === 'function') cleanup();
+        else if (typeof ref === 'function') ref(null);
+        else if (ref) ref.current = null;
+      };
+    },
+    [ref],
+  );
   return (
     <Tooltip>
       <TooltipTrigger asChild>
         <Button
+          ref={closesOnEscape ? setRef : ref}
           aria-label={label}
           variant={variant}
           place={place}
@@ -126,7 +153,17 @@ function IconButton({
           {children ?? (Icon ? <Icon aria-hidden="true" /> : null)}
         </Button>
       </TooltipTrigger>
-      <TooltipContent side={side}>{hint ?? label}</TooltipContent>
+      <TooltipContent
+        side={side}
+        // The open tooltip is the top layer, so the dialog under it never
+        // sees this Escape: no double close. With the tooltip shut, the
+        // dialog's own Escape runs as usual.
+        onEscapeKeyDown={
+          closesOnEscape ? () => buttonRef.current?.click() : undefined
+        }
+      >
+        {hint ?? label}
+      </TooltipContent>
     </Tooltip>
   );
 }

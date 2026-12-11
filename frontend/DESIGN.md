@@ -1249,6 +1249,12 @@ An icon that turns a view on and off (the code frame's Code) is an
 `IconButton` with `pressed`: it sets `aria-pressed`, and it is `ghost-muted`
 while off and the `secondary` tint while on, like a `ToggleChip`.
 
+An open tooltip is its own layer above the dialog, so Escape closes only the
+tooltip. The close X of a Modal, a DialogContent and a dialog side panel's
+`PanelHeader` passes `closesOnEscape`: Escape while its tooltip is open also
+clicks the X, so one press closes both. No other IconButton sets it, and a
+docked panel's X doesn't (Escape doesn't close a docked panel).
+
 Tooltip text is 12px in a box at most 320px wide (`max-w-xs`) that wraps
 with `text-pretty`, so a two-line tooltip fills its box; `text-balance` would
 even the lines out and leave half the box empty. Tooltips open after 400ms. One `TooltipProvider` is mounted in `main.tsx`,

@@ -80,6 +80,7 @@ function DialogContent({
               side="bottom"
               label={t('close')}
               icon={XIcon}
+              closesOnEscape
               className="absolute top-2 right-2"
             />
           </DialogPrimitive.Close>
