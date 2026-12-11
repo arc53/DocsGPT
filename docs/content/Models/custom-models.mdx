@@ -37,7 +37,7 @@ Operators who want a model available to everyone configure it on the server inst
 
 4. Click **Test connection**, then **Save**.
 
-**Test connection** sends a tiny request (`hi`, with a 1-token limit, or 16 for the Responses protocol) to the endpoint with the values currently in the form, before anything is saved, and shows **Connection successful.** or the provider's error. It times out after 5 seconds and doesn't follow redirects. When you edit a saved model, leave **API key** blank to test (and keep) the stored key. If you change the base URL to another host (a different scheme, host or port), enter the key again: the stored key is only sent to the host it was saved for, so the test and the save are refused without it.
+**Test connection** sends a tiny request (`hi`, with a 1-token limit, or 16 for the Responses protocol) to the endpoint with the values currently in the form, before anything is saved, and shows **Connection successful.** or the provider's error. It times out after 20 seconds, so a reasoning model that takes a while to answer still passes, and it doesn't follow redirects. When you edit a saved model, leave **API key** blank to test (and keep) the stored key. If you change the base URL to another host (a different scheme, host or port), enter the key again: the stored key is only sent to the host it was saved for, so the test and the save are refused without it.
 
 ## Where the model appears
 
