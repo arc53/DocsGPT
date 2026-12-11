@@ -82,6 +82,16 @@ class TestCLI:
         with pytest.raises(reembed.ReembedError):
             reembed._routines("milvus")
 
+    def test_oceanbase_explains_how_to_change_width(self, caplog):
+        with patch.object(reembed.settings, "VECTOR_STORE", "oceanbase"), patch.object(reembed, "run") as run:
+            assert reembed.main([]) == 2
+        assert "OCEANBASE_URI" in caplog.text
+        assert "empty database" in caplog.text
+        assert "same width" in caplog.text
+        assert "uploaded files as new sources" in caplog.text
+        assert "agents" in caplog.text
+        run.assert_not_called()
+
     def test_sources_are_split_and_trimmed(self):
         with patch.object(reembed.settings, "VECTOR_STORE", "faiss", create=True):
             with patch.object(reembed, "run", return_value=0) as run:

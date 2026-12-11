@@ -369,11 +369,12 @@ function Configure-VectorStore {
     Write-ColorText "4) Milvus" -ForegroundColor "Yellow"
     Write-ColorText "5) Elasticsearch" -ForegroundColor "Yellow"
     Write-ColorText "6) MongoDB (Atlas Vector Search)" -ForegroundColor "Yellow"
+    Write-ColorText "7) OceanBase (MySQL mode)" -ForegroundColor "Yellow"
     Write-ColorText "b) Back" -ForegroundColor "Yellow"
     Write-Host ""
-    $vs_choice = Read-Host "Choose option (1-6, or b)"
+    $vs_choice = Read-Host "Choose option (1-7, or b)"
 
-    if (@("1", "2", "3", "4", "5", "6") -contains $vs_choice) { Remove-EnvKeys @("VECTOR_STORE") }
+    if (@("1", "2", "3", "4", "5", "6", "7") -contains $vs_choice) { Remove-EnvKeys @("VECTOR_STORE") }
     switch ($vs_choice) {
         "1" {
             Write-EnvValue VECTOR_STORE "pgvector"
@@ -436,6 +437,13 @@ function Configure-VectorStore {
             if ($mongo_uri) { Write-EnvValue MONGO_URI "$mongo_uri" }
             Use-StoreExtra "mongodb"
             Write-ColorText "Vector store set to MongoDB." -ForegroundColor "Green"
+        }
+        "7" {
+            Write-EnvValue VECTOR_STORE "oceanbase"
+            Remove-EnvKeys @("OCEANBASE_URI")
+            $obUri = Read-Host "Enter OceanBase URI (mysql://user:password@host:port/database)"
+            if ($obUri) { Write-EnvValue OCEANBASE_URI $obUri }
+            Use-StoreExtra "oceanbase"
         }
         {$_ -eq "b" -or $_ -eq "B"} { return }
         default {
@@ -1409,7 +1417,7 @@ if ((Test-Path $ENV_FILE) -and ((Get-Item $ENV_FILE).Length -gt 0)) {
     # Kept: the sources are in that store.
     $script:PREVIOUS_VECTOR_STORE = Get-PreviousEnvValue "VECTOR_STORE"
     $script:PREVIOUS_STORE_SETTINGS = @(Get-Content $ENV_FILE | Where-Object {
-        $_ -cmatch '^(QDRANT_[A-Z0-9_]+|PGVECTOR_[A-Z0-9_]+|MILVUS_[A-Z0-9_]+|ELASTIC_[A-Z0-9_]+|MONGO_URI|EXTRAS)='
+        $_ -cmatch '^(QDRANT_[A-Z0-9_]+|PGVECTOR_[A-Z0-9_]+|MILVUS_[A-Z0-9_]+|ELASTIC_[A-Z0-9_]+|MONGO_URI|OCEANBASE_URI|EXTRAS)='
     })
     Write-Host ""
     Write-ColorText "Warning: An existing .env file was found with the following settings:" -ForegroundColor "Yellow" -Bold

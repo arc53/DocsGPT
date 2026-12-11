@@ -1,19 +1,19 @@
 ---
 title: Vector Stores
 sidebarTitle: 🧮 Vector Stores
-description: The six vector stores DocsGPT can keep its chunks in, what each one promises (full, standard and basic tiers), and which features need which store.
+description: The seven vector stores DocsGPT can keep its chunks in, what each one promises (full, standard and basic tiers), and which features need which store.
 lastUpdated: 2026-12-08
 ---
 
 # Vector Stores
 
-DocsGPT keeps every source's chunks and their embeddings in one vector store, picked with `VECTOR_STORE`. The six stores don't do the same things, and they won't: each sits in a tier that says what it promises.
+DocsGPT keeps every source's chunks and their embeddings in one vector store, picked with `VECTOR_STORE`. The stores don't do the same things, and they won't: each sits in a tier that says what it promises.
 
 | Tier | Stores | Install | What it promises |
 | --- | --- | --- | --- |
 | **Full** | pgvector | Core install | Every feature. |
 | **Standard** | FAISS, Qdrant | Core install | Every feature except hybrid (keyword) retrieval and GraphRAG. |
-| **Basic** | Milvus, Elasticsearch, MongoDB Atlas | Extras | Ingest, vector search, deleting a source, and listing, adding and deleting single chunks. The rest works more slowly or is off, as the table below says. |
+| **Basic** | Milvus, Elasticsearch, MongoDB Atlas, OceanBase | Extras | Ingest, vector search, deleting a source, and listing, adding and deleting single chunks. The rest works more slowly or is off, as the table below says. |
 
 pgvector is the reference: when two stores behave differently, pgvector's behaviour is the intended one. The default is still FAISS, so an existing install doesn't change store on upgrade; pick pgvector for a new install if you can. It runs in the PostgreSQL that DocsGPT already needs for user data (see [PostgreSQL for User Data](/Deploying/Postgres-Migration)).
 
@@ -28,23 +28,50 @@ Changing `VECTOR_STORE` later doesn't move the existing chunks, and a reingest a
 
 A wiki isn't reingested: each of its pages is embedded on the new store the next time its text changes; a save that changes nothing doesn't embed it.
 
+## OceanBase
+
+Use a MySQL-mode tenant with cosine HNSW and full-text indexes. Install the client on both the API and the worker with `uv sync --extra oceanbase`, or build their images with `EXTRAS=oceanbase`. Set the connection in both environments.
+
+```dotenv title=".env"
+VECTOR_STORE=oceanbase
+OCEANBASE_URI=mysql+pymysql://user:password@host:2881/docsgpt
+```
+
+Use the tenant's SQL port (typically 2881 for a direct connection or 2883 through ODP). Percent-encode special characters in the credentials, including the `@` in a tenant-qualified username. The database must already exist. On the first ingest, DocsGPT creates the shared `docsgpt_oceanbase_chunks` table and its indexes using the embedding width of that batch. Give the account permission to create the table and indexes and to read and write chunks. PostgreSQL still holds user data.
+
+### Change the embedding dimension
+
+All sources in the OceanBase database share one vector column. Deleting a source removes its rows and preserves the column's width. When a write or vector search receives a different width, DocsGPT reports both dimensions before using the vector.
+
+1. Before switching, save your original files and a copy of any chunk text edited in DocsGPT. Those edits live in the old vector database. Importing the original files creates fresh chunks from the files' contents.
+2. Create an empty database in the same MySQL-mode tenant and grant the DocsGPT account the permissions listed above.
+3. Set `OCEANBASE_URI` to the new database and `EMBEDDINGS_NAME` to the new model on both the API and the worker. Restart both. The first import creates the table at the new width. Keep the old database until you have rebuilt and verified the new sources.
+
+### Rebuild sources after a model change
+
+For an OceanBase model change at the **same width**, keep the existing `OCEANBASE_URI`. Save your original files and any manual chunk edits, set `EMBEDDINGS_NAME` on the API and worker, and restart both. The new model uses a different vector space even when the dimensions match. For either width, pause searches until you have rebuilt and verified each source:
+
+- **Uploaded files:** Add the original files as a new source. The worker skips re-ingesting an existing upload indexed with a different model. Restore saved chunk edits in the new source, test retrieval, and replace the old source in its agents.
+- **Website, GitHub and connector sources:** Run a full sync. Restore any saved chunk edits after the sync, then test retrieval.
+- **Wikis:** Change the text of one existing page in each wiki and save it. When the wiki's recorded model differs from the configured model, the worker embeds the edited page and rebuilds every other page from its stored text. If you moved to an empty database and the recorded model still matches, edit and save each page. Wait for indexing and any retries to finish, then verify that pages beyond the one you edited are searchable.
+
 ## Capabilities
 
 ✓ works · **slower** works, at the cost stated · – not offered
 
-| Capability | What needs it | pgvector | Qdrant | FAISS | Milvus | Elasticsearch | MongoDB Atlas |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| List, add and delete single chunks | Wiki pages, **Refresh page**, file-by-file sync, the chunk editor, reopening a citation | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Edit a chunk and keep its id | The chunk editor, graph links | ✓ | ✓ | ✓ | slower: the chunk gets a new id | slower: the chunk gets a new id | slower: the chunk gets a new id |
-| Change chunk metadata without embedding again | Metadata-only sync | ✓ | ✓ | ✓ | – (the chunks take it when they are next embedded) | – (the chunks take it when they are next embedded) | – (the chunks take it when they are next embedded) |
-| Rebuild beside the live index, then swap | A sync or re-ingest that never shows a half-built source | ✓ | ✓ (for a moment a search finds both sets) | ✓ (a new index file) | – (rebuilds in place) | – (rebuilds in place) | – (rebuilds in place) |
-| Cosine scores and the similarity threshold | **Similarity threshold**, **Test retrieval** scores | ✓ | ✓ with `QDRANT_DISTANCE_FUNC=Cosine` (the default); other distances report Qdrant's own score | per index: cosine when its vectors are unit length, else L2 distance | ✓ | – (the store's own score) | – (the store's own score) |
-| Keyword search | The `hybrid` retriever | ✓ | – | – | – | – | – |
-| Word-rarity keyword index | The `hybrid` retriever's [ranking](/Sources/Per-source-configuration#how-hybrid-ranks) and [excerpt windows](/Sources/Per-source-configuration#excerpt-windows) | ✓ | – | – | – | – | – |
-| Find a cited chunk without scanning the source | Opening a citation | ✓ | ✓ (chunks stored before 1.3.0: slower, scans) | ✓ (in memory) | slower: scans | slower: scans | slower: scans |
-| Search only some documents | The search tool's document, name, path and date filters, **Test retrieval** filters, the [automatic name lookup](/Sources/Per-source-configuration#the-automatic-name-lookup), which does not run where this row says slower | ✓ | ✓ | ✓ (exact, in memory) | slower: a wider search, filtered after | slower: a wider search, filtered after | slower: a wider search, filtered after |
-| GraphRAG | [Graph sources](/Sources/GraphRAG) and the graph tool | ✓ | – | – | – | – | – |
-| Operations tooling | The [re-embed script](/Models/embeddings#a-matching-dimension-is-not-a-matching-model), the orphan sweep, the embedding-width check at startup | ✓ | ✓ (the re-embed script keeps the collection's width) | ✓ (re-embed script; each index's width is checked when it opens) | – | – | – |
+| Capability | What needs it | pgvector | Qdrant | FAISS | Milvus | Elasticsearch | MongoDB Atlas | OceanBase |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| List, add and delete single chunks | Wiki pages, **Refresh page**, file-by-file sync, the chunk editor, reopening a citation | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Edit a chunk and keep its id | The chunk editor, graph links | ✓ | ✓ | ✓ | slower: the chunk gets a new id | slower: the chunk gets a new id | slower: the chunk gets a new id | ✓ |
+| Change chunk metadata without embedding again | Metadata-only sync | ✓ | ✓ | ✓ | – (the chunks take it when they are next embedded) | – (the chunks take it when they are next embedded) | – (the chunks take it when they are next embedded) | ✓ |
+| Rebuild beside the live index, then swap | A sync or re-ingest that never shows a half-built source | ✓ | ✓ (for a moment a search finds both sets) | ✓ (a new index file) | – (rebuilds in place) | – (rebuilds in place) | – (rebuilds in place) | – (rebuilds in place) |
+| Cosine scores and the similarity threshold | **Similarity threshold**, **Test retrieval** scores | ✓ | ✓ with `QDRANT_DISTANCE_FUNC=Cosine` (the default); other distances report Qdrant's own score | per index: cosine when its vectors are unit length, else L2 distance | ✓ | – (the store's own score) | – (the store's own score) | ✓ |
+| Keyword search | The `hybrid` retriever | ✓ | – | – | – | – | – | ✓ |
+| Word-rarity keyword index | The `hybrid` retriever's [ranking](/Sources/Per-source-configuration#how-hybrid-ranks) and [excerpt windows](/Sources/Per-source-configuration#excerpt-windows) | ✓ | – | – | – | – | – | – |
+| Find a cited chunk without scanning the source | Opening a citation | ✓ | ✓ (chunks stored before 1.3.0: slower, scans) | ✓ (in memory) | slower: scans | slower: scans | slower: scans | slower: scans |
+| Search only some documents | The search tool's document, name, path and date filters, **Test retrieval** filters, the [automatic name lookup](/Sources/Per-source-configuration#the-automatic-name-lookup), which does not run where this row says slower | ✓ | ✓ | ✓ (exact, in memory) | slower: a wider search, filtered after | slower: a wider search, filtered after | slower: a wider search, filtered after | ✓ |
+| GraphRAG | [Graph sources](/Sources/GraphRAG) and the graph tool | ✓ | – | – | – | – | – | – |
+| Operations tooling | The [re-embed script](/Models/embeddings#a-matching-dimension-is-not-a-matching-model), the orphan sweep, the embedding-width check at startup | ✓ | ✓ (the re-embed script keeps the collection's width) | ✓ (re-embed script; each index's width is checked when it opens) | – | – | – | – |
 
 Rebuilding in place means a sync that rebuilds the whole index clears the source's chunks first, so searches return part of the source until it finishes.
 

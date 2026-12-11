@@ -622,6 +622,9 @@ class BaseVectorStore(ABC):
     # dimension there (``storage.db.bootstrap.ensure_vector_schema``).
     creates_schema_at_boot = False
 
+    # Recovery instructions for stores without a re-embed routine.
+    reingest_hint = "Delete the affected sources and add their files again."
+
     @classmethod
     def builds_index_files(cls) -> bool:
         """Whether a build of this store is local files that the API stores whole (see ``index_file_fields``)."""

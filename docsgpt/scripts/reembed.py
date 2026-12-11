@@ -785,9 +785,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     store_type = (settings.VECTOR_STORE or "").lower()
     if "ops_tooling" not in VectorCreator.capabilities(store_type):
         logger.error(
-            "VECTOR_STORE is %r, which this script can't re-embed. For this store, "
-            "delete and re-ingest the affected sources.",
+            "VECTOR_STORE is %r, which this script can't re-embed. %s",
             settings.VECTOR_STORE,
+            VectorCreator.store_class(store_type).reingest_hint,
         )
         return 2
 
