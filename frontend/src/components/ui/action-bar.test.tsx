@@ -738,8 +738,13 @@ describe('ActionBar', () => {
       { look: 'main', label: 'Save' },
       { look: 'main', label: 'Publish' },
     ];
-    await expect(render(bar({ items: twoMains }))).rejects.toThrow(/one Main/);
-    error.mockRestore();
+    try {
+      await expect(render(bar({ items: twoMains }))).rejects.toThrow(
+        /one Main/,
+      );
+    } finally {
+      error.mockRestore();
+    }
   });
 
   it('measures its own row and takes the steps the widths call for', async () => {
