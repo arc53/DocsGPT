@@ -59,7 +59,9 @@ describe('the Buttons gallery follows the button rules', () => {
     for (const link of links)
       expect(link.firstChild?.nodeName, link.textContent!).not.toBe('svg');
     // A standalone link carries its arrow.
-    for (const link of links.filter((l) => l.dataset.size === 'inline'))
+    const standalone = links.filter((l) => l.dataset.size === 'inline');
+    expect(standalone.length).toBeGreaterThan(0);
+    for (const link of standalone)
       expect(link.lastChild?.nodeName, link.textContent!).toBe('svg');
   });
 
