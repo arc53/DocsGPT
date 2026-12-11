@@ -43,6 +43,11 @@ type ActionEntry = {
   tint?: ActionTint;
   /** Only where the label is the bare verb everywhere. */
   labelKey?: `actions.${string}`;
+  /**
+   * Drawn icon-only by its role (DESIGN.md › One look per role): an
+   * `IconButton`, never an `ActionButton`.
+   */
+  iconOnly?: true;
 };
 
 /**
@@ -58,7 +63,8 @@ const ACTIONS = {
   cancelJob: { icon: CircleX, look: 'quiet', tint: 'destructive' },
   cancelMonitor: { icon: CircleStop, look: 'quiet', tint: 'destructive' },
   close: { icon: X, look: 'main', labelKey: 'actions.close' },
-  copy: { icon: Copy, look: 'secondary', labelKey: 'actions.copy' },
+  // CopyButton; Copy link as a dialog's point is CopyButton's Main.
+  copy: { icon: Copy, look: 'quiet', labelKey: 'actions.copy', iconOnly: true },
   delete: { icon: Trash2, look: 'quiet', tint: 'destructive' },
   discard: {
     icon: Undo2,
@@ -68,7 +74,13 @@ const ACTIONS = {
   },
   done: { look: 'main', labelKey: 'actions.done' },
   dontSave: { icon: Undo2, look: 'quiet', tint: 'destructive' },
-  download: { icon: Download, look: 'secondary', labelKey: 'actions.download' },
+  // An export in page chrome is `export`, a Secondary with its formats.
+  download: {
+    icon: Download,
+    look: 'quiet',
+    labelKey: 'actions.download',
+    iconOnly: true,
+  },
   edit: { icon: Pencil, look: 'secondary', labelKey: 'actions.edit' },
   export: { icon: Download, look: 'secondary' },
   generate: { icon: Plus, look: 'secondary' },
@@ -94,7 +106,7 @@ const ACTIONS = {
   saveDraft: { icon: Save, look: 'secondary' },
   settings: { icon: Settings2, look: 'secondary' },
   // The composer's Stop: the one icon-only Main.
-  stop: { icon: Square, look: 'main' },
+  stop: { icon: Square, look: 'main', iconOnly: true },
   syncNow: { icon: RefreshCw, look: 'secondary', labelKey: 'actions.syncNow' },
   takeOver: { icon: Wallet, look: 'secondary', labelKey: 'actions.takeOver' },
   test: { icon: PlugZap, look: 'secondary' },
@@ -105,11 +117,18 @@ const ACTIONS = {
 
 type ActionVerb = keyof typeof ACTIONS;
 
+/** The verbs drawn icon-only (Download, Copy, Stop): IconButtons only. */
+type IconOnlyVerb = {
+  [V in ActionVerb]: (typeof ACTIONS)[V] extends { iconOnly: true } ? V : never;
+}[ActionVerb];
+
+type ButtonVerb = Exclude<ActionVerb, IconOnlyVerb>;
+
 type LabelledVerb = {
-  [V in ActionVerb]: (typeof ACTIONS)[V] extends { labelKey: string }
+  [V in ButtonVerb]: (typeof ACTIONS)[V] extends { labelKey: string }
     ? V
     : never;
-}[ActionVerb];
+}[ButtonVerb];
 
 const variants = {
   main: { plain: 'default', destructive: 'destructive' },
@@ -130,13 +149,13 @@ type ActionButtonProps = Omit<
   place: Exclude<ButtonPlace, 'footer'>;
 } & (
     | { verb: LabelledVerb; label?: string }
-    | { verb: Exclude<ActionVerb, LabelledVerb>; label: string }
+    | { verb: Exclude<ButtonVerb, LabelledVerb>; label: string }
   );
 
 /**
  * A labelled button for a verb in ACTIONS: the entry's look, tint and
  * glyph, sized by its place. A Main draws no glyph. For the icon-only form
- * use `IconButton icon={ACTIONS.verb.icon}`.
+ * use `IconButton icon={ACTIONS.verb.icon}`; an `iconOnly` verb has no other.
  */
 function ActionButton({
   verb,

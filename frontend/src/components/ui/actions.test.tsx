@@ -80,6 +80,15 @@ describe('the verb table', () => {
     );
   });
 
+  it("draws Download, Copy and the composer's Stop icon-only, as the role table says", () => {
+    const iconOnly = VERBS.filter((verb) => 'iconOnly' in ACTIONS[verb]);
+    expect(iconOnly.sort()).toEqual(['copy', 'download', 'stop']);
+    // Icon-only is Quiet; Stop is the one icon-only Main.
+    expect(ACTIONS.download.look).toBe('quiet');
+    expect(ACTIONS.copy.look).toBe('quiet');
+    expect(ACTIONS.stop.look).toBe('main');
+  });
+
   it.each(Object.entries(LOCALES))(
     'has every labelKey in %s',
     (_name, locale) => {
@@ -111,30 +120,36 @@ describe('actionVariant', () => {
   });
 });
 
+// Icon-only verbs are IconButtons, never ActionButtons.
+const BUTTON_VERBS = VERBS.filter((verb) => !('iconOnly' in ACTIONS[verb]));
+
 describe('ActionButton', () => {
-  it.each(VERBS)('draws %s with its variant, glyph and label', (verb) => {
-    const entry = ACTIONS[verb];
-    const html = renderToStaticMarkup(
-      // createElement: the label prop is required for some verbs, and the
-      // loop can't narrow the union.
-      createElement(ActionButton, {
-        verb,
-        place: 'row',
-        label: 'labelKey' in entry ? undefined : 'Label',
-      } as React.ComponentProps<typeof ActionButton>),
-    );
-    expect(html).toContain(`data-variant="${actionVariant(entry)}"`);
-    expect(html).toContain('data-place="row"');
-    expect(html).toContain('labelKey' in entry ? entry.labelKey : 'Label');
-    if (entry.look === 'main' || !('icon' in entry)) {
-      expect(html, verb).not.toContain('<svg');
-    } else {
-      const glyph = renderToStaticMarkup(
-        createElement(entry.icon, { 'aria-hidden': 'true' }),
+  it.each(BUTTON_VERBS)(
+    'draws %s with its variant, glyph and label',
+    (verb) => {
+      const entry = ACTIONS[verb];
+      const html = renderToStaticMarkup(
+        // createElement: the label prop is required for some verbs, and the
+        // loop can't narrow the union.
+        createElement(ActionButton, {
+          verb,
+          place: 'row',
+          label: 'labelKey' in entry ? undefined : 'Label',
+        } as React.ComponentProps<typeof ActionButton>),
       );
-      expect(html, verb).toContain(glyph);
-    }
-  });
+      expect(html).toContain(`data-variant="${actionVariant(entry)}"`);
+      expect(html).toContain('data-place="row"');
+      expect(html).toContain('labelKey' in entry ? entry.labelKey : 'Label');
+      if (entry.look === 'main' || !('icon' in entry)) {
+        expect(html, verb).not.toContain('<svg');
+      } else {
+        const glyph = renderToStaticMarkup(
+          createElement(entry.icon, { 'aria-hidden': 'true' }),
+        );
+        expect(html, verb).toContain(glyph);
+      }
+    },
+  );
 
   it('draws a destructive quiet verb red at rest, with its glyph', () => {
     const html = renderToStaticMarkup(
@@ -184,6 +199,8 @@ describe('ActionButton', () => {
     const unlabelled = <ActionButton verb="saveDraft" place="row" />;
     // @ts-expect-error footers go through ModalActions
     const footer = <ActionButton verb="retry" place="footer" />;
-    expect([unknown, unlabelled, footer]).toHaveLength(3);
+    // @ts-expect-error Download is icon-only: an IconButton
+    const download = <ActionButton verb="download" place="row" />;
+    expect([unknown, unlabelled, footer, download]).toHaveLength(4);
   });
 });

@@ -157,6 +157,10 @@ export default function OverlaySection() {
             [
               ['sm', 'sm, destructive, dialog on phones'],
               ['lg', 'lg, extra'],
+              ['link', 'md, extra link'],
+              ['note', 'md, extra note'],
+              ['reset', 'md, destructive extra'],
+              ['reason', 'md, disabled extra'],
               ['xl', 'xl, one button'],
               ['pending', 'md, pending'],
               ['sheet', 'Sheet on phones (default)'],
@@ -222,6 +226,90 @@ export default function OverlaySection() {
                 defaultValue="https://mcp.meridianfreight.example"
               />
             </div>
+          </Modal>
+          <Modal
+            open={modalDemo === 'link'}
+            onOpenChange={(open) => !open && setModalDemo(null)}
+            title="Install Carrier rates"
+            footer={
+              <ModalActions
+                extra={{ kind: 'link', label: 'Go to Tools', to: '/design' }}
+                cancelLabel="Cancel"
+                onCancel={() => setModalDemo(null)}
+                submitLabel="Install"
+                onSubmit={() => setModalDemo(null)}
+              />
+            }
+          >
+            <p className="text-muted-foreground text-sm">
+              A link extra goes to the next place, with its ArrowRight.
+            </p>
+          </Modal>
+          <Modal
+            open={modalDemo === 'note'}
+            onOpenChange={(open) => !open && setModalDemo(null)}
+            title="Sync Carrier contracts"
+            footer={
+              <ModalActions
+                extra={{ kind: 'note', text: 'Last synced 2 hours ago' }}
+                cancelLabel="Cancel"
+                onCancel={() => setModalDemo(null)}
+                submitLabel="Sync"
+                onSubmit={() => setModalDemo(null)}
+              />
+            }
+          >
+            <p className="text-muted-foreground text-sm">
+              A note extra is a status line, not a button.
+            </p>
+          </Modal>
+          <Modal
+            open={modalDemo === 'reset'}
+            onOpenChange={(open) => !open && setModalDemo(null)}
+            title="Edit system prompt"
+            footer={
+              <ModalActions
+                extra={{
+                  kind: 'action',
+                  label: 'Reset',
+                  icon: ACTIONS.reset.icon,
+                  destructive: true,
+                  onClick: () => undefined,
+                }}
+                cancelLabel="Cancel"
+                onCancel={() => setModalDemo(null)}
+                submitLabel="Save"
+                onSubmit={() => setModalDemo(null)}
+              />
+            }
+          >
+            <Input
+              label="Prompt name"
+              defaultValue="Customs paperwork review"
+            />
+          </Modal>
+          <Modal
+            open={modalDemo === 'reason'}
+            onOpenChange={(open) => !open && setModalDemo(null)}
+            title="Edit Carrier contracts"
+            footer={
+              <ModalActions
+                extra={{
+                  kind: 'action',
+                  label: 'Sync now',
+                  icon: ACTIONS.syncNow.icon,
+                  onClick: () => undefined,
+                  disabled: true,
+                  disabledReason: 'A sync is already running.',
+                }}
+                cancelLabel="Cancel"
+                onCancel={() => setModalDemo(null)}
+                submitLabel="Save"
+                onSubmit={() => setModalDemo(null)}
+              />
+            }
+          >
+            <Input label="Source name" defaultValue="Carrier contracts" />
           </Modal>
           <Modal
             size="xl"

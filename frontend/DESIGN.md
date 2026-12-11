@@ -477,7 +477,10 @@ override the word (required for a verb with no `labelKey`); it draws the
 look as `default`, `outline` or `ghost`, red as `destructive`,
 `destructive-outline` or `ghost-destructive`, with the glyph first, and a
 Main draws no glyph. Cancel and Done have none at all. An icon-only verb is
-Quiet: an `IconButton`, not an `ActionButton`. Answers, links and pickers
+Quiet: an `IconButton`, not an `ActionButton`. The entries marked
+`iconOnly` (Download and Copy, both `quiet`, and the composer's Stop, the
+one icon-only Main) have no labelled form, so `ActionButton` doesn't take
+them; see One look per role for Export and Copy link. Answers, links and pickers
 are not verbs; the drafter's Improve is `WandButton`. /design › Verbs draws
 the whole table.
 

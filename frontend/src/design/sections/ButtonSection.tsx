@@ -14,7 +14,6 @@ import {
   Pencil,
   Pin,
   RotateCcw,
-  Play,
   Plus,
   Settings,
   SquarePen,
@@ -253,6 +252,53 @@ function ActionBarDemo() {
   );
 }
 
+// A card's or panel header's bar: segmented views and no ⋯ of its own.
+function ActionBarRowDemo() {
+  const [view, setView] = useState('chunks');
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="bg-background w-full max-w-full min-w-72 resize-x overflow-hidden rounded-lg border px-4 py-3">
+        <ActionBar
+          place="row"
+          start={
+            <span className="flex min-w-0 text-sm font-medium">
+              <ActionBarTitle>Carrier contracts 2026</ActionBarTitle>
+            </span>
+          }
+          views={{
+            label: 'Source view',
+            value: view,
+            options: [
+              { value: 'chunks', label: 'Chunks' },
+              { value: 'files', label: 'Files' },
+            ],
+            onValueChange: setView,
+          }}
+          items={[
+            {
+              look: 'secondary',
+              label: 'Test retrieval',
+              icon: ACTIONS.testRetrieval.icon,
+              priority: 1,
+            },
+            {
+              look: 'secondary',
+              label: 'Reconnect',
+              icon: ACTIONS.reconnect.icon,
+            },
+            { look: 'main', label: 'Sync now' },
+          ]}
+          menuLabel="More actions"
+        />
+      </div>
+      <span className="text-muted-foreground text-xs">
+        Drag the bottom-right corner: the views become a picker, the labels go,
+        then the items move into a », since this row has no ⋯ of its own.
+      </span>
+    </div>
+  );
+}
+
 export default function ButtonSection() {
   const [sectionOpen, setSectionOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -484,7 +530,7 @@ export default function ButtonSection() {
       </Example>
       <Example
         title="Links: in running text, standalone, with an icon, in a status Alert"
-        code='size="text" (inherits size, weight, line-height; keeps the link colour) · size="inline" (14px medium) · a trailing ArrowRight / ExternalLink is 12px, set by the size (no size-3) · a leading icon sets size-4 · tone="current" (context colour)'
+        code='size="text" (inherits size, weight, line-height; keeps the link colour) · size="inline" (14px medium) · a trailing ArrowRight / ExternalLink is 12px, set by the size (no size-3), never a leading icon · tone="current" (context colour)'
       >
         <div className="flex max-w-md flex-col gap-4">
           <p className="text-foreground text-base">
@@ -506,14 +552,11 @@ export default function ButtonSection() {
           <div className="flex flex-wrap items-center gap-6">
             <Button variant="link" size="inline">
               Browse all connectors
+              <ArrowRight />
             </Button>
             <Button variant="link" size="inline">
               View all runs
               <ArrowRight />
-            </Button>
-            <Button variant="link" size="inline">
-              <Plus className="size-4" />
-              Add a carrier
             </Button>
           </div>
           <Alert variant="warning">
@@ -620,10 +663,7 @@ export default function ButtonSection() {
                 icon={CodeXml}
               />
               <IconButton place="row" pressed label="Code" icon={CodeXml} />
-              <Button variant="secondary" size="xs" shape="pill">
-                <Check />
-                Copied
-              </Button>
+              <ToggleChip pressed>Code</ToggleChip>
               <span className="text-muted-foreground text-xs">
                 on {surface}
               </span>
@@ -833,7 +873,7 @@ export default function ButtonSection() {
       </Example>
       <Example
         title="Verbs"
-        code='<ActionButton verb="retry" place="row" /> · <IconButton icon={ACTIONS.retry.icon} /> · a Main draws no glyph'
+        code='<ActionButton verb="retry" place="row" /> · <IconButton icon={ACTIONS.retry.icon} /> · a Main draws no glyph · iconOnly (Download, Copy, the composer&#x2019;s Stop): an IconButton only'
       >
         <div
           data-testid="action-verbs"
@@ -846,7 +886,14 @@ export default function ButtonSection() {
               </span>
               <div>
                 {/* The casts pick a side of ActionButton's label union. */}
-                {entry.labelKey ? (
+                {entry.iconOnly && entry.icon ? (
+                  <IconButton
+                    place="row"
+                    variant={entry.look === 'main' ? 'default' : 'ghost-muted'}
+                    label={verbWords(verb)}
+                    icon={entry.icon}
+                  />
+                ) : entry.labelKey ? (
                   <ActionButton verb={verb as 'retry'} place="row" />
                 ) : (
                   <ActionButton
@@ -858,7 +905,12 @@ export default function ButtonSection() {
               </div>
               <span className="text-muted-foreground flex items-center gap-2 font-mono text-xs">
                 {entry.icon ? <entry.icon className="size-4" /> : null}
-                {[entry.look, entry.tint, entry.labelKey]
+                {[
+                  entry.look,
+                  entry.tint,
+                  entry.labelKey,
+                  entry.iconOnly && 'iconOnly',
+                ]
                   .filter(Boolean)
                   .join(' · ')}
               </span>
@@ -971,13 +1023,11 @@ export default function ButtonSection() {
             />
           </div>
           <div className="flex items-center gap-2">
-            <Button variant="outline" size="field" shape="pill">
-              <Play />
+            <Button variant="outline" place="chrome">
+              <ACTIONS.preview.icon />
               Preview
             </Button>
-            <Button size="field" shape="pill">
-              Save
-            </Button>
+            <Button place="chrome">Save</Button>
             <ActionMenu
               size="toolbar"
               triggerLabel="More actions"
@@ -1019,7 +1069,7 @@ export default function ButtonSection() {
           {/* A labelled trigger instead of the three dots (a dialog footer). */}
           <ActionMenu
             trigger={
-              <Button type="button" variant="outline" size="lg" shape="pill">
+              <Button type="button" variant="outline" place="footer">
                 Actions
                 <ChevronDown />
               </Button>
@@ -1043,6 +1093,12 @@ export default function ButtonSection() {
         code='<ActionBar place="chrome" crumbs start={…<ActionBarTitle>} views status items menu menuLabel />: status → dot, views → picker, labels → tooltips, items → ⋯, the title, then the actions under the lead; never a third row: crumbs → ‹, picker → its icon'
       >
         <ActionBarDemo />
+      </Example>
+      <Example
+        title="Action bar in a row"
+        code='<ActionBar place="row" start views={{ label, value, options, onValueChange }} items menuLabel /> · options without to are a segmented group · no menu: items that don&#x2019;t fit go into a » (ChevronsRight) named menuLabel'
+      >
+        <ActionBarRowDemo />
       </Example>
       <Example
         title="Split button"

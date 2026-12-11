@@ -100,7 +100,18 @@ describe('gallery matrices follow the cva config', () => {
       const entry =
         ACTIONS[row.firstElementChild!.textContent as keyof typeof ACTIONS];
       const labelled = row.querySelector('button:not([aria-label])');
-      expect(labelled?.getAttribute('data-variant')).toBe(actionVariant(entry));
+      if ('iconOnly' in entry) {
+        // Download, Copy and Stop: the IconButton the app draws, no label.
+        expect(labelled).toBeNull();
+        const icon = row.querySelector('button[aria-label]');
+        expect(icon?.getAttribute('data-variant')).toBe(
+          entry.look === 'main' ? 'default' : 'ghost-muted',
+        );
+      } else {
+        expect(labelled?.getAttribute('data-variant')).toBe(
+          actionVariant(entry),
+        );
+      }
     });
   });
 
