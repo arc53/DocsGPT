@@ -100,7 +100,7 @@ describe('TraceWaterfall row shape', () => {
     expect(row.className).not.toContain('rounded-md');
     // Still a tree: the child sits one indent step in.
     expect(child.getAttribute('aria-level')).toBe('2');
-    expect(child.style.getPropertyValue('--trace-indent')).not.toBe('0rem');
+    expect(child.style.getPropertyValue('--trace-indent')).toBe('0.875rem');
     expect(child.querySelector('.pl-\\(--trace-indent\\)')).not.toBeNull();
   });
 });
