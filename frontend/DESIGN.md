@@ -2107,8 +2107,10 @@ disabled destructive />}`: a ghost Cancel and a primary (or `destructive`)
 submit, both `place="footer"` (`lg` pills); `pending` shows the submit's
 `loading` spinner. `submitProps` / `cancelProps` carry `type="submit"`,
 `form` or a test id. Without `submitLabel` the one button left (`cancelLabel`:
-Close, Done) is the Main. Which look each footer button takes is Button ›
-Which look and Which place.
+Close, Done) is the Main. A picker whose tiles do the work (Add a tool, a
+team's service tool, Pair device while it waits) has no footer: the X (or
+Esc) closes it, never a lone Cancel. Which look each footer button takes is
+Button › Which look and Which place.
 
 A footer's third choice is `extra`, drawn at the footer's start from `sm`
 up; a call site names its kind and never draws the button:

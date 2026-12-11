@@ -8,7 +8,7 @@ import userService from '../api/services/userService';
 import SkeletonLoader from '../components/SkeletonLoader';
 import ToolIcon from '../components/ToolIcon';
 import { Button } from '../components/ui/button';
-import { Modal, ModalActions } from '../components/ui/modal';
+import { Modal } from '../components/ui/modal';
 import { SectionHeader } from '../components/ui/section-header';
 import { useLoaderState } from '../hooks';
 import type { LeaveTo } from '../hooks/useLeaveGuard';
@@ -274,7 +274,7 @@ export default function AddToolModal({
         onOpenChange={(o) => !o && close()}
         title={t('settings.tools.selectToolSetup')}
         size="xl"
-        footer={<ModalActions cancelLabel={t('cancel')} onCancel={close} />}
+        // A picker: its tiles do the work, so no footer; the X closes it.
       >
         <div className="flex flex-col gap-6">
           {loading ? (
