@@ -381,8 +381,9 @@ def _screening_doc(result: Dict[str, Any], source_id: str) -> Dict[str, Any]:
     """A search hit as the retrieval guardrails read a retrieved document.
 
     Its ``url`` is the hit's link (:func:`_apply_links`), else its
-    ``source`` when that is an address; any other ``source`` is the
-    document's path. A control reads them as the caller does.
+    ``source`` when that is an address. Any other ``source``, a path or an
+    address that differs from the ``url``, goes in ``path``, so a control
+    reads every address the caller gets.
 
     Args:
         result: The hit (``text``, ``title``, ``source``, and ``url`` when it has one).
@@ -404,10 +405,11 @@ def _screening_doc(result: Dict[str, Any], source_id: str) -> Dict[str, Any]:
         doc["url"] = url
     source = result.get("source")
     if isinstance(source, str) and source:
-        if "://" not in source:
-            doc["path"] = source
-        elif "url" not in doc:
+        if "://" in source and doc.get("url", source) == source:
             doc["url"] = source
+        else:
+            # A path, or an address beside a different ``url``: both are read.
+            doc["path"] = source
     return doc
 
 
