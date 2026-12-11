@@ -32,6 +32,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '../components/ui/select';
+import { useLeaveGuard } from '../hooks/useLeaveGuard';
 import ConfirmationModal from '../modals/ConfirmationModal';
 import { ActiveState } from '../models/misc';
 import { selectToken } from '../preferences/preferenceSlice';
@@ -67,6 +68,7 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
   const loadRequestId = React.useRef(0);
 
   const [revokeState, setRevokeState] = React.useState<ActiveState>('INACTIVE');
+  const [showLeaveModal, setShowLeaveModal] = React.useState(false);
   const [auditOpen, setAuditOpen] = React.useState(false);
   const [auditLoaded, setAuditLoaded] = React.useState(false);
   const auditId = React.useId();
@@ -112,6 +114,17 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
     ((device.name || '') !== name ||
       (device.description || '') !== description ||
       device.approval_mode !== approvalMode);
+
+  // The crumb goes back through a callback, not a route, so it asks here;
+  // the guard covers a reload or a closed tab.
+  useLeaveGuard(hasUnsavedChanges);
+  const handleBackClick = () => {
+    if (hasUnsavedChanges) {
+      setShowLeaveModal(true);
+    } else {
+      handleGoBack();
+    }
+  };
 
   const handleSaveChanges = async () => {
     if (!deviceId || !device || !hasUnsavedChanges) return;
@@ -163,7 +176,7 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
           <DetailBreadcrumb
             parentLabel={t('settings.tools.label')}
             currentLabel={tool.customName || tool.displayName || tool.name}
-            onParentClick={handleGoBack}
+            onParentClick={handleBackClick}
           />
         </div>
         <EmptyState
@@ -184,7 +197,7 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
           currentLabel={
             device?.name || tool.customName || tool.displayName || tool.name
           }
-          onParentClick={handleGoBack}
+          onParentClick={handleBackClick}
         />
         <div className="flex shrink-0 items-center gap-2">
           <Button
@@ -393,6 +406,20 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
         submitLabel={t('settings.devices.revoke')}
         variant="destructive"
       />
+      {showLeaveModal && (
+        <ConfirmationModal
+          message={t('agents.form.leave.title')}
+          description={t('agents.form.leave.description')}
+          modalState="ACTIVE"
+          setModalState={(state) => setShowLeaveModal(state === 'ACTIVE')}
+          submitLabel={t('agents.form.leave.submit')}
+          variant="destructive"
+          handleSubmit={() => {
+            setShowLeaveModal(false);
+            handleGoBack();
+          }}
+        />
+      )}
     </div>
   );
 }

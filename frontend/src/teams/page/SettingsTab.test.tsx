@@ -387,6 +387,64 @@ describe('SettingsTab', () => {
     );
   });
 
+  it('tells the page when the form has unsaved changes', async () => {
+    const onDirtyChange = vi.fn();
+    const page = (team: Team) => (
+      <MemoryRouter initialEntries={['/teams/t1/settings']}>
+        <SettingsTab team={team} role="owner" onDirtyChange={onDirtyChange} />
+      </MemoryRouter>
+    );
+    act(() => root.render(page(TEAM)));
+    await flush();
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+
+    const name = body().querySelector<HTMLInputElement>(
+      'input[name="team-name"]',
+    )!;
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!;
+    act(() => {
+      setter.call(name, 'Ops desk');
+      name.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+
+    act(() => button('settings.teams.save')!.click());
+    await flush();
+    // The save reloads the teams list; the team comes back renamed.
+    act(() => root.render(page({ ...TEAM, name: 'Ops desk' })));
+    await flush();
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it('reports nothing unsaved once it closes', async () => {
+    const onDirtyChange = vi.fn();
+    act(() =>
+      root.render(
+        <MemoryRouter initialEntries={['/teams/t1/settings']}>
+          <SettingsTab team={TEAM} role="owner" onDirtyChange={onDirtyChange} />
+        </MemoryRouter>,
+      ),
+    );
+    await flush();
+    const name = body().querySelector<HTMLInputElement>(
+      'input[name="team-name"]',
+    )!;
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!;
+    act(() => {
+      setter.call(name, 'Ops desk');
+      name.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+    act(() => root.render(<MemoryRouter />));
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+  });
+
   const openPicker = async () => {
     const trigger = body().querySelector<HTMLElement>(
       '[role="combobox"][aria-label="settings.teams.transfer.memberLabel"]',

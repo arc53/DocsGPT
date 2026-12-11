@@ -1,5 +1,6 @@
 import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { MemoryRouter } from 'react-router-dom';
 
 vi.mock('react-redux', () => ({
   useSelector: () => 'token',
@@ -18,7 +19,19 @@ vi.mock('../hooks', () => ({
 
 vi.mock('../components/ToolIcon', () => ({ default: () => null }));
 vi.mock('../components/CopyButton', () => ({ default: () => null }));
-vi.mock('../navigation/DetailBreadcrumb', () => ({ default: () => null }));
+vi.mock('../navigation/DetailBreadcrumb', () => ({
+  default: ({
+    parentLabel,
+    onParentClick,
+  }: {
+    parentLabel: string;
+    onParentClick: () => void;
+  }) => (
+    <button type="button" data-testid="crumb" onClick={onParentClick}>
+      {parentLabel}
+    </button>
+  ),
+}));
 // Keep the real modal while capturing its props for direct handler checks.
 const confirmProps: { current: Record<string, unknown> | null } = {
   current: null,
@@ -53,6 +66,13 @@ import RemoteDeviceConfig from './RemoteDeviceConfig';
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const goBack = vi.fn();
+
+// The leave guard's beforeunload hook reads the router.
+const page = (selectedTool: UserToolType) => (
+  <MemoryRouter>
+    <RemoteDeviceConfig tool={selectedTool} handleGoBack={goBack} />
+  </MemoryRouter>
+);
 
 const tool = {
   id: 'tool-1',
@@ -108,9 +128,7 @@ describe('RemoteDeviceConfig', () => {
 
   const renderTool = async (selectedTool: UserToolType = tool) => {
     await act(async () => {
-      root.render(
-        <RemoteDeviceConfig tool={selectedTool} handleGoBack={goBack} />,
-      );
+      root.render(page(selectedTool));
     });
   };
 
@@ -301,6 +319,64 @@ describe('RemoteDeviceConfig', () => {
 
   const title = () => container.querySelector('h2, h1')?.textContent;
 
+  const clickCrumb = async () => {
+    const crumb = container.querySelector<HTMLButtonElement>(
+      '[data-testid="crumb"]',
+    )!;
+    await act(async () => crumb.click());
+  };
+
+  const leaveDialog = () =>
+    Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]')).find(
+      (el) => el.textContent?.includes('agents.form.leave.title'),
+    );
+
+  it('the crumb goes back at once with nothing unsaved', async () => {
+    await render(device({}));
+    await clickCrumb();
+    expect(goBack).toHaveBeenCalledTimes(1);
+    expect(leaveDialog()).toBeUndefined();
+  });
+
+  it('the crumb asks before leaving an unsaved edit, and Leave goes back', async () => {
+    await render(device({}));
+    await rename('Renamed');
+    await clickCrumb();
+    expect(goBack).not.toHaveBeenCalled();
+    const dialog = leaveDialog()!;
+    expect(dialog).toBeDefined();
+    expect(dialog.textContent).toContain('agents.form.leave.description');
+    const leave = Array.from(dialog.querySelectorAll('button')).find(
+      (el) => el.textContent === 'agents.form.leave.submit',
+    )!;
+    await act(async () => leave.click());
+    expect(goBack).toHaveBeenCalledTimes(1);
+  });
+
+  it('Cancel on the leave prompt stays on the device with the edit', async () => {
+    await render(device({}));
+    const input = await rename('Renamed');
+    await clickCrumb();
+    const cancel = Array.from(leaveDialog()!.querySelectorAll('button')).find(
+      (el) => el.textContent === 'cancel',
+    )!;
+    await act(async () => cancel.click());
+    expect(goBack).not.toHaveBeenCalled();
+    expect(leaveDialog()).toBeUndefined();
+    expect(input.value).toBe('Renamed');
+  });
+
+  it('asks the browser before a reload drops an unsaved edit', async () => {
+    await render(device({}));
+    const before = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(before);
+    expect(before.defaultPrevented).toBe(false);
+    await rename('Renamed');
+    const after = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(after);
+    expect(after.defaultPrevented).toBe(true);
+  });
+
   it('a failed save keeps the device and the edit, and shows an error', async () => {
     updateDevice.mockRejectedValue(new Error('auth'));
     await render(device({}));
@@ -420,7 +496,7 @@ describe('RemoteDeviceConfig', () => {
       .mockRejectedValueOnce(new Error('Request failed (503)'))
       .mockResolvedValueOnce(device({}));
     await act(async () => {
-      root.render(<RemoteDeviceConfig tool={tool} handleGoBack={goBack} />);
+      root.render(page(tool));
     });
 
     const loadError = () =>
@@ -454,7 +530,7 @@ describe('RemoteDeviceConfig', () => {
       .mockRejectedValueOnce(new Error('Request failed (503)'))
       .mockReturnValueOnce(retryRequest.promise);
     await act(async () => {
-      root.render(<RemoteDeviceConfig tool={nextTool} handleGoBack={goBack} />);
+      root.render(page(nextTool));
     });
 
     const loadError = container.querySelector<HTMLElement>(
