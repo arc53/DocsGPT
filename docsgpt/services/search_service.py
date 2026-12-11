@@ -13,7 +13,7 @@ from typing import Any, ContextManager, Dict, List, Optional, Tuple
 
 from docsgpt import tracing
 from docsgpt.api.owner_pause import AgentPausedError, refuse_if_owner_deactivated
-from docsgpt.connectors.attribution import ConnectorLabelCache, linkless_source
+from docsgpt.connectors.attribution import ConnectorLabelCache, chunk_link
 from docsgpt.core.settings import settings
 from docsgpt.retriever.fanout import fetch_per_source
 from docsgpt.retriever.filters import FILTERED_SEARCH, store_capabilities
@@ -170,8 +170,8 @@ def _search_sources(
 
     Per-source errors are logged and skipped so one broken index doesn't
     take down the whole search. Results are de-duplicated by content hash.
-    A hit's ``source`` follows its source's "Link to the original files" as
-    a chat citation does (:func:`_hide_links`).
+    A hit's link follows its source's "Link to the original files" as a
+    chat citation's does (:func:`_apply_links`).
 
     Args:
         query: The query.
@@ -183,8 +183,8 @@ def _search_sources(
         return []
 
     results: List[Dict[str, Any]] = []
-    # ``(result, source_id, metadata)`` of each hit whose ``source`` is its address.
-    addressed: List[Tuple[Dict[str, Any], str, Dict[str, Any]]] = []
+    # ``(result, source_id, metadata)`` of each hit whose chunk has a link.
+    linked: List[Tuple[Dict[str, Any], str, Dict[str, Any]]] = []
     # Blank ids build no store but still count here, so the per-source budget
     # matches what the serial implementation handed each real source.
     chunks_per_source = max(1, chunks // len(source_ids))
@@ -231,8 +231,8 @@ def _search_sources(
                 results.append(result)
                 if origins is not None:
                     origins.append(source_id)
-                if linkless_source(metadata) is not None:
-                    addressed.append((result, source_id, metadata))
+                if chunk_link(metadata) is not None:
+                    linked.append((result, source_id, metadata))
 
             if len(results) >= chunks:
                 break
@@ -244,7 +244,7 @@ def _search_sources(
             )
             continue
 
-    _hide_links(addressed)
+    _apply_links(linked)
     return results[:chunks]
 
 
@@ -380,12 +380,13 @@ def _judge_run(agent: Dict[str, Any], config: Any) -> ContextManager[Any]:
 def _screening_doc(result: Dict[str, Any], source_id: str) -> Dict[str, Any]:
     """A search hit as the retrieval guardrails read a retrieved document.
 
-    Its ``source`` is the address a chat shows as ``url`` while the source
-    shows links, else the document's path, so a control reads it as the
-    caller does.
+    Its ``url`` is the hit's link (:func:`_apply_links`), else its
+    ``source`` when that is an address. Any other ``source``, a path or an
+    address that differs from the ``url``, goes in ``path``, so a control
+    reads every address the caller gets.
 
     Args:
-        result: The hit (``text``, ``title``, ``source``).
+        result: The hit (``text``, ``title``, ``source``, and ``url`` when it has one).
         source_id: The source it came from, or ``""`` when not known.
 
     Returns:
@@ -399,31 +400,42 @@ def _screening_doc(result: Dict[str, Any], source_id: str) -> Dict[str, Any]:
         "source_id": source_id,
         "chunk_key": chunk_key(result.get("text")),
     }
+    url = result.get("url")
+    if isinstance(url, str) and url:
+        doc["url"] = url
     source = result.get("source")
     if isinstance(source, str) and source:
-        doc["url" if "://" in source else "path"] = source
+        if "://" in source and doc.get("url", source) == source:
+            doc["url"] = source
+        else:
+            # A path, or an address beside a different ``url``: both are read.
+            doc["path"] = source
     return doc
 
 
-def _hide_links(addressed: List[Tuple[Dict[str, Any], str, Dict[str, Any]]]) -> None:
-    """Replace the address in each hit's ``source`` by its path while its source hides links, in place.
+def _apply_links(linked: List[Tuple[Dict[str, Any], str, Dict[str, Any]]]) -> None:
+    """Give each hit its link, or take its address away, as its source's "Link to the original files" says, in place.
 
     The same rule as a chat citation's (``ConnectorLabelCache.for_source``):
-    with "Link to the original files" off, or a source that could not be
-    looked up, the hit carries its document's path, else its title. One
-    lookup covers every source with such a hit; none is made without one.
+    while the switch is on, a hit carries its document's link in ``url`` (a
+    synced file's in its service, a web page's address); while it is off, or
+    for a source that could not be looked up, it carries none, and a
+    ``source`` that is the document's address becomes its path, else its
+    title. One lookup covers every source with such a hit; none is made
+    without one.
 
     Args:
-        addressed: ``(hit, source_id, chunk metadata)`` of the hits whose ``source`` is an address.
+        linked: ``(hit, source_id, chunk metadata)`` of the hits whose chunk has a link (``chunk_link``).
     """
-    if not addressed:
+    if not linked:
         return
     links = ConnectorLabelCache()
-    links.prefetch([source_id for _, source_id, _ in addressed])
-    for result, source_id, metadata in addressed:
-        hidden = links.hidden_link_source(source_id, metadata)
-        if hidden:
-            result["source"] = hidden
+    links.prefetch([source_id for _, source_id, _ in linked])
+    for result, source_id, metadata in linked:
+        labels = links.for_source(source_id, metadata)
+        for key in ("url", "source"):
+            if labels.get(key):
+                result[key] = labels[key]
 
 
 def search(
@@ -443,7 +455,8 @@ def search(
             for the MCP ``search_docs`` tool.
 
     Returns:
-        List of hit dicts with ``text``, ``title``, ``source`` keys.
+        List of hit dicts with ``text``, ``title``, ``source`` keys, and
+        ``url`` (the document's link) while its source shows links.
         Empty list if the agent has no sources configured.
 
     Raises:

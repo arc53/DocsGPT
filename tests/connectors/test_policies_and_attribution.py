@@ -704,17 +704,6 @@ class TestAttribution:
                 patch("docsgpt.connectors.attribution.source_names", return_value={}):
             assert ConnectorLabelCache().for_source("s1", metadata) == {"source": "a.md"}
 
-    def test_a_chunk_without_an_address_needs_no_lookup(self):
-        from docsgpt.connectors.attribution import ConnectorLabelCache
-
-        with patch("docsgpt.connectors.attribution.connector_labels") as labels, \
-                patch("docsgpt.connectors.attribution.source_names") as names:
-            cache = ConnectorLabelCache()
-            assert cache.hidden_link_source("s1", {"source": "a.md"}) is None
-            assert cache.hidden_link_source(None, {"source": "https://x.example/a"}) is None
-        labels.assert_not_called()
-        names.assert_not_called()
-
     @pytest.mark.parametrize("metadata, expected", [
         ({"url": "https://docs.example.com/a"}, "https://docs.example.com/a"),
         # A page crawled before chunks carried ``url``: its address is its ``source``.

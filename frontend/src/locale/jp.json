@@ -3735,6 +3735,7 @@
         "mcp_clickup": "ClickUp のタスク、ドキュメント、リストを検索、閲覧、更新し、コメントを追加します。",
         "mcp_cloudflare": "Cloudflare API を通じて Workers、DNS、R2 などを管理します。",
         "mcp_coingecko": "暗号資産のリアルタイム価格、時価総額、取引量、トレンドのコイン、価格履歴を調べます。",
+        "mcp_composio": "1つの接続で複数のアプリのツールにアクセスできます。",
         "mcp_context7": "ライブラリの最新ドキュメントとコード例を参照します。",
         "mcp_drawio": "draw.io で編集可能なフローチャートやその他の図を作成します。",
         "mcp_excalidraw": "図を描き、Excalidraw で編集できるリンクを取得します。",

@@ -915,7 +915,6 @@ class BaseAnswerResource:
         conversation_id: Optional[str],
         user_api_key: Optional[str],
         decoded_token: Dict[str, Any],
-        isNoneDoc: bool = False,
         index: Optional[int] = None,
         should_persist: bool = True,
         visibility: str = "hidden",
@@ -942,7 +941,6 @@ class BaseAnswerResource:
             conversation_id: Existing conversation ID
             user_api_key: User's API key if any
             decoded_token: Decoded JWT token
-            isNoneDoc: Flag for document-less responses
             index: Index of message to update
             should_persist: Whether to persist the conversation
             visibility: ``listed`` (sidebar) or ``hidden`` for a new
@@ -1878,9 +1876,6 @@ class BaseAnswerResource:
                     journal_writer.close()
                 return
 
-            if isNoneDoc:
-                for doc in source_log_docs:
-                    doc["source"] = "None"
             # Hidden API conversations keep the deterministic fallback title.
             # Do not put an extra (potentially high-reasoning) LLM request on
             # their response critical path.
@@ -2143,9 +2138,6 @@ class BaseAnswerResource:
             finalized_complete = False
             if should_persist and response_full:
                 try:
-                    if isNoneDoc:
-                        for doc in source_log_docs:
-                            doc["source"] = "None"
                     llm = None
                     if visibility == "listed":
                         title_model_id = settings.TITLE_MODEL_ID or model_id

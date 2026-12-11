@@ -3792,6 +3792,7 @@
         "mcp_clickup": "Search, read and update ClickUp tasks, docs and lists, and add comments.",
         "mcp_cloudflare": "Manage Workers, DNS, R2 and more through the Cloudflare API.",
         "mcp_coingecko": "Look up live crypto prices, market caps, volumes, trending coins and price history.",
+        "mcp_composio": "Access tools from multiple apps through a single connection.",
         "mcp_context7": "Look up up-to-date documentation and code examples for libraries.",
         "mcp_drawio": "Create editable flowcharts and other diagrams with draw.io.",
         "mcp_excalidraw": "Draw diagrams and get an editable Excalidraw link.",
