@@ -5,6 +5,9 @@ This module provides minimal abstract base classes that define the essential
 interface for external knowledge base connectors.
 """
 
+import hashlib
+import json
+import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Literal, Optional, Tuple
@@ -29,12 +32,42 @@ class FileEntry:
             SharePoint ``cTag``/``eTag``...); changes when the content does.
             ``None`` when the provider gave none, which counts as changed on every sync.
         url: The file's link in the provider, or ``None``.
+        size: The bytes a download of the file fetches, as the provider lists
+            them, or ``None`` when the listing does not say: a Confluence
+            page, or a native Google Doc, Sheet or Slides file (Drive lists
+            its storage size, not the size of the export that is downloaded).
+        mime_type: The MIME type the provider lists, or ``None``.
+        key: The file's document key (D11, ``docsgpt.storage.db.document_identity``)
+            when it is not the provider id itself: a Confluence page's
+            ``cloud:space:page``. ``None`` keys the file by ``id``
+            (``docsgpt.parser.connector_documents.connector_key``).
+        title: The file's title as the provider shows it, when that is not its
+            file name: a Confluence page's title, a native Google Doc's name.
+            ``None`` titles it by the parser's title, else its file name.
+        created_at: When the provider says the file was created, as it spells it (D17).
+        modified_at: When the provider says it last changed.
+        author: Its owner's or creator's name, as the listing gives it.
+        origin: Provider-specific facts the listing gives (parents, drive,
+            item, page and space ids, cTag/eTag, version number), for the
+            document's ``origin`` (``connector_documents.connector_facts``).
+            Every one of these comes from the listing a sync already makes,
+            never from a request of its own. ``size`` and ``mime_type`` above
+            describe the original as the provider stores it; the downloaded
+            copy (an exported Google Doc) is described by the local tree.
     """
 
     id: str
     path: str
     version: Optional[str] = None
     url: Optional[str] = None
+    size: Optional[int] = None
+    mime_type: Optional[str] = None
+    key: Optional[str] = None
+    title: Optional[str] = None
+    created_at: Optional[str] = None
+    modified_at: Optional[str] = None
+    author: Optional[str] = None
+    origin: Optional[Dict[str, Any]] = field(default=None, hash=False)
 
 
 @dataclass
@@ -46,12 +79,18 @@ class SelectionListing:
         complete: Whether every folder and item could be read. An incomplete
             listing may leave out files that still exist, so a sync must not
             treat a missing file as removed.
+        skipped: ``{reason: count}`` for what the listing filter left out on
+            purpose (``docsgpt.parser.connectors.listing_filter``): pruned
+            folders, excluded types and oversized files. They are not entries,
+            so a sync neither downloads nor retries them, and they do not make
+            the listing incomplete.
     """
 
     entries: List[FileEntry] = field(default_factory=list)
     complete: bool = True
     #: Items or folders that could not be read (what ``complete`` is False for).
     unread: int = 0
+    skipped: Dict[str, int] = field(default_factory=dict)
 
     def deduplicated(self) -> "SelectionListing":
         """One entry per path and per id, as a download leaves the files.
@@ -69,7 +108,9 @@ class SelectionListing:
         for entry in by_path.values():
             by_id.pop(entry.id, None)
             by_id[entry.id] = entry
-        return SelectionListing(entries=list(by_id.values()), complete=self.complete, unread=self.unread)
+        return SelectionListing(
+            entries=list(by_id.values()), complete=self.complete, unread=self.unread, skipped=dict(self.skipped),
+        )
 
     def by_id(self) -> Dict[str, FileEntry]:
         """The entries keyed by file id."""
@@ -85,6 +126,14 @@ class ConnectorAuthError(ValueError):
 
     A download raises it instead of skipping the item, since every request after it would fail
     the same way. A refresh failure is chained as ``__cause__``.
+    """
+
+
+class ListingDeadlineExceeded(Exception):
+    """A listing ran past the deadline its caller gave it (``BaseConnectorLoader.listing_deadline``).
+
+    It is neither a failure of the selection nor an incomplete listing: the
+    caller asked for an answer within a time, and there is none.
     """
 
 
@@ -180,6 +229,44 @@ class BaseConnectorLoader(ABC):
     """
 
     connection_id: Optional[str] = None
+    #: ``time.monotonic()`` after which :meth:`list_selection` gives up with
+    #: :class:`ListingDeadlineExceeded`; ``None`` (the default) lists to the end.
+    #: Set through :meth:`set_listing_deadline`.
+    listing_deadline: Optional[float] = None
+
+    def set_listing_deadline(self, deadline: Optional[float]) -> None:
+        """Give this loader's listings a deadline, for a caller that needs one within a time (a request).
+
+        The deadline is checked between a listing's requests. A loader whose
+        client would wait longer on one request than the time allowed
+        overrides this to bound its requests as well.
+
+        Args:
+            deadline: A ``time.monotonic()`` value, or ``None`` for no deadline.
+        """
+        self.listing_deadline = deadline
+
+    def _check_listing_deadline(self) -> None:
+        """Stop a listing whose deadline has passed; called between a listing's requests.
+
+        Raises:
+            ListingDeadlineExceeded: ``listing_deadline`` is set and has passed.
+        """
+        if self.listing_deadline is not None and time.monotonic() > self.listing_deadline:
+            raise ListingDeadlineExceeded("The listing took longer than its caller allowed")
+
+    def _listing_timeout(self, default: float) -> float:
+        """Seconds one request of a listing may take.
+
+        Args:
+            default: The request's usual timeout.
+
+        Returns:
+            ``default``, cut to what is left of ``listing_deadline`` (never under one second).
+        """
+        if self.listing_deadline is None:
+            return default
+        return max(1.0, min(float(default), self.listing_deadline - time.monotonic()))
 
     @abstractmethod
     def __init__(self, session_token: Optional[str] = None, *, connection_id: Optional[str] = None):
@@ -252,6 +339,9 @@ class BaseConnectorLoader(ABC):
                   finishes as partial when this or folders_failed is set)
                 - folders_failed: Folders that could not be listed, so their files are missing (optional)
                 - files_skipped: Files left out on purpose, such as unsupported types (optional)
+                - skipped: ``{reason: count}`` for what the listing filter left out
+                  (``excluded_dir``, ``excluded_type``, ``file_too_big``); these are
+                  counted in files_skipped too (optional)
                 - directory_path: Path where files were downloaded
                 - empty_result: Whether no files were downloaded
                 - source_type: Type of connector
@@ -275,6 +365,20 @@ class BaseConnectorLoader(ABC):
         """
         return None
 
+    @staticmethod
+    def listing_fingerprint(listing: Optional[SelectionListing]) -> Optional[str]:
+        """A stable hash of every listed file's path, id, version and link (M06b), or ``None``.
+
+        ``None`` when the listing is missing or incomplete: it would not
+        describe the whole selection. For a loader whose :meth:`sync_fingerprint`
+        is its listing (SharePoint, Confluence: neither offers a change token
+        a selection of files and folders can use without broader access).
+        """
+        if listing is None or not listing.complete:
+            return None
+        rows = sorted([entry.path, entry.id, entry.version, entry.url] for entry in listing.entries)
+        return hashlib.sha256(json.dumps(rows, default=str).encode("utf-8")).hexdigest()
+
     def list_selection(self, source_config: Dict[str, Any]) -> Optional[SelectionListing]:
         """List the selected files from metadata alone, without downloading them.
 
@@ -291,6 +395,7 @@ class BaseConnectorLoader(ABC):
 
         Raises:
             ConnectorAuthError: The provider rejected the connection's sign-in.
+            ListingDeadlineExceeded: ``listing_deadline`` passed before the listing ended.
         """
         return None
 

@@ -413,7 +413,7 @@ class TestWorkflowNodes:
 class TestUsage:
     def test_agents_and_workflow_nodes_use_a_folder(self, app, pg_conn):
         from docsgpt.api.user.folders.routes import Folders
-        from docsgpt.api.user.resource_usage import used_by_many
+        from docsgpt.api.user.resource_usage import EMPTY_USAGE, used_by_many
 
         folder = _folder(pg_conn)
         other = _folder(pg_conn, name="Unused")
@@ -424,7 +424,7 @@ class TestUsage:
         assert _status(put) == 200, put.get_json()
         usage = used_by_many(pg_conn, OWNER, "folder", [folder, other], deletable_ids=[folder, other])
         assert {a["id"] for a in usage[folder]["agents"]} == {classic, workflow_agent}
-        assert usage[other] == {"agents": [], "others": 0}
+        assert usage[other] == EMPTY_USAGE
 
         @contextmanager
         def _yield():
@@ -447,11 +447,11 @@ class TestUsage:
         body = _node_body([folder])
         _write_graph(pg_conn, str(wf["id"]), 1, body["nodes"], body["edges"])
         usage = used_by_many(pg_conn, EDITOR, "folder", [folder], deletable_ids=[folder])
-        assert usage[folder] == {"agents": [], "others": 1}
+        assert usage[folder] == {"agents": [], "others": 1, "others_workflows": 1}
 
     def test_a_source_counts_as_used_by_agents_reading_its_folder(self, pg_conn):
         """A source is used by the agents and workflow nodes whose folders (subtrees included) feed it."""
-        from docsgpt.api.user.resource_usage import used_by_many
+        from docsgpt.api.user.resource_usage import EMPTY_USAGE, used_by_many
         from docsgpt.api.user.workflows.routes import _write_graph
 
         folder = _folder(pg_conn)
@@ -473,5 +473,5 @@ class TestUsage:
         ids = [deep, unfiled, stray]
         usage = used_by_many(pg_conn, OWNER, "source", ids, deletable_ids=ids)
         assert {a["id"] for a in usage[deep]["agents"]} == {classic, workflow_agent}
-        assert usage[unfiled] == {"agents": [], "others": 0}
-        assert usage[stray] == {"agents": [], "others": 0}
+        assert usage[unfiled] == EMPTY_USAGE
+        assert usage[stray] == EMPTY_USAGE

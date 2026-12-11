@@ -13,6 +13,12 @@ from docsgpt.monitors import service
 from tests.monitors.helpers import executor_stub
 
 
+@pytest.fixture(autouse=True)
+def _no_exposed_secrets(monkeypatch):
+    # No database here: the user showed the assistant no secrets (a failed lookup would refuse the call).
+    monkeypatch.setattr("docsgpt.monitors.secret_refs.exposed_values_strict", lambda user: {})
+
+
 class TestSchema:
     def test_actions_are_monitor_create_list_cancel(self):
         names = [action["name"] for action in MonitorTool().get_actions_metadata()]

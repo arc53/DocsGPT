@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import type { ReactNode, Ref } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { EmptyState } from '../components/ui/empty-state';
@@ -23,6 +23,8 @@ export type PromptViewProps = PromptEditorProps & {
   onRetry?: () => void;
   /** An Alert about the open prompt (a refused save), above the fields. */
   notice?: ReactNode;
+  /** The view's root, where a host moves focus as the view opens. */
+  ref?: Ref<HTMLDivElement>;
 };
 
 /**
@@ -42,11 +44,12 @@ export function PromptView({
   loading = false,
   onRetry,
   notice,
+  ref,
   ...editor
 }: PromptViewProps) {
   const { t } = useTranslation();
   return (
-    <div className="flex flex-col gap-5" data-slot="prompt-view">
+    <div ref={ref} className="flex flex-col gap-5" data-slot="prompt-view">
       <div className="flex min-h-9.5 items-center justify-between gap-3">
         <DetailBreadcrumb
           parentLabel={parent.label}

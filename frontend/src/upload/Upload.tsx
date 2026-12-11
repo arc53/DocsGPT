@@ -60,6 +60,8 @@ import {
   roleAtLeast,
   selectWorkspaceRoleOrNull,
 } from '../workspace/workspaceSlice';
+import { type DuplicateSource, duplicateSourceOf } from './duplicateSource';
+import { ingestLimitMessage } from './ingestLimits';
 import { addUploadTask, updateUploadTask } from './uploadSlice';
 
 import { FormField, IngestorConfig, IngestorType } from './types/ingestor';
@@ -74,9 +76,9 @@ import {
 import RetrievalOptions, {
   isPrescreenConfigValid,
   optionsToConfig,
+  sourceHasFileLinks,
 } from '../settings/components/RetrievalOptions';
 import useNewSourceOptions from '../settings/components/useNewSourceOptions';
-import { isWikiUnsupported } from '../settings/wikiConvertUtils';
 import useRetrievalAvailability from '../settings/components/useRetrievalAvailability';
 import {
   captureWorkspace,
@@ -101,10 +103,35 @@ import {
 const MAX_UPLOAD_BYTES = 25000000;
 /** Service tiles on the first step: two rows of three. */
 const SERVICE_TILE_LIMIT = 6;
+/**
+ * The most a wiki page holds, in UTF-8 bytes: a copy of the server's
+ * `MAX_WIKI_PAGE_BYTES` (agents/tools/wiki.py), which refuses a longer first
+ * page with 413.
+ */
+const MAX_WIKI_PAGE_BYTES = 1_000_000;
+
+/** Whether a wiki's first page is longer than a wiki page can be. */
+function wikiPageTooLarge(content: unknown): boolean {
+  // A UTF-16 unit is at most 3 UTF-8 bytes: most text needs no encoding.
+  return (
+    typeof content === 'string' &&
+    content.length * 3 > MAX_WIKI_PAGE_BYTES &&
+    new TextEncoder().encode(content).length > MAX_WIKI_PAGE_BYTES
+  );
+}
+
+/** The source a refused add already is (409 `duplicate_source`), from the response body. */
+function duplicateSourceIn(responseText: string): DuplicateSource | null {
+  try {
+    return duplicateSourceOf(JSON.parse(responseText));
+  } catch {
+    return null;
+  }
+}
 
 /**
- * Why the server refused an upload or ingest: a Website or team connection
- * refusal `code` in the user's language, else its JSON `message` or `error`
+ * Why the server refused an upload or ingest: a Website, size cap or team
+ * connection refusal `code` in the user's language, else its JSON `message` or `error`
  * sentence when it sent one, else a generic line (never the HTTP status
  * text, nor a bare code).
  *
@@ -127,6 +154,16 @@ function refusalMessage(
     };
     const worded = websiteRefusalForCode(t, data);
     if (worded) return worded;
+    // A site, repository or folder the workspace already has a source of.
+    const copy = duplicateSourceOf(data);
+    if (copy)
+      return t('settings.sources.duplicate.message', {
+        name: copy.name,
+        interpolation: { escapeValue: false },
+      });
+    // A connector selection refused for its size, with the numbers.
+    const capped = ingestLimitMessage(t, data);
+    if (capped) return capped;
     return connectionErrorMessage(t, data, { status, fallback });
   } catch {
     // Not JSON (a proxy's error page): the generic line.
@@ -218,8 +255,14 @@ function Upload({
     setValue: setRetrievalOptions,
     reset: resetRetrievalOptions,
   } = useNewSourceOptions(token);
-  const { graphRAGAvailable, hybridAvailable, availableModels, decision } =
-    useRetrievalAvailability(token);
+  const {
+    graphRAGAvailable,
+    hybridAvailable,
+    storeCapabilities,
+    availableModels,
+    decision,
+    sourceOcr,
+  } = useRetrievalAvailability(token);
   // The Website form: its draft, schedule and link setting. The schedule
   // follows the mode (never for pages, weekly for a site) until picked, and
   // "Stay under" follows the address until typed in.
@@ -320,6 +363,11 @@ function Upload({
             label={fieldLabel}
             required={isRequired}
             hint={fieldHint}
+            error={
+              initialContentTooLarge && field.name === 'initial_content'
+                ? t('modals.uploadDoc.fields.initialContentTooLarge')
+                : undefined
+            }
           >
             <Textarea
               name={field.name}
@@ -431,6 +479,11 @@ function Upload({
     config: {},
   }));
   const [nameTouched, setNameTouched] = useState(false);
+  // A first page the server would refuse is the field's error, and Create
+  // waits until it is shorter.
+  const initialContentTooLarge =
+    ingestor.type === 'wiki' &&
+    wikiPageTooLarge(ingestor.config.initial_content);
 
   const { t } = useTranslation();
   const dispatch = useDispatch<AppDispatch>();
@@ -459,13 +512,19 @@ function Upload({
   }, [resetRetrievalOptions, resetWebsite, webLimits.defaultPages]);
 
   const handleTaskFailure = useCallback(
-    (clientTaskId: string, errorMessage?: string) => {
+    (
+      clientTaskId: string,
+      errorMessage?: string,
+      duplicateOf?: DuplicateSource | null,
+    ) => {
       dispatch(
         updateUploadTask({
           id: clientTaskId,
           updates: {
             status: 'failed',
             errorMessage: errorMessage,
+            // The card offers to open or sync the source it already is.
+            ...(duplicateOf ? { duplicateOf } : {}),
           },
         }),
       );
@@ -901,6 +960,7 @@ function Upload({
             t('common.actionFailed'),
             xhr.status,
           ),
+          duplicateSourceIn(xhr.responseText),
         );
       }
     };
@@ -932,16 +992,18 @@ function Upload({
         },
         token,
       )
-      .then((response) => response.json())
-      .then((data) => {
-        if (!data?.success) {
+      .then(async (response) => {
+        // A proxy's 413 may not be JSON; the server's is in English.
+        if (response.status === 413) {
           handleTaskFailure(
             clientTaskId,
-            // The store can't hold a wiki: worded here, not the English.
-            isWikiUnsupported(data)
-              ? t('settings.sources.wiki.unsupported')
-              : data?.message,
+            t('modals.uploadDoc.fields.initialContentTooLarge'),
           );
+          return;
+        }
+        const data = await response.json();
+        if (!data?.success) {
+          handleTaskFailure(clientTaskId, data?.message);
           return;
         }
         dispatch(
@@ -1016,6 +1078,7 @@ function Upload({
     if (!ingestor.type) return true;
     if (ingestor.type === 'website')
       return !isWebsiteDraftValid(websiteDraft, webLimits.maxPages);
+    if (initialContentTooLarge) return true;
     const schema = getIngestorSchema(ingestor.type);
     if (!schema) return true;
     return schema.fields.some((field: FormField) => {
@@ -1309,9 +1372,15 @@ function Upload({
                     onChange={setRetrievalOptions}
                     hybridAvailable={hybridAvailable}
                     graphRAGAvailable={graphRAGAvailable}
+                    storeCapabilities={storeCapabilities}
                     availableModels={availableModels}
                     decision={decision}
                     variant="create"
+                    linksAvailable={sourceHasFileLinks(ingestor.type)}
+                    // Uploaded files may be scans; a website or a repo is not.
+                    sourceOcr={
+                      ingestor.type === 'local_file' ? sourceOcr : 'off'
+                    }
                   />
                 )}
               </div>

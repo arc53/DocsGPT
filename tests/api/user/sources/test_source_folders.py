@@ -203,9 +203,7 @@ class TestWikiFolder:
         from docsgpt.api.user.sources.routes import CreateWikiSource
 
         body = {"name": "Runbook", **({"folder_id": folder_id} if folder_id is not None else {})}
-        with _patch_db(conn, ROUTES), _patch_db(conn, UPLOAD), patch(
-            f"{ROUTES}._wiki_store_refusal", return_value=None
-        ), app.test_request_context("/api/sources/wiki", method="POST", json=body):
+        with _patch_db(conn, ROUTES), _patch_db(conn, UPLOAD), app.test_request_context("/api/sources/wiki", method="POST", json=body):
             from flask import request
 
             request.decoded_token = {"sub": USER}

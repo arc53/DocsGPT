@@ -18,6 +18,9 @@ from typing import Dict, Tuple
 EXTRAS: Dict[str, Tuple[str, ...]] = {
     "docling": ("docling", "rapidocr"),
     "milvus": ("pymilvus",),
+    "elasticsearch": ("elasticsearch",),
+    # VECTOR_STORE=mongodb and scripts/db/backfill.py
+    "mongodb": ("pymongo",),
     # torch and transformers for `docsgpt decide-server --device mps|cuda`; never in the API process or an image
     "decisions-torch": ("torch", "transformers"),
 }

@@ -49,6 +49,8 @@ const FLOW_LABELS: Record<string, string> = {
   compression: 'History compression',
   rag_condense: 'Question condensing',
   fallback: 'Provider fallback',
+  // Requests to a remote OCR engine while reading scanned files.
+  ocr: 'OCR',
 };
 
 function SplitTable({

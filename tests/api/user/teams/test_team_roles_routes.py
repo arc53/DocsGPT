@@ -592,3 +592,62 @@ class TestTeamOwnerProtection:
         with _as("bob"):
             assert _body(client.get("/api/teams"))["teams"][0]["is_owner"] is False
             assert _body(client.get(f"/api/teams/{tid}"))["team"]["is_owner"] is False
+
+
+# --- team.membership_changed: the person someone else removed or re-roled ------
+
+
+def _membership_events(publish):
+    return [call for call in publish.call_args_list if call.args[1] == "team.membership_changed"]
+
+
+class TestMembershipChangedEvent:
+    """The member is told over ``/api/events``, so their workspace list reloads without a refocus."""
+
+    def test_removal_tells_the_removed_member(self, client, db):
+        tid = _team(db)
+        with _as("alice"), patch("docsgpt.api.user.teams.routes.publish_user_event") as publish:
+            assert client.delete(f"/api/teams/{tid}/members/bob").status_code == 200
+        (call,) = _membership_events(publish)
+        assert call.args[0] == "bob"
+        assert call.args[2] == {"team_id": tid, "role": None, "changed_by": "alice"}
+        assert call.kwargs["scope"] == {"kind": "team", "id": tid}
+
+    def test_role_change_tells_the_member_their_new_role(self, client, db):
+        tid = _team(db)
+        with _as("alice"), patch("docsgpt.api.user.teams.routes.publish_user_event") as publish:
+            assert client.put(f"/api/teams/{tid}/members/bob", json={"role": "editor"}).status_code == 200
+        (call,) = _membership_events(publish)
+        assert call.args[0] == "bob"
+        assert call.args[2] == {"team_id": tid, "role": "editor", "changed_by": "alice"}
+
+    def test_re_adding_with_another_role_tells_the_member(self, client, db):
+        tid = _team(db)
+        with _as("alice"), patch("docsgpt.api.user.teams.routes.publish_user_event") as publish:
+            resp = client.post(f"/api/teams/{tid}/members", json={"user_id": "bob", "role": "admin"})
+        assert resp.status_code == 200
+        (call,) = _membership_events(publish)
+        assert call.args[0] == "bob" and call.args[2]["role"] == "admin"
+
+    def test_leaving_tells_nobody(self, client, db):
+        # The person who left reloads their own list.
+        tid = _team(db)
+        with _as("bob"), patch("docsgpt.api.user.teams.routes.publish_user_event") as publish:
+            assert client.delete(f"/api/teams/{tid}/members/bob").status_code == 200
+        assert _membership_events(publish) == []
+
+    def test_the_same_role_or_a_refused_change_tells_nobody(self, client, db):
+        tid = _team(db, members=(("bob", "team_admin"),))
+        with _as("alice"), patch("docsgpt.api.user.teams.routes.publish_user_event") as publish:
+            assert client.put(f"/api/teams/{tid}/members/bob", json={"role": "admin"}).status_code == 200
+        with _as("bob"), patch("docsgpt.api.user.teams.routes.publish_user_event") as refused:
+            assert client.delete(f"/api/teams/{tid}/members/alice").status_code == 403
+        assert _membership_events(publish) == [] and _membership_events(refused) == []
+
+    def test_a_failed_publish_does_not_fail_the_change(self, client, db):
+        tid = _team(db)
+        with _as("alice"), patch(
+            "docsgpt.api.user.teams.routes.publish_user_event", side_effect=RuntimeError("redis down")
+        ):
+            assert client.delete(f"/api/teams/{tid}/members/bob").status_code == 200
+        assert not TeamMembersRepository(db).is_member("bob", tid)

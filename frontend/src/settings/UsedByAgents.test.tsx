@@ -9,7 +9,9 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 
-import UsedByAgents from './UsedByAgents';
+import type { TFunction } from 'i18next';
+
+import UsedByAgents, { usedByLabels, usedBySentence } from './UsedByAgents';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -83,5 +85,103 @@ describe('UsedByAgents', () => {
     expect(plain.querySelector('.truncate')?.getAttribute('title')).toBe(
       'Their draft',
     );
+  });
+
+  // A workflow is an agent too, but "2 agents" hides that the prompt runs in
+  // a workflow's step: the count names workflows apart.
+  it('counts workflows apart from agents', async () => {
+    await act(async () =>
+      root.render(
+        <MemoryRouter>
+          <UsedByAgents
+            usage={{
+              agents: [
+                { id: 'a1', name: 'Helpdesk', can_edit: true },
+                {
+                  id: 'w1',
+                  name: 'Triage',
+                  agent_type: 'workflow',
+                  can_edit: true,
+                },
+              ],
+              others: 1,
+            }}
+          />
+        </MemoryRouter>,
+      ),
+    );
+    const trigger = container.querySelector('button')!;
+    expect(trigger.textContent).toContain(
+      'settings.usage.agentsAndWorkflowsShort',
+    );
+    expect(trigger.getAttribute('aria-label')).toContain(
+      'settings.usage.agentsAndWorkflows',
+    );
+    await act(async () => trigger.click());
+    const content = document.querySelector('[data-slot="popover-content"]')!;
+    const icons = Array.from(content.querySelectorAll('li svg')).map((svg) =>
+      svg.getAttribute('class'),
+    );
+    expect(icons[0]).toContain('lucide-bot');
+    expect(icons[1]).toContain('lucide-workflow');
+  });
+
+  it('names workflows alone when only workflows use it', async () => {
+    await act(async () =>
+      root.render(
+        <MemoryRouter>
+          <UsedByAgents
+            usage={{
+              agents: [{ id: 'w1', name: 'Triage', agent_type: 'workflow' }],
+              others: 0,
+            }}
+          />
+        </MemoryRouter>,
+      ),
+    );
+    expect(container.textContent).toContain('settings.usage.workflowsShort');
+  });
+});
+
+describe('usedBySentence', () => {
+  const t = ((key: string, opts?: Record<string, unknown>) =>
+    opts ? `${key}:${JSON.stringify(opts)}` : key) as unknown as TFunction;
+
+  // A delete confirm names the workflows apart, as the tile does, and counts
+  // every use for its verb (one use reads in the singular).
+  it('names agents and workflows apart and counts every use', () => {
+    const usage = {
+      agents: [
+        { id: 'a1', name: 'Helpdesk' },
+        { id: 'w1', name: 'Triage', agent_type: 'workflow' as const },
+      ],
+      others: 0,
+    };
+    expect(usedBySentence(t, usage)).toEqual({
+      count: 2,
+      usage: usedByLabels(t, usage).short,
+    });
+    expect(usedBySentence(t, usage).usage).toContain(
+      'settings.usage.agentsAndWorkflowsShort',
+    );
+  });
+
+  it("names a teammate's hidden workflow as a workflow", () => {
+    const usage = { agents: [], others: 1, others_workflows: 1 };
+    expect(usedBySentence(t, usage)).toEqual({
+      count: 1,
+      usage: 'settings.usage.workflowsShort:{"count":1,"formatted":"1"}',
+    });
+  });
+
+  it('counts one use as one', () => {
+    const usage = {
+      agents: [{ id: 'w1', name: 'Triage', agent_type: 'workflow' as const }],
+      others: 0,
+    };
+    expect(usedBySentence(t, usage)).toEqual({
+      count: 1,
+      usage: 'settings.usage.workflowsShort:{"count":1,"formatted":"1"}',
+    });
   });
 });

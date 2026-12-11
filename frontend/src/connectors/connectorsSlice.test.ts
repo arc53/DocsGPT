@@ -8,6 +8,7 @@ import reducer, {
   loadConnectors,
   loadTeamConnectors,
   reloadConnectors,
+  selectActivityReconnects,
   selectConnectionsNeedAttention,
   selectConnectorsSettled,
   selectPickableConnections,
@@ -352,6 +353,73 @@ describe('team connections, kept per team', () => {
     // Same answer, same array: a component reading it doesn't re-render.
     expect(selectPickableConnections(root(state, 't1'))).toBe(
       selectPickableConnections(root(state, 't1')),
+    );
+  });
+
+  it("asks for a reconnect in Activity only where it can be done: the team's for its Admins, else the caller's own", () => {
+    let state = reducer(
+      pending(undefined, 'p'),
+      loadConnectors.fulfilled(
+        {
+          catalog: [],
+          connections: [
+            { id: 'own-broken', status: 'reconnect_needed' } as Connection,
+            { id: 'own-fine', status: 'connected' } as Connection,
+          ],
+        },
+        'p',
+        arg,
+      ),
+    );
+    state = teamPending(state, 'a');
+    state = reducer(
+      state,
+      loadTeamConnectors.fulfilled(
+        answer([
+          teamRow('drive', {
+            status: 'reconnect_needed',
+            allowed_actions: ['view', 'sync', 'manage'],
+          }),
+          teamRow('slack', {
+            status: 'error',
+            allowed_actions: ['view', 'sync', 'manage'],
+          }),
+          teamRow('fine', { allowed_actions: ['view', 'sync', 'manage'] }),
+          teamRow('paused', {
+            status: 'paused',
+            allowed_actions: ['view', 'sync', 'manage'],
+          }),
+        ]),
+        'a',
+        teamArg('t1'),
+      ),
+    );
+    state = teamPending(state, 'b', 't2');
+    state = reducer(
+      state,
+      loadTeamConnectors.fulfilled(
+        answer([
+          teamRow('editors-view', {
+            status: 'reconnect_needed',
+            allowed_actions: ['view', 'sync'],
+          }),
+        ]),
+        'b',
+        teamArg('t2'),
+      ),
+    );
+    const ids = (current: string) =>
+      selectActivityReconnects(root(state, current)).map((c) => c.id);
+    // An Admin's team: the team's broken accounts, never the caller's own.
+    expect(ids('t1')).toEqual(['drive', 'slack']);
+    // A team where the caller can't reconnect: nothing to ask of them.
+    expect(ids('t2')).toEqual([]);
+    // Personal: only the caller's own.
+    expect(ids(PERSONAL_WORKSPACE)).toEqual(['own-broken']);
+    // A team not loaded yet: nothing.
+    expect(ids('t9')).toEqual([]);
+    expect(selectActivityReconnects(root(state, 't1'))).toBe(
+      selectActivityReconnects(root(state, 't1')),
     );
   });
 

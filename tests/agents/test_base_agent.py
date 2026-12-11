@@ -13,6 +13,12 @@ from docsgpt.llm.open_router import OpenRouterLLM
 from docsgpt.llm.openai import OpenAILLM
 
 
+@pytest.fixture(autouse=True)
+def _no_exposed_secrets(monkeypatch):
+    # No database here: the user showed the assistant no secrets (a failed lookup would withhold the arguments).
+    monkeypatch.setattr("docsgpt.monitors.secret_refs.exposed_values_strict", lambda user: {})
+
+
 @pytest.mark.unit
 class TestBaseAgentInitialization:
 
@@ -1809,8 +1815,8 @@ class TestRelevanceShedding:
         user = agent._build_messages("short system", "Q?")[-1]["content"]
 
         assert [d["title"] for d in agent.retrieved_docs] == ["a.md", "c.md"]
-        assert '<document index="1">\n<source>a.md</source>' in user
-        assert '<document index="2">\n<source>c.md</source>' in user
+        assert '<document index="1">\n<source>"a.md"</source>' in user
+        assert '<document index="2">\n<source>"c.md"</source>' in user
         assert "big.md" not in user and 'index="3"' not in user
 
     def test_citations_and_sources_follow_the_documents_the_model_saw(

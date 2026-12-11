@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import logging
 import math
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Tuple
 
 import networkx as nx
 
@@ -33,7 +33,14 @@ from docsgpt.retriever.base import (
     BaseRetriever, SearchOutcome, budget_text, expand_to_parent, parent_dedupe_key,
 )
 from docsgpt.retriever.classic_rag import ClassicRAG
-from docsgpt.retriever.labels import labels_from_metadata
+from docsgpt.retriever.filters import FilterScope, filter_scope, keep_hits
+from docsgpt.retriever.graph_relations import (
+    GRAPH_RELATIONS_KEY,
+    RELATIONS_PER_CHUNK,
+    format_graph_relations,
+    relation_entry,
+)
+from docsgpt.retriever.labels import document_id_of, labels_from_metadata
 from docsgpt.storage.db.source_config import GraphRetrievalConfig
 from docsgpt.tracing.retrieval import (
     describe_documents,
@@ -50,12 +57,54 @@ SUBGRAPH_HOPS = 1
 PASSAGE_NODE_WEIGHT = 0.05
 FACT_SEED_FACTS = 5
 RRF_K = 60
+#: What a graph doc's ``score`` is: the chunk's cosine similarity to the
+#: query, the scale pgvector reports and ``score_threshold`` is compared on.
+SCORE_KIND = "cosine_similarity"
 
 # PageRank damping per ranking mode — each is the value that mode was measured
 # at. Lower keeps mass nearer the seeds; with passages in the walk 0.5 measured
 # better, while entity-only ranking was measured at the conventional 0.85.
 DAMPING_WITH_PASSAGES = 0.5
 DAMPING_ENTITIES_ONLY = 0.85
+
+
+def doc_budget_tokens(doc: Dict[str, Any]) -> int:
+    """What a retrieved doc costs against the document budget, its graph relationships included.
+
+    Args:
+        doc: A retrieved document.
+
+    Returns:
+        int: Its tokens as the prompt renders it.
+    """
+    text = doc.get("text", "")
+    relations = format_graph_relations(doc.get(GRAPH_RELATIONS_KEY))
+    if relations:
+        text = f"{text}\n{relations}"
+    return num_tokens_from_string(budget_text(doc.get("filename"), text, doc.get("source_name")))
+
+
+def _fusion_key(chunk_id: Any, text: str, metadata: Any) -> Tuple[str, str]:
+    """What the graph and vector rankings fuse a chunk on (21b): its document and its chunk id, else its text.
+
+    The graph's chunk ids and a pgvector hit's ``doc_id`` are the same row
+    ids, so a chunk ranked by both fuses into one candidate, while two chunks
+    with identical text (boilerplate in two files) stay two, each with its
+    own metadata. A hit without an id falls back to its text, within its
+    document.
+
+    Args:
+        chunk_id: The chunk's row id, when known.
+        text: The chunk's text.
+        metadata: The chunk's metadata.
+
+    Returns:
+        tuple: ``(doc_id or "", "id:<chunk id>" or "text:<text>")``.
+    """
+    doc_id = document_id_of(metadata) or ""
+    if chunk_id is not None and str(chunk_id):
+        return doc_id, f"id:{chunk_id}"
+    return doc_id, f"text:{text}"
 
 
 def _idf(doc_freq: Any) -> float:
@@ -193,6 +242,7 @@ class GraphRAGRetriever(BaseRetriever):
     base_chunks = None
     candidate_k = None
     candidate_tokens = None
+    include_scores = False
 
     def __init__(
         self,
@@ -212,9 +262,10 @@ class GraphRAGRetriever(BaseRetriever):
         request_id=None,
         include_scores=False,
     ):
-        # Graph docs are ranked by PPR, which yields no per-chunk similarity, so
-        # they stay unscored; the flag only matters to the classic fallback,
-        # which retrieves the sources that have no graph.
+        # Graph docs are ranked by PPR, but each is scored with its chunk's
+        # cosine similarity to the query (``SCORE_KIND``), as pgvector scores
+        # the classic fallback's.
+        self.include_scores = include_scores
         self._classic = ClassicRAG(
             source=source,
             chat_history=chat_history,
@@ -299,12 +350,43 @@ class GraphRAGRetriever(BaseRetriever):
                 graph.add_edge(src, dst, weight=edge_weight)
         return graph
 
-    def _rank_chunks(self, store, source_id, node_scores) -> List[str]:
-        """Score chunks by summed (PPR mass x IDF) of their linked nodes; top candidates.
+    def _top_candidates(
+        self, store, source_id, ranked: List[str], scope: Optional[FilterScope] = None
+    ) -> List[str]:
+        """The best-ranked chunks a retrieval goes on with.
 
-        Over-fetches beyond ``self.chunks`` so chunks with missing text don't drop
-        the final count below the budget; the budget loop caps the real total.
+        Over-fetches beyond ``self.chunks`` so chunks with missing text don't
+        drop the final count below the budget; the budget loop caps the real
+        total. With a document filter the count is taken among the chunks
+        inside it, read down the ranking batch by batch, so matches ranked
+        below the cut still fill the request.
+
+        Args:
+            store: The open graph store.
+            source_id: The source.
+            ranked: Chunk ids, best first.
+            scope: The source's document filter, if any.
+
+        Returns:
+            list: Up to the candidate count of chunk ids, best first.
         """
+        limit = max(1, self.chunks * 2, self.chunks + 5)
+        if scope is None:
+            return ranked[:limit]
+        kept: List[str] = []
+        for start in range(0, len(ranked), limit):
+            batch = ranked[start:start + limit]
+            data = store.get_chunk_texts(source_id, batch)
+            for chunk_id in batch:
+                chunk = data.get(chunk_id)
+                if chunk and chunk.get("text") and scope.keep(chunk.get("metadata") or {}):
+                    kept.append(chunk_id)
+                    if len(kept) == limit:
+                        return kept
+        return kept
+
+    def _rank_chunks(self, store, source_id, node_scores, scope: Optional[FilterScope] = None) -> List[str]:
+        """Score chunks by summed (PPR mass x IDF) of their linked nodes; top candidates (``_top_candidates``)."""
         node_ids = list(node_scores.keys())
         chunk_links = store.get_chunk_ids_for_nodes(source_id, node_ids)
         chunk_scores: Dict[str, float] = {}
@@ -313,11 +395,11 @@ class GraphRAGRetriever(BaseRetriever):
             for chunk_id in chunk_ids:
                 chunk_scores[chunk_id] = chunk_scores.get(chunk_id, 0.0) + node_score
         ranked = sorted(chunk_scores, key=lambda c: chunk_scores[c], reverse=True)
-        candidates = max(self.chunks * 2, self.chunks + 5)
-        return ranked[: max(1, candidates)]
+        return self._top_candidates(store, source_id, ranked, scope)
 
     def _rank_chunks_with_passages(
-        self, store, source_id, subgraph, seeds, query_embedding
+        self, store, source_id, subgraph, seeds, query_embedding, similarities_out=None,
+        scope: Optional[FilterScope] = None,
     ) -> List[str]:
         """Rank chunks by walking a graph that contains the chunks themselves.
 
@@ -335,6 +417,11 @@ class GraphRAGRetriever(BaseRetriever):
         bare-name seeds (0.73 -> 0.57 on one corpus). Graphs are now always
         built with the richer seed text; one built before that change should be
         rebuilt before this is relied on.
+
+        ``similarities_out``, when given, receives every candidate's cosine
+        similarity, so the caller scores the result without a second query.
+        ``scope`` (a document filter) is applied before the candidate cut
+        (``_top_candidates``).
         """
         node_ids = [node["id"] for node in subgraph.get("nodes", [])]
         chunk_links = store.get_chunk_ids_for_nodes(source_id, node_ids)
@@ -346,6 +433,8 @@ class GraphRAGRetriever(BaseRetriever):
         similarities = store.chunk_similarities(
             source_id, candidate_ids, query_embedding
         )
+        if similarities_out is not None:
+            similarities_out.update(similarities)
         # Normalised so the passage share is a fixed fraction of the restart
         # mass rather than whatever absolute cosine this embedding model emits.
         scores = [similarities.get(c, 0.0) for c in candidate_ids]
@@ -384,8 +473,7 @@ class GraphRAGRetriever(BaseRetriever):
             for passage_node, chunk_id in passage_of.items()
         }
         ranked = sorted(chunk_scores, key=lambda c: chunk_scores[c], reverse=True)
-        candidates = max(self.chunks * 2, self.chunks + 5)
-        return ranked[: max(1, candidates)]
+        return self._top_candidates(store, source_id, ranked, scope)
 
     def _source_top_k(self, source_id) -> int:
         """How many chunks this source may contribute — its own top-k.
@@ -406,13 +494,25 @@ class GraphRAGRetriever(BaseRetriever):
         base = self.base_chunks if self.base_chunks is not None else self.chunks
         return max(1, base // max(1, len(self.vectorstores)))
 
-    def _vector_ranking(self, source_id, query_embedding: List[float]) -> List[tuple]:
-        """The source's own vector ranking, as ``(text, metadata)`` in score order.
+    def _score_threshold(self, source_id) -> float | None:
+        """This source's cosine-similarity floor, or ``None`` for none."""
+        cfg = (getattr(self, "per_source_retrieval", None) or {}).get(source_id)
+        value = cfg.get("score_threshold") if isinstance(cfg, dict) else getattr(cfg, "score_threshold", None)
+        return None if value is None else float(value)
 
-        Used only by the hybrid path. Vector hits carry no row id, so the fused
-        ranking is keyed on the chunk text itself — the one identifier both
-        rankings share — and the metadata travels with it so a hit the graph
-        never surfaced can still be emitted as a document.
+    def _vector_ranking(
+        self, source_id, query_embedding: List[float], scope: Optional[FilterScope] = None,
+    ) -> List[tuple]:
+        """The source's own vector ranking, as ``(key, text, metadata, score)`` in score order.
+
+        Used only by the hybrid path. ``key`` is :func:`_fusion_key`: the hit's
+        document and row id (pgvector hits carry it), so the fused ranking
+        never merges two chunks that merely share their text, and the
+        metadata travels with it so a hit the graph never surfaced can still
+        be emitted as a document. ``score`` is the hit's cosine similarity,
+        and the source's ``score_threshold`` drops the hits below it, as it
+        does on a classic source. A document filter (``scope``, D28) is
+        applied by the store when it can, else after a wider fetch.
         """
         from docsgpt.vectorstore.vector_creator import VectorCreator
 
@@ -421,11 +521,15 @@ class GraphRAGRetriever(BaseRetriever):
             store = VectorCreator.create_vectorstore(
                 settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY
             )
-            hits = store.search(
-                self._classic._get_rephrased_question(),
-                k=max(self.chunks * 4, 20),
-                query_vector=query_embedding,
-            )
+            search_kwargs = {
+                "k": max(self.chunks * 4, 20),
+                "query_vector": query_embedding,
+                "score_threshold": self._score_threshold(source_id),
+            }
+            post_filter = ClassicRAG._apply_scope(scope, search_kwargs)
+            hits = store.search_with_scores(self._classic._get_rephrased_question(), **search_kwargs)
+            if post_filter:
+                hits = keep_hits(hits, scope)
         except Exception as e:
             logging.error(
                 "GraphRAG hybrid: vector ranking failed for %s: %s", source_id, e
@@ -439,14 +543,16 @@ class GraphRAGRetriever(BaseRetriever):
                 except Exception as e:
                     logging.debug("Error closing hybrid vector store: %s", e)
         ranked = []
-        for hit in hits:
+        for hit, score in hits:
             text = getattr(hit, "page_content", None)
             metadata = getattr(hit, "metadata", None)
+            chunk_id = getattr(hit, "doc_id", None)
             if text is None and isinstance(hit, dict):
                 text = hit.get("text") or hit.get("page_content")
                 metadata = hit.get("metadata")
+                chunk_id = hit.get("doc_id")
             if text:
-                ranked.append((text, metadata or {}))
+                ranked.append((_fusion_key(chunk_id, text, metadata), text, metadata or {}, score))
         return ranked
 
     @staticmethod
@@ -516,12 +622,31 @@ class GraphRAGRetriever(BaseRetriever):
     ) -> List[Dict[str, Any]]:
         """Local PPR retrieval for one source (caller guarantees it has a graph).
 
+        A document filter (D28) keeps the graph's ranked chunks inside it,
+        applied before the candidate cut, and the vector ranking it fuses with
+        is searched inside it too.
+
         Args:
             store: Open :class:`GraphStore` shared by every source of this run.
             source_id: Source to retrieve from.
             query_embedding: Embedding of the rephrased question, computed once
                 by the caller for the whole retrieval.
         """
+        scope = None
+        if self.document_filter is not None and self.document_filter.active:
+            from docsgpt.vectorstore.vector_creator import VectorCreator
+
+            scope = filter_scope(self.document_filter, source_id, VectorCreator.capabilities(settings.VECTOR_STORE))
+        if scope is not None and scope.documents is not None:
+            self.__dict__.setdefault("_filter_documents", {})[source_id] = scope.documents
+        if scope is not None and scope.too_broad:
+            # The filter's name matches too many documents to pick one (D46): not searched.
+            self.__dict__.setdefault("_filter_too_broad", []).append(source_id)
+            return []
+        if scope is not None and scope.empty:
+            return []
+        if scope is not None and (scope.doc_ids is None or scope.legacy):
+            self.__dict__.setdefault("_filter_after", []).append(source_id)
         seed_rows = self._seed_rows(store, source_id, query_embedding)
         if not seed_rows:
             return []
@@ -537,31 +662,47 @@ class GraphRAGRetriever(BaseRetriever):
         }
 
         options = self._graph_options(source_id)
+        threshold = self._score_threshold(source_id)
         subgraph = store.get_subgraph(source_id, seed_ids, hops=SUBGRAPH_HOPS)
+        similarities: Dict[str, float] = {}
         if options.passage_nodes:
             chunk_ids = self._rank_chunks_with_passages(
-                store, source_id, subgraph, seeds, query_embedding
+                store, source_id, subgraph, seeds, query_embedding, similarities_out=similarities, scope=scope,
             )
         else:
             node_scores = self._ppr_scores(subgraph, seeds)
             if not node_scores:
                 return []
-            chunk_ids = self._rank_chunks(store, source_id, node_scores)
+            chunk_ids = self._rank_chunks(store, source_id, node_scores, scope=scope)
         if not chunk_ids:
             return []
 
+        # Each chunk's cosine similarity to the query: what a doc's score
+        # reports and what the source's threshold is compared against. The
+        # passage walk has already read it for every chunk it ranked.
+        unscored = [c for c in chunk_ids if c not in similarities]
+        if unscored and (self.include_scores or threshold is not None):
+            similarities.update(store.chunk_similarities(source_id, unscored, query_embedding))
+        if threshold is not None:
+            # A chunk whose score could not be read is kept, not judged.
+            chunk_ids = [c for c in chunk_ids if similarities.get(c) is None or similarities[c] >= threshold]
+            if not chunk_ids:
+                return []
+
         chunk_data = store.get_chunk_texts(source_id, chunk_ids)
 
-        # ``(text, metadata)`` in rank order. Chunk ids stop being the currency
-        # here: a hit contributed by the vector ranking has no graph chunk id,
-        # and keying on ids is what made an earlier version of this fusion able
-        # only to reorder the graph's own candidates.
+        # ``(key, text, metadata, score)`` in rank order, keyed on the chunk's
+        # document and row id (``_fusion_key``): the same id space as a vector
+        # hit's, so a chunk both rankings found fuses into one, a chunk only
+        # the vector ranking found still joins, and identical texts in two
+        # documents stay two, each labelled by its own metadata.
         candidates: List[tuple] = []
         for chunk_id in chunk_ids:
             chunk = chunk_data.get(chunk_id)
             text = chunk.get("text") if chunk else None
-            if text:
-                candidates.append((text, chunk.get("metadata")))
+            if text and (scope is None or scope.keep(chunk.get("metadata") or {})):
+                metadata = chunk.get("metadata")
+                candidates.append((_fusion_key(chunk_id, text, metadata), text, metadata, similarities.get(chunk_id)))
 
         if options.blend_vector:
             # The graph ranks by how much PPR mass landed on a chunk's
@@ -571,18 +712,18 @@ class GraphRAGRetriever(BaseRetriever):
             # chunks the graph never surfaced, which is where most of the value
             # is: no reordering can rescue a question whose answer the graph
             # missed entirely.
-            vector_hits = self._vector_ranking(source_id, query_embedding)
+            vector_hits = self._vector_ranking(source_id, query_embedding, scope)
             if vector_hits:
-                metadata_by_text = {text: meta for text, meta in candidates}
-                for text, meta in vector_hits:
-                    metadata_by_text.setdefault(text, meta)
+                by_key = {key: (text, meta, score) for key, text, meta, score in candidates}
+                for key, text, meta, score in vector_hits:
+                    by_key.setdefault(key, (text, meta, score))
                 fused = self._rrf_order(
-                    [[t for t, _ in candidates], [t for t, _ in vector_hits]],
+                    [[key for key, *_ in candidates], [key for key, *_ in vector_hits]],
                     RRF_K,
                 )
                 candidates = [
-                    (text, metadata_by_text.get(text))
-                    for text in sorted(fused, key=lambda t: fused[t], reverse=True)
+                    (key, *by_key[key])
+                    for key in sorted(fused, key=lambda k: fused[k], reverse=True)
                 ]
 
         docs: List[Dict[str, Any]] = []
@@ -600,7 +741,9 @@ class GraphRAGRetriever(BaseRetriever):
         # Tracks parent windows already added so sibling children produced by the
         # parent_child chunking strategy don't repeat the same passage.
         seen_parents: set = set()
-        for text, metadata in candidates:
+        # Each selected doc's chunk row id (None when only its text is known), for its relationships.
+        doc_chunk_ids: List[Optional[str]] = []
+        for key, text, metadata, score in candidates:
             in_selection = selected < source_top_k and cumulative_tokens < token_budget
             in_pool = pooled and len(docs) < pool_k and pool_tokens < pool_budget
             if not in_selection and not in_pool:
@@ -630,14 +773,70 @@ class GraphRAGRetriever(BaseRetriever):
             doc = {"text": effective_text, **labels, **attribution}
             if effective_text != text:
                 doc["matched_text"] = text
+            if self.include_scores:
+                doc["score"] = score
+                doc["score_kind"] = SCORE_KIND
             if pooled:
                 doc["_base"] = selected_candidate
                 pool_tokens += doc_tokens
             docs.append(doc)
+            doc_chunk_ids.append(key[1][len("id:"):] if key[1].startswith("id:") else None)
             if selected_candidate:
                 cumulative_tokens += doc_tokens
                 selected += 1
+        relations_budget = token_budget - cumulative_tokens
+        if pooled:
+            # A pool-only doc can get relationships too: past the pool's budget,
+            # the combined cap after merging sources would drop a base doc.
+            relations_budget = min(relations_budget, pool_budget - pool_tokens)
+        self._attach_relations(store, source_id, doc_chunk_ids, docs, relations_budget)
         return docs
+
+    @staticmethod
+    def _attach_relations(
+        store, source_id, chunk_ids: List[Optional[str]], docs: List[Dict[str, Any]], budget: int,
+    ) -> None:
+        """Add the strongest graph relationships behind each graph chunk to its doc (G11).
+
+        The graph only ranked chunks; the model never saw the relationships
+        that led to them. Each doc gets up to ``RELATIONS_PER_CHUNK`` of the
+        relationships its chunk supports, which the prompt renders inside that
+        document (so its ``[n]`` cites them) as quoted data. Chunks are matched
+        by row id (the fusion key, 21b), never by text, so two documents
+        sharing a passage don't swap relationships; a chunk the vector ranking
+        found has the same row id and gets its own. Spent from what the
+        document budget has left, in rank order; a doc whose row id is unknown
+        has none. Best effort: a failed read leaves the docs as they are.
+
+        Args:
+            store: The graph store.
+            source_id: The source.
+            chunk_ids: Each doc's chunk row id, aligned with ``docs``; None when unknown.
+            docs: The selected docs, changed in place.
+            budget: Tokens the document budget has left.
+        """
+        wanted = {index: chunk_id for index, chunk_id in enumerate(chunk_ids) if chunk_id}
+        if not wanted or budget <= 0:
+            return
+        try:
+            relations = store.relations_for_chunks(
+                source_id, list(dict.fromkeys(wanted.values())), per_chunk=RELATIONS_PER_CHUNK
+            )
+        except Exception as e:
+            logging.warning("GraphRAG could not read the relationships behind %s's chunks: %s", source_id, e)
+            return
+        if not isinstance(relations, dict):
+            return
+        for index, chunk_id in wanted.items():
+            edges = relations.get(chunk_id)
+            if not isinstance(edges, list) or not edges:
+                continue
+            entries = [relation_entry(edge) for edge in edges if isinstance(edge, dict)]
+            cost = num_tokens_from_string(format_graph_relations(entries))
+            if cost > budget:
+                break
+            docs[index][GRAPH_RELATIONS_KEY] = entries
+            budget -= cost
 
     def _classic_for_sources(self, source_ids) -> List[Dict[str, Any]]:
         """Reuse the composed ClassicRAG to retrieve a whole batch of sources.
@@ -666,10 +865,14 @@ class GraphRAGRetriever(BaseRetriever):
             self._classic.base_chunks = self.base_chunks
             self._classic.candidate_k = self.candidate_k
             self._classic.candidate_tokens = self.candidate_tokens
+            self._classic.document_filter = self.document_filter
             self._classic.last_outcome = None
             docs = self._classic._get_data()
             if self._classic.last_outcome is not None:
                 self._failed_sources.extend(self._classic.last_outcome.failed)
+            self.__dict__.setdefault("_filter_after", []).extend(self._classic.last_filter_after)
+            self.__dict__.setdefault("_filter_documents", {}).update(self._classic.last_filter_documents)
+            self.__dict__.setdefault("_filter_too_broad", []).extend(self._classic.last_filter_too_broad)
             return docs
         finally:
             self._classic.vectorstores = original
@@ -778,10 +981,7 @@ class GraphRAGRetriever(BaseRetriever):
         combined_docs: List[Dict[str, Any]] = []
         combined_tokens = 0
         for doc in combined:
-            text = doc.get("text", "")
-            tokens = num_tokens_from_string(
-                budget_text(doc.get("filename"), text, doc.get("source_name"))
-            )
+            tokens = doc_budget_tokens(doc)
             if combined_tokens + tokens < combined_limit:
                 combined_docs.append(doc)
                 combined_tokens += tokens
@@ -790,9 +990,15 @@ class GraphRAGRetriever(BaseRetriever):
     def _get_data(self) -> List[Dict[str, Any]]:
         sources = [source_id for source_id in self.vectorstores if source_id]
         self._failed_sources = []
+        self._filter_after: List[str] = []
+        self._filter_documents: Dict[str, int] = {}
+        self._filter_too_broad: List[str] = []
         self.last_outcome = None
         docs = self._search_sources(sources) if sources else []
         self.last_outcome = SearchOutcome.of(sources, self._failed_sources)
+        self.last_filter_after = tuple(dict.fromkeys(self._filter_after))
+        self.last_filter_documents = dict(self._filter_documents)
+        self.last_filter_too_broad = tuple(dict.fromkeys(self._filter_too_broad))
         return docs
 
     def _search_sources(self, sources: List[str]) -> List[Dict[str, Any]]:

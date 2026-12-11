@@ -11,6 +11,7 @@ Editor in the team, and is skipped otherwise.
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
 import pytest
@@ -23,6 +24,9 @@ from docsgpt.storage.db.repositories.team_members import TeamMembersRepository
 from docsgpt.storage.db.repositories.teams import TeamsRepository
 from docsgpt.workspaces.principal import principal_id
 from tests.worker.test_ingest_worker import _patch_ingest_pipeline
+
+# The ticks under test are the first to see their sources: see the fixture.
+pytestmark = pytest.mark.usefixtures("syncs_due")
 
 SITE = {"entries": [{"url": "https://x.io/", "mode": "site"}]}
 
@@ -236,7 +240,7 @@ class TestScheduledSyncPayer:
         self._seed(pg_conn, principal, "eddie")
         task_self.request.id = "tick-1"
 
-        counts = worker.sync_worker(task_self, "daily")
+        counts = worker.sync_worker(task_self)
 
         assert counts["sync_dispatched"] == 1
         kwargs = dispatched.call_args.kwargs["kwargs"]
@@ -251,7 +255,7 @@ class TestScheduledSyncPayer:
         src = self._seed(pg_conn, principal, created_by)
         task_self.request.id = "tick-1"
 
-        counts = worker.sync_worker(task_self, "daily")
+        counts = worker.sync_worker(task_self)
 
         dispatched.assert_not_called()
         assert counts["sync_skipped"] == 1
@@ -263,14 +267,14 @@ class TestScheduledSyncPayer:
         tid, principal = _team(pg_conn)
         src = self._seed(pg_conn, principal, "vera")
         task_self.request.id = "tick-1"
-        worker.sync_worker(task_self, "daily")
+        worker.sync_worker(task_self)
         pg_conn.execute(
             text("UPDATE team_members SET role = 'team_editor' WHERE team_id = CAST(:t AS uuid) AND user_id = 'vera'"),
             {"t": tid},
         )
-        task_self.request.id = "tick-2"
 
-        counts = worker.sync_worker(task_self, "daily")
+        # At the source's next slot, a day on: it was passed over for this one.
+        counts = worker.sync_worker(task_self, now=datetime.now(timezone.utc) + timedelta(days=1))
 
         assert counts["sync_dispatched"] == 1
         row = SourcesRepository(pg_conn).get_by_id(str(src["id"]))
@@ -280,7 +284,7 @@ class TestScheduledSyncPayer:
         self._seed(pg_conn, "sam", None)
         task_self.request.id = "tick-1"
 
-        worker.sync_worker(task_self, "daily")
+        worker.sync_worker(task_self)
 
         kwargs = dispatched.call_args.kwargs["kwargs"]
         assert kwargs["user"] == "sam"

@@ -415,6 +415,26 @@ describe('source.ingest.failed', () => {
     expect(state.tasks[0].errorMessage).not.toContain('{{limit}}');
   });
 
+  it('words a selection refused on its estimated size with the numbers', () => {
+    let state = stateWithTask(makeTask({ status: 'training' }));
+    state = reducer(
+      state,
+      ingest('source.ingest.failed', {
+        error: 'This selection has about 84M tokens of text (limit 20M)…',
+        reason: 'too_big_estimated',
+        limit: 20_000_000,
+        estimate: { files: 4048, bytes: 7_600_000_000, tokens: 84_100_000 },
+      }),
+    );
+    expect(state.tasks[0].status).toBe('failed');
+    const message = state.tasks[0].errorMessage ?? '';
+    expect(message).toContain('84M');
+    expect(message).toContain('20M');
+    expect(message).toContain('4,048');
+    expect(message).not.toContain('{{');
+    expect(message).not.toContain('…');
+  });
+
   it('asks to reconnect when the connected account was rejected', () => {
     let state = stateWithTask(makeTask({ status: 'training' }));
     state = reducer(

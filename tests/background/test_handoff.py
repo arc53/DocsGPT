@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 from types import SimpleNamespace
@@ -110,7 +111,10 @@ class TestRunCall:
             return "late result"
 
         tool = object()
-        outcome = handoff.run_call(ctx, _spec(parameters={"url": "u"}), tool, slow, yield_seconds=0.05)
+        secrets = {"s3cr3t": "{{secret:K}}"}
+        outcome = handoff.run_call(
+            ctx, _spec(parameters={"url": "u"}), tool, slow, yield_seconds=0.05, secrets=secrets
+        )
         assert outcome.handed_off is True
         assert outcome.payload["status"] == "running"
         assert outcome.payload["job_id"] == "job-1"
@@ -125,6 +129,9 @@ class TestRunCall:
         assert kwargs["error"] is None
         assert kwargs["tool"] is tool
         assert kwargs["parameters"] == {"url": "u"}
+        # Only in memory: the job this process finishes puts them back in what it stores.
+        assert kwargs["secrets"] is secrets
+        assert "s3cr3t" not in json.dumps(fake_jobs.created, default=str)
 
     def test_slow_call_that_raises_records_the_error_on_the_job(self, ctx, fake_jobs):
         release = threading.Event()

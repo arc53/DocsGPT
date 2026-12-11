@@ -52,7 +52,12 @@ def mock_settings(monkeypatch):
 
 @pytest.fixture
 def mock_vector_creator(monkeypatch):
+    from docsgpt.vectorstore.base import BaseVectorStore
+    from docsgpt.vectorstore.faiss import FaissStore
+
     mock_creator = MagicMock()
+    # The store's class answers whether it builds index files: FAISS does; any other name writes in place.
+    mock_creator.store_class.side_effect = lambda name: FaissStore if name == "faiss" else BaseVectorStore
     monkeypatch.setattr(
         "docsgpt.parser.embedding_pipeline.VectorCreator", mock_creator
     )

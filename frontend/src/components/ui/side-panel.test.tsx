@@ -391,6 +391,24 @@ describe('SidePanel variant="docked"', () => {
     expect(aside()!.dataset.width).toBe('compact');
   });
 
+  // A second level that needs room (a workflow step's prompt): the panel
+  // shows it at least half wide, and the remembered width comes back after.
+  it('widens to atLeast while it is set, without remembering it', async () => {
+    await render(
+      panel({ variant: 'docked', expandable: 'artifact', atLeast: 'half' }),
+    );
+    expect(aside()!.dataset.width).toBe('half');
+    expect(localStorage.getItem('docsgpt-side-panel:artifact')).toBeNull();
+
+    await click(button('sidePanel.expand'));
+    expect(aside()!.dataset.width).toBe('full');
+    await click(button('sidePanel.collapse'));
+    expect(aside()!.dataset.width).toBe('half');
+
+    await render(panel({ variant: 'docked', expandable: 'artifact' }));
+    expect(aside()!.dataset.width).toBe('compact');
+  });
+
   it('re-reads the width when the slot switches surface', async () => {
     localStorage.setItem('docsgpt-side-panel:artifact', 'full');
     await render(panel({ variant: 'docked' }));

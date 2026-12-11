@@ -1,8 +1,10 @@
 import base64
 import datetime
+import hashlib
 import logging
 import math
 import mimetypes
+import re
 import tarfile
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -12,11 +14,36 @@ import requests
 import urllib3
 
 from docsgpt.core.settings import settings
+from docsgpt.parser.incremental import origin_tag
 from docsgpt.parser.ingest_limits import check_file_count
-from docsgpt.parser.remote.base import BaseRemote
+from docsgpt.parser.remote.base import BaseRemote, fetch_failure
+from docsgpt.parser.remote.remote_documents import remote_identity
 from docsgpt.parser.schema.base import Document
+from docsgpt.storage.db.document_identity import ORIGIN_FIELD, REVISION_FIELD, document_facts, github_key
 
 logger = logging.getLogger(__name__)
+
+# A full git commit id, as ``git archive`` writes it in the tarball's pax header.
+_COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
+# The abbreviated commit id GitHub ends the tarball's top folder with (``owner-repo-1a2b3c4``).
+_SHORT_SHA = re.compile(r"-([0-9a-f]{7,40})$")
+
+
+def git_blob_sha(data: bytes) -> str:
+    """The id git gives a file's bytes (``git hash-object``): sha1 of ``blob <size>\\0`` and the bytes."""
+    return hashlib.sha1(b"blob %d\x00" % len(data) + data, usedforsecurity=False).hexdigest()
+
+
+def _license_name(repository: Any) -> Optional[str]:
+    """A repository's declared licence from its API record: the SPDX id, else the licence's name."""
+    licence = repository.get("license") if isinstance(repository, dict) else None
+    if not isinstance(licence, dict):
+        return None
+    spdx = licence.get("spdx_id")
+    if isinstance(spdx, str) and spdx and spdx != "NOASSERTION":
+        return spdx
+    name = licence.get("name")
+    return name if isinstance(name, str) and name else None
 
 # Directory names that hold vendored or generated output. Anything under one
 # of these is build product, not source: it bloats the index, costs an API
@@ -177,6 +204,29 @@ class GitHubLoader(BaseRemote):
         """
         self._user_token = access_token
         self._use_token(access_token or settings.GITHUB_ACCESS_TOKEN)
+        # ``{path: reason}`` of the files the last load could not fetch (not
+        # those GitHub says are gone): a sync keeps their indexed chunks.
+        self.fetch_failed: Dict[str, str] = {}
+        # What the last load's responses said, kept for its documents (M04):
+        # the repository's declared licence (the default-branch lookup), the
+        # commit the tarball holds, and each file's git blob id (the tarball's
+        # bytes, else the tree or contents listing).
+        self.license: Optional[str] = None
+        # Whether the last branch lookup could not read the repository's
+        # record: its licence is then unknown, not removed.
+        self._lookup_failed = False
+        self.commit: Optional[str] = None
+        self.blob_shas: Dict[str, str] = {}
+        # ``(repo, branch, commit)`` :meth:`sync_fingerprint` saw: the next
+        # load of that branch reads that commit, so the fingerprint a sync
+        # stores is the commit its chunks came from, however the branch moves.
+        self._pinned: Optional[Tuple[str, str, str]] = None
+        # The commit the current load reads at, when pinned; ``None`` reads the branch.
+        self._ref: Optional[str] = None
+        # Whether the last load listed the whole repository: GitHub reports no
+        # file as gone, so only a listing read whole shows a file was removed,
+        # and a sync then removes every file even when the load is empty.
+        self.listing_complete = False
 
     def _use_token(self, token: Optional[str]) -> None:
         """Send ``token`` (or nothing) on every following request."""
@@ -390,14 +440,19 @@ class GitHubLoader(BaseRemote):
         The blob URL used for citations was hard-coded to ``main``, which
         produced dead source links for every ``master``-default repo.
         """
+        self._lookup_failed = False
         try:
             response = self._make_request(f"https://api.github.com/repos/{repo_name}")
-            branch = response.json().get("default_branch")
+            repository = response.json()
+            # The same response declares the licence: kept, no request of its own.
+            self.license = _license_name(repository)
+            branch = repository.get("default_branch")
             if branch:
                 return str(branch)
         except (GitHubRateLimited, GitHubTokenRejected):
             raise
         except Exception as e:
+            self._lookup_failed = True
             logger.warning(
                 "Could not resolve default branch for %s (%s); assuming 'main'",
                 repo_name, e,
@@ -430,6 +485,14 @@ class GitHubLoader(BaseRemote):
         payload = response.json()
         if isinstance(payload, dict) and "tree" not in payload and "message" in payload:
             raise Exception(f"GitHub API error: {payload.get('message')}")
+        if not isinstance(payload, dict) or not isinstance(payload.get("tree"), list):
+            # Not an empty repository: that would read as every file removed.
+            raise Exception("GitHub API error: the tree answer has no tree")
+        self.blob_shas.update({
+            item["path"]: item["sha"]
+            for item in payload.get("tree", [])
+            if item.get("type") == "blob" and isinstance(item.get("path"), str) and isinstance(item.get("sha"), str)
+        })
         entries = [
             (item.get("path", ""), int(item.get("size") or 0))
             for item in payload.get("tree", [])
@@ -465,10 +528,12 @@ class GitHubLoader(BaseRemote):
 
     def fetch_file_content(self, repo_url: str, file_path: str) -> Optional[str]:
         """Fetch file content. Returns None if file should be skipped (binary files or empty files)."""
-        url = f"https://api.github.com/repos/{repo_url}/contents/{file_path}"
+        url = f"https://api.github.com/repos/{repo_url}/contents/{file_path}{self._ref_query()}"
         response = self._make_request(url)
 
         content = response.json()
+        if isinstance(content.get("sha"), str):
+            self.blob_shas[file_path] = content["sha"]
 
         if content.get("encoding") == "base64":
             if self.is_text_file(file_path):  # Handle only text files
@@ -593,7 +658,7 @@ class GitHubLoader(BaseRemote):
             :meth:`fetch_repo_tree`, so :meth:`select_files` can apply the
             size cap.
         """
-        url = f"https://api.github.com/repos/{repo_url}/contents/{path}"
+        url = f"https://api.github.com/repos/{repo_url}/contents/{path}{self._ref_query()}"
         response = self._make_request(url)
 
         contents = response.json()
@@ -621,7 +686,7 @@ class GitHubLoader(BaseRemote):
     def _list_candidate_files(self, repo_name: str, branch: str) -> List[str]:
         """Enumerate ingestable paths, preferring the single tree request."""
         try:
-            entries, truncated = self.fetch_repo_tree(repo_name, branch)
+            entries, truncated = self.fetch_repo_tree(repo_name, self._ref or branch)
             if not truncated:
                 return self.select_files(entries)
             logger.warning(
@@ -637,18 +702,13 @@ class GitHubLoader(BaseRemote):
             )
         return self.select_files(self.fetch_repo_entries(repo_name))
 
-    def load_data(self, inputs: Union[str, Dict[str, Any]]) -> List[Document]:
-        """Load every ingestable text file of a repository as a Document.
-
-        Args:
-            inputs: The repository URL, or ``{"repo_url", "access_token"}``
-                for a source synced from a GitHub connection.
+    def _repository(self, inputs: Union[str, Dict[str, Any]]) -> str:
+        """``owner/name`` of the repository ``inputs`` names, the token it brings put to use.
 
         Raises:
             ValueError: ``inputs`` names no github.com repository.
             PrivateRepositoryError: Only the instance-wide token is available
                 and the repository is not public.
-            GitHubTokenRejected: GitHub refused the connection's token.
         """
         repo_url, token = self._parse_inputs(inputs)
         if token:
@@ -661,16 +721,135 @@ class GitHubLoader(BaseRemote):
                 "Expected a github.com URL like https://github.com/owner/name."
             )
         self.ensure_instance_token_allowed(repo_name)
+        return repo_name
+
+    def sync_fingerprint(self, inputs: Union[str, Dict[str, Any]]) -> Optional[str]:
+        """The commit the repository's default branch points at, in two small requests (D22).
+
+        A sync whose stored fingerprint is this one downloads nothing: the
+        files are the ones it indexed. The next :meth:`load_data` of the same
+        branch reads this commit, not the branch's head then, so the
+        fingerprint describes what was read. ``None`` when the commit can't be
+        read, or when the repository lookup failed.
+
+        Raises:
+            GitHubRateLimited: GitHub rate-limited the account.
+            GitHubTokenRejected: GitHub refused the connection's token.
+        """
+        repo_name = self._repository(inputs)
         branch = self.get_default_branch(repo_name)
+        if self._lookup_failed:
+            # The branch is a guess and the licence unknown: a fingerprint stored
+            # now would make the next sync, the lookup back, skip a licence changed meanwhile.
+            self._pinned = None
+            return None
+        try:
+            response = self._make_request(f"https://api.github.com/repos/{repo_name}/branches/{branch}")
+            commit = (response.json().get("commit") or {}).get("sha")
+        except (GitHubRateLimited, GitHubTokenRejected):
+            raise
+        except Exception as e:
+            logger.warning("Could not read the head commit of %s@%s (%s)", repo_name, branch, e)
+            self._pinned = None
+            return None
+        if not isinstance(commit, str) or not _COMMIT_SHA.fullmatch(commit):
+            self._pinned = None
+            return None
+        self._pinned = (repo_name, branch, commit)
+        return f"{repo_name}@{branch}:{commit}"
+
+    def _ref_query(self) -> str:
+        """The ``?ref=`` a contents request needs to read the pinned commit; empty to read the default branch."""
+        return f"?ref={self._ref}" if self._ref else ""
+
+    def _without_held(self, repo_name: str, documents: List[Document]) -> List[Document]:
+        """``documents`` less the files whose blob id is the one the index holds, named in ``not_modified``.
+
+        For a load whose repository lookup failed: the licence is unknown, not
+        removed, so a file whose bytes did not change keeps what the index has
+        instead of having its metadata rewritten without it.
+
+        Args:
+            repo_name: ``owner/name``.
+            documents: The files read from the archive.
+        """
+        owner, _, repo = repo_name.partition("/")
+        kept = []
+        for document in documents:
+            file_path = document.extra_info.get("file_path", "")
+            key = github_key(owner, repo, file_path)
+            held = self.previous_validators(key).get("version")
+            if held and self.blob_shas.get(file_path) == held:
+                self.not_modified.add(key)
+            else:
+                kept.append(document)
+        return kept
+
+    def load_data(self, inputs: Union[str, Dict[str, Any]]) -> List[Document]:
+        """Load every ingestable text file of a repository as a Document.
+
+        On the per-file path, a file whose blob id in the tree listing is the
+        one the index holds (``previous``, D22) is not fetched: it is named in
+        ``not_modified`` and left out. When the repository lookup failed, so
+        is such a file read from the archive: it keeps the licence the index has.
+
+        Args:
+            inputs: The repository URL, or ``{"repo_url", "access_token"}``
+                for a source synced from a GitHub connection.
+
+        Raises:
+            ValueError: ``inputs`` names no github.com repository.
+            PrivateRepositoryError: Only the instance-wide token is available
+                and the repository is not public.
+            GitHubTokenRejected: GitHub refused the connection's token.
+        """
+        self.fetch_failed = {}
+        self.listing_complete = False
+        self.not_modified = set()
+        self.license = None
+        self.commit = None
+        self.blob_shas = {}
+        repo_name = self._repository(inputs)
+        branch = self.get_default_branch(repo_name)
+        pinned, self._pinned = self._pinned, None
+        self._ref = None
+        if pinned is not None and pinned[0] == repo_name:
+            # The branch and commit the fingerprint names, together: a default
+            # branch changed since then would otherwise be read at its own head.
+            branch, self._ref = pinned[1], pinned[2]
         documents = self._read_archive(repo_name, branch)
         if documents is not None:
             logger.info("Read %d file(s) from the %s@%s archive", len(documents), repo_name, branch)
+            if self._lookup_failed:
+                documents = self._without_held(repo_name, documents)
+            self.listing_complete = True
             return documents
 
         files = self._list_candidate_files(repo_name, branch)
         check_file_count(len(files))
+        # Read at the pinned commit: the links can point at it.
+        self.commit = self._ref
+        owner, _, repo = repo_name.partition("/")
+        # The repository's own facts (branch, licence) are every file's: a file
+        # indexed under others is read again, its text kept, its metadata rewritten.
+        facts_now = origin_tag(self._facts(branch, "").get(ORIGIN_FIELD))
+        unchanged = set()
+        for file_path in files:
+            key = github_key(owner, repo, file_path)
+            validators = self.previous_validators(key)
+            held = validators.get("version")
+            # The listing's blob id is the one indexed: the same bytes, nothing to fetch. A record
+            # from before origin tags were kept says nothing about the facts, and is not read again for them;
+            # nor is one when the repository lookup failed: the licence is unknown, not removed.
+            held_facts = validators.get("origin_tag")
+            if held and self.blob_shas.get(file_path) == held and (
+                held_facts is None or self._lookup_failed or held_facts == facts_now
+            ):
+                unchanged.add(file_path)
+                self.not_modified.add(key)
+        files = [file_path for file_path in files if file_path not in unchanged]
         logger.info(
-            "Fetching %d file(s) from %s@%s", len(files), repo_name, branch
+            "Fetching %d file(s) from %s@%s (%d unchanged)", len(files), repo_name, branch, len(unchanged),
         )
 
         # Fetch in parallel: this phase is pure network latency, and it was
@@ -691,6 +870,9 @@ class GitHubLoader(BaseRemote):
             except Exception as e:
                 # One unreadable file must not sink the whole repo ingest.
                 logger.warning("Skipping %s: %s", file_path, e)
+                reason = fetch_failure(e)
+                if reason:
+                    self.fetch_failed[file_path] = reason
                 return file_path, None
 
         max_workers = min(self._max_workers(), len(files)) or 1
@@ -706,17 +888,58 @@ class GitHubLoader(BaseRemote):
             # Skip binary files (content is None)
             if not content:
                 continue
-            documents.append(self._document(repo_name, branch, file_path, content))
+            documents.append(self._document(repo_name, branch, file_path, content, self._facts(branch, file_path)))
+        # Set last: a listing or fetch that raised above leaves it False.
+        self.listing_complete = True
         return documents
 
+    def _facts(self, branch: str, file_path: str) -> Dict[str, Any]:
+        """What the load's responses said about one file (M04): its blob id, branch, licence and the commit.
+
+        The commit is the file's ``revision`` (``document_identity.REVISION_FIELD``):
+        its link is pinned to it, and a new commit that leaves the file's blob
+        alone changes nothing the sync compares, so the file keeps its older
+        permalink (same content). Only what the load already read; nothing is
+        requested per file (the last commit that touched a file would cost one
+        request each, so it is not kept).
+        """
+        return document_facts(
+            version=self.blob_shas.get(file_path),
+            origin={"branch": branch, "license": self.license},
+            revision=self.commit,
+        )
+
     @staticmethod
-    def _document(repo_name: str, branch: str, file_path: str, text: str) -> Document:
+    def _document(
+        repo_name: str, branch: str, file_path: str, text: str, facts: Optional[Dict[str, Any]] = None,
+    ) -> Document:
+        """One file's document: in the tree at its repository path, keyed ``owner/repo:path``.
+
+        No title: a file has none upstream, so it is titled by its file name
+        when its identity is stamped (``stamp_remote_documents``). Its link
+        points at the commit the load read (the facts' ``revision``), so it
+        shows the indexed text however the branch moves on; at the branch when
+        the commit is unknown (the per-file path).
+
+        Args:
+            repo_name: ``owner/name``.
+            branch: The branch read.
+            file_path: The file's repository path.
+            text: Its text.
+            facts: The file's ``document_facts`` (:meth:`_facts`).
+        """
+        facts = dict(facts or {})
+        ref = facts.get(REVISION_FIELD) or branch
+        url = f"https://github.com/{repo_name}/blob/{ref}/{file_path}"
+        owner, _, repo = repo_name.partition("/")
         return Document(
             text=text,
             doc_id=file_path,
             extra_info={
-                "title": file_path,
-                "source": f"https://github.com/{repo_name}/blob/{branch}/{file_path}",
+                "file_path": file_path,
+                "source": url,
+                **remote_identity(github_key, owner, repo, file_path, url=url),
+                **facts,
             },
         )
 
@@ -730,7 +953,7 @@ class GitHubLoader(BaseRemote):
 
         Args:
             repo_name: ``owner/name``.
-            branch: The ref to read.
+            branch: The branch read (its pinned commit's tarball when the load is pinned).
 
         Returns:
             The documents in path order, or None when the tarball can't be
@@ -744,7 +967,7 @@ class GitHubLoader(BaseRemote):
         max_archive = self._max_archive_bytes()
         if not max_archive:
             return None
-        url = f"https://api.github.com/repos/{repo_name}/tarball/{branch}"
+        url = f"https://api.github.com/repos/{repo_name}/tarball/{self._ref or branch}"
         try:
             response = self._get_waiting_out_short_limit(url, timeout=100, stream=True)
         except requests.RequestException as e:
@@ -768,22 +991,29 @@ class GitHubLoader(BaseRemote):
                 return None
         finally:
             response.close()
-        return [self._document(repo_name, branch, path, texts[path]) for path in sorted(texts)]
+        return [
+            self._document(repo_name, branch, path, texts[path], self._facts(branch, path)) for path in sorted(texts)
+        ]
 
     def _archive_texts(self, raw: Any, max_archive: int) -> Dict[str, str]:
         """``{path: text}`` of the ingestable files in a gzipped tarball stream.
 
         GitHub puts every path under one ``owner-repo-sha/`` folder; it is
         dropped. Files that fail the skip-list, the text check or the size
-        cap, are empty, or aren't UTF-8 are left out.
+        cap, are empty, or aren't UTF-8 are left out. The commit the tarball
+        holds (its pax header's full id, else the folder's abbreviated one)
+        goes to ``self.commit``, and each kept file's git blob id to
+        ``self.blob_shas``.
         """
         if hasattr(raw, "decode_content"):
             raw.decode_content = True
         max_file = self._max_file_bytes()
         texts: Dict[str, str] = {}
         skipped_big = 0
+        folder = None
         with tarfile.open(fileobj=_CappedReader(raw, max_archive), mode="r|gz") as tar:
             for member in tar:
+                folder = folder or member.name.partition("/")[0]
                 if not member.isfile():
                     continue
                 _, _, path = member.name.partition("/")
@@ -795,14 +1025,19 @@ class GitHubLoader(BaseRemote):
                 handle = tar.extractfile(member)
                 if handle is None:
                     continue
+                data = handle.read()
                 try:
-                    text = handle.read().decode("utf-8").strip()
+                    text = data.decode("utf-8").strip()
                 except UnicodeDecodeError:
                     continue
                 if text:
                     texts[path] = text
+                    self.blob_shas[path] = git_blob_sha(data)
                     # Stops reading a repo over INGEST_MAX_FILES; not caught below, so it fails the load.
                     check_file_count(len(texts))
+            comment = str(tar.pax_headers.get("comment") or "")
+        short = _SHORT_SHA.search(folder or "")
+        self.commit = comment if _COMMIT_SHA.fullmatch(comment) else (short.group(1) if short else None)
         if skipped_big:
             logger.info("Skipped %d file(s) over the %d-byte cap", skipped_big, max_file)
         return texts

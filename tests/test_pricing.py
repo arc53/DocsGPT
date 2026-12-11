@@ -137,3 +137,36 @@ class TestCatalogFields:
         assert (caps.input_cost_per_million, caps.output_cost_per_million) == (0.15, 0.5)
         assert caps.cached_input_cost_per_million == 0.03
         assert caps.cache_write_cost_per_million is None
+
+
+class TestFormatUsd:
+    @pytest.mark.parametrize(
+        "amount, shown",
+        [
+            (0, "$0.00"),
+            (1.25, "$1.25"),
+            (1, "$1.00"),
+            (1234.5, "$1234.50"),
+            (0.999, "$1.00"),
+            (0.05, "$0.05"),
+            (0.0123, "$0.01"),
+            # Under a cent, two decimals would say $0.00 or $0.01.
+            (0.005, "$0.005"),
+            (0.0099999, "$0.0099999"),
+            (0.00006, "$0.00006"),
+            (0.00005, "$0.00005"),
+            (0.00003456, "$0.00003456"),
+            (0.00000015, "$0.00000015"),
+            (0.00000001, "$0.00000001"),
+            # Finer than a cost is ever recorded.
+            (0.000000001, "$0.00"),
+        ],
+    )
+    def test_keeps_an_amount_under_a_cent_readable(self, amount, shown):
+        assert pricing.format_usd(amount) == shown
+
+    def test_a_cost_and_a_cost_limit_are_stored_to_the_same_decimals(self):
+        from docsgpt.storage.db.models import quota_policies_table, token_usage_table
+
+        assert token_usage_table.c.cost.type.scale == pricing.COST_DECIMALS
+        assert quota_policies_table.c.cost_limit_usd.type.scale == pricing.COST_DECIMALS

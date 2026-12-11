@@ -47,11 +47,18 @@ import RetrievalOptions, {
   isPrescreenConfigValid,
   optionsToConfig,
   sourceHasFileLinks,
+  sourceReadsFiles,
 } from '../settings/components/RetrievalOptions';
 import useNewSourceOptions from '../settings/components/useNewSourceOptions';
 import useRetrievalAvailability from '../settings/components/useRetrievalAvailability';
 import { knowledgeLink } from '../settings/knowledgeLink';
+import DuplicateSourceActions from '../upload/DuplicateSourceActions';
+import {
+  type DuplicateSource,
+  duplicateSourceOf,
+} from '../upload/duplicateSource';
 import type { AppDispatch } from '../store';
+import { ingestLimitMessage } from '../upload/ingestLimits';
 import { formatClock, formatCount } from '../utils/dateTimeUtils';
 import { ACCOUNT_NAME_MAX } from './accounts';
 import ConnectorIcon from './ConnectorIcon';
@@ -248,6 +255,9 @@ export default function ConnectWizard({
   const [setupValues, setSetupValues] = useState<Record<string, string>>({});
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
+  // The source a refused sync's selection already is (409 duplicate_source):
+  // the wizard offers to open or sync that one instead of adding a copy.
+  const [duplicate, setDuplicate] = useState<DuplicateSource | null>(null);
   const [tools, setTools] = useState<ConnectionTool[]>([]);
   const [sources, setSources] = useState<CreatedSource[]>([]);
   const [selectedFiles, setSelectedFiles] = useState<string[]>([]);
@@ -256,6 +266,31 @@ export default function ConnectWizard({
   const [linearSelection, setLinearSelection] = useState<LinearSelection>(
     EMPTY_LINEAR_SELECTION,
   );
+  // The warning is about the selection that was refused: once the account or
+  // what is picked changes, it and its "Sync now" are about something else.
+  const pickedKey = [
+    connectionId ?? '',
+    selectedFiles.join(','),
+    selectedFolders.join(','),
+    selectedRepo ?? '',
+    JSON.stringify(linearSelection),
+    // What a service with setup fields syncs (an S3 bucket and prefix).
+    JSON.stringify(setupValues),
+  ].join('|');
+  // The selection as it is now: an answer to a setup sent for another one
+  // (the pickers stay usable while it is pending) is not about it.
+  const pickedRef = useRef(pickedKey);
+  // A size refusal shown for the selection: it goes with it, as the warning does.
+  const sizeRefusalRef = useRef('');
+  useEffect(() => {
+    pickedRef.current = pickedKey;
+    setDuplicate(null);
+    const refused = sizeRefusalRef.current;
+    if (refused) {
+      sizeRefusalRef.current = '';
+      setError((shown) => (shown === refused ? '' : shown));
+    }
+  }, [pickedKey]);
   // A connector that asks about its tools (GitHub) offers them switched on.
   const [toolsOn, setToolsOn] = useState(true);
   const [toolsOpen, setToolsOpen] = useState(false);
@@ -313,8 +348,14 @@ export default function ConnectWizard({
   const syncing = canSync && (mode === 'sync' || syncOn);
   const { value: retrievalOptions, setValue: setRetrievalOptions } =
     useNewSourceOptions(token, step === 'setup' && syncing);
-  const { graphRAGAvailable, hybridAvailable, availableModels, decision } =
-    useRetrievalAvailability(token, step === 'setup' && syncing);
+  const {
+    graphRAGAvailable,
+    hybridAvailable,
+    storeCapabilities,
+    availableModels,
+    decision,
+    sourceOcr,
+  } = useRetrievalAvailability(token, step === 'setup' && syncing);
   // Tools the user opts into while choosing what to sync, not on sign-in.
   const offerTools =
     connector.setup.tools === 'ask' &&
@@ -730,6 +771,8 @@ export default function ConnectWizard({
     }
     setPending(true);
     setError('');
+    setDuplicate(null);
+    const submitted = pickedRef.current;
     try {
       const data = await connectorsService.setup(
         activeConnectionId,
@@ -750,6 +793,22 @@ export default function ConnectWizard({
         idempotencyKey,
       );
       if (!data?.success) {
+        const copy = duplicateSourceOf(data);
+        if (copy) {
+          // Shown only while the selection is still the one that was refused.
+          if (pickedRef.current === submitted) setDuplicate(copy);
+          return;
+        }
+        // A selection over a size cap says so with its numbers, while it is
+        // still the selection that was sent.
+        const refusal = ingestLimitMessage(t, data);
+        if (refusal) {
+          if (pickedRef.current === submitted) {
+            sizeRefusalRef.current = refusal;
+            setError(refusal);
+          }
+          return;
+        }
         setError(setupRefusal(data?.code));
         return;
       }
@@ -1060,6 +1119,27 @@ export default function ConnectWizard({
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       )}
+      {duplicate && (
+        <Alert variant="warning" data-duplicate-source={duplicate.id}>
+          <AlertDescription>
+            <p>
+              {t('settings.sources.duplicate.message', {
+                name: duplicate.name,
+                interpolation: { escapeValue: false },
+              })}
+            </p>
+            <DuplicateSourceActions
+              source={duplicate}
+              onDone={finish}
+              onOpen={(source) => {
+                onFinished?.();
+                close();
+                navigate(knowledgeLink({ sourceId: source.id }));
+              }}
+            />
+          </AlertDescription>
+        </Alert>
+      )}
       {chooseAccount && (
         <FormField label={t('settings.connectors.wizard.account')}>
           <Select
@@ -1285,9 +1365,15 @@ export default function ConnectWizard({
         onChange={setRetrievalOptions}
         hybridAvailable={hybridAvailable}
         graphRAGAvailable={graphRAGAvailable}
+        storeCapabilities={storeCapabilities}
         availableModels={availableModels}
         decision={decision}
-        linksAvailable={sourceHasFileLinks(connector.key)}
+        linksAvailable={sourceHasFileLinks(connector.sync_ingestor)}
+        // A drive or a bucket holds files that may be scans; a repo's code
+        // or a feed's posts do not.
+        sourceOcr={
+          sourceReadsFiles(connector.sync_ingestor) ? sourceOcr : 'off'
+        }
       />
     </>
   );

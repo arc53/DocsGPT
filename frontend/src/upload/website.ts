@@ -308,7 +308,6 @@ export function isWebsiteDraftValid(
 /** Refusal codes of the /api/website routes and the website key that words each. */
 const REFUSAL_KEYS = new Map<unknown, string>([
   ['wiki', 'wikiSource'],
-  ['chunks_unsupported', 'chunksUnsupported'],
   ['last_entry', 'removeLast'],
   ['invalid_config', 'invalidConfig'],
   ['not_found', 'notFound'],

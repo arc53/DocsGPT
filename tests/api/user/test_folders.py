@@ -94,7 +94,7 @@ class TestCreate:
         assert body["type"] == "source"
         assert body["parent_id"] is None
         assert (body["item_count"], body["folder_count"]) == (0, 0)
-        assert body["used_by"] == {"agents": [], "others": 0}
+        assert body["used_by"] == {"agents": [], "others": 0, "others_workflows": 0}
 
     @pytest.mark.parametrize("name", ["", "   ", "x" * 81, "bad\x07name", 7, None])
     def test_rejects_bad_names(self, app, pg_conn, name):

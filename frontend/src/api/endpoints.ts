@@ -114,13 +114,24 @@ const endpoints = {
     WEBSITE_REMOVE: '/api/website/remove',
     REINGEST_SOURCE: '/api/sources/reingest',
     SOURCE_FROM_ATTACHMENTS: '/api/sources/from_attachments',
+    SOURCE: (id: string) => `/api/sources/${id}`,
     SOURCE_CONFIG: (id: string) => `/api/sources/${id}/config`,
     SOURCE_SEARCH: (id: string) => `/api/sources/${id}/search`,
     SOURCE_DEFAULTS: '/api/sources/defaults',
     SOURCE_WORKSPACE: (id: string) =>
       `/api/sources/${encodeURIComponent(id)}/workspace`,
-    SOURCE_CHUNK: (id: string, chunkKey: string, excerpt?: string) => {
+    SOURCE_DOCUMENT: (id: string, path: string, docId?: string) =>
+      `/api/sources/${encodeURIComponent(id)}/documents?${new URLSearchParams(
+        docId ? { path, doc_id: docId } : { path },
+      ).toString()}`,
+    SOURCE_CHUNK: (
+      id: string,
+      chunkKey: string,
+      excerpt?: string,
+      docId?: string,
+    ) => {
       const params = new URLSearchParams({ chunk_key: chunkKey });
+      if (docId) params.set('doc_id', docId);
       if (excerpt) params.set('excerpt', excerpt);
       return `/api/sources/${id}/chunk?${params.toString()}`;
     },
@@ -144,11 +155,26 @@ const endpoints = {
     },
     SOURCE_GRAPH_NODE: (id: string, nodeId: string) =>
       `/api/sources/${id}/graph/node/${encodeURIComponent(nodeId)}`,
+    SOURCE_GRAPH_CHUNK: (id: string, chunkId: string) =>
+      `/api/sources/${id}/graph/chunk/${encodeURIComponent(chunkId)}`,
     TASK_STATUS: (taskId: string) => `/api/task_status?task_id=${taskId}`,
     WIKI_PAGES: (id: string) => `/api/sources/${id}/wiki/pages`,
     WIKI_PAGE: (id: string, path: string) =>
       `/api/sources/${id}/wiki/page?path=${encodeURIComponent(path)}`,
     WIKI_SETTINGS: (id: string) => `/api/sources/${id}/wiki/settings`,
+    WIKI_REVISIONS: (id: string, query: { path?: string; pageId?: string }) =>
+      query.pageId
+        ? `/api/sources/${id}/wiki/revisions?page_id=${encodeURIComponent(query.pageId)}`
+        : `/api/sources/${id}/wiki/revisions?path=${encodeURIComponent(query.path ?? '')}`,
+    WIKI_REVISION: (id: string, revisionId: string) =>
+      `/api/sources/${id}/wiki/revisions/${encodeURIComponent(revisionId)}`,
+    WIKI_REVISION_RESTORE: (id: string, revisionId: string) =>
+      `/api/sources/${id}/wiki/revisions/${encodeURIComponent(revisionId)}/restore`,
+    WIKI_DELETED_PAGES: (id: string, page: { limit: number; after?: string }) =>
+      `/api/sources/${id}/wiki/deleted?${new URLSearchParams({
+        limit: String(page.limit),
+        ...(page.after ? { after: page.after } : {}),
+      }).toString()}`,
     GET_AVAILABLE_TOOLS: '/api/available_tools',
     GET_USER_TOOLS: '/api/get_tools',
     CREATE_TOOL: '/api/create_tool',
@@ -185,6 +211,9 @@ const endpoints = {
       `/api/connections/${encodeURIComponent(id)}/setup`,
     CONNECTION_RECONNECT: (id: string) =>
       `/api/connections/${encodeURIComponent(id)}/reconnect`,
+    /** A broken team account's "Tell the Admins": GET when, POST to tell. */
+    CONNECTION_TELL_ADMINS: (id: string) =>
+      `/api/connections/${encodeURIComponent(id)}/tell-admins`,
     CONNECTION_PICKER_TOKEN: (id: string) =>
       `/api/connections/${encodeURIComponent(id)}/picker-token`,
     CONNECTION_REFRESH_TOOLS: (id: string) =>
@@ -209,11 +238,15 @@ const endpoints = {
       path?: string,
       search?: string,
       injection?: 'flagged',
+      manual?: 'unattached',
+      locate?: string,
     ) =>
       `/api/get_chunks?id=${docId}&page=${page}&per_page=${per_page}${
         path ? `&path=${encodeURIComponent(path)}` : ''
       }${search ? `&search=${encodeURIComponent(search)}` : ''}${
         injection ? `&injection=${injection}` : ''
+      }${manual ? `&manual=${manual}` : ''}${
+        locate ? `&locate=${encodeURIComponent(locate)}` : ''
       }`,
     INJECTION_REVIEW: (sourceId: string) =>
       `/api/sources/${encodeURIComponent(sourceId)}/injection_review`,
@@ -274,9 +307,18 @@ const endpoints = {
       `/api/user/models/${encodeURIComponent(id)}/usage`,
     CUSTOM_MODEL_TEST_PAYLOAD: '/api/user/models/test',
     ACTIVITY_NOW: '/api/activity/now',
+    /** What waits for the caller, as rows (the "Waiting for you" toast) and per workspace (the switcher's marks); any workspace. */
+    ACTIVITY_WAITING_FOR_YOU: '/api/activity/waiting_for_you',
     ACTIVITY_HISTORY: (params: string) => `/api/activity/history?${params}`,
     ACTIVITY_PLANNED: (from: string, to: string, tz: string) =>
       `/api/activity/planned?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&tz=${encodeURIComponent(tz)}`,
+    /** A request a run made of the caller (Ask a Person); any workspace. */
+    PERSON_REQUEST: (id: string) =>
+      `/api/person_requests/${encodeURIComponent(id)}`,
+    PERSON_REQUEST_ANSWER: (id: string) =>
+      `/api/person_requests/${encodeURIComponent(id)}/answer`,
+    PERSON_REQUEST_CANCEL: (id: string) =>
+      `/api/person_requests/${encodeURIComponent(id)}/cancel`,
     MESSAGE_CANCEL: (messageId: string) =>
       `/api/messages/${encodeURIComponent(messageId)}/cancel`,
     USER_SCHEDULES: '/api/schedules',

@@ -534,6 +534,16 @@ describe('ConversationBubble', () => {
     ) as HTMLButtonElement;
     expect(edit.dataset.size).toBe('icon-xs');
     expect(edit.dataset.shape).toBe('pill');
+    // Hidden by opacity, not visibility: Tab reaches it, focus and touch show it.
+    // The classes sit on its wrapper (IconButton owns its effects).
+    const reveal = edit.parentElement as HTMLElement;
+    expect(edit.classList.contains('invisible')).toBe(false);
+    expect(reveal.classList.contains('invisible')).toBe(false);
+    expect(reveal.classList.contains('opacity-0')).toBe(true);
+    expect(reveal.classList.contains('group-focus-within:opacity-100')).toBe(
+      true,
+    );
+    expect(reveal.classList.contains('pointer-coarse:opacity-100')).toBe(true);
     await act(async () => edit.click());
 
     const cancel = buttonByText(en.conversation.edit.cancel);
@@ -543,6 +553,36 @@ describe('ConversationBubble', () => {
     expect(update.dataset.variant).toBe('default');
     expect(update.dataset.shape).toBe('pill');
     expect(update.disabled).toBe(true);
+  });
+
+  it('closes an open editor once the question may no longer be edited', async () => {
+    const submit = vi.fn();
+    await render(
+      <ConversationBubble
+        type="QUESTION"
+        message="Hello"
+        handleUpdatedQuestionSubmission={submit}
+      />,
+    );
+    const edit = container.querySelector(
+      `button[aria-label="${tr('conversation.edit.label')}"]`,
+    ) as HTMLButtonElement;
+    await act(async () => edit.click());
+    const textarea = container.querySelector('textarea') as HTMLTextAreaElement;
+    expect(textarea).not.toBeNull();
+
+    // An answer starts: the question is locked while the editor is open.
+    await render(
+      <ConversationBubble
+        type="QUESTION"
+        message="Hello"
+        canEdit={false}
+        handleUpdatedQuestionSubmission={submit}
+      />,
+    );
+    expect(container.querySelector('textarea')).toBeNull();
+    expect(buttonByText(en.conversation.edit.update)).toBeUndefined();
+    expect(submit).not.toHaveBeenCalled();
   });
 
   it('renders the question on the secondary tint with a foreground chevron', async () => {
@@ -1085,7 +1125,12 @@ describe('ConversationBubble', () => {
     const openSources = vi.fn();
     await render(
       <ChatCompanionContext.Provider value={{ openSources }}>
-        <ConversationBubble type="ANSWER" message="Answer" sources={sources} />
+        <ConversationBubble
+          type="ANSWER"
+          message="Answer"
+          sources={sources}
+          answeredAt="2026-11-30T09:00:00"
+        />
       </ChatCompanionContext.Provider>,
     );
     const header = Array.from(
@@ -1095,7 +1140,12 @@ describe('ConversationBubble', () => {
     ).find((b) => b.textContent?.includes(tr('conversation.sources.title')))!;
     expect(header.hasAttribute('aria-haspopup')).toBe(false);
     await act(async () => header.click());
-    expect(openSources).toHaveBeenLastCalledWith(sources, undefined);
+    // With when the answer was saved, for its reader.
+    expect(openSources).toHaveBeenLastCalledWith(
+      sources,
+      undefined,
+      '2026-11-30T09:00:00',
+    );
     expect(document.body.querySelector('[role="dialog"]')).toBeNull();
 
     // A card opens its own source's reader in the same slot.
@@ -1103,7 +1153,11 @@ describe('ConversationBubble', () => {
       '#source-2 > div > button',
     )!;
     await act(async () => card.click());
-    expect(openSources).toHaveBeenLastCalledWith(sources, 2);
+    expect(openSources).toHaveBeenLastCalledWith(
+      sources,
+      2,
+      '2026-11-30T09:00:00',
+    );
   });
 
   // S1: every panel under an answer shares the answer surface.

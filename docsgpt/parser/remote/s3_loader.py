@@ -1,14 +1,18 @@
+import hashlib
 import json
 import logging
 import os
 import tempfile
 import mimetypes
-from typing import List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 from docsgpt.core.url_validation import SSRFError, validate_url
+from docsgpt.parser.file.base_parser import OcrRefusedError
 from docsgpt.parser.file.constants import SUPPORTED_SOURCE_DOCUMENT_EXTENSIONS
 from docsgpt.parser.ingest_limits import check_file_count
-from docsgpt.parser.remote.base import BaseRemote
+from docsgpt.parser.remote.base import GONE_STATUSES, BaseRemote
+from docsgpt.parser.remote.remote_documents import remote_identity
 from docsgpt.parser.schema.base import Document
+from docsgpt.storage.db.document_identity import document_facts, s3_key, upstream_time
 
 try:
     import boto3
@@ -17,6 +21,81 @@ except ImportError:
     boto3 = None
 
 logger = logging.getLogger(__name__)
+
+# The reader's own keys on a parsed file (its temporary name, its token count):
+# not the parser's, so not carried onto the S3 document.
+_READER_KEYS = {"title", "source", "file_path", "filename", "file_name", "token_count"}
+# What S3 answers for an object stored without a content type: no type at all.
+_NO_CONTENT_TYPE = {"binary/octet-stream", "application/octet-stream"}
+
+
+def carried_parser_metadata(documents: Iterable[Any], temp_name: str) -> Dict[str, Any]:
+    """The parser's metadata of a file parsed to several documents, for the one document they are joined into.
+
+    Finding 6: the S3 loader joins a parsed file's documents (a PDF's pages)
+    into one text, which used to drop everything the parser said about it.
+    A key every document gives the same value (the engine, a page count, OCR
+    diagnostics) is the file's and is kept; one that differs between them (a
+    page number) described a part and is dropped. The reader's own keys are
+    left out, and its title too unless it is the parser's (not the temporary
+    file's name). File-level keys stay on the document only (chunks never
+    carry them, D20); the file's parse record travels as ``Document.parse``
+    (``S3Loader.parse_records``).
+
+    Args:
+        documents: The parsed documents.
+        temp_name: The name of the temporary file they were parsed from.
+
+    Returns:
+        ``{key: value}`` to carry; ``title`` only when the parser gave one.
+    """
+    metadatas = [doc.extra_info for doc in documents if isinstance(getattr(doc, "extra_info", None), dict)]
+    if not metadatas:
+        return {}
+    shared = {
+        key: value for key, value in metadatas[0].items()
+        if all(key in meta and meta[key] == value for meta in metadatas[1:])
+    }
+    title = shared.get("title")
+    carried = {key: value for key, value in shared.items() if key not in _READER_KEYS and value is not None}
+    if isinstance(title, str) and title.strip() and title != temp_name:
+        carried["title"] = title
+    return carried
+
+
+def object_facts(response: Dict[str, Any]) -> Dict[str, Any]:
+    """What a ``GetObject`` response says about an object (M04, ``document_facts``).
+
+    ``version`` is its ``ETag``; its ``LastModified`` is when it last changed;
+    its ``ContentType`` is its media type unless S3 only defaulted one;
+    ``origin`` keeps its ``VersionId`` (a versioned bucket), size and user
+    metadata (:func:`_user_metadata`). Read from the response the load already has: nothing is requested.
+    """
+    content_type = response.get("ContentType")
+    version_id = response.get("VersionId")
+    size = response.get("ContentLength")
+    return document_facts(
+        version=response.get("ETag"),
+        media_type=None if str(content_type or "").lower() in _NO_CONTENT_TYPE else content_type,
+        origin_modified_at=response.get("LastModified"),
+        origin={
+            "version_id": version_id if version_id != "null" else None,
+            "size": size if isinstance(size, int) and not isinstance(size, bool) else None,
+            "metadata": _user_metadata(response.get("Metadata")),
+        },
+    )
+
+
+def _user_metadata(metadata: Any) -> Optional[List[Dict[str, str]]]:
+    """An object's user metadata as ``[{"name", "value"}]`` sorted by name.
+
+    A list of pairs rather than an object keyed by the user's own names, so a
+    store that maps every metadata key to a field (Elasticsearch) gains two
+    fields, not one per name anyone ever used.
+    """
+    if not isinstance(metadata, dict):
+        return None
+    return [{"name": str(name), "value": str(value)} for name, value in sorted(metadata.items())]
 
 
 # Plain-text suffixes the loader reads directly (no document parser).
@@ -83,6 +162,29 @@ class S3Loader(BaseRemote):
                 "boto3 is required for S3Loader. Install it with: pip install boto3"
             )
         self.s3_client = None
+        #: The objects of the last load left out because OCR was refused for
+        #: it (``{key: reason}``): they have no text without OCR. Not gone
+        #: from the bucket, so a sync keeps what the source has of them.
+        self.ocr_refused: Dict[str, str] = {}
+        #: What the last load read about each object (M04), by key: the
+        #: parser's metadata of a parsed document (``carried_parser_metadata``)
+        #: and the ``GetObject`` response's facts (``object_facts``).
+        self.parser_metadata: Dict[str, Dict[str, Any]] = {}
+        self.parse_records: Dict[str, Dict[str, Any]] = {}
+        self.object_facts: Dict[str, Dict[str, Any]] = {}
+        #: ``{key: reason}`` of the objects the last load listed but could not
+        #: download (throttled, a 5xx, refused; not one deleted since the
+        #: listing): a sync keeps their indexed chunks (D1).
+        self.fetch_failed: Dict[str, str] = {}
+        #: What the last listing said of each object, by key: ``ETag``, ``LastModified``, ``Size``.
+        self.listed: Dict[str, Dict[str, Any]] = {}
+        # ``(bucket, prefix, keys)`` of the last listing, reused by a load of the same objects.
+        self._listing: Optional[tuple] = None
+        #: Whether the last load listed the whole prefix: S3 reports no object
+        #: as gone, so only a listing read whole shows an object was removed,
+        #: and a sync then removes every file even when the load is empty.
+        self.listing_complete = False
+        self._listing_cut_short = False
 
     def _normalize_endpoint_url(self, endpoint_url: str, bucket: str) -> tuple[str, str]:
         """
@@ -237,7 +339,11 @@ class S3Loader(BaseRemote):
             List of object keys
         """
         objects = []
+        self.listed = {}
         paginator = self.s3_client.get_paginator("list_objects_v2")
+        # botocore stops without an error when a page says there is more but
+        # names no continuation token (some S3-compatible services).
+        self._listing_cut_short = False
 
         logger.info(f"Listing objects in bucket: '{bucket}' with prefix: '{prefix}'")
         logger.debug(f"S3 client endpoint: {self.s3_client.meta.endpoint_url}")
@@ -246,17 +352,24 @@ class S3Loader(BaseRemote):
             page_count = 0
             for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
                 page_count += 1
+                self._listing_cut_short = bool(page.get("IsTruncated"))
                 logger.debug(f"Processing page {page_count}, keys in response: {list(page.keys())}")
                 if "Contents" in page:
                     for obj in page["Contents"]:
                         key = obj["Key"]
                         if not key.endswith("/"):
                             objects.append(key)
+                            # What the listing says, for a conditional read (D22).
+                            self.listed[key] = {
+                                name: obj.get(name) for name in ("ETag", "LastModified", "Size") if name in obj
+                            }
                             logger.debug(f"Found object: {key}")
                 else:
                     logger.info(f"Page {page_count} has no 'Contents' key - bucket may be empty or prefix not found")
 
             logger.info(f"Found {len(objects)} objects in bucket '{bucket}'")
+            if self._listing_cut_short:
+                logger.warning(f"The listing of bucket '{bucket}' ended on a page that says there is more")
 
         except ClientError as e:
             error_code = e.response.get("Error", {}).get("Code", "")
@@ -310,6 +423,7 @@ class S3Loader(BaseRemote):
         try:
             response = self.s3_client.get_object(Bucket=bucket, Key=key)
             content = response["Body"].read()
+            self.object_facts[key] = object_facts(response)
 
             if self.is_text_file(key):
                 try:
@@ -324,14 +438,18 @@ class S3Loader(BaseRemote):
 
         except ClientError as e:
             error_code = e.response.get("Error", {}).get("Code", "")
-            if error_code == "NoSuchKey":
+            status = e.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+            if error_code == "NoSuchKey" or status in GONE_STATUSES:
+                # Deleted since the listing: gone, so a sync removes it.
                 return None
-            elif error_code == "AccessDenied":
-                print(f"Access denied to object: {key}")
-                return None
+            # Throttled, a 5xx or refused: listed but unreadable for now, so a
+            # sync keeps what it has indexed, not read as removed (D1).
+            self.fetch_failed[key] = (str(e) or error_code or type(e).__name__)[:300]
+            if error_code == "AccessDenied":
+                logger.warning(f"Access denied to object: {key}")
             else:
-                print(f"Error fetching object {key}: {e}")
-                return None
+                logger.warning(f"Could not download object {key}: {e}")
+            return None
 
         return None
 
@@ -344,7 +462,8 @@ class S3Loader(BaseRemote):
             key: Object key (filename)
 
         Returns:
-            Extracted text content
+            Extracted text content. What the parser said about the file
+            (:func:`carried_parser_metadata`) goes to ``self.parser_metadata[key]``.
         """
         ext = os.path.splitext(key)[1].lower()
 
@@ -355,13 +474,27 @@ class S3Loader(BaseRemote):
         try:
             from docsgpt.parser.file.bulk import SimpleDirectoryReader
 
-            reader = SimpleDirectoryReader(input_files=[tmp_path])
+            # A file callback, so the documents carry the parser's metadata (finding 6).
+            reader = SimpleDirectoryReader(input_files=[tmp_path], file_metadata=lambda name: {})
             documents = reader.load_data()
             if documents:
+                self.parser_metadata[key] = carried_parser_metadata(documents, os.path.basename(tmp_path))
+                # The file's parse record (engine, pages, OCR...), for the document's row (M05).
+                record = getattr(documents[0], "parse", None)
+                if isinstance(record, dict):
+                    self.parse_records[key] = record
                 return "\n\n".join(doc.text for doc in documents if doc.text)
             return None
+        except OcrRefusedError as refused:
+            # Not the object's fault: OCR may not run for this load.
+            logger.info("Leaving out %s: %s", key, refused)
+            self.ocr_refused[key] = refused.reason
+            return None
         except Exception as e:
-            print(f"Error processing document {key}: {e}")
+            # A parser timeout or crash: the object is there, so a sync keeps
+            # what it has indexed of it and reads it again next time (D1).
+            logger.warning(f"Could not parse object {key}: {e}")
+            self.fetch_failed[key] = f"Could not parse the file: {str(e) or type(e).__name__}"[:300]
             return None
         finally:
             if os.path.exists(tmp_path):
@@ -382,6 +515,60 @@ class S3Loader(BaseRemote):
 
         Returns:
             List of Document objects
+        """
+        self.listing_complete = False
+        bucket, prefix = self._open(inputs)
+        self.ocr_refused = {}
+        self.parser_metadata = {}
+        self.parse_records = {}
+        self.object_facts = {}
+        self.fetch_failed = {}
+        self.not_modified = set()
+        objects = self._list(bucket, prefix)
+        check_file_count(sum(1 for key in objects if self.is_text_file(key) or self.is_supported_document(key)))
+        documents = []
+
+        for key in objects:
+            if self._unchanged(bucket, key):
+                # The listing's ETag is the one indexed: the same object, not read again (D22).
+                self.not_modified.add(s3_key(bucket, key))
+                continue
+            content = self.get_object_content(bucket, key)
+            if content is None:
+                continue
+
+            parsed = self.parser_metadata.get(key, {})
+            documents.append(
+                Document(
+                    text=content,
+                    doc_id=key,
+                    extra_info={
+                        # The parser's metadata first (finding 6): the loader's names and identity win.
+                        **parsed,
+                        "title": parsed.get("title") or os.path.basename(key),
+                        "source": f"s3://{bucket}/{key}",
+                        "bucket": bucket,
+                        "key": key,
+                        # An ``s3://`` address is no link a reader can follow: no ``url``.
+                        **remote_identity(s3_key, bucket, key),
+                        **self.object_facts.get(key, {}),
+                    },
+                    parse=self.parse_records.get(key),
+                )
+            )
+
+        logger.info(
+            f"Loaded {len(documents)} documents from S3 bucket '{bucket}' ({len(self.not_modified)} unchanged)"
+        )
+        # Set last: a listing or read that raised above leaves it False.
+        self.listing_complete = not self._listing_cut_short
+        return documents
+
+    def _open(self, inputs: Any) -> tuple:
+        """Read the inputs and open the client: ``(bucket, prefix)``.
+
+        Raises:
+            ValueError: The inputs aren't JSON, or lack a credential or the bucket.
         """
         if isinstance(inputs, str):
             try:
@@ -415,28 +602,55 @@ class S3Loader(BaseRemote):
         if corrected_bucket and corrected_bucket != bucket:
             logger.info(f"Using corrected bucket name: '{corrected_bucket}' (original: '{bucket}')")
             bucket = corrected_bucket
+        return bucket, prefix
 
+    def _list(self, bucket: str, prefix: str) -> List[str]:
+        """The object keys under ``prefix``: the listing :meth:`sync_fingerprint` just made, else a new one."""
+        if self._listing is not None and self._listing[:2] == (bucket, prefix):
+            objects = self._listing[2]
+        else:
+            objects = self.list_objects(bucket, prefix)
+        self._listing = None
+        return objects
+
+    def _unchanged(self, bucket: str, key: str) -> bool:
+        """Whether the listing shows the object the index holds: the same ETag and LastModified as its last read (D22).
+
+        Replacing an object's metadata in place keeps its bytes and ETag but
+        moves its ``LastModified``: it is read again, so its facts are. A
+        record kept before the time was a validator compares the ETag alone.
+        The times are compared at whole seconds: the kept one is ``GetObject``'s
+        ``Last-Modified`` header, which has none, and some stores (MinIO) list
+        milliseconds.
+        """
+        held = self.previous_validators(s3_key(bucket, key))
+        listed = self.listed.get(key, {})
+        etag = listed.get("ETag")
+        if not held.get("version") or not isinstance(etag, str) or etag != held["version"]:
+            return False
+        held_time = upstream_time(held.get("origin_modified_at"))
+        listed_time = upstream_time(listed.get("LastModified"))
+        return (
+            held_time is None or listed_time is None
+            or held_time.replace(microsecond=0) == listed_time.replace(microsecond=0)
+        )
+
+    def sync_fingerprint(self, inputs: Any) -> Optional[str]:
+        """A hash of the bucket listing under the prefix: every object's key, ETag, size and time (D22).
+
+        One listing, which the load that follows reuses; no object is read.
+        ``None`` for a listing cut short: it does not show the whole prefix,
+        so it may not vouch for the index nor match the last complete one.
+        """
+        bucket, prefix = self._open(inputs)
         objects = self.list_objects(bucket, prefix)
-        check_file_count(sum(1 for key in objects if self.is_text_file(key) or self.is_supported_document(key)))
-        documents = []
-
-        for key in objects:
-            content = self.get_object_content(bucket, key)
-            if content is None:
-                continue
-
-            documents.append(
-                Document(
-                    text=content,
-                    doc_id=key,
-                    extra_info={
-                        "title": os.path.basename(key),
-                        "source": f"s3://{bucket}/{key}",
-                        "bucket": bucket,
-                        "key": key,
-                    },
-                )
-            )
-
-        logger.info(f"Loaded {len(documents)} documents from S3 bucket '{bucket}'")
-        return documents
+        self._listing = (bucket, prefix, objects)
+        if self._listing_cut_short:
+            return None
+        listed = [
+            [key, str(self.listed.get(key, {}).get("ETag")), str(self.listed.get(key, {}).get("Size")),
+             str(self.listed.get(key, {}).get("LastModified"))]
+            for key in sorted(objects)
+        ]
+        payload = json.dumps({"bucket": bucket, "prefix": prefix, "objects": listed}, sort_keys=True)
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()

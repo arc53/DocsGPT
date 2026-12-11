@@ -13,6 +13,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from '../components/ui/select';
+import ConfirmationModal from '../modals/ConfirmationModal';
+import { ActiveState } from '../models/misc';
 import { selectToken } from '../preferences/preferenceSlice';
 import { fmtNumber } from './AdminUI';
 import {
@@ -148,6 +150,7 @@ export default function QuotaEditor({
   const [form, setForm] = useState<QuotaForm>(() => policyToForm(policy));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [confirmState, setConfirmState] = useState<ActiveState>('INACTIVE');
 
   useEffect(() => {
     setForm(policyToForm(policy));
@@ -172,12 +175,14 @@ export default function QuotaEditor({
     }
   };
 
+  // The confirm waits on this promise. `submit` settles it either way and
+  // turns a failure into the inline Alert, so the dialog closes and shows it.
   const remove = () =>
     submit(() => adminService.deleteQuota(scope, subjectId, 'all', token));
 
   const save = () => {
     if (isEmptyForm(form)) {
-      if (policy) remove();
+      if (policy) setConfirmState('ACTIVE');
       return;
     }
     const result = formToPolicy(form, policy);
@@ -208,7 +213,7 @@ export default function QuotaEditor({
       <BudgetField
         label="Cost (USD)"
         hint="e.g. 25"
-        step="0.01"
+        step="any"
         mode={form.costMode}
         value={form.costLimit}
         onMode={(costMode) => patch({ costMode })}
@@ -237,7 +242,7 @@ export default function QuotaEditor({
             variant="destructive-outline"
             size="sm"
             disabled={busy}
-            onClick={remove}
+            onClick={() => setConfirmState('ACTIVE')}
           >
             Remove
           </Button>
@@ -251,6 +256,15 @@ export default function QuotaEditor({
           Save
         </Button>
       </div>
+      <ConfirmationModal
+        message="Remove this quota?"
+        description="Every budget set here goes back to “Not set here”. You can set them again at any time."
+        modalState={confirmState}
+        setModalState={setConfirmState}
+        submitLabel="Remove"
+        variant="destructive"
+        handleSubmit={remove}
+      />
     </div>
   );
 }

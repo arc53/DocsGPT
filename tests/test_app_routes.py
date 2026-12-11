@@ -112,6 +112,30 @@ class TestConfigRoute:
         assert data["graphrag_available"] is True
 
     @pytest.mark.unit
+    @pytest.mark.parametrize("enabled, free, mode", [
+        (False, True, "off"), (False, False, "off"), (True, True, "free"), (True, False, "paid"),
+    ])
+    def test_says_what_ocr_a_source_can_switch(self, client, enabled, free, mode):
+        """off: nothing to switch; free: a local engine; paid: its pages are billed to the user's usage."""
+        with patch("docsgpt.app.settings") as mock_settings, patch(
+            "docsgpt.core.ocr_models.ocr_is_free", return_value=free
+        ):
+            mock_settings.AUTH_TYPE = None
+            mock_settings.OCR_ENABLED = enabled
+            response = client.get("/api/config")
+        assert json.loads(response.data)["source_ocr"] == mode
+
+    @pytest.mark.unit
+    def test_an_engine_that_cannot_be_resolved_is_not_called_free(self, client):
+        with patch("docsgpt.app.settings") as mock_settings, patch(
+            "docsgpt.core.ocr_models.ocr_is_free", side_effect=RuntimeError("no such engine")
+        ):
+            mock_settings.AUTH_TYPE = None
+            mock_settings.OCR_ENABLED = True
+            response = client.get("/api/config")
+        assert json.loads(response.data)["source_ocr"] == "paid"
+
+    @pytest.mark.unit
     def test_graphrag_unavailable_when_flag_off(self, client):
         with patch("docsgpt.app.settings") as mock_settings, patch(
             "docsgpt.graphrag.graphrag_available", return_value=False
@@ -141,6 +165,39 @@ class TestConfigRoute:
         assert response.status_code == 200
         data = json.loads(response.data)
         assert data["hybrid_available"] is False
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize("store, tier, capabilities", [
+        ("pgvector", "full", [
+            "filtered_search", "graphrag", "keyed_lookup", "keyword_search", "lexical_index", "metadata_rewrite",
+            "ops_tooling", "score_threshold", "stable_chunk_ids", "staged_rebuild",
+        ]),
+        ("faiss", "standard", [
+            "filtered_search", "keyed_lookup", "metadata_rewrite", "ops_tooling", "stable_chunk_ids", "staged_rebuild",
+        ]),
+        ("elasticsearch", "basic", []),
+    ])
+    def test_says_which_vector_store_and_what_it_can_do(self, client, store, tier, capabilities):
+        with patch("docsgpt.app.settings") as mock_settings:
+            mock_settings.AUTH_TYPE = None
+            mock_settings.VECTOR_STORE = store
+            response = client.get("/api/config")
+        assert json.loads(response.data)["vector_store"] == {
+            "name": store, "tier": tier, "capabilities": capabilities,
+        }
+
+    @pytest.mark.unit
+    def test_hybrid_follows_keyword_search(self, client):
+        with patch("docsgpt.app.settings") as mock_settings, patch(
+            "docsgpt.vectorstore.vector_creator.VectorCreator.capabilities",
+            return_value=frozenset({"keyword_search"}),
+        ):
+            mock_settings.AUTH_TYPE = None
+            mock_settings.VECTOR_STORE = "qdrant"
+            response = client.get("/api/config")
+        data = json.loads(response.data)
+        assert data["hybrid_available"] is True
+        assert data["vector_store"]["capabilities"] == ["keyword_search"]
 
     @pytest.mark.unit
     def test_speech_features_available_by_default(self, client):

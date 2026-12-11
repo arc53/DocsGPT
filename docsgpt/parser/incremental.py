@@ -14,7 +14,9 @@ changes the chunks of the files that differ instead of rebuilding the index:
 
 The record is a manifest kept in ``sources.remote_files``. A connector
 manifest is keyed by the provider's file id (``kind: "connector"``); a remote
-loader's by the file's path, with a hash of its content (``kind: "content"``).
+loader's by the file's path, with a hash of its chunks' text and one of their
+stable metadata (``kind: "content"``, :func:`file_hashes`): a file whose
+metadata alone changed has its chunks' metadata rewritten, not embedded again.
 Both carry the settings key they were built under, so a change of chunking
 settings, or of the ingest version, makes the next sync a full one; a change
 of retrieval settings doesn't (:func:`settings_key`).
@@ -29,10 +31,11 @@ import hashlib
 import json
 import logging
 import os
-from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from dataclasses import dataclass, field, replace
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
 from docsgpt.parser.connectors.base import FileEntry, SelectionListing
+from docsgpt.storage.db.document_identity import is_manual_chunk
 
 #: Format of the manifests below; a manifest of another format is ignored, so the sync is a full one.
 MANIFEST_FORMAT = 1
@@ -40,9 +43,31 @@ MANIFEST_FORMAT = 1
 MAX_TRANSIENT_ATTEMPTS = 3
 #: Failed files kept on a source; a selection with more keeps the first ones and counts the rest.
 MAX_FAILED_FILES = 1000
+#: The ``kind`` of ``sources.remote_files`` while a rebuild in place runs: not
+#: a manifest, but the chunks it carries (``{"paths": {path: [chunk, ...]},
+#: "manual": [chunk, ...]}``), kept until its index is stored. The chunk API
+#: takes a chunk added by hand out of it when it removes, edits or deletes one.
+REBUILD_CARRY_KIND = "rebuild_carry"
 
 TRANSIENT = "transient"
 PERMANENT = "permanent"
+
+#: Why a listed file was left out on purpose (a :class:`SkippedFile`): reading
+#: it would take the source over its token limit.
+OVER_LIMIT = "over_limit"
+#: ... or it needs OCR, which may not run: its payer's allowance is used up,
+#: nobody can be billed for it, or OCR is turned off for the source
+#: (``SourceConfig.parsing.ocr``). The file is indexed from the text it has
+#: without OCR, if any, and read again once OCR may run.
+OCR_BUDGET = "ocr_budget"
+NO_PAYER = "no_payer"
+OCR_OFF = "ocr_off"
+OCR_REASONS = (OCR_BUDGET, NO_PAYER, OCR_OFF)
+
+
+def ocr_skip_reason(refusal: str) -> str:
+    """The skip reason a manifest records for an OCR refusal (``ocr_usage.REFUSED_REASONS``)."""
+    return {NO_PAYER: NO_PAYER, "off": OCR_OFF}.get(refusal, OCR_BUDGET)
 
 
 def _config_object(config: Any) -> Any:
@@ -299,6 +324,99 @@ def record_failures(
 
 
 # ---------------------------------------------------------------------------
+# Skipped files
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class SkippedFile:
+    """A listed file a sync left out, or read only in part, on purpose rather than for a failure.
+
+    A skip is a decision about one version of a file under the conditions of
+    the time (the source's token limit, say). Unlike a failed file it is
+    never retried on a schedule: a sync leaves the file alone until the
+    conditions its ``reason`` names change, or the file does.
+
+    Attributes:
+        id: The connector's file id.
+        path: Its path in the source.
+        version: The version that was skipped.
+        reason: Why (``over_limit``...).
+        limit: For ``over_limit``, the token limit it did not fit under.
+        tokens: The tokens its text came to, when it was read before being
+            left out; ``None`` when it never was (not even downloaded).
+        room: For ``over_limit``, the tokens that were free under the limit
+            when it was last left out. A file that was never read has no
+            size to compare with the room, so it waits for more room than this.
+        estimate: For ``over_limit``, the tokens its listed size estimated to
+            when that alone was clearly over the limit and it was left out
+            unread. More room does not make such a file due: only a new
+            version or a higher limit does.
+    """
+
+    id: str
+    path: str
+    version: Optional[str]
+    reason: str
+    limit: Optional[int] = None
+    tokens: Optional[int] = None
+    room: Optional[int] = None
+    estimate: Optional[int] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        out: Dict[str, Any] = {"id": self.id, "path": self.path, "version": self.version, "reason": self.reason}
+        for key in ("limit", "tokens", "room", "estimate"):
+            if getattr(self, key) is not None:
+                out[key] = getattr(self, key)
+        return out
+
+    @classmethod
+    def from_dict(cls, raw: Any) -> Optional["SkippedFile"]:
+        if not isinstance(raw, dict) or not raw.get("id") or not raw.get("reason"):
+            return None
+        version = raw.get("version")
+
+        def number(key: str) -> Optional[int]:
+            value = raw.get(key)
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                return None
+            return int(value)
+
+        return cls(
+            id=str(raw["id"]),
+            path=str(raw.get("path") or ""),
+            version=str(version) if version is not None else None,
+            reason=str(raw["reason"]),
+            limit=number("limit"),
+            tokens=number("tokens"),
+            room=number("room"),
+            estimate=number("estimate"),
+        )
+
+
+def load_skipped_files(raw: Any) -> Dict[str, SkippedFile]:
+    """A manifest's ``skipped`` list as ``{id: SkippedFile}``; anything unreadable is dropped."""
+    out: Dict[str, SkippedFile] = {}
+    if isinstance(raw, list):
+        for item in raw:
+            skipped = SkippedFile.from_dict(item)
+            if skipped is not None:
+                out[skipped.id] = skipped
+    return out
+
+
+def stored_skipped_files(manifest: Any) -> Dict[str, SkippedFile]:
+    """The skipped files a source's manifest records (``sources.remote_files``); ``{}`` when it has none."""
+    manifest = _manifest_object(manifest)
+    return load_skipped_files(manifest.get("skipped")) if manifest is not None else {}
+
+
+def skipped_for(skipped: Dict[str, SkippedFile], reason: str) -> Dict[str, SkippedFile]:
+    """The skipped files recorded for one reason."""
+    return {file_id: record for file_id, record in skipped.items() if record.reason == reason}
+
+
+# ---------------------------------------------------------------------------
 # Connector manifests and plans
 # ---------------------------------------------------------------------------
 
@@ -353,9 +471,21 @@ def load_manifest(raw: Any, kind: str, key: Any) -> Optional[Dict[str, Dict[str,
 
 
 def build_manifest(
-    kind: str, key: str, files: Dict[str, Dict[str, Any]], failed: Optional[Dict[str, "FailedFile"]] = None,
+    kind: str,
+    key: str,
+    files: Dict[str, Dict[str, Any]],
+    failed: Optional[Dict[str, "FailedFile"]] = None,
+    skipped: Optional[Dict[str, "SkippedFile"]] = None,
+    fingerprint: Optional[str] = None,
 ) -> Dict[str, Any]:
     """A manifest to store in ``sources.remote_files``.
+
+    A content manifest also names the stable metadata keys its ``meta_sha``
+    were taken over (``meta_keys``, :func:`stable_keys_tag`), and, after a
+    complete sync, the source fingerprint it was read at (``fingerprint``,
+    M06b): a later sync whose fingerprint matches keeps the index without
+    loading. Each of its file records may keep ``fetch``, the validators of
+    the file's last fetch (:func:`fetch_validators`).
 
     Args:
         kind: ``connector`` or ``content``.
@@ -363,10 +493,19 @@ def build_manifest(
         files: The indexed files' records.
         failed: Every failed file, uncapped: what decides retries. ``remote_data``
             keeps only the first ``MAX_FAILED_FILES`` of them, for display.
+        skipped: Every file left out on purpose (:class:`SkippedFile`), which
+            a sync leaves alone until its reason no longer holds.
+        fingerprint: A content manifest's source fingerprint; ``None`` for none.
     """
     manifest = {"format": MANIFEST_FORMAT, "kind": kind, "settings": key, "files": files}
+    if kind == "content":
+        manifest["meta_keys"] = stable_keys_tag()
+        if fingerprint:
+            manifest["fingerprint"] = fingerprint
     if failed:
         manifest["failed"] = [f.to_dict() for f in sorted(failed.values(), key=lambda f: (f.path, f.id))]
+    if skipped:
+        manifest["skipped"] = [f.to_dict() for f in sorted(skipped.values(), key=lambda f: (f.path, f.id))]
     return manifest
 
 
@@ -382,9 +521,45 @@ def stored_failed_files(remote_data: Any, manifest: Any) -> Dict[str, "FailedFil
     return load_failed_files(remote_data.get("failed_files") if isinstance(remote_data, dict) else None)
 
 
+def _facts_hash(facts: Dict[str, Any]) -> str:
+    payload = json.dumps(facts, sort_keys=True, default=str)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def connector_facts_tag(entry: FileEntry) -> str:
+    """A 16-hex hash of the facts a listing gives about a file (``connector_facts``, M04).
+
+    Kept on the file's manifest record (``facts``): a later listing whose
+    facts hash differently, the file's version unchanged, has its chunks'
+    metadata and its row refreshed from the listing alone (M06b). A record
+    from before the hash counts as holding none (:data:`NO_FACTS_TAG`), so a
+    file listed with facts gains them once. The id and the version, which
+    the record keeps already, are left out.
+    """
+    from docsgpt.parser.connector_documents import connector_facts
+
+    facts = {k: v for k, v in connector_facts(entry).items() if k not in ("upstream_id", "version")}
+    return _facts_hash(facts)
+
+
+#: The facts tag of a file listed with no facts beyond its id and version.
+NO_FACTS_TAG = _facts_hash({})
+
+
 def connector_record(entry: FileEntry, tokens: int = 0) -> Dict[str, Any]:
-    """A connector manifest's record of one indexed file."""
-    return {"path": entry.path, "version": entry.version, "url": entry.url, "tokens": int(tokens or 0)}
+    """A connector manifest's record of one indexed file.
+
+    A file whose document key is not its id (``FileEntry.key``) keeps the key,
+    so a file no longer listed can still be named in the document catalog.
+    ``facts`` is :func:`connector_facts_tag`.
+    """
+    record = {
+        "path": entry.path, "version": entry.version, "url": entry.url, "tokens": int(tokens or 0),
+        "facts": connector_facts_tag(entry),
+    }
+    if entry.key:
+        record["key"] = entry.key
+    return record
 
 
 def record_paths(record: Dict[str, Any]) -> Set[str]:
@@ -438,11 +613,16 @@ class ConnectorPlan:
     Attributes:
         added: Files the index doesn't hold (new ones, and failed ones being retried).
         changed: ``(old record, entry)`` for files whose version moved on.
-        moved: ``(old record, entry)`` for files at a new path with the same version.
+        moved: ``(old record, entry)`` for files at a new path, or with a new
+            link or new listed facts, at the same version: their chunks'
+            metadata is rewritten, nothing is downloaded or embedded.
         removed: ``(id, old record)`` for files no longer in the selection.
         unchanged: How many files need nothing.
         retrying: Ids in ``added`` that failed before.
         deferred: Listed files left for a later sync (a path an unseen indexed file holds).
+        skipped: The skipped files that stay skipped (their reason still
+            holds), by id, each at its listed path. A skipped file that is
+            due again is in ``added`` or ``changed`` instead.
     """
 
     added: List[FileEntry] = field(default_factory=list)
@@ -453,6 +633,7 @@ class ConnectorPlan:
     retrying: Set[str] = field(default_factory=set)
     #: Listed files left for a later sync: their path belongs to an indexed file the listing couldn't see.
     deferred: int = 0
+    skipped: Dict[str, "SkippedFile"] = field(default_factory=dict)
 
     @property
     def empty(self) -> bool:
@@ -463,6 +644,144 @@ class ConnectorPlan:
         return [*self.added, *(entry for _, entry in self.changed)]
 
 
+def _retry_due(
+    listing: SelectionListing, skipped: Dict[str, "SkippedFile"], retry_reasons: Iterable[str],
+) -> Set[str]:
+    """The files skipped for a reason other than the token limit that a sync should now read again.
+
+    One is due when its version moved on (a connector that lists no versions
+    cannot say it did not), or when the caller says its reason no longer
+    holds: ``retry_reasons`` names the reasons to try again, as a sync does
+    for the files waiting for OCR once OCR may run for it.
+
+    Args:
+        listing: The selection now.
+        skipped: The skipped files recorded so far.
+        retry_reasons: The reasons that no longer hold.
+
+    Returns:
+        The ids to read again.
+    """
+    retry = set(retry_reasons or ())
+    due: Set[str] = set()
+    for entry in listing.entries:
+        skip = skipped.get(entry.id)
+        if skip is None or skip.reason == OVER_LIMIT:
+            continue
+        if skip.reason in retry or entry.version is None or skip.version != entry.version:
+            due.add(entry.id)
+    return due
+
+
+def _over_limit_due(
+    manifest: Dict[str, Dict[str, Any]],
+    listing: SelectionListing,
+    skipped: Dict[str, "SkippedFile"],
+    token_limit: int,
+) -> Set[str]:
+    """The files skipped as over the token limit that a sync should now read again.
+
+    One is due when its version moved on, when the limit is off or higher
+    than the one it was skipped under, or when the index has room for it:
+    the limit less what the files that stay indexed hold (so removing files
+    lets skipped ones in). A file that was read before it was left out is
+    compared by the tokens it came to (less its indexed version's, for a
+    changed file), so one that is over the whole limit on its own is never
+    due for room. One that was never read has only a listed size, which says
+    too little to read it on: it is due once there is more room than when it
+    was last left out, and never again for the same room; and one left out
+    because its listed size alone was clearly over the limit is not due for
+    room at all. Room is given out in listing order.
+
+    A connector that lists no versions cannot say a file is the same one, so
+    its skipped files are always due, as its indexed files are always read
+    again: a partial source on such a connector reads up to the limit on
+    every sync.
+
+    Args:
+        manifest: ``{id: record}`` of the indexed files.
+        listing: The selection now.
+        skipped: The skipped files recorded so far.
+        token_limit: The source's token limit now; ``0`` is none.
+
+    Returns:
+        The ids to read again.
+    """
+    over_limit = skipped_for(skipped, OVER_LIMIT)
+    if not over_limit:
+        return set()
+    from docsgpt.parser.ingest_limits import estimate_file_tokens
+
+    listed = listing.by_id()
+    staying = sum(
+        int(record.get("tokens") or 0)
+        for file_id, record in manifest.items()
+        if file_id in listed or not listing.complete
+    )
+    room = token_limit - staying
+    due: Set[str] = set()
+    for entry in listing.entries:
+        skip = over_limit.get(entry.id)
+        if skip is None:
+            continue
+        if entry.version is None or skip.version != entry.version:
+            due.add(entry.id)
+        elif token_limit <= 0 or (skip.limit is not None and token_limit > skip.limit):
+            due.add(entry.id)
+        elif skip.tokens is None and skip.estimate is not None:
+            continue
+        elif skip.tokens is not None:
+            need = skip.tokens - int((manifest.get(entry.id) or {}).get("tokens") or 0)
+            if need <= room:
+                due.add(entry.id)
+                room -= max(0, need)
+        elif room > 0 and (skip.room is None or room > skip.room):
+            due.add(entry.id)
+            room -= estimate_file_tokens(entry.size, entry.mime_type, entry.path)
+    return due
+
+
+def _relocated(record: Dict[str, Any], entry: FileEntry, facts: bool = True) -> bool:
+    """Whether a file the index holds at this version is now listed at another path, link or facts.
+
+    New facts alone (``connector_facts_tag``; a record without one predates
+    them) take the same metadata-only path as a move (M06b). Not with
+    ``facts`` off: a listing of a newer version the index doesn't hold
+    describes that version, not the indexed one.
+    """
+    return (
+        record.get("path") != entry.path or record.get("url") != entry.url
+        or (facts and record.get("facts", NO_FACTS_TAG) != connector_facts_tag(entry))
+    )
+
+
+def holds_listed_version(record: Dict[str, Any], entry: FileEntry) -> bool:
+    """Whether the index holds the version a file is listed at, so the listing's facts describe what it holds.
+
+    A file whose newer version failed for good (left at the version it was
+    indexed at) can still be moved: its listing then describes the newer one.
+    """
+    return record.get("version") == entry.version
+
+
+def moved_record(record: Dict[str, Any], entry: FileEntry) -> Dict[str, Any]:
+    """A moved file's manifest record: its new path, link and key, and its listed facts' tag.
+
+    The tag (``connector_facts_tag``) is the listing's only when the index
+    holds the listed version (:func:`holds_listed_version`); otherwise the
+    record keeps the one of the version it holds, as it keeps that version.
+    """
+    moved = {**record, "path": entry.path, "url": entry.url, **({"key": entry.key} if entry.key else {})}
+    if holds_listed_version(record, entry):
+        moved["facts"] = connector_facts_tag(entry)
+    return moved
+
+
+def facts_only(record: Dict[str, Any], entry: FileEntry) -> bool:
+    """Whether a planned move changes only the file's listed facts, not where it is nor its link."""
+    return record.get("path") == entry.path and record.get("url") == entry.url
+
+
 def plan_connector_sync(
     manifest: Dict[str, Dict[str, Any]],
     listing: SelectionListing,
@@ -470,6 +789,9 @@ def plan_connector_sync(
     *,
     parse_key: Optional[str] = None,
     retry_failed: bool = False,
+    skipped: Optional[Dict[str, "SkippedFile"]] = None,
+    token_limit: int = 0,
+    retry_reasons: Iterable[str] = (),
 ) -> ConnectorPlan:
     """Diff the manifest of the indexed files against the selection as listed now.
 
@@ -492,6 +814,16 @@ def plan_connector_sync(
         parse_key: The parse settings now (``parse_cache.settings_key``).
         retry_failed: Try every failed file again, whatever its kind and attempts
             (someone asked for a sync).
+        skipped: The files left out on purpose so far (:class:`SkippedFile`).
+            One whose reason still holds is neither downloaded nor read: it
+            stays as the index has it (absent, or at its last indexed version)
+            and is carried in ``plan.skipped``. One that is due again
+            (:func:`_over_limit_due`, :func:`_retry_due`) is planned like any
+            other file, and read again even when the index holds this very
+            version of it (indexed without its scanned pages).
+        token_limit: The source's token limit now, for the files skipped as over it.
+        retry_reasons: The skip reasons that no longer hold (``OCR_REASONS``
+            once OCR may run for this sync): every file skipped for one is due.
 
     Returns:
         The plan.
@@ -499,6 +831,12 @@ def plan_connector_sync(
     plan = ConnectorPlan()
     removable = listing.complete
     listed = listing.by_id()
+    skipped = skipped or {}
+    reread = _retry_due(listing, skipped, retry_reasons)
+    due_again = _over_limit_due(manifest, listing, skipped, int(token_limit or 0)) | reread
+    if not removable:
+        # A file the listing couldn't see may still be there: its skip is kept.
+        plan.skipped.update({file_id: skip for file_id, skip in skipped.items() if file_id not in listed})
     # An incomplete listing leaves some indexed files unseen: their paths stay
     # theirs, and a listed file wanting one waits for a listing that settles it.
     reserved = (
@@ -526,6 +864,10 @@ def plan_connector_sync(
         record = manifest.get(entry.id)
         if entry.path in reserved:
             plan.deferred += 1
+            if entry.id in skipped:
+                # Not looked at this time: its skip is kept, or the next sync
+                # would read a file whose reason for being left out still holds.
+                plan.skipped[entry.id] = replace(skipped[entry.id], path=entry.path)
             continue
         failure = failed.get(entry.id)
         due = failure is not None and failure.version == entry.version and (
@@ -537,6 +879,20 @@ def plan_connector_sync(
             failure is not None and entry.version is not None and failure.version == entry.version and not due
             and entry.id not in contested and (record is None or record.get("version") is not None)
         )
+        skip = skipped.get(entry.id)
+        if (
+            skip is not None and entry.id not in due_again and entry.id not in contested
+            and (record is None or record.get("version") is not None)
+        ):
+            # Left out on purpose, and the reason still holds: not downloaded,
+            # not read. The index keeps what it has of the file.
+            plan.skipped[entry.id] = replace(skip, path=entry.path)
+            # Its listed facts are the index's only when the index holds this version.
+            if record is not None and _relocated(record, entry, facts=holds_listed_version(record, entry)):
+                plan.moved.append((record, entry))
+            else:
+                plan.unchanged += 1
+            continue
         if record is None:
             if stuck:
                 plan.unchanged += 1
@@ -548,8 +904,8 @@ def plan_connector_sync(
         version = record.get("version")
         if entry.id in contested or version is None or version != entry.version or entry.version is None:
             if stuck:
-                # The new version failed for good; the index keeps the old one.
-                if record.get("path") != entry.path and version is not None:
+                # The new version failed for good; the index keeps the old one (and its facts).
+                if _relocated(record, entry, facts=False) and version is not None:
                     plan.moved.append((record, entry))
                 else:
                     plan.unchanged += 1
@@ -558,11 +914,12 @@ def plan_connector_sync(
             if failure is not None:
                 plan.retrying.add(entry.id)
             continue
-        if due:
+        if due or entry.id in reread:
             # Indexed, but not whole (a page OCR left out): read again.
             plan.changed.append((record, entry))
-            plan.retrying.add(entry.id)
-        elif record.get("path") != entry.path:
+            if due:
+                plan.retrying.add(entry.id)
+        elif _relocated(record, entry):
             plan.moved.append((record, entry))
         else:
             plan.unchanged += 1
@@ -576,58 +933,410 @@ def plan_connector_sync(
 # ---------------------------------------------------------------------------
 
 
-def content_hash(texts: Sequence[str], metadata: Sequence[Dict[str, Any]]) -> str:
-    """A hash of what a file contributes to the index: its documents' text and metadata.
+#: Chunk metadata keys a remote file's ``meta_sha`` is taken over (D21): what
+#: the file is called, where it is and links to, its identity, and its upstream
+#: version and dates. A change of one rewrites the file's chunks' metadata in
+#: place. Every other key (a score, a count, a fetch time) is stored on the
+#: chunks but in neither hash, so a change of it alone changes nothing. A later
+#: step that adds a stable key adds it here; the next sync of each source takes
+#: the stored chunks' hashes under the new list from the store (``meta_keys``
+#: in the manifest), so only the files whose value differs are rewritten.
+STABLE_METADATA_KEYS: Tuple[str, ...] = (
+    # Name and place
+    "title", "filename", "source", "url", "file_path", "path", "key",
+    # Identity (M03)
+    "doc_id", "doc_key",
+    # Upstream version and dates
+    "version", "etag", "created_at", "updated_at", "published_at", "last_modified",
+    # Upstream facts (M04, ``document_identity.document_facts``); ``origin`` holds stable facts only
+    "upstream_id", "media_type", "origin_created_at", "origin_modified_at", "author", "origin",
+)
+
+
+def stable_keys_tag() -> str:
+    """A short hash of :data:`STABLE_METADATA_KEYS`, stored as a content manifest's ``meta_keys``."""
+    return hashlib.sha256(json.dumps(sorted(STABLE_METADATA_KEYS)).encode("utf-8")).hexdigest()[:16]
+
+
+#: Volatile on purpose (M04): a value that moves while the document does not must never rewrite
+#: it. Web pages keep their ``ETag`` / ``Last-Modified`` as ``http_etag`` / ``http_last_modified``
+#: (a deploy changes them for every page), Reddit its ``post_score`` / ``post_num_comments``.
+#: A document whose stable values embed an upstream revision that moves on its own (a GitHub commit in
+#: its permalink) names it in ``revision`` (``document_identity.REVISION_FIELD``, itself volatile):
+#: :func:`stable_metadata` reads those values with the revision replaced by :data:`REVISION_MARK`.
+REVISION_MARK = "{revision}"
+_MIN_REVISION_CHARS = 7
+
+
+def _without_revision(value: Any, revision: str) -> Any:
+    """``value`` with every occurrence of ``revision`` in its strings replaced by :data:`REVISION_MARK`."""
+    if isinstance(value, str):
+        return value.replace(revision, REVISION_MARK)
+    if isinstance(value, dict):
+        return {key: _without_revision(item, revision) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_without_revision(item, revision) for item in value]
+    return value
+
+
+def stable_metadata(metadata: Any) -> Dict[str, Any]:
+    """The stable keys of a chunk's metadata (:data:`STABLE_METADATA_KEYS`), as the change hash reads them.
+
+    A null value reads as absent. When the chunk names the revision its links
+    are pinned to (``revision``, at least 7 characters), every occurrence of
+    it reads as :data:`REVISION_MARK`, so a new revision alone changes nothing.
+    """
+    from docsgpt.storage.db.document_identity import REVISION_FIELD
+
+    if not isinstance(metadata, dict):
+        return {}
+    stable = {key: metadata[key] for key in STABLE_METADATA_KEYS if metadata.get(key) is not None}
+    revision = metadata.get(REVISION_FIELD)
+    if isinstance(revision, str) and len(revision) >= _MIN_REVISION_CHARS:
+        stable = _without_revision(stable, revision)
+    return stable
+
+
+def _stored_text(text: Any) -> str:
+    """A chunk's text as the index stores it: without NUL characters (``sanitize_content``)."""
+    return str(text or "").replace("\x00", "")
+
+
+def file_hashes(texts: Sequence[Any], metadata: Sequence[Any]) -> Dict[str, str]:
+    """The two hashes a content manifest keeps per file (D21).
+
+    Covers the chunks the index stores: blank ones are left out, and NUL
+    characters dropped, as ``add_chunks`` does. Stores don't keep chunk order,
+    so each hash is over the file's sorted per-chunk values.
 
     Args:
-        texts: The file's document texts, in order.
+        texts: The file's chunk texts.
         metadata: Their metadata.
 
     Returns:
-        A hex digest.
+        ``{"text_sha": ..., "meta_sha": ...}``: the text alone, and the
+        stable metadata (:func:`stable_metadata`) alone.
     """
-    digest = hashlib.sha256()
+    from docsgpt.utils import strip_null_bytes
+
+    text_digests: List[str] = []
+    meta_rows: List[str] = []
     for text, meta in zip(texts, metadata):
-        digest.update(json.dumps([text, meta], sort_keys=True, default=str).encode("utf-8"))
-        digest.update(b"\x00")
-    return digest.hexdigest()
+        text = _stored_text(text)
+        if not text.strip():
+            continue
+        text_digests.append(hashlib.sha256(text.encode("utf-8")).hexdigest())
+        meta_rows.append(json.dumps(strip_null_bytes(stable_metadata(meta)), sort_keys=True, default=str))
+
+    def digest(values: List[str]) -> str:
+        return hashlib.sha256("\x00".join(sorted(values)).encode("utf-8")).hexdigest()
+
+    return {"text_sha": digest(text_digests), "meta_sha": digest(meta_rows)}
+
+
+def manifest_meta_keys(raw: Any) -> Optional[str]:
+    """The :func:`stable_keys_tag` a stored content manifest's ``meta_sha`` were taken under, or ``None``."""
+    raw = _manifest_object(raw)
+    tag = raw.get("meta_keys") if raw is not None else None
+    return tag if isinstance(tag, str) else None
+
+
+def manifest_fingerprint(raw: Any) -> Optional[str]:
+    """The source fingerprint a stored content manifest was read at (M06b), or ``None``."""
+    raw = _manifest_object(raw)
+    found = raw.get("fingerprint") if raw is not None else None
+    return found if isinstance(found, str) and found else None
+
+
+#: The chunk metadata keys a remote file's next fetch can be made conditional on (D22): a GitHub blob sha
+#: or an S3 ETag (``version``), a web page's ``ETag`` and ``Last-Modified``, and when upstream says it last
+#: changed (``origin_modified_at``: an S3 object's ``LastModified``, which moves when only its metadata does).
+FETCH_VALIDATOR_KEYS: Tuple[str, ...] = ("version", "http_etag", "http_last_modified", "origin_modified_at")
+
+
+def origin_tag(origin: Any) -> Optional[str]:
+    """A 16-hex hash of a document's origin facts (``document_identity.ORIGIN_FIELD``), or ``None`` without any.
+
+    Kept beside a file's validators (:func:`fetch_validators`): a loader whose
+    origin facts are the source's own (a GitHub repository's licence and
+    branch) compares it to tell a file whose bytes are unchanged but whose
+    facts moved on, and reads it again.
+    """
+    return _facts_hash(origin) if isinstance(origin, dict) and origin else None
+
+
+def fetch_validators(metadata: Any) -> Optional[Dict[str, Any]]:
+    """A file's ``fetch`` record: its ``doc_key`` and the validators its chunk carries, or ``None``.
+
+    ``None`` when the chunk names no document or holds no validator: such a
+    file is always fetched again. With a validator, the record also keeps
+    the chunk's :func:`origin_tag` (``origin_tag``).
+    """
+    if not isinstance(metadata, dict) or not isinstance(metadata.get("doc_key"), str):
+        return None
+    found = {name: metadata[name] for name in FETCH_VALIDATOR_KEYS if isinstance(metadata.get(name), str)}
+    if not found:
+        return None
+    tag = origin_tag(metadata.get("origin"))
+    return {"doc_key": metadata["doc_key"], **found, **({"origin_tag": tag} if tag else {})}
+
+
+def pending_content_record(record: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """A content record marked pending before a sync changes its file's chunks: no text hash, so it is redone."""
+    base = {k: v for k, v in (record or {}).items() if k != "sha256"}
+    return {**base, "text_sha": None}
+
+
+def rehash_paths(manifest: Dict[str, Dict[str, Any]], loaded: Iterable[str], same_keys: bool) -> List[str]:
+    """The loaded files whose records a sync must hash again from the chunks the store holds.
+
+    A record written before D21 keeps one hash of text and every metadata key
+    (``sha256``), which says nothing either way now; a record hashed under
+    another stable-key list has a ``meta_sha`` that no longer compares. A
+    pending record (no hash) is not one of them: it is redone whatever the
+    store holds.
+
+    Args:
+        manifest: ``{path: record}`` of the indexed files.
+        loaded: The paths the load read.
+        same_keys: Whether the manifest's ``meta_keys`` is :func:`stable_keys_tag`.
+
+    Returns:
+        The paths, in ``loaded`` order.
+    """
+    out = []
+    for path in loaded:
+        record = manifest.get(path)
+        if record is None:
+            continue
+        if "text_sha" not in record:
+            if record.get("sha256"):
+                out.append(path)
+        elif record.get("text_sha") and not same_keys:
+            out.append(path)
+    return out
+
+
+def chunks_by_path(store: Any, key: Optional[Callable[[dict], str]] = None) -> Dict[str, List[Any]]:
+    """Every chunk of the store but the manual ones (D23), grouped by the path ``key`` reads, from one listing.
+
+    Args:
+        store: The source's vector store.
+        key: Reads a chunk's path from its metadata; :func:`source_path_key` when unset.
+
+    Raises:
+        NotImplementedError: The store cannot list its chunks.
+        Exception: Whatever listing the store raised.
+    """
+    key = key or source_path_key
+    found: Dict[str, List[Any]] = {}
+    for chunk in _list_chunks(store):
+        metadata = _metadata_of(chunk)
+        if is_manual_chunk(metadata):
+            # Added by hand (D23): no file's chunk.
+            continue
+        found.setdefault(key(metadata), []).append(chunk)
+    return found
+
+
+def carried_chunks(
+    store: Any, paths: Iterable[str], key: Callable[[dict], str],
+) -> Tuple[Dict[str, List[Any]], List[Any]]:
+    """What a full rebuild carries over from the index it replaces, from one listing of the store.
+
+    Args:
+        store: The source's vector store.
+        paths: The paths whose chunks are kept as they are (their fetch failed, say).
+        key: Reads a chunk's path from its metadata.
+
+    Returns:
+        ``({path: [chunk, ...]}, [manual chunk, ...])``: the chunks at
+        ``paths`` (manual ones left out), and every chunk added by hand (D23),
+        each once: a copy of a chunk already listed (:func:`chunk_identity`;
+        a Qdrant promote that could not delete the old points leaves two) is
+        left out, so the rebuild stores one.
+
+    Raises:
+        NotImplementedError: The store cannot list its chunks.
+        Exception: Whatever listing the store raised.
+    """
+    wanted = set(paths)
+    by_path: Dict[str, List[Any]] = {}
+    manual: List[Any] = []
+    seen: Set[str] = set()
+    for chunk in _list_chunks(store):
+        metadata = _metadata_of(chunk)
+        if is_manual_chunk(metadata) or (wanted and key(metadata) in wanted):
+            identity = chunk_identity(chunk)
+            if identity in seen:
+                continue
+            seen.add(identity)
+        if is_manual_chunk(metadata):
+            manual.append(chunk)
+        elif wanted:
+            path = key(metadata)
+            if path in wanted:
+                by_path.setdefault(path, []).append(chunk)
+    return by_path, manual
+
+
+def chunk_identity(chunk: Any) -> str:
+    """What makes a stored chunk itself, whatever id the store gave it: its text and metadata, less ``source_id``.
+
+    Two chunks with the same identity are copies of one chunk (a rebuild that
+    stored it twice), never two chunks a reader could tell apart.
+    """
+    metadata = {k: v for k, v in (_metadata_of(chunk) or {}).items() if k != "source_id"}
+    return json.dumps([_chunk_text(chunk), metadata], sort_keys=True, default=str)
+
+
+def manual_chunks(store: Any) -> List[Any]:
+    """The chunks someone added by hand (D23), from one listing of the store.
+
+    Raises:
+        NotImplementedError: The store cannot list its chunks.
+        Exception: Whatever listing the store raised.
+    """
+    return [chunk for chunk in _list_chunks(store) if is_manual_chunk(_metadata_of(chunk))]
+
+
+def _chunk_text(chunk: Any) -> str:
+    text = chunk.get("text") if isinstance(chunk, dict) else getattr(chunk, "text", "")
+    return text or ""
+
+
+def rehashed(
+    manifest: Dict[str, Dict[str, Any]], paths: Iterable[str], held: Dict[str, List[Any]],
+) -> Dict[str, Dict[str, Any]]:
+    """The manifest with the records at ``paths`` hashed from the chunks the store holds (no embedding).
+
+    So the first sync after D21 re-embeds nothing that did not change. A path
+    with no chunks keeps its record, which then counts as changed.
+
+    Args:
+        manifest: ``{path: record}``; not changed.
+        paths: :func:`rehash_paths`.
+        held: :func:`chunks_by_path` of the source's store.
+
+    Returns:
+        A new ``{path: record}``.
+    """
+    out = dict(manifest)
+    for path in paths:
+        chunks = held.get(path)
+        if not chunks:
+            continue
+        record = {k: v for k, v in manifest[path].items() if k != "sha256"}
+        out[path] = {**record, **file_hashes([_chunk_text(c) for c in chunks], [_metadata_of(c) for c in chunks])}
+    return out
 
 
 @dataclass
 class ContentPlan:
-    """What a remote sync must change, by file path."""
+    """What a remote sync must change, by file path.
+
+    Attributes:
+        added: Files the index doesn't hold.
+        changed: Files whose text changed (or that can't be compared): re-embedded.
+        removed: Files no longer loaded.
+        metadata_changed: Files whose stable metadata alone changed: their
+            chunks' metadata is rewritten in place.
+        unchanged: How many files need nothing.
+    """
 
     added: List[str] = field(default_factory=list)
     changed: List[str] = field(default_factory=list)
     removed: List[str] = field(default_factory=list)
+    metadata_changed: List[str] = field(default_factory=list)
     unchanged: int = 0
 
     @property
+    def reembeds(self) -> bool:
+        """Whether any file's chunks are added, replaced or deleted."""
+        return bool(self.added or self.changed or self.removed)
+
+    @property
     def empty(self) -> bool:
-        return not (self.added or self.changed or self.removed)
+        return not (self.reembeds or self.metadata_changed)
 
 
-def plan_content_sync(manifest: Dict[str, Dict[str, Any]], hashes: Dict[str, str]) -> ContentPlan:
+def plan_content_sync(manifest: Dict[str, Dict[str, Any]], hashes: Dict[str, Dict[str, Any]]) -> ContentPlan:
     """Diff a content manifest against the files as loaded now.
 
     Args:
-        manifest: ``{path: {"sha256": ...}}`` of the indexed files.
-        hashes: ``{path: sha256}`` of the files now.
+        manifest: ``{path: {"text_sha": ..., "meta_sha": ...}}`` of the indexed files.
+        hashes: ``{path: {"text_sha": ..., "meta_sha": ...}}`` of the files now (:func:`file_hashes`).
 
     Returns:
-        The plan; a file recorded without a hash counts as changed.
+        The plan; a file recorded without a text hash counts as changed.
     """
     plan = ContentPlan()
-    for path, digest in hashes.items():
+    for path, digests in hashes.items():
         record = manifest.get(path)
         if record is None:
             plan.added.append(path)
-        elif not record.get("sha256") or record.get("sha256") != digest:
+        elif not record.get("text_sha") or record.get("text_sha") != digests.get("text_sha"):
             plan.changed.append(path)
+        elif record.get("meta_sha") != digests.get("meta_sha"):
+            plan.metadata_changed.append(path)
         else:
             plan.unchanged += 1
     plan.removed = [path for path in manifest if path not in hashes]
     return plan
+
+
+def metadata_updates(
+    held: Dict[str, List[Any]],
+    files: Dict[str, Sequence[Tuple[str, dict]]],
+    source_id: Optional[str] = None,
+) -> Tuple[Dict[str, dict], Set[str]]:
+    """The metadata to write on each stored chunk of the files whose metadata alone changed.
+
+    Each stored chunk takes the metadata of a new chunk with the same text,
+    stamped with ``source_id`` as :func:`add_chunks` stamps it: what a re-embed
+    would have written. A chunk that already has it is left alone.
+
+    Args:
+        held: :func:`chunks_by_path` of the source's store.
+        files: ``{path: [(text, metadata), ...]}`` of the files as loaded now.
+        source_id: The source, stamped on each chunk's metadata.
+
+    Returns:
+        ``({chunk id: complete new metadata}, unmatched paths)``. A path is
+        unmatched when its stored chunks don't pair up one to one with its new
+        ones by text (a store that keeps a long text in several rows); the
+        caller re-embeds it instead.
+    """
+    from docsgpt.utils import strip_null_bytes
+
+    updates: Dict[str, dict] = {}
+    unmatched: Set[str] = set()
+    for path, chunks in files.items():
+        pool: Dict[str, List[dict]] = {}
+        for text, meta in chunks:
+            text = _stored_text(text)
+            if text.strip():
+                pool.setdefault(text, []).append(meta)
+        stored = held.get(path) or []
+        if not stored or len(stored) != sum(len(metas) for metas in pool.values()):
+            unmatched.add(path)
+            continue
+        found: Dict[str, dict] = {}
+        for chunk in stored:
+            metas = pool.get(_stored_text(_chunk_text(chunk)))
+            cid = _chunk_id(chunk)
+            if not metas or cid is None:
+                break
+            meta = strip_null_bytes(dict(metas.pop(0)))
+            if source_id:
+                meta["source_id"] = str(source_id)
+            if meta != _metadata_of(chunk):
+                found[cid] = meta
+        else:
+            updates.update(found)
+            continue
+        unmatched.add(path)
+    return updates, unmatched
 
 
 # ---------------------------------------------------------------------------
@@ -722,7 +1431,7 @@ def _list_chunks(store: Any) -> List[Any]:
 def chunk_ids_by_path(
     store: Any, paths: Iterable[str], key: Callable[[dict], str] = source_path_key,
 ) -> Dict[str, List[str]]:
-    """The ids of the chunks at each of ``paths``, from one listing of the store.
+    """The ids of the chunks at each of ``paths``, from one listing of the store; never a manual chunk (D23).
 
     Args:
         store: The source's vector store.
@@ -741,7 +1450,11 @@ def chunk_ids_by_path(
         return {}
     found: Dict[str, List[str]] = {}
     for chunk in _list_chunks(store):
-        path = key(_metadata_of(chunk))
+        metadata = _metadata_of(chunk)
+        if is_manual_chunk(metadata):
+            # Added by hand (D23): deleting a file's chunks leaves it.
+            continue
+        path = key(metadata)
         cid = _chunk_id(chunk)
         if path in wanted and cid:
             found.setdefault(path, []).append(cid)
@@ -900,34 +1613,52 @@ def add_chunks(
 
         return undo
 
+    def check(ids: Any, part_texts: List[str], part_metas: List[dict]) -> None:
+        # A short write is not retried (some of it may be in); what it left at
+        # its paths goes, so the batch is not in at all.
+        try:
+            _check_added(ids, store.rows_for(part_texts))
+        except RuntimeError:
+            try:
+                undo_strays(part_metas)()
+            except Exception:  # noqa: BLE001 - the short write is the error to report
+                logging.error("Could not delete what a short write left", exc_info=True)
+            raise
+
     if type(store).add_chunks is not BaseVectorStore.add_chunks:
-        _check_added(_with_retries(lambda: store.add_chunks(texts, metas), undo_strays(metas)), len(texts))
+        check(_with_retries(lambda: store.add_chunks(texts, metas), undo_strays(metas)), texts, metas)
         return len(texts)
     size = max(1, int(batch or _resolve_batch_size()))
     for start in range(0, len(texts), size):
         part_texts, part_metas = texts[start:start + size], metas[start:start + size]
         ids = _with_retries(lambda: store.add_texts(part_texts, metadatas=part_metas), undo_strays(part_metas))
-        _check_added(ids, len(part_texts))
+        check(ids, part_texts, part_metas)
         confirmed.update(str(cid) for cid in (ids or []))
     return len(texts)
 
 
 def _check_added(ids: Any, expected: int) -> None:
-    """Raise when a store says it added fewer chunks than it was given (not retried: some may be in).
+    """Raise when a store returns other than one id per row it should have written.
 
-    A store that returns no list says nothing either way.
+    ``expected`` is :meth:`BaseVectorStore.rows_for`: one per chunk, more on
+    a store that writes a long text as several rows. A store that returns no
+    list says nothing either way.
     """
     if isinstance(ids, (list, tuple)) and len(ids) != expected:
         raise RuntimeError(f"The vector store added {len(ids)} of {expected} chunks")
 
 
-def rewrite_chunk_paths(store: Any, moves: Dict[str, Tuple[List[str], Dict[str, Any]]]) -> int:
+def rewrite_chunk_paths(
+    store: Any,
+    moves: Dict[str, Tuple[List[str], Union[Dict[str, Any], Callable[[Dict[str, Any]], Dict[str, Any]]]]],
+) -> int:
     """Point moved files' chunks at their new paths, without embedding them again where the store allows.
 
     Args:
         store: The source's vector store.
         moves: ``{old path: ([chunk id, ...], metadata changes)}``; ``None`` in the
-            changes removes that key.
+            changes removes that key. The changes may be a function of each
+            chunk's current metadata that returns them.
 
     Returns:
         How many chunks were rewritten.
@@ -944,21 +1675,61 @@ def rewrite_chunk_paths(store: Any, moves: Dict[str, Tuple[List[str], Dict[str, 
         if cid not in wanted:
             continue
         meta = dict(_metadata_of(chunk))
-        for k, v in wanted[cid].items():
+        changes = wanted[cid]
+        if callable(changes):
+            changes = changes(dict(meta))
+        for k, v in changes.items():
             if v is None:
                 meta.pop(k, None)
             else:
                 meta[k] = v
         text = chunk.get("text") if isinstance(chunk, dict) else getattr(chunk, "text", "")
         updates[cid] = (text or "", meta)
-    rewrite = getattr(store, "update_chunks_metadata", None)
-    if _is_store(store) and callable(rewrite):
-        count = int(rewrite({cid: meta for cid, (_, meta) in updates.items()}) or 0)
-    else:
-        count = 0
-        for cid, (text, meta) in updates.items():
-            store.update_chunk(cid, text, meta)
-            count += 1
+    count = _write_metadata(store, updates)
     if count < len(wanted):
         raise RuntimeError(f"Rewrote the paths of {count} of {len(wanted)} moved chunks")
+    return count
+
+
+def _write_metadata(store: Any, updates: Dict[str, Tuple[str, dict]]) -> int:
+    """Write ``{chunk id: (text, complete metadata)}``, with the store's own rewrite where it has one.
+
+    A real store goes through ``update_chunks_metadata``: no embedding on a
+    store with the ``metadata_rewrite`` capability, the base class's fallback
+    (which embeds each chunk again) on the others.
+    """
+    rewrite = getattr(store, "update_chunks_metadata", None)
+    if _is_store(store) and callable(rewrite):
+        return int(rewrite({cid: meta for cid, (_, meta) in updates.items()}) or 0)
+    count = 0
+    for cid, (text, meta) in updates.items():
+        store.update_chunk(cid, text, meta)
+        count += 1
+    return count
+
+
+def rewrite_chunks_metadata(store: Any, updates: Dict[str, dict]) -> int:
+    """Replace the metadata of the given chunks, keeping their text and, where the store allows, their vectors.
+
+    Args:
+        store: The source's vector store.
+        updates: ``{chunk id: complete new metadata}`` (:func:`metadata_updates`).
+
+    Returns:
+        How many chunks were rewritten.
+
+    Raises:
+        RuntimeError: Fewer chunks were rewritten than asked for.
+    """
+    if not updates:
+        return 0
+    if _is_store(store):
+        count = _write_metadata(store, {cid: ("", meta) for cid, meta in updates.items()})
+    else:
+        texts = {_chunk_id(chunk): _chunk_text(chunk) for chunk in _list_chunks(store)}
+        count = _write_metadata(
+            store, {cid: (texts[cid], meta) for cid, meta in updates.items() if cid in texts},
+        )
+    if count < len(updates):
+        raise RuntimeError(f"Rewrote the metadata of {count} of {len(updates)} chunks")
     return count

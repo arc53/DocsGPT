@@ -76,6 +76,15 @@ describe('curatedErrorText', () => {
     );
   });
 
+  it('words an edit refused while the chat waits for a person', () => {
+    expect(curatedErrorText(t, 'x', 'request_open')).toBe(
+      'conversation.errors.requestOpen',
+    );
+    expect(curatedErrorText(t, 'x', 'request_check_failed')).toBe(
+      'conversation.errors.requestCheckFailed',
+    );
+  });
+
   it("keeps the server's text for an unknown code or none", () => {
     expect(curatedErrorText(t, 'Quota used up.', 'quota_exceeded')).toBe(
       'Quota used up.',

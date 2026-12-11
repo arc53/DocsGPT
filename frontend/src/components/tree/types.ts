@@ -49,3 +49,15 @@ export interface TreeBrowserController {
    */
   reloadFile: (paths?: readonly string[]) => void;
 }
+
+/**
+ * A file whose last syncs could not fetch it (`/api/directory_structure`'s
+ * `fetch_failures`, by path): how many syncs in a row, the last error, since
+ * when, and whether that makes it stale (five in a row). It keeps its chunks.
+ */
+export interface FetchFailure {
+  failures?: number | null;
+  error?: string | null;
+  since?: string | null;
+  stale?: boolean;
+}

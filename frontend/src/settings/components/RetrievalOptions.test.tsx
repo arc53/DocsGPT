@@ -7,8 +7,11 @@ import {
   optionsToConfig,
   isPrescreenConfigValid,
   chunkingChanged,
+  retrieverRowHidden,
   scoreThresholdHidden,
   sourceHasFileLinks,
+  sourceOcrMode,
+  sourceReadsFiles,
   DEFAULT_RETRIEVAL_OPTIONS,
   MAX_CHUNK_TOKENS,
   NO_DECISION_FEATURES,
@@ -103,12 +106,11 @@ describe('optionsToConfig (write path)', () => {
     const v = clone(DEFAULT_RETRIEVAL_OPTIONS);
     v.kind = 'graphrag';
     v.retrieval.retriever = 'graphrag';
-    v.graph = { extraction_model: 'gpt-x', max_chunks: 50, gleanings: 1 };
+    v.graph = { extraction_model: 'gpt-x', max_chunks: 50 };
     const cfg = optionsToConfig(v);
     expect(cfg.graph).toEqual({
       extraction_model: 'gpt-x',
       max_chunks: 50,
-      gleanings: 1,
     });
     expect(configToOptions(cfg)).toEqual(v);
   });
@@ -184,7 +186,9 @@ describe('round-trip configToOptions(optionsToConfig(x)) == x', () => {
       graph: {
         extraction_model: null,
         max_chunks: null,
-        gleanings: 0,
+      },
+      parsing: {
+        ocr: 'off',
       },
     };
     expect(configToOptions(optionsToConfig(v))).toEqual(v);
@@ -199,12 +203,25 @@ describe('round-trip configToOptions(optionsToConfig(x)) == x', () => {
     expect(optionsToConfig(off).retrieval?.show_links).toBe(false);
   });
 
-  it('offers file links only for services whose files have them', () => {
-    expect(sourceHasFileLinks('google_drive')).toBe(true);
-    expect(sourceHasFileLinks('share_point')).toBe(true);
-    expect(sourceHasFileLinks('confluence')).toBe(true);
-    expect(sourceHasFileLinks('github')).toBe(false);
-    expect(sourceHasFileLinks(undefined)).toBe(false);
+  it('offers file links only for source types whose chunks carry one', () => {
+    for (const linked of [
+      'website',
+      'url',
+      'crawler',
+      'sitemap',
+      'github',
+      'reddit',
+      'linear',
+      'google_drive',
+      'share_point',
+      'confluence',
+    ]) {
+      expect(sourceHasFileLinks(linked)).toBe(true);
+    }
+    // A bucket's key, an uploaded file and a wiki page have no web link.
+    for (const unlinked of ['s3', 'local', 'local_file', 'wiki', undefined]) {
+      expect(sourceHasFileLinks(unlinked)).toBe(false);
+    }
   });
 
   it('round-trips a custom relevance filter', () => {
@@ -471,8 +488,98 @@ describe('scoreThresholdHidden', () => {
     expect(scoreThresholdHidden('classic')).toBe(false);
   });
 
-  it('hides the threshold for hybrid and graphrag', () => {
+  it('hides the threshold for hybrid, not for graphrag, which applies it', () => {
     expect(scoreThresholdHidden('hybrid')).toBe(true);
-    expect(scoreThresholdHidden('graphrag')).toBe(true);
+    expect(scoreThresholdHidden('graphrag')).toBe(false);
+  });
+
+  it('hides the threshold where the vector store has none', () => {
+    expect(scoreThresholdHidden('classic', ['keyed_lookup'])).toBe(true);
+    expect(scoreThresholdHidden('classic', ['score_threshold'])).toBe(false);
+  });
+
+  it('shows a set threshold wherever it is, so it can be cleared', () => {
+    // A FAISS index of unit vectors applies a saved threshold though the
+    // store declares no `score_threshold`.
+    expect(scoreThresholdHidden('classic', ['keyed_lookup'], true)).toBe(false);
+    expect(scoreThresholdHidden('hybrid', null, true)).toBe(false);
+  });
+
+  it('shows it while the store is unknown (an older backend)', () => {
+    expect(scoreThresholdHidden('classic', null)).toBe(false);
+    expect(scoreThresholdHidden('classic', undefined)).toBe(false);
+  });
+});
+
+describe('retrieverRowHidden', () => {
+  it('hides the picker where the store can run Classic only', () => {
+    expect(retrieverRowHidden(['classic'], [])).toBe(true);
+    expect(retrieverRowHidden(['classic'], ['score_threshold'])).toBe(true);
+  });
+
+  it('keeps it where there is another retriever to pick', () => {
+    expect(retrieverRowHidden(['classic', 'hybrid'], [])).toBe(false);
+    // A source already on Hybrid after a store change keeps the row.
+    expect(retrieverRowHidden(['classic', 'hybrid'], ['score_threshold'])).toBe(
+      false,
+    );
+  });
+
+  it('keeps it while hybrid may still turn up', () => {
+    // pgvector: the hybrid flag arrives with /api/config, after the store.
+    expect(retrieverRowHidden(['classic'], ['keyword_search'])).toBe(false);
+    // The store is unknown (an older backend, or not loaded yet).
+    expect(retrieverRowHidden(['classic'], null)).toBe(false);
+    expect(retrieverRowHidden(['classic'], undefined)).toBe(false);
+  });
+});
+
+describe('parsing.ocr (read scanned pages and images)', () => {
+  it('is on unless the source turned it off', () => {
+    expect(configToOptions(undefined).parsing.ocr).toBe('auto');
+    expect(configToOptions({}).parsing.ocr).toBe('auto');
+    expect(configToOptions({ parsing: { ocr: 'off' } }).parsing.ocr).toBe(
+      'off',
+    );
+  });
+
+  it('is saved with the rest of the config, and round-trips', () => {
+    expect(optionsToConfig(DEFAULT_RETRIEVAL_OPTIONS).parsing).toEqual({
+      ocr: 'auto',
+    });
+    const off = clone(DEFAULT_RETRIEVAL_OPTIONS);
+    off.parsing.ocr = 'off';
+    expect(optionsToConfig(off).parsing).toEqual({ ocr: 'off' });
+    expect(configToOptions(optionsToConfig(off))).toEqual(off);
+  });
+
+  it('is not a chunking change: nothing has to be re-ingested for it', () => {
+    const off = clone(DEFAULT_RETRIEVAL_OPTIONS);
+    off.parsing.ocr = 'off';
+    expect(chunkingChanged(DEFAULT_RETRIEVAL_OPTIONS, off)).toBe(false);
+  });
+
+  it.each([
+    ['local', true],
+    ['connector:file', true],
+    ['s3', true],
+    [undefined, true],
+    ['website', false],
+    ['crawler', false],
+    ['github', false],
+    ['url', false],
+    ['reddit', false],
+  ])('applies to a %s source: %s', (type, applies) => {
+    expect(sourceReadsFiles(type)).toBe(applies);
+  });
+
+  it.each([
+    ['paid', 'paid'],
+    ['free', 'free'],
+    ['off', 'off'],
+    [undefined, 'off'],
+    ['something else', 'off'],
+  ])("reads the deployment's OCR (%s) from /api/config as %s", (raw, mode) => {
+    expect(sourceOcrMode({ source_ocr: raw })).toBe(mode);
   });
 });

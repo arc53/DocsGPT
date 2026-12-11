@@ -129,6 +129,18 @@ export function useUndoRedo({
     onRestoreRef.current?.(next);
   }, [setNodes, setEdges]);
 
+  // What undo or redo would restore, without restoring it.
+  const peekUndo = useCallback(
+    (): WorkflowSnapshot | undefined =>
+      pastRef.current[pastRef.current.length - 1],
+    [],
+  );
+  const peekRedo = useCallback(
+    (): WorkflowSnapshot | undefined =>
+      futureRef.current[futureRef.current.length - 1],
+    [],
+  );
+
   const clearHistory = useCallback(() => {
     lastGroupKeyRef.current = null;
     setPast([]);
@@ -139,6 +151,8 @@ export function useUndoRedo({
     takeSnapshot,
     undo,
     redo,
+    peekUndo,
+    peekRedo,
     clearHistory,
     canUndo: past.length > 0,
     canRedo: future.length > 0,

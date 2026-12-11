@@ -224,7 +224,7 @@ class TestSearchResults:
             results = search("k", "q", 5)
         assert results[0]["title"] == "document.pdf"
 
-    def test_uses_content_snippet_as_title_last_resort(self):
+    def test_untitled_never_the_text_as_last_resort(self):
         agent = {"source_id": "src-1", "extra_source_ids": [], "user_id": "owner"}
         fake_vs = MagicMock()
         fake_vs.search.return_value = [
@@ -235,8 +235,18 @@ class TestSearchResults:
             return_value=fake_vs,
         ):
             results = search("k", "q", 5)
-        assert results[0]["title"].endswith("...")
-        assert "Content without any title" in results[0]["title"]
+        assert results[0]["title"] == "Untitled"
+
+    def test_a_title_with_a_slash_stays_whole(self):
+        agent = {"source_id": "src-1", "extra_source_ids": [], "user_id": "owner"}
+        fake_vs = MagicMock()
+        fake_vs.search.return_value = [{"text": "body", "metadata": {"title": "API / Authentication"}}]
+        with _fake_db_readonly(agent), patch(
+            "docsgpt.services.search_service.VectorCreator.create_vectorstore",
+            return_value=fake_vs,
+        ):
+            results = search("k", "q", 5)
+        assert results[0]["title"] == "API / Authentication"
 
     def test_skips_empty_source_ids(self):
         # ``source_id=" "`` only — after strip() this leaves no real source.
@@ -331,13 +341,9 @@ def _serial_search_sources(query, source_ids, chunks):
                 if text_hash in seen_texts:
                     continue
                 seen_texts.add(text_hash)
-                title = metadata.get("title", metadata.get("post_title", ""))
-                if not isinstance(title, str):
-                    title = str(title) if title else ""
-                if title:
-                    title = title.split("/")[-1]
-                else:
-                    title = metadata.get("filename", page_content[:50] + "...")
+                from docsgpt.retriever.labels import display_title
+
+                title = display_title(metadata)
                 source = metadata.get("source", source_id)
                 results.append(
                     {"text": page_content, "title": title, "source": source}
@@ -475,7 +481,8 @@ class TestSearchSourcesFanOut:
         serial = _run_search_sources("q", ["a", "b"], 4, _stores(), serial=True)
         parallel = _run_search_sources("q", ["a", "b"], 4, _stores())
         assert parallel == serial
-        assert [r["title"] for r in parallel] == ["a", "b"]
+        # A title is a name, not a path: it stays whole (finding 10).
+        assert [r["title"] for r in parallel] == ["path/to/a", "path/to/b"]
 
     def test_results_keep_source_order_when_a_slow_source_is_first(self):
         import time
@@ -634,3 +641,209 @@ class TestSearchSourcesFanOut:
         ) as mock_create:
             assert search_service._search_sources("q", ["a"], 0) == []
         mock_create.assert_not_called()
+
+
+NAMED_ID = "11111111-1111-1111-1111-111111111111"
+CODE_QUERY = "How do I set up X1241241?"
+
+
+def _named_store(usual=6, named=4, capabilities=frozenset({"filtered_search"})):
+    """A store that filters in its search: the named document's passages when asked for ids, else the usual ones."""
+    store = _make_store(_make_embedder())
+    store.capabilities.return_value = set(capabilities)
+    usual_hits = [{"text": f"usual {i}", "metadata": {"title": "Guide", "source": "guide.md"}} for i in range(usual)]
+    named_hits = [
+        {"text": f"named {i}", "metadata": {"title": "X1241241 Manual", "source": "x.md", "doc_id": NAMED_ID}}
+        for i in range(named)
+    ]
+    store.search.side_effect = lambda q, **kw: list(named_hits if kw.get("doc_ids") else usual_hits)
+    return store
+
+
+@contextmanager
+def _named(named=frozenset({NAMED_ID})):
+    with patch("docsgpt.retriever.name_lookup.named_documents", return_value=named) as lookup:
+        yield lookup
+
+
+@pytest.mark.unit
+class TestNameLookup:
+    """The automatic name lookup runs for the search API too: a code in the query leads with the named document."""
+
+    def test_the_named_documents_passages_lead_each_source(self):
+        stores = {"a": _named_store()}
+        with _named() as lookup:
+            results = _run_search_sources(CODE_QUERY, ["a"], 5, stores)
+
+        lookup.assert_called_once_with("a", ("X1241241",))
+        # At most half of the source's share leads (5 // 2), then the usual hits without duplicates.
+        assert [r["text"] for r in results] == ["named 0", "named 1", "usual 0", "usual 1", "usual 2"]
+        assert results[0] == {"text": "named 0", "title": "X1241241 Manual", "source": "x.md"}
+        named_call = stores["a"].search.call_args_list[1]
+        assert named_call.kwargs["doc_ids"] == {NAMED_ID}
+        assert named_call.kwargs["query_vector"] == stores["a"].search.call_args_list[0].kwargs["query_vector"]
+
+    def test_the_lead_is_cut_to_each_sources_share(self):
+        stores = {"a": _named_store(), "b": _named_store()}
+        with _named():
+            results = _run_search_sources(CODE_QUERY, ["a", "b"], 4, stores)
+        # Two sources of 4 results: each source's share is 2, so one named passage leads it.
+        assert [r["text"] for r in results] == ["named 0", "usual 0", "usual 1", "usual 2"]
+
+    def _unchanged(self, stores, ids, query=CODE_QUERY, *, looked_up):
+        with _named() as lookup:
+            results = _run_search_sources(query, ids, 4, stores)
+        assert lookup.called is looked_up
+        assert [r["text"] for r in results] == [f"usual {i}" for i in range(4)]
+        for store in stores.values():
+            assert all("doc_ids" not in call.kwargs for call in store.search.call_args_list)
+
+    def test_the_switch_turns_it_off(self, monkeypatch):
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "RETRIEVAL_NAME_LOOKUP_ENABLED", False)
+        self._unchanged({"a": _named_store()}, ["a"], looked_up=False)
+
+    def test_a_store_without_filtered_search_is_left_alone(self):
+        self._unchanged({"a": _named_store(capabilities=frozenset())}, ["a"], looked_up=False)
+
+    def test_a_query_without_a_code_is_left_alone(self):
+        self._unchanged({"a": _named_store()}, ["a"], "How do I reset the pump?", looked_up=False)
+
+    def test_a_failed_name_search_keeps_the_usual_hits(self):
+        store = _named_store()
+        usual = store.search.side_effect
+
+        def search(q, **kw):
+            if kw.get("doc_ids"):
+                raise RuntimeError("store down")
+            return usual(q, **kw)
+
+        store.search.side_effect = search
+        with _named():
+            results = _run_search_sources(CODE_QUERY, ["a"], 4, {"a": store})
+        assert [r["text"] for r in results] == [f"usual {i}" for i in range(4)]
+
+    def test_the_lookup_reads_only_the_sources_the_key_may_search(self):
+        """The lookup runs per searched source, on its own catalog and store: it never widens what a key reads."""
+        agent = {"id": "agent-1", "user_id": "owner", "extra_source_ids": ["mine", "theirs"]}
+        stores = {"mine": _named_store(), "theirs": _named_store()}
+        with _fake_db_readonly(agent), patch(
+            "docsgpt.api.user.resource_access.ref_principal",
+            side_effect=lambda conn, h, agent, k, sid: "owner" if sid == "mine" else None,
+        ), patch(
+            "docsgpt.services.search_service.VectorCreator.create_vectorstore",
+            side_effect=lambda _t, source_id, _k: stores[source_id],
+        ), _named() as lookup:
+            results = search("k", CODE_QUERY, 4)
+
+        lookup.assert_called_once_with("mine", ("X1241241",))
+        stores["theirs"].search.assert_not_called()
+        assert [r["text"] for r in results][:2] == ["named 0", "named 1"]
+        assert [call.kwargs.get("doc_ids") for call in stores["mine"].search.call_args_list] == [None, {NAMED_ID}]
+
+
+#: A hit of each source type whose ``source`` is its address: ``(type, metadata)``.
+LINKED_HITS = [
+    (source_type, {
+        "source": "https://docs.example.com/guide/install", "url": "https://docs.example.com/guide/install",
+        "path": "guide/install.md", "title": "Install guide",
+    })
+    for source_type in ("website", "url", "crawler", "sitemap")
+] + [
+    ("github", {
+        "source": "https://github.com/acme/app/blob/main/docs/setup.md",
+        "url": "https://github.com/acme/app/blob/main/docs/setup.md", "path": "docs/setup.md", "title": "setup.md",
+    }),
+    ("reddit", {
+        "source": "https://www.reddit.com/r/acme/comments/abc123/how_to/",
+        "url": "https://www.reddit.com/r/acme/comments/abc123/how_to/", "path": "How to (abc123).md", "title": "How to",
+    }),
+    ("linear", {
+        "source": "https://linear.app/acme/issue/ENG-1/login-fails",
+        "url": "https://linear.app/acme/issue/ENG-1/login-fails", "path": "ENG/ENG-1.md", "title": "ENG-1 Login fails",
+    }),
+]
+
+
+@contextmanager
+def _links(found):
+    """Patch the sources' link switch lookup to answer ``found`` (``{source_id: {"show_links": ...}}``)."""
+    with patch("docsgpt.connectors.attribution.connector_labels", return_value=found) as lookup, patch(
+        "docsgpt.connectors.attribution.source_names", return_value={}
+    ):
+        yield lookup
+
+
+@pytest.mark.unit
+class TestSearchHonoursTheLinkSwitch:
+    """``/api/search`` (the search widget, MCP ``search_docs``) follows a source's "Link to the original files"."""
+
+    @pytest.mark.parametrize("source_type, metadata", LINKED_HITS, ids=[case[0] for case in LINKED_HITS])
+    @pytest.mark.parametrize("show_links", [True, False])
+    def test_off_means_the_path_in_place_of_the_address(self, source_type, metadata, show_links):
+        stores = {"a": _make_store(_make_embedder(), [{"text": "The passage.", "metadata": dict(metadata)}])}
+        with _links({"a": {"show_links": show_links}}):
+            [hit] = _run_search_sources("q", ["a"], 5, stores)
+        if show_links:
+            expected = {"source": metadata["source"], "url": metadata["url"]}
+        else:
+            expected = {"source": metadata["path"]}
+        assert hit == {"text": "The passage.", "title": metadata["title"], **expected}
+
+    @pytest.mark.parametrize("show_links", [True, False])
+    def test_a_synced_files_link_is_its_url_while_on(self, show_links):
+        # A connector file's ``source`` is its path; its link in its service is in ``url``.
+        doc = {
+            "source": "Reports/plan.pdf", "url": "https://files.example.com/d/abc123/view",
+            "path": "Reports/plan.pdf", "title": "plan.pdf",
+        }
+        stores = {"a": _make_store(_make_embedder(), [{"text": "The passage.", "metadata": doc}])}
+        with _links({"a": {"show_links": show_links}}):
+            [hit] = _run_search_sources("q", ["a"], 5, stores)
+        expected = {"url": doc["url"]} if show_links else {}
+        assert hit == {"text": "The passage.", "title": "plan.pdf", "source": "Reports/plan.pdf", **expected}
+
+    def test_a_source_that_cannot_be_looked_up_gives_no_link(self):
+        doc = {"source": "Reports/plan.pdf", "url": "https://files.example.com/d/abc123/view"}
+        stores = {"a": _make_store(_make_embedder(), [{"text": "The passage.", "metadata": doc}])}
+        with _links({}):
+            [hit] = _run_search_sources("q", ["a"], 5, stores)
+        assert "url" not in hit and hit["source"] == "Reports/plan.pdf"
+
+    def test_a_link_that_is_no_web_address_is_left_out(self):
+        doc = {"source": "Reports/plan.pdf", "url": "javascript:alert(1)"}
+        stores = {"a": _make_store(_make_embedder(), [{"text": "The passage.", "metadata": doc}])}
+        with _links({"a": {"show_links": True}}) as lookup:
+            [hit] = _run_search_sources("q", ["a"], 5, stores)
+        assert "url" not in hit
+        lookup.assert_not_called()
+
+    def test_a_page_without_a_path_is_named_by_its_title(self):
+        page = {"source": "https://docs.example.com/install", "title": "Install guide"}
+        stores = {"a": _make_store(_make_embedder(), [{"text": "The passage.", "metadata": page}])}
+        with _links({"a": {"show_links": False}}):
+            [hit] = _run_search_sources("q", ["a"], 5, stores)
+        assert hit["source"] == "Install guide"
+
+    def test_each_source_keeps_its_own_switch(self):
+        page = {"source": "https://docs.example.com/install", "path": "install.md", "title": "Install"}
+        stores = {
+            "on": _make_store(_make_embedder(), [{"text": "on", "metadata": page}]),
+            "off": _make_store(_make_embedder(), [{"text": "off", "metadata": page}]),
+        }
+        with _links({"on": {"show_links": True}, "off": {"show_links": False}}) as lookup:
+            results = _run_search_sources("q", ["on", "off"], 4, stores)
+        assert [(r["text"], r["source"], r.get("url")) for r in results] == [
+            ("on", "https://docs.example.com/install", "https://docs.example.com/install"),
+            ("off", "install.md", None),
+        ]
+        # One lookup for the whole search.
+        assert lookup.call_count == 1
+
+    def test_hits_without_an_address_need_no_lookup(self):
+        stores = {"a": _make_store(_make_embedder(), [{"text": "t", "metadata": {"source": "/docs/a.md"}}])}
+        with _links({}) as lookup:
+            [hit] = _run_search_sources("q", ["a"], 5, stores)
+        assert hit["source"] == "/docs/a.md"
+        lookup.assert_not_called()

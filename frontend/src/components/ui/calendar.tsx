@@ -38,8 +38,12 @@ function Calendar({
       )}
       captionLayout={captionLayout}
       formatters={{
+        // Short names keep the month dropdown narrow; in the `locale` given
+        // (see calendarLocale), en-GB without one.
         formatMonthDropdown: (date) =>
-          date.toLocaleString('en-GB', { month: 'short' }),
+          date.toLocaleString(props.locale?.code ?? 'en-GB', {
+            month: 'short',
+          }),
         ...formatters,
       }}
       classNames={{

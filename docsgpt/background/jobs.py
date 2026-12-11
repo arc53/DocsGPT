@@ -10,12 +10,19 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from docsgpt.background import pool
 from docsgpt.background.context import BackgroundContext
 from docsgpt.background.events import publish_job_updated
-from docsgpt.background.results import LOST_NOTE, job_notices, stored_result, tail_of
+from docsgpt.background.results import (
+    LOST_NOTE,
+    STORED_RESULT_MAX_CHARS,
+    head_tail,
+    job_notices,
+    stored_result,
+    tail_of,
+)
 from docsgpt.core.settings import settings
 from docsgpt.storage.db.redaction import redact_secrets
 from docsgpt.storage.db.repositories.background_jobs import BackgroundJobsRepository
@@ -179,6 +186,7 @@ def complete_from_tool(
     parameters: Dict[str, Any],
     value: Any = None,
     error: Optional[BaseException] = None,
+    secrets: Optional[Mapping[str, str]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Finish a job from the tool call that ran it: shape the result as the executor would.
 
@@ -189,6 +197,7 @@ def complete_from_tool(
         parameters: The resolved parameters (artifact lookups take them).
         value: The tool's return value.
         error: The exception the call raised, if it raised.
+        secrets: The turn's filled link secrets, in memory only, put back in a stored whole result.
 
     Returns:
         The finished row, or None when the job was already final.
@@ -205,6 +214,12 @@ def complete_from_tool(
             status="failed",
             error={"type": type(error).__name__, "message": str(error) or type(error).__name__},
         )
+    if secrets:
+        from docsgpt.agents.tool_executor import with_json_escapes
+        from docsgpt.monitors import secret_refs
+
+        # Every copy the job keeps (its text, the journal, the card) gets the reference, escaped echoes included.
+        value = secret_refs.redact(value, with_json_escapes(secrets))
     shape = getattr(tool, "job_result", None)
     if callable(shape):
         # What a job keeps can differ from what the turn would have seen (code_executor drops its banner).
@@ -225,6 +240,8 @@ def complete_from_tool(
         result=stored_result(
             text_value, status=in_band, artifacts=artifacts, artifact_id=artifact_id, script_error=script_error
         ),
+        whole=result if in_band == "completed" else None,
+        secrets=secrets,
     )
 
 
@@ -262,6 +279,8 @@ def finalize(
     status_message: Optional[str] = None,
     deliver: bool = True,
     stale_seconds: Optional[int] = None,
+    whole: Any = None,
+    secrets: Optional[Mapping[str, str]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Write a job's final state once, settle its journal row and tool-call entry, and deliver it.
 
@@ -277,12 +296,14 @@ def finalize(
         status_message: A short human-readable state.
         deliver: Hand the finished job to delivery (resume the conversation).
         stale_seconds: Finish only if the heartbeat is at least this old.
+        whole: The call's whole result, stored behind a ref for its conversation when too long to show.
+        secrets: The turn's filled link secrets (in memory only), put back in that stored result.
 
     Returns:
         The finished row, or None when another path finished it first.
     """
     pool.release(job_id)
-    result, output_tail = _guard_final(job_id, result, output_tail)
+    result, output_tail = _guard_final(job_id, result, output_tail, whole, secrets)
     try:
         with db_session() as conn:
             repo = BackgroundJobsRepository(conn)
@@ -310,7 +331,11 @@ def finalize(
 
 
 def _guard_final(
-    job_id: str, result: Optional[dict], output_tail: Optional[str]
+    job_id: str,
+    result: Optional[dict],
+    output_tail: Optional[str],
+    whole: Any = None,
+    secrets: Optional[Mapping[str, str]] = None,
 ) -> Tuple[Optional[dict], Optional[str]]:
     """Run the agent's tool-result guardrails on what a finishing job keeps, before it is stored.
 
@@ -318,12 +343,17 @@ def _guard_final(
     a fold into the user's next message, ``check_job``, the job card), so it
     is scanned once, here, as a foreground result is scanned before it fans
     out. A job that is no longer running is left alone: the write below
-    finds nothing to finish.
+    finds nothing to finish. A job row that still cannot be read after a
+    retry names no agent whose controls apply, so its texts are withheld
+    rather than stored raw, unless ``GUARDRAILS_ENABLED`` is off. With it off
+    the row is read only for a whole result, which ``_guard_whole`` may store.
 
     Args:
         job_id: The job.
         result: The result about to be stored (``text`` is scanned).
         output_tail: The last output about to be stored.
+        whole: The call's whole result; scanned in place of ``text`` when it is stored behind a ref.
+        secrets: The turn's filled link secrets, put back in that stored result.
 
     Returns:
         ``(result, output_tail)`` as they may be stored.
@@ -331,21 +361,94 @@ def _guard_final(
     text_value = result.get("text") if isinstance(result, dict) else None
     if not (isinstance(text_value, str) and text_value) and not output_tail:
         return result, output_tail
-    from docsgpt.background.guard import guard_job_texts
+    if not settings.GUARDRAILS_ENABLED and (whole is None or not isinstance(result, dict)):
+        # Nothing to scan and nothing to store whole: the row would not change a thing.
+        return result, output_tail
+    from docsgpt.background.guard import guard_job_texts, read_retried, withheld
+
+    def read_job() -> Optional[Dict[str, Any]]:
+        with db_readonly() as conn:
+            return BackgroundJobsRepository(conn).get(job_id)
 
     try:
-        with db_readonly() as conn:
-            job = BackgroundJobsRepository(conn).get(job_id)
+        job = read_retried(read_job, f"background job {job_id}")
     except Exception:
         logger.exception("background job %s: reading the job for its guardrail scan failed", job_id)
-        return result, output_tail
-    if job is None or job.get("status") != "working":
-        return result, output_tail
-    guarded_text, guarded_tail = guard_job_texts(job, text_value, output_tail)
+        if not settings.GUARDRAILS_ENABLED:
+            return result, output_tail
+        guarded_text, guarded_tail = withheld(text_value, output_tail)
+    else:
+        if job is None or job.get("status") != "working":
+            return result, output_tail
+        # Scanned as it would be stored: an MCP block's JSON text decoded, filled secrets put back.
+        whole_text = result_text(_decoded(whole, secrets)) if whole is not None and isinstance(result, dict) else None
+        if whole_text is not None and _stores_whole(job, whole_text):
+            return _guard_whole(job, result, whole, whole_text, output_tail, secrets)
+        guarded_text, guarded_tail = guard_job_texts(job, text_value, output_tail)
     if guarded_text != text_value:
         # A result the guardrails changed is not offered for a re-run.
         result = {**{k: v for k, v in result.items() if k != "script_error"}, "text": guarded_text}
     return result, guarded_tail
+
+
+def _decoded(whole: Any, secrets: Optional[Mapping[str, str]]) -> Any:
+    """A job's whole result as ``offload_job_result`` stores it, so the guardrails scan what a ref would hold."""
+    from docsgpt.agents.tool_result_refs import stored_value
+
+    value = stored_value(whole)
+    if not secrets:
+        return value
+    from docsgpt.monitors import secret_refs
+
+    return secret_refs.redact(value, dict(secrets))
+
+
+def _stores_whole(job: Dict[str, Any], text: str) -> bool:
+    """Whether a job's result is too long for the turn that reads it and can be stored for its conversation."""
+    from docsgpt.agents import tool_result_refs
+
+    # Over the stored-result cap it would be cut anyway; no point scanning it whole first.
+    return (
+        tool_result_refs.enabled()
+        and bool(job.get("conversation_id"))
+        and bool(job.get("user_id"))
+        and int(settings.AUTO_RESUME_MAX_RESULT_CHARS) < len(text)
+        and len(text.encode("utf-8")) <= int(settings.TOOL_RESULT_REF_MAX_BYTES)
+    )
+
+
+def _guard_whole(
+    job: Dict[str, Any],
+    result: dict,
+    whole: Any,
+    whole_text: str,
+    output_tail: Optional[str],
+    secrets: Optional[Mapping[str, str]] = None,
+) -> Tuple[dict, Optional[str]]:
+    """Scan a long result whole and store it behind a ref when the guardrails leave it as it is."""
+    from docsgpt.agents import tool_result_refs
+    from docsgpt.background.guard import guard_job_texts
+
+    guarded_text, guarded_tail = guard_job_texts(job, whole_text, output_tail)
+    if guarded_text != whole_text:
+        # A result the guardrails changed is kept as they left it, not stored, and not offered for a re-run.
+        kept = {k: v for k, v in result.items() if k != "script_error"}
+        return {**kept, "text": head_tail(guarded_text, STORED_RESULT_MAX_CHARS)}, guarded_tail
+    try:
+        offloaded = tool_result_refs.offload_job_result(
+            whole,
+            user=str(job["user_id"]),
+            conversation_id=str(job["conversation_id"]),
+            tool=str(job.get("action_name") or job.get("tool_name") or ""),
+            max_chars=int(settings.AUTO_RESUME_MAX_RESULT_CHARS),
+            secrets=secrets,
+        )
+    except Exception:
+        logger.exception("background job %s: storing its whole result failed", job.get("id"))
+        offloaded = None
+    if offloaded is None:
+        return result, guarded_tail
+    return {**result, "result_ref": offloaded.ref, "ref_text": offloaded.text}, guarded_tail
 
 
 def _settle_journal(conn: Any, row: Dict[str, Any]) -> None:
@@ -392,6 +495,9 @@ def patch_origin_entry(conn: Any, row: Dict[str, Any]) -> None:
         if value is not None:
             patch[f"job_{key}"] = value.isoformat() if hasattr(value, "isoformat") else str(value)
     if isinstance(result, dict):
+        if result.get("result_ref"):
+            # A later turn of the conversation keeps query_tool_result for it (``history_has_refs``).
+            patch["result_ref"] = result["result_ref"]
         if result.get("artifacts"):
             patch["artifacts"] = result["artifacts"]
         if result.get("artifact_id"):

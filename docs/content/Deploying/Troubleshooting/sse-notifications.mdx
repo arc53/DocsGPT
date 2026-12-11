@@ -2,7 +2,7 @@
 title: SSE Notifications Runbook
 sidebarTitle: 📡 SSE Notifications Runbook
 description: Diagnose missing notifications, a bell badge that never lights up, a stuck Activity count, upload toasts that hang and chat answers that don't reconnect - Redis checks, the symptom map, failure modes and the realtime event settings.
-lastUpdated: 2026-10-15
+lastUpdated: 2026-12-01
 ---
 
 # SSE Notifications Runbook
@@ -117,15 +117,28 @@ mounted in `frontend/src/App.tsx`:
 | Toast                    | Fed by                                                            |
 | ------------------------ | ----------------------------------------------------------------- |
 | `UploadToast`            | `source.ingest.*` events, through `uploadSlice`                   |
-| `ToolApprovalToast`      | `tool.approval.required` (revoked by `tool.approval.cleared`)     |
+| `WaitingToast`           | `waitingSlice`: the list from `GET /api/activity/waiting_for_you`, changed by `request.*` events (`request.created` adds a row, `request.answered`, `request.expired` and `request.cancelled` remove it), `tool.approval.required` and `tool.approval.cleared`, and `notification.created` of kind `request`, `tool_approval` or `question` |
 | `TeamNotificationToast`  | `team.member_added` and `resource.shared`                         |
 | `ConnectionHealthToast`  | `connection.reconnect_needed`                                     |
 | `ActionToast`            | Not SSE: the result of an action the current page just ran (`actionToastSlice`) |
 
-The SSE-driven toasts read the ring of recent events in
-`notificationsSlice`. `attachment.*` events update the message box's
-attachment chips, not a toast, and the `schedule.*` and
-`graph.extract.*` events update their own pages.
+The other SSE-driven toasts read the ring of recent events in
+`notificationsSlice`. **Waiting for you** (`WaitingToast`) is one toast
+for everything that waits for the user in every workspace: requests
+they are asked, tool approvals and clarifying questions. Its rows come
+from the server, so they survive a reload; an event changes them at
+once and refetches the list (`GET /api/activity/waiting_for_you`,
+which also carries the workspace switcher's counts) about 800 ms later
+(`WAITING_REFRESH_MS` in `frontend/src/notifications/waitingSlice.ts`).
+A `notification.created` of kind `request`, `tool_approval` or
+`question` draws no toast of its own (`KINDS_WITH_OWN_TOAST` in
+`frontend/src/backgroundJobs/kinds.ts`). A row that won't go away
+after it was answered usually means the stream missed the
+`request.*` or `tool.approval.cleared` event; the next refetch drops
+it. `attachment.*` events update the message box's attachment chips,
+not a toast; the `schedule.*` and `graph.extract.*` events update
+their own pages; and `conversation.request_ended` updates the open
+chat's request card when a run ended at its Ask a Person step.
 
 ### C. "My chat answer froze mid-stream and never recovered"
 
@@ -260,7 +273,9 @@ connectors state instead. The snapshot is refetched:
   (`frontend/src/activity/activitySlice.ts`): `message.started`,
   `message.finished`, `job.updated`, `conversation.continued`, the
   `schedule.*` run and status events, `activity.updated`,
-  `workflow.run.step`, `tool.approval.*` and `source.ingest.queued`,
+  `workflow.run.step`, `tool.approval.*`, `request.*` (`created`,
+  `answered`, `expired`, `cancelled`), `notification.created` of kind
+  `request`, `tool_approval` or `question`, and `source.ingest.queued`,
   `.completed` and `.failed`;
 - every 60 s while the tab is visible, and when the tab comes back into
   view (`ACTIVITY_REFRESH_MS` in
@@ -430,9 +445,10 @@ seeing 429s. Cross-tab dedup via a `BroadcastChannel` ring +
 
 If a user navigates to a conversation id that isn't in their
 loaded list, the conversation route rewrites the URL to `/c/new`.
-`ToolApprovalToast`'s gate uses `useMatch('/c/:conversationId')`,
-so for the brief window after the rewrite the toast may surface
-for a conversation the user *thought* they were already viewing.
+`WaitingToast` hides the rows of the chat on screen by reading its id
+from the path (`conversationIdFromPath`), so for the brief window
+after the rewrite an approval or question row may surface for a
+conversation the user *thought* they were already viewing.
 Pre-existing route behaviour; not a notifications regression.
 
 ### Terminal events un-dismiss running uploads

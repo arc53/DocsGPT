@@ -211,6 +211,7 @@ def test_every_durable_task_carries_the_parse_failure_guard():
         "reingest_source_task",
         "reembed_wiki_page",
         "convert_source_to_wiki",
+        "finish_wiki_agent_move",
         "extract_graph",
         "ingest_connector_task",
         # Not built from DURABLE_TASK, but it autoretries the same way.

@@ -1,3 +1,4 @@
+import type { ChatRequestView } from '../personRequests/chatRequest';
 import type { AnswerSource } from './chatCompanion';
 import { AnswerSegment } from './answerSegments';
 import type { JobArtifact } from './artifactChips';
@@ -47,6 +48,11 @@ export interface ConversationState {
   queries: Query[];
   status: Status;
   conversationId: string | null;
+  /**
+   * The open chat's name, as its load returned it: the title for a chat the
+   * sidebar's loaded page doesn't hold. Dropped when the chat changes.
+   */
+  conversationName?: string | null;
 }
 
 export interface Answer {
@@ -66,7 +72,8 @@ export interface WorkflowStep {
   nodeId: string;
   nodeType: string;
   title: string;
-  status: 'running' | 'completed' | 'failed';
+  /** `waiting`: an Ask a Person step the run stopped at; the turn ended there. */
+  status: 'running' | 'completed' | 'failed' | 'waiting';
   /** Client clock, in ms, for the elapsed and duration labels. */
   startedAt?: number;
   endedAt?: number;
@@ -130,8 +137,15 @@ export interface Query {
   // A workflow agent's steps as they run, so the chat can show which one is
   // working; see ``workflowProgress``.
   workflow?: WorkflowProgress;
+  // The request a workflow run stopped at (an Ask a Person step): the turn
+  // ended there and the chat shows its card; see ``personRequests/chatRequest``.
+  personRequest?: ChatRequestView;
   // WAL placeholder id; lets the client tail an in-flight stream.
   messageId?: string;
+  // When the server saved the turn, before its answer ran (the
+  // ``timestamp`` the conversation API returns, and a live stream's
+  // ``message_id`` event carries).
+  timestamp?: string;
   // A compression summary an earlier version stored as a message. Not shown,
   // but kept in place: edits and feedback address messages by index.
   compressionSummary?: boolean;

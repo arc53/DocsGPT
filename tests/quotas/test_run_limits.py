@@ -9,6 +9,7 @@ refuses a team principal as payer before anything is spent.
 
 from __future__ import annotations
 
+import datetime
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -21,7 +22,9 @@ from docsgpt import tracing
 from docsgpt.core.run_budget import is_budget_exhausted
 from docsgpt.llm.base import BaseLLM
 from docsgpt.quotas.agent_limits import AgentLimitExceeded
+from docsgpt.quotas import providers
 from docsgpt.quotas.payer import billed_to, current_run_billing
+from docsgpt.quotas.providers import QuotaDefaultsProvider
 from docsgpt.quotas.run_limits import RunLimitReached, RunLimits
 from docsgpt.quotas.service import NoPayerError, QuotaExceeded, QuotaExceededError
 from docsgpt.storage.db.repositories.agents import AgentsRepository
@@ -121,6 +124,13 @@ class TestTheToolLoopStops:
             with pytest.raises(RunLimitReached):
                 list(llm.gen_stream(model="m", messages=MESSAGES))
         assert llm.calls == 0
+
+    def test_a_tiny_cost_limit_is_named_in_the_message(self):
+        exceeded = QuotaExceeded(
+            user_id="dana", bucket="all", budget="cost", usage=0.00006, limit=0.00005, source="user",
+            source_id=None, resets_at=datetime.datetime(2026, 10, 1, tzinfo=datetime.timezone.utc),
+        )
+        assert "$0.00006 of $0.00005" in RunLimitReached(exceeded).message
 
     def test_the_request_bucket_counts(self, db):
         _limit(db, tokens=50, bucket="agent")
@@ -455,3 +465,120 @@ class TestEntryPointsOpenLimits:
         )
         extraction.extract_graph_for_source("src", "owner", [], config=None)
         assert seen["billing"].limits is None
+
+
+class _Budget(QuotaDefaultsProvider):
+    """A deployment's own budget: refuses once ``spent`` is set, and records every question it is asked."""
+
+    def __init__(self) -> None:
+        self.asked: List[Any] = []
+        self.spent = False
+
+    def run_budget_exceeded(self, payer, kind):
+        self.asked.append((payer, kind))
+        if not self.spent:
+            return None
+        return QuotaExceeded(
+            user_id=payer, bucket="all", budget="cost", usage=5.0, limit=5.0, source="default", source_id=None,
+            resets_at=datetime.datetime(2099, 1, 1, tzinfo=datetime.timezone.utc),
+        )
+
+
+@pytest.fixture
+def budget(monkeypatch):
+    """A registered provider with its own budget, and a clock the test moves."""
+    provider = _Budget()
+    previous = providers.get_defaults_provider()
+    providers.register_defaults_provider(provider)
+    clock = SimpleNamespace(now=1000.0)
+    monkeypatch.setattr("docsgpt.quotas.run_limits._monotonic", lambda: clock.now)
+    provider.clock = clock
+    yield provider
+    providers.register_defaults_provider(previous)
+
+
+class TestTheProvidersOwnBudget:
+    """``QuotaDefaultsProvider.run_budget_exceeded``: a deployment's budget, asked after the stored limits."""
+
+    def test_the_default_provider_has_no_budget_of_its_own(self):
+        assert QuotaDefaultsProvider().run_budget_exceeded("dana", "knowledge") is None
+
+    def test_it_stops_a_run_that_has_no_stored_limit(self, db, budget):
+        limits = RunLimits.start("dana", bucket="direct")
+        with billed_to("dana", kind="knowledge", limits=limits):
+            limits.check_call()
+            budget.spent = True
+            budget.clock.now += 31
+            with pytest.raises(RunLimitReached) as stop:
+                limits.check_call()
+        assert budget.asked == [("dana", "knowledge"), ("dana", "knowledge")]
+        assert stop.value.exceeded.budget == "cost" and not stop.value.agent_limit
+        assert is_budget_exhausted(stop.value)
+
+    def test_it_is_asked_at_most_once_every_thirty_seconds_per_run(self, db, budget):
+        limits = RunLimits.start("dana", bucket="direct")
+        with billed_to("dana", kind="chat", limits=limits):
+            for _ in range(50):
+                limits.check_call()
+            assert len(budget.asked) == 1
+            budget.clock.now += 29
+            limits.check_call()
+            assert len(budget.asked) == 1
+            budget.clock.now += 2
+            limits.check_call()
+        assert len(budget.asked) == 2
+        # Another run asks for itself.
+        other = RunLimits.start("dana", bucket="direct")
+        with billed_to("dana", kind="chat", limits=other):
+            other.check_call()
+        assert len(budget.asked) == 3
+
+    def test_a_stopped_run_is_not_asked_again(self, db, budget):
+        budget.spent = True
+        limits = RunLimits.start("dana", bucket="direct")
+        with billed_to("dana", kind="knowledge", limits=limits):
+            for _ in range(3):
+                budget.clock.now += 60
+                with pytest.raises(RunLimitReached):
+                    limits.check_call()
+        assert len(budget.asked) == 1 and db.opened == ["read"]
+
+    def test_the_stored_limits_are_checked_first(self, db, budget):
+        _limit(db)
+        _spend(db)
+        limits = RunLimits.start("dana", bucket="direct")
+        with billed_to("dana", kind="chat", limits=limits):
+            with pytest.raises(RunLimitReached) as stop:
+                limits.check_call()
+        assert stop.value.exceeded.budget == "tokens" and budget.asked == []
+
+    def test_a_provider_that_fails_allows_the_call(self, db, budget, monkeypatch, caplog):
+        def _boom(payer, kind):
+            raise RuntimeError("billing is down")
+
+        monkeypatch.setattr(budget, "run_budget_exceeded", _boom)
+        limits = RunLimits.start("dana", bucket="direct")
+        with billed_to("dana", kind="chat", limits=limits):
+            limits.check_call()
+        assert limits.reached is None and "billing is down" in caplog.text
+
+    def test_the_kind_is_the_runs_or_the_one_it_was_started_with(self, db, budget):
+        limits = RunLimits.start("dana", bucket="direct", kind="knowledge")
+        limits.check_call()
+        assert budget.asked == [("dana", "knowledge")]
+
+    def test_a_fresh_copy_asks_for_itself(self, db, budget):
+        limits = RunLimits.start("dana", bucket="direct", kind="knowledge")
+        limits.check_call()
+        limits.fresh().check_call()
+        assert len(budget.asked) == 2
+
+    def test_graph_extraction_is_held_to_it(self, db, budget, monkeypatch):
+        """The same check every model call makes: this closes the gap for extraction too."""
+        budget.spent = True
+        llm = _StubLLM()
+        limits = RunLimits.start("dana", bucket="direct")
+        with billed_to("dana", kind="knowledge", limits=limits):
+            with pytest.raises(RunLimitReached):
+                llm.gen(model="m", messages=MESSAGES)
+        assert llm.calls == 0 and budget.asked == [("dana", "knowledge")]

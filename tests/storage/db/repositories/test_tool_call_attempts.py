@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 from sqlalchemy import text
 
 from docsgpt.storage.db.repositories.tool_call_attempts import (
@@ -107,3 +109,83 @@ class TestAppResult:
         assert repo.get_app_result(mid, "c9") is None
         assert repo.get_app_result(other, "c1") is None
         assert repo.get_app_result(mid, "c2") is None
+
+
+class TestDecisions:
+    """Who approved or denied a call that waited for approval, and when."""
+
+    AT = datetime(2026, 11, 29, 10, 0, tzinfo=timezone.utc)
+
+    @staticmethod
+    def _row(conn, call_id: str) -> dict:
+        row = conn.execute(
+            text(
+                "SELECT status, error, user_id, decision, decided_by, decided_by_kind, decided_at "
+                "FROM tool_call_attempts WHERE call_id = :id"
+            ),
+            {"id": call_id},
+        ).fetchone()
+        return dict(row._mapping)
+
+    def test_an_approval_is_stamped_on_the_row_the_call_ran_under(self, pg_conn):
+        repo = _repo(pg_conn)
+        repo.record_proposed("m:c1", "github", "create_issue", {}, user_id="u1")
+        repo.mark_executed("m:c1", "ok", user_id="u1")
+
+        assert repo.stamp_decision(
+            "m:c1", "approved", decided_by="alice", decided_by_kind="user", decided_at=self.AT, user_id="u1"
+        )
+
+        row = self._row(pg_conn, "m:c1")
+        assert row["status"] == "confirmed"
+        assert (row["decision"], row["decided_by"], row["decided_by_kind"], row["decided_at"]) == (
+            "approved", "alice", "user", self.AT,
+        )
+
+    def test_a_stamp_is_scoped_to_the_owner_and_never_rewrites_a_decision(self, pg_conn):
+        repo = _repo(pg_conn)
+        repo.record_proposed("m:c2", "github", "create_issue", {}, user_id="u1")
+
+        assert not repo.stamp_decision(
+            "m:c2", "approved", decided_by="mallory", decided_by_kind="user", decided_at=self.AT, user_id="u2"
+        )
+        assert repo.stamp_decision(
+            "m:c2", "approved", decided_by=None, decided_by_kind="api_key", decided_at=self.AT, user_id="u1"
+        )
+        assert not repo.stamp_decision(
+            "m:c2", "approved", decided_by="alice", decided_by_kind="user", decided_at=self.AT, user_id="u1"
+        )
+
+        row = self._row(pg_conn, "m:c2")
+        assert (row["decided_by"], row["decided_by_kind"]) == (None, "api_key")
+
+    def test_a_denial_is_journaled_as_a_call_that_never_ran(self, pg_conn):
+        repo = _repo(pg_conn)
+
+        assert repo.record_denied(
+            "m:c3", "github", "delete_repo", {"name": "x"}, "Tool execution denied by user.",
+            decided_by=None, decided_by_kind="api_key", decided_at=self.AT, user_id="u1",
+        )
+
+        row = self._row(pg_conn, "m:c3")
+        assert row == {
+            "status": "failed",
+            "error": "Tool execution denied by user.",
+            "user_id": "u1",
+            "decision": "denied",
+            "decided_by": None,
+            "decided_by_kind": "api_key",
+            "decided_at": self.AT,
+        }
+
+    def test_a_denial_leaves_a_row_already_under_its_key_alone(self, pg_conn):
+        repo = _repo(pg_conn)
+        repo.record_proposed("m:c4", "github", "create_issue", {}, user_id="other")
+
+        assert not repo.record_denied(
+            "m:c4", "github", "create_issue", {}, "denied",
+            decided_by="alice", decided_by_kind="user", decided_at=self.AT, user_id="u1",
+        )
+
+        row = self._row(pg_conn, "m:c4")
+        assert (row["status"], row["user_id"], row["decision"]) == ("proposed", "other", None)

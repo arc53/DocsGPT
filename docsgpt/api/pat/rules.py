@@ -326,14 +326,26 @@ RULES: dict[tuple[str, str], Rule] = {
     # The chunk behind a citation; scoped to its source like get_chunks.
     ("/api/sources/<string:source_id>/chunk", "GET"): _rule("sources:read", (VIEW, "source_id")),
     ("/api/sources/<string:source_id>/workspace", "GET"): _rule("sources:read", (VIEW, "source_id")),
+    # One document's catalog row, by its tree path; scoped to its source like directory_structure.
+    ("/api/sources/<string:source_id>/documents", "GET"): _rule("sources:read", (VIEW, "source_id")),
     ("/api/sources/<string:source_id>/wiki/pages", "GET"): _rule("sources:read", (VIEW, "source_id")),
     ("/api/sources/<string:source_id>/wiki/page", "GET"): _rule("sources:read", (VIEW, "source_id")),
     ("/api/sources/<string:source_id>/wiki/settings", "GET"): _rule("sources:read", (VIEW, "source_id")),
+    ("/api/sources/<string:source_id>/wiki/revisions", "GET"): _rule("sources:read", (VIEW, "source_id")),
+    # The deleted pages, and a deleted page's revisions above and below, are for the wiki's editors: the route
+    # checks the person's edit access (a viewer's token gets 403 there). They are still reads, so sources:read.
+    ("/api/sources/<string:source_id>/wiki/deleted", "GET"): _rule("sources:read", (VIEW, "source_id")),
+    ("/api/sources/<string:source_id>/wiki/revisions/<string:revision_id>", "GET"): _rule(
+        "sources:read", (VIEW, "source_id")
+    ),
     ("/api/sources/<string:source_id>/graph", "GET"): _rule("sources:read", (VIEW, "source_id")),
     ("/api/sources/<string:source_id>/graph/node/<string:node_id>", "GET"): _rule(
         "sources:read", (VIEW, "source_id")
     ),
     ("/api/sources/<string:source_id>/graph/nodes", "GET"): _rule("sources:read", (VIEW, "source_id")),
+    ("/api/sources/<string:source_id>/graph/chunk/<string:chunk_id>", "GET"): _rule(
+        "sources:read", (VIEW, "source_id")
+    ),
     # Ingestion and attachment extraction both report through this poll.
     ("/api/task_status", "GET"): _rule(any_of=("sources:read", "sources:write", "chat:run"), open=True),
     ("/api/upload", "POST"): _rule("sources:write"),
@@ -351,9 +363,13 @@ RULES: dict[tuple[str, str], Rule] = {
     ("/api/website/remove", "POST"): _rule("sources:write", (JSON, "source_id")),
     ("/api/sources/reingest", "POST"): _rule("sources:write", (JSON, "source_id")),
     ("/api/manage_source_files", "POST"): _rule("sources:write", (FORM, "source_id")),
+    ("/api/sources/<string:source_id>", "PATCH"): _rule("sources:write", (VIEW, "source_id")),
     ("/api/sources/<string:source_id>/config", "PATCH"): _rule("sources:write", (VIEW, "source_id")),
     ("/api/sources/<string:source_id>/injection_review", "POST"): _rule("sources:write", (VIEW, "source_id")),
     ("/api/sources/<string:source_id>/wiki/page", "PUT"): _rule("sources:write", (VIEW, "source_id")),
+    ("/api/sources/<string:source_id>/wiki/revisions/<string:revision_id>/restore", "POST"): _rule(
+        "sources:write", (VIEW, "source_id")
+    ),
     ("/api/sources/<string:source_id>/wiki/convert", "POST"): _rule("sources:write", (VIEW, "source_id")),
     ("/api/sources/<string:source_id>/graphrag/enable", "POST"): _rule(
         "sources:write", (VIEW, "source_id")
@@ -516,7 +532,12 @@ DENIED: dict[str, tuple[str, ...]] = {
     "/api/activity/now": ("*",),
     "/api/activity/planned": ("*",),
     "/api/activity/history": ("*",),
+    "/api/activity/waiting_for_you": ("*",),
     "/api/messages/<string:message_id>/cancel": ("*",),
+    # An answer to a person request is a person's decision, made in a session; a token would rubber-stamp it.
+    "/api/person_requests/<string:request_id>": ("*",),
+    "/api/person_requests/<string:request_id>/answer": ("*",),
+    "/api/person_requests/<string:request_id>/cancel": ("*",),
     # Draft with DocsGPT reads the whole workspace for the signed-in user and runs the model on it.
     "/api/drafter/config": ("*",),
     "/api/drafter/stream": ("*",),

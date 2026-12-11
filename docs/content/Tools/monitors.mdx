@@ -2,7 +2,7 @@
 title: Monitors, Trigger Links and Approval Links
 sidebarTitle: 📡 Monitors and Links
 description: How the monitor tool watches a web page or any tool, wakes the conversation on ingests, webhook trigger links and human approval links, how link secrets reach a sender through secret references, and how its checks, limits and safety rules work.
-lastUpdated: 2026-11-13
+lastUpdated: 2026-12-05
 ---
 
 # Monitors, Trigger Links and Approval Links
@@ -85,7 +85,8 @@ A tool source replays one exact call, with no model, as the monitor's owner. If 
 the chat (the tool's own setting, a remote device's approval mode, a shared connection), creating the monitor
 shows the normal approval card for it. The approval is bound to the tool, the action and the arguments as written,
 and lets each check run exactly that call unattended until the monitor is cancelled or expires. Calls that never
-need approval, such as MCP actions marked `readOnlyHint`, skip this step.
+need approval, such as MCP actions that count as reads ([Read and write actions](/Tools/mcp-tools#read-and-write-actions)), skip this
+step.
 
 Everything else is decided again on every check: a remote device's command denylist, whether its pairing is
 still active, an admin's switch that turns off changes through a connector. A check that is refused pauses the

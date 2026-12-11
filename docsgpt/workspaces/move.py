@@ -68,6 +68,7 @@ from typing import Any, Iterable, Optional
 from flask import Response, jsonify, make_response
 from sqlalchemy import Connection, text
 
+from docsgpt.agents.unattended_approvals import forget_named_people
 from docsgpt.agents.tool_executor import API_TOOL_SECRETS_KEY
 from docsgpt.api.audit import record_event
 from docsgpt.api.user.agents.sharing import access_payer_fields
@@ -172,8 +173,8 @@ _AGENT_USE_SQL = {
     "prompt": "a.prompt_id = ANY(CAST(:ids AS uuid[]))",
     "folder": "a.knowledge_folder_ids && CAST(:ids AS uuid[])",
 }
-# The agent-node key of each kind in a workflow's current graph; prompts have none.
-_NODE_KEYS = {"source": "sources", "tool": "tools", "folder": "folders"}
+# The agent-node key of each kind in a workflow's current graph.
+_NODE_KEYS = {"source": "sources", "tool": "tools", "folder": "folders", "prompt": "prompt_id"}
 _NODE_USE_SQL = """
     SELECT DISTINCT a.id::text FROM workflow_nodes n
     JOIN workflows w ON w.id = n.workflow_id AND n.graph_version = w.current_graph_version
@@ -378,12 +379,13 @@ def _team_members(conn: Connection, team_id: str) -> dict[str, str]:
 
 
 def _node_refs(config: Any) -> tuple[list[tuple[str, str]], list[str]]:
-    """The ``(type, id)`` refs and model ids of one agent node's config, read like the engine reads it."""
+    """The ``(type, id)`` refs (its saved prompt too) and model ids of one agent node's config, read like the
+    engine reads it."""
     cfg = config.get("config") if isinstance(config, dict) and isinstance(config.get("config"), dict) else config
     if not isinstance(cfg, dict):
         return [], []
     refs: list[tuple[str, str]] = []
-    for key, kind in (("tools", "tool"), ("sources", "source"), ("folders", "folder")):
+    for key, kind in (("tools", "tool"), ("sources", "source"), ("folders", "folder"), ("prompt_id", "prompt")):
         values = cfg.get(key)
         values = values if isinstance(values, list) else [values] if values else []
         refs.extend((kind, str(v).lower()) for v in values if v)
@@ -1564,6 +1566,10 @@ class _Executor:
             if len(folders) != len(row.get("knowledge_folder_ids") or []):
                 fields["knowledge_folder_ids"] = folders
             fields.update(self._agent_models(row))
+            # The people it names to approve unattended tool calls are users of the workspace it leaves.
+            config = forget_named_people(row.get("config"), personal=team_of_principal(self.new) is None)
+            if config is not row.get("config"):
+                fields["config"] = config
             if fields:
                 repo.update(agent_id, self.new, fields)
 
@@ -1650,7 +1656,8 @@ class _Executor:
         the new owner may open more (a team admin moving out still opens the team's connector-synced sources
         and those another team shares with it), and the moved workflow would go on reading them. A tool or
         source named by its Mongo id is checked by the uuid the plan resolved, and a custom model by the new
-        owner's match the plan listed; any other custom model is removed.
+        owner's match the plan listed; any other custom model is removed. A saved prompt stays as an agent's
+        own does: the new owner's, a preset, or one shared with the target team.
 
         Returns:
             The policy.
@@ -1678,6 +1685,9 @@ class _Executor:
             keep_folders=adopted.keep_folders,
             keep_model=adopted.keep_model,
             resolve=resolve,
+            personal=adopted.personal,
+            # As an agent's own prompt (``_strip_agents``): the new owner's, a preset, or shared to the team.
+            keep_prompt=lambda prompt_id: self._kept("prompt", prompt_id),
         )
 
     def _refile(self, in_moving_folder: set) -> None:

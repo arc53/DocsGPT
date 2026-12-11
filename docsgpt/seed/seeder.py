@@ -18,6 +18,7 @@ from dotenv import load_dotenv
 
 from docsgpt.agents.tools.tool_manager import ToolManager
 from docsgpt.api.user.tasks import ingest_remote
+from docsgpt.core.paths import env_file
 from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.repositories.folders import FolderItemsRepository, FoldersRepository
 from docsgpt.storage.db.repositories.prompts import PromptsRepository
@@ -25,7 +26,8 @@ from docsgpt.storage.db.repositories.sources import SourcesRepository
 from docsgpt.storage.db.repositories.user_tools import UserToolsRepository
 from docsgpt.storage.db.session import db_readonly, db_session
 
-load_dotenv()
+# The same file the app loads; a bare load_dotenv() walks up to any .env.
+load_dotenv(env_file())
 tool_config = {}
 tool_manager = ToolManager(config=tool_config)
 

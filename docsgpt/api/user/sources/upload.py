@@ -23,6 +23,7 @@ from docsgpt.api import api
 from docsgpt.api.audit import record_event
 from docsgpt.api.user.folders.service import FolderError, ingest_folder
 from docsgpt.api.user.idempotency import _synthesize_guard_key
+from docsgpt.api.user.sources import duplicates
 from docsgpt.api.user.tasks import ingest, ingest_connector_task, ingest_remote
 from docsgpt.api.user.resource_access import AccessDenied, workspace_mismatch_refusal, workspace_mismatches
 from docsgpt.api.user.task_owners import TaskOwnersUnavailable, get_task_owner
@@ -33,7 +34,9 @@ from docsgpt.core.settings import settings
 from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.source_ids import derive_source_id as _derive_source_id
 from docsgpt.parser.connectors.connector_creator import ConnectorCreator
+from docsgpt.parser.connectors.preflight import preflight_selection
 from docsgpt.parser.file.constants import SUPPORTED_SOURCE_EXTENSIONS
+from docsgpt.parser.ingest_limits import IngestTooLarge, refusal_body
 from docsgpt.parser.remote.base import normalize_page_url
 from docsgpt.parser.remote.github_loader import GitHubLoader
 from docsgpt.parser.remote.website_loader import parse_website_config
@@ -278,6 +281,41 @@ def reingest_idempotency_key(owner: str, source_id: str, client_key: Optional[st
     return f"reingest-source:{owner}:{source_id}:{client_key or uuid.uuid4().hex}"
 
 
+def _with_connector_retriever(form) -> Any:
+    """The request's ``config``, with a connector upload's ``data.retriever`` in it when the config names none.
+
+    A connector upload sends its retriever in ``data``; the worker used to store
+    it in a column of its own, and ``config.retrieval.retriever`` is the only
+    record now. A retriever the config names wins; a blank one names none.
+    Validation then refuses a name no retriever is registered under.
+
+    Args:
+        form: The request form.
+
+    Returns:
+        The ``config`` to parse: as sent, or a dict with the retriever added.
+    """
+    raw = form.get("config")
+    if form.get("source") not in ConnectorCreator.get_supported_connectors():
+        return raw
+    try:
+        retriever = json.loads(form.get("data") or "{}").get("retriever")
+        config = (json.loads(raw) if isinstance(raw, str) else raw) if raw else {}
+    except (ValueError, AttributeError):
+        return raw  # reported by the steps that read them
+    if not isinstance(retriever, str) or not retriever.strip() or not isinstance(config, dict):
+        return raw
+    retrieval = config.get("retrieval")
+    if retrieval is None:
+        retrieval = {}
+    elif not isinstance(retrieval, dict):
+        return raw  # validation refuses it
+    named = retrieval.get("retriever")
+    if named is not None and not (isinstance(named, str) and not named.strip()):
+        return raw
+    return {**config, "retrieval": {**retrieval, "retriever": retriever.strip()}}
+
+
 def _parse_source_config(raw):
     """Strict-validate an optional ``config`` JSON blob from the request.
 
@@ -463,7 +501,11 @@ def _remote_in_flight_key(user: str, loader: str, source_data, connection_id: Op
     Returns:
         ``{user}:ingest-in-flight:{digest}``, or ``None``.
     """
-    identity = _remote_source_identity(loader, source_data, connection_id)
+    return _in_flight_key(user, _remote_source_identity(loader, source_data, connection_id))
+
+
+def _in_flight_key(user: str, identity: Optional[str]) -> Optional[str]:
+    """The marker key of ``user``'s ingest of the source ``identity`` names; ``None`` without an identity."""
     if identity is None:
         return None
     secret = settings.JWT_SECRET_KEY
@@ -472,6 +514,109 @@ def _remote_in_flight_key(user: str, loader: str, source_data, connection_id: Op
     else:
         digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()
     return f"{user}:ingest-in-flight:{digest}"
+
+
+def join_in_flight_selection(
+    owner: str,
+    identity: Optional[str],
+    task_name: str,
+    claimed_key: Optional[str],
+    task_id: Optional[str],
+    source_id: str,
+) -> tuple[Optional[str], Optional[str], Optional[dict]]:
+    """Make this the one ingest in flight of a selection, or find the one that already is.
+
+    A new source's row exists only when its first ingest ends, hours later
+    for a big folder: until then a second request for the same selection
+    would start a second ingest of it. The first is found through its
+    ``task_dedup`` row instead (``_join_in_flight_ingest``).
+
+    Args:
+        owner: The new source's owner.
+        identity: ``duplicates.selection_identity`` of what it reads; ``None`` joins nothing.
+        task_name: The ingest task, for the guard key of a request without an idempotency key.
+        claimed_key: The ``task_dedup`` key the request holds a claim on, if it sent a key.
+        task_id: The Celery task id that claim was made with.
+        source_id: The id the new source was given.
+
+    Returns:
+        ``(claimed_key, task_id, joined)``: the key and task id the ingest
+        must be queued under (made here for a request without a key), and
+        ``{"task_id", "source_id"}`` of the ingest already in flight, when
+        there is one: the caller then releases its claim and queues nothing.
+    """
+    marker = _in_flight_key(owner, identity)
+    if marker is None:
+        return claimed_key, task_id, None
+    joined = None
+    try:
+        if claimed_key is None:
+            # Keyless: claim the guard key the worker makes from source_id, so
+            # the ingest counts as in flight while it is queued.
+            claimed_key = _synthesize_guard_key(task_name, {"source_id": source_id})
+            task_id = str(uuid.uuid4())
+            with db_session() as conn:
+                IdempotencyRepository(conn).claim_task(key=claimed_key, task_name=task_name, task_id=task_id)
+        joined = _join_in_flight_ingest(marker, claimed_key, task_id, source_id)
+    except Exception:  # noqa: BLE001 - a guard: without it the ingest is queued as it always was
+        current_app.logger.warning("Could not look for an ingest of the same selection in flight", exc_info=True)
+    return claimed_key, task_id, joined
+
+
+def source_copy(owner: str, source_type: str, selection: Any, connection_id: Any = None) -> Optional[Response]:
+    """The 409 for a selection the owner already has a source of.
+
+    Args:
+        owner: The new source's owner: a person, or a team's principal.
+        source_type: The loader the request names.
+        selection: What the new source would read.
+        connection_id: The connection it would read through, if any.
+
+    Returns:
+        The refusal naming the existing source (``duplicates.duplicate_response``);
+        ``None`` for a selection that is new, and when the owner's sources
+        could not be read: the check never fails a request itself.
+    """
+    existing = _existing_copy(owner, source_type, selection, connection_id)
+    return duplicates.duplicate_response(existing) if existing else None
+
+
+def _existing_copy(owner: str, source_type: str, selection: Any, connection_id: Any = None) -> Optional[dict]:
+    """``{"id", "name", "type"}`` of the owner's source of this selection; None for none, or when unreadable."""
+    try:
+        with db_readonly() as conn:
+            return duplicates.find_duplicate(conn, owner, source_type, selection, connection_id)
+    except Exception:  # noqa: BLE001 - not this check's to report
+        current_app.logger.warning("Could not look for a copy of the selection", exc_info=True)
+        return None
+
+
+def copy_after_claim(
+    claimed_key: Optional[str], owner: str, source_type: str, selection: Any, connection_id: Any = None,
+) -> Optional[dict]:
+    """The source a selection became while this request was checked, with the request's claim released.
+
+    The copy check runs before the listing and the claim. A first ingest of
+    the same selection that ends in between leaves no source to find then
+    and no ingest to join after. Asked once this request holds the
+    selection's in-flight marker, it closes that gap: a first ingest still
+    running would have been joined, and one that ended has its source row
+    written before its claim was released.
+
+    Args:
+        claimed_key: The ``task_dedup`` key this request holds, released when a source is found.
+        owner: The new source's owner.
+        source_type: The loader the request names.
+        selection: What the new source would read.
+        connection_id: The connection it would read through, if any.
+
+    Returns:
+        ``{"id", "name", "type"}`` of that source, or None to queue the ingest.
+    """
+    existing = _existing_copy(owner, source_type, selection, connection_id)
+    if existing is not None and claimed_key:
+        _release_claim(claimed_key)
+    return existing
 
 
 def _join_in_flight_ingest(marker_key: str, task_key: str, task_id: str, source_id: str) -> Optional[dict]:
@@ -1532,6 +1677,152 @@ def _remote_credentials(user, source, config, team_owner=None):
     return public, str(row["id"]), None
 
 
+def task_claimed(key: Optional[str]) -> bool:
+    """Whether an idempotency key already names a task: a repeat of a request that was taken.
+
+    Args:
+        key: The request's scoped idempotency key, or ``None`` when it sent none.
+    """
+    if not key:
+        return False
+    with db_readonly() as conn:
+        return IdempotencyRepository(conn).get_task(key) is not None
+
+
+def _new_source_connection(
+    user: str, owner: str, workspace: Any, source: str, config: dict,
+) -> tuple[Optional[dict], Optional[Response]]:
+    """The connection a new connector source will read through.
+
+    A team's source reads only through the team's own connection, a personal
+    one never through a team's.
+
+    Args:
+        user: The caller.
+        owner: The new source's owner (the caller, or the team's principal).
+        workspace: The workspace the request creates in.
+        source: The connector (``google_drive``...).
+        config: The request's ``data``, naming a ``connection_id`` or a legacy ``session_token``.
+
+    Returns:
+        ``(row, None)``; ``(None, refusal)`` for a team connection the caller
+        may not build from; ``(None, None)`` when the request names no
+        connection of the owner's.
+    """
+    from docsgpt.connectors import service as connection_service
+
+    if workspace.is_team:
+        with db_readonly() as conn:
+            return team_connection_for_new_source(conn, user, owner, config.get("connection_id"), source)
+    row = connection_service.resolve_request_connection(user, source, config)
+    if row is not None and str(row.get("user_id")) != owner:
+        row = None
+    return row, None
+
+
+def _selection_ids(value: Any) -> list:
+    """A request's ``file_ids`` or ``folder_ids`` as a list; a comma-separated string is split.
+
+    Args:
+        value: What the request sent; anything but a list or a string reads as none.
+    """
+    if isinstance(value, str):
+        return [item.strip() for item in value.split(",") if item.strip()]
+    return value if isinstance(value, list) else []
+
+
+def _oversized_connector_selection(user: str, owner: str, workspace: Any, data: Any) -> Optional[Response]:
+    """Size the selection a request asks to ingest, before the request claims its idempotency key.
+
+    Claimed first, the key would answer a duplicate request arriving while
+    the selection is listed with a task that, after a refusal, never runs.
+    Only a request the route would otherwise accept is listed: whatever else
+    is wrong with it, the route says so itself.
+
+    Args:
+        user: The caller.
+        owner: The new source's owner.
+        workspace: The workspace the request creates in.
+        data: The request's form.
+
+    Returns:
+        The 413 for a selection over a size cap, else ``None``.
+    """
+    try:
+        config = json.loads(data["data"])
+        if not isinstance(config, dict) or not (config.get("connection_id") or config.get("session_token")):
+            return None
+        connection, _ = _new_source_connection(user, owner, workspace, data["source"], config)
+        if connection is None:
+            return None
+        preflight_selection(
+            data["source"], str(connection["id"]),
+            {
+                "file_ids": _selection_ids(config.get("file_ids", [])),
+                "folder_ids": _selection_ids(config.get("folder_ids", [])),
+                "recursive": config.get("recursive", False),
+            },
+            owner,
+        )
+    except IngestTooLarge as too_large:
+        return ingest_too_large_response(too_large)
+    except Exception:  # noqa: BLE001 - not this check's to report
+        return None
+    return None
+
+
+def _connector_selection(config: dict, source: str) -> dict:
+    """A connector request's selection, as ``duplicates.selection_identity`` reads it."""
+    return {
+        "provider": source,
+        "file_ids": _selection_ids(config.get("file_ids", [])),
+        "folder_ids": _selection_ids(config.get("folder_ids", [])),
+        "recursive": config.get("recursive", False),
+    }
+
+
+def _duplicate_connector_selection(user: str, owner: str, workspace: Any, data: Any) -> Optional[Response]:
+    """The 409 for a connector selection the owner already has a source of, before anything is listed or claimed.
+
+    As for the size check, only a request the route would otherwise accept
+    is looked at: whatever else is wrong with it, the route says so itself.
+
+    Args:
+        user: The caller.
+        owner: The new source's owner.
+        workspace: The workspace the request creates in.
+        data: The request's form.
+
+    Returns:
+        The 409 naming the existing source, else ``None``.
+    """
+    try:
+        config = json.loads(data["data"])
+        if not isinstance(config, dict) or not (config.get("connection_id") or config.get("session_token")):
+            return None
+        connection, _ = _new_source_connection(user, owner, workspace, data["source"], config)
+        if connection is None:
+            return None
+        selection = _connector_selection(config, data["source"])
+    except Exception:  # noqa: BLE001 - not this check's to report
+        return None
+    return source_copy(owner, data["source"], selection, str(connection["id"]))
+
+
+def ingest_too_large_response(error: IngestTooLarge) -> Response:
+    """The 413 a request gets when the selection it asks to ingest is over a size cap.
+
+    Args:
+        error: The cap it is over.
+
+    Returns:
+        ``{"success": false, "error", "code", "limit"}``, with the listing's
+        ``estimate`` (``files``, ``bytes``, ``unknown_size_files``, ``tokens``)
+        when the selection was refused on it.
+    """
+    return make_response(jsonify({"success": False, **refusal_body(error)}), 413)
+
+
 @sources_upload_ns.route("/remote")
 class UploadRemote(Resource):
     @api.expect(
@@ -1558,6 +1849,12 @@ class UploadRemote(Resource):
                 "folder_id": fields.String(
                     description="One of the caller's source folders to file the new source in",
                 ),
+                "allow_duplicate": fields.Boolean(
+                    description=(
+                        "Add the source although the owner already has one of the same selection (409 "
+                        "duplicate_source otherwise): two chunking configs of one folder, say"
+                    ),
+                ),
             },
         )
     )
@@ -1565,7 +1862,15 @@ class UploadRemote(Resource):
         description=(
             "Uploads remote source for vectorization. Honors an optional "
             "``Idempotency-Key`` header: a repeat request with the same key "
-            "within 24h returns the original cached response without re-enqueuing."
+            "within 24h returns the original cached response without re-enqueuing. "
+            "A connector selection (Google Drive, SharePoint...) is listed first: one with more files "
+            "than INGEST_MAX_FILES, or whose estimated size is clearly over INGEST_MAX_TOKENS, is "
+            "refused with 413 and code too_many_files or too_big_estimated, the latter with the estimate. "
+            "A selection the owner (the caller, or the team it creates in) already has a source of is "
+            "refused with 409, code duplicate_source and source: {id, name, type} of that source: the same "
+            "connector account, files, folders and subfolder setting; the same repository; the same bucket "
+            "and prefix; the same site addresses. allow_duplicate adds a copy anyway. The same selection "
+            "still in its first ingest answers 200 with that ingest's task_id and source_id and in_flight: true."
         ),
     )
     def post(self):
@@ -1576,9 +1881,7 @@ class UploadRemote(Resource):
         idempotency_key, key_error = _read_idempotency_key()
         if key_error is not None:
             return key_error
-        source_config, config_error = _parse_source_config(
-            request.form.get("config")
-        )
+        source_config, config_error = _parse_source_config(_with_connector_retriever(request.form))
         if config_error is not None:
             return config_error
         scoped_key = _scoped_idempotency_key(idempotency_key, user)
@@ -1602,6 +1905,22 @@ class UploadRemote(Resource):
             if data.get("source") in ConnectorCreator.get_supported_connectors()
             else "ingest_remote"
         )
+        # ``allow_duplicate`` adds a selection the owner already has a source
+        # of (the same folder under another chunking config, say).
+        allow_copy = duplicates.allows_duplicate(data.get("allow_duplicate"))
+        # A connector selection is sized from its listing before anything is
+        # queued, and before the key is claimed: one over a cap is refused
+        # here, with the numbers, instead of failing hours into its download.
+        # A repeat of a request already taken is answered from its key below.
+        if task_name_for_dedup == "ingest_connector_task" and not task_claimed(scoped_key):
+            if not allow_copy:
+                # Before the listing: a copy is refused without reading the folder again.
+                copy = _duplicate_connector_selection(user, owner, workspace, data)
+                if copy is not None:
+                    return copy
+            too_large = _oversized_connector_selection(user, owner, workspace, data)
+            if too_large is not None:
+                return too_large
         predetermined_task_id = None
         if scoped_key:
             predetermined_task_id, cached = _claim_task_or_get_cached(
@@ -1662,23 +1981,11 @@ class UploadRemote(Resource):
                         ),
                         400,
                     )
-                from docsgpt.connectors import service as connection_service
-
-                if workspace.is_team:
-                    # A team's source reads only through the team's own connection.
-                    with db_readonly() as conn:
-                        connector_session, refusal = team_connection_for_new_source(
-                            conn, user, owner, config.get("connection_id"), data["source"],
-                        )
-                    if refusal is not None:
-                        if scoped_key:
-                            _release_claim(scoped_key)
-                        return refusal
-                else:
-                    connector_session = connection_service.resolve_request_connection(user, data["source"], config)
-                    if connector_session is not None and str(connector_session.get("user_id")) != owner:
-                        # A personal source never reads through a team's connection.
-                        connector_session = None
+                connector_session, refusal = _new_source_connection(user, owner, workspace, data["source"], config)
+                if refusal is not None:
+                    if scoped_key:
+                        _release_claim(scoped_key)
+                    return refusal
                 if connector_session is None:
                     if scoped_key:
                         _release_claim(scoped_key)
@@ -1686,24 +1993,29 @@ class UploadRemote(Resource):
                         jsonify({"success": False, "error": "Invalid or unauthorized session"}),
                         401,
                     )
-                # Process file_ids
-
-                file_ids = config.get("file_ids", [])
-                if isinstance(file_ids, str):
-                    file_ids = [id.strip() for id in file_ids.split(",") if id.strip()]
-                elif not isinstance(file_ids, list):
-                    file_ids = []
-                # Process folder_ids
-
-                folder_ids = config.get("folder_ids", [])
-                if isinstance(folder_ids, str):
-                    folder_ids = [
-                        id.strip() for id in folder_ids.split(",") if id.strip()
-                    ]
-                elif not isinstance(folder_ids, list):
-                    folder_ids = []
+                file_ids = _selection_ids(config.get("file_ids", []))
+                folder_ids = _selection_ids(config.get("folder_ids", []))
                 config["file_ids"] = file_ids
                 config["folder_ids"] = folder_ids
+                if not allow_copy:
+                    # The same selection still in its first ingest has no
+                    # source row to be found by: it is joined, not started again.
+                    claimed_key, predetermined_task_id, joined = join_in_flight_selection(
+                        owner,
+                        duplicates.selection_identity(
+                            data["source"], _connector_selection(config, data["source"]), str(connector_session["id"]),
+                        ),
+                        "ingest_connector_task", claimed_key, predetermined_task_id, str(source_uuid),
+                    )
+                    if joined is not None:
+                        _release_claim(claimed_key)
+                        return make_response(jsonify({"success": True, **joined, "in_flight": True}), 200)
+                    existing = copy_after_claim(
+                        claimed_key, owner, data["source"], _connector_selection(config, data["source"]),
+                        str(connector_session["id"]),
+                    )
+                    if existing is not None:
+                        return duplicates.duplicate_response(existing)
 
                 connector_kwargs = {
                     "kwargs": {
@@ -1714,7 +2026,6 @@ class UploadRemote(Resource):
                         "file_ids": file_ids,
                         "folder_ids": folder_ids,
                         "recursive": config.get("recursive", False),
-                        "retriever": config.get("retriever", "classic"),
                         "config": source_config,
                         "idempotency_key": scoped_key or idempotency_key,
                         "source_id": str(source_uuid),
@@ -1749,7 +2060,16 @@ class UploadRemote(Resource):
             # The same user submitting a source already being ingested (a
             # double click, a second tab) joins that ingest instead of
             # starting another.
-            in_flight_key = _remote_in_flight_key(owner, data["source"], source_data, connection_id)
+            if not allow_copy:
+                # A repository, a bucket or a site the owner already has a source of.
+                copy = source_copy(owner, data["source"], source_data, connection_id)
+                if copy is not None:
+                    if claimed_key:
+                        _release_claim(claimed_key)
+                    return copy
+            in_flight_key = (
+                None if allow_copy else _remote_in_flight_key(owner, data["source"], source_data, connection_id)
+            )
             if in_flight_key:
                 if claimed_key is None:
                     # Keyless: claim the guard key the worker makes from
@@ -1766,6 +2086,9 @@ class UploadRemote(Resource):
                 if joined is not None:
                     _release_claim(claimed_key)
                     return make_response(jsonify({"success": True, **joined, "in_flight": True}), 200)
+                existing = copy_after_claim(claimed_key, owner, data["source"], source_data, connection_id)
+                if existing is not None:
+                    return duplicates.duplicate_response(existing)
             remote_kwargs = {
                 "kwargs": {
                     "source_data": source_data,
@@ -1855,7 +2178,8 @@ class ManageSourceFiles(Resource):
     @api.doc(
         description=(
             "Add files, remove files, remove directories, or replace the whole file set (sync) of an existing "
-            "source. The source is then re-ingested: only added, removed and edited files are re-embedded."
+            "source. The source is then re-ingested: only added, removed and edited files are re-embedded. A source "
+            "built with another embedding model has its stored chunks re-embedded first."
         ),
     )
     def post(self):
@@ -2626,10 +2950,13 @@ class TaskStatus(Resource):
         try:
             from docsgpt.celery_init import celery
 
-            task = celery.AsyncResult(task_id)
-            task_meta = task.info
+            # One fetch for both: ``AsyncResult.status`` and ``.info`` each read the backend again until
+            # the task is final, so a task finishing between them answered SUCCESS with no result.
+            snapshot = celery.backend.get_task_meta(task_id)
+            task_status = snapshot["status"]
+            task_meta = snapshot.get("result")
 
-            if task.status == "PENDING":
+            if task_status == "PENDING":
                 inspect = celery.control.inspect()
                 active_workers = inspect.ping()
                 if not active_workers:
@@ -2647,4 +2974,4 @@ class TaskStatus(Resource):
         except Exception as err:
             current_app.logger.error(f"Error getting task status: {err}", exc_info=True)
             return make_response(jsonify({"success": False}), 400)
-        return make_response(jsonify({"status": task.status, "result": task_meta}), 200)
+        return make_response(jsonify({"status": task_status, "result": task_meta}), 200)
