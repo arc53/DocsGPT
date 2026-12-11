@@ -1910,9 +1910,15 @@ class ManageSourceFiles(Resource):
                         cached["source_id"] = resolved_source_id
                         return make_response(jsonify(cached), 200)
 
+                # One spelling of the folder for storage and for the map:
+                # ``docs/`` and ``./docs`` become ``docs``, and ``docs\sub``
+                # becomes ``docs/sub``, which LocalStorage on Linux and S3
+                # would otherwise keep as one name with a backslash in it.
+                # A file_name_map key then names the file that was stored.
+                folder = sync_manifest.normalize_path(parent_dir)
                 target_dir = source_file_path
-                if parent_dir:
-                    target_dir = f"{source_file_path}/{parent_dir}"
+                if folder:
+                    target_dir = f"{source_file_path}/{folder}"
                 added_files = []
                 map_updated = False
                 with tempfile.TemporaryDirectory() as temp_dir:
@@ -1948,17 +1954,12 @@ class ManageSourceFiles(Resource):
                         stored_names = _pick_stored_names(
                             [(name, original) for _, name, original in staged_files],
                             file_name_map,
-                            parent_dir,
+                            folder,
                             lambda name: storage.file_exists(f"{target_dir}/{name}"),
                         )
                         _note_files_changing(
                             resolved_source_id, owner,
-                            {
-                                # As storage resolves it: ``docs/`` and
-                                # ``./docs`` are the folder ``docs``.
-                                sync_manifest.normalize_path(f"{parent_dir}/{name}")
-                                for name in stored_names
-                            },
+                            {posixpath.join(folder, name) for name in stored_names},
                         )
                         for (staged_path, _, original_filename), safe_filename_str in zip(
                             staged_files, stored_names
@@ -1968,8 +1969,8 @@ class ManageSourceFiles(Resource):
                                 storage.save_file(staged_file, file_path)
                             added_files.append(safe_filename_str)
                             if original_filename:
-                                relative_key = sync_manifest.normalize_path(
-                                    f"{parent_dir}/{safe_filename_str}"
+                                relative_key = posixpath.join(
+                                    folder, safe_filename_str
                                 )
                                 file_name_map[relative_key] = original_filename
                                 map_updated = True

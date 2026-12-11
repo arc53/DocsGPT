@@ -1231,6 +1231,48 @@ class TestManageSourceFiles:
         ]
         assert add("report_2024.pdf") == ["/data/src/report_2024_2.pdf"]
 
+    @pytest.mark.parametrize("parent_dir", ["docs\\sub", "docs/sub/", "./docs/sub"])
+    def test_add_stores_files_where_file_name_map_records_them(
+        self, app, pg_conn, parent_dir
+    ):
+        """A backslash in parent_dir is a folder separator, as the map key
+        reads it: the file is stored under docs/sub, not under one folder
+        named "docs\\sub", so removing it by its key finds it."""
+        from flask import request
+
+        from docsgpt.api.user.sources.upload import ManageSourceFiles
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-add-folder"
+        src = _seed_source(pg_conn, user=user, file_path="/data/src")
+        fake_storage = MagicMock()
+        fake_storage.file_exists.return_value = False
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.sources.upload.StorageCreator.get_storage",
+            return_value=fake_storage,
+        ), patch(
+            "docsgpt.api.user.tasks.reingest_source_task.apply_async",
+            return_value=MagicMock(id="reingest-1"),
+        ), app.test_request_context(
+            "/api/manage_source_files", method="POST",
+            data={
+                "source_id": str(src["id"]),
+                "operation": "add",
+                "parent_dir": parent_dir,
+                "file": [(io.BytesIO(b"x"), "report 2024.pdf")],
+            },
+            content_type="multipart/form-data",
+        ):
+            request.decoded_token = {"sub": user}
+            response = ManageSourceFiles().post()
+
+        assert response.status_code == 200
+        assert [call.args[1] for call in fake_storage.save_file.call_args_list] == [
+            "/data/src/docs/sub/report_2024.pdf"
+        ]
+        name_map = SourcesRepository(pg_conn).get(str(src["id"]), user)["file_name_map"]
+        assert name_map == {"docs/sub/report_2024.pdf": "report 2024.pdf"}
+
     def test_each_keyless_change_dispatches_its_own_reingest_key(self, app, pg_conn):
         """Without an Idempotency-Key, two file changes must not share a key:
         the task's guard would replay the first reingest for 24h instead of
