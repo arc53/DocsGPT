@@ -57,7 +57,6 @@ export default function ConnectorIcon({
   className,
   title,
 }: ConnectorIconProps) {
-  
   const Icon = ICONS[icon];
   const a11y = title
     ? { role: 'img' as const, 'aria-label': title }
