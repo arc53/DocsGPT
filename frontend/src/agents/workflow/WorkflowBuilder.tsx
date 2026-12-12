@@ -479,6 +479,7 @@ function WorkflowBuilderInner() {
     'preview' | 'save' | 'publish'
   >('publish');
   const [showNodeConfig, setShowNodeConfig] = useState(false);
+  const [canvasCovered, setCanvasCovered] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
   const [deleteConfirmation, setDeleteConfirmation] =
     useState<ActiveState>('INACTIVE');
@@ -1402,6 +1403,7 @@ function WorkflowBuilderInner() {
         isCanvasTarget(e.target)
       ) {
         e.preventDefault();
+        if (canvasCovered) return;
         deleteLeaving(
           nodes.filter((n) => n.selected || n.id === selectedNode?.id),
           edges.filter((edge) => edge.selected),
@@ -1421,6 +1423,7 @@ function WorkflowBuilderInner() {
     edges,
     selectedNode,
     deleteLeaving,
+    canvasCovered,
     undo,
     redo,
     showPreview,
@@ -2913,6 +2916,7 @@ function WorkflowBuilderInner() {
 
         <div className="relative flex min-h-0 flex-1 overflow-hidden">
           <NodePalette
+            disabled={canvasCovered}
             onAdd={handleAddNodeFromPalette}
             onDragStart={handleNodeDragStart}
           />
@@ -3006,6 +3010,7 @@ function WorkflowBuilderInner() {
             {showNodeConfig && selectedNode && (
               <NodePanel
                 node={selectedNode}
+                onCoverChange={setCanvasCovered}
                 subview={selectedNode.type === 'agent' && nodePromptOpen}
                 onClose={() => leaveOpenNode(() => setShowNodeConfig(false))}
                 onDuplicate={handleDuplicateNode}

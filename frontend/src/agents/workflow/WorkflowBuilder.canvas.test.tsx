@@ -414,6 +414,54 @@ describe('WorkflowBuilder canvas', () => {
     });
   });
 
+  it('disables adding and deleting steps while the panel covers the canvas', async () => {
+    // Exercise the real resize controls and palette together.
+    const palette = await import('./NodePalette');
+    const config = await import('./panels/NodePanel');
+    const realPalette = await vi.importActual<typeof palette>('./NodePalette');
+    const realConfig =
+      await vi.importActual<typeof config>('./panels/NodePanel');
+    const pills = vi
+      .spyOn(palette, 'default')
+      .mockImplementation(realPalette.default);
+    const panel = vi
+      .spyOn(config, 'default')
+      .mockImplementation(realConfig.default);
+    const key = 'docsgpt-side-panel:workflow-node';
+    const control = (name: string) =>
+      container.querySelector<HTMLButtonElement>(
+        `[aria-label="sidePanel.${name}"]`,
+      )!;
+    try {
+      localStorage.setItem(key, JSON.stringify({ w: 480, full: true }));
+      await render();
+      await select('end');
+      const add =
+        container.querySelector<HTMLButtonElement>('button[draggable]')!;
+      expect(add.disabled).toBe(true);
+      expect(add.getAttribute('draggable')).toBe('false');
+      await act(async () => add.click());
+      expect(container.querySelectorAll('[data-node]')).toHaveLength(3);
+      await press(document.body, { key: 'Delete' });
+      await press(document.body, { key: 'Backspace' });
+      expect(nodeButton('end')).not.toBeNull();
+
+      await act(async () => control('collapse').click());
+      expect(add.disabled).toBe(false);
+      expect(add.getAttribute('draggable')).toBe('true');
+      await act(async () => control('expand').click());
+      expect(add.disabled).toBe(true);
+      await act(async () => control('close').click());
+      expect(add.disabled).toBe(false);
+      await act(async () => add.click());
+      expect(container.querySelectorAll('[data-node]')).toHaveLength(4);
+    } finally {
+      localStorage.removeItem(key);
+      pills.mockRestore();
+      panel.mockRestore();
+    }
+  });
+
   describe('a node without a model', () => {
     beforeEach(() => {
       api.workflow = workflowWith({ prompt_template: 'Hi' });

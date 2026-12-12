@@ -80,6 +80,7 @@ type SidePanelProps = SidePanelBaseProps &
         size?: SidePanelSize;
         surface?: never;
         atLeast?: never;
+        onCoverChange?: never;
       }
     | {
         variant: 'docked';
@@ -88,6 +89,8 @@ type SidePanelProps = SidePanelBaseProps &
         surface: string;
         /** A subview's temporary floor, subject to the page minimum. */
         atLeast?: 'half';
+        /** Disable controls outside the host while the page is covered. */
+        onCoverChange?: (covered: boolean) => void;
       }
   );
 
@@ -105,6 +108,7 @@ function SidePanel({
   size = 'default',
   surface,
   atLeast,
+  onCoverChange,
   className,
   children,
   onOpenAutoFocus,
@@ -199,10 +203,12 @@ function SidePanel({
     if (page.contains(document.activeElement))
       panel?.focus({ preventScroll: true });
     page.inert = true;
+    onCoverChange?.(true);
     return () => {
       page.inert = false;
+      onCoverChange?.(false);
     };
-  }, [open, dialog, resize.full]);
+  }, [open, dialog, resize.full, onCoverChange]);
 
   const context: SidePanelContextValue = {
     inDialog: dialog,
