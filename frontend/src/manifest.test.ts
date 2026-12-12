@@ -10,6 +10,18 @@ describe('web app manifest', () => {
     expect(manifest).toMatchObject({ id: '/', display: 'standalone' });
   });
 
+  it('ships phone screenshots for the richer install dialog', () => {
+    const mobile = manifest.screenshots.filter(
+      (shot: { form_factor: string }) => shot.form_factor === 'narrow',
+    );
+    expect(mobile.length).toBeGreaterThan(0);
+    for (const shot of mobile) {
+      expect(shot.type).toBe('image/png');
+      expect(shot.label).toBeTruthy();
+      expect(pngs[`../public${shot.src}`]).toBeDefined();
+    }
+  });
+
   it.each(['any', 'maskable'])(
     'ships both PNG sizes for %s icons',
     (purpose) => {
