@@ -1202,16 +1202,25 @@ function WorkflowBuilderInner() {
     }
     const host = canvas.parentElement;
     const getPanel = () => host?.querySelector('[data-slot="side-panel"]');
-    const reveal = () => {
-      if (host?.hasAttribute('data-resizing-panel')) return;
-      const node = reactFlowInstance.getNode(openNodeId);
-      if (!node?.positionAbsolute) return;
+    const visibleCanvas = () => {
       const rect = canvas.getBoundingClientRect();
       // At full width the panel lies over the canvas instead of beside it.
       const panel = getPanel();
       const right = panel
         ? Math.min(rect.right, panel.getBoundingClientRect().left)
         : rect.right;
+      return { width: right - rect.left, height: rect.height };
+    };
+    let settledWidth: number | undefined;
+    const reveal = () => {
+      if (host?.hasAttribute('data-resizing-panel')) return;
+      // A click or cancelled drag also fires panelresizeend. Preserve the
+      // user's pan if the canvas ends up with the same visible width.
+      const visible = visibleCanvas();
+      if (visible.width === settledWidth) return;
+      settledWidth = visible.width;
+      const node = reactFlowInstance.getNode(openNodeId);
+      if (!node?.positionAbsolute) return;
       const next = panToReveal(
         reactFlowInstance.getViewport(),
         {
@@ -1219,7 +1228,7 @@ function WorkflowBuilderInner() {
           width: node.width ?? 0,
           height: node.height ?? 0,
         },
-        { width: right - rect.left, height: rect.height },
+        visible,
       );
       if (!next) return;
       const reduced =
@@ -1233,21 +1242,16 @@ function WorkflowBuilderInner() {
     const scheduleReveal = () => {
       // A pause mid-drag isn't the end. On release allow the snap to settle.
       window.clearTimeout(timer);
-      if (!host?.hasAttribute('data-resizing-panel')) {
-        timer = window.setTimeout(reveal, REVEAL_SETTLE_MS);
+      if (host?.hasAttribute('data-resizing-panel')) return;
+      if (settledWidth === undefined) {
+        settledWidth = visibleCanvas().width;
+        return;
       }
+      timer = window.setTimeout(reveal, REVEAL_SETTLE_MS);
     };
     // A full panel reserves its collapsed width. Only the panel changes
-    // width as it uncovers the canvas. Ignore each element's first report.
-    const widths = new Map<Element, number>();
-    const observer = new ResizeObserver((entries) => {
-      for (const { target, contentRect } of entries) {
-        const previous = widths.get(target);
-        widths.set(target, contentRect.width);
-        if (previous !== undefined && previous !== contentRect.width)
-          scheduleReveal();
-      }
-    });
+    // width as it uncovers the canvas.
+    const observer = new ResizeObserver(scheduleReveal);
     observer.observe(canvas);
     const panel = getPanel();
     if (panel) observer.observe(panel);

@@ -1557,6 +1557,32 @@ describe('WorkflowBuilder canvas', () => {
       expect(flowState.setViewport).toHaveBeenCalledTimes(1);
     });
 
+    it.each(['click', 'double-click', 'cancel'])(
+      'keeps a manually panned viewport after a resize %s with no width change',
+      async (action) => {
+        await render();
+        await select('agent');
+        const host = container.querySelector('[data-testid="canvas"]')!
+          .parentElement!.parentElement!;
+        // The user has panned the selected step partly out of view.
+        canvasWidth(700);
+        act(() => vi.runAllTimers());
+        host.setAttribute('data-resizing-panel', '');
+        if (action === 'cancel') {
+          canvasWidth(400);
+          act(() => vi.runAllTimers());
+        }
+        host.removeAttribute('data-resizing-panel');
+        host.dispatchEvent(new Event('panelresizeend'));
+        if (action === 'cancel') canvasWidth(700);
+        if (action === 'double-click') {
+          host.dispatchEvent(new Event('panelresizeend'));
+        }
+        act(() => vi.runAllTimers());
+        expect(flowState.setViewport).not.toHaveBeenCalled();
+      },
+    );
+
     it('reveals the step when a remembered full panel collapses over a fixed-width canvas', async () => {
       await render();
       await select('agent');
