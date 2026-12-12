@@ -10,6 +10,7 @@ type Width = { w: number; full: boolean };
 type Preference = { w: number | 'half'; full: boolean };
 
 const storageKey = (surface: string) => `docsgpt-side-panel:${surface}`;
+const forcedFull = (host: number) => host < MIN + PAGE_MIN;
 
 function readWidth(surface?: string): Preference {
   const fallback = { w: DEFAULT, full: false };
@@ -63,6 +64,7 @@ function useSidePanelResize({
 }: ResizeOptions) {
   const coverRef = React.useRef<HTMLDivElement>(null);
   const expandRef = React.useRef<HTMLButtonElement>(null);
+  const edgeRef = React.useRef<HTMLDivElement>(null);
   const drag = React.useRef<Drag | null>(null);
   const [host, setHost] = React.useState(
     () => globalThis.innerWidth || DEFAULT + PAGE_MIN,
@@ -77,7 +79,7 @@ function useSidePanelResize({
 
   const half = Math.round(host / 2);
   const max = host - PAGE_MIN;
-  const forced = max < MIN;
+  const forced = forcedFull(host);
   const min = atLeast ? Math.min(half, max) : MIN;
   const clamp = (w: number) => Math.min(max, Math.max(min, Math.round(w)));
   const preferred = saved.w === 'half' ? half : saved.w;
@@ -97,7 +99,17 @@ function useSidePanelResize({
     if (!open || !parent) return;
     const measure = () => {
       const available = parent.clientWidth;
-      if (available) setHost(available);
+      if (!available) return;
+      // Move focus before React removes the resize controls and loses it to body.
+      if (forcedFull(available)) {
+        const active = document.activeElement;
+        if (
+          active &&
+          (active === edgeRef.current || active === expandRef.current)
+        )
+          panelRef.current?.focus({ preventScroll: true });
+      }
+      setHost(available);
     };
     measure();
     const observer = new ResizeObserver(measure);
@@ -221,6 +233,7 @@ function useSidePanelResize({
     coverRef,
     expand: forced ? null : { full, toggle, ref: expandRef },
     edge: {
+      ref: edgeRef,
       'aria-valuemin': min,
       'aria-valuemax': max,
       'aria-valuenow': free,

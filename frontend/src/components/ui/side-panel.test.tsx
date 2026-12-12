@@ -660,23 +660,56 @@ describe('SidePanel variant="docked"', () => {
       expect(localStorage.getItem(key)).toBeNull();
     });
 
-    it('temporarily clamps the remembered width and forces full below 760px', async () => {
+    const mockHostResize = () => {
       let resize!: () => void;
       vi.stubGlobal(
         'ResizeObserver',
         class {
+          observe: (target: Element) => void;
           constructor(callback: () => void) {
-            resize = callback;
+            this.observe = (target) => {
+              if (target === container) resize = callback;
+            };
           }
-          observe() {}
           disconnect() {}
           unobserve() {}
         },
       );
-      const setHost = async (value: number) => {
+      return async (value: number) => {
         Object.defineProperty(container, 'clientWidth', { value });
         await act(async () => resize());
       };
+    };
+
+    it.each(['resize', 'expand', 'collapse', 'close'])(
+      'moves focus only if the focused %s control disappears below 760px',
+      async (control) => {
+        const setHost = mockHostResize();
+        try {
+          await render(
+            <>
+              <main />
+              {panel({ variant: 'docked' })}
+            </>,
+          );
+          await setHost(760);
+          if (control === 'collapse') await click(button('sidePanel.expand'));
+          const target =
+            control === 'resize' ? edge()! : button(`sidePanel.${control}`)!;
+          await act(async () => target.focus());
+          expect(document.activeElement).toBe(target);
+          await setHost(759);
+          expect(document.activeElement).toBe(
+            control === 'close' ? target : aside(),
+          );
+        } finally {
+          vi.unstubAllGlobals();
+        }
+      },
+    );
+
+    it('temporarily clamps the remembered width and forces full below 760px', async () => {
+      const setHost = mockHostResize();
       try {
         localStorage.setItem(key, JSON.stringify({ w: 750, full: false }));
         await dock();
