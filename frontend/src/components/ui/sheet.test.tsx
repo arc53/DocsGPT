@@ -126,17 +126,12 @@ describe('SheetContent side="right" size', () => {
       .filter((c) => /^(sm:|md:|lg:)?(max-)?w-/.test(c));
   };
 
-  it('is full width on a phone and 480px from sm by default', async () => {
-    expect(await widthClasses()).toEqual(['w-full', 'sm:max-w-120']);
+  it('fills phones and tablets and caps at 480px from lg by default', async () => {
+    expect(await widthClasses()).toEqual(['w-full', 'lg:max-w-120']);
   });
 
-  it('steps 600 / 700 / 800px at wide', async () => {
-    expect(await widthClasses('wide')).toEqual([
-      'w-full',
-      'sm:max-w-[600px]',
-      'md:max-w-[700px]',
-      'lg:max-w-[800px]',
-    ]);
+  it('fills phones and tablets and caps at 800px from lg at wide', async () => {
+    expect(await widthClasses('wide')).toEqual(['w-full', 'lg:max-w-[800px]']);
   });
 });
 

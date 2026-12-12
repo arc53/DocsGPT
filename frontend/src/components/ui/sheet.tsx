@@ -74,20 +74,20 @@ const sheetContentVariants = cva(
         bottom: `${sheetBottomShape} pb-safe-0 gap-0`,
       },
       // A right drawer's width by role (DESIGN.md "Side panels"): default
-      // (480px) for every panel; wide (600 / 700 / 800px) only for a working
-      // surface: a trace, an agent preview, the source editor. Both are full
-      // width on a phone.
+      // (480px) for every panel; wide (800px) only for a working surface:
+      // a trace, an agent preview, the source editor. Both fill the screen
+      // below lg, including tablets and landscape phones.
       size: {
         default: '',
         wide: '',
       },
     },
     compoundVariants: [
-      { side: 'right', size: 'default', class: 'w-full sm:max-w-120' },
+      { side: 'right', size: 'default', class: 'w-full lg:max-w-120' },
       {
         side: 'right',
         size: 'wide',
-        class: 'w-full sm:max-w-[600px] md:max-w-[700px] lg:max-w-[800px]',
+        class: 'w-full lg:max-w-[800px]',
       },
     ],
     defaultVariants: { side: 'right', size: 'default' },

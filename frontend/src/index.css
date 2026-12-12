@@ -28,6 +28,15 @@
   padding-bottom: env(safe-area-inset-bottom);
 }
 
+/* The drawer fills the screen. Keep the controls clear of the cutout and
+   home indicator in both orientations. */
+@media (width < 64rem) {
+  [data-slot='sheet-content'][data-side='right'] {
+    padding: env(safe-area-inset-top) env(safe-area-inset-right)
+      env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+}
+
 /* The bottom-sheet cap. vh is the viewport with the toolbars hidden on iOS
    Safari, so a 90vh sheet slides under the URL bar and covers its scrim.
    dvh follows the visible area; less the top inset (the notch in an installed
