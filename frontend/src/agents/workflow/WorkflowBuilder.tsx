@@ -137,6 +137,7 @@ import {
 } from './nodeResources';
 import {
   type AgentNodeConfig,
+  aiDecisionErrors,
   findFreePosition,
   NO_ESCAPE,
   normalizeConditionCases,
@@ -1916,16 +1917,29 @@ function WorkflowBuilderInner() {
     conditionNodes.forEach((node) => {
       const conditionTitle = node.data?.title || node.id;
       const conditionMode = node.data?.config?.mode || 'simple';
+      const isAi = conditionMode === 'ai';
       const cases = (node.data?.config?.cases || []) as ConditionCase[];
-      if (
-        !cases.length ||
-        !cases.some((c: ConditionCase) => Boolean((c.expression || '').trim()))
-      ) {
+      // A rule case is set by its expression; an AI decision's branch by its name.
+      const caseFilled = (c: ConditionCase) =>
+        Boolean(((isAi ? c.name : c.expression) || '').trim());
+      if (!cases.length || !cases.some(caseFilled)) {
         errors.push(
-          t('agents.workflow.validation.conditionNeedsCase', {
-            ...NO_ESCAPE,
-            name: conditionTitle,
-          }),
+          t(
+            isAi
+              ? 'agents.workflow.validation.aiNeedsBranch'
+              : 'agents.workflow.validation.conditionNeedsCase',
+            { ...NO_ESCAPE, name: conditionTitle },
+          ),
+        );
+      }
+      if (isAi) {
+        errors.push(
+          ...aiDecisionErrors(
+            t,
+            conditionTitle,
+            cases,
+            node.data?.config?.min_confidence,
+          ),
         );
       }
 
@@ -2021,24 +2035,26 @@ function WorkflowBuilderInner() {
         const handle = (conditionCase.sourceHandle || '').trim();
         if (!handle) return;
 
-        const hasExpression = Boolean((conditionCase.expression || '').trim());
+        const hasExpression = caseFilled(conditionCase);
         const hasOutgoing = Boolean(outgoingByHandle.get(handle)?.length);
         if (hasExpression && !hasOutgoing) {
           errors.push(
-            t('agents.workflow.validation.caseNoConnection', {
-              ...NO_ESCAPE,
-              name: conditionTitle,
-              handle,
-            }),
+            t(
+              isAi
+                ? 'agents.workflow.validation.aiBranchNoConnection'
+                : 'agents.workflow.validation.caseNoConnection',
+              { ...NO_ESCAPE, name: conditionTitle, handle },
+            ),
           );
         }
         if (!hasExpression && hasOutgoing) {
           errors.push(
-            t('agents.workflow.validation.caseNoExpression', {
-              ...NO_ESCAPE,
-              name: conditionTitle,
-              handle,
-            }),
+            t(
+              isAi
+                ? 'agents.workflow.validation.aiBranchNoName'
+                : 'agents.workflow.validation.caseNoExpression',
+              { ...NO_ESCAPE, name: conditionTitle, handle },
+            ),
           );
         }
         if (conditionMode === 'simple' && hasExpression) {
@@ -2135,7 +2151,10 @@ function WorkflowBuilderInner() {
       errors.push(t('agents.workflow.validation.retryDefaults'));
     }
     nodes
-      .filter((n) => n.type === 'agent' || n.type === 'code')
+      .filter(
+        (n) =>
+          n.type === 'agent' || n.type === 'code' || n.type === 'condition',
+      )
       .forEach((node) => {
         if (!isValidRetryConfig(node.data?.config?.retry)) {
           errors.push(
@@ -3058,6 +3077,9 @@ function WorkflowBuilderInner() {
                   node={selectedNode}
                   onUpdate={handleUpdateNodeData}
                   onRemoveBranch={handleRemoveConditionBranch}
+                  nodes={nodes}
+                  edges={edges}
+                  retryDefaults={retryDefaults}
                 />
               )}
               {selectedNode.type === 'ask_person' && (

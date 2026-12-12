@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { findFreePosition, panToReveal } from './workflowHelpers';
+import {
+  aiDecisionErrors,
+  branchKey,
+  findFreePosition,
+  panToReveal,
+} from './workflowHelpers';
 
 const box = (id: string, x: number, y: number, width = 200, height = 60) => ({
   id,
@@ -35,6 +40,72 @@ describe('findFreePosition', () => {
       y: 10,
     });
     expect(spot.y).toBeGreaterThan(10);
+  });
+});
+
+describe('aiDecisionErrors', () => {
+  const t = ((key: string) => key) as unknown as Parameters<
+    typeof aiDecisionErrors
+  >[0];
+  const branch = (name: string, i: number) => ({
+    name,
+    expression: '',
+    sourceHandle: `case_${i}`,
+  });
+
+  it('accepts distinct names and a confidence from 0 to 1', () => {
+    expect(
+      aiDecisionErrors(
+        t,
+        'Route',
+        [branch('Billing', 0), branch('Support', 1)],
+        0.6,
+      ),
+    ).toEqual([]);
+  });
+
+  it('rejects other, a repeated name, too many branches and a bad confidence', () => {
+    const many = Array.from({ length: 16 }, (_, i) => branch(`b${i}`, i));
+    expect(
+      aiDecisionErrors(
+        t,
+        'Route',
+        [branch('Other', 0), branch('Billing', 1), branch('billing', 2)],
+        2,
+      ),
+    ).toEqual([
+      'agents.workflow.validation.aiReservedName',
+      'agents.workflow.validation.aiDuplicateName',
+      'agents.workflow.validation.aiMinConfidence',
+    ]);
+    expect(aiDecisionErrors(t, 'Route', many)).toEqual([
+      'agents.workflow.validation.aiTooManyBranches',
+    ]);
+  });
+
+  it('folds case like the server: ẞ/ß and ΟΔΟΣ/οδοσ repeat, ı/i and Straße/STRASSE do not', () => {
+    const dup = ['agents.workflow.validation.aiDuplicateName'];
+    expect(
+      aiDecisionErrors(t, 'Route', [branch('ẞ', 0), branch('ß', 1)]),
+    ).toEqual(dup);
+    expect(
+      aiDecisionErrors(t, 'Route', [branch('ΟΔΟΣ', 0), branch('οδοσ', 1)]),
+    ).toEqual(dup);
+    expect(
+      aiDecisionErrors(t, 'Route', [branch('ı', 0), branch('i', 1)]),
+    ).toEqual([]);
+    expect(
+      aiDecisionErrors(t, 'Route', [branch('Straße', 0), branch('STRASSE', 1)]),
+    ).toEqual([]);
+  });
+});
+
+describe('branchKey', () => {
+  it('matches the server fold on the cases JavaScript and Python lowercase differently', () => {
+    // Python: 'ΟΔΟΣ'.lower() == 'οδοσ'; JavaScript gives 'οδος' before the fold.
+    expect(branchKey('ΟΔΟΣ')).toBe('οδοσ');
+    expect(branchKey('İ')).toBe('i\u0307');
+    expect(branchKey('Other')).toBe('other');
   });
 });
 
