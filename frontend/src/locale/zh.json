@@ -3847,6 +3847,7 @@
         "chooseRepositories": "在 GitHub 上选择仓库",
         "loadFailed": "无法加载你的仓库。",
         "noAppRepositories": "DocsGPT 还看不到任何仓库。请在 GitHub 上选择允许它读取的仓库。",
+        "noMatches": "没有与搜索匹配的仓库。",
         "noTokenRepositories": "此令牌无法读取任何仓库。请在 GitHub 上为其授予访问权限，然后重新连接。",
         "rateLimited": "GitHub 在 {{time}} 之前限制此账户的请求。请在此之后重试。",
         "repositories": "仓库",

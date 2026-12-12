@@ -3849,6 +3849,7 @@
         "chooseRepositories": "GitHub でリポジトリを選択",
         "loadFailed": "リポジトリを読み込めませんでした。",
         "noAppRepositories": "DocsGPT からはまだリポジトリが見えません。読み取りを許可するリポジトリを GitHub で選択してください。",
+        "noMatches": "検索に一致するリポジトリはありません。",
         "noTokenRepositories": "このトークンで読み取れるリポジトリがありません。GitHub でアクセス権を付与してから再接続してください。",
         "rateLimited": "GitHub はこのアカウントからのリクエストを {{time}} まで制限しています。その後でもう一度お試しください。",
         "repositories": "リポジトリ",

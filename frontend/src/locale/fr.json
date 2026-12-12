@@ -4030,6 +4030,7 @@
         "chooseRepositories": "Choisir les dépôts sur GitHub",
         "loadFailed": "Impossible de charger vos dépôts.",
         "noAppRepositories": "DocsGPT ne voit encore aucun dépôt. Choisissez sur GitHub ceux qu’il peut lire.",
+        "noMatches": "Aucun dépôt ne correspond à votre recherche.",
         "noTokenRepositories": "Ce jeton ne peut lire aucun dépôt. Accordez-lui l’accès sur GitHub, puis reconnectez-vous.",
         "rateLimited": "GitHub limite les requêtes de ce compte jusqu’à {{time}}. Réessayez ensuite.",
         "repositories": "Dépôts",

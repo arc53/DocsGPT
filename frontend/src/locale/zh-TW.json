@@ -3849,6 +3849,7 @@
         "chooseRepositories": "在 GitHub 上選擇儲存庫",
         "loadFailed": "無法載入你的儲存庫。",
         "noAppRepositories": "DocsGPT 還看不到任何儲存庫。請在 GitHub 上選擇允許它讀取的儲存庫。",
+        "noMatches": "沒有符合搜尋的儲存庫。",
         "noTokenRepositories": "此權杖無法讀取任何儲存庫。請在 GitHub 上授予存取權，然後重新連線。",
         "rateLimited": "GitHub 在 {{time}} 之前限制此帳戶的請求。請在此之後再試一次。",
         "repositories": "儲存庫",

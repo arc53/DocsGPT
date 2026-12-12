@@ -3906,6 +3906,7 @@
         "chooseRepositories": "Choose repositories on GitHub",
         "loadFailed": "Could not load your repositories.",
         "noAppRepositories": "DocsGPT cannot see any repositories yet. Choose which ones it may read on GitHub.",
+        "noMatches": "No repositories match your search.",
         "noTokenRepositories": "This token cannot read any repositories. Give it access on GitHub, then reconnect.",
         "rateLimited": "GitHub is limiting requests from this account until {{time}}. Try again after that.",
         "repositories": "Repositories",
