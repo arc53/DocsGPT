@@ -1541,6 +1541,19 @@
     }
   },
   "cancel": "キャンセル",
+  "chart": {
+    "downloadPng": "PNG をダウンロード",
+    "errors": {
+      "dataLengthMismatch": "各データセットにはラベルごとに1つの値が必要です。",
+      "invalidJson": "グラフ仕様が有効な JSON ではありません。",
+      "invalidShape": "グラフ仕様の形式が正しくありません。",
+      "tooLarge": "グラフ仕様のデータ点が多すぎて描画できません。",
+      "unsupportedType": "サポートされるのは棒グラフと折れ線グラフのみです。"
+    },
+    "label": "グラフ",
+    "other": "その他",
+    "series": "系列 {{number}}"
+  },
   "chat": "チャット",
   "chats": "チャット",
   "close": "閉じる",

@@ -1592,6 +1592,19 @@
     }
   },
   "cancel": "Annuler",
+  "chart": {
+    "downloadPng": "Télécharger en PNG",
+    "errors": {
+      "dataLengthMismatch": "Chaque série a besoin d'une valeur par étiquette.",
+      "invalidJson": "La spécification du graphique n'est pas un JSON valide.",
+      "invalidShape": "La spécification du graphique est mal formée.",
+      "tooLarge": "La spécification du graphique contient trop de points pour être dessinée.",
+      "unsupportedType": "Seuls les graphiques en barres et en lignes sont pris en charge."
+    },
+    "label": "Graphique",
+    "other": "Autres",
+    "series": "Série {{number}}"
+  },
   "chat": "Conversation",
   "chats": "Conversations",
   "close": "Fermer",

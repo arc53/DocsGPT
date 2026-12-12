@@ -17,6 +17,7 @@ import remarkMath from 'remark-math';
 import remarkParse from 'remark-parse';
 import remend from 'remend';
 import { type PluggableList, unified } from 'unified';
+import { visit } from 'unist-util-visit';
 
 import { remarkSingleDollarMath } from './singleDollarMath';
 import { remarkTexMath } from './texMath';
@@ -180,7 +181,9 @@ export function healStreamingMarkdown(content: string): string {
 }
 
 export type AnswerBlock =
-  { type: 'markdown'; content: string } | { type: 'mermaid'; content: string };
+  | { type: 'markdown'; content: string }
+  | { type: 'mermaid'; content: string }
+  | { type: 'chart'; content: string };
 
 const parser = unified().use(remarkParse).use(answerSyntaxPlugins);
 
@@ -190,52 +193,75 @@ function lineStart(content: string, offset: number): number {
   return /^[ \t]*$/.test(content.slice(start, offset)) ? start : offset;
 }
 
-// A mermaid fence is drawn once it is closed; until then it streams as code.
-function isDiagram(node: RootContent, source: string): boolean {
-  if (node.type !== 'code' || node.lang !== 'mermaid') return false;
+// A mermaid or chart fence is drawn once it is closed; until then it streams
+// as code. Other fences (json, text, ...) stay markdown.
+function diagramType(
+  node: RootContent,
+  source: string,
+): 'mermaid' | 'chart' | null {
+  if (
+    node.type !== 'code' ||
+    (node.lang !== 'mermaid' && node.lang !== 'chart')
+  ) {
+    return null;
+  }
   const lines = source.trimEnd().split('\n');
   const opening = FENCE_OPEN.exec(lines[0].trim());
-  return (
+  const closed =
     lines.length > 1 &&
     opening !== null &&
-    closesFence(lines[lines.length - 1], opening[1])
-  );
+    closesFence(splitLine(lines[lines.length - 1])[1], opening[1]) &&
+    // A closing-looking line outside the container is part of the code
+    // value if the parser did not actually consume it as a fence.
+    (lines.length === 2
+      ? node.value === ''
+      : node.value.split('\n').length <= lines.length - 2);
+  return closed ? node.lang : null;
 }
 
 /**
- * Cuts an answer into its top-level blocks, each rendered on its own, and its
- * closed mermaid fences, drawn as diagrams. An answer with link or footnote
- * definitions stays whole between diagrams, since a reference resolves only
- * against definitions in the same parse.
+ * Marks explicitly closed diagram fences left inside a Markdown block, so
+ * React can replace their pre elements without losing the surrounding tree.
+ * The syntax parser never visits examples inside another fenced code block.
+ */
+export function remarkNestedDiagrams() {
+  return (tree: Root, file: { value: unknown }) => {
+    const source = String(file.value);
+    visit(tree, 'code', (node) => {
+      const start = node.position?.start.offset;
+      const end = node.position?.end.offset;
+      if (start === undefined || end === undefined) return;
+      const type = diagramType(node, source.slice(start, end));
+      if (!type) return;
+      node.data = {
+        ...node.data,
+        hProperties: { 'data-answer-diagram': type },
+      };
+    });
+  };
+}
+
+/**
+ * Cuts an answer into independently rendered top-level blocks when possible.
+ * Definitions belong to the entire answer, so keep a shared parse in that
+ * case and render its diagrams through the nested-diagram path instead.
  */
 export function splitAnswerBlocks(content: string): AnswerBlock[] {
   const tree: Root = parser.parse(content);
-  const keepWhole = tree.children.some(
-    (node) => node.type === 'definition' || node.type === 'footnoteDefinition',
-  );
-  const blocks: AnswerBlock[] = [];
-  let groupStart: number | null = null;
+  let hasDefinitions = false;
+  visit(tree, ['definition', 'footnoteDefinition'], () => {
+    hasDefinitions = true;
+  });
+  if (hasDefinitions) return [{ type: 'markdown', content }];
 
-  for (const node of tree.children) {
+  return tree.children.map((node): AnswerBlock => {
     const start = lineStart(content, node.position?.start.offset ?? 0);
     const end = node.position?.end.offset ?? content.length;
-    if (node.type === 'code' && isDiagram(node, content.slice(start, end))) {
-      if (groupStart !== null) {
-        blocks.push({
-          type: 'markdown',
-          content: content.slice(groupStart, start),
-        });
-        groupStart = null;
-      }
-      blocks.push({ type: 'mermaid', content: node.value.trim() });
-    } else if (keepWhole) {
-      groupStart ??= start;
-    } else {
-      blocks.push({ type: 'markdown', content: content.slice(start, end) });
+    const source = content.slice(start, end);
+    const type = diagramType(node, source);
+    if (type && node.type === 'code') {
+      return { type, content: node.value.trim() };
     }
-  }
-  if (groupStart !== null) {
-    blocks.push({ type: 'markdown', content: content.slice(groupStart) });
-  }
-  return blocks;
+    return { type: 'markdown', content: source };
+  });
 }

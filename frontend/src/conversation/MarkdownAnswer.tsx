@@ -2,7 +2,15 @@ import 'katex/dist/katex.min.css';
 // Registers `\ce` and `\pu` with the KaTeX that rehype-katex renders with.
 import 'katex/contrib/mhchem';
 
-import { Fragment, memo, type ReactNode, useId, useMemo } from 'react';
+import {
+  createContext,
+  Fragment,
+  memo,
+  type ReactNode,
+  useContext,
+  useId,
+  useMemo,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import rehypeKatex from 'rehype-katex';
@@ -10,6 +18,7 @@ import type { PluggableList } from 'unified';
 
 import { markdownCode, markdownHeadings, markdownTables } from '@/lib/markdown';
 
+import ChartRenderer from '../components/ChartRenderer';
 import MermaidRenderer from '../components/MermaidRenderer';
 import { Button } from '../components/ui/button';
 import {
@@ -23,6 +32,7 @@ import {
   answerSyntaxPlugins,
   healStreamingMarkdown,
   normalizeMathFences,
+  remarkNestedDiagrams,
   splitAnswerBlocks,
 } from './markdown/answerMarkdown';
 import { remarkCitations } from './markdown/remarkCitations';
@@ -72,8 +82,34 @@ function useStableArtifacts(list?: SandboxArtifact[]) {
   return useMemo(() => list, [signature]);
 }
 
+const StreamingAnswerContext = createContext(false);
+
+// Keep the pre component type stable so a nested chart retains its legend
+// selection as the answer switches from streaming to complete.
+const AnswerPre: NonNullable<Components['pre']> = ({ node, children }) => {
+  const isStreaming = useContext(StreamingAnswerContext);
+  const code = node?.children[0];
+  if (code?.type === 'element' && code.tagName === 'code') {
+    const type = code.properties['data-answer-diagram'];
+    if (type === 'chart' || type === 'mermaid') {
+      const text = code.children
+        .map((child) => (child.type === 'text' ? child.value : ''))
+        .join('')
+        .trim();
+      return type === 'chart' ? (
+        <ChartRenderer code={text} />
+      ) : (
+        <MermaidRenderer code={text} isLoading={isStreaming} />
+      );
+    }
+  }
+  return <pre>{children}</pre>;
+};
+
 type AnswerGroup =
-  { type: 'markdown'; blocks: string[] } | { type: 'mermaid'; content: string };
+  | { type: 'markdown'; blocks: string[] }
+  | { type: 'mermaid'; content: string }
+  | { type: 'chart'; content: string };
 
 export default function MarkdownAnswer({
   content,
@@ -122,7 +158,7 @@ export default function MarkdownAnswer({
     const grouped: AnswerGroup[] = [];
     for (const block of blocks) {
       const last = grouped[grouped.length - 1];
-      if (block.type === 'mermaid') grouped.push(block);
+      if (block.type !== 'markdown') grouped.push(block);
       else if (last?.type === 'markdown') last.blocks.push(block.content);
       else grouped.push({ type: 'markdown', blocks: [block.content] });
     }
@@ -133,6 +169,7 @@ export default function MarkdownAnswer({
     () => [
       ...answerSyntaxPlugins,
       remarkDisplayMath,
+      remarkNestedDiagrams,
       [remarkCitations, { sourceCount }],
     ],
     [sourceCount],
@@ -168,6 +205,7 @@ export default function MarkdownAnswer({
       ...markdownHeadings,
       ...markdownTables,
       ...markdownCode({ surface: 'answer', isDarkTheme }),
+      pre: AnswerPre,
       a({ href, children }) {
         // A generated file is already on the turn as a download
         // chip, but the model links it with a `sandbox:`/`artifact:`
@@ -276,7 +314,7 @@ export default function MarkdownAnswer({
   ]);
 
   return (
-    <>
+    <StreamingAnswerContext.Provider value={Boolean(isStreaming)}>
       {groups.map((group, index) => (
         <Fragment key={index}>
           {group.type === 'markdown' ? (
@@ -297,7 +335,11 @@ export default function MarkdownAnswer({
             </div>
           ) : (
             <div className="my-4 w-full min-w-full">
-              <MermaidRenderer code={group.content} isLoading={isStreaming} />
+              {group.type === 'chart' ? (
+                <ChartRenderer code={group.content} />
+              ) : (
+                <MermaidRenderer code={group.content} isLoading={isStreaming} />
+              )}
             </div>
           )}
         </Fragment>
@@ -305,6 +347,6 @@ export default function MarkdownAnswer({
       <span id={newTabHintId} hidden>
         {t('conversation.opensInNewTab')}
       </span>
-    </>
+    </StreamingAnswerContext.Provider>
   );
 }

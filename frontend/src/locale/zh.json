@@ -1541,6 +1541,19 @@
     }
   },
   "cancel": "取消",
+  "chart": {
+    "downloadPng": "下载 PNG",
+    "errors": {
+      "dataLengthMismatch": "每个数据集需要为每个标签提供一个值。",
+      "invalidJson": "图表规范不是有效的 JSON。",
+      "invalidShape": "图表规范格式错误。",
+      "tooLarge": "图表规范的数据点过多，无法绘制。",
+      "unsupportedType": "仅支持柱状图和折线图。"
+    },
+    "label": "图表",
+    "other": "其他",
+    "series": "系列 {{number}}"
+  },
   "chat": "聊天",
   "chats": "聊天",
   "close": "关闭",

@@ -17,6 +17,11 @@ vi.mock('../components/MermaidRenderer', () => ({
     <div data-testid="mermaid">{code}</div>
   ),
 }));
+vi.mock('../components/ChartRenderer', () => ({
+  default: ({ code }: { code: string }) => (
+    <div data-testid="chart">{code}</div>
+  ),
+}));
 vi.mock('../components/CopyButton', () => ({ default: () => null }));
 
 import MarkdownAnswer from './MarkdownAnswer';
@@ -207,5 +212,90 @@ describe('math parsing spares code', () => {
     expect(math()).toBe(2);
     expect(container.querySelectorAll('.katex-error').length).toBe(0);
     expect(citations()).toEqual(['2']);
+  });
+});
+
+describe('chart fences', () => {
+  const spec = '{"type":"bar","labels":["A"],"datasets":[{"data":[1]}]}';
+
+  it('renders a closed chart within a blockquote and within a list item', () => {
+    render(
+      [
+        '> ~~~chart',
+        '> ' + spec,
+        '> ~~~~',
+        '',
+        '- Revenue:',
+        '',
+        '  ```chart',
+        '  ' + spec,
+        '  ```',
+      ].join('\n'),
+    );
+    expect(
+      container.querySelector('blockquote [data-testid="chart"]')?.textContent,
+    ).toBe(spec);
+    expect(
+      container.querySelector('li [data-testid="chart"]')?.textContent,
+    ).toBe(spec);
+  });
+
+  it('preserves a nested chart instance when streaming finishes', () => {
+    const answer = ['> ```chart', '> ' + spec, '> ```'].join('\n');
+    render(answer, true);
+    const chart = container.querySelector('blockquote [data-testid="chart"]');
+    expect(chart).not.toBeNull();
+
+    render(answer);
+    expect(container.querySelector('blockquote [data-testid="chart"]')).toBe(
+      chart,
+    );
+  });
+
+  it('resolves links on both sides of a chart against shared references', () => {
+    render(
+      [
+        '[Report][r] and note[^note].',
+        '',
+        '```chart',
+        spec,
+        '```',
+        '',
+        '[Report again][r].',
+        '',
+        '[r]: https://example.com/report',
+        '[^note]: Additional context.',
+      ].join('\n'),
+    );
+    expect(container.querySelector('[data-testid="chart"]')?.textContent).toBe(
+      spec,
+    );
+    expect(
+      container.querySelectorAll('a[href="https://example.com/report"]'),
+    ).toHaveLength(2);
+    expect(
+      container.querySelector('a[href="#user-content-fn-note"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('#user-content-fn-note')?.textContent,
+    ).toContain('Additional context.');
+  });
+
+  it('renders examples and unclosed nested fences as ordinary code', () => {
+    render(
+      [
+        '````markdown',
+        '```chart',
+        spec,
+        '```',
+        '````',
+        '',
+        '> ```chart',
+        '> ' + spec,
+      ].join('\n'),
+      true,
+    );
+    expect(container.querySelector('[data-testid="chart"]')).toBeNull();
+    expect(code()).toEqual(['```chart\n' + spec + '\n```', spec]);
   });
 });
