@@ -2226,54 +2226,59 @@ dark:bg-black/50`).
 
 #### Side panels
 
-Every right-side panel is `ui/side-panel`: a `SidePanel` holding one
-`PanelHeader`, one `PanelBody` and an optional `PanelFooter`. Pick the
-variant with one question: do you need to keep working with what's behind
-it?
+**Bottom for a step, right for a place.** Below `lg` (1024px), use the
+bottom edge for a task the user completes and returns from. A `Modal`,
+`MultiSelectPopover` or `Combobox mobileSheet` opens there. Use a
+`SidePanel` for something the user opens to read, inspect or work on.
+Both panel variants slide in from the right and fill the screen. Both
+bottom sheets and right drawers use the full width in landscape and on
+tablets, with fluid content inside the safe insets. The left edge is for
+navigation. Confirmations keep their centred dialog.
 
-- **`variant="modal"`** (no): a form, one record, editing or a preview (a
-  connection, a team resource, a schedule run, a trace, the workflow details,
-  the source edit drawer, an agent preview). A right `Sheet` over the blurred
-  `overlayScrim`, the full viewport high, focus kept inside.
-- **`variant="docked"`** (yes): what you read or tweak beside a live page
-  (the chat's artifact or an answer's sources, a workflow node's settings, a
-  graph entity). An `<aside>` in the page: no scrim, `border-l` on
-  `bg-background`, the full height of its host. It opens by growing its
-  width from the host's right edge and closes by shrinking back
-  (`duration-300 ease-in-out`, like the sidebar), so the page narrows and
-  widens with it; while it moves the content keeps the compact width, pinned
-  right, and slides with the edge (at rest it fills the panel, so a host
-  narrower than 480px never clips it), and while closing the panel is inert
-  and keeps what it last showed. A page that lays itself out differently
-  beside the panel (the chat's columns) switches back in `onClosed`, once
-  the panel has shrunk out, not when it starts to. Full width fades instead. Never a transform: a panel translated
-  off the edge overflows the host, which jumps sideways when the panel
-  focuses a field. The host is a `relative flex overflow-hidden` row with the page
-  as a `min-w-0 flex-1` sibling. While open it covers the app's floating Share
-  and account menu in the top-right corner (`ActionButtons`, `z-10` under the
-  panel's `z-20`); they come back when it closes. One docked slot per page:
-  opening another thing replaces what is there, never stacks.
-  The chat's slot (`conversation/chatCompanion`) holds an artifact, an
-  answer's artifact list or its sources; where there is no slot (a shared
-  chat, an agent preview) the sources open modal. In the agent preview an
-  artifact (or an answer's list) takes the drawer over instead, with Back to
-  the run (`PreviewArtifactsContext` in `AgentPreviewSheet`): there is no room
-  for a docked panel beside it.
+Every right-side panel is a `SidePanel` from `ui/side-panel` with one
+`PanelHeader`, one `PanelBody` and an optional `PanelFooter`. The right
+sheet takes focus on the panel itself, keeping the first control's tooltip
+closed. Use the X to close or Back for a nested view. A right sheet has no
+resize edge or swipe gesture.
 
-Two widths, by `size`, never a `w-*` or `max-w-*` class (enforced):
-`default` 480px for every panel, and `wide` (600 / 700 / 800px) only for a
-working surface: a trace, an agent preview, the source editor. `size` is
-modal-only (the types refuse it on a docked panel, which is always 480px
-compact). A docked panel can be
-`expandable="<surface>"` (the types refuse it on a modal one): Expand in its header steps compact,
-half of the host (never narrower than compact) and full (covering the host,
-the page keeping its scroll underneath), then back, and the last width is
-remembered per surface (the artifact, a workflow node, a graph entity).
-`atLeast="half"` widens it for a second level that needs room (an AI Agent
-step's prompt view, its crumb back to the step) without changing the width
-it remembers. A modal panel never expands. Below `lg` both variants are the same full-width
-right sheet. Every sheet (a modal panel, a docked one below `lg`) opens on
-the panel itself, without a ring on its first control.
+At `lg` and above, choose the variant by whether the page stays interactive.
+
+- **`variant="modal"`** opens a full-height right sheet over `overlayScrim`
+  and keeps focus inside. Use it for a form, a single record, editing or
+  a preview. The default width is 480px. Reserve `size="wide"` (800px) for
+  a trace, agent preview or source editor. Only modal panels take `size`.
+- **`variant="docked"`** places an `<aside>` beside the live page. A
+  `relative flex overflow-hidden` host contains the `min-w-0 flex-1` page
+  followed by the panel. Keep fixed columns such as the workflow palette
+  outside that host. The panel fills the host's height and uses
+  `bg-background`, `border-l` and `z-20` above the app's floating buttons.
+  Each docked panel needs a stable `surface` key to remember its width.
+
+One docked slot per page holds the current panel. In chat, an artifact, the
+artifact list and sources share `surface="artifact"` and the same saved width.
+In a shared chat or an agent preview, sources open modal. In an agent
+preview, an artifact or its list takes over the drawer with Back to the run
+(`PreviewArtifactsContext` in `AgentPreviewSheet`).
+
+**Docked resizing.** Drag the left edge from 360px up to the host width
+minus 400px for the page. Double-click to reset to 480px. The 1px border
+becomes a 2px accent on hover and drag. The focused separator accepts
+Left and Right in 16px steps (64px with Shift), Home and End for the limits,
+and Enter to expand. The header's Expand button covers the host. Collapse
+restores the last free width. The covered page keeps its scroll and is inert.
+
+- Pull 96px beyond the upper limit to snap to full. Pull back 32px before
+  release to reverse the snap. Under 760px of host space the panel fills the
+  host automatically, with no separator or Expand button. A smaller host
+  clamps the displayed width and preserves the saved preference.
+- A subview can use `atLeast="half"` to raise its minimum temporarily
+  while preserving 400px for the page. The graph and workflow canvases defer
+  measuring or panning until the host's `panelresizeend` event during a drag.
+- Opening and closing take 300ms. The content keeps its width, pinned right,
+  while the panel grows or shrinks. The closing panel keeps its last content
+  and becomes inert. Use `onClosed` to restore the page layout once the
+  panel has shrunk out. A snap takes 200ms. A free drag follows the pointer
+  directly. Reduced motion skips these transitions.
 
 The panel is itself a place: it paints no card of its own, panels in it are
 `subtle` and tiles `filled` (see Card surfaces). The anatomy never changes:
@@ -2304,20 +2309,32 @@ artifacts are the answer's artifact cards, as in chat. Never
 hand-build a right panel (an `<aside border-l>` column or a `SheetContent
 side="right"`); compose SidePanel.
 
-Every phone bottom sheet has one shape: `bg-card`, 18px top corners (`rounded-t-2xl`), no top
-border, `shadow-lg` (both `SheetContent side="bottom"` and Modal's phone
-sheet), `max-h-sheet` (the visible viewport less the top safe-area inset and a
-3rem strip, so the scrim above it can always be tapped to close), and bottom
-padding that clears the iPhone home indicator. Never cap a sheet with `vh` (see
-Viewport heights): a `90vh` sheet slides under Safari's URL bar and covers its
-scrim. `SheetContent side="bottom"` gives the
-shape with `pb-safe-0` (the bare inset) and draws no X (the scrim dismisses
-it); pass `handle` for the grab bar, which is only a cue and doesn't drag.
-Modal's phone sheet shares the shape and the `SheetHandle` (and has no X
-either), with `pb-safe` (the inset, at least 1rem)
-under its footer. `pb-safe`, `pb-safe-0`
-and `max-h-sheet` are the `index.css` utilities for the safe-area insets; never
-spell `env()` in a class.
+#### Bottom sheets
+
+`SheetContent side="bottom" handle` and the mobile branch of `Modal` share
+`useBottomSheet`, `SheetHandle`, `bg-card`, 18px top corners
+(`rounded-t-2xl`), `shadow-lg` and no top border or X. `max-h-sheet`
+leaves 48px of tappable scrim below the top safe area. Use `pb-safe-0` for
+a picker with its own spacing and `pb-safe` for a modal with a footer. Keep
+the safe-area calculations in `index.css`.
+
+- Short content fits. Tall content opens at 66% of the visible height and
+  expands to its content height up to the cap. If the stops are less than
+  96px apart, use only the higher one. Filtering a picker keeps its height.
+- Set `longForm` on a Modal to open at the cap from the start. This applies
+  to MCP servers, custom models, schedules, uploads, access token creation
+  and the mapping step of agent import.
+- Drag the header or handle. When two stops exist the 44px handle is a
+  button that toggles them. The list scrolls normally. A downward pull
+  starting at its top moves the sheet. A flick moves one stop. A slow
+  release settles at the nearer stop or dismisses past 40% of the lowest
+  stop. A scrim tap or Escape also closes the sheet. `isPerformingTask`
+  blocks the scrim and resists a downward drag.
+- Focusing a text field expands the sheet. While the on-screen keyboard is
+  visible, the bottom edge follows the visual viewport and the footer
+  scrolls with the fields. Otherwise it stays pinned at the visible bottom.
+- Entry, exit and settling take 360ms with
+  `cubic-bezier(0.32, 0.72, 0, 1)`. Reduced motion skips the slide.
 
 Closing a bottom sheet resets iOS Safari's bottom bar. Safari 26 takes the bar's
 colour from a fixed element that appears on the bottom edge, so an open sheet
@@ -2587,7 +2604,7 @@ shows.
   carries `outline-none`: Safari draws its own blue `outline: auto` there and
   ignores our `outline-color`. Any new focusable container needs the same.
 - **Close buttons**: every Modal and DialogContent uses its built-in close
-  (a phone sheet has none; the scrim closes it), a `ghost-muted`
+  (a phone sheet closes by a downward drag or scrim tap), a `ghost-muted`
   `size="icon-sm"` IconButton (a 32 pill with a "Close" tooltip, like the
   Back beside it) at `top-2 right-2`, labelled `t('close')`; a side panel's
   is the same IconButton in `PanelHeader`'s title row, labelled
