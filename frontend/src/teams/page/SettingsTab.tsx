@@ -164,8 +164,8 @@ export default function SettingsTab({
 
   // Another team: show what it says. The same one refreshed (renamed
   // elsewhere, or reloaded after a save): take the new value only into a
-  // field that still says what the team said before, so what was typed
-  // while a save's refresh was out stays.
+  // field that still says what the team said before, or what a save sent
+  // it since, so what was typed while a save's refresh was out stays.
   const synced = useRef({
     id: team.id,
     name: team.name,
@@ -248,13 +248,10 @@ export default function SettingsTab({
   const saveTeam = useQueuedSave(async () => {
     setSaving(true);
     try {
+      const sent = { name: name.trim(), description: description.trim() };
       let res;
       try {
-        res = await teamsService.update(
-          team.id,
-          { name: name.trim(), description: description.trim() },
-          token,
-        );
+        res = await teamsService.update(team.id, sent, token);
       } catch (error) {
         throw new Error(
           teamErrorMessage(t, error, t('settings.teams.updateFailed')),
@@ -263,6 +260,9 @@ export default function SettingsTab({
       }
       if (!res || res.success === false)
         throw new Error(res?.message ?? t('settings.teams.updateFailed'));
+      // The team now says what was sent: a field still saying it takes
+      // what the refresh brings (renamed elsewhere meanwhile or not).
+      synced.current = { id: team.id, ...sent };
       dispatch(loadTeams({ token }));
       dispatch(loadWorkspaces({ token }));
     } finally {

@@ -685,6 +685,47 @@ describe('SettingsTab', () => {
     expect(description.value).toBe('Quotes desk');
   });
 
+  it('takes a rename made elsewhere before its refresh into a field saved and left alone', async () => {
+    const onDirtyChange = vi.fn();
+    const page = (team: Team) => settingsPage(team, { onDirtyChange });
+    act(() => root.render(page(TEAM)));
+    await flush();
+    const name = nameField();
+    typeInto(name, 'First');
+    act(() => button('settings.teams.save')!.click());
+    await flush();
+
+    // Another admin renames the team before the save's refresh reads it.
+    act(() => root.render(page({ ...TEAM, name: 'Ops desk' })));
+    await flush();
+    expect(name.value).toBe('Ops desk');
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+
+    // A later save sends the rename back, not the name saved before it.
+    typeInto(body().querySelector('textarea')!, 'Billing');
+    act(() => button('settings.teams.save')!.click());
+    await flush();
+    expect(update).toHaveBeenLastCalledWith(
+      't1',
+      { name: 'Ops desk', description: 'Billing' },
+      TOKEN,
+    );
+  });
+
+  it('keeps an edit back to the old name made after a save when its refresh lands', async () => {
+    act(() => root.render(settingsPage(TEAM)));
+    await flush();
+    const name = nameField();
+    typeInto(name, 'First');
+    act(() => button('settings.teams.save')!.click());
+    await flush();
+    typeInto(name, 'Operations');
+
+    act(() => root.render(settingsPage({ ...TEAM, name: 'First' })));
+    await flush();
+    expect(name.value).toBe('Operations');
+  });
+
   it('is clean after a save the refresh brings back trimmed', async () => {
     const onDirtyChange = vi.fn();
     const page = (team: Team) => settingsPage(team, { onDirtyChange });
