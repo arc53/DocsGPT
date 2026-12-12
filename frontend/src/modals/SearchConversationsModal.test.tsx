@@ -181,6 +181,7 @@ describe('SearchConversationsModal', () => {
     media.isDesktop = false;
     await render();
     const sheet = document.body.querySelector('[data-slot="modal-content"]');
+    expect(document.activeElement).not.toBe(input());
     expect(sheet).not.toBeNull();
     expect(sheet!.hasAttribute('data-mobile-sheet')).toBe(true);
     expect(sheet!.querySelector('[data-slot="command"]')).not.toBeNull();
