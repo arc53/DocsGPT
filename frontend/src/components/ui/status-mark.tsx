@@ -43,7 +43,8 @@ function GlyphDrawing({ level }: { level: StatusLevel }) {
  * A level's glyph on its own: a named 16px box with no tooltip and no tab
  * stop, for a status column (a step timeline, a log line) whose step has no
  * hint; a step with one takes `StatusMark focusable={false}`. `neutral` is a
- * muted ring, because a timeline column can't have a hole.
+ * muted ring, because a timeline column can't have a hole, so a neutral step
+ * takes this glyph even with a hint (`StatusMark` draws nothing for neutral).
  */
 function StatusGlyph({
   level,

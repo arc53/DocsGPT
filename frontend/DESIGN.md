@@ -1872,9 +1872,11 @@ Level calls:
 A list where every step has a state (a workflow run's steps, the research plan, the workflow Preview, an
 imported agent's plan) gets an aligned leading status column: a `size-4` slot before the kind icon, holding
 `StatusMark focusable={false}` when the step has a hint (its error, the retry line) and `StatusGlyph` otherwise. A
-step timeline fills every slot, with the muted ring for neutral (not started, stopped, cancelled). The column
-carries the colour, so any word in the line is muted. Every slot's glyph is named by its state word, so the line
-needs no status word, and a failed step's error is a plain line. Only the failed step's card or row is tinted.
+neutral step always takes `StatusGlyph`, hint or not, since `StatusMark` draws nothing for neutral: its reason
+("Stopped by you") goes in the step's detail line. A step timeline fills every slot, with the muted ring for neutral
+(not started, stopped, cancelled). The column carries the colour, so any word in the line is muted. Every slot's
+glyph is named by its state word, so the line needs no status word, and a failed step's error is a plain line. Only
+the failed step's card or row is tinted.
 
 Logs are scanned the same way, top to bottom for what went wrong, so a log line gets the same column right after
 its chevron. A log is not a timeline: a normal line leaves its slot empty. The row is a button, so its mark is
