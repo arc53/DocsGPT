@@ -1201,15 +1201,14 @@ function WorkflowBuilderInner() {
       return;
     }
     const host = canvas.parentElement;
+    const getPanel = () => host?.querySelector('[data-slot="side-panel"]');
     const reveal = () => {
       if (host?.hasAttribute('data-resizing-panel')) return;
       const node = reactFlowInstance.getNode(openNodeId);
       if (!node?.positionAbsolute) return;
       const rect = canvas.getBoundingClientRect();
       // At full width the panel lies over the canvas instead of beside it.
-      const panel = canvas.parentElement?.querySelector(
-        '[data-slot="side-panel"]',
-      );
+      const panel = getPanel();
       const right = panel
         ? Math.min(rect.right, panel.getBoundingClientRect().left)
         : rect.right;
@@ -1230,8 +1229,6 @@ function WorkflowBuilderInner() {
         duration: reduced ? 0 : REVEAL_PAN_MS,
       });
     };
-    // The first report is the width the node opened at, not a change.
-    let width: number | null = null;
     let timer: number | undefined;
     const scheduleReveal = () => {
       // A pause mid-drag isn't the end. On release allow the snap to settle.
@@ -1240,13 +1237,20 @@ function WorkflowBuilderInner() {
         timer = window.setTimeout(reveal, REVEAL_SETTLE_MS);
       }
     };
-    const observer = new ResizeObserver(([entry]) => {
-      const nextWidth = entry.contentRect.width;
-      const changed = width !== null && nextWidth !== width;
-      width = nextWidth;
-      if (changed) scheduleReveal();
+    // A full panel reserves its collapsed width. Only the panel changes
+    // width as it uncovers the canvas. Ignore each element's first report.
+    const widths = new Map<Element, number>();
+    const observer = new ResizeObserver((entries) => {
+      for (const { target, contentRect } of entries) {
+        const previous = widths.get(target);
+        widths.set(target, contentRect.width);
+        if (previous !== undefined && previous !== contentRect.width)
+          scheduleReveal();
+      }
     });
     observer.observe(canvas);
+    const panel = getPanel();
+    if (panel) observer.observe(panel);
     host?.addEventListener('panelresizeend', scheduleReveal);
     return () => {
       host?.removeEventListener('panelresizeend', scheduleReveal);

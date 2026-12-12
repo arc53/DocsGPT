@@ -166,7 +166,11 @@ const nodePanel = vi.hoisted(() => ({
 vi.mock('./panels/NodePanel', () => ({
   default: (props: { children: React.ReactNode }) => {
     nodePanel.props = props;
-    return <div data-testid="node-panel">{props.children}</div>;
+    return (
+      <div data-testid="node-panel" data-slot="side-panel">
+        {props.children}
+      </div>
+    );
   },
 }));
 const panel = vi.hoisted(() => ({
@@ -1474,7 +1478,7 @@ describe('WorkflowBuilder canvas', () => {
   // An AI Agent step's prompt view (or Expand) widens the docked panel,
   // narrowing the canvas: a step it hid pans back into view.
   describe('the docked panel widening', () => {
-    let resize: ((width: number) => void) | null = null;
+    const observed = new Map<Element, (width: number) => void>();
 
     beforeEach(() => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -1489,11 +1493,17 @@ describe('WorkflowBuilder canvas', () => {
         'ResizeObserver',
         class {
           constructor(
-            callback: (entries: { contentRect: { width: number } }[]) => void,
+            callback: (
+              entries: { target: Element; contentRect: { width: number } }[],
+            ) => void,
           ) {
-            resize = (width) => callback([{ contentRect: { width } }]);
+            this.observe = (target: Element) => {
+              observed.set(target, (width) =>
+                callback([{ target, contentRect: { width } }]),
+              );
+            };
           }
-          observe() {}
+          observe: (target: Element) => void;
           disconnect() {}
         },
       );
@@ -1502,7 +1512,7 @@ describe('WorkflowBuilder canvas', () => {
     afterEach(() => {
       vi.useRealTimers();
       vi.unstubAllGlobals();
-      resize = null;
+      observed.clear();
     });
 
     const canvasWidth = (width: number) => {
@@ -1511,7 +1521,9 @@ describe('WorkflowBuilder canvas', () => {
       )!.parentElement!;
       canvas.getBoundingClientRect = () =>
         ({ left: 0, top: 0, right: width, width, height: 600 }) as DOMRect;
-      act(() => resize!(width));
+      const drawer = container.querySelector('[data-testid="node-panel"]')!;
+      drawer.getBoundingClientRect = () => ({ left: width }) as DOMRect;
+      act(() => observed.get(canvas)!(width));
     };
 
     it('pans a step the panel now covers into what is left, once it settles', async () => {
@@ -1543,6 +1555,31 @@ describe('WorkflowBuilder canvas', () => {
       host.dispatchEvent(new Event('panelresizeend'));
       act(() => vi.runAllTimers());
       expect(flowState.setViewport).toHaveBeenCalledTimes(1);
+    });
+
+    it('reveals the step when a remembered full panel collapses over a fixed-width canvas', async () => {
+      await render();
+      await select('agent');
+      canvasWidth(700);
+      const drawer = container.querySelector('[data-testid="node-panel"]')!;
+      const panelWidth = (width: number) => {
+        drawer.getBoundingClientRect = () =>
+          ({ left: 1180 - width, width }) as DOMRect;
+        act(() => observed.get(drawer)?.(width));
+      };
+      panelWidth(1180);
+      act(() => vi.runAllTimers());
+      expect(flowState.setViewport).not.toHaveBeenCalled();
+
+      panelWidth(800);
+      panelWidth(480);
+      act(() => vi.runAllTimers());
+      expect(flowState.setViewport).toHaveBeenCalledTimes(1);
+      expect(flowState.setViewport.mock.calls[0][0]).toEqual({
+        x: 350 - 700,
+        y: 0,
+        zoom: 1,
+      });
     });
 
     it('leaves the canvas where it is while the step stays in view', async () => {
