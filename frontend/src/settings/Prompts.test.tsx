@@ -217,6 +217,7 @@ describe('Prompts page', () => {
   afterEach(() => {
     act(() => root.unmount());
     container.remove();
+    localStorage.removeItem('docsgpt-side-panel:drafter');
   });
 
   const render = (entry = '/settings/prompts') =>
@@ -1550,6 +1551,43 @@ describe('Prompts page', () => {
     checks: [],
     suggestions: [],
   };
+
+  it.each([
+    'drafter.prompt.reviewOneByOne',
+    'drafter.prompt.review.change:{"number":1}',
+  ])(
+    'moves a full drawer aside for %s and restores it after review',
+    async (action) => {
+      drafter.config = { enabled: true };
+      stream.scripts = [proposal(REVIEW)];
+      withText('You check vendors.');
+      await render();
+      await openCard('Vendor checks');
+      const improve = button('drafter.improve', view()!)!;
+      await click(improve);
+      await click(
+        panel()!.querySelector<HTMLButtonElement>(
+          '[data-suggestion="review"]',
+        )!,
+      );
+      await click(
+        panel()!.querySelector<HTMLButtonElement>(
+          '[aria-label="sidePanel.expand"]',
+        )!,
+      );
+      const page = panel()!.previousElementSibling as HTMLElement;
+      expect(page.inert).toBe(true);
+
+      await click(button(action, panel()!)!);
+      expect(improve.getAttribute('aria-expanded')).toBe('false');
+      expect(page.inert).toBe(false);
+      const accept = button('drafter.prompt.accept', view()!)!;
+      expect(document.activeElement).toBe(accept);
+      await click(accept);
+      expect(improve.getAttribute('aria-expanded')).toBe('true');
+      expect(panel()!.dataset.width).toBe('full');
+    },
+  );
 
   it('reviews the prompt against the checklist and lists what it found', async () => {
     drafter.config = { enabled: true };
