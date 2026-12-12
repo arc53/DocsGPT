@@ -3480,6 +3480,11 @@
     },
     "textAriaLabel": "Texte du prompt"
   },
+  "pwa": {
+    "chatScreenshot": "Une réponse de DocsGPT citant deux documents",
+    "description": "Assistant IA privé open source et plateforme RAG auto-hébergée qui répond à vos questions en citant vos propres documents.",
+    "sourceScreenshot": "Le passage original correspondant à une citation en mode sombre"
+  },
   "questions": {
     "answeredInMessage": "Réponse dans votre message",
     "justAnswer": "Répondre directement",

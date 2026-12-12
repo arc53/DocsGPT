@@ -1,6 +1,7 @@
 {
   "name": "DocsGPT",
   "short_name": "DocsGPT",
+  "lang": "en",
   "description": "Open-source private AI assistant and self-hosted RAG platform over your own documents, with cited answers.",
   "id": "/",
   "start_url": "/",

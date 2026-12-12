@@ -3379,6 +3379,11 @@
     },
     "textAriaLabel": "Prompt Text"
   },
+  "pwa": {
+    "chatScreenshot": "A DocsGPT answer with citations from two documents",
+    "description": "Open-source private AI assistant and self-hosted RAG platform over your own documents, with cited answers.",
+    "sourceScreenshot": "The original passage behind a citation in dark mode"
+  },
   "questions": {
     "answeredInMessage": "Answered in your message",
     "justAnswer": "Just answer",

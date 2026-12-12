@@ -1,5 +1,7 @@
 import { useSyncExternalStore } from 'react';
 
+import { isAndroid } from '../utils/browserUtils';
+
 type InstallPrompt = Event & {
   prompt(): Promise<unknown>;
   userChoice?: Promise<unknown>;
@@ -22,7 +24,7 @@ function setPrompt(event: InstallPrompt | null) {
 
 /** Listen before auth finishes, since the browser can offer install before the drawer mounts. */
 export function listenForInstallPrompt() {
-  if (!/\bAndroid\b/i.test(navigator.userAgent)) return () => {};
+  if (!isAndroid()) return () => {};
 
   const onOffer = (event: Event) => {
     const offer = event as InstallPrompt;

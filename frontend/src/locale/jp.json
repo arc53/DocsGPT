@@ -3322,6 +3322,11 @@
     },
     "textAriaLabel": "プロンプトテキスト"
   },
+  "pwa": {
+    "chatScreenshot": "2 つの文書を引用した DocsGPT の回答",
+    "description": "オープンソースのプライベート AI アシスタントとセルフホスト型の RAG プラットフォーム。お手持ちの文書をもとに、出典を示して回答します。",
+    "sourceScreenshot": "ダークモードで表示された引用元の原文"
+  },
   "questions": {
     "answeredInMessage": "メッセージで回答済み",
     "justAnswer": "そのまま回答",

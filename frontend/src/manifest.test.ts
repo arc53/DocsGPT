@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import source from '../public/site.webmanifest?raw';
+import { pwa } from './locale/en.json';
 
 const manifest = JSON.parse(source);
 const pngs = import.meta.glob('../public/*.png', { query: '?url' });
@@ -8,6 +9,23 @@ const pngs = import.meta.glob('../public/*.png', { query: '?url' });
 describe('web app manifest', () => {
   it('keeps the existing app identity and launches standalone', () => {
     expect(manifest).toMatchObject({ id: '/', display: 'standalone' });
+  });
+
+  it('keeps the default install sheet in sync with the English locale', () => {
+    expect(manifest).toMatchObject({
+      lang: 'en',
+      description: pwa.description,
+      screenshots: expect.arrayContaining([
+        expect.objectContaining({
+          src: '/install-chat.png',
+          label: pwa.chatScreenshot,
+        }),
+        expect.objectContaining({
+          src: '/install-source.png',
+          label: pwa.sourceScreenshot,
+        }),
+      ]),
+    });
   });
 
   it('ships phone screenshots for the richer install dialog', () => {
