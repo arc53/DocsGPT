@@ -193,7 +193,7 @@ class TestSourceIndexLock:
             time.sleep(1.3)
             assert fake_redis.get(lock_key("src-1")) is not None
 
-    @pytest.mark.parametrize("lock_name", ["source_index_lock", "graph_extract_lock"])
+    @pytest.mark.parametrize("lock_name", ["source_index_lock", "graph_extract_lock", "document_key_index_lock"])
     @pytest.mark.parametrize("redis", [None, _Down()], ids=["no-redis", "redis-down"])
     def test_without_a_working_redis_the_block_runs_unlocked(self, monkeypatch, lock_name, redis):
         from docsgpt.vectorstore import index_lock
@@ -228,6 +228,62 @@ class TestGraphExtractLock:
             # A page change on the same source is not held up by an extraction.
             with source_index_lock("src-1", wait_seconds=0):
                 pass
+
+
+@pytest.mark.unit
+class TestDocumentKeyIndexLock:
+    """One concurrent build of the vectors table's document-key index at a time; a Redis key, so pooler-safe."""
+
+    def test_holds_its_own_key_with_an_expiry_and_releases_it(self, fake_redis):
+        from docsgpt.vectorstore.index_lock import document_key_index_lock, document_key_index_lock_key
+
+        key = document_key_index_lock_key("documents")
+        assert key == "docsgpt:vectors:doc_key_index_lock:documents"
+        with document_key_index_lock("documents"):
+            assert fake_redis.get(key) is not None
+            # Well past a big build (~2.5 min on a 14 GB table), and renewed while it runs.
+            assert 590_000 < fake_redis.pttl(key) <= 600_000
+        assert fake_redis.get(key) is None
+
+    def test_a_held_lock_raises_at_once(self, fake_redis):
+        from docsgpt.vectorstore.index_lock import SourceBusy, document_key_index_lock
+
+        with document_key_index_lock("documents"):
+            started = time.monotonic()
+            with pytest.raises(SourceBusy, match="document-key index"):
+                with document_key_index_lock("documents"):
+                    pass
+            assert time.monotonic() - started < 0.5
+            # Another table is not held up.
+            with document_key_index_lock("other_vectors"):
+                pass
+
+    def test_released_on_error(self, fake_redis):
+        from docsgpt.vectorstore.index_lock import document_key_index_lock, document_key_index_lock_key
+
+        def failed_build():
+            with document_key_index_lock("documents"):
+                raise RuntimeError("build failed")
+
+        with pytest.raises(RuntimeError):
+            failed_build()
+        assert fake_redis.get(document_key_index_lock_key("documents")) is None
+
+    def test_only_its_own_token_is_released(self, fake_redis, no_renewal):
+        # The lock lapsed and another build took it: the first build's release leaves it.
+        from docsgpt.vectorstore.index_lock import document_key_index_lock, document_key_index_lock_key
+
+        key = document_key_index_lock_key("documents")
+        with document_key_index_lock("documents"):
+            fake_redis.kv[key] = b"another-build"
+        assert fake_redis.get(key) == b"another-build"
+
+    def test_the_lock_is_renewed_during_a_long_build(self, fake_redis, fast_renewal):
+        from docsgpt.vectorstore.index_lock import document_key_index_lock, document_key_index_lock_key
+
+        with document_key_index_lock("documents"):
+            time.sleep(1.3)
+            assert fake_redis.get(document_key_index_lock_key("documents")) is not None
 
 
 @pytest.mark.unit

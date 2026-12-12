@@ -355,3 +355,64 @@ def test_schema_setup_does_not_wait_for_a_concurrent_index_build(store, live_dsn
         PGVectorStore.create_schema(conn, dimension=8)
         conn.commit()
         holder.rollback()
+
+
+def _drop_document_key_index(conn):
+    conn.rollback()
+    with conn.cursor() as cursor:
+        cursor.execute("DROP INDEX documents_source_doc_key_idx")
+    conn.commit()
+
+
+_VALID = "SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass('documents_source_doc_key_idx')"
+
+
+def test_an_invalid_document_key_index_is_rebuilt(store, postgresql, live_dsn):  # noqa: F811
+    store().add_texts(["one"], [{"doc_id": "d"}])
+    postgresql.rollback()
+    with postgresql.cursor() as cursor:
+        # What a concurrent build that failed leaves behind.
+        cursor.execute(
+            "UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'documents_source_doc_key_idx'::regclass"
+        )
+    postgresql.commit()
+    assert pgvector_module.ensure_document_key_index(connection_string=live_dsn) == "rebuilt"
+    assert _rows(postgresql, _VALID) == [(True,)]
+    # No session state left behind: nothing a transaction pooler could strand on a server connection.
+    assert _rows(postgresql, "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'") == [(0,)]
+
+
+def test_a_build_in_progress_on_another_connection_is_left_to_finish(store, postgresql, live_dsn):  # noqa: F811
+    import threading
+
+    import psycopg
+
+    store().add_texts(["one", "two"], [{"doc_id": "d"}, {"doc_id": "e"}])
+    _drop_document_key_index(postgresql)
+    sql = pgvector_module.document_key_index_sql("documents", "metadata", concurrently=True)
+    errors = []
+    with psycopg.connect(live_dsn) as writer, psycopg.connect(live_dsn, autocommit=True) as watcher:
+        # An open write holds the other build in its "waiting for writers" phase, its index invalid.
+        writer.execute("UPDATE documents SET text = text WHERE id = (SELECT min(id) FROM documents)")
+
+        def build():
+            try:
+                with psycopg.connect(live_dsn, autocommit=True) as conn:
+                    conn.execute(sql)
+            except Exception as exc:  # noqa: BLE001 - reported below
+                errors.append(exc)
+
+        other = threading.Thread(target=build)
+        other.start()
+        deadline = time.monotonic() + 10
+        while not watcher.execute(_VALID).fetchall() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert watcher.execute(_VALID).fetchall() == [(False,)]
+
+        # Without a Redis lock, the other build's invalid index is not taken for a failed one.
+        assert pgvector_module.ensure_document_key_index(connection_string=live_dsn) == "locked"
+        writer.rollback()
+        other.join(timeout=30)
+        assert not other.is_alive() and errors == []
+        assert watcher.execute(_VALID).fetchall() == [(True,)]
+    assert pgvector_module.ensure_document_key_index(connection_string=live_dsn) == "present"
