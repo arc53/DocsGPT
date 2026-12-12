@@ -873,6 +873,31 @@ describe('ActionBar', () => {
     },
   );
 
+  it.each(['disabled', 'loading'] as const)(
+    'a focused Main with no dot that turns %s keeps focus on its wrapper',
+    async (state) => {
+      widths = builderWidths();
+      available = row(1440);
+      await render(busyBar());
+      expect(live().getAttribute('data-step')).toBe('0');
+      await act(async () => button('Publish')!.focus());
+      await render(busyBar({ [state]: true }));
+      expect(document.activeElement).toBe(mainTrigger());
+      expect(mainTrigger().tabIndex).toBe(0);
+      await render(busyBar());
+      expect(document.activeElement).toBe(button('Publish'));
+      expect(mainTrigger().getAttribute('tabindex')).toBe('-1');
+    },
+  );
+
+  it('a busy Main with no dot is no tab stop unless it had focus', async () => {
+    widths = builderWidths();
+    available = row(1440);
+    await render(busyBar({ loading: true }));
+    expect(live().getAttribute('data-step')).toBe('0');
+    expect(mainTrigger().getAttribute('tabindex')).toBe('-1');
+  });
+
   it('never pulls focus onto the Main when it turns busy or ready', async () => {
     widths = builderWidths();
     available = row(1100);

@@ -813,7 +813,8 @@ function Measure({
  * The Main inside a wrapper that never unmounts, so a state change keeps
  * keyboard focus. A disabled button gets no pointer events and no focus:
  * dotted and disabled or loading, the wrapper takes the tab stop and the
- * status tooltip; ready again, focus goes back to the button.
+ * status tooltip; with no dot it takes only focus the button had. Ready
+ * again, focus goes back to the button.
  */
 function BarMain({
   item,
@@ -830,7 +831,7 @@ function BarMain({
 }) {
   const wrapperRef = React.useRef<HTMLSpanElement>(null);
   const buttonRef = React.useRef<HTMLButtonElement>(null);
-  // The wrapper holds focus: it stays a stop when the dot goes (a wider row).
+  // The wrapper holds focus: it stays a stop without the dot (a wider row).
   const [held, setHeld] = React.useState(false);
   const busy = Boolean(item.disabled || item.loading);
   const stop = busy && (dot || held);
@@ -838,8 +839,8 @@ function BarMain({
   // Only focus that was already on the Main moves, between its two parts.
   React.useLayoutEffect(() => {
     if (!wrapperRef.current?.contains(document.activeElement)) return;
-    (stop ? wrapperRef : buttonRef).current?.focus();
-  }, [stop]);
+    (busy ? wrapperRef : buttonRef).current?.focus();
+  }, [busy, stop]);
 
   return (
     <Tooltip>
