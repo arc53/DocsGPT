@@ -27,6 +27,12 @@ export type MultiSelectPopoverItem = {
   /** Rich variant of ``description`` — wins when both are set. */
   descriptionNode?: React.ReactNode;
   /**
+   * The row's state, typically one `StatusTag` (the worst): it leads the
+   * meta line, on one line with the description, which truncates. The row
+   * keeps its own icon.
+   */
+  status?: React.ReactNode;
+  /**
    * More text the search matches besides the label: the row's line when
    * it is a `descriptionNode` (a plain `description` is matched already).
    */
@@ -265,7 +271,7 @@ export function MultiSelectPopover({
       >
         <div className="mr-3 flex grow items-center gap-3 overflow-hidden">
           {renderIcon(item.icon)}
-          <div className="overflow-hidden">
+          <div className="min-w-0 overflow-hidden">
             <p
               className={cn(
                 'overflow-hidden text-sm font-medium text-ellipsis whitespace-nowrap',
@@ -275,7 +281,30 @@ export function MultiSelectPopover({
             >
               {item.label}
             </p>
-            {item.descriptionNode ? (
+            {item.status ? (
+              <>
+                {trail && item.descriptionNode ? (
+                  <p className="text-muted-foreground overflow-hidden text-xs text-ellipsis whitespace-nowrap">
+                    {trail}
+                  </p>
+                ) : null}
+                <div
+                  data-slot="multi-select-meta"
+                  className="mt-0.5 flex min-w-0 items-center gap-1.5"
+                >
+                  {item.status}
+                  {item.descriptionNode ? (
+                    <div className="min-w-0 overflow-hidden">
+                      {item.descriptionNode}
+                    </div>
+                  ) : description ? (
+                    <p className="text-muted-foreground min-w-0 overflow-hidden text-xs text-ellipsis whitespace-nowrap">
+                      {description}
+                    </p>
+                  ) : null}
+                </div>
+              </>
+            ) : item.descriptionNode ? (
               <div className="overflow-hidden">
                 {trail ? (
                   <p className="text-muted-foreground overflow-hidden text-xs text-ellipsis whitespace-nowrap">

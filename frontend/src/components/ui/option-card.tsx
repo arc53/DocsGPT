@@ -12,6 +12,8 @@ type OptionCardProps = Omit<
   title: React.ReactNode;
   /** Optional second line. The tile stays the same height without it. */
   description?: React.ReactNode;
+  /** The option's state, typically one `StatusTag`: drawn under the title. */
+  status?: React.ReactNode;
   /**
    * Marks the current choice in a single-select picker. Pass it (true or
    * false) only in a picker: the tile then becomes a radio. Left out, the
@@ -29,6 +31,7 @@ function OptionCard({
   icon,
   title,
   description,
+  status,
   selected,
   className,
   type = 'button',
@@ -65,6 +68,7 @@ function OptionCard({
           </span>
           <span className="flex min-w-0 flex-col gap-1">
             <CardTitle className="text-base">{title}</CardTitle>
+            {status}
             {description ? (
               <CardDescription>{description}</CardDescription>
             ) : null}
