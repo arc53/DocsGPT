@@ -773,7 +773,21 @@ describe('SidePanel variant="docked"', () => {
       expect(width()).toBe(expected);
     });
 
+    it('keeps the current width if storage becomes unavailable on reopen', async () => {
+      await dock();
+      await press('ArrowLeft');
+      await dock({ open: false });
+      vi.stubGlobal('localStorage', undefined);
+      try {
+        await dock();
+        expect(width()).toBe('496px');
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
     it('still resizes when storage is blocked', async () => {
+      const surface = 'blocked-storage';
       vi.stubGlobal('localStorage', {
         getItem: () => {
           throw new Error('blocked');
@@ -783,9 +797,12 @@ describe('SidePanel variant="docked"', () => {
         },
       });
       try {
-        await dock();
+        await dock({ surface });
         expect(width()).toBe('480px');
         await press('ArrowLeft');
+        expect(width()).toBe('496px');
+        await dock({ surface, open: false });
+        await dock({ surface });
         expect(width()).toBe('496px');
       } finally {
         vi.unstubAllGlobals();

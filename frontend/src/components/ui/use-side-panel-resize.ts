@@ -11,10 +11,14 @@ type Preference = { w: number | 'half'; full: boolean };
 
 const storageKey = (surface: string) => `docsgpt-side-panel:${surface}`;
 const forcedFull = (host: number) => host < MIN + PAGE_MIN;
+// Keep failed writes available to other panels sharing the same surface.
+const unsavedWidths = new Map<string, Width>();
 
-function readWidth(surface?: string): Preference {
+function readWidth(surface?: string, previous?: Preference): Preference {
   const fallback = { w: DEFAULT, full: false };
   if (!surface) return fallback;
+  const unsaved = unsavedWidths.get(surface);
+  if (unsaved) return unsaved;
   try {
     const raw = localStorage.getItem(storageKey(surface));
     if (!raw || raw === 'compact') return fallback;
@@ -27,7 +31,8 @@ function readWidth(surface?: string): Preference {
       return { w, full };
     }
   } catch {
-    // Invalid JSON or storage blocked.
+    // Keep a mounted panel's preference if storage becomes inaccessible.
+    return previous ?? fallback;
   }
   return fallback;
 }
@@ -69,12 +74,17 @@ function useSidePanelResize({
   const [host, setHost] = React.useState(
     () => globalThis.innerWidth || DEFAULT + PAGE_MIN,
   );
+  // Graph stays mounted while Entities can resize the same surface. Read
+  // on each open, keeping the previous width during the closing animation.
   const [saved, setSaved] = React.useState(() => ({
     surface,
+    open,
     ...readWidth(surface),
   }));
-  if (saved.surface !== surface) {
-    setSaved({ surface, ...readWidth(surface) });
+  if (saved.surface !== surface || saved.open !== open) {
+    const previous = saved.surface === surface ? saved : undefined;
+    const next = !open && previous ? previous : readWidth(surface, previous);
+    setSaved({ ...next, surface, open });
   }
 
   const half = Math.round(host / 2);
@@ -119,11 +129,12 @@ function useSidePanelResize({
 
   function save(next: Width) {
     if (!surface) return;
-    setSaved({ surface, ...next });
+    setSaved({ surface, open, ...next });
     try {
       localStorage.setItem(storageKey(surface), JSON.stringify(next));
+      unsavedWidths.delete(surface);
     } catch {
-      // The panel remains resizable when storage is blocked.
+      unsavedWidths.set(surface, next);
     }
   }
 
