@@ -201,6 +201,17 @@ describe('bottom sheet stops', () => {
 });
 
 describe('bottom sheet gestures', () => {
+  it('keeps the handle tap eligible for a click on touch screens', async () => {
+    await render();
+    const down = new PointerEvent('pointerdown', {
+      bubbles: true,
+      cancelable: true,
+      pointerType: 'touch',
+    });
+    handle().dispatchEvent(down);
+    expect(down.defaultPrevented).toBe(false);
+  });
+
   it('tracks the pointer, settles at the nearest stop and ignores the click after a drag', async () => {
     await render();
     const move = drag(handle());

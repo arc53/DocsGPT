@@ -289,7 +289,9 @@ function attachDrag(
         'input,textarea,select,button,a,[role=button]',
       );
       if (!pointer || (control && control !== zone)) return;
-      pointer.preventDefault();
+      // WebKit skips the tap's click if touch pointerdown is cancelled.
+      // The header's touch-action already prevents native vertical panning.
+      if (pointer.pointerType === 'mouse') pointer.preventDefault();
     } else if (
       !body ||
       pointer?.pointerType === 'touch' ||
