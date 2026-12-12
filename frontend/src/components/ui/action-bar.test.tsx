@@ -823,7 +823,7 @@ describe('ActionBar', () => {
     available = row(1100);
     await render(busyBar());
     expect(live().getAttribute('data-step')).toBe('2');
-    expect(mainTrigger().hasAttribute('tabindex')).toBe(false);
+    expect(mainTrigger().getAttribute('tabindex')).toBe('-1');
     await act(async () => button('Publish')!.focus());
     expect(
       document.querySelector('[data-slot="tooltip-content"]')?.textContent,
@@ -853,7 +853,23 @@ describe('ActionBar', () => {
       await render(busyBar());
       // Enter and Space work at once.
       expect(document.activeElement).toBe(button('Publish'));
-      expect(mainTrigger().hasAttribute('tabindex')).toBe(false);
+      expect(mainTrigger().getAttribute('tabindex')).toBe('-1');
+    },
+  );
+
+  // Chromium blurs a focused element the moment it stops being focusable,
+  // before the handoff to the button can run: the wrapper keeps -1 instead.
+  it.each([
+    ['ready', {}, '-1'],
+    ['disabled', { disabled: true }, '0'],
+    ['loading', { loading: true }, '0'],
+  ] as const)(
+    'a %s dotted Main wrapper stays focusable, a tab stop only while busy',
+    async (_name, state, tabindex) => {
+      widths = builderWidths();
+      available = row(1100);
+      await render(busyBar(state));
+      expect(mainTrigger().getAttribute('tabindex')).toBe(tabindex);
     },
   );
 

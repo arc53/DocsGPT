@@ -846,7 +846,9 @@ function BarMain({
       <TooltipTrigger asChild>
         <span
           ref={wrapperRef}
-          tabIndex={stop ? 0 : undefined}
+          // -1, not none: Chromium blurs a focused element the moment it
+          // stops being focusable, before focus can go back to the button.
+          tabIndex={stop ? 0 : -1}
           onFocus={(event) => setHeld(event.target === event.currentTarget)}
           onBlur={() => setHeld(false)}
           className={cn('flex flex-col rounded-full outline-none', focusRing)}
