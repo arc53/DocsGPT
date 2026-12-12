@@ -1,9 +1,20 @@
 import codecs
 import json
+import re
 from typing import Any, Dict, List, Union
 from pathlib import Path
 
 from docsgpt.parser.file.base_parser import BaseParser, DocumentParseError
+
+# With ensure_ascii=False a lone surrogate (from a "\ud800" escape in the file)
+# comes out raw and the text can't be encoded as UTF-8, so it is written back
+# as its \uXXXX escape, the way ensure_ascii=True does.
+_LONE_SURROGATE = re.compile(r"[\ud800-\udfff]")
+
+
+def _escape_lone_surrogates(text: str) -> str:
+    return _LONE_SURROGATE.sub(lambda m: f"\\u{ord(m.group()):04x}", text)
+
 
 def _row_text(item: Any) -> str:
     """Return the text indexed for one JSON row.
@@ -18,9 +29,10 @@ def _row_text(item: Any) -> str:
     Returns:
         The row as text. Values ``json`` cannot encode, such as a ``Decimal``
         from a custom ``parse_float``, are written as JSON strings via ``str()``.
+        Lone surrogates stay escaped, so the text always encodes as UTF-8.
     """
     if isinstance(item, (dict, list)):
-        return json.dumps(item, ensure_ascii=False, default=str)
+        return _escape_lone_surrogates(json.dumps(item, ensure_ascii=False, default=str))
     return str(item)
 
 
@@ -102,6 +114,13 @@ class JSONParser(BaseParser):
             data = [data]
 
         if self._concat_rows:
-            return self._row_joiner.join([_row_text(item) for item in data])
+            try:
+                return self._row_joiner.join([_row_text(item) for item in data])
+            except (TypeError, ValueError, RecursionError) as exc:
+                # e.g. an object_hook/object_pairs_hook in json_config that returns
+                # tuple keys: skip this file instead of stopping the whole ingest.
+                raise DocumentParseError(
+                    f"Failed to parse {Path(file).name}: rows can't be written as JSON ({exc})."
+                ) from exc
         else:
             return data

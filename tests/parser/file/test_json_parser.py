@@ -132,3 +132,22 @@ def test_json_parser_custom_decoder_inside_object(tmp_path):
     result = JSONParser(json_config={"parse_float": Decimal}).parse_file(path)
     assert result == '{"price": "1.25"}'
     assert "Decimal(" not in result
+
+
+def test_json_parser_lone_surrogate_stays_escaped(tmp_path):
+    path = tmp_path / "surrogate.json"
+    path.write_text('[{"name": "Café \\ud800"}]', encoding="utf-8")
+    result = JSONParser().parse_file(path)
+    assert result == '{"name": "Café \\ud800"}'
+    result.encode("utf-8")  # must not raise UnicodeEncodeError
+
+
+def test_json_parser_unserializable_rows_raise_document_parse_error(tmp_path):
+    """A json_config hook returning tuple keys fails as DocumentParseError, so only this file is skipped."""
+    from docsgpt.parser.file.base_parser import DocumentParseError
+
+    path = tmp_path / "tuple_keys.json"
+    path.write_text('{"a": 1}', encoding="utf-8")
+    parser = JSONParser(json_config={"object_pairs_hook": lambda pairs: {(k,): v for k, v in pairs}})
+    with pytest.raises(DocumentParseError, match="tuple_keys.json"):
+        parser.parse_file(path)
