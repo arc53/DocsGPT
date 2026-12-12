@@ -165,6 +165,9 @@ function StatusTag({
       variant={badge}
       data-status-level={level}
       tabIndex={tabStop ? 0 : undefined}
+      // A tab stop is a control of its own, like a focusable mark: its click
+      // stays on it, so it never opens the row it sits in.
+      onClick={tabStop ? (event) => event.stopPropagation() : undefined}
       className={cn(
         'max-w-full',
         // focusRing, spelled out: the lint checks a Badge's classes only
@@ -174,7 +177,14 @@ function StatusTag({
         className,
       )}
     >
-      {Icon ? <Icon aria-hidden="true" className="shrink-0" /> : null}
+      {/* Size and tone on the icon too, as in GlyphDrawing: a picker row
+          sizes and mutes any svg without a size-* and text-* class of its own. */}
+      {tone && Icon ? (
+        <Icon
+          aria-hidden="true"
+          className={cn('size-3 shrink-0', TONE_TEXT[tone])}
+        />
+      ) : null}
       {level === 'progress' ? (
         <span
           aria-hidden="true"

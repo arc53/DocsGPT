@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { Alert } from './alert';
+import { Command, CommandItem, CommandList } from './command';
 import { STATUS_LEVELS, worstStatus } from './status-level';
 import { StatusGlyph, StatusMark, StatusTag } from './status-mark';
 
@@ -330,6 +331,68 @@ describe('StatusTag', () => {
     expect(badge).toContain('max-w-56');
     expect(html).toMatch(
       /<span class="[^"]*\btruncate\b[^"]*">Waiting for an approval from the workspace owner<\/span>/,
+    );
+  });
+
+  // A picker row mutes and sizes any svg without its own text-* and size-*
+  // class; the tag's glyph keeps the 12px and the level's colour there.
+  it.each([
+    ['danger', 'text-destructive'],
+    ['warning', 'text-warning'],
+    ['info', 'text-info'],
+    ['success', 'text-success'],
+  ] as const)(
+    'a %s tag keeps a 12px glyph in its colour inside a picker row',
+    (level, text) => {
+      const html = renderToStaticMarkup(
+        <Command>
+          <CommandList>
+            <CommandItem value="row">
+              <StatusTag level={level} label="Word" />
+            </CommandItem>
+          </CommandList>
+        </Command>,
+      );
+      const svg = html.match(/<svg[^>]*class="([^"]*)"/)?.[1] ?? '';
+      expect(svg.split(' ')).toEqual(expect.arrayContaining(['size-3', text]));
+    },
+  );
+
+  describe('click', () => {
+    const ctx = useHost();
+
+    it('a tag with a tab stop keeps its click, so it never opens its row', async () => {
+      const onRow = vi.fn();
+      await act(async () =>
+        ctx.root.render(
+          <div onClick={onRow}>
+            <StatusTag level="warning" label="Overdue" hint="Due 3 hours ago" />
+          </div>,
+        ),
+      );
+      const tag = ctx.host.querySelector('[data-status-level="warning"]')!;
+      await act(async () => (tag as HTMLElement).click());
+      expect(onRow).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['without a hint', {}],
+      ['with focusable={false}', { hint: 'Due 3 hours ago', focusable: false }],
+    ] as const)(
+      'a tag %s lets its click through to the row',
+      async (_, props) => {
+        const onRow = vi.fn();
+        await act(async () =>
+          ctx.root.render(
+            <div onClick={onRow}>
+              <StatusTag level="warning" label="Overdue" {...props} />
+            </div>,
+          ),
+        );
+        const tag = ctx.host.querySelector('[data-status-level="warning"]')!;
+        await act(async () => (tag as HTMLElement).click());
+        expect(onRow).toHaveBeenCalledOnce();
+      },
     );
   });
 
