@@ -742,6 +742,28 @@ describe('Modal mobile sheet', () => {
     expect(document.querySelector('.bottom-sheet-overlay')).not.toBeNull();
   });
 
+  it('keeps form selections when a tablet rotates across the desktop breakpoint', async () => {
+    const show = (mobile: boolean) => {
+      media.isMobile = mobile;
+      return render(
+        <Modal open onOpenChange={() => undefined} title="Connect">
+          <input type="checkbox" />
+        </Modal>,
+      );
+    };
+    await show(true);
+    const file = content().querySelector('input')!;
+    file.click();
+    expect(file.checked).toBe(true);
+
+    await show(false);
+    expect(content().hasAttribute('data-mobile-sheet')).toBe(false);
+    expect(content().querySelector('input')!.checked).toBe(true);
+    await show(true);
+    expect(content().hasAttribute('data-mobile-sheet')).toBe(true);
+    expect(content().querySelector('input')).toBe(file);
+  });
+
   it('starts a long form at full, then scrolls its actions with the fields while typing', async () => {
     media.isMobile = true;
     const ref = createRef<HTMLDivElement>();
@@ -879,9 +901,7 @@ describe('Modal mobile sheet', () => {
       ]),
     );
     expect(classes).not.toContain('grid');
-    const body = [...content().children].find(
-      (el) => el.textContent === 'Body',
-    )!;
+    const body = content().querySelector('[data-slot="modal-body"]')!;
     expect(body.className).toContain('overflow-y-auto');
     expect(body.className).toContain('min-h-0');
     expect(body.className).toContain('grow');

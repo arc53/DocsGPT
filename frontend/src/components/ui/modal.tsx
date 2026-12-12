@@ -187,16 +187,25 @@ const Modal = React.forwardRef<HTMLDivElement, ModalProps>(function Modal(
     </>
   );
 
+  // Keep the same parent across tablet rotation and keyboard changes so
+  // stateful fields (including connector file picks) stay mounted.
+  const scrollWithFooter = isMobileSheet && sheet.keyboardOpen;
   const body = (
-    <>
+    <div
+      data-sheet-scroll={scrollWithFooter ? '' : undefined}
+      className={
+        scrollWithFooter
+          ? 'no-scrollbar flex min-h-0 grow flex-col gap-3 overflow-y-auto'
+          : 'contents'
+      }
+    >
       <div
-        data-sheet-scroll={
-          isMobileSheet && !sheet.keyboardOpen ? '' : undefined
-        }
+        data-slot="modal-body"
+        data-sheet-scroll={isMobileSheet && !scrollWithFooter ? '' : undefined}
         className={cn(
           // Reserve room above a floating label in the first field.
           'text-foreground px-1 pt-3 pb-0.5',
-          sheet.keyboardOpen
+          scrollWithFooter
             ? 'shrink-0'
             : 'no-scrollbar min-h-0 grow overflow-y-auto',
           contentClassName,
@@ -221,7 +230,7 @@ const Modal = React.forwardRef<HTMLDivElement, ModalProps>(function Modal(
           {footer}
         </div>
       ) : null}
-    </>
+    </div>
   );
 
   return (
@@ -261,22 +270,7 @@ const Modal = React.forwardRef<HTMLDivElement, ModalProps>(function Modal(
           {isMobileSheet && <BottomTintReset />}
           {isMobileSheet && <SheetHandle sheet={sheet} />}
           {headerNode}
-          {isMobileSheet ? (
-            // Keep fields and buttons mounted while switching the scroll
-            // boundary from the form alone to the form plus its actions.
-            <div
-              data-sheet-scroll={sheet.keyboardOpen ? '' : undefined}
-              className={
-                sheet.keyboardOpen
-                  ? 'no-scrollbar flex min-h-0 grow flex-col gap-3 overflow-y-auto'
-                  : 'contents'
-              }
-            >
-              {body}
-            </div>
-          ) : (
-            body
-          )}
+          {body}
           {shouldShowCloseButton && !isMobileSheet && (
             <DialogClose asChild>
               <IconButton
