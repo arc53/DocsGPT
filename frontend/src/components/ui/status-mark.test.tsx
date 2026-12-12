@@ -1,16 +1,112 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { Alert } from './alert';
 import { STATUS_LEVELS, worstStatus } from './status-level';
-import { StatusMark, StatusTag } from './status-mark';
+import { StatusGlyph, StatusMark, StatusTag } from './status-mark';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 /** The lucide class an icon renders with (TriangleAlert: `lucide-triangle-exclamation-point`). */
 const glyph = (html: string) => html.match(/lucide-([a-z-]+)/)?.[1];
+
+/** A mounted tree, unmounted after each test of the block that calls it. */
+function useHost() {
+  const ctx = {} as { host: HTMLDivElement; root: Root };
+  beforeEach(() => {
+    ctx.host = document.createElement('div');
+    document.body.appendChild(ctx.host);
+    ctx.root = createRoot(ctx.host);
+  });
+  afterEach(async () => {
+    await act(async () => ctx.root.unmount());
+    ctx.host.remove();
+  });
+  return ctx;
+}
+
+/** Pretend focus came from the keyboard (happy-dom has no :focus-visible). */
+function asKeyboardFocus(el: Element) {
+  const matches = el.matches.bind(el);
+  Object.defineProperty(el, 'matches', {
+    value: (selector: string) =>
+      selector === ':focus-visible' ? true : matches(selector),
+  });
+}
+
+const tooltipText = () =>
+  document.querySelector('[data-slot="tooltip-content"]')?.textContent ?? null;
+
+describe('StatusGlyph', () => {
+  it.each([
+    ['danger', 'text-destructive', 'circle-exclamation-point'],
+    ['warning', 'text-warning', 'triangle-exclamation-point'],
+    ['info', 'text-info', 'info'],
+    ['success', 'text-success', 'circle-check'],
+  ] as const)('%s draws a %s %s icon', (level, tone, icon) => {
+    const html = renderToStaticMarkup(
+      <StatusGlyph level={level} label="Word" />,
+    );
+    expect(glyph(html)).toBe(icon);
+    const svgClass = html.match(/<svg[^>]*class="([^"]*)"/)?.[1] ?? '';
+    expect(svgClass.split(' ')).toContain(tone);
+  });
+
+  it('in progress is the muted xs spinner', () => {
+    const html = renderToStaticMarkup(
+      <StatusGlyph level="progress" label="Running" />,
+    );
+    expect(html).toContain('data-slot="spinner"');
+    expect(html).toContain('data-size="xs"');
+    expect(html).toContain('text-muted-foreground');
+    expect(glyph(html)).toBeUndefined();
+  });
+
+  // A timeline column can't have a hole: neutral is a ring, not nothing.
+  it('neutral draws a muted ring', () => {
+    const html = renderToStaticMarkup(
+      <StatusGlyph level="neutral" label="Skipped" />,
+    );
+    expect(glyph(html)).toBe('circle');
+    const svgClass = html.match(/<svg[^>]*class="([^"]*)"/)?.[1] ?? '';
+    expect(svgClass.split(' ')).toContain('text-muted-foreground');
+  });
+
+  it('is a named 16px box, and no tab stop', () => {
+    const html = renderToStaticMarkup(
+      <StatusGlyph level="danger" label="Failed" className="mt-0.5" />,
+    );
+    const box = html.match(/^<span[^>]*>/)?.[0] ?? '';
+    expect(box).toContain('role="img"');
+    expect(box).toContain('aria-label="Failed"');
+    expect(box).toContain('data-slot="status-glyph"');
+    expect(box).toContain('data-level="danger"');
+    expect(box).toContain('size-4');
+    expect(box).toContain('mt-0.5');
+    expect(box).not.toContain('tabindex');
+    expect(html).not.toContain('tooltip-trigger');
+  });
+
+  it('draws the same thing as the row mark', () => {
+    for (const level of [
+      'danger',
+      'warning',
+      'progress',
+      'info',
+      'success',
+    ] as const) {
+      const inner = (html: string) =>
+        html.replace(/^<span[^>]*>/, '').replace(/<\/span>$/, '');
+      expect(
+        inner(renderToStaticMarkup(<StatusGlyph level={level} label="x" />)),
+      ).toBe(
+        inner(renderToStaticMarkup(<StatusMark level={level} label="x" />)),
+      );
+    }
+  });
+});
 
 describe('StatusMark', () => {
   it.each([
@@ -73,6 +169,38 @@ describe('StatusMark', () => {
     expect(
       renderToStaticMarkup(<StatusMark level="neutral" label="Paused" />),
     ).toBe('');
+  });
+
+  describe('click', () => {
+    const ctx = useHost();
+
+    it('a focusable mark keeps its click, so it never opens its row', async () => {
+      const onRow = vi.fn();
+      await act(async () =>
+        ctx.root.render(
+          <div onClick={onRow}>
+            <StatusMark level="warning" label="Couldn't fetch" />
+          </div>,
+        ),
+      );
+      const mark = ctx.host.querySelector('[data-slot="status-mark"]')!;
+      await act(async () => (mark as HTMLElement).click());
+      expect(onRow).not.toHaveBeenCalled();
+    });
+
+    it('a mark that is no tab stop lets its click select the item', async () => {
+      const onRow = vi.fn();
+      await act(async () =>
+        ctx.root.render(
+          <div onClick={onRow}>
+            <StatusMark level="info" label="Retrying" focusable={false} />
+          </div>,
+        ),
+      );
+      const mark = ctx.host.querySelector('[data-slot="status-mark"]')!;
+      await act(async () => (mark as HTMLElement).click());
+      expect(onRow).toHaveBeenCalledOnce();
+    });
   });
 
   describe('tooltip', () => {
@@ -146,6 +274,89 @@ describe('StatusTag', () => {
     );
     expect(html).toContain('data-variant="neutral"');
     expect(glyph(html)).toBeUndefined();
+  });
+
+  it('without a hint is a plain tag: no tooltip, no tab stop', () => {
+    const html = renderToStaticMarkup(
+      <StatusTag level="warning" label="Needs reconnecting" />,
+    );
+    expect(html).not.toContain('tabindex');
+    expect(html).not.toContain('tooltip-trigger');
+    expect(html).toContain('data-status-level="warning"');
+  });
+
+  // A long word cuts off instead of pushing the row; the site sets the cap.
+  it('truncates a long word inside the max width the site passes', () => {
+    const html = renderToStaticMarkup(
+      <StatusTag
+        level="warning"
+        label="Waiting for an approval from the workspace owner"
+        className="max-w-56"
+      />,
+    );
+    const badge = html.match(/^<span[^>]*>/)?.[0] ?? '';
+    expect(badge).toContain('max-w-56');
+    expect(html).toMatch(
+      /<span class="[^"]*\btruncate\b[^"]*">Waiting for an approval from the workspace owner<\/span>/,
+    );
+  });
+
+  describe('hint', () => {
+    const ctx = useHost();
+
+    it('makes the tag a tab stop with a focus ring that shows the hint', async () => {
+      await act(async () =>
+        ctx.root.render(
+          <StatusTag
+            level="danger"
+            label="Paused"
+            hint="Paused after 3 failed runs"
+          />,
+        ),
+      );
+      const tag = ctx.host.querySelector<HTMLElement>(
+        '[data-status-level="danger"]',
+      )!;
+      expect(tag.getAttribute('tabindex')).toBe('0');
+      expect(tag.className).toContain('focus-visible:ring-3');
+      expect(tag.getAttribute('data-slot')).toBe('tooltip-trigger');
+      asKeyboardFocus(tag);
+      await act(async () => tag.focus());
+      expect(tooltipText()).toContain('Paused after 3 failed runs');
+    });
+
+    it('focusable={false} drops the tab stop but still opens on hover', async () => {
+      vi.useFakeTimers();
+      try {
+        await act(async () =>
+          ctx.root.render(
+            <StatusTag
+              level="neutral"
+              label="Paused"
+              hint="Paused by you"
+              focusable={false}
+            />,
+          ),
+        );
+        const tag = ctx.host.querySelector<HTMLElement>(
+          '[data-status-level="neutral"]',
+        )!;
+        expect(tag.hasAttribute('tabindex')).toBe(false);
+        expect(tag.className).not.toContain('focus-visible:ring-3');
+        await act(async () => {
+          tag.dispatchEvent(
+            new PointerEvent('pointermove', {
+              bubbles: true,
+              pointerType: 'mouse',
+            }),
+          );
+          vi.advanceTimersByTime(500);
+        });
+        expect(tooltipText()).toContain('Paused by you');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 });
 
