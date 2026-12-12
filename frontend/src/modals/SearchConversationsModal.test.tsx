@@ -176,6 +176,40 @@ describe('SearchConversationsModal', () => {
     expect(empty?.getAttribute('data-size')).toBe('xs');
   });
 
+  it('only lets a downward swipe drag the sheet at the top of the results', async () => {
+    media.isMobile = true;
+    media.isDesktop = false;
+    await render();
+    const row = items()[0];
+    const list = row.closest<HTMLElement>('[data-slot="command-list"]')!;
+    Object.defineProperties(list, {
+      scrollHeight: { value: 1200 },
+      clientHeight: { value: 400 },
+    });
+    const touch = (type: string, y: number) => {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      Object.assign(event, {
+        touches: type === 'touchend' ? [] : [{ clientX: 0, clientY: y }],
+      });
+      act(() => {
+        row.dispatchEvent(event);
+      });
+      return event;
+    };
+
+    list.scrollTop = 300;
+    touch('touchstart', 100);
+    expect(touch('touchmove', 380).defaultPrevented).toBe(false);
+    touch('touchend', 380);
+    expect(close).not.toHaveBeenCalled();
+
+    list.scrollTop = 0;
+    touch('touchstart', 100);
+    expect(touch('touchmove', 380).defaultPrevented).toBe(true);
+    touch('touchend', 380);
+    expect(close).toHaveBeenCalledOnce();
+  });
+
   it('renders a bottom sheet with title-only rows on phones', async () => {
     media.isMobile = true;
     media.isDesktop = false;

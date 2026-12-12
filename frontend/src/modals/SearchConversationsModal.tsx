@@ -215,7 +215,7 @@ export default function SearchConversationsModal({
       >
         <Command variant="palette" {...commandProps} className="min-h-0">
           {input}
-          <CommandList className="max-h-none">
+          <CommandList data-sheet-scroll="" className="max-h-none">
             <div className="py-1">
               {status}
               {renderItems(false)}
