@@ -342,6 +342,30 @@ class TestUpdateCancelFailureCounters:
         repo.reset_failure_count(str(created["id"]))
         assert repo.get(str(created["id"]), "u1")["consecutive_failure_count"] == 0
 
+    def test_failure_counter_counts_only_an_active_schedule(self, pg_conn):
+        repo = SchedulesRepository(pg_conn)
+        agent_id = _insert_agent(pg_conn)
+        created = repo.create(
+            user_id="u1", agent_id=agent_id, trigger_type="recurring",
+            instruction="i", cron="* * * * *",
+            next_run_at=_now() + timedelta(minutes=1),
+        )
+        schedule_id = str(created["id"])
+        assert repo.bump_failure_count(schedule_id) == 1
+        assert repo.bump_failure_count(schedule_id) == 2
+        repo.update(schedule_id, "u1", {"status": "paused"})
+
+        # A run that was in flight when the user paused it fails: the count must not reach the autopause mark.
+        assert repo.bump_failure_count(schedule_id) == 0
+        assert repo.get(schedule_id, "u1")["consecutive_failure_count"] == 2
+
+        repo.update(schedule_id, "u1", {"status": "active"})
+        assert repo.bump_failure_count(schedule_id) == 3
+
+    def test_failure_counter_of_a_missing_schedule_is_zero(self, pg_conn):
+        repo = SchedulesRepository(pg_conn)
+        assert repo.bump_failure_count("00000000-0000-0000-0000-000000000000") == 0
+
     def test_autopause(self, pg_conn):
         repo = SchedulesRepository(pg_conn)
         agent_id = _insert_agent(pg_conn)

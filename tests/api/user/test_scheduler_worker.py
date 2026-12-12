@@ -235,6 +235,33 @@ class TestExecuteScheduledRunBody:
         assert sched["status"] == "paused"
         assert "schedule.autopaused" in {e[0] for e in stub_events}
 
+    def test_a_run_failing_after_the_user_paused_it_does_not_count(
+        self, pg_engine, patched_engine, stub_events, monkeypatch,
+    ):
+        from docsgpt.agents.scheduler_utils import is_autopaused
+
+        # The API reads the same threshold the worker pauses at (two here).
+        monkeypatch.setattr("docsgpt.agents.scheduler_utils.settings.SCHEDULE_AUTOPAUSE_FAILURES", 2)
+        with pg_engine.begin() as conn:
+            schedule, run, _ = _make_pending_run(conn)
+            SchedulesRepository(conn).bump_failure_count(str(schedule["id"]))
+
+        def _paused_mid_run(*args, **kwargs):
+            with pg_engine.begin() as conn:
+                SchedulesRepository(conn).update(str(schedule["id"]), "u1", {"status": "paused"})
+            raise RuntimeError("boom")
+
+        with patch("docsgpt.api.user.scheduler_worker.run_agent_headless", side_effect=_paused_mid_run):
+            result = execute_scheduled_run_body(str(run["id"]), "celery-pause")
+        assert result["status"] == "failed"
+        with pg_engine.connect() as conn:
+            sched = SchedulesRepository(conn).get_internal(str(schedule["id"]))
+        assert sched["status"] == "paused"
+        assert sched["consecutive_failure_count"] == 1
+        # The user paused it, so it must not read as the scheduler's pause.
+        assert is_autopaused(sched) is False
+        assert "schedule.autopaused" not in {e[0] for e in stub_events}
+
     def test_denied_with_empty_output_marks_tool_not_allowed(
         self, pg_engine, patched_engine, stub_events,
     ):
