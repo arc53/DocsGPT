@@ -882,7 +882,7 @@ class TestConnectorUnparsedFiles:
             result = _upload_ingest(task_self)
 
         assert result["status"] == "complete"
-        assert sorted(doc.page_content for doc in drive) == ["first file", "second file"]
+        assert sorted(doc.page_content.strip() for doc in drive) == ["first file", "second file"]
         assert (result["files_unparsed"], result["unparsed_files"]) == (1, ["Finance/budget.xls"])
         kind, payload = published[-1]
         assert kind == "source.ingest.completed"

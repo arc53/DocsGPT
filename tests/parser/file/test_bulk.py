@@ -985,7 +985,7 @@ def test_a_workbook_without_its_reader_is_skipped_by_name(tmp_path, monkeypatch,
     )
     docs = reader.load_data()
 
-    assert sorted(doc.text for doc in docs) == ["first file", "second file"]
+    assert sorted(doc.text.strip() for doc in docs) == ["first file", "second file"]
     assert [Path(p).name for p, _ in reader.failed_files] == ["budget.xlsx"]
     assert "python-calamine" in reader.failed_files[0][1]
 

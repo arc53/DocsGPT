@@ -179,10 +179,6 @@ class MarkdownParser(BaseParser):
                 (None if key is None else _header_text(key), _strip_html(value))
                 for key, value in markdown_tups
             ]
-        else:
-            markdown_tups = [
-                (key, re.sub("\n", "", value)) for key, value in markdown_tups
-            ]
 
         return markdown_tups, paths
 
