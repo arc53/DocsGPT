@@ -4,7 +4,7 @@ import logging
 import re
 import uuid
 from collections import Counter, OrderedDict
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from sqlalchemy.exc import IntegrityError
 
@@ -31,7 +31,12 @@ from docsgpt.agents.tools.report_cannot_complete import REPORT_CANNOT_COMPLETE
 from docsgpt.agents.tools.tool_action_parser import ToolActionParser
 from docsgpt.agents.tools.tool_manager import ToolManager
 from docsgpt.agents.unattended_approvals import TOO_MANY_WAITING
-from docsgpt.guardrails.types import Stage as GuardrailStage, resolve_tool_result
+from docsgpt.guardrails.types import (
+    TOOL_RESULT_BLOCKED_NOTE,
+    Action as GuardrailAction,
+    Stage as GuardrailStage,
+    resolve_tool_result,
+)
 from docsgpt.monitors import secret_refs
 from docsgpt.security.encryption import decrypt_tool_credentials
 from docsgpt.storage.db.base_repository import looks_like_uuid
@@ -80,6 +85,9 @@ CITING_TOOLS = frozenset({"internal_search", "graph_search"})
 # already scored one by one; any other action of those tools (file listings,
 # graph entities) never passed it.
 SCREENED_SEARCH_ACTIONS = frozenset({("internal_search", "search"), ("graph_search", "read_entity_pages")})
+# The search tools' actions whose result is not read out of retrieved documents,
+# so the retrieval stage's redact controls leave it alone: a file listing.
+UNRETRIEVED_SEARCH_ACTIONS = frozenset({("internal_search", "list_files")})
 
 
 def api_tool_action_with_secrets(tool_data: Dict, action_name: str, fallback_owner: Optional[str] = None) -> Dict:
@@ -141,6 +149,40 @@ _TOOL_SPAN_STATUS = {
     "requires_client_execution": tracing.STATUS_PENDING,
     "awaiting_answer": tracing.STATUS_PENDING,
 }
+
+
+#: Tools whose calls count against the turn's search limit (``INTERNAL_SEARCH_MAX_CALLS``).
+SEARCH_TOOLS = frozenset({"internal_search"})
+#: The result of a search call made past the turn's search limit (not run).
+SEARCH_LIMIT_RESULT = "This search was not run: the search limit for this turn was reached."
+
+
+def take_search_call(executor: Any) -> bool:
+    """Count one search call against the turn's search limit, or refuse it.
+
+    The model's own calls and the calls of its tool scripts share the one
+    count on the executor (``search_calls``); ``search_call_limit`` is the
+    limit in force (0 or unset for none), set when the turn's tool loop starts.
+
+    Args:
+        executor: The turn's tool executor.
+
+    Returns:
+        True when the call may run (and was counted), False when the limit was
+        already reached; ``search_limit_hit`` is then set, and the turn's next
+        model call has no tools.
+    """
+    if executor is None:
+        return True
+    limit = getattr(executor, "search_call_limit", 0)
+    used = getattr(executor, "search_calls", 0)
+    limit = limit if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0 else 0
+    used = used if isinstance(used, int) and not isinstance(used, bool) and used > 0 else 0
+    if limit and used >= limit:
+        executor.search_limit_hit = True
+        return False
+    executor.search_calls = used + 1
+    return True
 
 
 def trace_unexecuted_tool_call(call: Any, data: Dict[str, Any], **attributes: Any) -> None:
@@ -342,6 +384,149 @@ def _scan_text(result: Any) -> str:
     lines: List[str] = []
     _scan_lines(result, "", lines)
     return "\n".join(lines)
+
+
+def _reads_retrieved_text(tool_name: str, action_name: str) -> bool:
+    """Whether the action's result is read out of retrieved documents: a search tool's, not a file listing."""
+    return tool_name in CITING_TOOLS and (tool_name, action_name) not in UNRETRIEVED_SEARCH_ACTIONS
+
+
+def search_result_controls(config: Any, tool_name: str, action_name: str) -> List[Any]:
+    """The retrieval stage's controls that read this action's result: the local ones, whatever their action.
+
+    Args:
+        config: The run's ``GuardrailsConfig``.
+        tool_name: The tool.
+        action_name: Its action.
+
+    Returns:
+        The controls; none for a tool other than the two search tools, for a
+        file listing, or when no local retrieval control applies.
+    """
+    if not _reads_retrieved_text(tool_name, action_name):
+        return []
+    from docsgpt.guardrails.hits import local_controls
+
+    return local_controls(config)
+
+
+def _without(text: str, parts: Iterable[str], *, whole_lines: bool = False) -> str:
+    """``text`` with each occurrence of each of ``parts`` cut out, the longest first.
+
+    Args:
+        text: The text.
+        parts: What to cut.
+        whole_lines: Cut a part only where it fills whole lines (a hit's text
+            under its header), never inside other text.
+    """
+    for part in sorted({p for p in parts if isinstance(p, str) and p}, key=len, reverse=True):
+        if whole_lines:
+            text = re.sub(rf"(?:(?<=\n)|^){re.escape(part)}(?=\n|$)", "", text)
+        else:
+            text = text.replace(part, "")
+    return text
+
+
+def screen_search_result(
+    engine: Any, result: Any, tool_name: str, action_name: str, screened_texts: Iterable[str] = ()
+) -> Any:
+    """Screen a search tool's result with the retrieval stage's local controls.
+
+    The hits in it were screened one by one already (the agent's
+    ``retrieval_screen``), but the result also carries text that is no hit:
+    the graph's entity names, descriptions, aliases and relationships, read
+    out of the same documents, a hit's header, and the notes (a source's name,
+    the query). A redaction masks it. A block replaces the whole result with
+    the withheld note; it does not read the withheld hits' placeholder
+    (``RETRIEVAL_WITHHELD_TEXT``), so a banned word in it does not withhold
+    the rest. A flag (and every control in ``monitor_only`` mode) is recorded
+    and changes nothing; it reads neither the placeholder nor this call's hits'
+    texts where they stand whole (``screened_texts``), which the hits' screen
+    recorded per hit. A hit's labels in its header are read again, so a label
+    a control matched is recorded once more, without a hit's ref. The
+    policy judge is left to its one read of the call's hits. A file listing
+    (``UNRETRIEVED_SEARCH_ACTIONS``) and every other tool are left to the
+    ``tool_result`` stage. Used for a foreground call
+    (``ToolExecutor._guardrail_tool_result``) and for a call that finished as
+    a background job (``docsgpt.background.guard.scan``).
+
+    Args:
+        engine: The run's guardrail engine.
+        result: The tool's result, already sanitized.
+        tool_name: The tool.
+        action_name: Its action.
+        screened_texts: This call's hits' texts as the hits' screen returned
+            them; a background job, which has none, records a flag on a hit's
+            text again.
+
+    Returns:
+        The result, the masked text when a control redacted it, or the
+        withheld note when a control blocked it or a fail-closed one could
+        not run.
+
+    Raises:
+        Whatever the engine raises.
+    """
+    from docsgpt.guardrails.hits import RETRIEVAL_WITHHELD_TEXT
+
+    if not _reads_retrieved_text(tool_name, action_name):
+        return result
+    controls = search_result_controls(engine.config, tool_name, action_name)
+    text = _scan_text(result)
+    if not controls or not text:
+        return result
+    engine.context.tool_name = tool_name
+    engine.context.action_name = action_name
+    by_action = {
+        action: [c for c in controls if c.action is action]
+        for action in (GuardrailAction.FLAG, GuardrailAction.BLOCK, GuardrailAction.REDACT)
+    }
+    scaffolding = (RETRIEVAL_WITHHELD_TEXT, TOOL_RESULT_BLOCKED_NOTE)
+    if by_action[GuardrailAction.FLAG]:
+        engine.evaluate(
+            _without(_without(text, screened_texts, whole_lines=True), scaffolding), GuardrailStage.RETRIEVAL,
+            controls=by_action[GuardrailAction.FLAG],
+        )
+    if by_action[GuardrailAction.BLOCK]:
+        decision = engine.evaluate(
+            _without(text, scaffolding), GuardrailStage.RETRIEVAL, controls=by_action[GuardrailAction.BLOCK]
+        )
+        if decision.blocked:
+            return TOOL_RESULT_BLOCKED_NOTE
+    if not by_action[GuardrailAction.REDACT]:
+        return result
+    return resolve_tool_result(
+        result, engine.evaluate(text, GuardrailStage.RETRIEVAL, controls=by_action[GuardrailAction.REDACT])
+    )
+
+
+_JSON_HEX = re.compile(r"\\u([0-9a-f]{4})")
+
+
+def _json_escaped_forms(value: str) -> List[str]:
+    """``value`` as common JSON encoders write it inside a string: Python's, Go's (``\\u0026``), ``\\/``, upper hex."""
+    forms = set()
+    for ascii_only in (True, False):
+        base = json.dumps(value, ensure_ascii=ascii_only)[1:-1]
+        for html in (False, True):
+            text = base.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e") if html else base
+            for slash in (False, True):
+                escaped = text.replace("/", "\\/") if slash else text
+                forms.add(escaped)
+                forms.add(_JSON_HEX.sub(lambda match: "\\u" + match.group(1).upper(), escaped))
+    forms.discard(value)
+    return sorted(forms)
+
+
+def with_json_escapes(secrets: Mapping[str, str]) -> Dict[str, str]:
+    """``secrets`` plus each value as JSON text escapes it, so an echo inside a JSON string is put back too."""
+    out = dict(secrets)
+    for value, ref in secrets.items():
+        if not isinstance(value, str) or not value:
+            continue
+        for escaped in _json_escaped_forms(value):
+            out.setdefault(escaped, ref)
+    return out
 
 
 def bound_result_full(text: str) -> str:
@@ -810,6 +995,11 @@ class ToolExecutor:
         # handed to the search tools so each hit is screened as a retrieved
         # document before it is formatted into their result.
         self.retrieval_screen: Optional[Callable[[List[Dict]], List[Dict]]] = None
+        # The hits' texts ``retrieval_screen`` returned for the call in
+        # progress: its result's flag pass leaves them out, since the hits'
+        # screen recorded them per hit (``screen_search_result``); emptied
+        # once the call's result is screened.
+        self.screened_hit_texts: set = set()
         # The agent's per-name screen (``BaseAgent._screen_names_one_by_one``)
         # for the source names a search tool's result lists that are not hits
         # ("Could not be searched"); the tool-result stage skips its item-level
@@ -825,6 +1015,24 @@ class ToolExecutor:
         # see ``docsgpt.llm.tool_images``). The LLM handler moves them onto
         # that call's tool message; ``images_shown`` counts them per turn.
         self.pending_native_parts: List[Dict] = []
+        # Code that calls tools (not the model) sets this to get each MCP call's
+        # structured content, screened like the result, in ``structured_result``.
+        self.keep_structured_results = False
+        self.structured_result: Optional[Dict[str, Any]] = None
+        # The last call's structured content, unscreened, for a result stored whole (``screened_structured``).
+        self._held_structured: Optional[Dict[str, Any]] = None
+        # Tool calls this turn's scripts (``run_tool_script``) made, against TOOL_SCRIPT_MAX_CALLS_PER_TURN.
+        self.script_calls = 0
+        # Search calls this turn ran, the model's and its scripts' (``take_search_call``),
+        # the limit the tool loop set, and whether a call was refused past it.
+        self.search_calls = 0
+        self.search_call_limit = 0
+        self.search_limit_hit = False
+        # The actions the last script called, kept on its call's entry so the next turn still lists them.
+        self.last_script_actions: Optional[List[str]] = None
+        # The turn's LLM-visible actions, sent and held back for ``search_tools``
+        # (``docsgpt.agents.tool_search``), set when an agent prepares its tools.
+        self.tool_catalog = None
         self.images_shown = 0
         # Context a tool result may still take (tokens below the compression
         # threshold), set by the LLM handler before each call, and the
@@ -1374,6 +1582,42 @@ class ToolExecutor:
             )
         return result
 
+    def append_tools_for_llm(self, tools_dict: Dict, tool_ids: List[str]) -> List[Dict]:
+        """Schemas for tools added mid-turn, mapped without renaming or reordering the turn's existing names."""
+        if not isinstance(getattr(self, "_name_to_tool", None), dict):
+            self._name_to_tool = {}
+        if not isinstance(getattr(self, "_tool_to_name", None), dict):
+            self._tool_to_name = {}
+        schemas: List[Dict] = []
+        for tool_id in tool_ids:
+            tool = tools_dict.get(tool_id)
+            if not isinstance(tool, dict) or tool.get("client_side") or tool.get("name") == "api_tool":
+                continue
+            for action in tool.get("actions") or []:
+                if not isinstance(action, dict) or not action.get("active", True):
+                    continue
+                name = action.get("name")
+                if not name or name in self._name_to_tool or len(name) > _MAX_LLM_NAME_LEN:
+                    continue
+                self._name_to_tool[name] = (tool_id, name)
+                self._tool_to_name[(tool_id, name)] = name
+                params = self._build_tool_parameters(action, hidden=set(self._connection_parameters(tool)))
+                if getattr(self, "background", None) is not None:
+                    from docsgpt.background.schema import add_background_params
+
+                    add_background_params(tool.get("name", ""), params)
+                schemas.append(
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": name,
+                            "description": action.get("description", ""),
+                            "parameters": params,
+                        },
+                    }
+                )
+        return schemas
+
     def _connection_names(self, tool_data: Dict) -> Optional[Tuple[str, str]]:
         """``(service, account)`` a connection tool runs with, e.g. ``("Telegram", "Alerts bot")``."""
         if not _connection_backed(tool_data):
@@ -1427,9 +1671,16 @@ class ToolExecutor:
         one ``path = value`` line per leaf (``_scan_text``). A clean one keeps
         its shape; a redacted one becomes the masked text, so no half-masked
         value survives inside it.
+
+        A search tool's result is read out of retrieved documents, so the
+        retrieval stage's local block and redact controls screen it first
+        (``_screen_search_result``).
         """
         engine = getattr(self, "guardrail_engine", None)
-        if engine is None or not engine.has_stage(GuardrailStage.TOOL_RESULT):
+        if engine is None:
+            return result
+        result = self._screen_search_result(engine, result, tool_name, action_name)
+        if not engine.has_stage(GuardrailStage.TOOL_RESULT):
             return result
         text = _scan_text(result)
         if not text:
@@ -1454,6 +1705,18 @@ class ToolExecutor:
             logger.exception("Tool-result guardrail failed for %s.%s", tool_name, action_name)
             return result
         return resolve_tool_result(result, decision)
+
+    def _screen_search_result(self, engine: Any, result: Any, tool_name: str, action_name: str) -> Any:
+        """``screen_search_result``; a scan that fails lets the result through and logs, as the stage does."""
+        try:
+            return screen_search_result(engine, result, tool_name, action_name, self.screened_hit_texts)
+        except Exception as exc:
+            if is_budget_exhausted(exc):
+                raise
+            logger.exception("Retrieval screen of a tool result failed for %s.%s", tool_name, action_name)
+            return result
+        finally:
+            self.screened_hit_texts.clear()
 
     def _resolve_connection(self, tool_data: Dict):
         """The connection a connection-backed tool runs with this turn, or None."""
@@ -2218,17 +2481,28 @@ class ToolExecutor:
         provider already received.
         """
         scope = set(tools_dict or {})
-        names = sorted(
-            name
-            for (tool_id, _action), name in self._tool_to_name.items()
-            if not scope or tool_id in scope
-        )
+        # With actions held back for search, only the listed ones are named.
+        catalog = getattr(self, "tool_catalog", None)
+        searching = catalog is not None and getattr(catalog, "searching", False) is True
+        if searching:
+            names = sorted(e.name for e in catalog.active_entries() if not scope or e.tool_id in scope)
+        else:
+            names = sorted(
+                name
+                for (tool_id, _action), name in self._tool_to_name.items()
+                if not scope or tool_id in scope
+            )
         if not names:
             names = sorted(self._advertisable_action_names(tools_dict or {}))
         names = [str(name) for name in names if name != exclude]
         if len(names) > self.MAX_ADVERTISED_TOOL_NAMES:
             hidden = len(names) - self.MAX_ADVERTISED_TOOL_NAMES
             names = names[: self.MAX_ADVERTISED_TOOL_NAMES] + [f"and {hidden} more"]
+        if searching:
+            others = [name for name in names if name != "search_tools"]
+            if not others:
+                return "search_tools, which finds the rest"
+            return f"{', '.join(others)}; search_tools finds more"
         return ", ".join(names) if names else "(none available)"
 
     # After this many unresolvable calls to the same name, refuse rather than
@@ -2239,8 +2513,11 @@ class ToolExecutor:
     # :meth:`_available_tool_names`.
     MAX_ADVERTISED_TOOL_NAMES = 30
 
-    def execute(self, tools_dict: Dict, call, llm_class_name: str):
+    def execute(self, tools_dict: Dict, call, llm_class_name: str, *, activate_deferred: bool = True):
         """Execute a tool call. Yields status events, returns (result, call_id).
+
+        ``activate_deferred`` off (code calling tools, not the model) runs an
+        action held back for ``search_tools`` without adding it to the model's tools.
 
         Every call is recorded as an ``execute_tool`` trace span; its outcome
         is read from the ``tool_calls`` entry each branch of :meth:`_execute`
@@ -2249,6 +2526,13 @@ class ToolExecutor:
         from docsgpt.activity.flags import check_stream
 
         check_stream(getattr(self, "message_id", None))
+        self.structured_result = None
+        self._held_structured = None
+        # An action held back for search runs when called by its exact name,
+        # and the model gets its schema for the rest of the turn.
+        catalog = getattr(self, "tool_catalog", None)
+        if activate_deferred and catalog is not None and callable(getattr(catalog, "activate", None)):
+            catalog.activate([getattr(call, "name", None)])
         span = record_tool_span_start(call)
         recorded = len(self.tool_calls)
         try:
@@ -2673,7 +2957,8 @@ class ToolExecutor:
                         raise
                     message = secret_refs.redact(str(exc) or type(exc).__name__, known_secrets)
                     raise RuntimeError(message) from None
-            return secret_refs.redact(value, known_secrets) if known_secrets else value
+            # A JSON text block may carry a secret escaped; parsing it later (a stored result) would undo that.
+            return secret_refs.redact(value, with_json_escapes(known_secrets)) if known_secrets else value
 
         self.current_call_id = call_id
 
@@ -2701,6 +2986,7 @@ class ToolExecutor:
                     tool,
                     _invoke,
                     explicit=explicit,
+                    secrets=known_secrets,
                 )
                 result = None if outcome.handed_off else outcome.value
             else:
@@ -2861,6 +3147,9 @@ class ToolExecutor:
                 view = self._app_view(
                     tool, tool_data, action_data, known_secrets, withheld=result is not unscreened
                 )
+                self._keep_structured(
+                    tool, tool_data, action_name, known_secrets, withheld=result is not unscreened, call_id=call_id
+                )
             except Exception as exc:
                 if is_budget_exhausted(exc):
                     keep_interrupted(artifact_id or None)
@@ -2870,6 +3159,10 @@ class ToolExecutor:
                 # live event and the journal, which ``/api/mcp_apps/result`` reads.
                 app_result = view.pop("result", None)
                 tool_call_data["ui"] = view
+        if tool_data["name"] == "run_tool_script":
+            script_actions, self.last_script_actions = getattr(self, "last_script_actions", None), None
+            if script_actions:
+                tool_call_data["script_actions"] = list(script_actions)
         result_full = journal_executed(artifact_id or None, app_result=app_result)
         tool_call_data["resolved_arguments"] = resolved_arguments
         tool_call_data["result_full"] = result_full
@@ -2935,6 +3228,10 @@ class ToolExecutor:
                 # Refresh unconditionally so a turn with no attachments clears the
                 # prior turn's list (no stale carryover within the session).
                 cached_config["attachments"] = self.attachments or []
+            if isinstance(cached_config, dict) and tool_data["name"] == "wiki":
+                # A wiki write names the turn that made it (D30).
+                cached_config["conversation_id"] = self.conversation_id
+                cached_config["message_id"] = self.message_id
             if isinstance(cached_config, dict) and tool_data["name"] in CITING_TOOLS:
                 cached_config["citation_registry"] = self.citation_registry
                 cached_config["retrieval_screen"] = self.retrieval_screen
@@ -3040,6 +3337,9 @@ class ToolExecutor:
                 tool_config["citation_registry"] = self.citation_registry
                 tool_config["retrieval_screen"] = self.retrieval_screen
                 tool_config["source_name_screen"] = self.source_name_screen
+            if tool_data["name"] == "wiki":
+                # Each wiki write names the agent whose run made it (D30).
+                tool_config["agent_id"] = str(self.agent_id) if self.agent_id else None
             if tool_data["name"] == "scheduler":
                 # Agent-bound: stamp schedules.agent_id. Agentless: the tool
                 # falls back to ``origin_conversation_id`` as the schedule's
@@ -3050,9 +3350,13 @@ class ToolExecutor:
                 if self.external_caller:
                     # Its runs act as the owner for an API-key caller.
                     tool_config["created_via"] = "api"
-            if tool_data["name"] == "monitor":
+            if tool_data["name"] in ("monitor", "query_tool_result", "search_tools", "run_tool_script", "check_job"):
                 # The monitor tool resolves its source among this caller's
-                # tools and checks the approval of the call creating it.
+                # tools and checks the approval of the call creating it; the
+                # query tool reads results stored for this caller's scope;
+                # the search tool ranks and adds this turn's actions; a
+                # script calls this turn's actions through this executor;
+                # check_job shows a stored result by ref only if it can be queried.
                 tool_config["executor"] = self
             if tool_data["name"] == "mcp_tool":
                 tool_config["query_mode"] = True
@@ -3165,7 +3469,7 @@ class ToolExecutor:
     # after a reload as it did live.
     _PRESERVED_TOOL_CALL_KEYS = (
         "artifacts", "device_id", "connector_key", "connector_name", "access", "sent_arguments", "images",
-        "job_id", "error", "error_type",
+        "job_id", "error", "error_type", "result_ref", "script_actions",
     )
 
     @staticmethod
@@ -3226,6 +3530,52 @@ class ToolExecutor:
                     return None
             view["result"] = result
         return view
+
+    def _keep_structured(
+        self,
+        tool: Any,
+        tool_data: Dict,
+        action_name: str,
+        secrets: Optional[Dict[str, str]],
+        *,
+        withheld: bool,
+        call_id: Optional[str] = None,
+    ) -> None:
+        """Drain the call's structured content; keep it screened when asked to, else hold it for this call."""
+        take = getattr(tool, "take_structured_result", None)
+        kept = take() if callable(take) else None
+        self._held_structured = None
+        if not isinstance(kept, dict) or "value" not in kept or withheld:
+            return
+        if not getattr(self, "keep_structured_results", False):
+            # Screened only if the result is stored whole (``screened_structured``), not on every call.
+            self._held_structured = {
+                "call_id": call_id,
+                "value": kept["value"],
+                "secrets": dict(secrets or {}),
+                "tool_name": tool_data.get("name", ""),
+                "action_name": action_name,
+            }
+            return
+        self.structured_result = self._screen_structured(kept["value"], secrets, tool_data.get("name", ""), action_name)
+
+    def _screen_structured(
+        self, value: Any, secrets: Optional[Dict[str, str]], tool_name: str, action_name: str
+    ) -> Optional[Dict[str, Any]]:
+        """``{"value": ...}`` sanitized and redacted, or None when the tool-result guardrail would change it."""
+        value = sanitize_tool_result(value)
+        secrets = {**(secrets or {}), **self.exposed_secrets()}
+        if secrets:
+            value = secret_refs.redact(value, secrets)
+        screened = self._guardrail_tool_result(value, tool_name, action_name)
+        return {"value": value} if screened is value else None
+
+    def screened_structured(self, call_id: Optional[str]) -> Optional[Dict[str, Any]]:
+        """The structured content of the last call, if it is ``call_id``, screened like its result; taken once."""
+        held, self._held_structured = getattr(self, "_held_structured", None), None
+        if not isinstance(held, dict) or not call_id or held.get("call_id") != call_id:
+            return None
+        return self._screen_structured(held["value"], held["secrets"], held["tool_name"], held["action_name"])
 
     def redact_app_result(self, result: Dict, secrets: Optional[Dict[str, str]] = None) -> Dict:
         """A ``CallToolResult`` as it may leave the server for an MCP App view.

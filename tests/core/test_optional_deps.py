@@ -15,6 +15,13 @@ class TestExtras:
             for module in modules:
                 assert optional_deps.extra_for(module) == extra
 
+    def test_vector_store_clients_are_extras(self):
+        assert optional_deps.extra_for("elasticsearch.helpers") == "elasticsearch"
+        assert optional_deps.extra_for("pymongo") == "mongodb"
+        assert optional_deps.extra_for("pymilvus") == "milvus"
+        assert "--extra mongodb" in optional_deps.install_hint("mongodb")
+        assert "EXTRAS=elasticsearch" in optional_deps.install_hint("elasticsearch")
+
     def test_submodule_resolves_to_its_extra(self):
         assert optional_deps.extra_for("docling.document_converter") == "docling"
 

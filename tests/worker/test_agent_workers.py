@@ -431,7 +431,6 @@ class TestRunAgentHeadlessFromWebhook:
             "src",
             user_id="alice",
             type="local",
-            retriever="hybrid",
         )
         source_id = str(src["id"])
 

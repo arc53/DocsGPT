@@ -2,7 +2,7 @@
 title: Document Parsing and OCR
 sidebarTitle: 🔍 Document Parsing and OCR
 description: Which engine parses uploaded documents, how OCR works in DocsGPT, how to configure it, and what changes for source ingestion vs chat attachments.
-lastUpdated: 2026-11-23
+lastUpdated: 2026-12-08
 ---
 
 # Document Parsing and OCR
@@ -183,7 +183,7 @@ Mixed documents — text pages with scanned pages among them — convert
 through anydoc, which reads the text pages and skips the scanned ones. With
 OCR on, DocsGPT probes every page's text layer, OCRs the pages that have
 none through the active backend, and appends their text; the document's
-metadata records the count as `ocr_pages`. With OCR off, only the text pages
+parse record counts them (`ocr.pages`). With OCR off, only the text pages
 are indexed.
 
 ## OCR backends
@@ -335,14 +335,16 @@ reported as not read for now, and a connector sync tries it again later.
 
 ### What it costs
 
-Every parsed file records what OCR spent, next to `ocr_pages`, in its
-document metadata (and on chat attachments):
+Every parsed file records what OCR spent in its document's parse record (the
+`parse` of its row in `source_documents`, under `ocr`, next to `pages`), and
+a chat attachment in its metadata (as `ocr_requests`, `ocr_prompt_tokens` and
+so on). Chunks carry none of it: the numbers are the file's.
 
 | Field | Meaning |
 |---|---|
-| `ocr_requests` | Page requests sent to the endpoint. |
-| `ocr_prompt_tokens` | Prompt tokens the endpoint reported (the page image is most of them, ~950 per page with DeepSeek-OCR). |
-| `ocr_completion_tokens` | Completion tokens: the recognised text. |
+| `requests` | Page requests sent to the endpoint. |
+| `prompt_tokens` | Prompt tokens the endpoint reported (the page image is most of them, ~950 per page with DeepSeek-OCR). |
+| `completion_tokens` | Completion tokens: the recognised text. |
 
 The worker also logs a line per parse attempt, e.g. `OCR of scan.pdf (deepseek): 4
 request(s), 1 rate limited (429), 2.0s waited, 3 page(s) billed, 2853 prompt

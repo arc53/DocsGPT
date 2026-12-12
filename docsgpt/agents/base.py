@@ -25,6 +25,8 @@ from docsgpt.agents.turn_capabilities import TurnCapabilities, build_turn_capabi
 from docsgpt.agents.tools import ask_user
 from docsgpt.agents.tools.report_cannot_complete import add_report_cannot_complete_tool
 from docsgpt.agents.tools.view_image import add_view_image_tool
+from docsgpt.agents import tool_result_refs, tool_scripts, tool_search
+from docsgpt.agents.tools.query_tool_result import add_query_tool_result_tool
 from docsgpt.agents.approval_recheck import approved_call_refusal
 from docsgpt.agents.tool_decisions import APPROVED, DENIED, record_tool_decision
 from docsgpt.agents.tool_executor import (
@@ -44,17 +46,28 @@ from docsgpt.decisions import record as decision_record
 from docsgpt.llm.handlers.base import (
     ToolCall,
     _bound_tool_response_for_llm,
+    bound_tool_result_for_llm,
     take_tool_images,
 )
 from docsgpt.llm.tool_images import IMAGES_KEY, reads_images, replayed_result, split_content
 from docsgpt.guardrails.config import DEFAULT_BLOCK_MESSAGE as GUARDRAIL_DEFAULT_MESSAGE
-from docsgpt.guardrails.config import context_window_limit_of
+from docsgpt.guardrails.config import (
+    ToolScriptConfig,
+    context_window_limit_of,
+    max_search_calls_of,
+    max_tool_rounds_of,
+    tool_script_of,
+    tool_search_of,
+    turn_deadline_seconds_of,
+)
+from docsgpt.guardrails.hits import RETRIEVAL_WITHHELD_TEXT, chunk_ref as _chunk_ref, guarded_copy
+from docsgpt.guardrails.hits import retrieval_hints as _retrieval_hints
 from docsgpt.guardrails.runtime import (
     build_engine as build_guardrail_engine,
     resolve_config as resolve_guardrails_config,
 )
 from docsgpt.guardrails.stream import StreamingOutputGuard
-from docsgpt.guardrails.types import Action, Stage, resolve_tool_result
+from docsgpt.guardrails.types import Action, Stage, resolve_tool_result, splice_redactions
 from docsgpt.llm.handlers.handler_creator import LLMHandlerCreator
 from docsgpt.llm.llm_creator import LLMCreator
 from docsgpt.retriever.base import SearchOutcome
@@ -199,26 +212,6 @@ def _unique_reasoning_items(items: List[Any]) -> List[Any]:
     return unique
 
 
-def _chunk_ref(doc: Dict) -> str:
-    """``chunk:<source_id>:<chunk_key>``, the ref a retrieved document's guardrail verdicts carry."""
-    from docsgpt.retriever.labels import chunk_key
-
-    return f"chunk:{doc.get('source_id') or ''}:{doc.get('chunk_key') or chunk_key(doc.get('text'))}"
-
-
-def _retrieval_hints(docs: List[Dict]) -> Optional[List[Dict]]:
-    """Per document, whether its own source's owner marked the text safe from injection screening."""
-    if not settings.DECISION_INJECTION_ENABLED:
-        return None
-    from docsgpt.guardrails import injection_scoring
-
-    allowed = injection_scoring.allowed_hashes(d.get("source_id") for d in docs)
-    return [
-        {"allowed": injection_scoring.content_hash(d["text"]) in allowed.get(str(d.get("source_id") or ""), ())}
-        for d in docs
-    ]
-
-
 def drop_least_relevant(docs: List[Dict]) -> List[Dict]:
     """The documents with the one the prompt budget sheds first removed, the rest in their order.
 
@@ -302,6 +295,7 @@ class BaseAgent(ABC):
         earlier_attachments: Optional[List[Dict]] = None,
         skipped_attachments: Optional[List[Dict]] = None,
         attachments_mode: Optional[str] = None,
+        prompt_template: Optional[str] = None,
     ):
         self.endpoint = endpoint
         self.llm_name = llm_name
@@ -310,6 +304,9 @@ class BaseAgent(ABC):
         self.agent_id = agent_id
         self.user_api_key = user_api_key
         self.prompt = prompt
+        # The prompt as the agent's author wrote it, before documents, memory or
+        # passthrough values fill it in: tool search reads action names from it.
+        self.prompt_template = prompt_template
         self.decoded_token = decoded_token or {}
         self.user: str = self.decoded_token.get("sub")
         # BYOM-resolution scope: owner for shared agents, caller for
@@ -446,6 +443,16 @@ class BaseAgent(ABC):
         # turn's capabilities and plan are copied into it once known.
         self._attachments_tool_config = None
         self.guardrails_config = resolve_guardrails_config(agent_config)
+        # The agent's own tool search choice (``config.tool_search``); None keeps the instance's.
+        self.tool_search_config = tool_search_of(agent_config)
+        # The agent's own tool script choice (``config.tool_script``); None keeps the instance's.
+        self.tool_script_config = tool_script_of(agent_config)
+        # The agent's own tool round cap, turn deadline and search call limit
+        # (``config.max_tool_rounds``, ``config.turn_deadline_seconds``,
+        # ``config.max_search_calls``); None keeps the instance's settings.
+        self.max_tool_rounds = max_tool_rounds_of(agent_config)
+        self.turn_deadline_seconds = turn_deadline_seconds_of(agent_config)
+        self.max_search_calls = max_search_calls_of(agent_config)
         # The agent's cap on the context a request fills (``get_context_budget``).
         # Callers without the agent's config (workflow nodes, a resumed turn)
         # pass it on explicitly.
@@ -581,6 +588,8 @@ class BaseAgent(ABC):
                 )
                 self.flush_guardrail_audit()
                 return
+            # A finished job's event in the query can name a stored result the replayed history has no entry for.
+            self._turn_query = query
             yield from self._gen_inner(query, log_context)
         except RoundDeferred:
             # No Responses metadata: the last response may hold calls whose
@@ -817,6 +826,11 @@ class BaseAgent(ABC):
         reasoning_content: str = "",
     ) -> Generator[Dict, None, None]:
         self._add_resumed_attachments_tool(tools_dict)
+        # Actions the paused turn called stay listed, whatever tool search holds back.
+        self._turn_called_names = tool_search.called_in_messages(messages, pending_tool_calls)
+        if not getattr(self, "_resent_round", False):
+            # A saved pause keeps the turn's choice: its ``search_tools`` entry, or none.
+            tool_search.keep_decision(self, tools_dict)
         self._prepare_tools(tools_dict)
         self._list_resumed_attachments(tools_dict)
         # The paused turn's sources were restored as ``retrieved_docs``, so a
@@ -933,7 +947,9 @@ class BaseAgent(ABC):
                     record_tool_decision(self.tool_executor, pending, APPROVED)
                 # Same per-result cap as the in-loop path
                 # (handle_tool_calls); the journal keeps the full result.
-                tool_response = _bound_tool_response_for_llm(tool_response)
+                tool_response = bound_tool_result_for_llm(
+                    self, tools_dict, call_id, tool_response, tool=pending.get("llm_name", pending["name"])
+                )
                 messages.append(
                     take_tool_images(self.tool_executor, self.llm_handler.create_tool_message(tc, tool_response))
                 )
@@ -977,14 +993,6 @@ class BaseAgent(ABC):
                 tc = ToolCall(
                     id=call_id, name=pending["name"], arguments=args
                 )
-                tool_message = self.llm_handler.create_tool_message(
-                    # Client-supplied results get the same per-result
-                    # cap as server-side tool executions.
-                    tc, _bound_tool_response_for_llm(result_str)
-                )
-                if images:
-                    tool_message[IMAGES_KEY] = images
-                messages.append(tool_message)
                 client_data = {
                     "tool_name": pending.get("tool_name", "unknown"),
                     "call_id": call_id,
@@ -993,6 +1001,17 @@ class BaseAgent(ABC):
                     "result": truncate_tool_result(result_str),
                     "status": result_status(result),
                 }
+                tool_message = self.llm_handler.create_tool_message(
+                    # Client-supplied results get the same per-result
+                    # cap as server-side tool executions.
+                    tc,
+                    bound_tool_result_for_llm(
+                        self, tools_dict, call_id, result_str, tool=client_data["action_name"], record=client_data
+                    ),
+                )
+                if images:
+                    tool_message[IMAGES_KEY] = images
+                messages.append(tool_message)
                 trace_unexecuted_tool_call(tc, client_data, **{"docsgpt.client_executed": True})
                 self.tool_calls.append(client_data)
                 yield {"type": "tool_call", "data": client_data}
@@ -1195,6 +1214,24 @@ class BaseAgent(ABC):
         # A vision model can look at the images its tools point to.
         if self._llm_supports_tools() and reads_images(self.llm):
             add_view_image_tool(tools_dict)
+        # A conversation with a stored large result keeps the tool that reads it
+        # (a turn that stores one gets it then: ``bound_tool_result_for_llm``).
+        # Only where those refs resolve: the conversation itself, not a workflow
+        # node handed its history; and never as a lone tool beside a response
+        # schema, which some providers refuse.
+        executor = self.tool_executor
+        if (
+            tool_result_refs.enabled()
+            and getattr(executor, "conversation_id", None)
+            and getattr(executor, "allowed_tool_ids", None) is None
+            and (not getattr(self, "json_schema", None) or bool(tools_dict))
+            and self._llm_supports_tools()
+            and (
+                tool_result_refs.history_has_refs(getattr(self, "chat_history", None))
+                or tool_result_refs.text_has_ref(getattr(self, "_turn_query", None))
+            )
+        ):
+            add_query_tool_result_tool(tools_dict)
         # A turn that can hand calls off to background jobs can also check on
         # them, whatever the user's or agent's tool settings say.
         if self._llm_supports_tools() and getattr(self.tool_executor, "background", None) is not None:
@@ -1216,14 +1253,40 @@ class BaseAgent(ABC):
         # and the search tools screen their hits as retrieved documents and
         # the source names their result lists as those documents' names.
         self.tool_executor.guardrail_engine = self.guardrails
-        self.tool_executor.retrieval_screen = self._screen_docs
+        self.tool_executor.retrieval_screen = self._screen_tool_hits
         self.tool_executor.source_name_screen = self._screen_names_one_by_one
         # Question cards are shown to the user as the model wrote them, so
         # they get the output controls an answer gets.
         self.tool_executor.question_screen = self._screen_questions
-        self.tools = self.tool_executor.prepare_tools_for_llm(tools_dict)
+        # Past the tool search threshold the model gets the core actions and
+        # ``search_tools``; the rest stay callable by name (``tool_search``).
+        # Actions the prompt template names stay listed too.
+        self.tools = tool_search.prepare(
+            self,
+            tools_dict,
+            self.tool_executor.prepare_tools_for_llm(tools_dict),
+            called=getattr(self, "_turn_called_names", None),
+            prompt=getattr(self, "prompt_template", None),
+        )
+        # With enough read-only actions the model can also script them
+        # (``run_tool_script``), seeing stubs for the ones it has now.
+        tool_scripts.offer(self, tools_dict)
+        # One order for the list however its tools joined, so a resume sends the same one.
+        tool_search.settle_order(self)
         self.turn_capabilities = self._compute_turn_capabilities(tools_dict)
         self._sync_attachments_tool()
+
+    def _declare_manifest_actions(self) -> None:
+        """Declare the code action held back for tool search when this turn's attachment manifest names it."""
+        plan = getattr(self, "attachment_plan", None)
+        action = getattr(getattr(plan, "capabilities", None), "sandbox_action", None)
+        catalog = tool_search.catalog_of(getattr(self, "tool_executor", None))
+        if plan is None or not isinstance(action, str) or catalog is None or not catalog.is_deferred(action):
+            return
+        from docsgpt.agents.attachment_context import render_manifest
+
+        if action in render_manifest(plan):
+            catalog.activate([action])
 
     def _offers_questions(self) -> bool:
         """Whether this turn offers ``ask_user``.
@@ -1761,7 +1824,7 @@ class BaseAgent(ABC):
         "speculate about its contents."
     )
 
-    RETRIEVAL_WITHHELD_TEXT = "[Withheld by a content policy.]"
+    RETRIEVAL_WITHHELD_TEXT = RETRIEVAL_WITHHELD_TEXT
 
     def _build_document_block(self) -> str:
         """Render this turn's retrieved documents for the user message.
@@ -1782,7 +1845,8 @@ class BaseAgent(ABC):
             format_docs_for_prompt,
         )
 
-        formatted = format_docs_for_prompt(getattr(self, "retrieved_docs", None))
+        scanned_docs = getattr(self, "retrieved_docs", None)
+        formatted = format_docs_for_prompt(scanned_docs)
         if not formatted:
             # Say so when a search actually ran and found nothing. Silence here
             # let the model treat an empty retrieval as "no sources exist" and
@@ -1799,7 +1863,7 @@ class BaseAgent(ABC):
         # influenceable and reaches the model with the user's authority. The
         # prompt guard below frames it; this scans it.
         decision = self._guardrail_stage(formatted, Stage.RETRIEVAL)
-        if decision is not None and (decision.blocked or decision.redacted):
+        if decision is not None:
             # The prompt is only one of two consumers. The same documents are
             # yielded as ``sources``, rendered by the client and persisted to
             # the conversation, so scrubbing only the prompt would leave the
@@ -1807,7 +1871,7 @@ class BaseAgent(ABC):
             self._apply_retrieval_decision(decision)
             if decision.blocked:
                 return self.RETRIEVAL_BLOCKED_NOTE
-            formatted = decision.text
+            formatted = self._render_guarded_documents(decision, scanned_docs)
         guard = (
             self.DOCUMENT_GUARD_CITED
             if getattr(self, "prompt_cites_sources", False)
@@ -1961,17 +2025,21 @@ class BaseAgent(ABC):
             format_docs_for_prompt,
         )
 
-        formatted = format_docs_for_prompt(getattr(self, "retrieved_docs", None))
+        scanned_docs = getattr(self, "retrieved_docs", None)
+        formatted = format_docs_for_prompt(scanned_docs)
         if not formatted:
             return system_prompt
         decision = self._guardrail_stage(formatted, Stage.RETRIEVAL)
-        if decision is None or not (decision.blocked or decision.redacted):
+        if decision is None:
             return system_prompt
         self._apply_retrieval_decision(decision)
+        # A clean verdict can still leave a label masked (``_render_guarded_documents``).
+        replacement = (
+            self.RETRIEVAL_BLOCKED_NOTE if decision.blocked else self._render_guarded_documents(decision, scanned_docs)
+        )
+        if replacement == formatted:
+            return system_prompt
         if formatted in system_prompt:
-            replacement = (
-                self.RETRIEVAL_BLOCKED_NOTE if decision.blocked else decision.text
-            )
             return system_prompt.replace(formatted, replacement)
         # The template placed the documents somewhere this cannot reach. Fail
         # the turn rather than send the model text a control just rejected.
@@ -1983,39 +2051,106 @@ class BaseAgent(ABC):
         )
         return system_prompt
 
+    def _render_guarded_documents(self, decision, scanned_docs: Optional[List[Dict]]) -> str:
+        """The documents' prompt text after a retrieval verdict that did not block them.
+
+        The text the verdict masked, with each document's labels as
+        ``_apply_retrieval_decision`` left them on the document
+        (``relabeled_heads``, ``splice_redactions``). The whole-text scan reads
+        the labels as the prompt quotes them (``quote_source_name`` escapes
+        ``"``, ``\\``, ``<`` and ``>``), so a redact term holding one of those
+        matches the label on the document (``_redact_retrieval_labels``) but
+        not in the scanned text; the prompt then reads the labels the answer's
+        sources and the stored turn carry. Nothing is scanned again, and every
+        region the whole-text redaction masked stays masked, a match that ran
+        from one document into the next included: the text is not rendered
+        again from the documents, whose own redaction reads each one alone.
+
+        Args:
+            decision: The retrieval verdict on the documents' raw prompt text; not blocked.
+            scanned_docs: The documents that text was rendered from.
+
+        Returns:
+            str: The text to put inside ``<documents>``.
+        """
+        from docsgpt.api.answer.services.prompt_renderer import format_docs_for_prompt, relabeled_heads
+
+        swaps = relabeled_heads(scanned_docs, getattr(self, "retrieved_docs", None))
+        if swaps is None or format_docs_for_prompt(scanned_docs) != decision.scanned_text:
+            return decision.text
+        return splice_redactions(decision, swaps)
+
     def _apply_retrieval_decision(self, decision) -> None:
-        """Mirror a retrieval verdict onto the documents the client will see."""
+        """Mirror a retrieval verdict onto the documents the client will see.
+
+        A clean verdict still masks the documents' names (``_redact_retrieval_labels``):
+        a file name the prompt does not show can hold what a redact control masks.
+        """
         docs = getattr(self, "retrieved_docs", None) or []
         if decision.blocked:
-            self.retrieved_docs = [
+            self.retrieved_docs = self._redact_retrieval_labels([
                 self._retrieval_doc_with_guarded_text(doc, self.RETRIEVAL_WITHHELD_TEXT)
                 if isinstance(doc, dict)
                 else doc
                 for doc in docs
-            ]
+            ])
             return
+        if not decision.redacted:
+            self.retrieved_docs = self._redact_retrieval_labels(docs)
+            return
+        self.retrieved_docs = self._redact_retrieval_docs(docs)
+
+    def _redact_retrieval_labels(self, docs: List[Dict]) -> List[Dict]:
+        """Mask each document's names and path with the retrieval redact controls (``hits.redact_labels``).
+
+        Masked on the document, whole, so the answer's sources and the stored
+        turn carry what the prompt read; its location stays as stored.
+        """
+        from docsgpt.guardrails import hits
+
         engine = self.guardrails
         if engine is None:
-            return
-        # Only a redacting control can change a document, and a remote judge
-        # cannot redact at all — it reports no spans. Narrowing the per-document
-        # pass is what keeps an 8-chunk retrieval from turning one stage
-        # evaluation into nine, each with its own judge call.
+            return docs
+        return hits.redact_labels(engine, self._guardrail_cache, docs)
+
+    def _redact_retrieval_docs(self, docs: List[Dict]) -> List[Dict]:
+        """Mask each document's text, title, author and file name with the retrieval stage's redact controls.
+
+        Only a redacting control can change a document, and a remote judge
+        cannot redact at all — it reports no spans. Narrowing the per-document
+        pass is what keeps an 8-chunk retrieval from turning one stage
+        evaluation into nine, each with its own judge call. Verdicts are cached
+        per text for the run, so a document block rebuilt by the token-shed
+        loop is not scanned twice. A search tool's hits are screened by
+        ``_screen_tool_hits`` instead.
+
+        Args:
+            docs: Retrieved documents.
+
+        Returns:
+            The documents, each one a control masked replaced by a copy with the masked text.
+        """
+        engine = self.guardrails
+        if engine is None:
+            return docs
         redacting = [
             control
             for control in engine.config.controls_for(Stage.RETRIEVAL)
             if control.action is Action.REDACT
         ]
         if not redacting:
-            return
+            return docs
+        cache = self._guardrail_cache
         scrubbed = []
         for doc in docs:
             if not isinstance(doc, dict) or not doc.get("text"):
                 scrubbed.append(doc)
                 continue
-            per_doc = engine.evaluate(
-                str(doc["text"]), Stage.RETRIEVAL, controls=redacting
-            )
+            text = str(doc["text"])
+            key = (Stage.RETRIEVAL, "redact", text)
+            if key not in cache:
+                cache[key] = engine.evaluate(text, Stage.RETRIEVAL, controls=redacting)
+            per_doc = cache[key]
             guarded = (
                 self._retrieval_doc_with_guarded_text(
                     doc, per_doc.text, preserve_guarded_citation=True
@@ -2024,7 +2159,7 @@ class BaseAgent(ABC):
                 else doc
             )
             scrubbed.append(guarded)
-        self.retrieved_docs = scrubbed
+        return self._redact_retrieval_labels(scrubbed)
 
     @staticmethod
     def _retrieval_doc_with_guarded_text(
@@ -2039,13 +2174,10 @@ class BaseAgent(ABC):
                 when a parent is redacted. Blocked documents must discard it.
 
         Returns:
-            A copy with guarded ``text`` and no stale ``matched_text``.
+            A copy with guarded ``text`` and no stale ``matched_text`` nor the
+            graph relationships read from the withheld text.
         """
-        guarded = {**doc, "text": text}
-        guarded.pop("matched_text", None)
-        if not preserve_guarded_citation:
-            guarded.pop("_guarded_citation_text", None)
-        return guarded
+        return guarded_copy(doc, text, preserve_guarded_citation=preserve_guarded_citation)
 
     EMBEDDED_WITHHELD_ERROR = (
         "Retrieved sources were withheld by a content policy and this "
@@ -2063,21 +2195,33 @@ class BaseAgent(ABC):
         ``<document index>``, ``[n]`` citations and the sources list still
         agree. Verdicts are cached per text for the run, so the token-shed loop
         and a search tool returning the same chunk never score it twice. The
-        search tools call this on their hits (``retrieval_screen``).
+        search tools' hits go through this first (``_screen_tool_hits``).
 
         The name of the source a document came from (``source_name``) is any
         owner's text and reaches the prompt as ``<knowledge>``, so it is scored
         too, in the same batch: a blocked name is dropped from the document,
         which itself stays unless its text is blocked. The client never sees
         the name (``client_sources``), so dropping it changes only the prompt.
+        The document's title, author and location come from upstream (a page's
+        ``<meta>``, a post's author, the headings above a chunk) and reach the
+        prompt too (D27), so they are scored in the same batch: a blocked one is listed under
+        ``prompt_withheld`` and left out of the prompt, while the client keeps
+        it (the key itself is prompt-only). The graph relationships shown
+        beside a chunk (``graph_relations``, prompt-only) are read out of
+        documents too, and on a graph built before assertions a description
+        is the edge's own, from any chunk: each is scored as the line the
+        model would read, in the same batch, and a blocked one is dropped
+        while the chunk and its other relationships stay.
 
         Args:
             docs: Retrieved documents.
 
         Returns:
-            The documents, the withheld ones replaced and the blocked names dropped.
+            The documents, the withheld ones replaced and the blocked names and relationships dropped.
         """
         from docsgpt.retriever.base import one_line
+        from docsgpt.retriever.graph_relations import GRAPH_RELATIONS_KEY, format_graph_relation
+        from docsgpt.retriever.labels import WITHHELD_FIELDS_KEY, screened_values
 
         engine = self.guardrails
         if engine is None or not engine.config.controls_for(Stage.RETRIEVAL, item_level=True):
@@ -2088,8 +2232,19 @@ class BaseAgent(ABC):
             # By source too: an owner's allowance makes the text clean for that source only.
             return (Stage.RETRIEVAL, "item", str(doc.get("source_id") or ""), doc.get("text"))
 
+        def field_key(value: str) -> tuple:
+            return (Stage.RETRIEVAL, "field", value)
+
+        def relation_lines(doc: Dict) -> List[tuple]:
+            # ``(relation, the line the prompt shows)`` for each relationship beside a document that keeps its text.
+            relations = doc.get(GRAPH_RELATIONS_KEY)
+            if doc.get("withheld") or not isinstance(relations, list):
+                return []
+            return [(relation, format_graph_relation(relation)) for relation in relations]
+
         first: Dict[tuple, Dict] = {}
         names: Dict[str, str] = {}
+        fields: Dict[tuple, tuple] = {}
         for doc in docs:
             if not isinstance(doc, dict):
                 continue
@@ -2104,11 +2259,17 @@ class BaseAgent(ABC):
             name = one_line(doc.get("source_name"))
             if name:
                 names.setdefault(str(doc.get("source_id") or ""), name)
+            for _field, value in screened_values(doc):
+                fields.setdefault(field_key(value), (field_key(value), value, _chunk_ref(doc), None))
+            for _relation, line in relation_lines(doc):
+                if line:
+                    fields.setdefault(field_key(line), (field_key(line), line, _chunk_ref(doc), None))
         todo = list(first.values())
         hints = (_retrieval_hints(todo) if todo else None) or [None] * len(todo)
         self._score_retrieval_items(
             [(key(d), d["text"], _chunk_ref(d), hint) for d, hint in zip(todo, hints)]
             + self._source_name_items(names)
+            + list(fields.values())
         )
         screened = []
         for doc in docs:
@@ -2121,8 +2282,10 @@ class BaseAgent(ABC):
                 if child_decision is not None and child_decision.blocked and not (
                     decision is not None and decision.blocked
                 ):
+                    # The graph relations are the child's row's, read from the blocked child text.
                     doc = {**doc}
                     doc.pop("matched_text", None)
+                    doc.pop("graph_relations", None)
             if decision is not None and decision.blocked and not doc.get("withheld"):
                 matched_text = doc.get("matched_text")
                 if isinstance(matched_text, str) and matched_text:
@@ -2148,6 +2311,22 @@ class BaseAgent(ABC):
             name = one_line(doc.get("source_name")) if isinstance(doc, dict) else ""
             if name and self._source_name_blocked(str(doc.get("source_id") or ""), name):
                 doc = {k: v for k, v in doc.items() if k != "source_name"}
+            if isinstance(doc, dict):
+                blocked = tuple(
+                    field for field, value in screened_values(doc)
+                    if (verdict := cache.get(field_key(value))) is not None and verdict.blocked
+                )
+                if blocked:
+                    doc = {**doc, WITHHELD_FIELDS_KEY: blocked}
+                lines = relation_lines(doc)
+                kept = [
+                    relation for relation, line in lines
+                    if not ((verdict := cache.get(field_key(line))) is not None and verdict.blocked)
+                ]
+                if len(kept) < len(lines):
+                    doc = {**doc, GRAPH_RELATIONS_KEY: kept}
+                    if not kept:
+                        doc.pop(GRAPH_RELATIONS_KEY)
             screened.append(doc)
         return screened
 
@@ -2199,6 +2378,42 @@ class BaseAgent(ABC):
         screened = self._screen_retrieval_citations(screened)
         self.retrieved_docs = screened
         return sum(1 for before, after in zip(docs, screened) if after is not before)
+
+    def _screen_tool_hits(self, docs: List[Dict]) -> List[Dict]:
+        """Screen a search tool's hits as this turn's documents are screened; the tools' ``retrieval_screen``.
+
+        Each hit is withheld or stripped of a blocked name or field by the
+        item-level controls (``_screen_docs``), then read by the stage's
+        whole-text controls (``docsgpt.guardrails.hits.screen_hits``): the
+        local ones per hit (a block withholds that hit, a redaction masks it,
+        its citation snippet and labels included), the remote ones (the policy
+        judge) once over the call's hits. A prefetched document gets those from
+        the whole-text verdict on the formatted documents
+        (``_build_document_block``); a hit is never part of that text, so it is
+        screened here, before the tool formats it, records it for the sources
+        and numbers it. The rest of a tool's result (the graph's entities and
+        relationships, the notes) is screened by the executor
+        (``ToolExecutor._guardrail_tool_result``).
+
+        Args:
+            docs: The hits.
+
+        Returns:
+            The hits as they may reach the model, the client and the stored turn.
+        """
+        from docsgpt.guardrails import hits
+
+        screened = self._screen_docs(docs)
+        engine = self.guardrails
+        if engine is None:
+            return screened
+        screened = hits.screen_hits(engine, self._guardrail_cache, screened)
+        executor = getattr(self, "tool_executor", None)
+        if executor is not None:
+            executor.screened_hit_texts.update(
+                doc["text"] for doc in screened if isinstance(doc, dict) and isinstance(doc.get("text"), str)
+            )
+        return screened
 
     def _screen_retrieval_citations(self, docs: List[Dict]) -> List[Dict]:
         """Independently guard citation snippets before they can leave the server.
@@ -2306,7 +2521,10 @@ class BaseAgent(ABC):
         executor = getattr(self, "tool_executor", None)
         if executor is None:
             return
-        executor.citation_registry = list(self.retrieved_docs or [])
+        from docsgpt.retriever.labels import is_file_list
+
+        # A file list has no ``<document index>`` (``format_docs_for_prompt``), so it takes no number.
+        executor.citation_registry = [doc for doc in self.retrieved_docs or [] if not is_file_list(doc)]
 
     def _collect_internal_sources(self) -> None:
         """Merge the search tools' docs into ``retrieved_docs``, deduped,
@@ -2317,7 +2535,7 @@ class BaseAgent(ABC):
         tools numbered them, so the n-th source is the one the model cited as
         ``[n]`` even when the graph tool ran before internal search.
         """
-        from docsgpt.agents.citations import citation_key
+        from docsgpt.agents.citations import citation_key, same_citation
 
         executor = getattr(self, "tool_executor", None)
         registry = getattr(executor, "citation_registry", None)
@@ -2328,11 +2546,11 @@ class BaseAgent(ABC):
             return
 
         merged = list(self.retrieved_docs or [])
-        seen = {citation_key(d) for d in merged}
+        seen = [citation_key(d) for d in merged]
         for doc in tool_docs:
             k = citation_key(doc)
-            if k not in seen:
-                seen.add(k)
+            if not any(same_citation(k, other) for other in seen):
+                seen.append(k)
                 merged.append(doc)
         self.retrieved_docs = merged
 
@@ -2496,6 +2714,7 @@ class BaseAgent(ABC):
         )
         reserved = self.attachment_plan.reserved_tokens if self.attachment_plan else 0
         self._sync_attachments_tool()
+        self._declare_manifest_actions()
 
         # Stops once no document is left: the note that replaces them
         # ("left out for space", or a failed search) stays whatever its size,
@@ -2750,6 +2969,9 @@ class BaseAgent(ABC):
         """
         from docsgpt.api.answer.services.compression.token_counter import TokenCounter
 
+        # Nothing of the round was saved: tool search decides again, keeping what it called.
+        self._resent_round = True
+        self._turn_called_names = tool_search.called_in_messages(messages)
         current = [a for a in (self.attachments or []) if isinstance(a, dict)]
         earlier = [a for a in (getattr(self, "earlier_attachments", None) or []) if isinstance(a, dict)]
         skipped = list(getattr(self, "skipped_attachments", None) or [])
@@ -2781,6 +3003,7 @@ class BaseAgent(ABC):
         self._attachments_merged = False
         self._attachment_token_correction = 0
         self._sync_attachments_tool()
+        self._declare_manifest_actions()
 
     def paused_turn_state(self) -> Dict[str, Any]:
         """What a paused turn saves so its resume rebuilds the same turn.
@@ -2798,8 +3021,10 @@ class BaseAgent(ABC):
             keeps out of every tool), ``last_compression_at``,
             ``backup_models``, ``decisions`` (None when nothing was
             recorded), ``context_window_limit``, ``questions`` (whether the
-            turn offers questions) and ``questions_asked``;
-            all JSON-safe.
+            turn offers questions), ``questions_asked``, ``script_calls``,
+            ``search_calls``, ``tool_script`` and ``loop_limits`` (the agent's
+            own ``max_tool_rounds``, ``turn_deadline_seconds`` and
+            ``max_search_calls``, None when it sets none); all JSON-safe.
         """
         current = [_attachment_id(a) for a in (self.attachments or []) if isinstance(a, dict)]
         earlier = [
@@ -2824,6 +3049,7 @@ class BaseAgent(ABC):
             }
         backup_models = getattr(self.llm, "_backup_models", None)
         executor = getattr(self, "tool_executor", None)
+        script_config = getattr(self, "tool_script_config", None)
         return {
             "attachments": files,
             "last_compression_at": _epoch_text(getattr(self, "last_compression_at", None)),
@@ -2839,6 +3065,21 @@ class BaseAgent(ABC):
             # one question round per user message, resumes included.
             "questions": getattr(executor, "offers_questions", False) is True,
             "questions_asked": getattr(executor, "questions_asked", False) is True,
+            # Tool calls the turn's scripts made: the per-turn allowance spans its pauses.
+            "script_calls": _int_or_none(getattr(executor, "script_calls", None)) or 0,
+            # Search calls the turn ran: the per-turn search limit spans its pauses too.
+            "search_calls": _int_or_none(getattr(executor, "search_calls", None)) or 0,
+            # The agent's own loop limits: the resume has no stored config to read them from.
+            "loop_limits": {
+                key: getattr(self, key, None)
+                for key in ("max_tool_rounds", "turn_deadline_seconds", "max_search_calls")
+                if isinstance(getattr(self, key, None), int)
+            }
+            or None,
+            # The agent's own ``tool_script`` choice: the resume has no stored config to read it from.
+            "tool_script": (
+                script_config.model_dump(mode="json") if isinstance(script_config, ToolScriptConfig) else None
+            ),
         }
 
     def resume_paused_attachments(

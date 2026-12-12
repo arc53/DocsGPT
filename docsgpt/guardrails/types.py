@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 
 class Stage(str, Enum):
@@ -126,8 +126,9 @@ class ControlVerdict:
     stage: Stage
     action: Action
     outcome: CheckOutcome
-    #: The item an item-level verdict is about (``chunk:<source>:<key>``,
-    #: ``attachment:<id>``); ``None`` for a whole-text verdict.
+    #: The item an item-level verdict is about (``chunk:<source>:<doc_id>:<key>``,
+    #: ``chunk:<source>:<key>`` for a chunk with no document id, ``attachment:<id>``);
+    #: ``None`` for a whole-text verdict.
     item_ref: Optional[str] = None
 
     @property
@@ -219,16 +220,21 @@ def resolve_tool_result(result: Any, decision: Optional[StageDecision]) -> Any:
     return decision.text if decision.redacted else result
 
 
-def apply_spans(text: str, spans: List[Span]) -> str:
-    """Replace ``spans`` in ``text``, right-to-left so offsets stay valid.
+def merge_spans(text: str, spans: List[Span]) -> List[Span]:
+    """``spans`` clamped to ``text`` and unioned where they overlap, in order.
 
     Overlapping spans are unioned, not deduplicated: two checks that both match
     the same region must not leave the un-overlapped remainder in the clear.
     Dropping the later span used to mean a 4-char ``BIN`` hit beat a 16-char
     ``CREDIT_CARD`` hit at the same offset and twelve digits survived.
+
+    Args:
+        text: The text the spans index.
+        spans: The matched regions.
+
+    Returns:
+        The regions to mask, each keeping the first span's label and replacement.
     """
-    if not spans:
-        return text
     clamped: List[Span] = []
     for span in spans:
         start = max(0, span.start)
@@ -239,9 +245,6 @@ def apply_spans(text: str, spans: List[Span]) -> str:
             span if (start, end) == (span.start, span.end)
             else Span(start, end, span.label, span.replacement)
         )
-    if not clamped:
-        return text
-
     merged: List[Span] = []
     for span in sorted(clamped, key=lambda s: (s.start, -s.end)):
         if merged and span.start < merged[-1].end:
@@ -252,8 +255,74 @@ def apply_spans(text: str, spans: List[Span]) -> str:
                 )
             continue
         merged.append(span)
+    return merged
 
+
+def apply_spans(text: str, spans: List[Span]) -> str:
+    """Replace ``spans`` in ``text``, right-to-left so offsets stay valid (``merge_spans`` unions overlaps)."""
+    if not spans:
+        return text
     out = text
-    for span in reversed(merged):
+    for span in reversed(merge_spans(text, spans)):
         out = out[: span.start] + span.masked_with() + out[span.end :]
     return out
+
+
+def splice_redactions(decision: StageDecision, swaps: List[Tuple[int, int, str]]) -> str:
+    """``decision``'s text with each swapped region of the text it scanned written anew, every mask kept.
+
+    For a text part of which was rendered again after the scan (the retrieved
+    documents' labels, once masked on the documents): each swap replaces its
+    region of ``decision.scanned_text`` and the rest reads as the redaction
+    left it, so a match that ran across the regions (a private key split over
+    two documents) stays masked whole. A mask inside a swap is put into the
+    swap's text by value, as the new text renders mostly the same values;
+    longer values go first, so one that holds another is masked whole. A mask
+    reaching out of a swap wins over it: the region they cover together
+    becomes that mask, so nothing it covered is written back.
+
+    Args:
+        decision: A verdict on the scanned text; not blocked.
+        swaps: ``(start, end, text)`` regions of the scanned text, in order and not overlapping.
+
+    Returns:
+        The text to use.
+    """
+    if not swaps:
+        return decision.text
+    scanned = decision.scanned_text
+    masks: List[Span] = []
+    if decision.redacted:
+        masks = merge_spans(scanned, [
+            span
+            for verdict in decision.verdicts
+            if verdict.action is Action.REDACT and verdict.outcome.evaluated and verdict.outcome.triggered
+            for span in verdict.outcome.spans
+        ])
+    regions = sorted(
+        [(span.start, span.end, span) for span in masks] + [(start, end, text) for start, end, text in swaps],
+        key=lambda region: (region[0], -region[1]),
+    )
+    groups: List[List[Tuple[int, int, Any]]] = []
+    for region in regions:
+        if groups and region[0] < max(end for _start, end, _part in groups[-1]):
+            groups[-1].append(region)
+        else:
+            groups.append([region])
+    out, cursor = [], 0
+    for group in groups:
+        start, end = group[0][0], max(region[1] for region in group)
+        swapped = [region for region in group if isinstance(region[2], str)]
+        spans = [part for _start, _end, part in group if isinstance(part, Span)]
+        if len(swapped) == 1 and swapped[0][:2] == (start, end):
+            replacement = swapped[0][2]
+            for span in sorted(spans, key=lambda s: s.end - s.start, reverse=True):
+                replacement = replacement.replace(scanned[span.start:span.end], span.masked_with())
+        else:
+            # Only masks, or a mask reaching out of a swap (and so always one here).
+            replacement = spans[0].masked_with()
+        out.append(scanned[cursor:start])
+        out.append(replacement)
+        cursor = end
+    out.append(scanned[cursor:])
+    return "".join(out)

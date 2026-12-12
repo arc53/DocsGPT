@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Calendar } from '@/components/ui/calendar';
+import { calendarLocale } from '@/components/ui/calendar-locale';
 import { Card } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
 import { FormField } from '@/components/ui/form-field';
@@ -663,6 +664,7 @@ type DatePickerProps = {
 };
 
 function DatePicker({ value, onChange, placeholder }: DatePickerProps) {
+  const { i18n } = useTranslation();
   const [open, setOpen] = useState<boolean>(false);
   const selected = dateStringToDate(value);
   return (
@@ -684,6 +686,7 @@ function DatePicker({ value, onChange, placeholder }: DatePickerProps) {
       <PopoverContent className="w-auto p-0" align="start">
         <Calendar
           mode="single"
+          locale={calendarLocale(i18n?.language)}
           selected={selected}
           onSelect={(d) => {
             if (!d) return;

@@ -8,6 +8,7 @@ export default {
     'mcp-tools',
     'artifacts-and-code-execution',
     'background-jobs',
+    'large-toolsets',
     'monitors',
     'remote-device',
     'creating-a-tool',

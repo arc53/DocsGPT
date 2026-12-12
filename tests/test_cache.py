@@ -1054,3 +1054,135 @@ def test_the_llm_cache_defaults_keep_the_previous_behaviour():
     fields = LLMSettings.model_fields
     assert fields["LLM_CACHE_ENABLED"].default is True
     assert fields["LLM_CACHE_TTL"].default == 1800
+
+
+class _Answerer:
+    """An LLM-like instance whose raw call records how its reply finished, as a provider's ``_raw_gen`` does."""
+
+    def __init__(self, finish_reason):
+        self.finish_reason = finish_reason
+        self._last_finish_reason = None
+
+
+@pytest.mark.unit
+@patch("docsgpt.cache.get_redis_instance")
+def test_gen_cache_never_stores_a_reply_cut_off_at_its_output_limit(mock_make_redis):
+    mock_redis_instance = MagicMock()
+    mock_make_redis.return_value = mock_redis_instance
+    mock_redis_instance.get.return_value = None
+
+    @gen_cache
+    def mock_function(self, model, messages, stream, tools):
+        self._last_finish_reason = self.finish_reason
+        return "half an answer"
+
+    llm = _Answerer("length")
+    assert mock_function(llm, "m", [{"role": "user", "content": "q"}], stream=False, tools=None) == "half an answer"
+    mock_redis_instance.set.assert_not_called()
+
+    llm.finish_reason = "stop"
+    mock_function(llm, "m", [{"role": "user", "content": "q"}], stream=False, tools=None)
+    mock_redis_instance.set.assert_called_once()
+
+
+@pytest.mark.unit
+@patch("docsgpt.cache.get_redis_instance")
+def test_gen_cache_hit_forgets_the_previous_calls_finish_reason(mock_make_redis):
+    mock_redis_instance = MagicMock()
+    mock_make_redis.return_value = mock_redis_instance
+    mock_redis_instance.get.return_value = b"cached_result"
+
+    @gen_cache
+    def mock_function(self, model, messages, stream, tools):
+        raise AssertionError("a cache hit never calls the provider")
+
+    llm = _Answerer("stop")
+    llm._last_finish_reason = "length"  # how the previous call on this instance ended
+
+    assert mock_function(llm, "m", [{"role": "user", "content": "q"}], stream=False, tools=None) == "cached_result"
+    assert llm._last_finish_reason is None
+
+
+@pytest.mark.unit
+@patch("docsgpt.cache.time.sleep", lambda s: None)
+@patch("docsgpt.cache.get_redis_instance")
+def test_stream_cache_never_stores_a_stream_cut_off_at_its_output_limit(mock_make_redis):
+    mock_redis_instance = MagicMock()
+    mock_make_redis.return_value = mock_redis_instance
+    mock_redis_instance.get.return_value = None
+
+    @stream_cache
+    def mock_function(self, model, messages, stream, tools):
+        yield "half an "
+        yield "answer"
+        self._last_finish_reason = self.finish_reason
+
+    llm = _Answerer("length")
+    messages = [{"role": "user", "content": "q"}]
+    assert "".join(mock_function(llm, "m", messages, stream=True, tools=None)) == "half an answer"
+    mock_redis_instance.set.assert_not_called()
+
+    llm.finish_reason = "stop"
+    list(mock_function(llm, "m", messages, stream=True, tools=None))
+    mock_redis_instance.set.assert_called_once()
+
+
+@pytest.mark.unit
+@patch("docsgpt.cache.time.sleep", lambda s: None)
+@patch("docsgpt.cache.get_redis_instance")
+def test_stream_cache_hit_forgets_the_previous_calls_finish_reason(mock_make_redis):
+    mock_redis_instance = MagicMock()
+    mock_make_redis.return_value = mock_redis_instance
+    mock_redis_instance.get.return_value = json.dumps({"version": 1, "chunks": ["cached"]}).encode()
+
+    @stream_cache
+    def mock_function(self, model, messages, stream, tools):
+        raise AssertionError("a cache hit never calls the provider")
+        yield  # pragma: no cover
+
+    llm = _Answerer("stop")
+    llm._last_finish_reason = "length"  # how the previous call on this instance ended
+
+    assert list(mock_function(llm, "m", [{"role": "user", "content": "q"}], stream=True, tools=None)) == ["cached"]
+    assert llm._last_finish_reason is None
+
+
+def _openai_stream_ending(finish_reason):
+    """An OpenAI LLM whose chat stream carries ``finish_reason`` on its last text frame."""
+    import types
+
+    from docsgpt.llm.openai import OpenAILLM
+
+    def line(content, finish=None):
+        delta = types.SimpleNamespace(content=content, tool_calls=None)
+        return types.SimpleNamespace(usage=None, choices=[types.SimpleNamespace(delta=delta, finish_reason=finish)])
+
+    llm = OpenAILLM(api_key="sk-test", user_api_key=None)
+    llm.client = types.SimpleNamespace(
+        chat=types.SimpleNamespace(
+            completions=types.SimpleNamespace(
+                create=lambda **kwargs: iter([line("half an "), line("answer", finish_reason)])
+            )
+        )
+    )
+    return llm
+
+
+@pytest.mark.unit
+@patch("docsgpt.cache.time.sleep", lambda s: None)
+@patch("docsgpt.cache.get_redis_instance")
+def test_stream_cache_never_stores_an_openai_stream_cut_off_on_its_last_text_frame(mock_make_redis):
+    mock_redis_instance = MagicMock()
+    mock_make_redis.return_value = mock_redis_instance
+    mock_redis_instance.get.return_value = None
+    messages = [{"role": "user", "content": "q"}]
+
+    llm = _openai_stream_ending("length")
+    cached = stream_cache(llm._raw_gen_stream)
+    assert "".join(cached(llm, "gpt-4o", messages, True, None)) == "half an answer"
+    mock_redis_instance.set.assert_not_called()
+
+    llm = _openai_stream_ending("stop")
+    cached = stream_cache(llm._raw_gen_stream)
+    assert "".join(cached(llm, "gpt-4o", messages, True, None)) == "half an answer"
+    mock_redis_instance.set.assert_called_once()

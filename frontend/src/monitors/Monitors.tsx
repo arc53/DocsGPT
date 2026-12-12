@@ -1,4 +1,4 @@
-import { MessageSquare, Pause, Play, Trash2 } from 'lucide-react';
+import { CircleStop, MessageSquare, Pause, Play } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
@@ -187,7 +187,7 @@ export default function Monitors() {
     }
     if (LIVE.has(monitor.status)) {
       options.push({
-        icon: Trash2,
+        icon: CircleStop,
         label: t('monitors.cancel'),
         variant: 'destructive',
         separatorBefore: options.length > 0,

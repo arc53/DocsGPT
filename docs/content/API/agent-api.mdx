@@ -2,7 +2,7 @@
 title: Interacting with Agents via API
 sidebarTitle: 🔌 Agent API
 description: Learn how to programmatically interact with DocsGPT Agents using the streaming and non-streaming API endpoints.
-lastUpdated: 2026-11-26
+lastUpdated: 2026-12-04
 ---
 
 # Interacting with Agents via API
@@ -12,7 +12,7 @@ DocsGPT Agents can be accessed programmatically through API endpoints. This page
 - Non-streaming answers (`/api/answer`)
 - Streaming answers over SSE (`/stream`)
 - Tools that need approval (pausing and resuming a turn)
-- Search without a model call (`/api/search`)
+- Search without generating an answer (`/api/search`)
 - An agent's starters, the suggested first questions (`/api/agent_starters`)
 - File/image attachments (`/api/store_attachment` + `/api/task_status` + `/stream`)
 - Agent export and import
@@ -55,7 +55,7 @@ A key holder can't approve anything on the agent owner's behalf. When the agent 
 
 - `POST /api/answer` (non-streaming)
 - `POST /stream` (SSE streaming)
-- `POST /api/search` (search without a model call)
+- `POST /api/search` (search without generating an answer)
 - `POST /api/agent_starters` (the agent's starters)
 - `POST /api/store_attachment` (multipart upload)
 - `GET /api/task_status?task_id=...` (Celery task polling)
@@ -192,7 +192,7 @@ Each `data:` frame is JSON with `type`:
 | `message_id` | `message_id`, `conversation_id`, `request_id` | First event of the stream. `message_id` identifies the answer being written; use it to [reconnect](#reconnecting-to-an-interrupted-stream). `conversation_id` is `null` for a new conversation until the `id` event. |
 | `answer` | `answer` | Incremental answer chunk. |
 | `thought` | `thought` | Reasoning chunk (model and agent dependent). |
-| `source` | `source` | The retrieved sources and chunks. |
+| `source` | `source` | The retrieved sources and chunks. A chunk from a source whose **Link to the original files** is off carries no `url`, and its `source` is the document's path in the source, not its web address (see [Retrieval configuration](/Sources/Per-source-configuration#retrieval-configuration)). |
 | `tool_call` | `data` | One tool call's progress or outcome: `tool_name`, `action_name`, `call_id`, `arguments`, `status` (`pending`, `completed`, `error`, `denied`, `skipped`, `awaiting_approval`, `awaiting_answer` or `requires_client_execution`) and `result` or `error`. A call that made files also has `artifacts` (see [Artifacts](#artifacts)). |
 | `tool_calls` | `tool_calls` | The completed tool calls of the turn. |
 | `tool_calls_pending` | `data.pending_tool_calls` | The turn paused on tools that need approval or client-side execution. See [Tools that need approval](#tools-that-need-approval). |
@@ -463,7 +463,7 @@ S3 storage.
 
 ## Search API
 
-`POST /api/search` returns the chunks of an agent's sources that best match a query, without calling a model. The [search widget](/Extensions/search-widget) uses it.
+`POST /api/search` returns the chunks of an agent's sources that best match a query. It calls no model unless the agent has a model-backed `retrieval` [guardrail](/Agents/guardrails): a `policy` control costs one model call per search, counted against the agent's usage limits, and an `injection_model` control asks the decision model about each passage it has no stored score for. The [search widget](/Extensions/search-widget) uses it. Within each source's results, passages of the documents the query names by a code, such as `X1241241`, come first ([automatic name lookup](/Sources/Per-source-configuration#the-automatic-name-lookup)).
 
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
@@ -481,11 +481,16 @@ The response is a JSON list, empty when the agent has no sources:
 
 ```json
 [
-  {"text": "To reset your password, open Settings...", "title": "account.md", "source": "..."}
+  {"text": "To reset your password, open Settings...", "title": "account.md", "source": "..."},
+  {"text": "Plans renew on the first...", "title": "Billing", "source": "Policies/Billing.docx", "url": "https://..."}
 ]
 ```
 
-Errors: `400` when `question` or `api_key` is missing, `401` for an unknown key, `500` if the search fails.
+`source` is the web address of a page from a Website source, a GitHub file, a Reddit post or a Linear issue, and the document's path for a file. `url` is the document's link while the source's **Link to the original files** is on: the page's web address, or a synced file's link in the service it came from (Google Drive, SharePoint, Confluence). A result whose document has no link of its own, such as an uploaded file, has no `url`. When the switch is off there is no `url`, and `source` is the document's path for web documents too (its title for a page stored without one), so no address is returned.
+
+The agent's `retrieval` [guardrails](/Agents/guardrails) run on the results: a passage a control withholds is left out, and a redaction masks a passage's text and title, not its `source`.
+
+Errors: `400` when `question` or `api_key` is missing, `401` for an unknown key, `403` for a paused agent (or, with a `policy` control, one with nobody to bill), `429` when the agent has a `policy` control and the payer's allowance or the agent's token limit is used up, `500` if the search fails.
 
 ## Starters API
 

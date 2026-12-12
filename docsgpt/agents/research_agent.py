@@ -14,8 +14,11 @@ from docsgpt.agents.tools.graph_search import add_graph_search_tool
 from docsgpt.agents.tools.internal_search import add_internal_search_tool
 from docsgpt.agents.tools.wiki import add_wiki_tool
 from docsgpt.agents.tools.think import THINK_TOOL_ENTRY, THINK_TOOL_ID
-from docsgpt.llm.handlers.base import ToolCall, _bound_tool_response_for_llm, take_tool_images
+from docsgpt.agents.tool_search import activate_called
+from docsgpt.llm.handlers.base import ToolCall, bound_tool_result_for_llm, take_tool_images
 from docsgpt.logging import LogContext
+from docsgpt.retriever.base import quote_source_name
+from docsgpt.retriever.labels import UNTITLED, prompt_fields, title_withheld
 
 logger = logging.getLogger(__name__)
 
@@ -88,21 +91,34 @@ class CitationManager:
         mapping_lines = []
         for doc in docs:
             num = self.add(doc)
-            title = doc.get("title", "Untitled")
+            title = UNTITLED if title_withheld(doc) else doc.get("title", UNTITLED)
             mapping_lines.append(f"[{num}] {title}")
         return "\n".join(mapping_lines)
 
     def format_references(self) -> str:
-        """Generate [N] -> source mapping for report footer."""
+        """Generate the ``[N] "title" (path: …, url: …)`` lines for the report's references.
+
+        The footer goes into the synthesis prompt and from there into the
+        report, so it is built from the screened labels the model sees
+        elsewhere (``prompt_fields``): the title (else the file name; a
+        withheld one is ``"Untitled"``), the document's path and, only while
+        its source shows links, its address. Never the chunk's raw
+        ``source``: that is a stored path, a worker's temp path, a source id
+        or an address the source may not show. Each value is JSON-quoted so it
+        stays on its line.
+
+        Returns:
+            str: One line per citation, in number order, or ``"No sources found."``.
+        """
         if not self.citations:
             return "No sources found."
         lines = []
         for num, doc in sorted(self.citations.items()):
-            title = doc.get("title", "Untitled")
-            source = doc.get("source", "Unknown")
-            filename = doc.get("filename", "")
-            display = filename or title
-            lines.append(f"[{num}] {display} — {source}")
+            fields = prompt_fields(doc)
+            title = next((value for name, value in fields if name == "source"), "")
+            where = [f"{name}: {quote_source_name(value)}" for name, value in fields if name in ("path", "url")]
+            line = f"[{num}] {quote_source_name(title) or UNTITLED}"
+            lines.append(f"{line} ({', '.join(where)})" if where else line)
         return "\n".join(lines)
 
     def get_all_docs(self) -> List[Dict]:
@@ -585,7 +601,12 @@ class ResearchAgent(BaseAgent):
 
             # Execute tool calls
             messages, last_search_empty = self._execute_step_tools_with_refinement(
-                parsed.tool_calls, tools_dict, messages, executor, last_search_empty
+                parsed.tool_calls,
+                tools_dict,
+                messages,
+                executor,
+                last_search_empty,
+                final_round=iteration >= self.max_sub_iterations - 1,
             )
 
         # Max iterations / timeout / budget — ask for summary
@@ -628,6 +649,7 @@ class ResearchAgent(BaseAgent):
         messages: List[Dict],
         executor: ToolExecutor,
         last_search_empty: bool,
+        final_round: bool = False,
     ) -> tuple[List[Dict], bool]:
         """Execute tool calls with query refinement on empty results.
 
@@ -644,6 +666,8 @@ class ResearchAgent(BaseAgent):
             messages.append(batch_assistant)
 
         for call in tool_calls:
+            # A held-back action the model called is declared from now on, run or refused.
+            activate_called(executor, call.name)
             # A step runs inside one turn and nobody can answer a pause here,
             # so a call that would pause (approval, a connection, the client,
             # an outside caller's write on the owner's account) is refused.
@@ -688,7 +712,10 @@ class ResearchAgent(BaseAgent):
             resolved_call = ToolCall(id=call_id, name=call.name, arguments=call.arguments)
             # As in the chat loop: every later iteration re-sends this result,
             # so the model gets a bounded copy (the journal keeps it whole).
-            result = _bound_tool_response_for_llm(result)
+            # The step's last round is followed by a summary call without tools.
+            result = bound_tool_result_for_llm(
+                self, tools_dict, call_id, result, tool=call.name, executor=executor, final=final_round
+            )
             tool_message = self.llm_handler.create_tool_message(resolved_call, result)
             messages.append(take_tool_images(executor, tool_message))
         return messages, search_returned_empty

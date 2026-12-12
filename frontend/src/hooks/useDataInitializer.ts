@@ -20,6 +20,8 @@ import {
   setAuthRequired,
   setSourceDocs,
   setSpeechAvailability,
+  setVectorStore,
+  vectorStoreInfo,
 } from '../preferences/preferenceSlice';
 import { analyticsAvailability } from '../settings/insights/useAnalyticsAvailability';
 import type { AppDispatch } from '../store';
@@ -39,7 +41,8 @@ import { loadWorkspaces, selectWorkspaceId } from '../workspace/workspaceSlice';
  * - Fetching and setting up conversations
  * - Loading the caller's workspaces (Personal and their teams)
  * - Reading which speech features the server has switched on, and whether
- *   conversation insights are, with the insights editor's limits
+ *   conversation insights are, with the insights editor's limits, and the
+ *   vector store with what it can do
  *
  * The lists load again when the workspace switches; an answer from before a
  * switch is dropped.
@@ -78,6 +81,7 @@ export default function useDataInitializer(
         // A backend from before connectors has no flag: hide the page.
         dispatch(setConnectorsEnabled(config?.connectors_enabled === true));
         dispatch(setAnalyticsAvailability(analyticsAvailability(config)));
+        dispatch(setVectorStore(vectorStoreInfo(config)));
         const share = Number(config?.attachment_budget_share);
         dispatch(
           setAttachmentBudgetShare(

@@ -1,8 +1,13 @@
-import type {
-  FoldedGraphTypes,
-  GraphEdge,
-  GraphNode,
-  GraphRelationship,
+import type { TFunction } from 'i18next';
+
+import { labelLocation } from '../chunkUtils';
+import {
+  normalizeEdgeLabel,
+  type FoldedGraphTypes,
+  type GraphChunkFact,
+  type GraphEdge,
+  type GraphNode,
+  type GraphRelationship,
 } from '../graphViewUtils';
 
 /** The legend's key for everything folded into "Other". */
@@ -191,6 +196,68 @@ export function chunkFileName(
   const path = chunkFilePath({ ...metadata, title: undefined });
   if (!path) return pickString(metadata?.title);
   return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+}
+
+/**
+ * What a chunk tile or a citation is named by: its document's title (the
+ * file name for a chunk the API sent no title for), then where in the
+ * document it sits (in the UI language, `labelLocation`), joined by " · ".
+ *
+ * @param item A chunk or a citation.
+ * @param t The translate function.
+ * @returns The label, or '' when nothing names it.
+ */
+export function chunkDocumentLabel(
+  item: {
+    document_title?: string | null;
+    location?: string | null;
+    loc?: Record<string, unknown> | null;
+    metadata?: Record<string, unknown>;
+  },
+  t?: TFunction,
+): string {
+  const title = pickString(item.document_title) || chunkFileName(item.metadata);
+  return [title, labelLocation(item, t)].filter(Boolean).join(' · ');
+}
+
+/**
+ * An edge's label read from the node's side: "customer of →" when the node
+ * is its source, "← primary freight provider" when it is its target.
+ *
+ * @param edge The edge's type and direction.
+ * @param fallback The label for an untyped edge ("related to").
+ */
+export function directedEdgeLabel(
+  edge: Pick<GraphRelationship, 'edge_type' | 'direction'>,
+  fallback: string,
+): string {
+  const label = normalizeEdgeLabel(edge.edge_type) || fallback;
+  return edge.direction === 'in' ? `← ${label}` : `${label} →`;
+}
+
+/**
+ * A fact a chunk supports, read from the open entity's side: "customer of →
+ * Meridian" when the entity is its source, "approached by ← Continental"
+ * when it is its target, else "Halvorsen · customer of → Meridian".
+ *
+ * @param fact The fact (`/graph/chunk`'s `facts`).
+ * @param nodeId The entity the panel shows.
+ * @param fallback The label for an untyped edge ("related to").
+ */
+export function chunkFactText(
+  fact: Pick<
+    GraphChunkFact,
+    'source' | 'target' | 'type' | 'source_node_id' | 'target_node_id'
+  >,
+  nodeId: string | undefined,
+  fallback: string,
+): string {
+  const label = normalizeEdgeLabel(fact.type) || fallback;
+  if (nodeId && fact.source_node_id === nodeId)
+    return `${label} → ${fact.target}`;
+  if (nodeId && fact.target_node_id === nodeId)
+    return `${label} ← ${fact.source}`;
+  return `${fact.source} · ${label} → ${fact.target}`;
 }
 
 /**

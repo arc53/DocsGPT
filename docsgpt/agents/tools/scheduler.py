@@ -20,10 +20,16 @@ from docsgpt.storage.db.repositories.schedules import SchedulesRepository
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.workspaces.principal import is_principal_id
 
+from .action_contracts import arr, contract, obj, scalar
 from .base import Tool
 
 
 logger = logging.getLogger(__name__)
+
+
+def _or_refusal(schema: Dict[str, Any]) -> Dict[str, Any]:
+    """``schema`` as JSON text, or a plain-text refusal starting with "Error:"."""
+    return {"anyOf": [schema, scalar("string", "A refusal, starting with 'Error:'.")]}
 
 
 class SchedulerTool(Tool):
@@ -94,6 +100,49 @@ class SchedulerTool(Tool):
         if action_name == "cancel_scheduled_task":
             return self._cancel_scheduled_task(kwargs.get("task_id", ""))
         return f"Unknown action: {action_name}"
+
+    action_contracts = {
+        "schedule_task": contract(
+            _or_refusal(
+                obj(
+                    {
+                        "task_id": scalar("string"),
+                        "resolved_run_at": scalar("string", "When it runs, ISO 8601 UTC."),
+                        "timezone": scalar("string"),
+                        "instruction": scalar("string"),
+                        "name": scalar("string"),
+                    }
+                )
+            ),
+            read_only=False,
+        ),
+        "list_scheduled_tasks": contract(
+            _or_refusal(
+                obj(
+                    {
+                        "tasks": arr(
+                            obj(
+                                {
+                                    "task_id": scalar("string"),
+                                    "instruction": scalar("string"),
+                                    "name": scalar(["string", "null"], "Null when the task was saved without one."),
+                                    "resolved_run_at": scalar("string", "When it runs, ISO 8601 UTC."),
+                                    "timezone": scalar("string"),
+                                    "status": scalar("string"),
+                                }
+                            ),
+                            "Pending one-time tasks, soonest first.",
+                        )
+                    }
+                )
+            ),
+            read_only=True,
+        ),
+        "cancel_scheduled_task": contract(
+            _or_refusal(obj({"task_id": scalar("string"), "status": scalar("string", enum=["cancelled"])})),
+            read_only=False,
+        ),
+    }
 
     def get_actions_metadata(self) -> List[Dict[str, Any]]:
         """Action schemas for the LLM tool catalogue."""

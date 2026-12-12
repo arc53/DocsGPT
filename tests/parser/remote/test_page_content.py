@@ -23,6 +23,7 @@ from docsgpt.parser.remote.page_content import (
     page_document,
 )
 from docsgpt.security.safe_url import UnsafeUserUrlError
+from docsgpt.storage.db.document_identity import url_key
 
 URL = "https://docs.example.com/guide/setup"
 
@@ -325,6 +326,10 @@ class TestPageDocument:
             "title": "Setup | Example",
             "language": "en",
             "file_path": "guide/setup.md",
+            "doc_key": url_key(URL),
+            "url": URL,
+            "media_type": "text/html",
+            "origin": {"language": "en"},
         }
 
     def test_host_prefixed_file_path_when_asked(self):
@@ -769,6 +774,17 @@ class TestFetchPageRedirects:
         with pytest.raises(RedirectError):
             self._fetch({"https://x.io/docs": (status, headers, b"<h1>Moved</h1>")})
 
+    def test_a_304_to_a_conditional_request_is_the_answer_not_a_failure(self):
+        """D22: the page is the one the validators name; it comes back with no body."""
+        from docsgpt.parser.remote.page_content import conditional_headers
+
+        headers = conditional_headers({"http_etag": '"v1"'})
+        assert headers["If-None-Match"] == '"v1"' and "User-Agent" in headers
+        response, _ = self._fetch({"https://x.io/docs": (304, {}, b"")}, headers=headers)
+
+        assert (response.status_code, response.content, response.url) == (304, b"", "https://x.io/docs")
+        assert conditional_headers({}) is None and conditional_headers(None) is None
+
     def test_every_hop_passes_the_ssrf_guard(self, monkeypatch):
         def send(self, prepared, **kwargs):
             response = requests.Response()
@@ -782,3 +798,132 @@ class TestFetchPageRedirects:
         with patch("socket.getaddrinfo", return_value=addrinfo):
             with pytest.raises(UnsafeUserUrlError):
                 fetch_page("http://example.com/start")
+
+
+@pytest.mark.unit
+class TestPageFacts:
+    """M04: what the one fetch says about a page (headers, ``<meta>``), never a second request."""
+
+    HEAD = (
+        "<title>Setup</title>"
+        "<meta name='Author' content='Ada Lovelace'>"
+        "<meta property='article:published_time' content='2024-01-02T03:04:05Z'>"
+        "<meta property='article:modified_time' content='2024-03-04T05:06:07+01:00'>"
+        "<link rel='canonical' href='/guide/setup-v2'>"
+    )
+
+    def test_a_page_keeps_its_validators_author_dates_language_and_canonical_address(self):
+        headers = {"ETag": 'W/"abc123"', "Last-Modified": "Tue, 05 Mar 2024 10:00:00 GMT"}
+        doc = page_document(
+            _page(f"<main>{ARTICLE}</main>", head=self.HEAD, lang="en-GB").encode(),
+            "text/html; charset=utf-8", URL, headers=headers,
+        )
+
+        meta = doc.extra_info
+        assert meta["media_type"] == "text/html"
+        assert meta["author"] == "Ada Lovelace"
+        assert meta["origin_created_at"] == "2024-01-02T03:04:05+00:00"
+        assert meta["origin_modified_at"] == "2024-03-04T04:06:07+00:00"
+        assert meta["origin"] == {"canonical_url": "https://docs.example.com/guide/setup-v2", "language": "en-GB"}
+        # The response's validators are kept, volatile: a deploy moves them for unchanged pages.
+        assert (meta["http_etag"], meta["http_last_modified"]) == ('W/"abc123"', "Tue, 05 Mar 2024 10:00:00 GMT")
+        assert "version" not in meta and "fetched_at" not in meta
+
+    def test_the_header_is_no_origin_date(self):
+        """``Last-Modified`` moves on a deploy whatever the page says, so it never becomes the page's date."""
+        doc = page_document(
+            _page(f"<main>{ARTICLE}</main>").encode(), "text/html", URL,
+            headers={"Last-Modified": "Tue, 05 Mar 2024 10:00:00 GMT"},
+        )
+        assert "origin_modified_at" not in doc.extra_info
+        assert "origin_created_at" not in doc.extra_info and "author" not in doc.extra_info
+
+    def test_a_date_out_of_range_in_utc_is_no_date_and_the_page_loads(self):
+        """A "no date" placeholder such as ``0001-01-01T00:00:00+01:00`` has no UTC time a datetime holds."""
+        head = "<meta property='article:published_time' content='0001-01-01T00:00:00+01:00'>"
+        doc = page_document(_page(f"<main>{ARTICLE}</main>", head=head).encode(), "text/html", URL)
+        assert doc.text and "origin_created_at" not in doc.extra_info
+
+    @pytest.mark.parametrize("sent", [
+        b'W/"abc123"',
+        '"v1-é"'.encode("utf-8"),
+        '"v1-€"'.encode("utf-8"),
+        '"v1-é"'.encode("latin-1"),  # one byte, not UTF-8
+    ], ids=["ascii", "utf-8", "utf-8-three-bytes", "single-byte"])
+    def test_a_validator_goes_back_as_the_bytes_the_server_sent(self, sent):
+        """``http.client`` reads header bytes as latin-1 and sends them so: the bytes go back unchanged, whatever
+        their encoding, so the server can answer ``304``."""
+        import http.client
+
+        from docsgpt.parser.remote.page_content import _page_facts, conditional_headers
+
+        received = http.client.parse_headers(io.BytesIO(
+            b"ETag: " + sent + b"\r\nLast-Modified: " + sent + b"\r\n\r\n",
+        ))
+        facts = _page_facts("text/html", {"ETag": received["ETag"], "Last-Modified": received["Last-Modified"]})
+        headers = conditional_headers(facts)
+
+        assert headers["If-None-Match"].encode("latin-1") == sent
+        assert headers["If-Modified-Since"].encode("latin-1") == sent
+        # As a request sends them.
+        prepared = requests.Request("GET", "https://x.io/docs", headers=headers).prepare()
+        assert prepared.headers["If-None-Match"].encode("latin-1") == sent
+
+    @pytest.mark.parametrize("etag", ['"v1-€"', '"v1"\r\nX-Injected: 1', ' "v1"'],
+                             ids=["not-latin-1", "line-break", "leading-space"])
+    def test_a_validator_that_cannot_go_back_is_left_out_not_sent(self, etag):
+        """A value no request can carry (one kept decoded, say) is left out: the page is fetched whole."""
+        from docsgpt.parser.remote.page_content import conditional_headers
+
+        headers = conditional_headers({"http_etag": etag, "http_last_modified": "Tue, 05 Mar 2024 10:00:00 GMT"})
+
+        assert "If-None-Match" not in headers
+        assert headers["If-Modified-Since"] == "Tue, 05 Mar 2024 10:00:00 GMT"
+        requests.Request("GET", "https://x.io/docs", headers=headers).prepare()
+        assert conditional_headers({"http_etag": etag}) is None
+
+    def test_an_author_given_as_an_address_is_no_name_and_a_non_web_canonical_is_dropped(self):
+        head = (
+            "<meta property='article:author' content='https://social.example/ada'>"
+            "<link rel='canonical' href='javascript:alert(1)'>"
+        )
+        doc = page_document(_page(f"<main>{ARTICLE}</main>", head=head).encode(), "text/html", URL)
+        assert "author" not in doc.extra_info
+        assert "canonical_url" not in doc.extra_info["origin"]
+
+    def test_plain_text_keeps_the_response_facts(self):
+        doc = page_document(b"# Notes\nplain", "text/markdown", URL, headers={"ETag": '"v1"'})
+        assert (doc.extra_info["http_etag"], doc.extra_info["media_type"]) == ('"v1"', "text/markdown")
+
+
+class TestConditionalRedirects:
+    """A page's validators name that page; a redirect target never answers 304 to them."""
+
+    def test_a_redirect_target_is_fetched_without_the_original_pages_validators(self):
+        from docsgpt.parser.remote.page_content import conditional_headers
+
+        sent = {}
+
+        def hops(url, *, max_bytes, headers=None, timeout=10.0, total_timeout=None, truncate=False):
+            sent[url] = dict(headers or {})
+            response = requests.Response()
+            response.url = "http://93.184.216.34/pinned"
+            if url == "https://x.io/a":
+                response.status_code = 301
+                response.headers["Location"] = "/b"
+                return b"", response
+            # Page B happens to carry A's old Last-Modified: an Apache-style server answers 304 to it.
+            if (headers or {}).get("If-Modified-Since") == "Tue, 05 Mar 2024 10:00:00 GMT":
+                response.status_code = 304
+                return b"", response
+            response.status_code = 200
+            response.headers["Content-Type"] = "text/html"
+            return b"<html><body>Page B</body></html>", response
+
+        headers = conditional_headers({"http_last_modified": "Tue, 05 Mar 2024 10:00:00 GMT"})
+        with patch("docsgpt.parser.remote.page_content.pinned_fetch_bytes", hops):
+            response = fetch_page("https://x.io/a", headers=headers)
+
+        assert "If-Modified-Since" not in sent["https://x.io/b"]
+        assert (response.status_code, response.url) == (200, "https://x.io/b")
+        assert b"Page B" in response.content

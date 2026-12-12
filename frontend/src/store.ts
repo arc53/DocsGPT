@@ -78,6 +78,7 @@ const preloadedState: { preference: Preference } = {
     analyticsEnabled: false,
     analyticsMaxTopics: MAX_TOPICS,
     analyticsMaxOverlapping: MAX_OVERLAPPING,
+    vectorStore: null,
   },
 };
 const store = configureStore({

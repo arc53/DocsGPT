@@ -1815,8 +1815,8 @@ class TestRelevanceShedding:
         user = agent._build_messages("short system", "Q?")[-1]["content"]
 
         assert [d["title"] for d in agent.retrieved_docs] == ["a.md", "c.md"]
-        assert '<document index="1">\n<source>a.md</source>' in user
-        assert '<document index="2">\n<source>c.md</source>' in user
+        assert '<document index="1">\n<source>"a.md"</source>' in user
+        assert '<document index="2">\n<source>"c.md"</source>' in user
         assert "big.md" not in user and 'index="3"' not in user
 
     def test_citations_and_sources_follow_the_documents_the_model_saw(

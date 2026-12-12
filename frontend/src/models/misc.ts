@@ -73,7 +73,6 @@ export type SourceRetrievalConfig = {
 export type SourceGraphConfig = {
   extraction_model?: string | null; // null → instance default model
   max_chunks?: number | null; // null → GRAPHRAG_MAX_CHUNKS_FOR_EXTRACTION
-  gleanings?: number; // extra extraction passes per chunk, default 0
 };
 
 /**
@@ -96,9 +95,25 @@ export type SourceConfig = {
 export type Doc = {
   id?: string;
   name: string;
+  // The owner's note about what it holds (sources API); null when none.
+  description?: string | null;
+  // When its index was last built (ingest, sync or reingest); `date` is the
+  // same value under its old name, kept one release. Read `lastSyncedAt`.
   date: string;
+  last_synced_at?: string;
+  // When it was added, and when its settings or content last changed.
+  created_at?: string;
+  updated_at?: string;
+  // The embedding model its index was built with.
   model: string;
-  tokens?: string;
+  // Whether that is the current embedding model (sources API); false means
+  // its chunks can't be edited until a re-ingest.
+  model_current?: boolean;
+  // The index's size: tokens, chunks and UTF-8 bytes of chunk text (sources
+  // API); null until the next ingest, sync or reingest counts them.
+  tokens?: number | null;
+  chunk_count?: number | null;
+  byte_size?: number | null;
   type?: string;
   retriever?: string;
   syncFrequency?: string;
@@ -121,6 +136,9 @@ export type Doc = {
   website?: { hosts: string[]; pages: number } | null;
   // How many files the source's tree holds; null for a flat source.
   files?: number | null;
+  // No files: converting it to a wiki turns it into one in place rather
+  // than copying it, which its editors may do (sources API).
+  blank?: boolean;
   // Files a connector source's last sync couldn't read (download or parse);
   // left out of its index until a sync reads them (sources API).
   filesFailed?: number;
@@ -151,13 +169,6 @@ export type Doc = {
   folder_id?: string | null;
   folder_path?: { id: string; name: string }[];
 };
-
-/**
- * A source as the app-wide knowledge list (`/api/sources`, `getDocs`) gives
- * it: the paginated listing's fields, `website` and `files` included, but
- * the folder flag named `is_nested` (see `asListedDoc`).
- */
-export type KnowledgeDoc = Doc & { is_nested?: boolean };
 
 export type GetDocsResponse = {
   docs: Doc[];

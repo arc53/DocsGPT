@@ -1705,3 +1705,68 @@ class TestAnalyticsConsumers:
         assert commands._analytics_consumers("redis://localhost:6379/0", "analytics") == ["analytics@mac"]
         monkeypatch.setattr(Inspect, "active_queues", lambda self: {"celery@mac": [{"name": "docsgpt"}]})
         assert commands._analytics_consumers("redis://localhost:6379/0", "analytics") == []
+
+
+class TestVectorStoreCheck:
+    """The store, its tier, and what the settings ask of it that it can't do."""
+
+    def test_the_default_store_and_its_tier(self):
+        check = commands._check_vector_store({})
+        assert check.level == "ok"
+        assert check.detail == "faiss (standard tier)"
+
+    def test_pgvector_with_graphrag_on_is_fine(self):
+        check = commands._check_vector_store({"VECTOR_STORE": "pgvector", "GRAPHRAG_ENABLED": "true"})
+        assert check.level == "ok"
+        assert check.detail == "pgvector (full tier)"
+
+    @pytest.mark.parametrize("store, tier", [("faiss", "standard"), ("qdrant", "standard"), ("milvus", "basic")])
+    def test_graphrag_on_a_store_without_it_warns(self, store, tier):
+        check = commands._check_vector_store({"VECTOR_STORE": store, "GRAPHRAG_ENABLED": "true"})
+        assert check.level == "warn"
+        assert check.detail.startswith(f"{store} ({tier} tier)")
+        assert "GRAPHRAG_ENABLED" in check.detail
+        assert "graphrag" in check.detail
+
+    def test_only_the_settings_file_counts(self, monkeypatch):
+        monkeypatch.setenv("VECTOR_STORE", "pgvector")
+        assert commands._check_vector_store({}).detail == "faiss (standard tier)"
+
+    @pytest.mark.parametrize("store, extra, module", [
+        ("milvus", "milvus", "pymilvus"), ("elasticsearch", "elasticsearch", "elasticsearch"),
+        ("mongodb", "mongodb", "pymongo"),
+    ])
+    def test_a_store_whose_client_is_not_installed_warns_with_the_install_command(
+        self, monkeypatch, store, extra, module
+    ):
+        """Importing the store class needs no client, so loading it proves nothing."""
+        monkeypatch.setattr("docsgpt.core.optional_deps.is_available", lambda name: name != module)
+        check = commands._check_vector_store({"VECTOR_STORE": store})
+        assert check.level == "warn"
+        assert f"{module} is not installed" in check.detail
+        assert f"uv sync --extra {extra}" in check.detail and f"requirements-{extra}.txt" in check.detail
+
+    def test_a_store_whose_client_is_installed_is_fine(self, monkeypatch):
+        monkeypatch.setattr("docsgpt.core.optional_deps.is_available", lambda name: True)
+        check = commands._check_vector_store({"VECTOR_STORE": "mongodb"})
+        assert check.level == "ok"
+        assert check.detail == "mongodb (basic tier)"
+
+    def test_in_docker_the_published_images_have_no_store_client(self, monkeypatch):
+        """The containers, not this process, run the store: the host's packages say nothing about them."""
+        monkeypatch.setattr("docsgpt.core.optional_deps.is_available", lambda name: True)
+        check = commands._check_vector_store({"VECTOR_STORE": "mongodb"}, docker=True)
+        assert check.level == "warn"
+        assert "unless DOCSGPT_IMAGE_TAG names an image built with --build-arg EXTRAS=mongodb" in check.detail
+
+    def test_in_docker_extras_in_the_settings_say_nothing_about_the_image(self, monkeypatch):
+        """The stack runs the image DOCSGPT_IMAGE_TAG names and never builds one, so EXTRAS there changes nothing."""
+        monkeypatch.setattr("docsgpt.core.optional_deps.is_available", lambda name: False)
+        check = commands._check_vector_store({"VECTOR_STORE": "milvus", "EXTRAS": "docling, milvus"}, docker=True)
+        assert check.level == "warn"
+        assert "--build-arg EXTRAS=milvus" in check.detail
+
+    def test_settings_that_do_not_load_are_a_warning(self):
+        check = commands._check_vector_store({"VECTOR_STORE": "not-a-store"})
+        assert check.level == "warn"
+        assert "do not load" in check.detail

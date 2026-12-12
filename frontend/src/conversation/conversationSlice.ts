@@ -139,6 +139,7 @@ export function mapServerQueryToClient(raw: any): Query {
     workflow_run_id: raw?.workflow_run_id ?? undefined,
     attachments: raw?.attachments ?? undefined,
     messageId: raw?.message_id ?? undefined,
+    timestamp: raw?.timestamp ?? undefined,
     messageStatus: status,
     requestId: raw?.request_id ?? undefined,
     lastHeartbeatAt: raw?.last_heartbeat_at ?? undefined,
@@ -190,6 +191,7 @@ const initialState: ConversationState = {
   queries: [],
   status: 'idle',
   conversationId: null,
+  conversationName: null,
 };
 
 const API_STREAMING = envVar('VITE_API_STREAMING') === 'true';
@@ -406,6 +408,11 @@ export const loadConversation = createAsyncThunk<
       query: { conversationId: id },
     }),
   );
+  dispatch(
+    conversationSlice.actions.setConversationName(
+      typeof data.name === 'string' ? data.name : null,
+    ),
+  );
 
   // Only tail the trailing message; earlier in-flight rows are rare.
   const lastIdx = mappedQueries.length - 1;
@@ -548,6 +555,7 @@ async function answerQuestion(
                   index: targetIndex,
                   messageId: data.message_id,
                   requestId: data.request_id,
+                  timestamp: data.timestamp,
                 }),
               );
             } else if (data.type === 'thought') {
@@ -696,6 +704,7 @@ async function answerQuestion(
                   index: targetIndex,
                   messageId: data.message_id,
                   requestId: data.request_id,
+                  timestamp: data.timestamp,
                 }),
               );
             } else if (data.type === 'thought') {
@@ -865,18 +874,8 @@ async function answerQuestion(
         (state.preference.selectedFolders ?? []).map((folder) => folder.id),
       );
       if (answer) {
-        const sourcesPrepped = answer.sources.map(
-          (source: { title: string }) => {
-            if (source && source.title) {
-              const titleParts = source.title.split('/');
-              return {
-                ...source,
-                title: titleParts[titleParts.length - 1],
-              };
-            }
-            return source;
-          },
-        );
+        // A title is a name, not a path: shown whole (`API / Authentication`).
+        const sourcesPrepped = answer.sources;
 
         const targetIndex = indx ?? state.conversation.queries.length - 1;
 
@@ -1402,6 +1401,7 @@ async function sendToolActions(
             index: targetIndex,
             messageId: data.message_id,
             requestId: data.request_id,
+            timestamp: data.timestamp,
           }),
         );
       } else if (data.type === 'thought') {
@@ -1535,6 +1535,8 @@ export const conversationSlice = createSlice({
       delete state.queries[index].messageStatus;
       delete state.queries[index].requestId;
       delete state.queries[index].lastHeartbeatAt;
+      // The new answer's time comes with its stream's message_id event.
+      delete state.queries[index].timestamp;
       // Retry keeps the key so the server can dedupe; Edit drops it.
       if (!keepIdempotencyKey) {
         delete state.queries[index].idempotencyKey;
@@ -1572,13 +1574,21 @@ export const conversationSlice = createSlice({
       state,
       action: PayloadAction<{ query: Partial<Query> }>,
     ) {
-      state.conversationId = action.payload.query.conversationId ?? null;
+      const id = action.payload.query.conversationId ?? null;
+      if (id !== state.conversationId) state.conversationName = null;
+      state.conversationId = id;
       state.status = 'idle';
     },
     // Sets id without touching status; used mid-stream where the
     // status-flipping updateConversationId would drop later chunks.
     setConversationId(state, action: PayloadAction<string | null>) {
+      if (action.payload !== state.conversationId)
+        state.conversationName = null;
       state.conversationId = action.payload;
+    },
+    /** The open chat's name, from its load. */
+    setConversationName(state, action: PayloadAction<string | null>) {
+      state.conversationName = action.payload;
     },
     updateThought(
       state,
@@ -1806,13 +1816,16 @@ export const conversationSlice = createSlice({
         index: number;
         messageId?: string;
         requestId?: string;
+        /** The saved row's ``timestamp``; a resumed turn's stream has none. */
+        timestamp?: string;
       }>,
     ) {
-      const { index, messageId, requestId } = action.payload;
+      const { index, messageId, requestId, timestamp } = action.payload;
       const query = state.queries[index];
       if (!query) return;
       if (messageId) query.messageId = messageId;
       if (requestId) query.requestId = requestId;
+      if (timestamp) query.timestamp = timestamp;
       // Mirror the server-side default so a refresh sees 'pending'.
       if (!query.messageStatus) query.messageStatus = 'pending';
     },
@@ -1945,11 +1958,18 @@ export const conversationSlice = createSlice({
       state.queries = initialState.queries;
       state.status = initialState.status;
       state.conversationId = initialState.conversationId;
+      state.conversationName = initialState.conversationName;
       handleAbort();
     },
   },
   extraReducers(builder) {
     builder
+      // A rename from the sidebar or the phone top bar: the open chat's
+      // stored name follows, for a chat the sidebar's page doesn't hold.
+      .addCase(renameConversation, (state, action) => {
+        if (action.payload.id === state.conversationId)
+          state.conversationName = action.payload.name;
+      })
       // The open chat belongs to the old workspace: close it, as New chat
       // does. Its answer keeps being written on the server.
       .addCase(switchWorkspace, (state) => {
@@ -2021,6 +2041,10 @@ export const conversationSlice = createSlice({
 export const selectQueries = (state: RootState) => state.conversation.queries;
 
 export const selectStatus = (state: RootState) => state.conversation.status;
+
+/** The open chat's name from its load; null for a new chat. */
+export const selectConversationName = (state: RootState) =>
+  state.conversation.conversationName ?? null;
 
 const NO_CALLS: ToolCallsType[] = [];
 

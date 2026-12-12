@@ -14,6 +14,7 @@ import { ListRow, ListRows } from '../ui/list-row';
  *
  * @param icon The item's icon (File, or FileText for a page).
  * @param name The item's name (a page's title).
+ * @param status A `StatusTag` after the name (a file that couldn't be fetched).
  * @param description The line under the name: a page's address, a file's size.
  * @param meta The counts ("3 chunks · 4,629 tokens · fetched …").
  * @param options The item's actions; none draws no ⋯.
@@ -21,12 +22,14 @@ import { ListRow, ListRows } from '../ui/list-row';
 export default function ItemBar({
   icon: Icon,
   name,
+  status,
   description,
   meta,
   options,
 }: {
   icon: LucideIcon;
   name: string;
+  status?: ReactNode;
   description?: ReactNode;
   meta?: string;
   options: MenuOption[];
@@ -42,7 +45,18 @@ export default function ItemBar({
               className="text-muted-foreground size-4 shrink-0"
             />
           }
-          title={name}
+          title={
+            status ? (
+              <span className="flex min-w-0 items-center gap-2">
+                <span className="truncate" title={name}>
+                  {name}
+                </span>
+                {status}
+              </span>
+            ) : (
+              name
+            )
+          }
           description={
             description || meta ? (
               <>
