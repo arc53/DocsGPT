@@ -25,6 +25,7 @@ from fastmcp.client.transports import (
     StdioTransport,
     StreamableHttpTransport,
 )
+from fastmcp.exceptions import ToolError
 import httpx2
 from mcp import ClientSession
 from mcp.client import advertise
@@ -795,6 +796,9 @@ class MCPTool(Tool):
             loop.close()
 
     def _map_error(self, operation: str, exc: Exception) -> Exception:
+        if isinstance(exc, ToolError):
+            logger.error("MCP %s failed: %s", operation, exc)
+            return exc
         for exc_type, msg_fn in self._ERROR_MAP:
             if isinstance(exc, exc_type):
                 return Exception(msg_fn(operation, self.timeout, exc))
@@ -849,6 +853,11 @@ class MCPTool(Tool):
             return self._format_result(result, action_name)
         except Exception as e:
             error_msg = str(e)
+            # A tool may have already performed a write before reporting an error.
+            if isinstance(e, ToolError):
+                raise Exception(
+                    f"Failed to execute action '{action_name}': {error_msg}"
+                ) from e
             if _is_header_mismatch(e):
                 return self._retry_with_listed_schemas(action_name, cleaned_kwargs, e)
             lower_msg = error_msg.lower()
