@@ -166,7 +166,7 @@ function useSidePanelResize({
       const w = next?.w ?? free;
       setWidth(panel, next?.full ? host : w, w);
       edge.setAttribute('aria-valuenow', String(w));
-      if (next) save(next);
+      if (next && (next.full || next.w !== free)) save(next);
       // The canvas can now measure the final page allocation, even if the
       // last pointerup moved further than the preceding pointermove.
       delete parent.dataset.resizingPanel;

@@ -702,6 +702,20 @@ describe('SidePanel variant="docked"', () => {
       }
     });
 
+    it('preserves the saved width when a drag cannot move past the subview minimum', async () => {
+      const saved = JSON.stringify({ w: 480, full: false });
+      localStorage.setItem(key, saved);
+      await dock({ atLeast: 'half' });
+      expect(width()).toBe('600px');
+      await drag('pointerdown', 600);
+      await drag('pointermove', 601);
+      await drag('pointerup', 601);
+      expect(container.hasAttribute('data-resizing-panel')).toBe(false);
+      expect(localStorage.getItem(key)).toBe(saved);
+      await dock();
+      expect(width()).toBe('480px');
+    });
+
     it('uses the half floor only for the current subview', async () => {
       await dock({ atLeast: 'half' });
       expect(width()).toBe('600px');
