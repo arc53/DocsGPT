@@ -1,5 +1,6 @@
+import type * as React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { Tooltip, TooltipContent, TooltipTrigger } from './tooltip';
 
@@ -154,5 +155,158 @@ describe('Tooltip on focus', () => {
 
   it('stays closed when focus returns to a wrapped control after a tap', async () => {
     expect(await focusWrappedChild(false)).toBe('closed');
+  });
+});
+
+describe('Tooltip on tap', () => {
+  type Mounted = Awaited<ReturnType<typeof mount>>;
+
+  async function mount(
+    props: Partial<React.ComponentProps<typeof Tooltip>> = {},
+  ) {
+    const { act } = await import('react');
+    const { createRoot } = await import('react-dom/client');
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const render = (next: Partial<React.ComponentProps<typeof Tooltip>>) =>
+      act(async () =>
+        root.render(
+          <>
+            <Tooltip {...next}>
+              <TooltipTrigger asChild>
+                <span tabIndex={0}>Paused</span>
+              </TooltipTrigger>
+              <TooltipContent>Paused after 3 failed runs</TooltipContent>
+            </Tooltip>
+            <p>Elsewhere</p>
+          </>,
+        ),
+      );
+    await render(props);
+    const trigger = host.querySelector<HTMLElement>(
+      '[data-slot="tooltip-trigger"]',
+    )!;
+    const outside = host.querySelector('p')!;
+    return {
+      act,
+      trigger,
+      outside,
+      render,
+      isOpen: () =>
+        document.querySelector('[data-slot="tooltip-content"]') !== null,
+      async cleanup() {
+        await act(async () => root.unmount());
+        host.remove();
+      },
+    };
+  }
+
+  /** A tap: down, up and the click the browser fires after them. */
+  async function tap(
+    { act }: Mounted,
+    target: Element,
+    pointerType: 'touch' | 'pen' | 'mouse' = 'touch',
+  ) {
+    await act(async () => {
+      target.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          bubbles: true,
+          cancelable: true,
+          pointerType,
+          button: 0,
+        }),
+      );
+      target.dispatchEvent(
+        new PointerEvent('pointerup', {
+          bubbles: true,
+          cancelable: true,
+          pointerType,
+          button: 0,
+        }),
+      );
+      target.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, cancelable: true }),
+      );
+    });
+    // The outside-tap listener arms on the next tick after opening.
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  }
+
+  let t: Mounted | undefined;
+  afterEach(async () => {
+    await t?.cleanup();
+    t = undefined;
+  });
+
+  it('opens on a touch tap, and a second tap closes it', async () => {
+    t = await mount({ openOnTap: true });
+    await tap(t, t.trigger);
+    expect(t.isOpen()).toBe(true);
+    await tap(t, t.trigger);
+    expect(t.isOpen()).toBe(false);
+  });
+
+  it('opens on a pen tap, and a second tap closes it', async () => {
+    t = await mount({ openOnTap: true });
+    await tap(t, t.trigger, 'pen');
+    expect(t.isOpen()).toBe(true);
+    await tap(t, t.trigger, 'pen');
+    expect(t.isOpen()).toBe(false);
+  });
+
+  it('closes on a tap outside', async () => {
+    t = await mount({ openOnTap: true });
+    await tap(t, t.trigger);
+    expect(t.isOpen()).toBe(true);
+    await tap(t, t.outside);
+    expect(t.isOpen()).toBe(false);
+  });
+
+  it('closes on Escape', async () => {
+    t = await mount({ openOnTap: true });
+    await tap(t, t.trigger);
+    expect(t.isOpen()).toBe(true);
+    await t.act(async () => {
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    });
+    expect(t.isOpen()).toBe(false);
+  });
+
+  it('closes on a scroll', async () => {
+    t = await mount({ openOnTap: true });
+    await tap(t, t.trigger);
+    expect(t.isOpen()).toBe(true);
+    await t.act(async () => {
+      document.dispatchEvent(new Event('scroll'));
+    });
+    expect(t.isOpen()).toBe(false);
+  });
+
+  it('a mouse click does not toggle it', async () => {
+    t = await mount({ openOnTap: true });
+    await tap(t, t.trigger, 'mouse');
+    expect(t.isOpen()).toBe(false);
+  });
+
+  it('ignores taps without openOnTap', async () => {
+    t = await mount();
+    await tap(t, t.trigger);
+    expect(t.isOpen()).toBe(false);
+  });
+
+  it('a tap tells a caller that controls it, and follows its open', async () => {
+    const onOpenChange = vi.fn();
+    t = await mount({ openOnTap: true, open: false, onOpenChange });
+    await tap(t, t.trigger);
+    expect(onOpenChange).toHaveBeenLastCalledWith(true);
+    expect(t.isOpen()).toBe(false);
+    await t.render({ openOnTap: true, open: true, onOpenChange });
+    expect(t.isOpen()).toBe(true);
+    await tap(t, t.trigger);
+    expect(onOpenChange).toHaveBeenLastCalledWith(false);
   });
 });

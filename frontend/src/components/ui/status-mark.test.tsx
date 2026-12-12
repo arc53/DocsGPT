@@ -36,6 +36,23 @@ function asKeyboardFocus(el: Element) {
   });
 }
 
+/** A touch tap: down, up and the click the browser fires after them. */
+async function touchTap(target: Element) {
+  await act(async () => {
+    for (const type of ['pointerdown', 'pointerup'])
+      target.dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          pointerType: 'touch',
+        }),
+      );
+    target.dispatchEvent(
+      new MouseEvent('click', { bubbles: true, cancelable: true }),
+    );
+  });
+}
+
 const tooltipText = () =>
   document.querySelector('[data-slot="tooltip-content"]')?.textContent ?? null;
 
@@ -188,6 +205,21 @@ describe('StatusMark', () => {
       expect(onRow).not.toHaveBeenCalled();
     });
 
+    it('a focusable mark opens its hint on a touch tap', async () => {
+      await act(async () =>
+        ctx.root.render(
+          <StatusMark
+            level="warning"
+            label="Couldn't fetch"
+            hint="Couldn't fetch since 28/11/2026"
+          />,
+        ),
+      );
+      const mark = ctx.host.querySelector('[data-slot="status-mark"]')!;
+      await touchTap(mark);
+      expect(tooltipText()).toContain("Couldn't fetch since 28/11/2026");
+    });
+
     it('a mark that is no tab stop lets its click select the item', async () => {
       const onRow = vi.fn();
       await act(async () =>
@@ -323,6 +355,34 @@ describe('StatusTag', () => {
       asKeyboardFocus(tag);
       await act(async () => tag.focus());
       expect(tooltipText()).toContain('Paused after 3 failed runs');
+    });
+
+    it('opens on a touch tap', async () => {
+      await act(async () =>
+        ctx.root.render(
+          <StatusTag level="warning" label="Overdue" hint="Due 3 hours ago" />,
+        ),
+      );
+      const tag = ctx.host.querySelector('[data-status-level="warning"]')!;
+      await touchTap(tag);
+      expect(tooltipText()).toContain('Due 3 hours ago');
+    });
+
+    // A tap inside a row that is a button or a picker item belongs to the row.
+    it('focusable={false} leaves a tap to the row', async () => {
+      await act(async () =>
+        ctx.root.render(
+          <StatusTag
+            level="neutral"
+            label="Paused"
+            hint="Paused by you"
+            focusable={false}
+          />,
+        ),
+      );
+      const tag = ctx.host.querySelector('[data-status-level="neutral"]')!;
+      await touchTap(tag);
+      expect(tooltipText()).toBeNull();
     });
 
     it('focusable={false} drops the tab stop but still opens on hover', async () => {

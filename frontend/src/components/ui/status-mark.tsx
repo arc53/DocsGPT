@@ -78,7 +78,8 @@ type StatusMarkProps = {
    * `false` inside a list that is one tab stop itself (a cmdk navigator):
    * the tooltip still opens on hover and the word is still read, and a click
    * on the mark selects the item. A focusable mark is a control of its own:
-   * its click stays on it, so it never opens the row it sits in.
+   * its click stays on it, so it never opens the row it sits in, and a tap
+   * opens its tooltip.
    */
   focusable?: boolean;
   className?: string;
@@ -101,7 +102,7 @@ function StatusMark({
 }: StatusMarkProps) {
   if (level === 'neutral') return null;
   return (
-    <Tooltip open={open} onOpenChange={onOpenChange}>
+    <Tooltip open={open} onOpenChange={onOpenChange} openOnTap={focusable}>
       <TooltipTrigger asChild>
         <span
           role="img"
@@ -134,9 +135,10 @@ type StatusTagProps = {
    */
   hint?: React.ReactNode;
   /**
-   * With a hint, the tag is a tab stop with the focus ring. `false` inside a
-   * row that is itself a button or a picker item: the hint still opens on
-   * hover. No effect without a hint, which leaves the tag no tab stop.
+   * With a hint, the tag is a tab stop with the focus ring, and a tap opens
+   * the hint. `false` inside a row that is itself a button or a picker item:
+   * the hint opens on hover only, and a tap belongs to the row. No effect
+   * without a hint, which leaves the tag no tab stop.
    */
   focusable?: boolean;
   className?: string;
@@ -183,8 +185,9 @@ function StatusTag({
     </Badge>
   );
   if (hint == null) return tag;
+  // A tap opens the hint too, unless the tap belongs to the row around it.
   return (
-    <Tooltip>
+    <Tooltip openOnTap={focusable}>
       <TooltipTrigger asChild>{tag}</TooltipTrigger>
       <TooltipContent>{hint}</TooltipContent>
     </Tooltip>
