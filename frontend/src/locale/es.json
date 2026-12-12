@@ -3479,6 +3479,11 @@
     },
     "textAriaLabel": "Texto del prompt"
   },
+  "pwa": {
+    "chatScreenshot": "Una respuesta de DocsGPT con citas de dos documentos",
+    "description": "Asistente de IA privado de código abierto y plataforma RAG autoalojada que responde a tus preguntas con citas de tus propios documentos.",
+    "sourceScreenshot": "El fragmento original de una cita en modo oscuro"
+  },
   "questions": {
     "answeredInMessage": "Respondidas en tu mensaje",
     "justAnswer": "Solo responde",

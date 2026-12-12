@@ -3357,6 +3357,11 @@
     },
     "textAriaLabel": "Prompt-Text"
   },
+  "pwa": {
+    "chatScreenshot": "Eine Antwort von DocsGPT mit Quellenangaben aus zwei Dokumenten",
+    "description": "Privater Open-Source-KI-Assistent und selbst gehostete RAG-Plattform für Antworten mit Quellenangaben aus deinen eigenen Dokumenten.",
+    "sourceScreenshot": "Die zitierte Originalpassage im Dunkelmodus"
+  },
   "questions": {
     "answeredInMessage": "In deiner Nachricht beantwortet",
     "justAnswer": "Einfach antworten",

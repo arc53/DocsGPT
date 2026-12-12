@@ -3319,6 +3319,11 @@
     },
     "textAriaLabel": "提示文本"
   },
+  "pwa": {
+    "chatScreenshot": "DocsGPT 引用两份文档生成的回答",
+    "description": "开源私有 AI 助手和自托管 RAG 平台，基于你自己的文档回答问题并注明出处。",
+    "sourceScreenshot": "深色模式下显示的引用原文"
+  },
   "questions": {
     "answeredInMessage": "已在你的消息中回答",
     "justAnswer": "直接回答",
