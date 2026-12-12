@@ -27,6 +27,7 @@ from docsgpt.agents.scheduler_utils import (
     ScheduleValidationError,
     clamp_once_horizon,
     cron_interval_seconds,
+    is_autopaused,
     next_cron_run,
     parse_cron,
     parse_run_at,
@@ -114,10 +115,19 @@ def _safe_route(func: Callable) -> Callable:
 
 
 def _format_schedule(row: Dict[str, Any]) -> Dict[str, Any]:
-    """Render a schedule row for the API (id-as-string + ISO timestamps)."""
+    """Render a schedule row for the API (id-as-string + ISO timestamps).
+
+    Args:
+        row: The schedule row.
+
+    Returns:
+        The JSON-ready payload, with ``autopaused`` (paused by the scheduler
+        after repeated failures), or ``{}`` for no row.
+    """
     if not row:
         return {}
     out = dict(row)
+    out["autopaused"] = is_autopaused(row)
     for key in (
         "id", "agent_id", "origin_conversation_id",
     ):

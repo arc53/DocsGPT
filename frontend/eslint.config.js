@@ -9,7 +9,11 @@ import globals from 'globals';
 import { createRequire } from 'node:module';
 
 import { cardSurfaceSelectors } from './eslint/card-surfaces.js';
-import { everywhereSelectors, pageSelectors } from './eslint/design-rules.js';
+import {
+  everywhereSelectors,
+  pageSelectors,
+  statusSelectors,
+} from './eslint/design-rules.js';
 
 const reactVersion = createRequire(import.meta.url)(
   'react/package.json',
@@ -47,6 +51,13 @@ const baseSyntaxRules = [
   // surfaces").
   ...cardSurfaceSelectors,
 ];
+
+// The status rules (statusSelectors, DESIGN.md "Status marks") roll out one
+// area at a time: each area's commit adds its directories here as globs
+// under src/ ('src/monitors/**'), and the last one folds statusSelectors into
+// the main block. ESLint rejects a block whose `files` is empty, so while the
+// list is empty the block below is left out.
+const statusLintFiles = [];
 
 export default [
   {
@@ -318,6 +329,26 @@ export default [
       },
     },
   },
+  // The areas already moved to the status rules. `no-restricted-syntax`
+  // options replace each other across blocks, so this restates every
+  // selector of the main block. It sits before the ui/ and test-file blocks,
+  // so those still win in a listed directory.
+  ...(statusLintFiles.length > 0
+    ? [
+        {
+          files: statusLintFiles,
+          rules: {
+            'no-restricted-syntax': [
+              'error',
+              ...baseSyntaxRules,
+              ...everywhereSelectors,
+              ...pageSelectors,
+              ...statusSelectors,
+            ],
+          },
+        },
+      ]
+    : []),
   {
     // The design-system components define the styles; they are not restyled.
     files: ['src/components/ui/**'],

@@ -606,12 +606,28 @@ class SchedulesRepository:
         return (result.rowcount or 0) > 0
 
     def bump_failure_count(self, schedule_id: str) -> int:
-        """Increment ``consecutive_failure_count`` and return the new value."""
+        """Count one more failure in a row for an active schedule.
+
+        Only an active schedule's failures count. No column records who
+        paused a schedule: a paused one whose count reached the auto-pause
+        threshold reads as paused by the scheduler. A run that was in flight
+        when the user paused the schedule, then failed, would otherwise push
+        the count to the threshold and make that manual pause read as the
+        scheduler's.
+
+        Args:
+            schedule_id: The schedule's id.
+
+        Returns:
+            The new count, or 0 when nothing was counted (the schedule is not
+            active, or is gone). Callers read 0 as "no failure streak": no
+            auto-pause and no first-failure notice.
+        """
         row = self._conn.execute(
             text(
                 "UPDATE schedules "
                 "SET consecutive_failure_count = consecutive_failure_count + 1 "
-                "WHERE id = CAST(:id AS uuid) "
+                "WHERE id = CAST(:id AS uuid) AND status = 'active' "
                 "RETURNING consecutive_failure_count"
             ),
             {"id": str(schedule_id)},
@@ -619,11 +635,23 @@ class SchedulesRepository:
         return int(row[0]) if row is not None else 0
 
     def reset_failure_count(self, schedule_id: str) -> None:
-        """Reset the failure counter to 0 after a successful run."""
+        """End an active schedule's failure streak.
+
+        Only an active schedule's count is reset. No column records who
+        paused a schedule: a paused one whose count reached the auto-pause
+        threshold reads as paused by the scheduler. A Run now that succeeds
+        on a schedule the scheduler paused would otherwise zero the count and
+        make that pause read as the user's, though the schedule is still
+        paused. Resume sets the status to active first, in the same
+        transaction, so its reset still applies.
+
+        Args:
+            schedule_id: The schedule's id.
+        """
         self._conn.execute(
             text(
                 "UPDATE schedules SET consecutive_failure_count = 0 "
-                "WHERE id = CAST(:id AS uuid)"
+                "WHERE id = CAST(:id AS uuid) AND status = 'active'"
             ),
             {"id": str(schedule_id)},
         )

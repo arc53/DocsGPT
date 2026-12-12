@@ -3908,6 +3908,7 @@
         "chooseRepositories": "Repositorys auf GitHub auswählen",
         "loadFailed": "Deine Repositorys konnten nicht geladen werden.",
         "noAppRepositories": "DocsGPT sieht noch keine Repositorys. Wähle auf GitHub aus, welche es lesen darf.",
+        "noMatches": "Keine Repositorys passen zu deiner Suche.",
         "noTokenRepositories": "Dieses Token kann keine Repositorys lesen. Gib ihm auf GitHub Zugriff und verbinde dann neu.",
         "rateLimited": "GitHub begrenzt die Anfragen dieses Kontos bis {{time}}. Versuche es danach erneut.",
         "repositories": "Repositorys",

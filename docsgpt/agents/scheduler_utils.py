@@ -1,13 +1,15 @@
-"""Cron/tz computations for the scheduler (shared by dispatcher, routes, and tool)."""
+"""Cron/tz computations and status tests for the scheduler (shared by dispatcher, routes, and tool)."""
 
 from __future__ import annotations
 
 import re
 from datetime import date, datetime, time, timedelta, timezone
-from typing import List, Optional
+from typing import Any, List, Mapping, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from croniter import croniter
+
+from docsgpt.core.settings import settings
 
 
 # One or more ``<amount><unit>`` parts, largest unit first by convention but
@@ -19,6 +21,40 @@ _DELAY_MULTIPLIERS = {"s": 1, "m": 60, "h": 3600, "d": 86_400}
 
 class ScheduleValidationError(ValueError):
     """Raised when a schedule's cron, run_at, or delay is invalid."""
+
+
+def autopause_threshold() -> int:
+    """Return the failure count at which the scheduler pauses a schedule.
+
+    Returns:
+        ``SCHEDULE_AUTOPAUSE_FAILURES`` as set, None read as 0. Below 1 means
+        auto-pause is off: the scheduler pauses nothing, so no schedule counts
+        as autopaused.
+    """
+    return int(settings.SCHEDULE_AUTOPAUSE_FAILURES or 0)
+
+
+def is_autopaused(schedule: Mapping[str, Any]) -> bool:
+    """Tell whether the scheduler paused a schedule after repeated failures.
+
+    No column records who paused it: a paused schedule whose
+    ``consecutive_failure_count`` reached :func:`autopause_threshold` was
+    paused by the scheduler, any other paused one by a person. With
+    auto-pause off (threshold below 1) every paused schedule was paused by a
+    person, even one whose failures still counted up.
+
+    Args:
+        schedule: A schedule row or payload with ``status`` and
+            ``consecutive_failure_count``.
+
+    Returns:
+        True when auto-pause is on and the schedule is paused at or past the
+        threshold.
+    """
+    threshold = autopause_threshold()
+    if threshold < 1 or schedule.get("status") != "paused":
+        return False
+    return int(schedule.get("consecutive_failure_count") or 0) >= threshold
 
 
 def resolve_timezone(tz_name: Optional[str]) -> ZoneInfo:

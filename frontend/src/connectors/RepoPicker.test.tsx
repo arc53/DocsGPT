@@ -155,6 +155,31 @@ describe('RepoPicker', () => {
     expect(radios()[0].textContent).toContain('octocat/hello-world');
   });
 
+  it('says no repositories match when the search finds none', async () => {
+    service.repositories.mockResolvedValue({
+      success: true,
+      repositories: REPOS,
+      install_url: null,
+    });
+    await render(null);
+    const input = container.querySelector<HTMLInputElement>('input')!;
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!;
+    await act(async () => {
+      setter.call(input, 'no-such-repo');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(radios()).toHaveLength(0);
+    expect(container.textContent).toContain(
+      'settings.connectors.github.noMatches',
+    );
+    expect(container.textContent).not.toContain(
+      'settings.connectors.noMatches',
+    );
+  });
+
   it('sends a GitHub App sign-in to choose repositories, then reloads', async () => {
     service.repositories.mockResolvedValueOnce({
       success: true,
