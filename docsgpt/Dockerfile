@@ -29,7 +29,7 @@ COPY scripts/build_frontend.sh scripts/
 RUN mkdir docsgpt && bash scripts/build_frontend.sh
 
 
-FROM ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8 AS builder
+FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS builder
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -74,7 +74,7 @@ RUN find /venv/lib/python3.12/site-packages/googleapiclient/discovery_cache/docu
         -type f ! -name 'drive.v3.json' -delete
 
 
-FROM ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8 AS final
+FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS final
 
 ENV DEBIAN_FRONTEND=noninteractive
 
