@@ -32,9 +32,8 @@ from docsgpt.activity.common import (
 from docsgpt.activity.flags import list_runs
 from docsgpt.activity.labels import tool_labels
 from docsgpt.activity.syncs import LATE_GRACE, due_batches
-from docsgpt.agents.scheduler_utils import ScheduleValidationError, cron_runs
+from docsgpt.agents.scheduler_utils import ScheduleValidationError, autopause_threshold, cron_runs
 from docsgpt.background.service import job_summary
-from docsgpt.core.settings import settings
 from docsgpt.person_requests.notices import person_labels, person_ref
 from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.repositories.person_requests import answerable_sql, may_answer_sql
@@ -834,9 +833,10 @@ def _autopaused_schedules(conn: Connection, user_id: str, team_id: Optional[str]
     """Schedules the scheduler paused after repeated failures, with their last error.
 
     Only a paused schedule at or past ``SCHEDULE_AUTOPAUSE_FAILURES``
-    consecutive failures counts, so a healthy one paused by hand stays out.
+    consecutive failures counts, so a healthy one paused by hand stays out:
+    the SQL form of ``scheduler_utils.is_autopaused``.
     """
-    threshold = max(1, int(settings.SCHEDULE_AUTOPAUSE_FAILURES or 1))
+    threshold = autopause_threshold()
     rows = query_rows(
         conn,
         """
