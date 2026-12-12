@@ -362,6 +362,27 @@ class TestUpdateCancelFailureCounters:
         repo.update(schedule_id, "u1", {"status": "active"})
         assert repo.bump_failure_count(schedule_id) == 3
 
+    def test_a_success_resets_only_an_active_schedules_count(self, pg_conn):
+        repo = SchedulesRepository(pg_conn)
+        agent_id = _insert_agent(pg_conn)
+        created = repo.create(
+            user_id="u1", agent_id=agent_id, trigger_type="recurring",
+            instruction="i", cron="* * * * *",
+            next_run_at=_now() + timedelta(minutes=1),
+        )
+        schedule_id = str(created["id"])
+        repo.bump_failure_count(schedule_id)
+        repo.bump_failure_count(schedule_id)
+        repo.update(schedule_id, "u1", {"status": "paused"})
+
+        # A Run now on a paused schedule succeeds: the count, which says who paused it, stays.
+        repo.reset_failure_count(schedule_id)
+        assert repo.get(schedule_id, "u1")["consecutive_failure_count"] == 2
+
+        repo.update(schedule_id, "u1", {"status": "active"})
+        repo.reset_failure_count(schedule_id)
+        assert repo.get(schedule_id, "u1")["consecutive_failure_count"] == 0
+
     def test_failure_counter_of_a_missing_schedule_is_zero(self, pg_conn):
         repo = SchedulesRepository(pg_conn)
         assert repo.bump_failure_count("00000000-0000-0000-0000-000000000000") == 0

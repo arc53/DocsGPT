@@ -362,6 +362,8 @@ class TestAutopausedFlag:
             resp = ScheduleResource().patch(str(row["id"]))
         assert resp.status_code == 200
         assert resp.get_json()["schedule"]["autopaused"] is False
+        # The streak ends with the resume: a later failure starts counting from one.
+        assert SchedulesRepository(pg_conn).get_internal(str(row["id"]))["consecutive_failure_count"] == 0
 
 
 class TestListForUserImages:

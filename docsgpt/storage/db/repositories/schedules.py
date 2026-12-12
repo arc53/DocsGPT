@@ -635,11 +635,23 @@ class SchedulesRepository:
         return int(row[0]) if row is not None else 0
 
     def reset_failure_count(self, schedule_id: str) -> None:
-        """Reset the failure counter to 0 after a successful run."""
+        """End an active schedule's failure streak.
+
+        Only an active schedule's count is reset. No column records who
+        paused a schedule: a paused one whose count reached the auto-pause
+        threshold reads as paused by the scheduler. A Run now that succeeds
+        on a schedule the scheduler paused would otherwise zero the count and
+        make that pause read as the user's, though the schedule is still
+        paused. Resume sets the status to active first, in the same
+        transaction, so its reset still applies.
+
+        Args:
+            schedule_id: The schedule's id.
+        """
         self._conn.execute(
             text(
                 "UPDATE schedules SET consecutive_failure_count = 0 "
-                "WHERE id = CAST(:id AS uuid)"
+                "WHERE id = CAST(:id AS uuid) AND status = 'active'"
             ),
             {"id": str(schedule_id)},
         )
