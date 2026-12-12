@@ -1,5 +1,5 @@
 import { FileDown } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
 import { useNavigate } from 'react-router-dom';
@@ -33,6 +33,7 @@ import { RadioGroup, RadioGroupItem } from '../../components/ui/radio-group';
 import { SectionHeader } from '../../components/ui/section-header';
 import { Textarea } from '../../components/ui/textarea';
 import { useDebouncedValue } from '../../hooks';
+import { useQueuedSave } from '../../hooks/useQueuedSave';
 import ConfirmationModal from '../../modals/ConfirmationModal';
 import { ActiveState } from '../../models/misc';
 import { showActionToast } from '../../notifications/actionToastSlice';
@@ -85,12 +86,25 @@ const TRANSFER_PAGE_SIZE = 100;
 const isTransferCandidate = (m: TeamMember, me?: string): boolean =>
   memberTeamRole(m) !== 'owner' && m.user_id !== me;
 
+/**
+ * Whether a field still says what the team says. Saves here send it
+ * trimmed; an API client may have stored it padded.
+ */
+const matches = (value: string, saved: string): boolean =>
+  value.trim() === saved.trim();
+
 type SettingsTabProps = {
   team: Team;
   /** The caller's role in the team (owner or admin; others never see the tab). */
   role: TeamRole;
   /** Called with whether the name or description has unsaved changes. */
   onDirtyChange?: (dirty: boolean) => void;
+  /**
+   * Called with the save the page's leave dialog offers: set while the
+   * changes can be saved, null while nothing is unsaved or the name is
+   * blank. It rejects with the message to show when the save fails.
+   */
+  onLeaveSave?: (save: (() => Promise<void>) | null) => void;
 };
 
 /**
@@ -103,6 +117,7 @@ export default function SettingsTab({
   team,
   role,
   onDirtyChange,
+  onLeaveSave,
 }: SettingsTabProps) {
   const { t } = useTranslation();
   const dispatch = useDispatch<AppDispatch>();
@@ -150,10 +165,30 @@ export default function SettingsTab({
       : role === 'owner' ||
         (Boolean(currentUserId) && team.owner_id === currentUserId);
 
-  // Another team, or the same one renamed elsewhere: show what it says now.
+  // Another team: show what it says. The same one refreshed (renamed
+  // elsewhere, or reloaded after a save): take the new value only into a
+  // field that still says what the team said before, or what a save sent
+  // it since, so what was typed while a save's refresh was out stays.
+  const synced = useRef({
+    id: team.id,
+    name: team.name,
+    description: team.description ?? '',
+  });
   useEffect(() => {
-    setName(team.name);
-    setDescription(team.description ?? '');
+    const last = synced.current;
+    const next = {
+      id: team.id,
+      name: team.name,
+      description: team.description ?? '',
+    };
+    synced.current = next;
+    const otherTeam = last.id !== next.id;
+    setName((value) =>
+      otherTeam || matches(value, last.name) ? next.name : value,
+    );
+    setDescription((value) =>
+      otherTeam || matches(value, last.description) ? next.description : value,
+    );
   }, [team.id, team.name, team.description]);
 
   // Only the owner transfers, so only they need the member list. The server
@@ -201,8 +236,7 @@ export default function SettingsTab({
   };
 
   const dirty =
-    name.trim() !== team.name ||
-    description.trim() !== (team.description ?? '');
+    !matches(name, team.name) || !matches(description, team.description ?? '');
 
   // The page's exits ask before leaving unsaved changes; once the tab
   // closes there is nothing left to lose.
@@ -211,27 +245,47 @@ export default function SettingsTab({
   }, [dirty, onDirtyChange]);
   useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
 
-  const handleSave = async () => {
-    if (!name.trim() || saving) return;
+  // Rejects with the message to show, so the leave dialog can keep it open.
+  // The inline Save and the leave dialog's share one queue: a save asked
+  // for while another runs waits, then sends the form as it stands.
+  const saveTeam = useQueuedSave(async () => {
     setSaving(true);
-    setSaveError(null);
     try {
-      const res = await teamsService.update(
-        team.id,
-        { name: name.trim(), description: description.trim() },
-        token,
-      );
-      if (!res || res.success === false) {
-        setSaveError(res?.message ?? t('settings.teams.updateFailed'));
-        return;
+      const sent = { name: name.trim(), description: description.trim() };
+      let res;
+      try {
+        res = await teamsService.update(team.id, sent, token);
+      } catch (error) {
+        throw new Error(
+          teamErrorMessage(t, error, t('settings.teams.updateFailed')),
+          { cause: error },
+        );
       }
-      refreshTeams();
-    } catch (error) {
-      setSaveError(
-        teamErrorMessage(t, error, t('settings.teams.updateFailed')),
-      );
+      if (!res || res.success === false)
+        throw new Error(res?.message ?? t('settings.teams.updateFailed'));
+      // The team now says what was sent: a field still saying it takes
+      // what the refresh brings (renamed elsewhere meanwhile or not).
+      synced.current = { id: team.id, ...sent };
+      dispatch(loadTeams({ token }));
+      dispatch(loadWorkspaces({ token }));
     } finally {
       setSaving(false);
+    }
+  });
+
+  const canSave = dirty && name.trim() !== '';
+  useEffect(() => {
+    onLeaveSave?.(canSave ? saveTeam : null);
+  }, [canSave, saveTeam, onLeaveSave]);
+  useEffect(() => () => onLeaveSave?.(null), [onLeaveSave]);
+
+  const handleSave = async () => {
+    if (!name.trim() || saving) return;
+    setSaveError(null);
+    try {
+      await saveTeam();
+    } catch (error) {
+      setSaveError((error as Error).message);
     }
   };
 

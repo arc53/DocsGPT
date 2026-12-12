@@ -334,7 +334,7 @@ describe('RemoteDeviceConfig', () => {
 
   const leaveDialog = () =>
     Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]')).find(
-      (el) => el.textContent?.includes('agents.form.leave.title'),
+      (el) => el.textContent?.includes('components.unsavedChanges.leaveTitle'),
     );
 
   it('the crumb goes back at once with nothing unsaved', async () => {
@@ -344,18 +344,167 @@ describe('RemoteDeviceConfig', () => {
     expect(leaveDialog()).toBeUndefined();
   });
 
-  it('the crumb asks before leaving an unsaved edit, and Leave goes back', async () => {
+  const saveDialog = () =>
+    Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]')).find(
+      (el) => el.textContent?.includes('components.unsavedChanges.saveTitle'),
+    );
+
+  const dialogButton = (dialog: HTMLElement, label: string) =>
+    Array.from(dialog.querySelectorAll('button')).find(
+      (el) => el.textContent === label,
+    )!;
+
+  it('the crumb offers to save an unsaved edit before leaving', async () => {
     await render(device({}));
     await rename('Renamed');
     await clickCrumb();
     expect(goBack).not.toHaveBeenCalled();
-    const dialog = leaveDialog()!;
+    expect(leaveDialog()).toBeUndefined();
+    const dialog = saveDialog()!;
     expect(dialog).toBeDefined();
-    expect(dialog.textContent).toContain('agents.form.leave.description');
-    const leave = Array.from(dialog.querySelectorAll('button')).find(
-      (el) => el.textContent === 'agents.form.leave.submit',
-    )!;
-    await act(async () => leave.click());
+    expect(dialog.textContent).toContain(
+      'components.unsavedChanges.saveDescriptionNamed',
+    );
+    expect(
+      Array.from(dialog.querySelectorAll('button'))
+        .map((el) => el.textContent)
+        .filter((label) =>
+          [
+            'components.unsavedChanges.dontSave',
+            'cancel',
+            'components.unsavedChanges.save',
+          ].includes(label ?? ''),
+        ),
+    ).toHaveLength(3);
+  });
+
+  it("Don't save on the leave prompt goes back without saving", async () => {
+    await render(device({}));
+    await rename('Renamed');
+    await clickCrumb();
+    await act(async () =>
+      dialogButton(saveDialog()!, 'components.unsavedChanges.dontSave').click(),
+    );
+    expect(updateDevice).not.toHaveBeenCalled();
+    expect(goBack).toHaveBeenCalledTimes(1);
+  });
+
+  it('Save on the leave prompt saves the edit, then goes back', async () => {
+    updateDevice.mockResolvedValue(device({ name: 'Renamed' }));
+    await render(device({}));
+    await rename('Renamed');
+    await clickCrumb();
+    await act(async () =>
+      dialogButton(saveDialog()!, 'components.unsavedChanges.save').click(),
+    );
+    expect(updateDevice).toHaveBeenCalledWith(
+      'dev-1',
+      { name: 'Renamed' },
+      'token',
+    );
+    expect(goBack).toHaveBeenCalledTimes(1);
+    expect(saveDialog()).toBeUndefined();
+  });
+
+  it('a failed save on the leave prompt keeps it open with the error', async () => {
+    updateDevice.mockRejectedValue(new Error('auth'));
+    await render(device({}));
+    const input = await rename('Renamed');
+    await clickCrumb();
+    const dialog = saveDialog()!;
+    await act(async () =>
+      dialogButton(dialog, 'components.unsavedChanges.save').click(),
+    );
+    expect(updateDevice).toHaveBeenCalledTimes(1);
+    expect(goBack).not.toHaveBeenCalled();
+    expect(saveDialog()).toBe(dialog);
+    expect(dialog.getAttribute('data-state')).toBe('open');
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toContain(
+      'common.actionFailed',
+    );
+    expect(input.value).toBe('Renamed');
+  });
+
+  // The inline Save is running: the leave prompt's Save waits for it, then
+  // saves what the form holds, so the older edit can't land last.
+  const nameInput = () => container.querySelector('input')!;
+
+  it('Save on the leave prompt waits for a running save, then saves the newer edit', async () => {
+    const running = deferredDevice();
+    updateDevice
+      .mockReturnValueOnce(running.promise)
+      .mockResolvedValueOnce(device({ name: 'Second' }));
+    await render(device({}));
+    await rename('First');
+    await clickSave();
+    await typeInto(nameInput(), 'Second');
+    await clickCrumb();
+    await act(async () =>
+      dialogButton(saveDialog()!, 'components.unsavedChanges.save').click(),
+    );
+    expect(updateDevice).toHaveBeenCalledTimes(1);
+    expect(goBack).not.toHaveBeenCalled();
+
+    await act(async () => running.resolve(device({ name: 'First' })));
+    expect(updateDevice).toHaveBeenCalledTimes(2);
+    expect(updateDevice).toHaveBeenLastCalledWith(
+      'dev-1',
+      { name: 'Second' },
+      'token',
+    );
+    expect(goBack).toHaveBeenCalledTimes(1);
+  });
+
+  // The waiting save compares with what the first one stored, not with the
+  // device as it loaded: a name put back to the loaded one is still sent.
+  it('a waiting save sends what differs from the device the running save stored', async () => {
+    const running = deferredDevice();
+    updateDevice
+      .mockReturnValueOnce(running.promise)
+      .mockResolvedValueOnce(device({ description: 'On my desk' }));
+    await render(device({}));
+    await rename('First');
+    await clickSave();
+    await typeInto(nameInput(), 'Laptop');
+    await typeInto(
+      container.querySelector<HTMLInputElement>(
+        'input[placeholder="settings.devices.descriptionPlaceholder"]',
+      )!,
+      'On my desk',
+    );
+    await clickCrumb();
+    await act(async () =>
+      dialogButton(saveDialog()!, 'components.unsavedChanges.save').click(),
+    );
+    await act(async () => running.resolve(device({ name: 'First' })));
+    expect(updateDevice).toHaveBeenLastCalledWith(
+      'dev-1',
+      { name: 'Laptop', description: 'On my desk' },
+      'token',
+    );
+    expect(goBack).toHaveBeenCalledTimes(1);
+  });
+
+  it('a failed running save does not stop the leave prompt from saving', async () => {
+    const running = deferredDevice();
+    updateDevice
+      .mockReturnValueOnce(running.promise)
+      .mockResolvedValueOnce(device({ name: 'Second' }));
+    await render(device({}));
+    await rename('First');
+    await clickSave();
+    await typeInto(nameInput(), 'Second');
+    await clickCrumb();
+    await act(async () =>
+      dialogButton(saveDialog()!, 'components.unsavedChanges.save').click(),
+    );
+    await act(async () => running.reject(new Error('down')));
+    expect(updateDevice).toHaveBeenCalledTimes(2);
+    expect(updateDevice).toHaveBeenLastCalledWith(
+      'dev-1',
+      { name: 'Second' },
+      'token',
+    );
     expect(goBack).toHaveBeenCalledTimes(1);
   });
 
@@ -363,12 +512,9 @@ describe('RemoteDeviceConfig', () => {
     await render(device({}));
     const input = await rename('Renamed');
     await clickCrumb();
-    const cancel = Array.from(leaveDialog()!.querySelectorAll('button')).find(
-      (el) => el.textContent === 'cancel',
-    )!;
-    await act(async () => cancel.click());
+    await act(async () => dialogButton(saveDialog()!, 'cancel').click());
     expect(goBack).not.toHaveBeenCalled();
-    expect(leaveDialog()).toBeUndefined();
+    expect(saveDialog()).toBeUndefined();
     expect(input.value).toBe('Renamed');
   });
 
@@ -401,8 +547,18 @@ describe('RemoteDeviceConfig', () => {
     expect(reload.defaultPrevented).toBe(true);
     await clickCrumb();
     expect(goBack).not.toHaveBeenCalled();
-    expect(leaveDialog()).toBeDefined();
+    expect(saveDialog()).toBeUndefined();
+    const dialog = leaveDialog()!;
+    expect(dialog).toBeDefined();
+    expect(dialog.textContent).toContain(
+      'components.unsavedChanges.leaveDescription',
+    );
     expect(description.value).toBe('On my desk');
+    await act(async () =>
+      dialogButton(dialog, 'components.unsavedChanges.leave').click(),
+    );
+    expect(updateDevice).not.toHaveBeenCalled();
+    expect(goBack).toHaveBeenCalledTimes(1);
   });
 
   it('a failed save keeps the device and the edit, and shows an error', async () => {

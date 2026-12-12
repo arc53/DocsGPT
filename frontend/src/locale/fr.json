@@ -3,6 +3,20 @@
     "openNewChat": "Ouvrir une nouvelle conversation",
     "share": "Partager"
   },
+  "actions": {
+    "cancel": "Annuler",
+    "close": "Fermer",
+    "copy": "Copier",
+    "discard": "Abandonner",
+    "done": "Terminé",
+    "download": "Télécharger",
+    "edit": "Modifier",
+    "reconnect": "Reconnecter",
+    "remove": "Retirer",
+    "retry": "Réessayer",
+    "syncNow": "Synchroniser maintenant",
+    "takeOver": "Reprendre"
+  },
   "activity": {
     "calendar": {
       "agentFilter": "Agent",
@@ -610,11 +624,6 @@
         "description": "Description",
         "name": "Nom",
         "sources": "Connaissances"
-      },
-      "leave": {
-        "description": "Les modifications apportées ici seront perdues.",
-        "submit": "Quitter",
-        "title": "Quitter sans enregistrer ?"
       },
       "modelsPopup": {
         "noOptionsMessage": "Aucun modèle disponible",
@@ -1650,6 +1659,16 @@
     },
     "profile": {
       "avatarAlt": "Avatar de l’utilisateur"
+    },
+    "unsavedChanges": {
+      "dontSave": "Ne pas enregistrer",
+      "leave": "Quitter",
+      "leaveDescription": "Les modifications apportées ici seront perdues.",
+      "leaveTitle": "Quitter sans enregistrer ?",
+      "save": "Enregistrer",
+      "saveDescription": "Si vous n’enregistrez pas, vos modifications seront perdues.",
+      "saveDescriptionNamed": "Si vous n’enregistrez pas, vos modifications de « {{name}} » seront perdues.",
+      "saveTitle": "Enregistrer les modifications avant de quitter ?"
     }
   },
   "convTile": {
@@ -4373,7 +4392,7 @@
         "pickerGroup": "Modèles de l’équipe",
         "teamModel": "Modèle de l’équipe"
       },
-      "testConnection": "Tester la connexion",
+      "test": "Tester",
       "testHintNew": "Renseignez l’URL de base, l’ID du modèle et la clé API pour tester la connexion.",
       "testSuccess": "Connexion réussie."
     },
@@ -4695,7 +4714,6 @@
         "shared": "Partagés"
       },
       "label": "Prompts",
-      "leaveWithoutSaving": "Quitter sans enregistrer",
       "loadError": "Impossible de charger vos prompts.",
       "loadPromptError": "Impossible de charger ce prompt.",
       "manage": "Aller aux prompts",
@@ -4705,14 +4723,12 @@
         "default": "Répond à partir de vos documents et les cite. S’ils ne couvrent pas la question, il le dit, puis répond avec des connaissances générales.",
         "strict": "Répond uniquement à partir de vos documents, de vos outils et de la conversation. Signale ce qui manque au lieu de deviner."
       },
-      "saveAndLeave": "Enregistrer et quitter",
       "saveAsCopy": "Enregistrer une copie",
       "saveBlocked": {
         "content": "Écrivez le texte du prompt pour l’enregistrer.",
         "name": "Donnez un nom au prompt pour l’enregistrer.",
         "review": "Terminez d’abord la revue : « Tout accepter » ou « Abandonner » dans le panneau."
       },
-      "saveCopyAndLeave": "Enregistrer une copie et quitter",
       "saveFailed": "Impossible d’enregistrer ce prompt.",
       "searchPlaceholder": "Rechercher des prompts…",
       "sections": {
@@ -4725,7 +4741,6 @@
       "select": "Sélectionner un prompt",
       "shareWithTeam": "Partager",
       "subtitle": "Les prompts système indiquent au modèle comment répondre. Celui que vous choisissez sert aux conversations sans agent ; les agents choisissent le leur.",
-      "unsavedChanges": "Vos modifications non enregistrées seront perdues si vous quittez sans enregistrer.",
       "useInChats": "Utiliser {{name}} dans les conversations",
       "view": "Afficher",
       "viewNamed": "Afficher {{name}}"
@@ -4921,8 +4936,6 @@
       "editConfig": "Paramètres",
       "editor": {
         "cancel": "Annuler",
-        "discard": "Abandonner",
-        "discardMessage": "Abandonner vos modifications non enregistrées ?",
         "preview": "Aperçu",
         "previewEmpty": "Rien à afficher pour l’instant.",
         "write": "Écrire"
@@ -6201,7 +6214,6 @@
       "inMyChats": "Dans mes conversations",
       "kindFilterLabel": "Filtrer par type",
       "label": "Outils",
-      "leaveWithoutSaving": "Quitter sans enregistrer",
       "loadError": "Impossible de charger vos outils.",
       "manageInConnectors": "Gérer dans les connecteurs",
       "manageTools": "Aller aux outils",
@@ -6271,8 +6283,8 @@
           "teamOnceHint": "Toute l’équipe utilise le compte avec lequel vous vous connectez. Il devient la connexion de l’équipe, connectée par vous.",
           "whoSignsIn": "Qui se connecte"
         },
+        "test": "Tester",
         "testBeforeSave": "Testez la connexion avant d’enregistrer.",
-        "testConnection": "Tester la connexion",
         "timeout": "Délai d’expiration (secondes)",
         "username": "Nom d’utilisateur"
       },
@@ -6290,7 +6302,6 @@
       "queryParameters": "Paramètres de requête",
       "reconnect": "Reconnecter",
       "save": "Enregistrer",
-      "saveAndLeave": "Enregistrer et quitter",
       "saveFailed": "Échec de l’enregistrement de la configuration de l’outil",
       "savedSecretPlaceholder": "Enregistré · saisissez une nouvelle valeur pour le remplacer",
       "searchActions": "Rechercher des actions…",
@@ -6323,7 +6334,6 @@
       "triggerLabel_one": "Outils, {{formatted}} sélectionné",
       "triggerLabel_other": "Outils, {{formatted}} sélectionnés",
       "type": "Type",
-      "unsavedChanges": "Vos modifications non enregistrées seront perdues si vous quittez sans enregistrer.",
       "url": "URL",
       "urlPlaceholder": "Saisissez l’URL",
       "useInMyChatsAria": "Utiliser {{toolName}} dans mes conversations",

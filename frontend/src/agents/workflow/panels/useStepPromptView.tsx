@@ -1,13 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { UnsavedPromptDialog } from '../../../prompts/PromptViewChrome';
+import UnsavedChangesDialog from '../../../components/UnsavedChangesDialog';
 import { templateBroken } from '../../../prompts/promptTemplate';
 
 export type StepPromptViewOptions = {
   /** The step's own text as the graph holds it. */
   text: string;
-  /** Put the text on the step (Save, Save and leave). */
+  /** The step's title, which the leave dialog names. */
+  name?: string;
+  /** Put the text on the step (Save, here or in the leave dialog). */
   onSave: (text: string) => void;
   /** The prompt picker's trigger: closing the view hands focus back to it. */
   returnFocusId: string;
@@ -19,8 +21,8 @@ export type StepPromptViewOptions = {
  * with unsaved text asks first (`renderDialog`). The host draws the view.
  *
  * Args:
- *   options: The step's text, how a save puts it on the step, and where
- *     focus goes back on close.
+ *   options: The step's text and title, how a save puts it on the step,
+ *     and where focus goes back on close.
  *
  * Returns:
  *   Whether it is `open` and `dirty`, the `draft` and `setDraft`, whether
@@ -29,6 +31,7 @@ export type StepPromptViewOptions = {
  */
 export function useStepPromptView({
   text,
+  name,
   onSave,
   returnFocusId,
 }: StepPromptViewOptions) {
@@ -92,7 +95,7 @@ export function useStepPromptView({
    *
    * Args:
    *   then: Where the host goes once the view is left: at once, or after
-   *     Save and leave or Leave without saving; never when the user stays.
+   *     the dialog's Save or Don't save; never when the user stays.
    */
   const leave = (then?: () => void): boolean => {
     afterLeave.current = then ?? null;
@@ -107,13 +110,14 @@ export function useStepPromptView({
   /** The question on leaving with unsaved text; null while none is asked. */
   const renderDialog = () =>
     leaving ? (
-      <UnsavedPromptDialog
+      <UnsavedChangesDialog
+        name={name}
         onSave={async () => {
           if (draft !== null && templateBroken(draft))
             throw new Error('template');
           save();
         }}
-        errorOf={(reason) =>
+        error={(reason) =>
           t(
             reason instanceof Error && reason.message === 'template'
               ? 'modals.prompts.templateBroken'

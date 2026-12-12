@@ -112,6 +112,32 @@ describe('PairDeviceModal', () => {
     expect(alertText()).toBe('');
   });
 
+  it('waits with no footer, and its X cancels the pairing', async () => {
+    vi.spyOn(apiClient, 'post').mockResolvedValue(response(pairing));
+    vi.spyOn(apiClient, 'get').mockResolvedValue(
+      response({ ...pairing, status: 'pending' }),
+    );
+    const cancel = vi
+      .spyOn(apiClient, 'delete')
+      .mockResolvedValue(response({ success: true }));
+
+    await startPairing();
+
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog.querySelector('[data-slot="modal-footer"]')).toBeNull();
+    expect(
+      Array.from(dialog.querySelectorAll('button')).some(
+        (el) => el.textContent === 'settings.devices.pairing.cancel',
+      ),
+    ).toBe(false);
+    const x = dialog.querySelector<HTMLButtonElement>(
+      'button[aria-label="close"]',
+    )!;
+    await act(async () => x.click());
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(setModalState).toHaveBeenCalledWith('INACTIVE');
+  });
+
   const advance = async (ms: number) => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(ms);

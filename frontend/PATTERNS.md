@@ -31,8 +31,9 @@ its own);
 it draws the title and
 starts the content 32px below it, so pages carry no root `mt-*`. The block
 under the title is `components/PageToolbar`: `intro`, then the page `search`
-(left, `max-w-md`) and the page `action` (right, `Button size="field"
-shape="pill"`, text only: no `Plus`, a dropdown keeps its `ChevronDown`), then `children` (notices that belong to the action, such as
+(left, `max-w-md`) and the page `action` (right, `Button
+place="chrome"`; its icons follow DESIGN.md › Button › Which icon: the Main is text-only, any other
+action has its verb's leading glyph, and a dropdown keeps its `ChevronDown`), then `children` (notices that belong to the action, such as
 a limit warning), then `divider` (a `Separator`). With no `search` the intro
 moves into the row's left slot (`max-w-2xl`) beside the action. The toolbar
 is a container (`@container`) and the row stacks while it is narrower than
@@ -89,29 +90,41 @@ Buttons:
 
 - One variant and size per role on the agent pages (Overview, Schedules,
   Analytics, Insights, Logs, the workflow builder's toolbar): the page's primary action is
-  `default field pill` (Publish, Save, New schedule), a secondary action
-  `outline field pill` (Save draft, Preview with `Play` first), Cancel `ghost
-field pill`, and page-level actions go in the `ActionMenu` (`size="toolbar"`)
+  `default field pill` (Publish, Save, New schedule; Save draft for a role
+  that can't publish), a secondary action `outline field pill` (the workflow
+  builder's Save draft and Preview), Cancel `ghost field pill`, and
+  page-level actions go in the `ActionMenu` (`size="toolbar"`)
   last in the toolbar row, through `AgentPageToolbar menu`, on Overview
   only (and the workflow's phone Overview, `MobileBlocker`; Schedules and
-  the Monitoring pages keep to their own actions): Access details and
-  Share with team (each only when the role allows
-  it, see DESIGN.md › Access and roles), and Preview until the agent is
-  published (before that the preview only says "Publish to preview"); each
-  item has its icon (`Link`, `Users`, `Play`), and the ⋯ isn't drawn with no
+  the Monitoring pages keep to their own actions). Overview's row is Cancel
+  (only while there are changes), the drafter's wand (`WandButton`: Build,
+  Improve or Resume, icon-only on a phone) and the main button, then the ⋯.
+  The ⋯ leads with Save draft (a draft, for a role that can publish) and
+  Preview, in every state (a draft's preview only says "Publish to
+  preview"), so the wand keeps its slot in the row; then Access
+  details, Share with team (each only when the role allows it, see DESIGN.md
+  › Access and roles) and Move to team…; each item has its icon (`Save`,
+  `Eye`, `Link`, `Users`), and the ⋯ isn't drawn with no
   items. So the row never holds more than three buttons and the ⋯, and fits a
   phone, where the main one stretches across it (`flex-1 @2xl:flex-none`;
   `PageToolbar`'s action slot spans the row while it stacks, below the
   toolbar's own `@2xl` width, the ⋯ at its end). The workflow builder's toolbar keeps its ⋯ at the row's end too, holding Edit details, Access
   details, Share with team and Delete (see Workflow builder). Delete is the
   agent ⋯'s last item on both, a `destructive` item after a rule
-  (`separatorBefore`) that opens the confirm. The menu comes from
+  (`ActionMenu` draws it) that opens the confirm. The menu comes from
   `agents/hooks/useAgentMenu`, which also draws the dialogs; Overview adds
   Preview first and opens its own Access details. The row itself is
   `agents/components/AgentPageToolbar` (see Page chrome). A row's common
   action is `outline sm pill` (a schedule's Run now or Resume) with its other
   actions in the row's `ActionMenu`; a delete there is a `destructive` item
   that opens the confirm modal.
+
+The form's pickers are `combobox field`, each labelled by a `FormField`. The
+Prompt picker is a `Combobox` with the pickers' `title`, row lines, kind
+track and phone sheet, whose footer goes to Prompts or adds one, like the
+tool and knowledge pickers (see DESIGN.md › Combobox). It takes one column,
+as Default model does, with nothing under it: a row's Edit or View opens a
+prompt, and the agent's Improve changes the one it uses.
 
 Cards (the recipes by role in DESIGN.md › Card surfaces, applied here):
 
@@ -379,8 +392,9 @@ a chat".
 
 ## Chat composer
 
-- The composer controls under the chat field (Attach, Voice, Tools,
-  Sources) are `outline sm pill`. Their icons are `size-3.5 sm:size-4`
+- The composer controls under the chat field, in this order (Knowledge,
+  Tools, Voice where speech-to-text is on, Attach), are `outline sm pill`;
+  Send, or Stop while an answer streams, ends the row. Their icons are `size-3.5 sm:size-4`
   with no margin; the size's `gap-1.5` spaces them, and the label span keeps
   `text-xs sm:text-sm` so the row still fits on a phone.
 - Tools and Knowledge show what is on without opening the picker. Tools
@@ -631,7 +645,7 @@ wiki, a knowledge graph) is one shell:
   WebsiteTree and Add pages, with Sync now in its ⋯.
 - **Source menu** (the card's ⋯ and the view's): View, Reingest (a failed
   ingest only), Sync now, Settings, Test retrieval, Convert to wiki, Share with
-  team, then Delete after a rule (`separatorBefore`); never more than that, and
+  team, then Delete after a rule (`ActionMenu`'s own); never more than that, and
   no per-value rows (the schedule is a field in Settings). Settings is one
   dialog, `SourceConfigModal`: its first section depends on the kind (a
   website's pages, skips, Keep links and schedule; a synced source's "Keep up
@@ -751,7 +765,10 @@ there is none), the name (`truncate`, `max-w-[32ch]`, the current crumb's cap) a
 `ChevronDown` in a `ghost sm` Button, the phone top bar's title recipe; it
 opens the workflow details. The status Badge follows (`success` Published,
 `neutral` Draft until the first save), then the tabs. On the right: "Unsaved
-changes" as muted `text-sm` meta while there are any, Preview, Save, and the
+changes" as muted `text-sm` meta while there are any; Save draft until the
+workflow is published (`outline`, or the `default` main button for a role
+that can't publish); Preview (`outline`, `Eye` first); Publish, or Save once
+published (`default`, for a role that may); and the
 ⋯ (`ActionMenu size="toolbar"`): Edit details first (the same drawer, for
 anyone who doesn't try the name), then Access details, Share with team and
 Delete once the workflow is saved, each only when the role allows it.
@@ -808,7 +825,7 @@ ring-warning/50`). Node meta is translated and muted; an output variable is
   the canvas's right edge (`panels/NodePanel.tsx`), under the builder header
   (see DESIGN.md › Side panels). The header's `leading` is the type's `size-8 rounded-md`
   icon square; the description is the type's name, then the id in `font-mono
-text-xs` with a `CopyButton`; `actions` is an `ActionMenu size="toolbar"`
+text-xs` with a `CopyButton`; `actions` is an `ActionMenu size="panel"`
   (Duplicate, Delete node; none on Start; an AI Agent step leads with Copy
   from agent…). Start and End have no Title field:
   their body is one muted `text-sm` line saying what the node does. Its fields pass
@@ -905,7 +922,7 @@ A part (Jira & Confluence inside Confluence) is a sibling section with the
 parent's header row and Connect size. It shows `LoadingState` until the
 connections list and this connector's details have loaded, never "No account"
 with a Connect meanwhile. The account ⋯ is Rename, Disconnect, then Remove
-after a separator (`separatorBefore`); both confirmations name the account,
+after a separator (`ActionMenu`'s own); both confirmations name the account,
 say what the account actually has and are async submits (see DESIGN.md ›
 Modal, not Dialog). Disconnect's submit is primary; only
 Remove is destructive. "In my chats" stays as in DESIGN.md › Switch.

@@ -749,6 +749,12 @@ describe('Combobox footer', () => {
       </MemoryRouter>,
     );
     await open();
+    // A picker's footer is a footer: its action is an lg pill.
+    const add = footer()!.querySelector<HTMLButtonElement>('button')!;
+    expect(add.textContent).toBe('Add prompt');
+    expect(add.dataset.place).toBe('footer');
+    expect(add.dataset.size).toBe('lg');
+    expect(add.dataset.shape).toBe('pill');
     const link = footer()!.querySelector('a')!;
     expect(link.getAttribute('href')).toBe('/settings/prompts');
     await act(async () => link.click());
@@ -788,6 +794,12 @@ describe('Combobox rowAction', () => {
     expect(actions[0].getAttribute('aria-label')).toBe(
       `Edit ${options[0].label}`,
     );
+    // A row IconButton: a 32 pill named by its tooltip, never a native title.
+    expect(actions[0].dataset.place).toBe('row');
+    expect(actions[0].dataset.shape).toBe('pill');
+    expect(actions[0].dataset.size).toBe('icon-sm');
+    expect(actions[0].dataset.state).toBe('closed');
+    expect(actions[0].hasAttribute('title')).toBe(false);
     // Only the highlighted row's (cmdk's first) is a tab stop, and its
     // Enter doesn't reach cmdk's root, which would pick the row.
     expect(actions[0].tabIndex).toBe(0);

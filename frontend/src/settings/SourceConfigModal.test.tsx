@@ -936,7 +936,12 @@ describe('SourceConfigModal first section, by kind', () => {
 
   it('runs Sync now from the footer of a synced source', async () => {
     await render(doc({ type: 'connector:file', syncFrequency: 'never' }));
-    await act(async () => button('settings.sources.syncNow')!.click());
+    // The footer's Quiet extra, with Sync's glyph.
+    const sync = button('settings.sources.syncNow')!;
+    expect(sync.closest('[data-slot="modal-footer-start"]')).not.toBeNull();
+    expect(sync.dataset.variant).toBe('ghost');
+    expect(sync.querySelector('svg.lucide-refresh-cw')).not.toBeNull();
+    await act(async () => sync.click());
     expect(onSyncNow).toHaveBeenCalled();
     expect(setModalState).toHaveBeenCalledWith('INACTIVE');
   });

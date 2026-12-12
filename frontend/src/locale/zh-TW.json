@@ -3,6 +3,20 @@
     "openNewChat": "開啟新聊天",
     "share": "分享"
   },
+  "actions": {
+    "cancel": "取消",
+    "close": "關閉",
+    "copy": "複製",
+    "discard": "捨棄",
+    "done": "完成",
+    "download": "下載",
+    "edit": "編輯",
+    "reconnect": "重新連線",
+    "remove": "移除",
+    "retry": "重試",
+    "syncNow": "立即同步",
+    "takeOver": "接手"
+  },
   "activity": {
     "calendar": {
       "agentFilter": "代理",
@@ -589,11 +603,6 @@
         "description": "描述",
         "name": "名稱",
         "sources": "知識庫"
-      },
-      "leave": {
-        "description": "您在此處所做的變更將會遺失。",
-        "submit": "離開",
-        "title": "要不儲存就離開嗎？"
       },
       "modelsPopup": {
         "noOptionsMessage": "沒有可用的模型",
@@ -1597,6 +1606,16 @@
     },
     "profile": {
       "avatarAlt": "使用者頭像"
+    },
+    "unsavedChanges": {
+      "dontSave": "不儲存",
+      "leave": "離開",
+      "leaveDescription": "您在此處所做的變更將會遺失。",
+      "leaveTitle": "要不儲存就離開嗎？",
+      "save": "儲存",
+      "saveDescription": "如果不儲存，您的變更將會遺失。",
+      "saveDescriptionNamed": "如果不儲存，您對「{{name}}」的變更將會遺失。",
+      "saveTitle": "要在離開前儲存變更嗎？"
     }
   },
   "convTile": {
@@ -4176,7 +4195,7 @@
         "pickerGroup": "團隊模型",
         "teamModel": "團隊模型"
       },
-      "testConnection": "測試連線",
+      "test": "測試",
       "testHintNew": "請填寫 Base URL、模型 ID 與 API 金鑰以啟用連線測試。",
       "testSuccess": "連線成功。"
     },
@@ -4487,7 +4506,6 @@
         "shared": "共享"
       },
       "label": "提示詞",
-      "leaveWithoutSaving": "不儲存離開",
       "loadError": "無法載入你的提示詞。",
       "loadPromptError": "無法載入這個提示詞。",
       "manage": "前往提示詞",
@@ -4497,14 +4515,12 @@
         "default": "根據你的文件回答並註明出處。文件無法回答時會說明，再以一般知識作答。",
         "strict": "只根據你的文件、工具和聊天內容回答。缺少資訊時會說明，而不是猜測。"
       },
-      "saveAndLeave": "儲存並離開",
       "saveAsCopy": "另存為副本",
       "saveBlocked": {
         "content": "請填寫提示詞文字後再儲存。",
         "name": "請為提示詞命名後再儲存。",
         "review": "請先完成審閱：在側邊面板中選擇「全部接受」或「捨棄」。"
       },
-      "saveCopyAndLeave": "另存為副本並離開",
       "saveFailed": "無法儲存此提示詞。",
       "searchPlaceholder": "搜尋提示詞…",
       "sections": {
@@ -4517,7 +4533,6 @@
       "select": "選擇提示詞",
       "shareWithTeam": "分享",
       "subtitle": "系統提示詞決定模型如何回答。你選擇的提示詞用於不使用代理的聊天；代理會使用各自的提示詞。",
-      "unsavedChanges": "您有未儲存的變更，如果不儲存就離開將會遺失。",
       "useInChats": "在聊天中使用 {{name}}",
       "view": "檢視",
       "viewNamed": "檢視 {{name}}"
@@ -4700,8 +4715,6 @@
       "editConfig": "設定",
       "editor": {
         "cancel": "取消",
-        "discard": "捨棄",
-        "discardMessage": "要捨棄未儲存的變更嗎？",
         "preview": "預覽",
         "previewEmpty": "目前沒有可預覽的內容。",
         "write": "編輯"
@@ -5914,7 +5927,6 @@
       "inMyChats": "在我的聊天中",
       "kindFilterLabel": "依類型篩選",
       "label": "工具",
-      "leaveWithoutSaving": "不儲存離開",
       "loadError": "無法載入你的工具。",
       "manageInConnectors": "在連接器中管理",
       "manageTools": "前往工具",
@@ -5983,8 +5995,8 @@
           "teamOnceHint": "團隊中的每個人都使用你登入的帳號。它會成為團隊的連線，由你連線。",
           "whoSignsIn": "由誰登入"
         },
+        "test": "測試",
         "testBeforeSave": "儲存前先測試連線。",
-        "testConnection": "測試連線",
         "timeout": "逾時（秒）",
         "username": "使用者名稱"
       },
@@ -6001,7 +6013,6 @@
       "queryParameters": "查詢參數",
       "reconnect": "重新連線",
       "save": "儲存",
-      "saveAndLeave": "儲存並離開",
       "saveFailed": "儲存工具設定失敗",
       "savedSecretPlaceholder": "已儲存 · 輸入新值以取代",
       "searchActions": "搜尋操作...",
@@ -6033,7 +6044,6 @@
       "triggerLabel_one": "工具，已選 {{formatted}} 個",
       "triggerLabel_other": "工具，已選 {{formatted}} 個",
       "type": "類型",
-      "unsavedChanges": "您有未儲存的變更，如果不儲存就離開將會遺失。",
       "url": "URL",
       "urlPlaceholder": "輸入url",
       "useInMyChatsAria": "在我的聊天中使用 {{toolName}}",

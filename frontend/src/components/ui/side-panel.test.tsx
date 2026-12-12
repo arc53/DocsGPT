@@ -104,6 +104,103 @@ describe('SidePanel variant="modal"', () => {
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
+  describe('Escape with the pointer on a button', () => {
+    // Rests the pointer on the button, which opens its tooltip.
+    const hover = async (el: HTMLElement | null) => {
+      await act(async () => {
+        const event = new MouseEvent('pointermove', { bubbles: true });
+        Object.defineProperty(event, 'pointerType', { value: 'mouse' });
+        el!.dispatchEvent(event);
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+    };
+    const pressEscape = async () => {
+      await act(async () => {
+        document.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+    };
+    const tooltip = () =>
+      document.querySelector('[data-slot="tooltip-content"]');
+    // Opened by the pointer: no focus moves in, so no tooltip opens on focus.
+    const renderPanel = (
+      onOpenChange: (open: boolean) => void,
+      props: Partial<SidePanelProps> = {},
+    ) =>
+      render(
+        <TooltipProvider delayDuration={0}>
+          {panel(
+            {
+              onOpenChange,
+              onOpenAutoFocus: (event) => event.preventDefault(),
+              ...props,
+            },
+            { onBack: () => undefined },
+          )}
+        </TooltipProvider>,
+      );
+
+    it('closes the X tooltip and the panel in one press', async () => {
+      const onOpenChange = vi.fn();
+      await renderPanel(onOpenChange);
+      await hover(button('sidePanel.close'));
+      expect(tooltip()).not.toBeNull();
+      await pressEscape();
+      expect(onOpenChange).toHaveBeenCalledTimes(1);
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+    });
+
+    it('closes only the tooltip of another button inside', async () => {
+      const onOpenChange = vi.fn();
+      await renderPanel(onOpenChange);
+      await hover(button('sidePanel.back'));
+      expect(tooltip()).not.toBeNull();
+      await pressEscape();
+      expect(tooltip()).toBeNull();
+      expect(onOpenChange).not.toHaveBeenCalled();
+    });
+
+    it('leaves a docked panel open, as Escape does without the tooltip', async () => {
+      const onOpenChange = vi.fn();
+      await renderPanel(onOpenChange, { variant: 'docked' });
+      await hover(button('sidePanel.close'));
+      expect(tooltip()).not.toBeNull();
+      await pressEscape();
+      expect(tooltip()).toBeNull();
+      expect(onOpenChange).not.toHaveBeenCalled();
+    });
+  });
+
+  it('draws the X as a 32 pill IconButton with a tooltip, like Back', async () => {
+    await render(panel({}, { onBack: () => undefined }));
+    const close = button('sidePanel.close')!;
+    const back = button('sidePanel.back')!;
+    expect(close.dataset.slot).toBe('tooltip-trigger');
+    expect(close.dataset.shape).toBe('pill');
+    expect(close.dataset.size).toBe('icon-sm');
+    expect(close.dataset.size).toBe(back.dataset.size);
+    expect(close.dataset.variant).toBe(back.dataset.variant);
+  });
+
+  // Live check: a Details panel opened from a ⋯ row lit its Settings pencil
+  // (ring and tooltip), and Escape took two presses to close it.
+  it('opens with focus on the panel, not on its first header action', async () => {
+    await render(
+      panel({}, { actions: <button aria-label="settings">Settings</button> }),
+    );
+    const content = document.querySelector<HTMLElement>(
+      '[data-slot="sheet-content"]',
+    )!;
+    expect(document.activeElement).toBe(content);
+    expect(document.activeElement).not.toBe(button('settings'));
+  });
+
   it('never offers Expand, and its types refuse expandable', async () => {
     await render(
       // @ts-expect-error expandable is docked-only

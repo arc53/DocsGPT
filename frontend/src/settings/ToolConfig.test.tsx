@@ -30,13 +30,11 @@ type ConfirmProps = {
   cancelLabel?: string;
   handleCancel?: () => void;
   error?: string;
-  footerStart?: (pending: boolean) => {
-    props: {
-      onClick: () => void;
-      children: unknown;
-      variant?: string;
-      disabled?: boolean;
-    };
+  extra?: {
+    kind: string;
+    label?: string;
+    destructive?: boolean;
+    onClick?: () => void;
   };
 };
 const confirm = vi.hoisted(() => ({
@@ -281,7 +279,7 @@ describe('ToolConfig', () => {
     expect(handleGoBack).not.toHaveBeenCalled();
   });
 
-  it('asks "Leave without saving?" and stays, with the edits, on Cancel', async () => {
+  it('asks "Save changes before leaving?" and stays, with the edits, on Cancel', async () => {
     const handleGoBack = vi.fn();
     await act(async () => {
       root.render(
@@ -307,20 +305,21 @@ describe('ToolConfig', () => {
     confirm.props = null;
     await act(async () => buttonByText('back')?.click());
     const dialog = confirm.props!;
-    expect(dialog.message).toBe('agents.form.leave.title');
-    expect(dialog.description).toBe('settings.tools.unsavedChanges');
-    expect(dialog.submitLabel).toBe('settings.tools.saveAndLeave');
+    expect(dialog.message).toBe('components.unsavedChanges.saveTitle');
+    expect(dialog.description).toBe(
+      'components.unsavedChanges.saveDescriptionNamed',
+    );
+    expect(dialog.submitLabel).toBe('components.unsavedChanges.save');
     // Cancel is the generic one, and it doesn't leave.
     expect(dialog.cancelLabel).toBeUndefined();
     expect(dialog.handleCancel).toBeUndefined();
-    expect(dialog.footerStart!(false).props.children).toBe(
-      'settings.tools.leaveWithoutSaving',
-    );
-    expect(dialog.footerStart!(false).props.variant).toBe('outline');
-    // Off while Save and leave runs, as Cancel is: a discard then would
-    // still be saved, and the save would leave a second time.
-    expect(dialog.footerStart!(false).props.disabled).toBe(false);
-    expect(dialog.footerStart!(true).props.disabled).toBe(true);
+    // Don't save is the red Quiet extra (ConfirmationModal turns it off
+    // while Save runs).
+    expect(dialog.extra).toMatchObject({
+      kind: 'action',
+      label: 'components.unsavedChanges.dontSave',
+      destructive: true,
+    });
 
     // Cancel closes the dialog and stays on the tool, the edit kept.
     confirm.props = null;
@@ -329,9 +328,9 @@ describe('ToolConfig', () => {
     expect(handleGoBack).not.toHaveBeenCalled();
     expect(name()?.value).toBe('Renamed');
 
-    // Leave without saving goes back.
+    // Don't save goes back.
     await act(async () => buttonByText('back')?.click());
-    await act(async () => confirm.props!.footerStart!(false).props.onClick());
+    await act(async () => confirm.props!.extra!.onClick!());
     expect(handleGoBack).toHaveBeenCalledTimes(1);
   });
 

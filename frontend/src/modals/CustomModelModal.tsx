@@ -4,8 +4,8 @@ import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
 
 import customModelsService from '../api/services/customModelsService';
+import { ACTIONS } from '../components/ui/actions';
 import { Alert, AlertDescription } from '../components/ui/alert';
-import { Button } from '../components/ui/button';
 import { FormField } from '../components/ui/form-field';
 import { Input } from '../components/ui/input';
 import { SectionHeader } from '../components/ui/section-header';
@@ -394,19 +394,14 @@ export default function CustomModelModal({
       size="lg"
       footer={
         <ModalActions
-          footerStart={
-            <Button
-              type="button"
-              variant="outline"
-              onClick={handleTest}
-              disabled={!canTest || saving}
-              loading={testing}
-              size="lg"
-              shape="pill"
-            >
-              {t('settings.customModels.testConnection')}
-            </Button>
-          }
+          extra={{
+            kind: 'action',
+            label: t('settings.customModels.test'),
+            icon: ACTIONS.test.icon,
+            onClick: handleTest,
+            disabled: !canTest || saving,
+            loading: testing,
+          }}
           cancelLabel={t('cancel')}
           onCancel={closeModal}
           cancelProps={{ disabled: saving }}

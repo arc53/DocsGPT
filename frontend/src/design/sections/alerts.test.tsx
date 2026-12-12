@@ -1,5 +1,6 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import BadgeSection from './BadgeSection';
@@ -28,7 +29,14 @@ describe('gallery Alerts', () => {
   ] as const)(
     '%s passes no icon child: every Alert icon is the one Alert draws',
     async (_name, Component) => {
-      await act(async () => root.render(<Component />));
+      // ButtonSection's ActionBar draws route tabs.
+      await act(async () =>
+        root.render(
+          <MemoryRouter>
+            <Component />
+          </MemoryRouter>,
+        ),
+      );
       const alerts = Array.from(
         container.querySelectorAll('[data-slot="alert"]'),
       );

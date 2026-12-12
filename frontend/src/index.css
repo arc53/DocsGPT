@@ -348,6 +348,7 @@
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
   --color-destructive-foreground: var(--destructive-foreground);
+  --color-destructive-text: var(--destructive-text);
   --color-success: var(--success);
   --color-success-foreground: var(--success-foreground);
   --color-warning: var(--warning);
@@ -396,6 +397,9 @@
   --accent-foreground: var(--foreground);
   --destructive: #ef4444;
   --destructive-foreground: #ffffff;
+  /* Red as text (a labelled ghost-destructive, a destructive menu item): the
+     fill red is under AA as 14px text, so text takes this one. 4.83:1 on white. */
+  --destructive-text: #dc2626;
   /* Status colours. Pair `text-<token>` with `bg-<token>/10` for soft badges
      and alerts; use `bg-<token> text-<token>-foreground` for solid fills. */
   --success: #079455;
@@ -445,6 +449,8 @@
   --accent-foreground: var(--foreground);
   --destructive: #dc2626;
   --destructive-foreground: #ffffff;
+  /* The fill red is 2.88:1 as text on the card; this lighter one passes AA. */
+  --destructive-text: #f87171;
   --success: #4ade80;
   --success-foreground: #052e16;
   --warning: #fbbf24;

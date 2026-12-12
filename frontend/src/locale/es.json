@@ -3,6 +3,20 @@
     "openNewChat": "Abrir nuevo chat",
     "share": "Compartir"
   },
+  "actions": {
+    "cancel": "Cancelar",
+    "close": "Cerrar",
+    "copy": "Copiar",
+    "discard": "Descartar",
+    "done": "Listo",
+    "download": "Descargar",
+    "edit": "Editar",
+    "reconnect": "Reconectar",
+    "remove": "Quitar",
+    "retry": "Reintentar",
+    "syncNow": "Sincronizar ahora",
+    "takeOver": "Asumir"
+  },
   "activity": {
     "calendar": {
       "agentFilter": "Agente",
@@ -610,11 +624,6 @@
         "description": "Descripción",
         "name": "Nombre",
         "sources": "Conocimiento"
-      },
-      "leave": {
-        "description": "Se perderán los cambios que hiciste aquí.",
-        "submit": "Salir",
-        "title": "¿Salir sin guardar?"
       },
       "modelsPopup": {
         "noOptionsMessage": "No hay modelos disponibles",
@@ -1650,6 +1659,16 @@
     },
     "profile": {
       "avatarAlt": "Avatar del usuario"
+    },
+    "unsavedChanges": {
+      "dontSave": "No guardar",
+      "leave": "Salir",
+      "leaveDescription": "Se perderán los cambios que hiciste aquí.",
+      "leaveTitle": "¿Salir sin guardar?",
+      "save": "Guardar",
+      "saveDescription": "Si no guardas, se perderán tus cambios.",
+      "saveDescriptionNamed": "Si no guardas, se perderán tus cambios en \"{{name}}\".",
+      "saveTitle": "¿Guardar los cambios antes de salir?"
     }
   },
   "convTile": {
@@ -4373,7 +4392,7 @@
         "pickerGroup": "Modelos del equipo",
         "teamModel": "Modelo del equipo"
       },
-      "testConnection": "Probar conexión",
+      "test": "Probar",
       "testHintNew": "Completa URL base, ID de modelo y clave API para habilitar las pruebas de conexión.",
       "testSuccess": "Conexión correcta."
     },
@@ -4695,7 +4714,6 @@
         "shared": "Compartidos"
       },
       "label": "Prompts",
-      "leaveWithoutSaving": "Salir sin guardar",
       "loadError": "No se pudieron cargar tus prompts.",
       "loadPromptError": "No se pudo cargar este prompt.",
       "manage": "Ir a Prompts",
@@ -4705,14 +4723,12 @@
         "default": "Responde a partir de tus documentos y los cita. Si no cubren la pregunta, lo dice y responde con conocimiento general.",
         "strict": "Responde solo a partir de tus documentos, herramientas y el chat. Dice qué falta en lugar de suponer."
       },
-      "saveAndLeave": "Guardar y salir",
       "saveAsCopy": "Guardar como copia",
       "saveBlocked": {
         "content": "Escribe el texto del prompt para guardarlo.",
         "name": "Ponle un nombre al prompt para guardarlo.",
         "review": "Termina antes la revisión: «Aceptar todo» o «Descartar» en el panel."
       },
-      "saveCopyAndLeave": "Guardar como copia y salir",
       "saveFailed": "No se pudo guardar este prompt.",
       "searchPlaceholder": "Buscar prompts…",
       "sections": {
@@ -4725,7 +4741,6 @@
       "select": "Selecciona un prompt",
       "shareWithTeam": "Compartir",
       "subtitle": "Los prompts del sistema indican al modelo cómo responder. El que elijas se usa en los chats sin agente; los agentes eligen el suyo.",
-      "unsavedChanges": "Tienes cambios sin guardar que se perderán si sales sin guardar.",
       "useInChats": "Usar {{name}} en los chats",
       "view": "Ver",
       "viewNamed": "Ver {{name}}"
@@ -4921,8 +4936,6 @@
       "editConfig": "Configuración",
       "editor": {
         "cancel": "Cancelar",
-        "discard": "Descartar",
-        "discardMessage": "¿Descartar los cambios sin guardar?",
         "preview": "Vista previa",
         "previewEmpty": "Aún no hay nada que mostrar.",
         "write": "Escribir"
@@ -6201,7 +6214,6 @@
       "inMyChats": "En mis chats",
       "kindFilterLabel": "Filtrar por tipo",
       "label": "Herramientas",
-      "leaveWithoutSaving": "Salir sin guardar",
       "loadError": "No se pudieron cargar tus herramientas.",
       "manageInConnectors": "Gestionar en Conectores",
       "manageTools": "Ir a Herramientas",
@@ -6271,8 +6283,8 @@
           "teamOnceHint": "Todo el equipo usa la cuenta con la que inicias sesión. Pasa a ser la conexión del equipo, conectada por ti.",
           "whoSignsIn": "Quién inicia sesión"
         },
+        "test": "Probar",
         "testBeforeSave": "Prueba la conexión antes de guardar.",
-        "testConnection": "Probar conexión",
         "timeout": "Tiempo de espera (segundos)",
         "username": "Nombre de usuario"
       },
@@ -6290,7 +6302,6 @@
       "queryParameters": "Parámetros de Consulta",
       "reconnect": "Reconectar",
       "save": "Guardar",
-      "saveAndLeave": "Guardar y salir",
       "saveFailed": "No se pudo guardar la configuración de la herramienta",
       "savedSecretPlaceholder": "Guardado · introduce un valor nuevo para reemplazarlo",
       "searchActions": "Buscar acciones...",
@@ -6323,7 +6334,6 @@
       "triggerLabel_one": "Herramientas, {{formatted}} seleccionada",
       "triggerLabel_other": "Herramientas, {{formatted}} seleccionadas",
       "type": "Tipo",
-      "unsavedChanges": "Tienes cambios sin guardar que se perderán si sales sin guardar.",
       "url": "URL",
       "urlPlaceholder": "Ingresa url",
       "useInMyChatsAria": "Usar {{toolName}} en mis chats",

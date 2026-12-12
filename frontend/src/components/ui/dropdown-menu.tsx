@@ -80,7 +80,7 @@ function DropdownMenuItem({
       data-inset={inset}
       data-variant={variant}
       className={cn(
-        "focus:bg-accent focus:text-accent-foreground data-[variant=destructive]:text-destructive data-[variant=destructive]:focus:bg-destructive/15 data-[variant=destructive]:focus:text-destructive dark:data-[variant=destructive]:focus:bg-destructive/20 [&_svg:not([class*='text-'])]:text-muted-foreground data-[variant=destructive]:*:[svg]:text-destructive! relative flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-hidden select-none data-[disabled]:pointer-events-none data-[disabled]:opacity-50 data-[inset]:pl-8 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        "focus:bg-accent focus:text-accent-foreground data-[variant=destructive]:text-destructive-text data-[variant=destructive]:focus:bg-destructive/5 data-[variant=destructive]:focus:text-destructive-text dark:data-[variant=destructive]:focus:bg-destructive/15 [&_svg:not([class*='text-'])]:text-muted-foreground data-[variant=destructive]:*:[svg]:text-destructive-text! relative flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-hidden select-none data-[disabled]:pointer-events-none data-[disabled]:opacity-50 data-[inset]:pl-8 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
         className,
       )}
       {...props}
@@ -250,13 +250,37 @@ type MenuOption = {
   onClick: (event: Event) => void;
   /** A lucide icon, or an element for anything else (a ConnectorIcon). */
   icon?: LucideIcon | React.ReactElement;
+  /** A destructive last row gets a rule above it from the menu itself. */
   variant?: 'default' | 'destructive';
   disabled?: boolean;
-  /**
-   * A rule above this row, to set a destructive action apart. Left out when
-   * the row is the menu's first (a host dropped the rows above it).
-   */
-  separatorBefore?: boolean;
+};
+
+function MenuOptionItem({ option }: { option: MenuOption }) {
+  return (
+    <DropdownMenuItem
+      variant={option.variant}
+      disabled={option.disabled}
+      onSelect={(event) => option.onClick(event)}
+    >
+      {React.isValidElement(option.icon)
+        ? option.icon
+        : option.icon && <option.icon aria-hidden="true" />}
+      <span>{option.label}</span>
+    </DropdownMenuItem>
+  );
+}
+
+type ActionMenuSize = 'row' | 'toolbar' | 'panel';
+
+// The three dots by host: a 32 pill in a row or a panel header, a 36 pill in
+// page chrome (IconButton's table for a borderless icon button).
+const triggerSizes: Record<
+  ActionMenuSize,
+  { place: 'row' | 'chrome'; size: 'icon-sm' | 'icon' }
+> = {
+  row: { place: 'row', size: 'icon-sm' },
+  panel: { place: 'row', size: 'icon-sm' },
+  toolbar: { place: 'chrome', size: 'icon' },
 };
 
 const stopPropagation = (event: React.SyntheticEvent) =>
@@ -264,6 +288,8 @@ const stopPropagation = (event: React.SyntheticEvent) =>
 
 type ActionMenuProps = {
   options: MenuOption[];
+  /** Rows a shrunk ActionBar moved in: drawn first, a rule after them. */
+  overflow?: MenuOption[];
   align?: 'start' | 'center' | 'end';
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -279,20 +305,26 @@ type ActionMenuProps = {
       disabled?: boolean;
       className?: string;
       triggerTestId?: string;
-      size?: 'row' | 'toolbar' | 'panel';
+      size?: ActionMenuSize;
+      /** The trigger's glyph: ActionBar's » overflow is `ChevronsRight`. */
+      icon?: LucideIcon;
+      tooltip?: undefined;
     }
   | {
       /**
        * A labelled trigger of the caller's (a "Download" or "Actions"
        * Button, a title button) in place of the three dots. It is not on a
-       * clickable card, so no tooltip and its clicks propagate as usual.
+       * clickable card, so its clicks propagate as usual.
        */
       trigger: React.ReactElement;
+      /** The tooltip of an icon-only `trigger` (SplitButton's chevron). */
+      tooltip?: string;
       triggerLabel?: undefined;
       disabled?: undefined;
       className?: undefined;
       triggerTestId?: undefined;
       size?: undefined;
+      icon?: undefined;
     }
 );
 
@@ -303,23 +335,31 @@ type ActionMenuProps = {
  *
  * With the three dots, clicks and keys on the trigger and the menu stop
  * propagating, because the menu usually sits inside a clickable card and a
- * portal still bubbles through the React tree. The trigger is
- * `ghost-on-accent`: most hosts turn bg-accent while the pointer is on them.
- * In a page header or toolbar (`size="toolbar"`) it is a 36px `ghost-muted`
- * icon button like the others there, with its tooltip below; in a panel or
- * reader header (`size="panel"`) the same at 32px, beside its Expand and X.
+ * portal still bubbles through the React tree. The trigger is a pill at
+ * every size: in a row a 32px `ghost-on-accent` one, since most hosts turn
+ * bg-accent while the pointer is on them; in a page header or toolbar
+ * (`size="toolbar"`) a 36px `ghost-muted` one like the icon buttons there,
+ * with its tooltip below; in a panel or reader header (`size="panel"`) the
+ * same at 32px, beside its Expand and X. The destructive options at the end
+ * get one rule above the first of them, unless they are all there is.
  *
  * @param options The menu rows.
+ * @param overflow Rows an ActionBar moved in, drawn above `options`.
  * @param trigger A labelled trigger element instead of the three dots.
+ * @param tooltip The tooltip of an icon-only `trigger`; a labelled one has
+ *   none.
  * @param size `row` (a card, tile or row; the default), `toolbar` or `panel`.
  * @param triggerLabel The three-dots trigger's accessible name.
  * @param className Layout classes for the three-dots trigger.
  * @param triggerTestId A `data-testid` for the three-dots trigger.
  * @param menuWidth The menu panel's width.
+ * @param icon The three-dots trigger's glyph.
  */
 function ActionMenu({
   options,
+  overflow = [],
   trigger,
+  tooltip,
   triggerLabel,
   align = 'end',
   open,
@@ -329,9 +369,14 @@ function ActionMenu({
   triggerTestId,
   size = 'row',
   menuWidth = 'default',
+  icon: Icon = EllipsisVertical,
 }: ActionMenuProps) {
   // Toolbar and panel triggers stand on a plain surface: ghost-muted, tooltip below.
   const plain = size !== 'row';
+  // The first of the trailing run of destructive options (its length when
+  // the last option is not destructive).
+  let ruleAt = options.length;
+  while (ruleAt > 0 && options[ruleAt - 1].variant === 'destructive') ruleAt--;
   // Closing the menu hands focus back to the trigger, which would reopen its
   // tooltip over the next row; that one focus doesn't show it.
   const [tipOpen, setTipOpen] = React.useState(false);
@@ -345,7 +390,7 @@ function ActionMenu({
         onOpenChange?.(next);
       }}
     >
-      {trigger ? (
+      {trigger && !tooltip ? (
         <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
       ) : (
         <Tooltip
@@ -361,29 +406,27 @@ function ActionMenu({
           {/* Menu trigger outermost, so the button keeps its data-slot. */}
           <DropdownMenuTrigger asChild>
             <TooltipTrigger asChild>
-              <Button
-                type="button"
-                variant={plain ? 'ghost-muted' : 'ghost-on-accent'}
-                size={
-                  size === 'toolbar'
-                    ? 'icon'
-                    : size === 'panel'
-                      ? 'icon-sm'
-                      : 'icon-xs'
-                }
-                aria-label={triggerLabel}
-                disabled={disabled}
-                data-testid={triggerTestId}
-                className={className}
-                onClick={stopPropagation}
-                onKeyDown={stopPropagation}
-              >
-                <EllipsisVertical aria-hidden="true" />
-              </Button>
+              {trigger ?? (
+                <Button
+                  type="button"
+                  variant={plain ? 'ghost-muted' : 'ghost-on-accent'}
+                  place={triggerSizes[size].place}
+                  size={triggerSizes[size].size}
+                  shape="pill"
+                  aria-label={triggerLabel}
+                  disabled={disabled}
+                  data-testid={triggerTestId}
+                  className={className}
+                  onClick={stopPropagation}
+                  onKeyDown={stopPropagation}
+                >
+                  <Icon aria-hidden="true" />
+                </Button>
+              )}
             </TooltipTrigger>
           </DropdownMenuTrigger>
           <TooltipContent side={plain ? 'bottom' : undefined}>
-            {triggerLabel}
+            {tooltip ?? triggerLabel}
           </TooltipContent>
         </Tooltip>
       )}
@@ -401,22 +444,18 @@ function ActionMenu({
         onClick={stopPropagation}
         onKeyDown={stopPropagation}
       >
+        {overflow.map((option) => (
+          <MenuOptionItem key={option.label} option={option} />
+        ))}
+        {overflow.length > 0 && options.length > 0 ? (
+          <DropdownMenuSeparator />
+        ) : null}
         {options.map((option, index) => (
           <React.Fragment key={option.label}>
-            {/* A rule sets a row apart from the rows above; the first has none. */}
-            {option.separatorBefore && index > 0 ? (
-              <DropdownMenuSeparator />
-            ) : null}
-            <DropdownMenuItem
-              variant={option.variant}
-              disabled={option.disabled}
-              onSelect={(event) => option.onClick(event)}
-            >
-              {React.isValidElement(option.icon)
-                ? option.icon
-                : option.icon && <option.icon aria-hidden="true" />}
-              <span>{option.label}</span>
-            </DropdownMenuItem>
+            {/* One rule sets the trailing destructive rows apart; none at the
+                top, so a menu of only destructive rows has none. */}
+            {index > 0 && index === ruleAt ? <DropdownMenuSeparator /> : null}
+            <MenuOptionItem option={option} />
           </React.Fragment>
         ))}
       </DropdownMenuContent>

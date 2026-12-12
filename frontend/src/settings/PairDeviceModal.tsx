@@ -282,24 +282,18 @@ export default function PairDeviceModal({
     </div>
   );
 
-  const footer = (() => {
-    if (stage === 'form') {
-      return (
-        <ModalActions
-          cancelLabel={t('settings.devices.pairing.cancel')}
-          onCancel={close}
-          submitLabel={t('settings.devices.pairing.start')}
-          onSubmit={handleStart}
-          pending={submitting}
-        />
-      );
-    }
-    return (
-      <Button variant="ghost" size="lg" shape="pill" onClick={close}>
-        {t('settings.devices.pairing.cancel')}
-      </Button>
-    );
-  })();
+  // The waiting stage has no footer: the X (or Esc) closes it, which
+  // cancels the pairing.
+  const footer =
+    stage === 'form' ? (
+      <ModalActions
+        cancelLabel={t('settings.devices.pairing.cancel')}
+        onCancel={close}
+        submitLabel={t('settings.devices.pairing.start')}
+        onSubmit={handleStart}
+        pending={submitting}
+      />
+    ) : undefined;
 
   return (
     <Modal

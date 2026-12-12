@@ -3,6 +3,20 @@
     "openNewChat": "新しいチャットを開く",
     "share": "共有"
   },
+  "actions": {
+    "cancel": "キャンセル",
+    "close": "閉じる",
+    "copy": "コピー",
+    "discard": "破棄",
+    "done": "完了",
+    "download": "ダウンロード",
+    "edit": "編集",
+    "reconnect": "再接続",
+    "remove": "削除",
+    "retry": "再試行",
+    "syncNow": "今すぐ同期",
+    "takeOver": "引き継ぐ"
+  },
   "activity": {
     "calendar": {
       "agentFilter": "エージェント",
@@ -589,11 +603,6 @@
         "description": "説明",
         "name": "名前",
         "sources": "ナレッジ"
-      },
-      "leave": {
-        "description": "ここで行った変更は失われます。",
-        "submit": "離れる",
-        "title": "保存せずに離れますか?"
       },
       "modelsPopup": {
         "noOptionsMessage": "利用可能なモデルがありません",
@@ -1597,6 +1606,16 @@
     },
     "profile": {
       "avatarAlt": "ユーザーのアバター"
+    },
+    "unsavedChanges": {
+      "dontSave": "保存しない",
+      "leave": "離れる",
+      "leaveDescription": "ここで行った変更は失われます。",
+      "leaveTitle": "保存せずに離れますか?",
+      "save": "保存",
+      "saveDescription": "保存しない場合、変更は失われます。",
+      "saveDescriptionNamed": "保存しない場合、「{{name}}」への変更は失われます。",
+      "saveTitle": "離れる前に変更を保存しますか?"
     }
   },
   "convTile": {
@@ -4176,7 +4195,7 @@
         "pickerGroup": "チームのモデル",
         "teamModel": "チームのモデル"
       },
-      "testConnection": "接続をテスト",
+      "test": "テスト",
       "testHintNew": "接続テストを有効にするには、ベース URL、モデル ID、API キーを入力してください。",
       "testSuccess": "接続に成功しました。"
     },
@@ -4487,7 +4506,6 @@
         "shared": "共有"
       },
       "label": "プロンプト",
-      "leaveWithoutSaving": "保存せずに離れる",
       "loadError": "プロンプトを読み込めませんでした。",
       "loadPromptError": "このプロンプトを読み込めませんでした。",
       "manage": "プロンプトへ移動",
@@ -4497,14 +4515,12 @@
         "default": "ドキュメントをもとに回答し、出典を示します。ドキュメントで答えられない場合はその旨を伝え、一般的な知識で回答します。",
         "strict": "ドキュメント、ツール、チャットの内容だけから回答します。推測せず、足りない情報を伝えます。"
       },
-      "saveAndLeave": "保存して離れる",
       "saveAsCopy": "コピーとして保存",
       "saveBlocked": {
         "content": "保存するにはプロンプトの本文を入力してください。",
         "name": "保存するにはプロンプトに名前を付けてください。",
         "review": "先にレビューを終えてください。パネルで「すべて採用」または「破棄」を選びます。"
       },
-      "saveCopyAndLeave": "コピーとして保存して移動",
       "saveFailed": "このプロンプトを保存できませんでした。",
       "searchPlaceholder": "プロンプトを検索…",
       "sections": {
@@ -4517,7 +4533,6 @@
       "select": "プロンプトを選択",
       "shareWithTeam": "共有",
       "subtitle": "システムプロンプトは、モデルの回答方法を指示します。選んだプロンプトはエージェントを使わないチャットで使われ、エージェントはそれぞれ独自のものを選びます。",
-      "unsavedChanges": "保存されていない変更があります。保存せずに離れると失われます。",
       "useInChats": "{{name}} をチャットで使用",
       "view": "表示",
       "viewNamed": "{{name}} を表示"
@@ -4700,8 +4715,6 @@
       "editConfig": "設定",
       "editor": {
         "cancel": "キャンセル",
-        "discard": "破棄",
-        "discardMessage": "保存されていない変更を破棄しますか?",
         "preview": "プレビュー",
         "previewEmpty": "プレビューする内容がまだありません。",
         "write": "編集"
@@ -5914,7 +5927,6 @@
       "inMyChats": "自分のチャットで使用",
       "kindFilterLabel": "種類で絞り込む",
       "label": "ツール",
-      "leaveWithoutSaving": "保存せずに離れる",
       "loadError": "ツールを読み込めませんでした。",
       "manageInConnectors": "コネクタで管理",
       "manageTools": "ツールへ移動",
@@ -5983,8 +5995,8 @@
           "teamOnceHint": "チームの全員が、あなたがサインインしたアカウントを使います。あなたが接続した、チームの接続になります。",
           "whoSignsIn": "サインインする人"
         },
+        "test": "テスト",
         "testBeforeSave": "保存する前に接続をテストしてください。",
-        "testConnection": "接続をテスト",
         "timeout": "タイムアウト（秒）",
         "username": "ユーザー名"
       },
@@ -6001,7 +6013,6 @@
       "queryParameters": "クエリパラメータ",
       "reconnect": "再接続",
       "save": "保存",
-      "saveAndLeave": "保存して離れる",
       "saveFailed": "ツール設定の保存に失敗しました",
       "savedSecretPlaceholder": "保存済み · 置き換えるには新しい値を入力",
       "searchActions": "アクションを検索...",
@@ -6033,7 +6044,6 @@
       "triggerLabel_one": "ツール、{{formatted}} 件選択中",
       "triggerLabel_other": "ツール、{{formatted}} 件選択中",
       "type": "タイプ",
-      "unsavedChanges": "保存されていない変更があります。保存せずに離れると失われます。",
       "url": "URL",
       "urlPlaceholder": "URLを入力",
       "useInMyChatsAria": "{{toolName}} を自分のチャットで使用",

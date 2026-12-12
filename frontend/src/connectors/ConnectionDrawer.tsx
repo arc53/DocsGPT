@@ -611,7 +611,6 @@ function AccountRow({
     label: t('settings.connectors.detail.remove'),
     onClick: () => onRemove(detail),
     variant: 'destructive',
-    separatorBefore: true,
   });
 
   return (

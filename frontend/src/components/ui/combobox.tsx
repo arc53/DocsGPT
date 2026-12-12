@@ -12,6 +12,7 @@ import {
   CommandList,
 } from '@/components/ui/command';
 import { useFormFieldControl } from '@/components/ui/form-field';
+import { IconButton } from '@/components/ui/icon-button';
 import {
   Popover,
   PopoverContent,
@@ -509,13 +510,11 @@ function ComboboxRowActionButton({
 }) {
   const highlighted = useCommandState((state) => state.value === value);
   return (
-    <Button
-      type="button"
+    <IconButton
       variant="ghost"
-      size="icon-sm"
+      place="row"
       tabIndex={highlighted ? 0 : -1}
-      aria-label={action.label}
-      title={action.label}
+      label={action.label}
       data-slot="combobox-row-action"
       className="shrink-0 opacity-0 transition-opacity group-hover/row:opacity-100 group-data-[selected=true]/row:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
       // The row picks on click, and cmdk's root on Enter; this button doesn't.
@@ -527,7 +526,7 @@ function ComboboxRowActionButton({
       onKeyDown={(event) => event.stopPropagation()}
     >
       {action.icon}
-    </Button>
+    </IconButton>
   );
 }
 

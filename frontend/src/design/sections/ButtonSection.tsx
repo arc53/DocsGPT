@@ -1,13 +1,19 @@
 import {
   ArrowRight,
+  CalendarClock,
+  ChartNoAxesColumn,
   Check,
+  CodeXml,
+  Lightbulb,
+  ScrollText,
+  ShieldCheck,
   Copy,
   ExternalLink,
   Mic,
   MoreHorizontal,
   Pencil,
   Pin,
-  Play,
+  RotateCcw,
   Plus,
   Settings,
   SquarePen,
@@ -20,10 +26,19 @@ import {
   X,
 } from 'lucide-react';
 import { useState } from 'react';
+import { ActionBar, ActionBarTitle } from '@/components/ui/action-bar';
+import {
+  ACTIONS,
+  ActionButton,
+  type ActionEntry,
+  type ActionVerb,
+} from '@/components/ui/actions';
 import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Avatar } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import {
   Button,
+  buttonPlaceNames,
   buttonSizeNames,
   buttonVariantNames,
 } from '@/components/ui/button';
@@ -40,6 +55,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { SplitButton } from '@/components/ui/split-button';
 import { NavTab } from '@/components/ui/tabs';
 import { ToggleChip } from '@/components/ui/toggle-chip';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
@@ -61,10 +77,227 @@ const TRIGGER_TIMEZONES = [
   { value: 'America/Chicago', label: 'America/Chicago', hint: 'UTC−05:00' },
 ];
 
+// The verb table, drawn from ui/actions so the gallery can't go stale.
+// A verb with no shared label shows its key as words ("saveDraft" → "Save draft").
+const VERBS = Object.entries(ACTIONS) as [ActionVerb, ActionEntry][];
+const verbWords = (verb: ActionVerb) => {
+  if (verb === 'dontSave') return "Don't save";
+  const words = verb.replace(/([A-Z])/g, ' $1').toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+};
+
 const ICON_SIZES = buttonSizeNames.filter(
   (size): size is Extract<typeof size, `icon${string}`> =>
     size.startsWith('icon'),
 );
+
+// The workflow builder's toolbar in the three languages mock row 9 measured.
+const BAR_COPY = {
+  en: {
+    agents: 'Agents',
+    draft: 'Draft',
+    tabs: ['Overview', 'Schedules', 'Analytics', 'Insights', 'Logs'],
+    monitoring: 'Monitoring',
+    unsaved: 'Unsaved changes',
+    saveDraft: 'Save draft',
+    preview: 'Preview',
+    publish: 'Publish',
+  },
+  de: {
+    agents: 'Agenten',
+    draft: 'Entwurf',
+    tabs: ['Übersicht', 'Zeitpläne', 'Analytik', 'Einblicke', 'Protokolle'],
+    monitoring: 'Überwachung',
+    unsaved: 'Nicht gespeicherte Änderungen',
+    saveDraft: 'Entwurf speichern',
+    preview: 'Vorschau',
+    publish: 'Veröffentlichen',
+  },
+  ru: {
+    agents: 'Агенты',
+    draft: 'Черновик',
+    tabs: ['Обзор', 'Расписания', 'Аналитика', 'Инсайты', 'Логи'],
+    monitoring: 'Мониторинг',
+    unsaved: 'Несохранённые изменения',
+    saveDraft: 'Сохранить черновик',
+    preview: 'Предпросмотр',
+    publish: 'Опубликовать',
+  },
+};
+const BAR_TAB_ICONS = [
+  SquarePen,
+  CalendarClock,
+  ChartNoAxesColumn,
+  Lightbulb,
+  ScrollText,
+];
+const BAR_NAMES = {
+  short: 'Customer Renewal Desk',
+  long: 'Carrier onboarding and customs paperwork review (EU lanes)',
+};
+
+function ActionBarDemo() {
+  const [lang, setLang] = useState<keyof typeof BAR_COPY>('en');
+  const [name, setName] = useState<keyof typeof BAR_NAMES>('short');
+  const copy = BAR_COPY[lang];
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center gap-3">
+        <ToggleGroup
+          type="single"
+          size="xs"
+          aria-label="Language"
+          value={lang}
+          onValueChange={(value) =>
+            value && setLang(value as keyof typeof BAR_COPY)
+          }
+        >
+          <ToggleGroupItem value="en">en</ToggleGroupItem>
+          <ToggleGroupItem value="de">de</ToggleGroupItem>
+          <ToggleGroupItem value="ru">ru</ToggleGroupItem>
+        </ToggleGroup>
+        <ToggleGroup
+          type="single"
+          size="xs"
+          aria-label="Name"
+          value={name}
+          onValueChange={(value) =>
+            value && setName(value as keyof typeof BAR_NAMES)
+          }
+        >
+          <ToggleGroupItem value="short">Short name</ToggleGroupItem>
+          <ToggleGroupItem value="long">60 characters</ToggleGroupItem>
+        </ToggleGroup>
+        <span className="text-muted-foreground text-xs">
+          Drag the bottom-right corner to narrow the row.
+        </span>
+      </div>
+      {/* The row's own width decides, not the viewport: resize the frame. */}
+      <div className="bg-background w-full max-w-full min-w-72 resize-x overflow-hidden rounded-lg border px-6 py-4">
+        <ActionBar
+          place="chrome"
+          crumbs={[
+            {
+              label: copy.agents,
+              to: '/design',
+              onClick: (event) => event.preventDefault(),
+            },
+          ]}
+          start={
+            <>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="min-w-0 shrink"
+              >
+                <Avatar
+                  alt=""
+                  shape="circle"
+                  className="shrink-0 overflow-hidden"
+                  imgClassName="size-5 object-contain"
+                />
+                <ActionBarTitle>{BAR_NAMES[name]}</ActionBarTitle>
+                <ChevronDown className="text-muted-foreground" />
+              </Button>
+              <Badge variant="neutral">{copy.draft}</Badge>
+            </>
+          }
+          views={{
+            label: 'Agent pages',
+            value: 'overview',
+            options: copy.tabs.map((label, index) => ({
+              value: ['overview', 'schedules', 'analytics', 'insights', 'logs'][
+                index
+              ],
+              label,
+              icon: BAR_TAB_ICONS[index],
+              group: index >= 2 ? copy.monitoring : undefined,
+              to: '/design',
+            })),
+            onNavigate: (event) => event.preventDefault(),
+          }}
+          status={copy.unsaved}
+          items={[
+            {
+              look: 'secondary',
+              label: copy.saveDraft,
+              icon: ACTIONS.saveDraft.icon,
+              priority: 1,
+              firstInto: 'menu',
+            },
+            {
+              look: 'secondary',
+              label: copy.preview,
+              icon: ACTIONS.preview.icon,
+              priority: 2,
+            },
+            { look: 'main', label: copy.publish },
+          ]}
+          menu={[
+            { icon: Pencil, label: 'Edit details', onClick: () => {} },
+            { icon: Link, label: 'Access details', onClick: () => {} },
+            { icon: Users, label: 'Share with team', onClick: () => {} },
+            {
+              icon: Trash2,
+              label: 'Delete',
+              variant: 'destructive',
+              onClick: () => {},
+            },
+          ]}
+          menuLabel="More actions"
+        />
+      </div>
+    </div>
+  );
+}
+
+// A card's or panel header's bar: segmented views and no ⋯ of its own.
+function ActionBarRowDemo() {
+  const [view, setView] = useState('chunks');
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="bg-background w-full max-w-full min-w-72 resize-x overflow-hidden rounded-lg border px-4 py-3">
+        <ActionBar
+          place="row"
+          start={
+            <span className="flex min-w-0 text-sm font-medium">
+              <ActionBarTitle>Carrier contracts 2026</ActionBarTitle>
+            </span>
+          }
+          views={{
+            label: 'Source view',
+            value: view,
+            options: [
+              { value: 'chunks', label: 'Chunks' },
+              { value: 'files', label: 'Files' },
+            ],
+            onValueChange: setView,
+          }}
+          items={[
+            {
+              look: 'secondary',
+              label: 'Test retrieval',
+              icon: ACTIONS.testRetrieval.icon,
+              priority: 1,
+            },
+            {
+              look: 'secondary',
+              label: 'Reconnect',
+              icon: ACTIONS.reconnect.icon,
+            },
+            { look: 'main', label: 'Sync now' },
+          ]}
+          menuLabel="More actions"
+        />
+      </div>
+      <span className="text-muted-foreground text-xs">
+        Drag the bottom-right corner: the views become a picker, the labels go,
+        then the items move into a », since this row has no ⋯ of its own.
+      </span>
+    </div>
+  );
+}
 
 export default function ButtonSection() {
   const [sectionOpen, setSectionOpen] = useState(false);
@@ -116,6 +349,52 @@ export default function ButtonSection() {
               </div>
             ))}
           </div>
+        </div>
+      </Example>
+      <Example
+        title="Places"
+        code='<Button place="chrome" | "footer" | "row" | "form"> · <IconButton place="chrome" | "row" | "form">'
+      >
+        <div
+          data-testid="button-places"
+          className="grid grid-cols-[6rem_auto] items-center gap-x-6 gap-y-3"
+        >
+          {buttonPlaceNames.map((place) => (
+            <div key={place} className="contents">
+              <span className="text-muted-foreground font-mono text-xs">
+                {place}
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                {place === 'footer' ? (
+                  <Button place={place} variant="ghost">
+                    Cancel
+                  </Button>
+                ) : (
+                  <Button place={place} variant="outline">
+                    <RotateCcw />
+                    Retry
+                  </Button>
+                )}
+                <Button place={place}>Save</Button>
+                {place !== 'footer' && (
+                  <>
+                    <IconButton
+                      place={place}
+                      variant="ghost-muted"
+                      label="More"
+                      icon={MoreHorizontal}
+                    />
+                    <IconButton
+                      place={place}
+                      variant="outline"
+                      label="Edit"
+                      icon={Pencil}
+                    />
+                  </>
+                )}
+              </div>
+            </div>
+          ))}
         </div>
       </Example>
       <Example
@@ -251,7 +530,7 @@ export default function ButtonSection() {
       </Example>
       <Example
         title="Links: in running text, standalone, with an icon, in a status Alert"
-        code='size="text" (inherits size, weight, line-height; keeps the link colour) · size="inline" (14px medium) · a trailing ArrowRight / ExternalLink is 12px, set by the size (no size-3) · a leading icon sets size-4 · tone="current" (context colour)'
+        code='size="text" (inherits size, weight, line-height; keeps the link colour) · size="inline" (14px medium) · a trailing ArrowRight / ExternalLink is 12px, set by the size (no size-3), never a leading icon · tone="current" (context colour)'
       >
         <div className="flex max-w-md flex-col gap-4">
           <p className="text-foreground text-base">
@@ -273,14 +552,11 @@ export default function ButtonSection() {
           <div className="flex flex-wrap items-center gap-6">
             <Button variant="link" size="inline">
               Browse all connectors
+              <ArrowRight />
             </Button>
             <Button variant="link" size="inline">
               View all runs
               <ArrowRight />
-            </Button>
-            <Button variant="link" size="inline">
-              <Plus className="size-4" />
-              Add a carrier
             </Button>
           </div>
           <Alert variant="warning">
@@ -366,7 +642,7 @@ export default function ButtonSection() {
       </Example>
       <Example
         title="Pressed toggles"
-        code='variant={active ? "secondary" : "ghost-muted"}'
+        code='<IconButton pressed={on} place="row"> (aria-pressed: the code frame&#x2019;s Code) · labelled: ToggleChip'
       >
         <div className="grid gap-4 md:grid-cols-3">
           {(['card', 'background', 'muted'] as const).map((surface) => (
@@ -381,23 +657,13 @@ export default function ButtonSection() {
               }
             >
               <IconButton
-                variant="ghost-muted"
-                size="icon-sm"
-                shape="pill"
-                label="Copy"
-                icon={Copy}
+                place="row"
+                pressed={false}
+                label="Code"
+                icon={CodeXml}
               />
-              <IconButton
-                variant="secondary"
-                size="icon-sm"
-                shape="pill"
-                label="Copied"
-                icon={Check}
-              />
-              <Button variant="secondary" size="xs" shape="pill">
-                <Check />
-                Copied
-              </Button>
+              <IconButton place="row" pressed label="Code" icon={CodeXml} />
+              <ToggleChip pressed>Code</ToggleChip>
               <span className="text-muted-foreground text-xs">
                 on {surface}
               </span>
@@ -606,8 +872,59 @@ export default function ButtonSection() {
         </div>
       </Example>
       <Example
+        title="Verbs"
+        code='<ActionButton verb="retry" place="row" /> · <IconButton icon={ACTIONS.retry.icon} /> · a Main draws no glyph · iconOnly (Download, Copy, the composer&#x2019;s Stop): an IconButton only'
+      >
+        <div className="overflow-x-auto">
+          <div
+            data-testid="action-verbs"
+            className="grid grid-cols-[8rem_auto_1fr] items-center gap-x-6 gap-y-3"
+          >
+            {VERBS.map(([verb, entry]) => (
+              <div key={verb} className="contents">
+                <span className="text-muted-foreground font-mono text-xs">
+                  {verb}
+                </span>
+                <div>
+                  {/* The casts pick a side of ActionButton's label union. */}
+                  {entry.iconOnly && entry.icon ? (
+                    <IconButton
+                      place="row"
+                      variant={
+                        entry.look === 'main' ? 'default' : 'ghost-muted'
+                      }
+                      label={verbWords(verb)}
+                      icon={entry.icon}
+                    />
+                  ) : entry.labelKey ? (
+                    <ActionButton verb={verb as 'retry'} place="row" />
+                  ) : (
+                    <ActionButton
+                      verb={verb as 'saveDraft'}
+                      place="row"
+                      label={verbWords(verb)}
+                    />
+                  )}
+                </div>
+                <span className="text-muted-foreground flex items-center gap-2 font-mono text-xs">
+                  {entry.icon ? <entry.icon className="size-4" /> : null}
+                  {[
+                    entry.look,
+                    entry.tint,
+                    entry.labelKey,
+                    entry.iconOnly && 'iconOnly',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </Example>
+      <Example
         title="Icon buttons"
-        code='<IconButton label="Edit" icon={Pencil} size="icon-xs" | "icon-sm" | "icon">'
+        code='<IconButton label="Edit" icon={Pencil} size="icon-xs" | "icon-sm" | "icon" | "icon-field"> (ui/ only; app code sets place)'
       >
         <div className="flex flex-wrap items-center gap-6">
           {ICON_SIZES.map((size) => (
@@ -634,7 +951,6 @@ export default function ButtonSection() {
                 <IconButton
                   size={size}
                   variant="ghost-destructive"
-                  shape="pill"
                   label="Delete"
                   icon={Trash2}
                 />
@@ -689,7 +1005,7 @@ export default function ButtonSection() {
       </Example>
       <Example
         title="Action menu"
-        code='<ActionMenu options triggerLabel /> on a tile (separatorBefore on Delete) · size="toolbar" in a page header · size="panel" in a panel header · trigger={<Button>} menuWidth="sm"'
+        code='<ActionMenu options triggerLabel /> on a tile, 32px (the destructive items at the end get one rule) · size="toolbar" 36px in a page header · size="panel" in a panel header · trigger={<Button>} menuWidth="sm"'
       >
         <div className="flex flex-wrap items-center gap-6">
           <div className="bg-muted hover:bg-accent relative h-24 w-48 rounded-2xl p-4 text-sm">
@@ -705,20 +1021,17 @@ export default function ButtonSection() {
                   icon: Trash2,
                   label: 'Delete',
                   variant: 'destructive',
-                  separatorBefore: true,
                   onClick: () => {},
                 },
               ]}
             />
           </div>
           <div className="flex items-center gap-2">
-            <Button variant="outline" size="field" shape="pill">
-              <Play />
+            <Button variant="outline" place="chrome">
+              <ACTIONS.preview.icon />
               Preview
             </Button>
-            <Button size="field" shape="pill">
-              Save
-            </Button>
+            <Button place="chrome">Save</Button>
             <ActionMenu
               size="toolbar"
               triggerLabel="More actions"
@@ -729,7 +1042,6 @@ export default function ButtonSection() {
                   icon: Trash2,
                   label: 'Delete',
                   variant: 'destructive',
-                  separatorBefore: true,
                   onClick: () => {},
                 },
               ]}
@@ -761,7 +1073,7 @@ export default function ButtonSection() {
           {/* A labelled trigger instead of the three dots (a dialog footer). */}
           <ActionMenu
             trigger={
-              <Button type="button" variant="outline" size="lg" shape="pill">
+              <Button type="button" variant="outline" place="footer">
                 Actions
                 <ChevronDown />
               </Button>
@@ -774,11 +1086,45 @@ export default function ButtonSection() {
                 icon: Trash2,
                 label: 'Delete',
                 variant: 'destructive',
-                separatorBefore: true,
                 onClick: () => {},
               },
             ]}
           />
+        </div>
+      </Example>
+      <Example
+        title="Action bar"
+        code='<ActionBar place="chrome" crumbs start={…<ActionBarTitle>} views status items menu menuLabel />: status → tooltip on the Main, views → picker, labels → tooltips, items → ⋯, the title, then the actions under the lead; never a third row: crumbs → ‹, picker → its icon'
+      >
+        <ActionBarDemo />
+      </Example>
+      <Example
+        title="Action bar in a row"
+        code='<ActionBar place="row" start views={{ label, value, options, onValueChange }} items menuLabel /> · options without to are a segmented group · no menu: items that don&#x2019;t fit go into a » (ChevronsRight) named menuLabel'
+      >
+        <ActionBarRowDemo />
+      </Example>
+      <Example
+        title="Split button"
+        code='<SplitButton place="row" label onClick menuLabel options /> (an answer: never in an ActionBar)'
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <SplitButton
+            place="row"
+            label="Approve"
+            onClick={() => {}}
+            menuLabel="More ways to approve"
+            options={[
+              {
+                icon: ShieldCheck,
+                label: "Approve, don't ask again",
+                onClick: () => {},
+              },
+            ]}
+          />
+          <Button variant="ghost" place="row">
+            Deny
+          </Button>
         </div>
       </Example>
       <Example title="States" code="disabled · asChild">

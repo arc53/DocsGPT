@@ -1,7 +1,8 @@
-import { ArrowLeft, XIcon } from 'lucide-react';
+import { ArrowLeft, ArrowRight, XIcon, type LucideIcon } from 'lucide-react';
 import { Dialog as DialogPrimitive, VisuallyHidden } from 'radix-ui';
 import * as React from 'react';
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
 
 import { BottomTintReset } from '@/components/ui/bar-tint-reset';
 import { Button } from '@/components/ui/button';
@@ -15,9 +16,15 @@ import {
 } from '@/components/ui/dialog';
 import { IconButton } from '@/components/ui/icon-button';
 import { SheetHandle, sheetBottomShape } from '@/components/ui/sheet';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip';
 import { useFocusReturn } from '@/components/ui/use-focus-return';
 import { useMediaQuery } from '@/hooks';
-import { cn } from '@/lib/utils';
+import { useSmallScreen } from '@/hooks/useSmallScreen';
+import { cn, focusRing } from '@/lib/utils';
 
 type ModalSize = 'sm' | 'md' | 'lg' | 'xl';
 type ModalMobileVariant = 'dialog' | 'sheet';
@@ -58,6 +65,12 @@ export type ModalProps = {
    * confirmation. Desktop is always the centred dialog.
    */
   mobileVariant?: ModalMobileVariant;
+  /**
+   * Where focus goes on open, instead of the first focusable: call
+   * `preventDefault()` and focus it. A phone sheet ignores it (it opens
+   * without autofocus).
+   */
+  onOpenAutoFocus?: (event: Event) => void;
 };
 
 const Modal = React.forwardRef<HTMLDivElement, ModalProps>(function Modal(
@@ -78,6 +91,7 @@ const Modal = React.forwardRef<HTMLDivElement, ModalProps>(function Modal(
     isPerformingTask = false,
     size = 'md',
     mobileVariant = 'sheet',
+    onOpenAutoFocus,
   },
   ref,
 ) {
@@ -87,7 +101,7 @@ const Modal = React.forwardRef<HTMLDivElement, ModalProps>(function Modal(
   const shouldShowCloseButton = showCloseButton && !isPerformingTask;
   // The phone sheet opens without autofocus so the keyboard stays down.
   const focusReturn = useFocusReturn(
-    isMobileSheet ? (event) => event.preventDefault() : undefined,
+    isMobileSheet ? (event) => event.preventDefault() : onOpenAutoFocus,
   );
 
   // When a task is performing, block click-outside / pointer-outside to
@@ -204,24 +218,32 @@ const Modal = React.forwardRef<HTMLDivElement, ModalProps>(function Modal(
           </div>
           {footer ? (
             // Phones stack the buttons full width, primary on top; from sm
-            // up they sit in one right-aligned row.
+            // up they sit in one right-aligned row. ModalActions puts its
+            // DOM in the stacked order below sm, so Tab follows the stack;
+            // any other footer lists its primary last and is reversed.
             <div
               data-slot="modal-footer"
-              className="flex shrink-0 flex-col-reverse gap-3 sm:flex-row sm:justify-end"
+              className={cn(
+                'flex shrink-0 gap-3 sm:flex-row sm:justify-end',
+                React.isValidElement(footer) && footer.type === ModalActions
+                  ? 'flex-col'
+                  : 'flex-col-reverse',
+              )}
             >
               {footer}
             </div>
           ) : null}
           {shouldShowCloseButton && !isMobileSheet && (
             <DialogClose asChild>
-              <Button
+              <IconButton
                 variant="ghost-muted"
                 size="icon-sm"
-                aria-label={t('close')}
+                side="bottom"
+                label={t('close')}
+                icon={XIcon}
+                closesOnEscape
                 className="absolute top-2 right-2"
-              >
-                <XIcon />
-              </Button>
+              />
             </DialogClose>
           )}
         </DialogPrimitive.Content>
@@ -230,10 +252,34 @@ const Modal = React.forwardRef<HTMLDivElement, ModalProps>(function Modal(
   );
 });
 
+/**
+ * The footer's third choice, at its start: a Quiet `action` with its glyph
+ * (Test, Sync now, New folder; `destructive` for Don't save), a `link` to
+ * the next place, or a `note` (a status line, not a button).
+ */
+type ModalExtra =
+  | {
+      kind: 'action';
+      label: string;
+      icon: LucideIcon;
+      onClick: () => void;
+      /** Red at rest (`ghost-destructive`), for a choice that loses work. */
+      destructive?: boolean;
+      loading?: boolean;
+      disabled?: boolean;
+      /** Why it is off: a tooltip while `disabled`. */
+      disabledReason?: string;
+    }
+  | { kind: 'link'; label: string; to: string }
+  | { kind: 'note'; text: string };
+
 type ModalActionsProps = {
   cancelLabel: React.ReactNode;
   onCancel: () => void;
-  /** Leave out for a footer with only the cancel button (a read-only view). */
+  /**
+   * Leave out for a footer with one button (a read-only view's Close, a
+   * Done): the lone button is the Main.
+   */
   submitLabel?: React.ReactNode;
   onSubmit?: () => void;
   /** Spinner on the submit button (it is also disabled). */
@@ -242,18 +288,67 @@ type ModalActionsProps = {
   disabled?: boolean;
   /** A red submit, for deletes. */
   destructive?: boolean;
-  /** A button pinned to the footer's left edge from sm up (Test connection). */
-  footerStart?: React.ReactNode;
+  /** The third choice, pinned to the footer's start from sm up. */
+  extra?: ModalExtra;
   /** Extra props for the submit (type="submit", form, data-testid). */
-  submitProps?: Omit<React.ComponentProps<typeof Button>, 'children'>;
+  submitProps?: Omit<
+    React.ComponentProps<typeof Button>,
+    'children' | 'className'
+  >;
   /** Extra props for Cancel. */
   cancelProps?: Omit<React.ComponentProps<typeof Button>, 'children'>;
 };
 
+function ModalExtraNode({ extra }: { extra: ModalExtra }) {
+  if (extra.kind === 'note')
+    return <p className="text-muted-foreground text-sm">{extra.text}</p>;
+  if (extra.kind === 'link')
+    return (
+      <Button variant="link" size="inline" asChild>
+        <Link to={extra.to}>
+          {extra.label}
+          <ArrowRight aria-hidden="true" />
+        </Link>
+      </Button>
+    );
+  const Icon = extra.icon;
+  const button = (
+    <Button
+      type="button"
+      variant={extra.destructive ? 'ghost-destructive' : 'ghost'}
+      place="footer"
+      onClick={extra.onClick}
+      loading={extra.loading}
+      disabled={extra.disabled}
+    >
+      <Icon aria-hidden="true" />
+      {extra.label}
+    </Button>
+  );
+  if (!extra.disabled || !extra.disabledReason) return button;
+  // A disabled button gets no pointer events, so the tooltip hangs on a
+  // focusable wrapper.
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span
+          tabIndex={0}
+          className={cn('flex flex-col rounded-full outline-none', focusRing)}
+        >
+          {button}
+        </span>
+      </TooltipTrigger>
+      <TooltipContent>{extra.disabledReason}</TooltipContent>
+    </Tooltip>
+  );
+}
+
 /**
- * The standard modal footer: a ghost Cancel and a primary (or destructive)
- * submit, both large pills. Pass it as Modal's `footer`. Without
- * `submitLabel` only Cancel renders.
+ * The standard modal footer, every button an lg pill: the extra at the
+ * start, a ghost Cancel, then a primary (or destructive) submit. Pass it as
+ * Modal's `footer`. Without `submitLabel` the lone button is the Main. Below
+ * 640px the stack reads Main, the extra, then Cancel at the bottom, and the
+ * DOM (so Tab and a screen reader) follows it.
  */
 function ModalActions({
   cancelLabel,
@@ -263,49 +358,55 @@ function ModalActions({
   pending = false,
   disabled = false,
   destructive = false,
-  footerStart,
+  extra,
   submitProps,
   cancelProps,
 }: ModalActionsProps) {
-  return (
-    <>
-      {footerStart ? (
-        // Centred on the row from sm up, so a link (shorter than the
-        // buttons) lines up with Cancel and Save.
-        <div
-          data-slot="modal-footer-start"
-          className="flex flex-col sm:mr-auto sm:justify-center"
-        >
-          {footerStart}
-        </div>
-      ) : null}
-      <Button
-        type="button"
-        variant="ghost"
-        size="lg"
-        shape="pill"
-        onClick={onCancel}
-        {...cancelProps}
-      >
-        {cancelLabel}
-      </Button>
-      {submitLabel ? (
-        <Button
-          type="button"
-          variant={destructive ? 'destructive' : 'default'}
-          size="lg"
-          shape="pill"
-          onClick={onSubmit}
-          disabled={disabled}
-          loading={pending}
-          {...submitProps}
-        >
-          {submitLabel}
-        </Button>
-      ) : null}
-    </>
+  const stacked = useSmallScreen();
+  const start = extra ? (
+    // Centred on the row from sm up, so a link or note (shorter than the
+    // buttons) lines up with Cancel and Save.
+    <div
+      key="extra"
+      data-slot="modal-footer-start"
+      className="flex flex-col sm:mr-auto sm:justify-center"
+    >
+      <ModalExtraNode extra={extra} />
+    </div>
+  ) : null;
+  const cancel = (
+    <Button
+      key="cancel"
+      type="button"
+      variant={submitLabel ? 'ghost' : 'default'}
+      place="footer"
+      onClick={onCancel}
+      {...cancelProps}
+    >
+      {cancelLabel}
+    </Button>
   );
+  const submit = submitLabel ? (
+    <Button
+      key="submit"
+      type="button"
+      variant={destructive ? 'destructive' : 'default'}
+      place="footer"
+      onClick={onSubmit}
+      disabled={disabled}
+      loading={pending}
+      {...submitProps}
+    >
+      {submitLabel}
+    </Button>
+  ) : null;
+  // The footer is a plain column below sm (Modal sees ModalActions), so the
+  // DOM order is the stack's: Tab and a screen reader read it top down.
+  // Keyed, so a resize across sm moves the buttons instead of remounting.
+  // Without a submit the lone button is the Main, so it stays on top.
+  const stack = submit ? [submit, start, cancel] : [cancel, start];
+  return <>{stacked ? stack : [start, cancel, submit]}</>;
 }
 
 export { Modal, ModalActions };
-export type { ModalActionsProps };
+export type { ModalActionsProps, ModalExtra };

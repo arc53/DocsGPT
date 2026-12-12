@@ -218,7 +218,7 @@ export default function ConversationTile({
             it. The open chat, an open menu and the rename keep it shown. */}
         <div
           className={cn(
-            'absolute top-1 right-2 flex transition-opacity',
+            'absolute top-0.5 right-2 flex transition-opacity',
             isCurrent || isOpen || isEdit
               ? 'opacity-100'
               : 'opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100',
@@ -230,7 +230,7 @@ export default function ConversationTile({
                 label={t('convTile.save')}
                 icon={Check}
                 variant="ghost-on-accent"
-                size="icon-xs"
+                place="row"
                 onClick={(event: SyntheticEvent) => {
                   event.stopPropagation();
                   handleSaveConversation({
@@ -243,7 +243,7 @@ export default function ConversationTile({
                 label={t('cancel')}
                 icon={X}
                 variant="ghost-on-accent"
-                size="icon-xs"
+                place="row"
                 id={`img-${conversation.id}`}
                 onClick={(event: SyntheticEvent) => {
                   event.stopPropagation();

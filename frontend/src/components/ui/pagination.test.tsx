@@ -97,6 +97,18 @@ describe('Pagination', () => {
     );
   });
 
+  it('draws the numbers as 32 pills, the one shape of the ‹ › beside them', async () => {
+    await render(
+      <Pagination page={2} pageSize={12} total={86} onPageChange={vi.fn()} />,
+    );
+    const buttons = [...full().querySelectorAll<HTMLElement>('button')];
+    expect(buttons.length).toBeGreaterThan(4);
+    for (const button of buttons) {
+      expect(button.dataset.shape).toBe('pill');
+      expect(button.dataset.size).toBe('icon-sm');
+    }
+  });
+
   it('goes to a numbered page, and to the neighbours', async () => {
     const onPageChange = vi.fn();
     await render(

@@ -325,14 +325,17 @@ describe('AddToolModal', () => {
     );
   });
 
-  it('ends on Cancel alone, with the Browse all link at the end of the body', async () => {
+  it('has no footer, the X closes it, and the Browse all link ends the body', async () => {
     await render();
     const dialog = document.body.querySelector('[role="dialog"]')!;
     const buttons = Array.from(dialog.querySelectorAll('button')).map(
       (b) => b.textContent,
     );
     expect(buttons).not.toContain('settings.connectors.addCustom');
-    expect(buttons).toContain('cancel');
+    // A picker: its tiles do the work, so no lone Cancel under them.
+    expect(buttons).not.toContain('cancel');
+    expect(dialog.querySelector('[data-slot="modal-footer"]')).toBeNull();
+    expect(dialog.querySelector('button[aria-label="close"]')).not.toBeNull();
     const link = Array.from(dialog.querySelectorAll('a')).find(
       (a) => a.textContent === 'settings.connectors.browseAll',
     )!;
@@ -558,6 +561,23 @@ describe('AddToolModal', () => {
         null,
       );
       expect(onToolsCreated).toHaveBeenCalledWith(['tool-m']);
+      expect(option('each-person')).toBeNull();
+    });
+
+    it('opens the service dialog with no footer, the X closing it', async () => {
+      await render({}, { role: 'editor', catalog: teamCatalog() });
+      await act(async () => service('github')!.click());
+      const dialog = Array.from(
+        document.body.querySelectorAll('[role="dialog"]'),
+      ).find((d) =>
+        d.textContent?.includes('settings.tools.team.serviceTitle'),
+      )!;
+      expect(dialog.querySelector('[data-slot="modal-footer"]')).toBeNull();
+      expect(buttonNamed('cancel')).toBeUndefined();
+      const x = dialog.querySelector<HTMLButtonElement>(
+        'button[aria-label="close"]',
+      )!;
+      await act(async () => x.click());
       expect(option('each-person')).toBeNull();
     });
 
