@@ -1316,6 +1316,7 @@ function Upload({
 
   return (
     <Modal
+      longForm
       open={true}
       onOpenChange={(o) => !o && handleClose()}
       title={

@@ -648,6 +648,7 @@ export default function MCPServerModal({
 
   return (
     <Modal
+      longForm
       open={modalState === 'ACTIVE'}
       onOpenChange={(o) => {
         if (!o) {
