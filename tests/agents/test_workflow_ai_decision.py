@@ -283,6 +283,14 @@ def test_validation_rejects_names_that_casefold_alike():
     assert any("more than one branch named 'STRASSE'" in err for err in errors), errors
 
 
+def test_validation_rejects_capital_sharp_s_and_ss_alike():
+    nodes, edges = _decision_graph([{"name": "ẞ", "sourceHandle": "case_0"}, {"name": "SS", "sourceHandle": "case_1"}])
+
+    errors = validate_workflow_structure(nodes, edges)
+
+    assert any("more than one branch named 'SS'" in err for err in errors), errors
+
+
 def test_validation_checks_retry_settings():
     nodes, edges = _decision_graph([{"name": "Billing", "sourceHandle": "case_0"}], retry={"max_attempts": "lots"})
 

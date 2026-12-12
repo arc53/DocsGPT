@@ -82,9 +82,12 @@ describe('aiDecisionErrors', () => {
     ]);
   });
 
-  it('folds case like the server, so Straße and STRASSE repeat', () => {
+  it('folds case like the server, so Straße/STRASSE and ẞ/SS repeat', () => {
     expect(
       aiDecisionErrors(t, 'Route', [branch('Straße', 0), branch('STRASSE', 1)]),
+    ).toEqual(['agents.workflow.validation.aiDuplicateName']);
+    expect(
+      aiDecisionErrors(t, 'Route', [branch('ẞ', 0), branch('SS', 1)]),
     ).toEqual(['agents.workflow.validation.aiDuplicateName']);
   });
 });

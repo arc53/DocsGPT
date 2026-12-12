@@ -255,8 +255,8 @@ export function aiDecisionErrors(
   cases.forEach((conditionCase) => {
     const branch = (conditionCase.name || '').trim();
     if (!branch) return;
-    // Upper then lower folds like the server's casefold(): `Straße` = `STRASSE`.
-    const key = branch.toUpperCase().toLowerCase();
+    // Folds like the server's casefold(): `Straße`, `STRASSE` and `ẞ`/`SS` match.
+    const key = branch.toLowerCase().toUpperCase().toLowerCase();
     if (key === AI_DECISION_NO_MATCH) {
       errors.push(
         t('agents.workflow.validation.aiReservedName', {
