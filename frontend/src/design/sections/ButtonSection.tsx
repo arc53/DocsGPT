@@ -56,6 +56,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { SplitButton } from '@/components/ui/split-button';
+import { StatusTag } from '@/components/ui/status-mark';
 import { NavTab } from '@/components/ui/tabs';
 import { ToggleChip } from '@/components/ui/toggle-chip';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
@@ -628,8 +629,8 @@ export default function ButtonSection() {
                     Guardrails
                   </CollapsibleTrigger>
                 </h2>
-                <Badge variant="success">3 active</Badge>
-                <Badge variant="destructive">1 needs setup</Badge>
+                <StatusTag level="success" label="3 active" />
+                <StatusTag level="danger" label="1 needs setup" />
               </div>
               <Collapsible id="ds-section-toggle" open={sectionOpen}>
                 <p className="text-muted-foreground pt-3 text-sm">

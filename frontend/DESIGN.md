@@ -837,8 +837,9 @@ modal) leave it out and stay plain buttons. Only layout classes on it.
 Icons take the square's colour, lucide glyphs and service logos alike: a
 service tile (Add knowledge's "From a service", three to a row from `md`)
 draws its logo in `text-current` so it matches the source-type tiles above
-it, and its description is only its status ("Connected", "Reconnect"), never
-an account name. "From a service" shows at most six tiles: every service with
+it, and it has no description: its state is a `StatusTag` in the card's
+`status` slot, under the title (Connected, Needs reconnecting), never an
+account name. "From a service" shows at most six tiles: every service with
 an account, then the rest up to the cap, and always a "Browse all
 connectors" link under them.
 
@@ -847,9 +848,11 @@ connectors" link under them.
 `variant`: `default` (brand), `neutral`, `success`, `warning`, `destructive`,
 `info`, `outline`. Replaces every hand-rolled
 `rounded-full bg-<colour>-100 px-2 py-0.5 text-xs text-<colour>-700 dark:...`
-pill, including schedule and run status pills (`agents/schedules/StatusBadge.tsx`
-maps schedule and run statuses to Badge variants), trace chips and statuses,
-token scope chips, "Disabled" and tool chips. A grey chip is `neutral`, never
+pill: trace chips, token scope chips, tool chips and kinds. A state is not a
+Badge: it is a `StatusTag` (see Status marks), and its level comes from its
+family's one map (schedule and run statuses in
+`agents/schedules/scheduleStatusLevel.ts`, read by `ScheduleStatusBadge`), never
+from a variant picked at the site. A grey chip is `neutral`, never
 a `bg-muted` pill: `neutral` is `bg-muted-foreground/15 text-foreground`
 (muted text fails on its own tint; the same pair as Avatar `muted`). The admin role is `default` wherever it shows (Teams, Admin
 → Users); every other role is `neutral`. A shared asset's tile (agent,
@@ -857,16 +860,18 @@ source, tool, prompt) shows the caller's role as a fact in its meta line,
 `components/RoleMeta` (`Users` and Editor or Viewer, from `roleOf()`), never a
 Badge; your own assets show none.
 
-**On a tile, a Badge is a state.** A pill says something that may need the
-reader: Reconnect, Indexing…, Indexing failed, Building graph, Disabled by
+**On a tile, a state is a `StatusTag`.** A tag says something that may need the
+reader: Needs reconnecting, Indexing…, Indexing failed, Building graph, Disabled by
 admin, and Connected where a list mixes states (a section already titled
-Connected doesn't repeat it on every tile). Facts about the item (its role,
+Connected doesn't repeat it on every tile). Its sentence, when it has one, is the
+tag's `hint`. Kinds keep Badge: a source's provider, Graph, Wiki, Preset and
+Custom, HTTP methods, guardrail Block, Redact and Flag. Facts about the item (its role,
 what a connector can do, the account, tokens, the agents that use it, Graph)
 are `MetaItem`s in the tile's `MetaLine` (see Card › Tile text). The pills
 sit in one `flex flex-wrap gap-1` row after the description, state first,
 the card's `gap-3` above and below; never a column of pills inside the meta
 lines. The agent tile is the exception: its height is fixed (`h-44`), so its
-one state, a `neutral` Draft, sits in the avatar row instead of taking a
+one state, a `neutral` Draft tag, sits in the avatar row instead of taking a
 description line. Badge's contract allows `font-mono` (chips that show
 identifiers: token scopes, workflow state keys) and `tabular-nums` (stat
 chips: durations, counts); no disable needed. HTTP method pills take their variant from
@@ -945,9 +950,11 @@ uses the same split (`groupTools`, `settings/toolGroups.ts`; headings from
 badge), Added (catalog tools the user added), one group per connected service
 (its icon and name), then Custom (API and MCP tools the user made). A picker
 row (`components/toolPickerItems`) has one line that tells it apart: who
-shared it, else the account it uses, else the catalog text, with its status
-badges (Reconnect, a device's Online or Offline) above that line; the account
-is never in the heading.
+shared it, else the account it uses, else the catalog text. Its state is one
+tag leading that line (`MultiSelectPopoverItem.status`, the worst first: Needs
+reconnecting, a device's Offline), and the line truncates beside it; an online
+device draws nothing. The row keeps its own icon, and the account is never in
+the heading.
 
 ### Input (`ui/input.tsx`)
 
@@ -1264,7 +1271,8 @@ docked panel's X doesn't (Escape doesn't close a docked panel).
 
 Tooltip text is 12px in a box at most 320px wide (`max-w-xs`) that wraps
 with `text-pretty`, so a two-line tooltip fills its box; `text-balance` would
-even the lines out and leave half the box empty. Tooltips open after 400ms. One `TooltipProvider` is mounted in `main.tsx`,
+even the lines out and leave half the box empty. A tooltip keeps 8px from the
+screen edge (`collisionPadding`, default 8). Tooltips open after 400ms. One `TooltipProvider` is mounted in `main.tsx`,
 so moving along a row of icon buttons opens each at once after the first
 (Radix's skip-delay); a `Tooltip` outside it (tests, a portal root) adds its
 own provider. For a hint on something that is not an icon button, compose
@@ -1272,6 +1280,15 @@ own provider. For a hint on something that is not an icon button, compose
 (the collapsed rail's) is `TooltipTrigger asChild` around it, never `title`.
 `title=` is not a tooltip: it only carries a cut-off value in full (see
 Typography roles › Truncation).
+
+A tooltip opens on hover and on keyboard focus, never on a tap: focus handed
+back after a tap does not open it. A status hint must also open on a phone, so
+`Tooltip openOnTap` adds a tap: a tap with a touch or pen pointer opens it, and
+a second tap, a tap outside, Escape or a scroll closes it; mouse and keyboard
+behave as before. Only the status parts set it: `StatusMark` when it is
+focusable, and `StatusTag` when it has a `hint` and is not `focusable={false}`
+(see Status marks). A status hint is never a `title`, which never opens on a
+tap.
 
 ### ToggleGroup (`ui/toggle-group.tsx`)
 
@@ -1459,8 +1476,11 @@ The icon tile leading a row is `<Avatar size="sm" shape="square"
 variant="icon"><Icon className="size-4" /></Avatar>` (32px; `xs`, 28px, in
 the team switcher), with `variant="warning"` or `"destructive"` for a
 status-tinted one (`personRequests/RequestTile` for a request or an
-approval). Never a hand-built `bg-muted … size-8 rounded-md` span, nor a
-tinted one.
+approval). A warning tile keeps the kind's glyph, so it can sit beside a
+warning tag; a danger tile shows `CircleAlert` (`TONE_ICONS.destructive`) in
+place of the kind's glyph, so its object takes no danger tag (one glyph per
+object, see Status marks). Never a hand-built `bg-muted … size-8 rounded-md`
+span, nor a tinted one.
 
 ### Dropzone (`ui/dropzone.tsx`)
 
@@ -1601,7 +1621,10 @@ Never put a link inside a `role="button"` or a `<button>`.
   is only informative and should not be announced (a view-only form, an
   explainer) is `Alert variant="info" role="note"`, never a `bg-muted` box.
 - Status text of a sentence or more is an `Alert` (its variant draws the
-  icon), never a coloured paragraph. A long notice about an old run inside a collapsed panel
+  icon), never a coloured paragraph, with two exceptions. A reason beside a tag is plain muted text
+  (`text-muted-foreground text-xs`, no glyph, no `role`), right after the tag or on the line under the name. A
+  message in a place too small for an Alert (under the button that failed, in a narrow row or a popover) is
+  `InlineMessage` (see Status marks). A long notice about an old run inside a collapsed panel
   is `Alert role="status"`, not `alert`.
 - An action's error on a full-page form (saving an agent) is an `Alert
 variant="destructive"` above the form, not text in or beside the button.
@@ -1700,52 +1723,181 @@ resources); never hand-place a close button in an Alert. Replaces the hand-rolle
 A failed chat answer and the rows in an answer's step column are chat recipes:
 see PATTERNS.md › Chat answer column.
 
-### Status marks (`ui/status-mark.tsx`, `ui/status-level.ts`)
+### Status marks (`ui/status-mark.tsx`, `ui/status-level.ts`, `ui/inline-message.tsx`)
 
-One level picks the colour and the icon; the surface picks the form. The
-levels and their glyphs live in `ui/status-level.ts` (`STATUS_LEVELS`,
-`TONE_ICONS`), and Alert reads the same icons, so a row's icon, its tag and
-its page Alert always match.
+**A status is said once per object.** It has three parts, and each sits in one place:
 
-| Level      | Row, tree item, navigator item | Opened object, tile     | Sentence                                              | For                                                                                                                |
-| ---------- | ------------------------------ | ----------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `danger`   | `CircleAlert`, destructive     | `destructive` tag       | `Alert variant="destructive"`                         | failed, timed out, lost, couldn't index, blocked, paused itself after failures                                     |
-| `warning`  | `TriangleAlert`, warning       | `warning` tag           | `Alert variant="warning"`                             | needs you (approval, question, reconnect), degraded (couldn't fetch 5+ times, partly indexed, OCR skipped), missed |
-| `progress` | `Spinner size="xs"`, muted     | `info` tag, pulsing dot | none: progress is not a notice (`LoadingState label`) | running, indexing, building graph, pending, waiting on someone else                                                |
-| `info`     | `Info`, info                   | `info` tag              | `Alert variant="info"` (`role="note"` when static)    | worth knowing, nothing to do yet: a fetch that failed 1–4 times                                                    |
-| `success`  | `CircleCheck`, success         | `success` tag           | `Alert variant="success"`                             | done, healthy: only where a list mixes states (run steps, a test result)                                           |
-| `neutral`  | no mark                        | `neutral` tag, no icon  | `Alert variant="info" role="note"`                    | a person's choice, no problem: paused by you, cancelled, skipped, draft                                            |
+- **Signal:** the level's colour and glyph. It sits in one place: the leading icon or tile, or the tag.
+- **Word:** the state's name, one to three words (Paused, Indexing failed).
+- **Reason:** the sentence: why, since when, what to do. Next to a signal it is plain muted text
+  (`text-muted-foreground text-xs`): no colour, no glyph of its own, no `role`.
 
-- **Rows** (a table row, a tree or navigator item, a step row):
-  `<StatusMark level label hint? />`, a 16px icon right after the name
-  (`shrink-0`, so a cut-off name never hides it) in a focusable Tooltip
-  trigger. Its accessible name is the tag's word (`label`); the tooltip is
-  `hint`, the word plus the detail (since when, the last error). Inside a
-  list that is one tab stop itself (a cmdk navigator) pass
-  `focusable={false}`. The leading slot stays the kind (file, folder, hand),
-  so kind icons line up and the status reads as a property of the name.
-- **One mark per row, worst first**: danger › warning › in progress › info
-  (`worstStatus`). The tooltip names every state the row is in.
-- **A container** (a folder, a group, a section row) carries its worst
-  child's mark, and its tooltip counts them ("1 file couldn't be fetched").
-- **Opened objects and tiles** (an item bar, a panel header, a reader's
-  meta, a tile's pill row): `<StatusTag level label />`, a Badge with the same
-  icon and the word; the icon in the tag teaches the glyph seen in the rows.
-  On a tile a Badge is a state (see Badge).
-- **A sentence** (why, since when, what to do) is an Alert of the same level
-  in the opened view or page, never coloured text. A tile's status sentence
-  becomes a tag on the tile, and the sentence moves to the page's Alert.
-- **Kinds are not statuses.** Added by hand, Graph, a source's provider: a
-  leading icon or a `MetaItem`, never a pill or a colour.
-- **Nav dots stay.** A dot means "something in here needs you" and points
-  elsewhere: sidebar chats (`ConversationMark`), the Activity row, the
-  Connectors nav, the team switcher. Their colours follow the levels. Unread
-  (primary) and watching (a ring) are not statuses and keep their own marks.
+A site names a level and a word; the parts draw the colour and the glyph. `StatusTag`, `StatusMark` and
+`StatusGlyph` (`ui/status-mark.tsx`), `InlineMessage`, Alert and Avatar's `warning` and `destructive` tiles all
+read `ui/status-level.ts` (`STATUS_LEVELS`, `TONE_ICONS`, `TONE_TEXT`), so a row's icon, its tag and its page
+Alert always match. No site writes `text-warning` or imports `TriangleAlert` for a status.
 
-The file tree is the first user (`components/tree/FetchMarks.tsx`: couldn't
-fetch is `warning`, retrying is `info`). Older status sites (schedule and job
-pills, step rows, source tiles) still mix forms; move one to this convention
-when you change it, not by a sweep.
+#### Which form: three questions
+
+1. **Is there a thing on screen that this is the state of?** No (an action failed, a call returned an error,
+   something is true of the whole surface): it is a message, so an Alert (see Where a message lives). Yes: the
+   thing carries it; go on.
+2. **Is the word already on screen** (the group heading, the column header, the row's own title)? Yes: the icon
+   alone (a tinted tile, a status glyph, a mark). No: a tag. No room for a tag (a tree item, a chip): the icon,
+   with the word in the hint.
+3. **Would the reader do something different after reading the reason** (reconnect, switch model, ask an
+   admin, expect a different answer)? Yes: it is visible, as plain muted text right after the tag or on the line
+   under the name. No (a raw error, an id, since when, a count, or nothing can be done): it goes in the hint.
+
+Never:
+
+- A tag and a coloured sentence for the same fact in one row, tile or card.
+- The level's glyph twice in one row, tile or card.
+- A boxed Alert inside a row or card that already carries a tag.
+- A hint as the only place for a reason that passes question 3.
+- A stack of messages. Several on one surface are one Alert with a list.
+
+On an object's own page or drawer, its status tag and an Alert of the same level both carry the glyph. The tag
+names the state; the Alert explains why or what to do next.
+
+| Form            | Says                              | When                                                                                                                                                      |
+| --------------- | --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Nothing         |                                   | the normal state of a list that exists for something else (a tool call that worked, a fetched file, a device online in a tool picker)                     |
+| Icon only       | signal                            | the word is on screen already, or there is no room for a tag (a tree item, a chip)                                                                        |
+| Tag             | signal + word                     | the default for a named thing: a table's Status column, a tile's pill row, after an opened object's title, the line under a row's name                    |
+| Tag + reason    | + a plain sentence                | the reason passes question 3                                                                                                                              |
+| Hint            | detail                            | the reason fails question 3. Opens on hover, focus and tap                                                                                                |
+| Alert           | signal + sentence + fix link      | a message (question 1 is no), and the top of a thing's own opened page or drawer                                                                          |
+| `InlineMessage` | glyph + coloured sentence, no box | a message in a place too small for an Alert: under the button that failed, in a row or a popover. Only where no tag or tinted icon sits on the same thing |
+
+#### Levels
+
+One level gives one colour and one glyph.
+
+| Level      | Icon (glyph, mark, tile)                                                                                         | Tag                     | Sentence                                                               | For                                                                                                                                                                                                                                                                                 |
+| ---------- | ---------------------------------------------------------------------------------------------------------------- | ----------------------- | ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `danger`   | `CircleAlert`, destructive; a tile is `Avatar variant="destructive"` with `CircleAlert`                          | `destructive` tag       | `Alert variant="destructive"`, or `InlineMessage`                      | failed, timed out, couldn't index, paused itself after failures, blocked from use (a deactivated user, a control that is on but can't run), not evaluated                                                                                                                           |
+| `warning`  | `TriangleAlert`, warning; a tile is `Avatar variant="warning"` and keeps the kind's glyph                        | `warning` tag           | `Alert variant="warning"`, or `InlineMessage`                          | needs you (an approval, a question, reconnect, waiting for sign-in), degraded (couldn't fetch 5+ times, partly indexed, OCR skipped), missed (a skipped run, an expired request, overdue), paused for an account or payer reason, an unknown outcome (`lost`, shown as Interrupted) |
+| `progress` | `Spinner size="xs"`, muted                                                                                       | `info` tag, pulsing dot | none: progress is not a notice (`LoadingState label`)                  | running, indexing, building graph, pending, waiting on someone else                                                                                                                                                                                                                 |
+| `info`     | `Info`, info                                                                                                     | `info` tag              | `Alert variant="info"` (`role="note"` when static), or `InlineMessage` | worth knowing, nothing to do yet: a fetch that failed 1–4 times                                                                                                                                                                                                                     |
+| `success`  | `CircleCheck`, success                                                                                           | `success` tag           | `Alert variant="success"`                                              | done, healthy: only where a list mixes states and success is not the default (run steps, a test result, connections)                                                                                                                                                                |
+| `neutral`  | a grey tag, a muted tile or a muted word; the muted `Circle` ring in a status column. `StatusMark` draws nothing | `neutral` tag, no icon  | `Alert variant="info" role="note"`                                     | a person's choice, no problem: paused by you, cancelled, skipped by choice, draft, disconnected, offline                                                                                                                                                                            |
+
+Level calls:
+
+- **Who acts decides.** Waiting for you is warning; waiting on someone else is progress. "Waiting for sign-in" on
+  a connection waits for you, so it is warning.
+- **A known failure is danger; an unknown outcome is warning.** A background job's `lost` status, shown as
+  Interrupted, may or may not have finished, so it is warning.
+- **Blocked from use is danger:** a deactivated user, a guardrail control that is on but can't run.
+- **The system working is not a status.** Guardrail Block, Redact and Flag, and the audit's Triggered and
+  Dispatched, are kinds: plain coloured Badges with no glyph. Only Not evaluated is a status, and it is danger.
+- **Paused:** by a person is neutral; paused itself after failures is danger ("Paused after 3 failures"); paused
+  for an account or payer reason is warning. A monitor paused by its own budget is warning, and any other pause the
+  monitor made itself is danger.
+- **Skipped:** neutral when chosen (an overlap, paused by you); warning when missed or when the payer can't pay.
+- **An expired request is warning**, in every place it shows: its tag, its Alert and its History row.
+- **Indexing, Building graph, Pending and Running are progress.**
+- **Success is drawn only where a list mixes states** and success is not the default: run steps yes, chat tool
+  calls no.
+
+#### The parts
+
+- **`<StatusTag level label hint? focusable? />`**: the tag. A Badge of the level's variant with the level's glyph
+  and the word; progress is an info tag with a pulsing dot, neutral a grey tag with no glyph. It carries
+  `data-status-level`, which tests select on. With a `hint` it is a Tooltip trigger holding the detail (a raw
+  provider error, a tile's pause sentence): a tab stop with the focus ring that opens on hover, focus and tap.
+  Without a `hint` it is not a trigger and has no tab stop. Inside a picker item or a row that is itself a button,
+  pass `focusable={false}`: the hint then opens on hover only and a tap belongs to the row. That is fine only
+  because such a hint fails question 3 and the opened object says the same; never add a second tap target. The
+  word truncates inside the tag instead of pushing the row; the site may cap it with a `max-w-*` (Now keeps
+  `max-w-56`).
+- **`<StatusMark level label hint? focusable? />`**: the icon form. A 16px glyph in a Tooltip trigger, named by its
+  word (`label`); the tooltip is `hint`, the word plus the detail (since when, the last error). Use it where there
+  is no room for a tag (a tree item, a chip, a navigator item: after the name, `shrink-0`, so a cut-off name never
+  hides it) and in a status column for a step that has a hint. Focusable by default, and its click stays on it, so
+  it never opens the row it sits in. Inside a list that is one tab stop itself (a cmdk navigator) or a row that is
+  a button, pass `focusable={false}`. It draws nothing for neutral. One mark per row: a row in several states shows
+  the worst (`worstStatus`: danger, warning, progress, info), and its hint names the others.
+- **`<StatusGlyph level label />`**: the glyph alone, with no tooltip and no tab stop: a 16px box, `role="img"`,
+  named by `label`. Danger, warning, info and success draw their `TONE_ICONS` glyph in its colour, progress the
+  muted xs `Spinner`, neutral a muted lucide `Circle` ring (a status column can't have a hole).
+- **`<InlineMessage level>`** (`danger`, `warning` or `info`; `ui/inline-message.tsx`): a message in a place too
+  small for an Alert, such as under the button that failed, in a narrow row or in a popover. The level's glyph,
+  then the sentence in the level's colour, `text-xs`, no box, `role="alert"` (each one appears after a click).
+  `className` is for layout only (`basis-full`). Only where no tag and no tinted icon sits on the same thing: it is
+  the one coloured sentence in the app. A field's own error stays `FormField error`; a field error is not a status.
+- **A tile** takes the level through `Avatar variant="warning"` or `"destructive"` (see Avatar).
+- **One map per family of states.** Schedule and run statuses (`agents/schedules/scheduleStatusLevel.ts`),
+  connection states, ingest states (`IngestBadge`) and monitor statuses each have one function from state to level
+  and word, and its component is the only place that turns the state into a tag, so a state can't be grey on one
+  screen and amber on the next. A new site reads its family's map. A state with no family takes its level as a
+  literal at the site.
+
+#### Where it goes: position and tint
+
+- **Colour at the leading edge, the word in text, each said once.** The word can be read without hovering: in a
+  tag, a column, the detail line or the group heading. A hint only adds detail; it holds the only word just where
+  there is no room for a tag (a tree item, a chip).
+- **The leading icon takes the level, by kind of item.** A tile takes the tint: warning keeps the kind's glyph,
+  danger shows `CircleAlert` (`TONE_ICONS.destructive`, never imported at the site), progress the xs `Spinner`. So
+  a warning tile can sit beside a warning tag, but an object whose tile or leading glyph is danger takes no danger
+  tag. An event row (a tool call, a run step, a log line) swaps its icon for the level glyph. A named thing in a list or a
+  picker keeps its own icon, which is how you find it, and takes a tag. A kind icon in a card header stays the
+  kind; the card's tag carries the level.
+- **Where the tag goes.** A table: in its Status column. A tile: in its pill row, which wraps, so the tag never
+  spills out or cuts the name. An opened object (a header, a drawer, a chat card): after the title, and it always
+  names its state, both sides of a pair (Published and Draft; Active and Inactive). A narrow row or a row with no
+  icon: leading the line under the name (`MultiSelectPopoverItem.status` in a picker, `OptionCard.status` on a
+  picker tile). A tag never hides on a phone: where it doesn't fit beside the title, it drops under the meta line.
+- **The opened object says the rest.** A tile or a row says the state as a tag, with its sentence as the tag's
+  hint; the object's own page or drawer puts the same tag in its header and the sentence in an Alert of the same
+  level at the top.
+- **Groups say the count; grouped lists don't repeat it.** A group (a run's header, a turn's Tools header) shows
+  its worst child's glyph (`worstStatus`) and the count in words, muted ("2 failed"); where there is no room (a
+  folder in the file tree) the count is the mark's hint. In a list grouped by state (Needs you, Running, Paused) a
+  row takes its state from the heading; only a row that differs gets a tag.
+- **Tint the whole object only for danger.** A bounded object that is itself broken (an attachment chip, a step
+  card, a guardrail control card) takes Alert's destructive classes, and the text inside is plain. Success,
+  progress, neutral and warning never tint a whole object.
+- **Neutral is drawn:** a grey tag, a muted tile or a muted word. A list may leave out its normal state only when
+  it exists for something else (a tool call that worked, a fetched file, a device that is online in a tool
+  picker). Where the state is why the list exists (connections, devices, schedules, monitors), every state is
+  drawn, the good one included.
+- **Keep what already passes.** A site that meets these rules keeps its form, and a wrong level is fixed in the
+  form the site already has. A site that fails a rule moves to it.
+
+#### Status columns: step timelines and logs
+
+A list where every step has a state (a workflow run's steps, the research plan, the workflow Preview, an
+imported agent's plan) gets an aligned leading status column: a `size-4` slot before the kind icon, holding
+`StatusMark focusable={false}` when the step has a hint (its error, the retry line) and `StatusGlyph` otherwise. A
+neutral step always takes `StatusGlyph`, hint or not, since `StatusMark` draws nothing for neutral: its reason
+("Stopped by you") goes in the step's detail line. A step timeline fills every slot, with the muted ring for neutral
+(not started, stopped, cancelled). The column carries the colour, so any word in the line is muted. Every slot's
+glyph is named by its state word, so the line needs no status word, and a failed step's error is a plain line. Only
+the failed step's card or row is tinted.
+
+Logs are scanned the same way, top to bottom for what went wrong, so a log line gets the same column right after
+its chevron. A log is not a timeline: a normal line leaves its slot empty. The row is a button, so its mark is
+`focusable={false}`, and it is named by the status word in its line.
+
+Chat tool calls are events, not a timeline: a failed call's kind icon becomes the danger glyph and a running one
+the muted xs `Spinner`; a call that worked keeps its kind icon. A tool step keeps its lower-case word ("failed",
+"not run") muted after the label: a call that was not run keeps its kind icon, so the word is its only signal.
+
+#### Not statuses
+
+- **Kinds.** Added by hand, Graph, a source's provider: a leading icon, a `MetaItem` or a Badge (see Badge), never
+  a status glyph. Request, Approval and Question pills are `neutral`: the tile beside them is the signal.
+- **Nav dots stay.** A dot means "something in here needs you" and points elsewhere: sidebar chats
+  (`ConversationMark`), the Activity row, the Connectors nav, the team switcher. Their colours follow the levels.
+  Unread (primary) and watching (a ring) are not statuses and keep their own marks.
+- **Metrics.** Stat tiles (`StatCard valueTone`, the Activity "Failed" tile, Next run) colour a figure; they are
+  not status sites. Calendar events take their look from `activity/calendar/layout.ts`.
+
+The file tree (`components/tree/FetchMarks.tsx`) is the reference for the icon form: couldn't fetch is a
+`warning` mark, retrying an `info` one.
 
 ### Breadcrumb (`ui/breadcrumb.tsx`)
 
@@ -2740,3 +2892,16 @@ messages) are tested against the real config in
 a selector there, with a test and a line here. Add a variant or token only when a treatment
 is used in more than one place and none of the existing ones fits; a single
 special case gets a disable comment with a reason.
+
+The status rules (`statusSelectors`, see Status marks) apply to app code
+only, like the page rules, and roll out one area at a time: an area is
+checked once its directories are in `statusLintFiles` in `eslint.config.js`.
+
+- **S1, a coloured sentence:** a `<p>`, `<span>` or `<div>` with `text-warning`, `text-destructive`,
+  `text-success` or `text-info` anywhere in its `className` (`cn()` and templates too). A message is an Alert,
+  or `InlineMessage` where there is no room; a state is a `StatusTag`, `StatusMark` or `StatusGlyph`; a reason
+  beside it is `text-muted-foreground`. Icons and class maps are not checked: stat tiles, trend arrows and
+  thumbs are not statuses.
+- **S2, a coloured Badge as a state:** a `<Badge>` whose `variant` holds a literal `success`, `warning`,
+  `destructive` or `info` (a ternary's branch too). A state is `<StatusTag level>`; a kind takes its variant
+  from its own table (`getMethodBadgeVariant`, `actionTone`).

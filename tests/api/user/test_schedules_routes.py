@@ -296,6 +296,76 @@ class TestOwnerInactiveFlag:
         assert detail["owner_inactive"] is True
 
 
+class TestAutopausedFlag:
+    """Every schedule payload says whether the scheduler paused it after repeated failures."""
+
+    def _get(self, app, pg_conn, resource, url, *args):
+        with _patch_db(pg_conn), app.test_request_context(url, method="GET"):
+            from flask import request
+            request.decoded_token = {"sub": "u1"}
+            return resource().get(*args)
+
+    def test_the_lists_and_the_detail_carry_it(self, app, pg_conn, monkeypatch):
+        from docsgpt.api.user.schedules.routes import AgentSchedules, ScheduleResource, UserSchedules
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "SCHEDULE_AUTOPAUSE_FAILURES", 3)
+        repo = SchedulesRepository(pg_conn)
+        agent_id = _make_agent(pg_conn)
+        made = {}
+        for name, status, failures in (
+            ("failing", "paused", 3),
+            ("by hand", "paused", 1),
+            ("running", "active", 5),
+        ):
+            row = repo.create(
+                user_id="u1", agent_id=agent_id, trigger_type="recurring",
+                instruction=name, cron="0 9 * * *", next_run_at=_now() + timedelta(hours=1),
+            )
+            pg_conn.execute(
+                text("UPDATE schedules SET status = :s, consecutive_failure_count = :n WHERE id = CAST(:id AS uuid)"),
+                {"s": status, "n": failures, "id": str(row["id"])},
+            )
+            made[name] = str(row["id"])
+        expected = {"failing": True, "by hand": False, "running": False}
+
+        rows = self._get(app, pg_conn, UserSchedules, "/api/schedules").get_json()["schedules"]
+        assert {r["instruction"]: r["autopaused"] for r in rows} == expected
+        rows = self._get(
+            app, pg_conn, AgentSchedules, f"/api/agents/{agent_id}/schedules", agent_id,
+        ).get_json()["schedules"]
+        assert {r["instruction"]: r["autopaused"] for r in rows} == expected
+        for name, schedule_id in made.items():
+            detail = self._get(
+                app, pg_conn, ScheduleResource, f"/api/schedules/{schedule_id}", schedule_id,
+            ).get_json()["schedule"]
+            assert detail["autopaused"] is expected[name]
+
+    def test_a_resume_clears_it(self, app, pg_conn, monkeypatch):
+        from docsgpt.api.user.schedules.routes import ScheduleResource
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "SCHEDULE_AUTOPAUSE_FAILURES", 3)
+        row = SchedulesRepository(pg_conn).create(
+            user_id="u1", agent_id=_make_agent(pg_conn), trigger_type="recurring",
+            instruction="i", cron="0 9 * * *", next_run_at=_now() + timedelta(hours=1),
+        )
+        pg_conn.execute(
+            text("UPDATE schedules SET status = 'paused', consecutive_failure_count = 3 WHERE id = CAST(:id AS uuid)"),
+            {"id": str(row["id"])},
+        )
+        with _patch_db(pg_conn), app.test_request_context(
+            f"/api/schedules/{row['id']}", method="PATCH", json={"action": "resume"},
+        ):
+            from flask import request
+            request.decoded_token = {"sub": "u1"}
+            resp = ScheduleResource().patch(str(row["id"]))
+        assert resp.status_code == 200
+        assert resp.get_json()["schedule"]["autopaused"] is False
+        # The streak ends with the resume: a later failure starts counting from one.
+        assert SchedulesRepository(pg_conn).get_internal(str(row["id"]))["consecutive_failure_count"] == 0
+
+
 class TestListForUserImages:
     def test_never_returns_a_storage_path_for_the_agent_image(self, app, pg_conn):
         from docsgpt.api.user.schedules.routes import UserSchedules

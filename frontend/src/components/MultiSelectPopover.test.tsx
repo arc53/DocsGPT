@@ -13,7 +13,11 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 
-import { MultiSelectPopover } from './MultiSelectPopover';
+import {
+  MultiSelectPopover,
+  type MultiSelectPopoverItem,
+} from './MultiSelectPopover';
+import { StatusTag } from './ui/status-mark';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -616,6 +620,74 @@ describe('MultiSelectPopover', () => {
       ).toBe('Knowledge › Carriers');
       // The caller filters: a search cmdk would empty the list with stays put.
       expect(rowsNow()).toHaveLength(2);
+    });
+  });
+
+  describe('status slot', () => {
+    const renderItems = (list: MultiSelectPopoverItem[]) =>
+      act(() => {
+        root.render(
+          <MultiSelectPopover
+            open
+            trigger={<button type="button">Open</button>}
+            items={list}
+            selectedIds={[]}
+            onToggle={() => undefined}
+          />,
+        );
+      });
+
+    it('leads the meta line with the status, on one line with the description', () => {
+      renderItems([
+        {
+          id: 's3',
+          label: 'test-3',
+          icon: <svg data-testid="row-icon" />,
+          description: 'via Amazon S3 · 1 file · Daily',
+          status: <StatusTag level="danger" label="Indexing failed" />,
+        },
+      ]);
+      const tag = document.querySelector('[data-status-level="danger"]');
+      expect(tag?.textContent).toBe('Indexing failed');
+      const line = tag?.parentElement;
+      expect(line?.getAttribute('data-slot')).toBe('multi-select-meta');
+      expect(line?.className).toContain('flex');
+      expect(line?.className).toContain('items-center');
+      expect(line?.className).toContain('min-w-0');
+      // The tag comes first, the description after it in the same line.
+      expect(line?.firstElementChild).toBe(tag);
+      const description = line?.lastElementChild;
+      expect(description?.textContent).toBe('via Amazon S3 · 1 file · Daily');
+      expect(description?.className).toContain('text-ellipsis');
+      expect(description?.className).toContain('whitespace-nowrap');
+      expect(description?.className).toContain('min-w-0');
+      // The row keeps its own icon.
+      expect(document.querySelector('[data-testid="row-icon"]')).not.toBeNull();
+    });
+
+    it('draws the status alone when the row has no description', () => {
+      renderItems([
+        {
+          id: 't',
+          label: 'Tester',
+          status: <StatusTag level="warning" label="Needs reconnecting" />,
+        },
+      ]);
+      const tag = document.querySelector('[data-status-level="warning"]');
+      const line = tag?.parentElement;
+      expect(line?.getAttribute('data-slot')).toBe('multi-select-meta');
+      expect(line?.childElementCount).toBe(1);
+    });
+
+    it('keeps a row without a status as it was', () => {
+      renderItems([{ id: 'a', label: 'Alpha', description: 'First' }]);
+      expect(
+        document.querySelector('[data-slot="multi-select-meta"]'),
+      ).toBeNull();
+      const description = Array.from(document.querySelectorAll('p')).find(
+        (p) => p.textContent === 'First',
+      );
+      expect(description?.className).toContain('text-muted-foreground');
     });
   });
 });
