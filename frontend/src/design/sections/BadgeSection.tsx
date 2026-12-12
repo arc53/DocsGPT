@@ -8,15 +8,20 @@ import {
   Send,
   UserCheck,
 } from 'lucide-react';
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 import { MultiSelectPopover } from '@/components/MultiSelectPopover';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge, badgeVariantNames } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
 import { CodeBlock } from '@/components/ui/code-block';
-import { InlineMessage } from '@/components/ui/inline-message';
-import { ListRow } from '@/components/ui/list-row';
+import {
+  InlineMessage,
+  type InlineMessageLevel,
+} from '@/components/ui/inline-message';
+import { ListRow, ListRows } from '@/components/ui/list-row';
 import { OptionCard } from '@/components/ui/option-card';
+import { SectionHeader } from '@/components/ui/section-header';
 import {
   STATUS_LEVEL_ORDER,
   type StatusLevel,
@@ -40,7 +45,10 @@ const STATUS_WORDS: Record<StatusLevel, string> = {
   neutral: 'Paused',
 };
 
-/** One labelled form in the Status forms example. */
+/**
+ * One labelled form in the Status forms example: the label above its demo on
+ * a phone, in its own column from `sm`.
+ */
 function FormRow({
   form,
   children,
@@ -49,12 +57,21 @@ function FormRow({
   children: React.ReactNode;
 }) {
   return (
-    <div className="contents">
+    <div className="flex min-w-0 flex-col gap-2 sm:contents">
       <span className="text-muted-foreground pt-0.5 font-mono text-xs">
         {form}
       </span>
       <div className="min-w-0">{children}</div>
     </div>
+  );
+}
+
+/** A one-row list on a place surface, the way a drawer lists its rows. */
+function RowList({ children }: { children: React.ReactNode }) {
+  return (
+    <Card variant="subtle" padding="none" className="max-w-sm overflow-hidden">
+      <ListRows>{children}</ListRows>
+    </Card>
   );
 }
 
@@ -71,16 +88,22 @@ function NamedRow({
   reason?: string;
 }) {
   return (
-    <div className="max-w-sm rounded-lg border p-3">
-      <p className="truncate text-sm font-medium">{name}</p>
-      <div className="mt-0.5 flex min-w-0 items-center gap-1.5">
-        {tag}
-        <span className="text-muted-foreground truncate text-xs">{meta}</span>
-      </div>
-      {reason ? (
-        <p className="text-muted-foreground mt-1 text-xs">{reason}</p>
-      ) : null}
-    </div>
+    <RowList>
+      <ListRow
+        title={name}
+        description={
+          <span className="flex min-w-0 flex-col gap-1">
+            <span className="flex min-w-0 items-center gap-1.5">
+              {tag}
+              <span className="truncate">{meta}</span>
+            </span>
+            {reason ? (
+              <span className="whitespace-normal">{reason}</span>
+            ) : null}
+          </span>
+        }
+      />
+    </RowList>
   );
 }
 
@@ -92,7 +115,10 @@ type TimelineStep = {
   icon: React.ComponentType<{ className?: string }>;
   title: string;
   meta?: string;
-  /** A plain line under the step (its error); the column carries the colour. */
+  /**
+   * A plain line under the step (its error, who it waits for); the column
+   * carries the colour.
+   */
   detail?: string;
 };
 
@@ -111,7 +137,7 @@ const TIMELINE: TimelineStep[] = [
     hint: 'Failed · The CRM tool returned 503 Service Unavailable.',
     icon: Bot,
     title: 'Draft the quote',
-    meta: 'failed · 31s · 2 attempts',
+    meta: '31s · 2 attempts',
     detail: 'The CRM tool returned 503 Service Unavailable.',
   },
   {
@@ -126,14 +152,23 @@ const TIMELINE: TimelineStep[] = [
     word: 'Needs your answer',
     icon: UserCheck,
     title: 'Ask the deal desk',
-    meta: 'Waiting for an answer until 18:00',
+    detail: 'Waiting for an answer until 18:00',
   },
   {
     level: 'neutral',
     word: 'Not started',
     icon: Send,
     title: 'Send the quote',
-    meta: 'not run',
+  },
+];
+
+/** The secret messages of row 19c, one per level. */
+const INLINE_MESSAGES: { level: InlineMessageLevel; text: string }[] = [
+  { level: 'danger', text: "Couldn't load the secret. Try again." },
+  { level: 'warning', text: 'Too many requests. Try again in a minute.' },
+  {
+    level: 'info',
+    text: "This link has no secret: it ended, was cancelled, or its secret hasn't been set yet.",
   },
 ];
 
@@ -195,16 +230,31 @@ export default function BadgeSection() {
         title="Status marks"
         code="<StatusGlyph level label /> in a status column · <StatusMark level label hint? /> after a name where there is no room for a tag · <StatusTag level label hint? /> · neutral: a ring, no mark, a grey tag"
       >
-        <div className="flex flex-col gap-2">
+        {/* One level per line, each form in its labelled column: not one
+            object saying its status three times. */}
+        <div className="grid grid-cols-[auto_minmax(0,max-content)_auto] items-center justify-start gap-x-4 gap-y-2 sm:gap-x-6">
+          {['Glyph', 'Mark', 'Tag'].map((form) => (
+            <span
+              key={form}
+              data-column=""
+              className="text-muted-foreground pb-1 font-mono text-xs"
+            >
+              {form}
+            </span>
+          ))}
           {STATUS_LEVEL_ORDER.map((level) => (
-            <div key={level} className="flex flex-wrap items-center gap-6">
+            <Fragment key={level}>
               <StatusGlyph level={level} label={STATUS_WORDS[level]} />
-              <span className="flex w-56 min-w-0 items-center gap-2 text-sm">
-                <span className="truncate">Claims Handling Procedure.pdf</span>
+              <span className="flex min-w-0 items-center gap-2 text-sm">
+                <span className="truncate">Claims policy.pdf</span>
                 <StatusMark level={level} label={STATUS_WORDS[level]} />
               </span>
-              <StatusTag level={level} label={STATUS_WORDS[level]} />
-            </div>
+              <StatusTag
+                level={level}
+                label={STATUS_WORDS[level]}
+                className="justify-self-start"
+              />
+            </Fragment>
           ))}
         </div>
       </Example>
@@ -212,7 +262,7 @@ export default function BadgeSection() {
         title="Status forms"
         code="Three questions: is there a thing it is the state of (no: a message) · is the word on screen (yes: the icon alone) · would the reason change what the reader does (yes: visible and muted; no: the hint)"
       >
-        <div className="grid grid-cols-[7rem_1fr] items-start gap-x-6 gap-y-5">
+        <div className="grid grid-cols-1 items-start gap-x-6 gap-y-5 sm:grid-cols-[7rem_1fr]">
           <FormRow form="nothing">
             <NamedRow
               name="Port congestion feed"
@@ -220,7 +270,7 @@ export default function BadgeSection() {
             />
           </FormRow>
           <FormRow form="icon only">
-            <span className="flex w-64 min-w-0 items-center gap-2 text-sm">
+            <span className="flex w-full max-w-64 min-w-0 items-center gap-2 text-sm">
               <FileText className="text-muted-foreground size-4 shrink-0" />
               <span className="truncate">Carrier contracts 2026.pdf</span>
               <StatusMark
@@ -259,7 +309,7 @@ export default function BadgeSection() {
             />
           </FormRow>
           <FormRow form="hint in a row">
-            <ul className="max-w-sm rounded-lg border">
+            <RowList>
               <ListRow
                 interactive
                 asChild
@@ -270,7 +320,7 @@ export default function BadgeSection() {
                     <StatusTag
                       level="warning"
                       label="Needs reconnecting"
-                      hint="Telegram rejected the bot token. Reconnect it from the tool's page."
+                      hint="401 Unauthorized from api.telegram.org"
                       focusable={false}
                     />
                     <span className="truncate">Key …p43M</span>
@@ -279,48 +329,53 @@ export default function BadgeSection() {
               >
                 <button type="button" />
               </ListRow>
-            </ul>
+            </RowList>
           </FormRow>
           <FormRow form="long word">
             <StatusTag
               level="danger"
               label="Paused after 3 failures"
+              hint="Paused after 3 failures"
               className="max-w-36"
             />
           </FormRow>
           <FormRow form="Alert">
             <div className="flex max-w-md flex-col gap-3">
-              <div className="flex flex-wrap items-center gap-2">
-                <h4 className="text-base font-semibold">Customs rules 2026</h4>
-                <StatusTag level="danger" label="Indexing failed" />
-              </div>
               <Alert variant="destructive">
                 <AlertDescription>
                   The file is password-protected. Upload an unlocked copy to
                   index it.
                 </AlertDescription>
               </Alert>
+              <div className="flex flex-wrap items-center gap-2">
+                <SectionHeader
+                  as="h4"
+                  size="title"
+                  title="Customs rules 2026"
+                />
+                <StatusTag level="danger" label="Indexing failed" />
+              </div>
             </div>
           </FormRow>
           <FormRow form="InlineMessage">
-            <div className="flex max-w-md flex-col gap-2">
-              <InlineMessage level="danger" role="note">
-                Couldn&apos;t load the secret. Try again.
-              </InlineMessage>
-              <InlineMessage level="warning" role="note">
-                Too many requests. Try again in a minute.
-              </InlineMessage>
-              <InlineMessage level="info" role="note">
-                This link has no secret: it ended, was cancelled, or its secret
-                hasn&apos;t been set yet.
-              </InlineMessage>
+            <div className="flex max-w-md flex-col gap-4">
+              {INLINE_MESSAGES.map(({ level, text }) => (
+                <div key={level} className="flex flex-col gap-1">
+                  <span className="text-muted-foreground font-mono text-xs">
+                    {level}
+                  </span>
+                  <InlineMessage level={level} role="note">
+                    {text}
+                  </InlineMessage>
+                </div>
+              ))}
             </div>
           </FormRow>
         </div>
       </Example>
       <Example
         title="Status column: a step timeline"
-        code="a size-4 leading slot before the kind icon: <StatusMark focusable={false}> when the step has a hint, else <StatusGlyph> · every slot filled, the ring for neutral · words and errors muted"
+        code="a size-4 leading slot before the kind icon: <StatusMark focusable={false}> when the step has a hint, else <StatusGlyph> · every slot filled, the ring for neutral · errors and detail lines muted"
       >
         <ol className="flex max-w-md flex-col">
           {TIMELINE.map((step, index) => {

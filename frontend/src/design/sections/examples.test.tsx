@@ -230,16 +230,84 @@ describe('the status demos say a status once', () => {
       null,
     ]);
     expect(hinted[1].closest('button')).not.toBeNull();
-    // A reason beside a tag is plain.
-    const reason = Array.from(forms.querySelectorAll('p')).find((p) =>
-      p.textContent?.startsWith('Lena Fischer left the team'),
+    // A reason beside a tag is plain: muted, no level of its own.
+    const reason = Array.from(forms.querySelectorAll('span')).find((span) =>
+      span.textContent?.startsWith('Lena Fischer left the team'),
     );
-    expect(reason?.className).toContain('text-muted-foreground');
+    expect(reason?.closest('.text-muted-foreground')).not.toBeNull();
+    expect(reason?.closest('[data-status-level]')).toBeNull();
     expect(
       Array.from(
         forms.querySelectorAll<HTMLElement>('[data-slot="inline-message"]'),
       ).map((message) => message.dataset.level),
     ).toEqual(['danger', 'warning', 'info']);
+  });
+
+  it('draws the named things as ListRows, as row 8a does', async () => {
+    await render(<BadgeSection />);
+    const forms = example('Status forms');
+    const rows = Array.from(
+      forms.querySelectorAll<HTMLElement>('[data-slot="list-row"]'),
+    );
+    expect(
+      rows.map((row) => row.querySelector('p')?.textContent?.trim()),
+    ).toEqual([
+      'Port congestion feed',
+      'Meridian docs bucket',
+      'Rate cards bucket',
+      'Ops archive',
+      'Tester',
+    ]);
+    for (const row of rows)
+      expect(row.closest('[data-slot="list-rows"]')).not.toBeNull();
+  });
+
+  it('keeps a long word recoverable through its hint', async () => {
+    await render(<BadgeSection />);
+    const tag = Array.from(
+      example('Status forms').querySelectorAll<HTMLElement>(
+        '[data-status-level="danger"]',
+      ),
+    ).find((badge) => badge.textContent === 'Paused after 3 failures');
+    expect(tag?.getAttribute('tabindex')).toBe('0');
+    await act(async () => tag!.focus());
+    expect(document.body.querySelector('[role="tooltip"]')?.textContent).toBe(
+      'Paused after 3 failures',
+    );
+  });
+
+  it('puts the page Alert above the opened object header (row 6c)', async () => {
+    await render(<BadgeSection />);
+    const forms = example('Status forms');
+    const alert = forms.querySelector('[data-slot="alert"]')!;
+    const header = forms.querySelector('[data-slot="section-header"]')!;
+    expect(header.textContent).toBe('Customs rules 2026');
+    expect(
+      alert.compareDocumentPosition(header) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    const tag = header.nextElementSibling as HTMLElement;
+    expect(tag.dataset.statusLevel).toBe('danger');
+  });
+
+  it('captions each InlineMessage with its level (row 19c)', async () => {
+    await render(<BadgeSection />);
+    const messages = Array.from(
+      example('Status forms').querySelectorAll<HTMLElement>(
+        '[data-slot="inline-message"]',
+      ),
+    );
+    expect(
+      messages.map((message) => message.previousElementSibling?.textContent),
+    ).toEqual(['danger', 'warning', 'info']);
+  });
+
+  it('labels the Status marks columns', async () => {
+    await render(<BadgeSection />);
+    const body = example('Status marks');
+    const labels = Array.from(body.querySelectorAll('[data-column]')).map(
+      (label) => label.textContent,
+    );
+    expect(labels).toEqual(['Glyph', 'Mark', 'Tag']);
   });
 
   it('fills every slot of the step timeline, the ring for neutral', async () => {
@@ -263,6 +331,20 @@ describe('the status demos say a status once', () => {
     expect(slots[1].dataset.slot).toBe('status-mark');
     expect(slots[1].hasAttribute('tabindex')).toBe(false);
     expect(slots[4].getAttribute('aria-label')).toBe('Not started');
+  });
+
+  it('names no step status in words: the glyph carries it (row 2a)', async () => {
+    await render(<BadgeSection />);
+    const steps = Array.from(
+      example('Status column: a step timeline').querySelectorAll('li'),
+    );
+    for (const step of steps)
+      expect(step.textContent).not.toMatch(/not run|failed ·/i);
+    expect(steps[1].textContent).toContain('31s · 2 attempts');
+    // The waiting line goes under the title, so the title keeps its room.
+    expect(steps[3].querySelector('p')?.textContent).toBe(
+      'Waiting for an answer until 18:00',
+    );
   });
 
   it('puts a tag under an OptionCard title', async () => {
