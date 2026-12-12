@@ -4,6 +4,7 @@ import { useDispatch, useSelector } from 'react-redux';
 import { Link, NavLink, useNavigate } from 'react-router-dom';
 import {
   Activity as ActivityIcon,
+  Download,
   LayoutGrid,
   PanelLeftClose,
   PanelLeftOpen,
@@ -47,6 +48,7 @@ import {
 } from './conversation/conversationSlice';
 import ConversationTile from './conversation/ConversationTile';
 import { useMediaQuery } from './hooks';
+import { useInstallPrompt } from './hooks/useInstallPrompt';
 import useTokenAuth from './hooks/useTokenAuth';
 import { cn, focusRing, overlayScrim } from './lib/utils';
 import ConfirmationModal from './modals/ConfirmationModal';
@@ -132,6 +134,7 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
   const recentAgents = useRecentAgents();
 
   const { isMobile } = useMediaQuery();
+  const installApp = useInstallPrompt();
   const { showTokenModal, handleTokenSubmit } = useTokenAuth();
 
   // Section state is derived from the route, so deep links and the browser
@@ -857,6 +860,20 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
               inSection && 'hidden',
             )}
           >
+            {isMobile && installApp && (
+              <Button
+                type="button"
+                variant="sidebar-item"
+                className="mx-4"
+                onClick={installApp}
+              >
+                <Download
+                  className="text-muted-foreground size-5"
+                  aria-hidden
+                />
+                <span className="truncate">{t('navigation.installApp')}</span>
+              </Button>
+            )}
             <Button
               variant="sidebar-item"
               asChild

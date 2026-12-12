@@ -6,6 +6,7 @@ import { Provider } from 'react-redux';
 import store from './store';
 import { TooltipProvider } from './components/ui/tooltip';
 import './index.css';
+import { listenForInstallPrompt } from './hooks/useInstallPrompt';
 import { installChunkReload } from './utils/chunkReload';
 import { installTranslatorGuard } from './utils/translatorGuard';
 
@@ -79,6 +80,7 @@ installChunkReload();
 // rewrites text nodes React still owns; without this, React's next update of
 // one throws and the nearest error boundary blanks that part of the UI.
 installTranslatorGuard();
+listenForInstallPrompt();
 
 ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
   <React.StrictMode>
