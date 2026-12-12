@@ -18,7 +18,7 @@ const base = (): ActionBarMeasure => ({
   start: { full: 200, min: 100 },
   views: { tabs: 300, picker: 100 },
   status: 120,
-  main: { plain: 80, dotted: 96 },
+  main: 96,
   items: [
     { label: 100, icon: 38, priority: 2, movable: true, firstIntoMenu: false },
     { label: 100, icon: 38, priority: 1, movable: true, firstIntoMenu: false },
@@ -27,8 +27,8 @@ const base = (): ActionBarMeasure => ({
   gaps: { cluster: 8, start: 24, between: 16 },
 });
 
-// Natural width of base(): left 200+24+300, right 120+100+100+80+36 + 4×8.
-const NATURAL = 524 + 16 + 468;
+// Natural width of base(): left 200+24+300, right 120+100+100+96+36 + 4×8.
+const NATURAL = 524 + 16 + 484;
 
 describe('fitActionBar: the steps, in order', () => {
   it('keeps every form while the row fits', () => {
@@ -46,10 +46,10 @@ describe('fitActionBar: the steps, in order', () => {
     });
   });
 
-  it('step 1: the status text becomes a dot on the Main', () => {
+  it("step 1: the status text moves into the Main's tooltip", () => {
     const forms = fitActionBar(NATURAL - 1, base());
     expect(forms.step).toBe(1);
-    expect(forms.status).toBe('dot');
+    expect(forms.status).toBe('tip');
     expect(forms.views).toBe('tabs');
   });
 
@@ -135,9 +135,9 @@ describe('fitActionBar: the steps, in order', () => {
     const stacked = fitActionBar(379, base());
     expect(stacked).toEqual({
       step: 6,
-      // The status stays the dot; row 2 runs the items' steps again on its
+      // The status stays in the tooltip; row 2 runs the items' steps again on its
       // own and has room for both labels: 100 + 100 + 96 + 36 + 3×8 = 356.
-      status: 'dot',
+      status: 'tip',
       views: 'picker',
       items: ['label', 'label'],
       title: 'truncated',
@@ -180,7 +180,7 @@ describe('fitActionBar: the steps, in order', () => {
   });
 
   // A start of 200 at its floor: row 1 with the picker is 324, row 2 is the
-  // Main with its dot and the ⋯, 96 + 8 + 36 = 140.
+  // Main and the ⋯, 96 + 8 + 36 = 140.
   const wideStart = (): ActionBarMeasure => ({
     ...base(),
     start: { full: 300, min: 200, back: 150 },
@@ -283,7 +283,7 @@ const BUILDER = {
     status: 123,
     saveDraft: 126,
     preview: 111,
-    publish: { plain: 89, dotted: 105 },
+    publish: 89,
   },
   de: {
     start: { std: 388, long: 518, min: 337, back: 290 },
@@ -293,7 +293,7 @@ const BUILDER = {
     status: 214,
     saveDraft: 179,
     preview: 120,
-    publish: { plain: 141, dotted: 157 },
+    publish: 141,
   },
   ru: {
     start: { std: 396, long: 526, min: 345, back: 302 },
@@ -303,7 +303,7 @@ const BUILDER = {
     status: 195,
     saveDraft: 202,
     preview: 162,
-    publish: { plain: 138, dotted: 154 },
+    publish: 138,
   },
 };
 
@@ -358,15 +358,14 @@ describe('fitActionBar: the builder toolbar strips of mock row 9', () => {
     });
   });
 
-  // The strip is drawn at step 1, before Save draft gained its Save glyph
-  // (recheck G3): with it, step 1 leaves the row 11px over (the strip
-  // truncates the name by that much), so the tabs fold too.
-  it('1280 en: the status dot, and the tabs fold by 11px', () => {
+  // Step 1 takes the words off the row and leaves Publish as wide as it
+  // was: 823 + 16 + 386 = 1225, 5px under the strip's 1230.
+  it("1280 en: step 1 only, the status in Publish's tooltip", () => {
     const forms = fitActionBar(row(1280), builder('en'));
-    expect(forms.status).toBe('dot');
-    expect(forms.views).toBe('picker');
+    expect(forms).toMatchObject({ step: 1, status: 'tip', views: 'tabs' });
     expect(forms.items).toEqual(['label', 'label']);
-    expect(fitActionBar(row(1291), builder('en')).views).toBe('tabs');
+    expect(fitActionBar(row(1275), builder('en')).views).toBe('tabs');
+    expect(fitActionBar(row(1274), builder('en')).views).toBe('picker');
   });
 
   it('1100 en: step 2, the tabs become the Overview picker', () => {
@@ -420,7 +419,7 @@ describe('fitActionBar: the Action bar in a row demo', () => {
   const rowDemo = (): ActionBarMeasure => ({
     start: { full: 170, min: 100 },
     views: { tabs: 130, picker: 110 },
-    main: { plain: 90, dotted: 106 },
+    main: 90,
     items: [
       // Test retrieval
       {
@@ -461,18 +460,16 @@ describe('fitActionBar: the Action bar in a row demo', () => {
 describe('fitActionBar: the /design frame past step 5', () => {
   const langs = ['en', 'de', 'ru'] as const;
 
-  it('768: en and ru keep one row, de stacks for its 1px', () => {
-    // de at step 5: 337 + 24 + 141 + 16 + 157 + 8 + 36 = 719 of 718.
-    for (const lang of ['en', 'ru'] as const)
+  it('768: every language keeps one row', () => {
+    // de at step 5: 337 + 24 + 141 + 16 + 141 + 8 + 36 = 703 of 718.
+    for (const lang of langs)
       expect(fitActionBar(row(768), builder(lang))).toMatchObject({
         rows: 1,
         overflows: false,
       });
     expect(fitActionBar(row(768), builder('de'))).toMatchObject({
-      step: 6,
-      rows: 2,
-      viewsRow: 1,
-      crumbs: 'trail',
+      step: 5,
+      title: 'truncated',
     });
   });
 
@@ -483,25 +480,25 @@ describe('fitActionBar: the /design frame past step 5', () => {
         rows: 2,
         viewsRow: 1,
         views: 'picker',
-        status: 'dot',
+        status: 'tip',
         overflows: false,
       });
   });
 
   // Recheck R3 (mock-recheck rm2): row 2 runs the items' steps again on its
-  // own width. The status stays the dot, the views keep row 1's place.
+  // own width. The status stays in the tooltip, the views keep row 1's place.
   it('600: row 2 has room, so the items take their labels back', () => {
-    // en: 126 + 111 + 105 + 36 + 3×8 = 402 of 550 (the mock: 404).
+    // en: 126 + 111 + 89 + 36 + 3×8 = 386 of 550.
     expect(fitActionBar(row(600), builder('en')).items).toEqual([
       'label',
       'label',
     ]);
-    // de: 179 + 120 + 157 + 36 + 24 = 516 of 550 (the mock: 522).
+    // de: 179 + 120 + 141 + 36 + 24 = 500 of 550.
     expect(fitActionBar(row(600), builder('de')).items).toEqual([
       'label',
       'label',
     ]);
-    // ru: 578 with both; Preview (priority 2) goes before Save draft only
+    // ru: 562 with both; Preview (priority 2) goes before Save draft only
     // because Save draft skips the icon step.
     expect(fitActionBar(row(600), builder('ru')).items).toEqual([
       'label',
@@ -521,7 +518,7 @@ describe('fitActionBar: the /design frame past step 5', () => {
   });
 
   it('390 de: Übersicht + Veröffentlichen + ⋯ would need a third row, so the lead collapses', () => {
-    // Row 2 with the labelled picker: 141 + 16 + 157 + 8 + 36 = 358 > 340.
+    // Row 2 with the labelled picker: 141 + 16 + 141 + 8 + 36 = 342 > 340.
     expect(fitActionBar(row(390), builder('de'))).toMatchObject({
       step: 7,
       rows: 2,
@@ -532,17 +529,17 @@ describe('fitActionBar: the /design frame past step 5', () => {
     });
   });
 
-  it('390 en: row 2 is as full as step 4 left it, so nothing changes', () => {
-    // The picker starts row 2: 139 + 16 + 38 + 105 + 36 + 16 = 350 > 340
-    // with Preview's icon, so both stay in the ⋯.
-    expect(fitActionBar(row(390), builder('en')).items).toEqual([
-      'menu',
-      'menu',
-    ]);
+  it("390 en: the picker starts row 2, with room for Preview's icon", () => {
+    // 139 + 16 + 38 + 89 + 36 + 16 = 334 of 340; Save draft stays in the ⋯.
+    expect(fitActionBar(row(390), builder('en'))).toMatchObject({
+      step: 6,
+      viewsRow: 2,
+      items: ['menu', 'icon'],
+    });
   });
 
   it("390 de: the picker as its icon frees room for Preview's icon", () => {
-    // 74 + 16 + 38 + 157 + 36 + 16 = 337 of 340. Narrowing from 600, de's
+    // 74 + 16 + 38 + 141 + 36 + 16 = 321 of 340. Narrowing from 600, de's
     // Preview goes into the ⋯ at step 6 and comes back here at step 7: the
     // rule, accepted in the recheck, not a special case.
     expect(fitActionBar(row(390), builder('de')).items).toEqual([
@@ -698,7 +695,6 @@ const builderWidths = () => ({
   'views-picker': 139,
   status: 123,
   main: 89,
-  'main-dot': 105,
   'item-0-label': 126,
   'item-0-icon': 38,
   'item-1-label': 111,
@@ -751,7 +747,7 @@ describe('ActionBar', () => {
     widths = builderWidths();
     available = row(1100);
     await render(bar());
-    // Step 2: status → dot on Publish, tabs → the Overview picker.
+    // Step 2: status → Publish's tooltip, tabs → the Overview picker.
     expect(live().getAttribute('data-step')).toBe('2');
     const cluster = live().querySelector('[data-slot="action-bar-items"]')!;
     expect(cluster.querySelector('[data-slot="action-bar-status"]')).toBeNull();
@@ -760,9 +756,9 @@ describe('ActionBar', () => {
       button('Publish')!.getAttribute('aria-describedby')!,
     );
     expect(described?.textContent).toBe('Unsaved changes');
-    expect(
-      button('Publish')!.querySelector('[data-slot="action-bar-dot"]'),
-    ).not.toBeNull();
+    // Publish stays its bare label: no mark on the Main.
+    expect(button('Publish')!.textContent).toBe('Publish');
+    expect(live().querySelector('[data-slot="action-bar-dot"]')).toBeNull();
     expect(liveText()).not.toContain('Logs');
     const picker = button('Overview')!;
     expect(picker.getAttribute('data-variant')).toBe('combobox');
@@ -818,7 +814,7 @@ describe('ActionBar', () => {
       .querySelector('[data-slot="action-bar-items"] [data-variant="default"]')!
       .closest<HTMLElement>('[data-slot="tooltip-trigger"]')!;
 
-  it('an enabled dotted Main is one tab stop', async () => {
+  it('an enabled Main carrying the status is one tab stop', async () => {
     widths = builderWidths();
     available = row(1100);
     await render(busyBar());
@@ -836,7 +832,7 @@ describe('ActionBar', () => {
   });
 
   it.each(['disabled', 'loading'] as const)(
-    'a focused dotted Main that turns %s keeps focus on its wrapper',
+    'a focused Main carrying the status that turns %s keeps focus on its wrapper',
     async (state) => {
       widths = builderWidths();
       available = row(1100);
@@ -849,7 +845,7 @@ describe('ActionBar', () => {
   );
 
   it.each(['disabled', 'loading'] as const)(
-    'a dotted Main that stops being %s hands focus to its button',
+    'a Main carrying the status that stops being %s hands focus to its button',
     async (state) => {
       widths = builderWidths();
       available = row(1100);
@@ -869,7 +865,7 @@ describe('ActionBar', () => {
     ['disabled', { disabled: true }, '0'],
     ['loading', { loading: true }, '0'],
   ] as const)(
-    'a %s dotted Main wrapper stays focusable, a tab stop only while busy',
+    'a %s Main wrapper carrying the status stays focusable, a tab stop only while busy',
     async (_name, state, tabindex) => {
       widths = builderWidths();
       available = row(1100);
@@ -879,7 +875,7 @@ describe('ActionBar', () => {
   );
 
   it.each(['disabled', 'loading'] as const)(
-    'a focused Main with no dot that turns %s keeps focus on its wrapper',
+    'a focused Main without the status that turns %s keeps focus on its wrapper',
     async (state) => {
       widths = builderWidths();
       available = row(1440);
@@ -905,7 +901,7 @@ describe('ActionBar', () => {
       .join(' | ');
 
   it.each(['disabled', 'loading'] as const)(
-    'a %s dotted Main describes its wrapper by the status once, tooltip open or not',
+    'a %s Main carrying the status describes its wrapper by it once, tooltip open or not',
     async (state) => {
       widths = builderWidths();
       available = row(1100);
@@ -930,7 +926,7 @@ describe('ActionBar', () => {
     },
   );
 
-  it('a busy Main with no dot leaves its wrapper undescribed', async () => {
+  it('a busy Main without the status leaves its wrapper undescribed', async () => {
     widths = builderWidths();
     available = row(1440);
     await render(busyBar());
@@ -940,7 +936,7 @@ describe('ActionBar', () => {
     expect(mainTrigger().hasAttribute('aria-describedby')).toBe(false);
   });
 
-  it('a busy Main with no dot is no tab stop unless it had focus', async () => {
+  it('a busy Main without the status is no tab stop unless it had focus', async () => {
     widths = builderWidths();
     available = row(1440);
     await render(busyBar({ loading: true }));
@@ -959,7 +955,7 @@ describe('ActionBar', () => {
     expect(document.activeElement).toBe(button('Preview'));
   });
 
-  it('a focused busy Main keeps its focus when the row widens past the dot', async () => {
+  it('a focused busy Main keeps its focus when the row widens past step 1', async () => {
     widths = builderWidths();
     available = row(1100);
     await render(busyBar({ loading: true }));
@@ -972,7 +968,7 @@ describe('ActionBar', () => {
     expect(live().getAttribute('data-step')).toBe('0');
     expect(document.activeElement).toBe(wrapper);
     expect(wrapper.tabIndex).toBe(0);
-    // The dot and its tooltip went: nothing left to describe it by.
+    // The status left its tooltip: nothing left to describe it by.
     expect(wrapper.hasAttribute('aria-describedby')).toBe(false);
     await render(busyBar());
     expect(document.activeElement).toBe(button('Publish'));
@@ -1101,16 +1097,18 @@ describe('ActionBar', () => {
 
   it('draws a » overflow when the row has no ⋯ of its own', async () => {
     widths = { ...builderWidths(), menu: 36 };
-    available = 400;
+    // Row 2 with Preview's icon is 139 + 126 + 38 + 89 = 392: Save draft
+    // goes into the ».
+    available = 380;
     await render(bar({ menu: undefined }));
     const trigger = button('More actions')!;
     expect(trigger).toBeDefined();
     expect(trigger.querySelector('.lucide-chevrons-right')).not.toBeNull();
   });
 
-  // No CSS here, so no gaps. After step 4: 363 + 139 + 105 + 36 = 643;
-  // the title at its 312px floor: 592. Stacked, row 1 is 312 + 139 = 451
-  // and row 2 105 + 36 = 141.
+  // No CSS here, so no gaps. After step 4: 363 + 139 + 89 + 36 = 627;
+  // the title at its 312px floor: 576. Stacked, row 1 is 312 + 139 = 451
+  // and row 2 89 + 36 = 125.
   const lead = () =>
     live().querySelector<HTMLElement>('[data-slot="action-bar-lead"]')!;
   const cluster = () =>
@@ -1125,11 +1123,11 @@ describe('ActionBar', () => {
     expect(live().getAttribute('data-step')).toBe('0');
     expect(lead().className).not.toContain('overflow-hidden');
     expect(live().className).not.toContain('flex-wrap');
-    available = 592;
+    available = 576;
     await act(async () => resize?.());
     expect(live().getAttribute('data-step')).toBe('5');
     expect(live().className).not.toContain('flex-wrap');
-    available = 591;
+    available = 575;
     await act(async () => resize?.());
     expect(live().getAttribute('data-step')).toBe('6');
     expect(lead().className).not.toContain('overflow-hidden');
@@ -1138,7 +1136,7 @@ describe('ActionBar', () => {
     expect(lead().className).toContain('basis-full');
     expect(cluster().className).toContain('ml-auto');
     expect(lead().contains(button('Overview')!)).toBe(true);
-    // Row 2 has room again (126 + 111 + 105 + 36 = 378): the labels are back.
+    // Row 2 has room again (126 + 111 + 89 + 36 = 362): the labels are back.
     expect(button('Save draft')!.textContent).toContain('Save draft');
     expect(button('Preview')!.textContent).toContain('Preview');
     available = row(1440);
@@ -1173,7 +1171,8 @@ describe('ActionBar', () => {
 
   it('step 7: rather than a third row, the crumbs become ‹ and the picker its icon', async () => {
     widths = { ...builderWidths(), 'start-back': 272, 'views-icon': 74 };
-    // Row 2 with the labelled picker needs 280; collapsed, 74 + 141 = 215.
+    // Row 1 can't hold the start at its 312 floor; collapsed, 272. Row 2
+    // is then 74 + 89 + 36 = 199.
     available = 279;
     await render(bar({ crumbs }));
     expect(live().getAttribute('data-step')).toBe('7');

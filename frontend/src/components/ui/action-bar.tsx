@@ -113,7 +113,8 @@ type ItemForm = 'label' | 'icon' | 'menu';
 type ActionBarForms = {
   /** The last step taken, 0 when the row fits as it is. */
   step: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
-  status: 'text' | 'dot' | null;
+  /** `tip` (step 1): the words in the Main's tooltip and description. */
+  status: 'text' | 'tip' | null;
   /** `icon` (step 7): the picker as its glyph and `ChevronDown`. */
   views: 'tabs' | 'picker' | 'icon' | null;
   /** One per item that is not the Main, in row order. */
@@ -149,8 +150,8 @@ type ActionBarMeasure = {
   views?: { tabs: number; picker: number; icon?: number };
   /** The status text, with its margin. */
   status?: number;
-  /** The Main, without and with the status dot. */
-  main?: { plain: number; dotted: number };
+  /** The Main; it keeps its width at every step. */
+  main?: number;
   /** Every item that is not the Main, in row order. */
   items: ItemMeasure[];
   /** The ⋯ trigger; `own` when the row has a menu of its own. */
@@ -188,10 +189,7 @@ function partWidths(measure: ActionBarMeasure, forms: ActionBarForms) {
     const form = forms.items[index];
     if (form !== 'menu') actions.push(form === 'icon' ? item.icon : item.label);
   });
-  if (measure.main)
-    actions.push(
-      forms.status === 'dot' ? measure.main.dotted : measure.main.plain,
-    );
+  if (measure.main !== undefined) actions.push(measure.main);
   if (measure.menu.own || forms.items.includes('menu'))
     actions.push(measure.menu.trigger);
   return { start, views, actions: sum(actions, measure.gaps.cluster) };
@@ -215,8 +213,8 @@ function rowWidths(measure: ActionBarMeasure, forms: ActionBarForms): number[] {
 
 /**
  * Decides how a row of actions shrinks (DESIGN.md › Button › When a row runs
- * out of room). Steps, in order, until the row fits: the status text becomes
- * a dot on the Main (only when there is a Main); the views become one picker;
+ * out of room). Steps, in order, until the row fits: the status text moves
+ * into the Main's tooltip (only when there is a Main); the views become one picker;
  * items drop their labels, lowest priority first (equal ones in row order);
  * icon-only items move into the ⋯, the same order, `firstIntoMenu` ones
  * straight from their label; the title truncates. The Main and the ⋯ never
@@ -225,7 +223,7 @@ function rowWidths(measure: ActionBarMeasure, forms: ActionBarForms): number[] {
  * start's floor, else first on row 2. Where that would need a third row,
  * the lead collapses instead (step 7): the crumbs become one ‹ and the
  * picker its icon. Once stacked, the items take steps 3 and 4 again from
- * their labels, on row 2 alone; the status stays the dot and the views
+ * their labels, on row 2 alone; the status stays in the tooltip and the views
  * keep their place and form. A row still too wide after that `overflows`;
  * it never takes a third row.
  *
@@ -251,8 +249,8 @@ function fitActionBar(
   const fits = () =>
     rowWidths(measure, forms).every((width) => width <= available);
   if (fits()) return forms;
-  if (forms.status && measure.main) {
-    forms.status = 'dot';
+  if (forms.status && measure.main !== undefined) {
+    forms.status = 'tip';
     forms.step = 1;
     if (fits()) return forms;
   }
@@ -363,7 +361,7 @@ type ActionBarProps = {
   start?: React.ReactNode;
   /** Tabs or a segmented group, as data: one picker when they don't fit. */
   views?: BarViews;
-  /** A state of the work ("Unsaved changes"): a dot on the Main when tight. */
+  /** A state of the work ("Unsaved changes"): the Main's tooltip when tight. */
   status?: string;
   /** At most one Main; it is drawn after the others, whatever the order. */
   items: BarItem[];
@@ -477,9 +475,7 @@ function ActionBar({
           }
         : undefined,
       status: hasStatus ? width('status') : undefined,
-      main: main
-        ? { plain: width('main'), dotted: width('main-dot') }
-        : undefined,
+      main: main ? width('main') : undefined,
       items: others.map((item, index) => ({
         label: width(`item-${index}-label`),
         icon: width(`item-${index}-icon`),
@@ -547,7 +543,7 @@ function ActionBar({
     overflows: false,
   };
   const formOf = (index: number): ItemForm => forms.items[index] ?? 'label';
-  const dotted = forms.status === 'dot' && Boolean(main);
+  const tipped = forms.status === 'tip' && Boolean(main);
 
   const moved: MenuOption[] = others.flatMap((item, index) =>
     !isRender(item) && formOf(index) === 'menu'
@@ -600,10 +596,10 @@ function ActionBar({
     );
   };
 
-  const renderMain = (item: MainItem, dot: boolean) => (
+  const renderMain = (item: MainItem, tip: boolean) => (
     <BarMain
       item={item}
-      dot={dot}
+      tip={tip}
       place={place}
       status={status}
       statusId={statusId}
@@ -715,8 +711,8 @@ function ActionBar({
             </React.Fragment>
           ),
         )}
-        {main ? renderMain(main, dotted) : null}
-        {dotted ? (
+        {main ? renderMain(main, tipped) : null}
+        {tipped ? (
           <span id={statusId} hidden>
             {status}
           </span>
@@ -768,10 +764,7 @@ function ActionBar({
           ) : null}
           {hasStatus ? <Measure name="status">{statusText}</Measure> : null}
           {main ? (
-            <>
-              <Measure name="main">{renderMain(main, false)}</Measure>
-              <Measure name="main-dot">{renderMain(main, true)}</Measure>
-            </>
+            <Measure name="main">{renderMain(main, false)}</Measure>
           ) : null}
           {others.map((item, index) => (
             <React.Fragment key={index}>
@@ -812,33 +805,34 @@ function Measure({
 /**
  * The Main inside a wrapper that never unmounts, so a state change keeps
  * keyboard focus. A disabled button gets no pointer events and no focus:
- * dotted and disabled or loading, the wrapper takes the tab stop and the
- * status tooltip and description; with no dot it takes only focus the
- * button had. Ready again, focus goes back to the button.
+ * carrying the status and disabled or loading, the wrapper takes the tab
+ * stop and the status tooltip and description; without it, it takes only
+ * focus the button had. Ready again, focus goes back to the button.
  */
 function BarMain({
   item,
-  dot,
+  tip,
   place,
   status,
   statusId,
 }: {
   item: MainItem;
-  dot: boolean;
+  /** Step 1 put the status words in its tooltip. */
+  tip: boolean;
   place: 'chrome' | 'row';
   status?: string;
   statusId: string;
 }) {
   const wrapperRef = React.useRef<HTMLSpanElement>(null);
   const buttonRef = React.useRef<HTMLButtonElement>(null);
-  // The wrapper holds focus: it stays a stop without the dot (a wider row).
+  // The wrapper holds focus: it stays a stop without the status (a wider row).
   const [held, setHeld] = React.useState(false);
   const busy = Boolean(item.disabled || item.loading);
-  const stop = busy && (dot || held);
-  // Open, Radix describes the trigger by the tooltip itself. With no dot
-  // there is no tooltip: open, it would point at a missing one.
+  const stop = busy && (tip || held);
+  // Open, Radix describes the trigger by the tooltip itself. Without the
+  // status there is no tooltip: open, it would point at a missing one.
   const [opened, setOpen] = React.useState(false);
-  const open = dot && opened;
+  const open = tip && opened;
 
   // Only focus that was already on the Main moves, between its two parts.
   React.useLayoutEffect(() => {
@@ -854,7 +848,7 @@ function BarMain({
           // -1, not none: Chromium blurs a focused element the moment it
           // stops being focusable, before focus can go back to the button.
           tabIndex={stop ? 0 : -1}
-          aria-describedby={stop && dot && !open ? statusId : undefined}
+          aria-describedby={stop && tip && !open ? statusId : undefined}
           onFocus={(event) => setHeld(event.target === event.currentTarget)}
           onBlur={() => setHeld(false)}
           className={cn('flex flex-col rounded-full outline-none', focusRing)}
@@ -866,21 +860,14 @@ function BarMain({
             onClick={item.onClick}
             loading={item.loading}
             disabled={item.disabled}
-            aria-describedby={dot ? statusId : undefined}
+            aria-describedby={tip ? statusId : undefined}
           >
-            {dot ? (
-              <span
-                aria-hidden="true"
-                data-slot="action-bar-dot"
-                className="bg-primary-foreground size-2 rounded-full"
-              />
-            ) : null}
             {item.label}
           </Button>
         </span>
       </TooltipTrigger>
       {/* The status moved onto the Main: its words go to the tooltip. */}
-      {dot ? (
+      {tip ? (
         <TooltipContent side={place === 'chrome' ? 'bottom' : undefined}>
           {status}
         </TooltipContent>

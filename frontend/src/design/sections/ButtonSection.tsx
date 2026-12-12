@@ -1094,7 +1094,7 @@ export default function ButtonSection() {
       </Example>
       <Example
         title="Action bar"
-        code='<ActionBar place="chrome" crumbs start={…<ActionBarTitle>} views status items menu menuLabel />: status → dot, views → picker, labels → tooltips, items → ⋯, the title, then the actions under the lead; never a third row: crumbs → ‹, picker → its icon'
+        code='<ActionBar place="chrome" crumbs start={…<ActionBarTitle>} views status items menu menuLabel />: status → tooltip on the Main, views → picker, labels → tooltips, items → ⋯, the title, then the actions under the lead; never a third row: crumbs → ‹, picker → its icon'
       >
         <ActionBarDemo />
       </Example>

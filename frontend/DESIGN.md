@@ -345,7 +345,9 @@ for a call site.
 card's or chat card's action row, the composer) shrinks by steps, measured
 on the row's own width, never the viewport, until it fits:
 
-1. Status text becomes a mark (Unsaved changes becomes a dot on Save).
+1. Status text moves into the Main's tooltip (Unsaved changes on Save). The
+   Main draws no mark for it: a Main has no icon, and a choice of the
+   person's, like a draft, has no status mark.
 2. A segmented group or a set of tabs becomes one picker: its current value
    and `ChevronDown`. Tabs that don't fit become this picker, never a
    sideways scroll that hides the last tab.
@@ -360,8 +362,8 @@ on the row's own width, never the viewport, until it fits:
    that don't fit row 1 beside the title at its 12 characters start row 2.
    Row 2 then takes steps 3 and 4 again on its own, from the labels, so
    the items it has room for come back out of the ⋯ (a `»` with nothing
-   left in it goes). The status stays a dot, and the views keep the place
-   and form row 1 gave them.
+   left in it goes). The status stays in the tooltip, and the views keep
+   the place and form row 1 gave them.
 7. Never three rows: where step 6 would need one (Übersicht, Veröffentlichen
    and ⋯ on a 390 phone), the lead collapses instead. The crumbs become one
    back `ChevronLeft` (a ghost pill named by the parent crumb, its tooltip
@@ -397,8 +399,8 @@ it. `<ActionBar place start views status items menu menuLabel />`:
   `onNavigate`), without it a `ToggleGroup`. Step 2 makes them one picker,
   the current value and `ChevronDown`; the option's `icon` shows in the
   picker and its menu only, under each `group` heading.
-- `status` is the state's words ("Unsaved changes"). Step 1 makes it a dot
-  on the Main, and the words go to the Main's tooltip and description; a
+- `status` is the state's words ("Unsaved changes"). Step 1 takes them off
+  the row into the Main's tooltip and description, with no mark; a
   disabled or loading Main carries that tooltip on a focusable wrapper. With
   no Main it keeps its words.
 - `items` are `{ look: 'main', label }` (at most one: a second throws in
