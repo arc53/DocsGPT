@@ -423,7 +423,11 @@ export default function BadgeSection() {
         code="<OptionCard status={<StatusTag … />}> under the title · MultiSelectPopoverItem.status leads the meta line (focusable={false} on a hint: the row is the control)"
       >
         <div className="flex flex-col gap-4">
-          <div className="grid max-w-xl gap-3 sm:grid-cols-2" role="radiogroup">
+          <div
+            className="grid max-w-xl gap-3 sm:grid-cols-2"
+            role="radiogroup"
+            aria-label="Storage service"
+          >
             <OptionCard
               icon={<Database />}
               title="Amazon S3"
