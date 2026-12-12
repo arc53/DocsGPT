@@ -1201,7 +1201,6 @@
         "advancedSettings": "Дополнительные настройки",
         "agentTypePlaceholder": "Выберите тип агента",
         "aiAgent": "ИИ-агент",
-        "aiDecisionHint": "Модель решений выбирает ветку",
         "aiInput": "Входные данные",
         "aiInputPlaceholder": "Если пусто, берётся сообщение пользователя. Используйте {{example}} для другого содержимого",
         "aiInstructions": "Вопрос",

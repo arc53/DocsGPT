@@ -1,7 +1,7 @@
 ---
 title: Workflow Nodes
 sidebarTitle: 🧩 Workflow Nodes
-description: The nodes a DocsGPT workflow is built from - Start, AI Agent, End, Note, Set State, If / Else, AI decision, Ask a Person, Code and Loop - and the shared state they read and write.
+description: The nodes a DocsGPT workflow is built from - Start, AI Agent, End, Note, Set State, If / Else, Ask a Person, Code and Loop - and the shared state they read and write.
 lastUpdated: 2026-12-04
 ---
 
@@ -33,8 +33,7 @@ DocsGPT workflows are composed of **Nodes** that are connected to form a process
 | [End](#start-and-end-nodes) | Core Nodes | Finishes the run |
 | [Note](#note-node) | Core Nodes | A comment on the canvas |
 | [Set State](#set-state-node) | Logic & Data | Writes variables with CEL expressions |
-| [If / Else](#condition-node) | Logic & Data | Branches on conditions |
-| [AI decision](#ai-decision) | Logic & Data | An If / Else node whose branch the decision model picks |
+| [If / Else](#condition-node) | Logic & Data | Branches on conditions, or lets the decision model pick the branch |
 | [Ask a Person](#ask-a-person-node) | Logic & Data | Pauses the run until someone answers, then branches on the answer |
 | [Code](#code-node) | Logic & Data | Runs Python in the sandbox |
 | [Loop](#loop-node) | Logic & Data | Runs the nodes inside it once per item of a list |
@@ -380,8 +379,8 @@ expression is referencing a variable that no earlier node writes.
 
 ### AI decision
 
-**AI decision** in the palette adds an If / Else node in **AI** mode. Instead
-of rules, it asks the [decision model](/Models/decision-model) (arc-decide), a
+Switch an If / Else node to **AI** mode to make it an AI decision. Instead of
+rules, it asks the [decision model](/Models/decision-model) (arc-decide), a
 small classifier, which branch the input belongs on. The model returns a
 probability for each branch and writes no text, so routing costs no LLM tokens.
 

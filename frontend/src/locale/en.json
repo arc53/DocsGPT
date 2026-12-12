@@ -1156,7 +1156,6 @@
         "advancedSettings": "Advanced settings",
         "agentTypePlaceholder": "Select agent type",
         "aiAgent": "AI Agent",
-        "aiDecisionHint": "The decision model picks the branch",
         "aiInput": "Input",
         "aiInputPlaceholder": "Empty uses the user's message. Use {{example}} for other content",
         "aiInstructions": "Question",

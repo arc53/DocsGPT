@@ -1168,7 +1168,6 @@
         "advancedSettings": "Configuración avanzada",
         "agentTypePlaceholder": "Selecciona el tipo de agente",
         "aiAgent": "Agente de IA",
-        "aiDecisionHint": "El modelo de decisión elige la rama",
         "aiInput": "Entrada",
         "aiInputPlaceholder": "Vacío usa el mensaje del usuario. Usa {{example}} para otro contenido",
         "aiInstructions": "Pregunta",

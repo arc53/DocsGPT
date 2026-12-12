@@ -1168,7 +1168,6 @@
         "advancedSettings": "Paramètres avancés",
         "agentTypePlaceholder": "Sélectionnez un type d’agent",
         "aiAgent": "Agent IA",
-        "aiDecisionHint": "Le modèle de décision choisit la branche",
         "aiInput": "Entrée",
         "aiInputPlaceholder": "Vide utilise le message de l'utilisateur. Utilisez {{example}} pour un autre contenu",
         "aiInstructions": "Question",

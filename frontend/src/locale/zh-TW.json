@@ -1132,7 +1132,6 @@
         "advancedSettings": "進階設定",
         "agentTypePlaceholder": "選擇代理類型",
         "aiAgent": "AI 代理",
-        "aiDecisionHint": "由決策模型選擇分支",
         "aiInput": "輸入",
         "aiInputPlaceholder": "留空則使用使用者的訊息。使用 {{example}} 插入其他內容",
         "aiInstructions": "問題",

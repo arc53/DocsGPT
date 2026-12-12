@@ -1135,7 +1135,6 @@
         "advancedSettings": "Erweiterte Einstellungen",
         "agentTypePlaceholder": "Agententyp auswählen",
         "aiAgent": "KI-Agent",
-        "aiDecisionHint": "Das Entscheidungsmodell wählt den Zweig",
         "aiInput": "Eingabe",
         "aiInputPlaceholder": "Leer nimmt die Nachricht des Nutzers. Verwende {{example}} für andere Inhalte",
         "aiInstructions": "Frage",

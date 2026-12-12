@@ -1132,7 +1132,6 @@
         "advancedSettings": "詳細設定",
         "agentTypePlaceholder": "エージェントの種類を選択",
         "aiAgent": "AI エージェント",
-        "aiDecisionHint": "判定モデルが分岐を選びます",
         "aiInput": "入力",
         "aiInputPlaceholder": "空欄の場合はユーザーのメッセージを使います。別の内容には {{example}} を使用します",
         "aiInstructions": "質問",

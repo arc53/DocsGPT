@@ -1132,7 +1132,6 @@
         "advancedSettings": "高级设置",
         "agentTypePlaceholder": "选择智能体类型",
         "aiAgent": "AI 智能体",
-        "aiDecisionHint": "由决策模型选择分支",
         "aiInput": "输入",
         "aiInputPlaceholder": "留空则使用用户的消息。使用 {{example}} 插入其他内容",
         "aiInstructions": "问题",

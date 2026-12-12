@@ -114,7 +114,6 @@ import {
 } from './nodes';
 import CanvasControls from './CanvasControls';
 import NodePalette from './NodePalette';
-import { AI_DECISION_PALETTE_TYPE, paletteNodeType } from './paletteTypes';
 import { NODE_META, type WorkflowNodeType } from './nodeTones';
 import NodePanel from './panels/NodePanel';
 import { WorkflowModelsContext } from './WorkflowModelsContext';
@@ -798,9 +797,8 @@ function WorkflowBuilderInner() {
    * snapshot first; the selection is left as it was.
    */
   const createNode = useCallback(
-    (paletteType: string, position: XYPosition, loop?: Node) => {
+    (type: string, position: XYPosition, loop?: Node) => {
       takeSnapshot();
-      const type = paletteNodeType(paletteType);
 
       // Named as the palette names it, in the user's language.
       const labelKey = NODE_META[type as WorkflowNodeType]?.labelKey;
@@ -833,19 +831,6 @@ function WorkflowBuilderInner() {
       } else if (type === 'state') {
         baseNode.data.config = {
           operations: [{ expression: '', target_variable: '' }],
-        };
-      } else if (paletteType === AI_DECISION_PALETTE_TYPE) {
-        baseNode.data.title = t('agents.workflow.nodes.aiDecision');
-        baseNode.data.config = {
-          mode: 'ai',
-          cases: [
-            {
-              name: '',
-              description: '',
-              expression: '',
-              sourceHandle: 'case_0',
-            },
-          ],
         };
       } else if (type === 'condition') {
         baseNode.data.config = {
@@ -885,7 +870,7 @@ function WorkflowBuilderInner() {
         y: event.clientY,
       });
       // Dropped on a loop: the node joins its body.
-      const loop = LOOP_BODY_TYPES.has(paletteNodeType(type))
+      const loop = LOOP_BODY_TYPES.has(type)
         ? findLoopAt(nodes, point)
         : undefined;
       createNode(type, loop ? toLoopPosition(loop, point) : point, loop);
@@ -900,7 +885,7 @@ function WorkflowBuilderInner() {
       const anchor = selectedNode
         ? nodes.find((n) => n.id === selectedNode.id)
         : undefined;
-      const fitsInLoop = LOOP_BODY_TYPES.has(paletteNodeType(type));
+      const fitsInLoop = LOOP_BODY_TYPES.has(type);
       // A selected loop takes the new node into its body.
       if (anchor?.type === 'loop' && fitsInLoop) {
         createNode(
