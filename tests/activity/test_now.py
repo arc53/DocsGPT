@@ -636,6 +636,24 @@ class TestNeedsYou:
         assert [item["schedule_id"] for item in paused] == [str(auto["id"])]
         assert paused[0]["failures"] == 3
 
+    def test_lists_no_paused_schedule_when_autopause_is_off(self, pg_conn, monkeypatch):
+        # SCHEDULE_AUTOPAUSE_FAILURES=0 turns auto-pause off: the scheduler pauses
+        # nothing, so every paused schedule, failures or not, was paused by a person.
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "SCHEDULE_AUTOPAUSE_FAILURES", 0)
+        agent = _agent(pg_conn, "Deal Desk")
+        repo = SchedulesRepository(pg_conn)
+        failed = repo.create("u1", agent, "recurring", "scan", cron="0 7 * * 1-5", status="paused")
+        repo.create("u1", agent, "recurring", "manual", cron="0 7 * * 1-5", status="paused")
+        pg_conn.execute(
+            text("UPDATE schedules SET consecutive_failure_count = 1 WHERE id = CAST(:id AS uuid)"),
+            {"id": str(failed["id"])},
+        )
+        assert activity_now._autopaused_schedules(pg_conn, "u1") == []
+        snap = activity_now.build_now(pg_conn, "u1")
+        assert [item for item in snap["needs_you"] if item["kind"] == "schedule_paused"] == []
+
 
 class TestUpNext:
     def test_counts_runs_in_the_next_day(self, pg_conn):

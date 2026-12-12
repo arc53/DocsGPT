@@ -834,9 +834,21 @@ def _autopaused_schedules(conn: Connection, user_id: str, team_id: Optional[str]
 
     Only a paused schedule at or past ``SCHEDULE_AUTOPAUSE_FAILURES``
     consecutive failures counts, so a healthy one paused by hand stays out:
-    the SQL form of ``scheduler_utils.is_autopaused``.
+    the SQL form of ``scheduler_utils.is_autopaused``. With auto-pause off
+    (threshold below 1) none counts, so this returns ``[]`` without a query:
+    a threshold of 0 in the filter would match every paused schedule.
+
+    Args:
+        conn: Open database connection.
+        user_id: Owner of the schedules.
+        team_id: Workspace team, or None for the personal workspace.
+
+    Returns:
+        One ``schedule_paused`` item per autopaused schedule, newest first.
     """
     threshold = autopause_threshold()
+    if threshold < 1:
+        return []
     rows = query_rows(
         conn,
         """

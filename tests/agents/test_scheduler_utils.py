@@ -312,10 +312,22 @@ class TestIsAutopaused:
         assert is_autopaused({"status": "paused", "consecutive_failure_count": None}) is False
         assert is_autopaused({"status": "paused"}) is False
 
-    def test_threshold_is_at_least_one(self, monkeypatch):
+    @pytest.mark.parametrize("setting", [0, -2, None])
+    def test_autopause_off_means_nothing_is_autopaused(self, monkeypatch, setting):
+        # SCHEDULE_AUTOPAUSE_FAILURES=0 turns auto-pause off, yet failures still count:
+        # a schedule a person paused after failures is not the scheduler's doing.
         from docsgpt.core.settings import settings as app_settings
 
-        monkeypatch.setattr(app_settings, "SCHEDULE_AUTOPAUSE_FAILURES", 0)
+        monkeypatch.setattr(app_settings, "SCHEDULE_AUTOPAUSE_FAILURES", setting)
+        assert autopause_threshold() < 1
+        assert is_autopaused({"status": "paused", "consecutive_failure_count": 0}) is False
+        assert is_autopaused({"status": "paused", "consecutive_failure_count": 1}) is False
+        assert is_autopaused({"status": "paused", "consecutive_failure_count": 50}) is False
+
+    def test_threshold_of_one_counts_a_single_failure(self, monkeypatch):
+        from docsgpt.core.settings import settings as app_settings
+
+        monkeypatch.setattr(app_settings, "SCHEDULE_AUTOPAUSE_FAILURES", 1)
         assert autopause_threshold() == 1
         assert is_autopaused({"status": "paused", "consecutive_failure_count": 0}) is False
         assert is_autopaused({"status": "paused", "consecutive_failure_count": 1}) is True

@@ -24,13 +24,14 @@ class ScheduleValidationError(ValueError):
 
 
 def autopause_threshold() -> int:
-    """Return the failure count at which a paused schedule counts as autopaused.
+    """Return the failure count at which the scheduler pauses a schedule.
 
     Returns:
-        ``SCHEDULE_AUTOPAUSE_FAILURES``, at least 1, so a schedule paused by hand
-        with no failures never reads as paused by the scheduler.
+        ``SCHEDULE_AUTOPAUSE_FAILURES`` as set, None read as 0. Below 1 means
+        auto-pause is off: the scheduler pauses nothing, so no schedule counts
+        as autopaused.
     """
-    return max(1, int(settings.SCHEDULE_AUTOPAUSE_FAILURES or 1))
+    return int(settings.SCHEDULE_AUTOPAUSE_FAILURES or 0)
 
 
 def is_autopaused(schedule: Mapping[str, Any]) -> bool:
@@ -38,18 +39,22 @@ def is_autopaused(schedule: Mapping[str, Any]) -> bool:
 
     No column records who paused it: a paused schedule whose
     ``consecutive_failure_count`` reached :func:`autopause_threshold` was
-    paused by the scheduler, any other paused one by a person.
+    paused by the scheduler, any other paused one by a person. With
+    auto-pause off (threshold below 1) every paused schedule was paused by a
+    person, even one whose failures still counted up.
 
     Args:
         schedule: A schedule row or payload with ``status`` and
             ``consecutive_failure_count``.
 
     Returns:
-        True when the schedule is paused at or past the threshold.
+        True when auto-pause is on and the schedule is paused at or past the
+        threshold.
     """
-    if schedule.get("status") != "paused":
+    threshold = autopause_threshold()
+    if threshold < 1 or schedule.get("status") != "paused":
         return False
-    return int(schedule.get("consecutive_failure_count") or 0) >= autopause_threshold()
+    return int(schedule.get("consecutive_failure_count") or 0) >= threshold
 
 
 def resolve_timezone(tz_name: Optional[str]) -> ZoneInfo:
