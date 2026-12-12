@@ -189,6 +189,12 @@ function useSidePanelResize({
       const w = next?.w ?? free;
       setWidth(panel, next?.full ? host : w, w);
       edge.setAttribute('aria-valuenow', String(w));
+      // The snap removes the separator. Keep page shortcuts from receiving
+      // the next keystroke when the drag started with no other control focused.
+      const active = document.activeElement;
+      if (next?.full && (active === edge || active === document.body)) {
+        panel.focus({ preventScroll: true });
+      }
       if (next && (next.full || next.w !== free)) save(next);
       // The canvas can now measure the final page allocation, even if the
       // last pointerup moved further than the preceding pointermove.

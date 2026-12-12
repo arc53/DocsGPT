@@ -621,6 +621,22 @@ describe('SidePanel variant="docked"', () => {
       });
     });
 
+    it.each(['resize', 'body', 'close'])(
+      'keeps focus in the panel when a drag snaps to full from %s',
+      async (from) => {
+        await dock();
+        const close = button('sidePanel.close')!;
+        if (from === 'resize') edge()!.focus();
+        if (from === 'close') close.focus();
+
+        await drag('pointerdown', 720);
+        await drag('pointermove', 300);
+        await drag('pointerup', 300);
+        expect(edge()).toBeNull();
+        expect(document.activeElement).toBe(from === 'close' ? close : aside());
+      },
+    );
+
     it('restores max after a drag to full and remembers the result per surface', async () => {
       await dock();
       await drag('pointerdown', 720);
