@@ -1751,11 +1751,14 @@ Alert always match. No site writes `text-warning` or imports `TriangleAlert` for
 
 Never:
 
-- A tag and a coloured sentence for the same fact.
-- The level's glyph twice in one object.
+- A tag and a coloured sentence for the same fact in one row, tile or card.
+- The level's glyph twice in one row, tile or card.
 - A boxed Alert inside a row or card that already carries a tag.
 - A hint as the only place for a reason that passes question 3.
 - A stack of messages. Several on one surface are one Alert with a list.
+
+On an object's own page or drawer, its status tag and an Alert of the same level both carry the glyph. The tag
+names the state; the Alert explains why or what to do next.
 
 | Form            | Says                              | When                                                                                                                                                      |
 | --------------- | --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1870,15 +1873,16 @@ A list where every step has a state (a workflow run's steps, the research plan, 
 imported agent's plan) gets an aligned leading status column: a `size-4` slot before the kind icon, holding
 `StatusMark focusable={false}` when the step has a hint (its error, the retry line) and `StatusGlyph` otherwise. A
 step timeline fills every slot, with the muted ring for neutral (not started, stopped, cancelled). The column
-carries the colour, so the words in the line are muted: step rows keep their lower-case words ("failed", "not
-run") after the label, and a failed step's error is a plain line. Only the failed step's card or row is tinted.
+carries the colour, so any word in the line is muted. Every slot's glyph is named by its state word, so the line
+needs no status word, and a failed step's error is a plain line. Only the failed step's card or row is tinted.
 
 Logs are scanned the same way, top to bottom for what went wrong, so a log line gets the same column right after
 its chevron. A log is not a timeline: a normal line leaves its slot empty. The row is a button, so its mark is
 `focusable={false}`, and it is named by the status word in its line.
 
 Chat tool calls are events, not a timeline: a failed call's kind icon becomes the danger glyph and a running one
-the muted xs `Spinner`; a call that worked keeps its kind icon.
+the muted xs `Spinner`; a call that worked keeps its kind icon. A tool step keeps its lower-case word ("failed",
+"not run") muted after the label: a call that was not run keeps its kind icon, so the word is its only signal.
 
 #### Not statuses
 
