@@ -11,6 +11,7 @@ from docsgpt.agents.workflows.schemas import (
     WorkflowEdge,
     WorkflowGraph,
     WorkflowNode,
+    branch_key,
 )
 from docsgpt.agents.workflows.workflow_engine import WorkflowDecisionError, WorkflowEngine
 from docsgpt.api.user.workflows.routes import validate_workflow_structure, workflow_graph_errors
@@ -273,22 +274,21 @@ def test_min_confidence_binds_only_an_ai_decision():
         ConditionNodeConfig(mode="ai", min_confidence=2)
 
 
-def test_validation_rejects_names_that_casefold_alike():
-    nodes, edges = _decision_graph(
-        [{"name": "Straße", "sourceHandle": "case_0"}, {"name": "STRASSE", "sourceHandle": "case_1"}]
-    )
+@pytest.mark.parametrize(
+    ("first", "second", "repeated"),
+    [("ẞ", "ß", True), ("ΟΔΟΣ", "οδοσ", True), ("ı", "i", False), ("Straße", "STRASSE", False)],
+)
+def test_validation_folds_branch_names_as_the_builder_does(first: str, second: str, repeated: bool):
+    nodes, edges = _decision_graph([{"name": first, "sourceHandle": "case_0"}, {"name": second, "sourceHandle": "case_1"}])
 
     errors = validate_workflow_structure(nodes, edges)
 
-    assert any("more than one branch named 'STRASSE'" in err for err in errors), errors
+    assert any("more than one branch named" in err for err in errors) is repeated, errors
 
 
-def test_validation_rejects_capital_sharp_s_and_ss_alike():
-    nodes, edges = _decision_graph([{"name": "ẞ", "sourceHandle": "case_0"}, {"name": "SS", "sourceHandle": "case_1"}])
-
-    errors = validate_workflow_structure(nodes, edges)
-
-    assert any("more than one branch named 'SS'" in err for err in errors), errors
+def test_branch_key_lowercases_with_final_sigma_as_sigma():
+    assert branch_key("ΟΔΟΣ") == branch_key("οδος") == "οδοσ"
+    assert branch_key("İ") == "i\u0307"
 
 
 def test_validation_checks_retry_settings():

@@ -233,6 +233,17 @@ export const AI_DECISION_NO_MATCH = 'other';
 export const AI_DECISION_MAX_BRANCHES = 15;
 
 /**
+ * An AI decision branch name as compared for repeats; the server's
+ * `branch_key` folds the same way.
+ *
+ * Plain lowercasing, which Python's `str.lower()` matches, with final sigma
+ * made `σ` because `toLowerCase()` lowercases a word-final `Σ` to `ς`.
+ */
+export function branchKey(name: string): string {
+  return name.toLowerCase().replace(/ς/g, 'σ');
+}
+
+/**
  * What is wrong with an AI decision's branch names and confidence floor.
  *
  * Args:
@@ -255,8 +266,7 @@ export function aiDecisionErrors(
   cases.forEach((conditionCase) => {
     const branch = (conditionCase.name || '').trim();
     if (!branch) return;
-    // Folds like the server's casefold(): `Straße`, `STRASSE` and `ẞ`/`SS` match.
-    const key = branch.toLowerCase().toUpperCase().toLowerCase();
+    const key = branchKey(branch);
     if (key === AI_DECISION_NO_MATCH) {
       errors.push(
         t('agents.workflow.validation.aiReservedName', {

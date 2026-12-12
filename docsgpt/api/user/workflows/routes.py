@@ -24,6 +24,7 @@ from docsgpt.agents.workflows.schemas import (
     NodeType,
     STREAM_OUTPUT_VALUES,
     WAIT_SECONDS,
+    branch_key,
     parent_id_of,
 )
 from docsgpt.agents.workflows.retry import validate_retry_config
@@ -931,7 +932,7 @@ def _ai_decision_errors(title: str, config: Dict, cases: List) -> List[str]:
         name = str(case.get("name") or "").strip() if isinstance(case, dict) else ""
         if not name:
             continue
-        key = name.casefold()
+        key = branch_key(name)
         if key == AI_DECISION_NO_MATCH:
             errors.append(
                 f"AI decision '{title}' can't name a branch '{name}': Else takes what fits no branch"

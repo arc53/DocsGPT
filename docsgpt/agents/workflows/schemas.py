@@ -241,6 +241,15 @@ AI_DECISION_NO_MATCH = "other"
 AI_DECISION_MAX_BRANCHES = 15
 
 
+def branch_key(name: str) -> str:
+    """An AI decision branch name as compared for repeats; the builder's ``branchKey`` folds the same way.
+
+    Plain lowercasing, which JavaScript's ``toLowerCase()`` matches, with final sigma made
+    ``σ`` because JavaScript lowercases a word-final ``Σ`` to ``ς``.
+    """
+    return name.lower().replace("ς", "σ")
+
+
 class StateOperation(BaseModel):
     model_config = ConfigDict(extra="forbid")
     expression: str = ""

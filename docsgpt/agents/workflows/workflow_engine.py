@@ -61,6 +61,7 @@ from docsgpt.agents.workflows.schemas import (
     NodeType,
     WorkflowGraph,
     WorkflowNode,
+    branch_key,
     parent_id_of,
 )
 from docsgpt.core.json_schema_utils import (
@@ -2235,7 +2236,7 @@ class WorkflowEngine:
             name = (case.name or "").strip()
             if not name:
                 continue
-            key = name.casefold()
+            key = branch_key(name)
             if key == AI_DECISION_NO_MATCH or key in seen:
                 raise WorkflowDecisionError(f'AI decision has a branch named "{name}" twice or "other".')
             seen.add(key)

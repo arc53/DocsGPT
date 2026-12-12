@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   aiDecisionErrors,
+  branchKey,
   findFreePosition,
   panToReveal,
 } from './workflowHelpers';
@@ -82,13 +83,29 @@ describe('aiDecisionErrors', () => {
     ]);
   });
 
-  it('folds case like the server, so Straße/STRASSE and ẞ/SS repeat', () => {
+  it('folds case like the server: ẞ/ß and ΟΔΟΣ/οδοσ repeat, ı/i and Straße/STRASSE do not', () => {
+    const dup = ['agents.workflow.validation.aiDuplicateName'];
+    expect(
+      aiDecisionErrors(t, 'Route', [branch('ẞ', 0), branch('ß', 1)]),
+    ).toEqual(dup);
+    expect(
+      aiDecisionErrors(t, 'Route', [branch('ΟΔΟΣ', 0), branch('οδοσ', 1)]),
+    ).toEqual(dup);
+    expect(
+      aiDecisionErrors(t, 'Route', [branch('ı', 0), branch('i', 1)]),
+    ).toEqual([]);
     expect(
       aiDecisionErrors(t, 'Route', [branch('Straße', 0), branch('STRASSE', 1)]),
-    ).toEqual(['agents.workflow.validation.aiDuplicateName']);
-    expect(
-      aiDecisionErrors(t, 'Route', [branch('ẞ', 0), branch('SS', 1)]),
-    ).toEqual(['agents.workflow.validation.aiDuplicateName']);
+    ).toEqual([]);
+  });
+});
+
+describe('branchKey', () => {
+  it('matches the server fold on the cases JavaScript and Python lowercase differently', () => {
+    // Python: 'ΟΔΟΣ'.lower() == 'οδοσ'; JavaScript gives 'οδος' before the fold.
+    expect(branchKey('ΟΔΟΣ')).toBe('οδοσ');
+    expect(branchKey('İ')).toBe('i\u0307');
+    expect(branchKey('Other')).toBe('other');
   });
 });
 
