@@ -5,34 +5,37 @@ import { Linter } from 'eslint';
 import {
   everywhereSelectors,
   pageSelectors,
+  statusSelectors,
 } from '../../eslint/design-rules.js';
 
 const linter = new Linter({ configType: 'flat' });
 
-const lint = (code: string): number =>
-  linter.verify(
-    code,
-    [
-      {
-        files: ['**/*.tsx'],
-        languageOptions: {
-          parser: tsParser,
-          parserOptions: {
-            ecmaFeatures: { jsx: true },
-            sourceType: 'module',
+const lintWith = (
+  selectors: { selector: string; message: string }[],
+  code: string,
+): string[] =>
+  linter
+    .verify(
+      code,
+      [
+        {
+          files: ['**/*.tsx'],
+          languageOptions: {
+            parser: tsParser,
+            parserOptions: {
+              ecmaFeatures: { jsx: true },
+              sourceType: 'module',
+            },
           },
+          rules: { 'no-restricted-syntax': ['error', ...selectors] },
         },
-        rules: {
-          'no-restricted-syntax': [
-            'error',
-            ...everywhereSelectors,
-            ...pageSelectors,
-          ],
-        },
-      },
-    ],
-    'fixture.tsx',
-  ).length;
+      ],
+      'fixture.tsx',
+    )
+    .map((m) => m.message);
+
+const lint = (code: string): number =>
+  lintWith([...everywhereSelectors, ...pageSelectors], code).length;
 
 describe('design rules lint', () => {
   it.each([
@@ -97,5 +100,61 @@ describe('design rules lint', () => {
     ],
   ])('allows %s', (_name, code) => {
     expect(lint(code)).toBe(0);
+  });
+});
+
+const lintStatus = (code: string): string[] => lintWith(statusSelectors, code);
+
+describe('status rules lint', () => {
+  it.each([
+    ['S1: a coloured sentence', `<p className="text-destructive text-xs" />`],
+    [
+      'S1: a coloured span in cn()',
+      `<span className={cn('x', e && 'text-warning')} />`,
+    ],
+    [
+      'S1: a coloured div in a template',
+      `<div className={\`text-success \${x}\`} />`,
+    ],
+    ['S1: a variant prefix', `<p className="dark:text-info" />`],
+    ['S1: an opacity step', `<p className="text-warning/80" />`],
+    [
+      'S1: two colours, one report',
+      `<p className={cn('text-warning', e && \`text-destructive \${x}\`)} />`,
+    ],
+  ])('rejects %s', (_name, code) => {
+    const messages = lintStatus(code);
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toMatch(/^A status is said once\./);
+  });
+
+  it.each([
+    ['S2: a literal status variant', `<Badge variant="warning">Paused</Badge>`],
+    ['S2: a literal in braces', `<Badge variant={'success'}>Done</Badge>`],
+    [
+      'S2: a literal in a ternary',
+      `<Badge variant={ok ? 'success' : 'destructive'} />`,
+    ],
+    ['S2: info', `<Badge variant="info">Indexing</Badge>`],
+  ])('rejects %s', (_name, code) => {
+    const messages = lintStatus(code);
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toMatch(/^A state is `<StatusTag level>`\./);
+  });
+
+  it.each([
+    ['a muted reason', `<p className="text-muted-foreground text-xs" />`],
+    ['a foreground token', `<span className="text-destructive-foreground" />`],
+    ['the red label token', `<span className="text-destructive-text" />`],
+    ['a coloured icon', `<CircleAlert className="text-destructive size-4" />`],
+    ['a coloured Badge child', `<Badge className="text-warning" />`],
+    ['a class map', `const TONE = { danger: 'text-destructive' };`],
+    ['a status colour outside className', `<p title="text-warning" />`],
+    ['a kind Badge', `<Badge variant="neutral">Request</Badge>`],
+    ['a Badge from its table', `<Badge variant={getMethodBadgeVariant(m)} />`],
+    ['a StatusTag', `<StatusTag level="warning" label="Paused" />`],
+    ['an Alert variant', `<Alert variant="warning" />`],
+  ])('allows %s', (_name, code) => {
+    expect(lintStatus(code)).toEqual([]);
   });
 });
