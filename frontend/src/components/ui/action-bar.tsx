@@ -813,8 +813,8 @@ function Measure({
  * The Main inside a wrapper that never unmounts, so a state change keeps
  * keyboard focus. A disabled button gets no pointer events and no focus:
  * dotted and disabled or loading, the wrapper takes the tab stop and the
- * status tooltip; with no dot it takes only focus the button had. Ready
- * again, focus goes back to the button.
+ * status tooltip and description; with no dot it takes only focus the
+ * button had. Ready again, focus goes back to the button.
  */
 function BarMain({
   item,
@@ -835,6 +835,10 @@ function BarMain({
   const [held, setHeld] = React.useState(false);
   const busy = Boolean(item.disabled || item.loading);
   const stop = busy && (dot || held);
+  // Open, Radix describes the trigger by the tooltip itself. With no dot
+  // there is no tooltip: open, it would point at a missing one.
+  const [opened, setOpen] = React.useState(false);
+  const open = dot && opened;
 
   // Only focus that was already on the Main moves, between its two parts.
   React.useLayoutEffect(() => {
@@ -843,13 +847,14 @@ function BarMain({
   }, [busy, stop]);
 
   return (
-    <Tooltip>
+    <Tooltip open={open} onOpenChange={setOpen}>
       <TooltipTrigger asChild>
         <span
           ref={wrapperRef}
           // -1, not none: Chromium blurs a focused element the moment it
           // stops being focusable, before focus can go back to the button.
           tabIndex={stop ? 0 : -1}
+          aria-describedby={stop && dot && !open ? statusId : undefined}
           onFocus={(event) => setHeld(event.target === event.currentTarget)}
           onBlur={() => setHeld(false)}
           className={cn('flex flex-col rounded-full outline-none', focusRing)}

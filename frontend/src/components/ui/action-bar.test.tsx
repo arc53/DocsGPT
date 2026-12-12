@@ -890,6 +890,51 @@ describe('ActionBar', () => {
     },
   );
 
+  // The accessible description of an element, by its id refs; a ref to a
+  // missing element reads as "?".
+  const description = (el: Element) =>
+    (el.getAttribute('aria-describedby') ?? '')
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((id) => document.getElementById(id)?.textContent?.trim() ?? '?')
+      .join(' | ');
+
+  it.each(['disabled', 'loading'] as const)(
+    'a %s dotted Main describes its wrapper by the status once, tooltip open or not',
+    async (state) => {
+      widths = builderWidths();
+      available = row(1100);
+      await render(busyBar({ [state]: true }));
+      const wrapper = mainTrigger();
+      await act(async () => wrapper.focus());
+      expect(document.activeElement).toBe(wrapper);
+      expect(
+        document.querySelector('[data-slot="tooltip-content"]'),
+      ).not.toBeNull();
+      expect(description(wrapper)).toBe('Unsaved changes');
+      await act(async () => {
+        wrapper.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+      });
+      expect(document.activeElement).toBe(wrapper);
+      expect(
+        document.querySelector('[data-slot="tooltip-content"]'),
+      ).toBeNull();
+      expect(description(wrapper)).toBe('Unsaved changes');
+    },
+  );
+
+  it('a busy Main with no dot leaves its wrapper undescribed', async () => {
+    widths = builderWidths();
+    available = row(1440);
+    await render(busyBar());
+    await act(async () => button('Publish')!.focus());
+    await render(busyBar({ loading: true }));
+    expect(document.activeElement).toBe(mainTrigger());
+    expect(mainTrigger().hasAttribute('aria-describedby')).toBe(false);
+  });
+
   it('a busy Main with no dot is no tab stop unless it had focus', async () => {
     widths = builderWidths();
     available = row(1440);
@@ -922,6 +967,8 @@ describe('ActionBar', () => {
     expect(live().getAttribute('data-step')).toBe('0');
     expect(document.activeElement).toBe(wrapper);
     expect(wrapper.tabIndex).toBe(0);
+    // The dot and its tooltip went: nothing left to describe it by.
+    expect(wrapper.hasAttribute('aria-describedby')).toBe(false);
     await render(busyBar());
     expect(document.activeElement).toBe(button('Publish'));
   });
