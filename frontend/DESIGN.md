@@ -2885,3 +2885,16 @@ messages) are tested against the real config in
 a selector there, with a test and a line here. Add a variant or token only when a treatment
 is used in more than one place and none of the existing ones fits; a single
 special case gets a disable comment with a reason.
+
+The status rules (`statusSelectors`, see Status marks) apply to app code
+only, like the page rules, and roll out one area at a time: an area is
+checked once its directories are in `statusLintFiles` in `eslint.config.js`.
+
+- **S1, a coloured sentence:** a `<p>`, `<span>` or `<div>` with `text-warning`, `text-destructive`,
+  `text-success` or `text-info` anywhere in its `className` (`cn()` and templates too). A message is an Alert,
+  or `InlineMessage` where there is no room; a state is a `StatusTag`, `StatusMark` or `StatusGlyph`; a reason
+  beside it is `text-muted-foreground`. Icons and class maps are not checked: stat tiles, trend arrows and
+  thumbs are not statuses.
+- **S2, a coloured Badge as a state:** a `<Badge>` whose `variant` holds a literal `success`, `warning`,
+  `destructive` or `info` (a ternary's branch too). A state is `<StatusTag level>`; a kind takes its variant
+  from its own table (`getMethodBadgeVariant`, `actionTone`).
