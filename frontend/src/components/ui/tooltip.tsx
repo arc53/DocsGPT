@@ -150,9 +150,13 @@ function TooltipTrigger({
   );
 }
 
+/** A tooltip keeps this far from the screen edge (DESIGN.md). */
+const TOOLTIP_EDGE_PADDING_PX = 8;
+
 function TooltipContent({
   className,
   sideOffset = 4,
+  collisionPadding = TOOLTIP_EDGE_PADDING_PX,
   onPointerDownOutside,
   children,
   ...props
@@ -163,6 +167,7 @@ function TooltipContent({
       <TooltipPrimitive.Content
         data-slot="tooltip-content"
         sideOffset={sideOffset}
+        collisionPadding={collisionPadding}
         onPointerDownOutside={(event) => {
           onPointerDownOutside?.(event);
           // A tap on the trigger is the trigger's to toggle, not a tap

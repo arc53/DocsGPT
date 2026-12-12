@@ -4,6 +4,20 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { Tooltip, TooltipContent, TooltipTrigger } from './tooltip';
 
+// Radix keeps collisionPadding off the DOM, so the real Content is wrapped to
+// record the props it gets; it still renders as before for the other tests.
+const contentProps = vi.hoisted(() => [] as { collisionPadding?: unknown }[]);
+vi.mock('radix-ui', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('radix-ui')>();
+  const { createElement } = await import('react');
+  const RealContent = actual.Tooltip.Content;
+  const Content = (props: React.ComponentProps<typeof RealContent>) => {
+    contentProps.push(props);
+    return createElement(RealContent, props);
+  };
+  return { ...actual, Tooltip: { ...actual.Tooltip, Content } };
+});
+
 describe('Tooltip', () => {
   it('renders its trigger without needing an app-level provider', () => {
     const html = renderToStaticMarkup(
@@ -308,5 +322,43 @@ describe('Tooltip on tap', () => {
     expect(t.isOpen()).toBe(true);
     await tap(t, t.trigger);
     expect(onOpenChange).toHaveBeenLastCalledWith(false);
+  });
+});
+
+describe('Tooltip near the screen edge', () => {
+  async function paddingOf(content: React.ReactElement) {
+    const { act } = await import('react');
+    const { createRoot } = await import('react-dom/client');
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    contentProps.length = 0;
+    await act(async () =>
+      root.render(
+        <Tooltip open>
+          <TooltipTrigger asChild>
+            <button type="button">Hover</button>
+          </TooltipTrigger>
+          {content}
+        </Tooltip>,
+      ),
+    );
+    const padding = contentProps.at(-1)?.collisionPadding;
+    await act(async () => root.unmount());
+    host.remove();
+    return padding;
+  }
+
+  it('keeps 8px from the screen edge', async () => {
+    expect(await paddingOf(<TooltipContent>Hint</TooltipContent>)).toBe(8);
+  });
+
+  it('takes a caller padding instead', async () => {
+    expect(
+      await paddingOf(
+        <TooltipContent collisionPadding={16}>Hint</TooltipContent>,
+      ),
+    ).toBe(16);
   });
 });
