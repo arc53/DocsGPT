@@ -427,7 +427,11 @@ export default function CardSection() {
         code="<OptionCard icon title description? selected onClick>"
       >
         <div className="flex flex-col gap-6">
-          <div className="grid gap-3 sm:grid-cols-2" role="radiogroup">
+          <div
+            className="grid gap-3 sm:grid-cols-2"
+            role="radiogroup"
+            aria-label="Agent type"
+          >
             <OptionCard
               icon={<Bot />}
               title="Classic Agent"
@@ -446,6 +450,7 @@ export default function CardSection() {
           <div
             className="grid gap-3 sm:grid-cols-2 md:grid-cols-3"
             role="radiogroup"
+            aria-label="Source type"
           >
             {SOURCE_TYPES.map(([label, Icon]) => (
               <OptionCard
