@@ -321,6 +321,8 @@ type PanelHeaderProps = {
   description?: React.ReactNode;
   /** Before the title: a node tile or a connector icon. */
   leading?: React.ReactNode;
+  /** Labels that can move below the title when space is tight. */
+  metadata?: React.ReactNode;
   /** Before Expand and the X: a badge, a ⋯ menu, a download. */
   actions?: React.ReactNode;
   /** Adds a Back arrow first, for a second level inside the panel. */
@@ -339,6 +341,7 @@ function PanelHeader({
   title,
   description,
   leading,
+  metadata,
   actions,
   onBack,
   backLabel,
@@ -352,9 +355,12 @@ function PanelHeader({
     <>
       <div
         data-slot="panel-header"
-        className="flex shrink-0 flex-col gap-4 px-6 pt-6 pb-4"
+        className={cn(
+          'flex shrink-0 flex-col gap-4 px-6 pt-6 pb-4',
+          metadata && '@container',
+        )}
       >
-        <div className="flex items-start gap-3">
+        <div className={cn('flex items-start gap-3', metadata && 'flex-wrap')}>
           {onBack ? (
             <IconButton
               variant="ghost-muted"
@@ -393,6 +399,14 @@ function PanelHeader({
               )
             ) : null}
           </div>
+          {metadata ? (
+            <div
+              data-slot="panel-metadata"
+              className="flex items-center gap-1 @max-sm:order-last @max-sm:basis-full @sm:-mr-2 @sm:h-6"
+            >
+              {metadata}
+            </div>
+          ) : null}
           <div className="-mt-1 -mr-2 flex shrink-0 items-center gap-1">
             {actions}
             {expand ? (
@@ -456,7 +470,10 @@ function PanelFooter({ className, ...props }: React.ComponentProps<'div'>) {
       <Separator />
       <div
         data-slot="panel-footer"
-        className={cn('flex shrink-0 justify-end gap-3 px-6 py-4', className)}
+        className={cn(
+          'flex shrink-0 flex-wrap justify-end gap-3 px-6 py-4',
+          className,
+        )}
         {...props}
       />
     </>

@@ -830,6 +830,23 @@ describe('SidePanel variant="docked"', () => {
 });
 
 describe('PanelHeader', () => {
+  it('moves metadata below the title and controls in a narrow panel', async () => {
+    await render(
+      panel(
+        { variant: 'docked' },
+        { metadata: 'Mögliche Übereinstimmung', onBack: vi.fn() },
+      ),
+    );
+    const header = document.querySelector('[data-slot="panel-header"]')!;
+    const meta = header.querySelector('[data-slot="panel-metadata"]')!;
+    expect(header.className.split(' ')).toContain('@container');
+    expect(meta.parentElement!.className.split(' ')).toContain('flex-wrap');
+    expect(meta.className.split(' ')).toEqual(
+      expect.arrayContaining(['@max-sm:order-last', '@max-sm:basis-full']),
+    );
+    expect(header.querySelectorAll('button')).toHaveLength(3);
+  });
+
   it('puts leading, actions and a Back button in the one row', async () => {
     const onBack = vi.fn();
     await render(
@@ -891,7 +908,7 @@ describe('PanelBody scroll={false}', () => {
 });
 
 describe('PanelFooter', () => {
-  it('is a separated, right-aligned action row', async () => {
+  it('wraps long localized actions and keeps them right-aligned', async () => {
     await render(
       <SidePanel
         open
@@ -902,7 +919,8 @@ describe('PanelFooter', () => {
         <PanelHeader title="Details" />
         <PanelBody>Body</PanelBody>
         <PanelFooter>
-          <button type="button">Save</button>
+          <button type="button">Ouvrir le lien</button>
+          <button type="button">Ouvrir dans Connaissances</button>
         </PanelFooter>
       </SidePanel>,
     );
@@ -911,7 +929,7 @@ describe('PanelFooter', () => {
       'separator',
     );
     expect(footer.className.split(' ')).toEqual(
-      expect.arrayContaining(['justify-end', 'px-6', 'py-4']),
+      expect.arrayContaining(['flex-wrap', 'justify-end', 'px-6', 'py-4']),
     );
   });
 });

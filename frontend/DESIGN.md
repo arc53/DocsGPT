@@ -2441,14 +2441,17 @@ The panel is itself a place: it paints no card of its own, panels in it are
   typography: `font-mono text-xs` for a path). `leading` takes a node tile or
   a connector icon; `actions` (a badge, a ⋯ menu), Expand and the X share the
   title row, so nothing is placed absolutely and no `pr-12` is needed.
+  Use `metadata` for labels such as the citation number and relevance.
+  They move together below the title and controls in a narrow panel.
   `onBack` adds a Back arrow for a second level inside the panel (a graph
   entity's chunk); `children` sit under the title row, still fixed (a team
   resource's Open and Manage sharing).
 - **`PanelBody`**: the one scroller (`scrollbar-overlay`), its sections
   `gap-6` apart at `px-6 py-6`; `scroll={false}` when the content owns its
   scroller (an artifact's iframe or code view).
-- **`PanelFooter`**: a `Separator`, then the actions at the right, `gap-3
-px-6 py-4` (Cancel `ghost lg pill`, Save `default lg pill`).
+- **`PanelFooter`** keeps actions right-aligned under a `Separator`, with
+  `gap-3 px-6 py-4` (Cancel `ghost lg pill`, Save `default lg pill`). Actions
+  wrap onto another line when their labels need more room.
 
 The row whose panel is open is `selected` (ListRow or TableRow). An agent is
 previewed in one shared panel, `agents/components/AgentPreviewSheet`, for

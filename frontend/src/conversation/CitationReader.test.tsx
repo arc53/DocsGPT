@@ -319,12 +319,17 @@ describe('CitationReader', () => {
     expect(rows).toContain('conversation.sources.reader.page');
     expect(body().textContent).toContain('/guide/leave.md');
   });
-  it('shows the relevance label beside the number only for a scored source', async () => {
+  it('keeps the relevance and citation number together outside the fixed controls', async () => {
     service.getSourceChunk.mockReturnValue(json(200, CHUNK));
     await render({ ...FILE, relevance: 0.45 });
-    expect(header().textContent).toContain(
+    // At 360px the German relevance and fixed controls together left
+    // only 14px for the title, pushing the passage out of the reader.
+    const meta = header().querySelector('[data-slot="panel-metadata"]')!;
+    expect(meta.textContent).toContain(
       'conversation.sources.relevance.possible',
     );
+    expect(meta.querySelector('[data-slot="badge"]')?.textContent).toBe('2');
+    expect(meta.querySelector('button')).toBeNull();
     await render(FILE);
     expect(header().textContent).not.toContain(
       'conversation.sources.relevance',
