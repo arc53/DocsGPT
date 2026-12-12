@@ -22,7 +22,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { useBottomSheet } from '@/components/ui/use-bottom-sheet';
-import { useFocusReturn } from '@/components/ui/use-focus-return';
+import { focusSheet, useFocusReturn } from '@/components/ui/use-focus-return';
 import { useMediaQuery } from '@/hooks';
 import { useSmallScreen } from '@/hooks/useSmallScreen';
 import { cn, focusRing } from '@/lib/utils';
@@ -70,8 +70,8 @@ export type ModalProps = {
   longForm?: boolean;
   /**
    * Where focus goes on open, instead of the first focusable: call
-   * `preventDefault()` and focus it. A phone sheet ignores it (it opens
-   * without autofocus).
+   * `preventDefault()` and focus it. A phone sheet ignores this callback
+   * and focuses its container to keep the keyboard down.
    */
   onOpenAutoFocus?: (event: Event) => void;
 };
@@ -110,9 +110,8 @@ const Modal = React.forwardRef<HTMLDivElement, ModalProps>(function Modal(
     longForm,
   });
   const shouldShowCloseButton = showCloseButton && !isPerformingTask;
-  // The phone sheet opens without autofocus so the keyboard stays down.
   const focusReturn = useFocusReturn(
-    isMobileSheet ? (event) => event.preventDefault() : onOpenAutoFocus,
+    isMobileSheet ? focusSheet : onOpenAutoFocus,
   );
 
   // Keep the outside-click and swipe lock while the task runs. Escape

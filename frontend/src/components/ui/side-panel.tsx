@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { IconButton } from '@/components/ui/icon-button';
 import { Separator } from '@/components/ui/separator';
 import { Sheet, SheetContent } from '@/components/ui/sheet';
+import { focusSheet } from '@/components/ui/use-focus-return';
 import { useMediaQuery } from '@/hooks';
 import { cn } from '@/lib/utils';
 
@@ -89,22 +90,6 @@ type SidePanelProps = SidePanelBaseProps &
         atLeast?: 'half';
       }
   );
-
-/**
- * A side panel's sheet opening (a modal panel, a docked panel's phone sheet):
- * focus goes to the sheet itself (it draws no ring) instead of its first
- * control, and a control inside that already took focus keeps it.
- *
- * Args:
- *   event: Radix's open auto-focus event, dispatched on the sheet.
- */
-function focusSheet(event: Event) {
-  event.preventDefault();
-  const sheet = event.target;
-  if (!(sheet instanceof HTMLElement)) return;
-  if (sheet.contains(document.activeElement)) return;
-  sheet.focus({ preventScroll: true });
-}
 
 /**
  * The one right-side panel (DESIGN.md "Side panels"). Compose a PanelHeader,

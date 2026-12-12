@@ -117,6 +117,7 @@ describe('SearchConversationsModal', () => {
     await render();
     const content = document.body.querySelector('[data-slot="dialog-content"]');
     expect(content).not.toBeNull();
+    expect(document.activeElement).toBe(input());
     expect(content!.querySelector('[data-slot="command"]')).not.toBeNull();
     expect(document.body.querySelector('[data-slot="modal-content"]')).toBe(
       null,
@@ -174,6 +175,27 @@ describe('SearchConversationsModal', () => {
     );
     const empty = document.body.querySelector('[data-slot="empty-state"]');
     expect(empty?.getAttribute('data-size')).toBe('xs');
+  });
+
+  it('focuses the phone sheet on open and returns focus to Search on close', async () => {
+    media.isMobile = true;
+    media.isDesktop = false;
+    const opener = document.createElement('button');
+    document.body.appendChild(opener);
+    try {
+      opener.focus();
+      await render();
+      expect(document.activeElement).toBe(
+        document.querySelector('[data-slot="modal-content"]'),
+      );
+      await act(async () => root.render(null));
+      await act(async () => {
+        vi.advanceTimersByTime(0);
+      });
+      expect(document.activeElement).toBe(opener);
+    } finally {
+      opener.remove();
+    }
   });
 
   it('only lets a downward swipe drag the sheet at the top of the results', async () => {
