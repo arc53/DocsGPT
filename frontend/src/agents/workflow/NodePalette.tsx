@@ -1,4 +1,4 @@
-import { type DragEvent } from 'react';
+import { type DragEvent, type Ref } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { SectionHeader } from '@/components/ui/section-header';
@@ -109,10 +109,16 @@ interface NodePaletteProps {
 }
 
 /** The builder's left rail of node types, grouped Core and Logic. */
-export default function NodePalette(props: NodePaletteProps) {
+export default function NodePalette({
+  ref,
+  ...props
+}: NodePaletteProps & { ref?: Ref<HTMLDivElement> }) {
   const { t } = useTranslation();
   return (
-    <div className="border-border bg-background flex w-64 shrink-0 flex-col gap-6 overflow-y-auto border-r p-4">
+    <div
+      ref={ref}
+      className="border-border bg-background flex w-64 shrink-0 flex-col gap-6 overflow-y-auto border-r p-4"
+    >
       {GROUPS.map(({ group, titleKey }) => (
         <div key={group} className="flex flex-col gap-3">
           <SectionHeader as="h3" size="sm" title={t(titleKey)} />

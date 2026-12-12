@@ -437,6 +437,15 @@ function WorkflowBuilderInner() {
   const justSavedWorkflowId = useRef<string | null>(null);
 
   const reactFlowWrapper = useRef<HTMLDivElement>(null);
+  const paletteRef = useRef<HTMLDivElement>(null);
+  const [canvasCovered, setCanvasCovered] = useState(false);
+  const handleCanvasCover = useCallback((panel: HTMLElement | null) => {
+    // The palette sits outside the panel host. Move focus before its
+    // buttons become disabled on a snap or a change of host width.
+    if (panel && paletteRef.current?.contains(document.activeElement))
+      panel.focus({ preventScroll: true });
+    setCanvasCovered(!!panel);
+  }, []);
 
   const [selectedNode, setSelectedNode] = useState<Node | null>(null);
   const [workflowName, setWorkflowName] = useState('New Workflow');
@@ -479,7 +488,6 @@ function WorkflowBuilderInner() {
     'preview' | 'save' | 'publish'
   >('publish');
   const [showNodeConfig, setShowNodeConfig] = useState(false);
-  const [canvasCovered, setCanvasCovered] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
   const [deleteConfirmation, setDeleteConfirmation] =
     useState<ActiveState>('INACTIVE');
@@ -2916,6 +2924,7 @@ function WorkflowBuilderInner() {
 
         <div className="relative flex min-h-0 flex-1 overflow-hidden">
           <NodePalette
+            ref={paletteRef}
             disabled={canvasCovered}
             onAdd={handleAddNodeFromPalette}
             onDragStart={handleNodeDragStart}
@@ -3010,7 +3019,7 @@ function WorkflowBuilderInner() {
             {showNodeConfig && selectedNode && (
               <NodePanel
                 node={selectedNode}
-                onCoverChange={setCanvasCovered}
+                onCoverChange={handleCanvasCover}
                 subview={selectedNode.type === 'agent' && nodePromptOpen}
                 onClose={() => leaveOpenNode(() => setShowNodeConfig(false))}
                 onDuplicate={handleDuplicateNode}

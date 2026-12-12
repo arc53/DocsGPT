@@ -89,8 +89,8 @@ type SidePanelProps = SidePanelBaseProps &
         surface: string;
         /** A subview's temporary floor, subject to the page minimum. */
         atLeast?: 'half';
-        /** Disable controls outside the host while the page is covered. */
-        onCoverChange?: (covered: boolean) => void;
+        /** The panel covering the page, or null once the page is live again. */
+        onCoverChange?: (panel: HTMLElement | null) => void;
       }
   );
 
@@ -203,10 +203,10 @@ function SidePanel({
     if (page.contains(document.activeElement))
       panel?.focus({ preventScroll: true });
     page.inert = true;
-    onCoverChange?.(true);
+    onCoverChange?.(panel);
     return () => {
       page.inert = false;
-      onCoverChange?.(false);
+      onCoverChange?.(null);
     };
   }, [open, dialog, resize.full, onCoverChange]);
 

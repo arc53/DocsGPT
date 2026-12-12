@@ -17,7 +17,7 @@ interface NodePanelProps {
   node: Node;
   onClose: () => void;
   /** Tells the builder when the panel covers the canvas. */
-  onCoverChange?: (covered: boolean) => void;
+  onCoverChange?: (panel: HTMLElement | null) => void;
   onDuplicate: () => void;
   onDelete: () => void;
   /** Merge fields into the node's data (used by the title field). */

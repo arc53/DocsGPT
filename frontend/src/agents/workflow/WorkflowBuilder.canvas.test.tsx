@@ -449,8 +449,13 @@ describe('WorkflowBuilder canvas', () => {
       await act(async () => control('collapse').click());
       expect(add.disabled).toBe(false);
       expect(add.getAttribute('draggable')).toBe('true');
+      // A focused palette button becomes disabled as the panel covers the canvas.
+      add.focus();
       await act(async () => control('expand').click());
       expect(add.disabled).toBe(true);
+      expect(document.activeElement).toBe(
+        container.querySelector('[data-slot="side-panel"]'),
+      );
       await act(async () => control('close').click());
       expect(add.disabled).toBe(false);
       await act(async () => add.click());
