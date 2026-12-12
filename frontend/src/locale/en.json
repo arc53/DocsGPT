@@ -6173,7 +6173,8 @@
     "back": "Back",
     "close": "Close",
     "collapse": "Collapse",
-    "expand": "Expand"
+    "expand": "Expand",
+    "resize": "Resize panel"
   },
   "sourceDocs": "Source",
   "tagline": "DocsGPT uses GenAI, please review critical information using sources.",

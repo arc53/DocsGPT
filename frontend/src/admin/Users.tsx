@@ -568,7 +568,10 @@ export default function Users() {
               <p className="text-muted-foreground mb-1 text-xs">
                 Recent auth events
               </p>
-              <div className="flex max-h-64 flex-col gap-1 overflow-auto">
+              <div
+                data-sheet-scroll=""
+                className="flex max-h-64 flex-col gap-1 overflow-auto"
+              >
                 {(detail.recent_events ?? []).length === 0 ? (
                   <p className="text-muted-foreground">None</p>
                 ) : (

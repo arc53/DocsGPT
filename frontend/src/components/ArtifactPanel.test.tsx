@@ -57,7 +57,7 @@ describe('ArtifactPanel', () => {
       root.render(
         <SidePanel
           variant="docked"
-          expandable="artifact"
+          surface="artifact"
           open
           onOpenChange={vi.fn()}
         >
@@ -102,7 +102,12 @@ describe('ArtifactPanel', () => {
 
     await act(async () => {
       root.render(
-        <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+        <SidePanel
+          variant="docked"
+          surface="artifact"
+          open
+          onOpenChange={vi.fn()}
+        >
           <ArtifactPanel artifactId="a1" version={1} conversationId="c1" />
         </SidePanel>,
       );
@@ -112,7 +117,12 @@ describe('ArtifactPanel', () => {
 
     await act(async () => {
       root.render(
-        <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+        <SidePanel
+          variant="docked"
+          surface="artifact"
+          open
+          onOpenChange={vi.fn()}
+        >
           <ArtifactPanel artifactId="a1" version={9} conversationId="c1" />
         </SidePanel>,
       );
@@ -150,7 +160,12 @@ describe('ArtifactPanel', () => {
 
     await act(async () => {
       root.render(
-        <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+        <SidePanel
+          variant="docked"
+          surface="artifact"
+          open
+          onOpenChange={vi.fn()}
+        >
           <ArtifactPanel artifactId="a1" version={1} conversationId="c1" />
         </SidePanel>,
       );
@@ -165,7 +180,12 @@ describe('ArtifactPanel', () => {
   it('says an artifact it cannot show is not found, as an EmptyState', async () => {
     await act(async () => {
       root.render(
-        <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+        <SidePanel
+          variant="docked"
+          surface="artifact"
+          open
+          onOpenChange={vi.fn()}
+        >
           <ArtifactPanel artifactId={null} conversationId="c1" />
         </SidePanel>,
       );
@@ -194,7 +214,12 @@ describe('ArtifactPanel', () => {
     });
     await act(async () => {
       root.render(
-        <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+        <SidePanel
+          variant="docked"
+          surface="artifact"
+          open
+          onOpenChange={vi.fn()}
+        >
           <ArtifactPanel artifactId="a1" conversationId="c1" />
         </SidePanel>,
       );
@@ -210,7 +235,12 @@ describe('ArtifactPanel', () => {
 
     await act(async () => {
       root.render(
-        <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+        <SidePanel
+          variant="docked"
+          surface="artifact"
+          open
+          onOpenChange={vi.fn()}
+        >
           <ArtifactPanel artifactId="a1" conversationId="c1" />
         </SidePanel>,
       );
@@ -239,7 +269,12 @@ describe('ArtifactPanel', () => {
 
     await act(async () => {
       root.render(
-        <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+        <SidePanel
+          variant="docked"
+          surface="artifact"
+          open
+          onOpenChange={vi.fn()}
+        >
           <ArtifactPanel artifactId="a2" conversationId="c1" />
         </SidePanel>,
       );

@@ -558,6 +558,7 @@ export function DraftPanel({
   return (
     <SidePanel
       variant="docked"
+      surface="drafter"
       open={open}
       onOpenChange={onOpenChange}
       focusFallback={wandEntry}

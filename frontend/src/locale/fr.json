@@ -6402,7 +6402,8 @@
     "back": "Retour",
     "close": "Fermer",
     "collapse": "Réduire",
-    "expand": "Agrandir"
+    "expand": "Agrandir",
+    "resize": "Redimensionner le panneau"
   },
   "sourceDocs": "Source",
   "tagline": "DocsGPT utilise l’IA générative, vérifiez les informations importantes à l’aide des sources.",

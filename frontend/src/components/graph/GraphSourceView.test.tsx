@@ -342,6 +342,7 @@ describe('GraphSourceView', () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     container.remove();
+    localStorage.removeItem('docsgpt-side-panel:graph-node');
   });
 
   const render = async (
@@ -558,7 +559,7 @@ describe('GraphSourceView', () => {
     expect(container.querySelector('[role="alert"]')).toBeNull();
   });
 
-  it('opens an entity from the table and shows it in the graph', async () => {
+  it('opens an entity from the table and keeps the panel width in the graph', async () => {
     await render();
     await openTab('settings.sources.graphrag.view.tabs.entities');
     expect(service.getSourceGraphNodes).toHaveBeenCalledWith(
@@ -594,6 +595,14 @@ describe('GraphSourceView', () => {
     const close = dock.querySelector('button[aria-label="sidePanel.close"]')!;
     expect(close.getAttribute('data-size')).toBe('icon-sm');
 
+    const edge = dock.querySelector('[aria-label="sidePanel.resize"]')!;
+    await act(async () => {
+      edge.dispatchEvent(
+        new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowRight' }),
+      );
+    });
+    expect(dock.getAttribute('data-width')).toBe('464');
+
     await act(async () =>
       buttonByText('settings.sources.graphrag.view.showInGraph')!.click(),
     );
@@ -604,8 +613,12 @@ describe('GraphSourceView', () => {
       (b) => b.textContent === 'settings.sources.graphrag.view.tabs.graph',
     )!;
     expect(graphTab.getAttribute('aria-selected')).toBe('true');
-    // The graph tab's docked panel has the node open.
-    expect(container.querySelector('aside h2')?.textContent).toBe('Nordhaven');
+    // The Graph tab stays mounted while Entities changes their shared width.
+    const graphDock = container.querySelector(
+      '[role="tabpanel"][data-state="active"] aside',
+    )!;
+    expect(graphDock.querySelector('h2')?.textContent).toBe('Nordhaven');
+    expect(graphDock.getAttribute('data-width')).toBe('464');
   });
 
   it('renders the embedded file view on the Files tab', async () => {

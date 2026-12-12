@@ -668,23 +668,24 @@ function PromptDetailPage({
     target?.kind === 'new' && target.draft,
   );
   const [leaving, setLeaving] = React.useState(false);
-  // On a phone the drawer is a sheet over the editor: stepping through the
-  // changes (one by one, a finding's Change n) puts it aside so the page
-  // lands on the change, and it opens again once every change is chosen.
+  // A phone sheet or full desktop drawer covers the editor. Move it aside
+  // for a change and bring it back once every change is chosen.
   const { isMobile } = useMediaQuery();
+  const pageRef = React.useRef<HTMLDivElement>(null);
   const [reviewAside, setReviewAside] = React.useState(false);
   if (reviewAside && drafter.review === null) {
     setReviewAside(false);
     setDrawerOpen(true);
   }
-  const stepAside = <A extends unknown[]>(action: (...args: A) => void) =>
-    isMobile
-      ? (...args: A) => {
-          action(...args);
-          setDrawerOpen(false);
-          setReviewAside(true);
-        }
-      : action;
+  const stepAside =
+    <A extends unknown[]>(action: (...args: A) => void) =>
+    (...args: A) => {
+      action(...args);
+      if (isMobile || pageRef.current?.inert) {
+        setDrawerOpen(false);
+        setReviewAside(true);
+      }
+    };
   const backToDrafter = () => {
     setReviewAside(false);
     setDrawerOpen(true);
@@ -746,7 +747,7 @@ function PromptDetailPage({
   return (
     // The drafter's docked panel sits beside the page's scroller, not in it.
     <div className="relative flex h-full overflow-hidden">
-      <div className="h-full min-w-0 flex-1">
+      <div ref={pageRef} className="h-full min-w-0 flex-1">
         <SectionShell>
           <PromptView
             parent={{ label: t('settings.prompts.label'), onClick: back }}

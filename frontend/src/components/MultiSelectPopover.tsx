@@ -368,7 +368,7 @@ export function MultiSelectPopover({
   const commandBody = (
     <Command
       shouldFilter={shouldFilter ?? searchable}
-      className="min-h-0 flex-1"
+      className={cn('min-h-0 flex-1', isMobile && 'h-auto')}
       onKeyDown={(event) => {
         if (event.key === 'ArrowRight') {
           const opener = event.currentTarget.querySelector<HTMLElement>(
@@ -385,7 +385,10 @@ export function MultiSelectPopover({
       }}
     >
       {title && (
-        <div className="shrink-0 px-4 pt-4">
+        <div
+          data-sheet-drag={isMobile ? '' : undefined}
+          className={cn('shrink-0 px-4 pt-4', isMobile && 'touch-none')}
+        >
           <SectionHeader as="h3" size="xs" title={title} />
         </div>
       )}
@@ -402,7 +405,8 @@ export function MultiSelectPopover({
       {header ? (
         <div
           data-slot="multi-select-header"
-          className="shrink-0"
+          data-sheet-drag={isMobile ? '' : undefined}
+          className={cn('shrink-0', isMobile && 'touch-pan-x')}
           onKeyDown={(event) => event.stopPropagation()}
         >
           {header}
@@ -423,7 +427,10 @@ export function MultiSelectPopover({
       {loading ? (
         <LoadingState fill="block" size="sm" />
       ) : (
-        <CommandList className="max-h-none min-h-0 flex-1 overflow-y-auto">
+        <CommandList
+          data-sheet-scroll={isMobile ? '' : undefined}
+          className="max-h-none min-h-0 flex-1 overflow-y-auto"
+        >
           <CommandEmpty>{renderEmptyState()}</CommandEmpty>
           {hasGroups ? (
             nonEmptyGroups.map((groupKey) => (

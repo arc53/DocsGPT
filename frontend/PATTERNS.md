@@ -735,7 +735,7 @@ pill`) and Save (`default lg pill`, off until the draft or a field changes, and 
   builder's `CanvasControls` strip without React Flow or Undo / Redo; change
   the two together. Type colours come from `graph/GraphTypeDot`
   (`GraphTypeDot`, `GraphTypeBadge`, `GraphSeriesDot`), never a hand-picked
-  hue; the node panel is a docked `SidePanel expandable="graph-node"` inside
+  hue; the node panel is a docked `SidePanel surface="graph-node"` inside
   the Card (which is `relative`), open only while a node is selected (see DESIGN.md › Side
   panels): the entity's name, its type Badge as the description, "Show in
   graph" under the title on the Entities tab. The Entities tab is
@@ -821,7 +821,7 @@ ring-warning/50`). Node meta is translated and muted; an output variable is
   `Separator`, Zoom out, the zoom level, Zoom in and Fit view, each
   `ghost-muted icon-sm pill` with a top tooltip. React Flow's own
   `<Controls />` and attribution are not shown.
-- **Node settings** are a docked `SidePanel expandable="workflow-node"` at
+- **Node settings** are a docked `SidePanel surface="workflow-node"` at
   the canvas's right edge (`panels/NodePanel.tsx`), under the builder header
   (see DESIGN.md › Side panels). The header's `leading` is the type's `size-8 rounded-md`
   icon square; the description is the type's name, then the id in `font-mono
@@ -839,8 +839,8 @@ size="xs" as="h3"`: Knowledge and behaviour (Knowledge, Tools, Prompt),
   form's `PromptPicker` led by "Write a prompt for this step" (the step's own
   text, in the Message's variables editor, with Save as prompt) and with a
   preview card under it; a saved prompt opens in the panel's body
-  (`usePromptView`, a crumb back to the step), widened to half
-  (`atLeast`), warning who else a change reaches. Leaving that view with
+  (`usePromptView`, a crumb back to the step), with a temporary half-width minimum
+  (`atLeast="half"`), warning who else a change reaches. Leaving that view with
   unsaved text asks first (`usePromptView`'s question), from its crumb and
   also when the panel closes (X, Escape, the canvas) or another node opens
   (`AgentPanel leaveRef`, `leave(false, then)`). A step with no prompt, knowledge, tools or schema opens with "Start

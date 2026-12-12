@@ -52,6 +52,7 @@ describe('MultiSelectPopover', () => {
           items={items}
           selectedIds={['b']}
           onToggle={() => undefined}
+          title="Tools"
           className="max-h-40"
         />,
       );
@@ -99,6 +100,14 @@ describe('MultiSelectPopover', () => {
     expect(content.className).toContain('rounded-t-2xl');
     expect(content.className).not.toContain('env(');
     expect(content.className).not.toContain('dark:bg-card');
+    expect(
+      content.querySelector('h3')?.closest('[data-sheet-drag]'),
+    ).not.toBeNull();
+    expect(
+      content
+        .querySelector('[data-slot="command-list"]')
+        ?.hasAttribute('data-sheet-scroll'),
+    ).toBe(true);
   });
 
   it('marks chosen rows with CommandItem checked and the shared Checkbox', () => {

@@ -427,7 +427,7 @@ export default function CitationReader({
       <PanelHeader
         title={source.title}
         description={knowledgeName}
-        actions={
+        metadata={
           <>
             {withheld ? (
               <Badge variant="warning">

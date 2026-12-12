@@ -16,6 +16,8 @@ interface NodePanelProps {
   /** The node being edited. */
   node: Node;
   onClose: () => void;
+  /** Tells the builder when the panel covers the canvas. */
+  onCoverChange?: (panel: HTMLElement | null) => void;
   onDuplicate: () => void;
   onDelete: () => void;
   /** Merge fields into the node's data (used by the title field). */
@@ -55,6 +57,7 @@ const FIXED_HINT_KEYS: Record<string, string> = {
 export default function NodePanel({
   node,
   onClose,
+  onCoverChange,
   onDuplicate,
   onDelete,
   onUpdate,
@@ -75,7 +78,8 @@ export default function NodePanel({
   return (
     <SidePanel
       variant="docked"
-      expandable="workflow-node"
+      surface="workflow-node"
+      onCoverChange={onCoverChange}
       atLeast={subview ? 'half' : undefined}
       open
       onOpenChange={(open) => !open && onClose()}

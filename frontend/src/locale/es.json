@@ -6402,7 +6402,8 @@
     "back": "Atrás",
     "close": "Cerrar",
     "collapse": "Reducir",
-    "expand": "Ampliar"
+    "expand": "Ampliar",
+    "resize": "Cambiar el tamaño del panel"
   },
   "sourceDocs": "Fuente",
   "tagline": "DocsGPT utiliza GenAI, por favor revisa información crítica utilizando fuentes.",

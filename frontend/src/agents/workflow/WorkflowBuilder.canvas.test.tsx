@@ -166,7 +166,11 @@ const nodePanel = vi.hoisted(() => ({
 vi.mock('./panels/NodePanel', () => ({
   default: (props: { children: React.ReactNode }) => {
     nodePanel.props = props;
-    return <div data-testid="node-panel">{props.children}</div>;
+    return (
+      <div data-testid="node-panel" data-slot="side-panel">
+        {props.children}
+      </div>
+    );
   },
 }));
 const panel = vi.hoisted(() => ({
@@ -408,6 +412,59 @@ describe('WorkflowBuilder canvas', () => {
       await press(document.body, { key: 'Backspace' });
       expect(nodeButton('agent')).toBeNull();
     });
+  });
+
+  it('disables adding and deleting steps while the panel covers the canvas', async () => {
+    // Exercise the real resize controls and palette together.
+    const palette = await import('./NodePalette');
+    const config = await import('./panels/NodePanel');
+    const realPalette = await vi.importActual<typeof palette>('./NodePalette');
+    const realConfig =
+      await vi.importActual<typeof config>('./panels/NodePanel');
+    const pills = vi
+      .spyOn(palette, 'default')
+      .mockImplementation(realPalette.default);
+    const panel = vi
+      .spyOn(config, 'default')
+      .mockImplementation(realConfig.default);
+    const key = 'docsgpt-side-panel:workflow-node';
+    const control = (name: string) =>
+      container.querySelector<HTMLButtonElement>(
+        `[aria-label="sidePanel.${name}"]`,
+      )!;
+    try {
+      localStorage.setItem(key, JSON.stringify({ w: 480, full: true }));
+      await render();
+      await select('end');
+      const add =
+        container.querySelector<HTMLButtonElement>('button[draggable]')!;
+      expect(add.disabled).toBe(true);
+      expect(add.getAttribute('draggable')).toBe('false');
+      await act(async () => add.click());
+      expect(container.querySelectorAll('[data-node]')).toHaveLength(3);
+      await press(document.body, { key: 'Delete' });
+      await press(document.body, { key: 'Backspace' });
+      expect(nodeButton('end')).not.toBeNull();
+
+      await act(async () => control('collapse').click());
+      expect(add.disabled).toBe(false);
+      expect(add.getAttribute('draggable')).toBe('true');
+      // A focused palette button becomes disabled as the panel covers the canvas.
+      add.focus();
+      await act(async () => control('expand').click());
+      expect(add.disabled).toBe(true);
+      expect(document.activeElement).toBe(
+        container.querySelector('[data-slot="side-panel"]'),
+      );
+      await act(async () => control('close').click());
+      expect(add.disabled).toBe(false);
+      await act(async () => add.click());
+      expect(container.querySelectorAll('[data-node]')).toHaveLength(4);
+    } finally {
+      localStorage.removeItem(key);
+      pills.mockRestore();
+      panel.mockRestore();
+    }
   });
 
   describe('a node without a model', () => {
@@ -1474,7 +1531,7 @@ describe('WorkflowBuilder canvas', () => {
   // An AI Agent step's prompt view (or Expand) widens the docked panel,
   // narrowing the canvas: a step it hid pans back into view.
   describe('the docked panel widening', () => {
-    let resize: ((width: number) => void) | null = null;
+    const observed = new Map<Element, (width: number) => void>();
 
     beforeEach(() => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -1489,11 +1546,17 @@ describe('WorkflowBuilder canvas', () => {
         'ResizeObserver',
         class {
           constructor(
-            callback: (entries: { contentRect: { width: number } }[]) => void,
+            callback: (
+              entries: { target: Element; contentRect: { width: number } }[],
+            ) => void,
           ) {
-            resize = (width) => callback([{ contentRect: { width } }]);
+            this.observe = (target: Element) => {
+              observed.set(target, (width) =>
+                callback([{ target, contentRect: { width } }]),
+              );
+            };
           }
-          observe() {}
+          observe: (target: Element) => void;
           disconnect() {}
         },
       );
@@ -1502,7 +1565,7 @@ describe('WorkflowBuilder canvas', () => {
     afterEach(() => {
       vi.useRealTimers();
       vi.unstubAllGlobals();
-      resize = null;
+      observed.clear();
     });
 
     const canvasWidth = (width: number) => {
@@ -1511,7 +1574,9 @@ describe('WorkflowBuilder canvas', () => {
       )!.parentElement!;
       canvas.getBoundingClientRect = () =>
         ({ left: 0, top: 0, right: width, width, height: 600 }) as DOMRect;
-      act(() => resize!(width));
+      const drawer = container.querySelector('[data-testid="node-panel"]')!;
+      drawer.getBoundingClientRect = () => ({ left: width }) as DOMRect;
+      act(() => observed.get(canvas)!(width));
     };
 
     it('pans a step the panel now covers into what is left, once it settles', async () => {
@@ -1520,6 +1585,73 @@ describe('WorkflowBuilder canvas', () => {
       canvasWidth(1000);
       canvasWidth(700);
       expect(flowState.setViewport).not.toHaveBeenCalled();
+      act(() => vi.runAllTimers());
+      expect(flowState.setViewport).toHaveBeenCalledTimes(1);
+      expect(flowState.setViewport.mock.calls[0][0]).toEqual({
+        x: 350 - 700,
+        y: 0,
+        zoom: 1,
+      });
+    });
+
+    it('waits for the resize to finish even if the pointer pauses', async () => {
+      await render();
+      await select('agent');
+      const host = container.querySelector('[data-testid="canvas"]')!
+        .parentElement!.parentElement!;
+      canvasWidth(1000);
+      host.setAttribute('data-resizing-panel', '');
+      canvasWidth(700);
+      act(() => vi.runAllTimers());
+      expect(flowState.setViewport).not.toHaveBeenCalled();
+      host.removeAttribute('data-resizing-panel');
+      host.dispatchEvent(new Event('panelresizeend'));
+      act(() => vi.runAllTimers());
+      expect(flowState.setViewport).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['click', 'double-click', 'cancel'])(
+      'keeps a manually panned viewport after a resize %s with no width change',
+      async (action) => {
+        await render();
+        await select('agent');
+        const host = container.querySelector('[data-testid="canvas"]')!
+          .parentElement!.parentElement!;
+        // The user has panned the selected step partly out of view.
+        canvasWidth(700);
+        act(() => vi.runAllTimers());
+        host.setAttribute('data-resizing-panel', '');
+        if (action === 'cancel') {
+          canvasWidth(400);
+          act(() => vi.runAllTimers());
+        }
+        host.removeAttribute('data-resizing-panel');
+        host.dispatchEvent(new Event('panelresizeend'));
+        if (action === 'cancel') canvasWidth(700);
+        if (action === 'double-click') {
+          host.dispatchEvent(new Event('panelresizeend'));
+        }
+        act(() => vi.runAllTimers());
+        expect(flowState.setViewport).not.toHaveBeenCalled();
+      },
+    );
+
+    it('reveals the step when a remembered full panel collapses over a fixed-width canvas', async () => {
+      await render();
+      await select('agent');
+      canvasWidth(700);
+      const drawer = container.querySelector('[data-testid="node-panel"]')!;
+      const panelWidth = (width: number) => {
+        drawer.getBoundingClientRect = () =>
+          ({ left: 1180 - width, width }) as DOMRect;
+        act(() => observed.get(drawer)?.(width));
+      };
+      panelWidth(1180);
+      act(() => vi.runAllTimers());
+      expect(flowState.setViewport).not.toHaveBeenCalled();
+
+      panelWidth(800);
+      panelWidth(480);
       act(() => vi.runAllTimers());
       expect(flowState.setViewport).toHaveBeenCalledTimes(1);
       expect(flowState.setViewport.mock.calls[0][0]).toEqual({

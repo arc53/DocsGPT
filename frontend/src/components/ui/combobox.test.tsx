@@ -30,6 +30,7 @@ afterEach(async () => {
   document.body.innerHTML = '';
   media.isMobile = false;
   media.isDesktop = true;
+  vi.unstubAllGlobals();
 });
 
 const options: ComboboxOption[] = [
@@ -1025,6 +1026,12 @@ describe('Combobox picker chrome', () => {
   it('opens a bottom sheet with a handle and the title on a phone', async () => {
     media.isMobile = true;
     media.isDesktop = false;
+    vi.stubGlobal('innerHeight', 844);
+    const viewport = Object.assign(new EventTarget(), {
+      height: 844,
+      offsetTop: 0,
+    });
+    vi.stubGlobal('visualViewport', viewport);
     const onValueChange = vi.fn();
     await render(
       <Combobox
@@ -1047,11 +1054,26 @@ describe('Combobox picker chrome', () => {
     expect(sheet.dataset.side).toBe('bottom');
     expect(sheet.querySelector('[data-slot="sheet-handle"]')).not.toBeNull();
     expect(sheet.querySelector('h3')?.textContent).toBe('Prompt');
-    expect(sheet.querySelector('[data-slot="combobox-footer"]')).not.toBeNull();
+    expect(
+      sheet.querySelector('h3')?.closest('[data-sheet-drag]'),
+    ).not.toBeNull();
+    const list = sheet.querySelector('[data-slot="command-list"]')!;
+    expect(list.hasAttribute('data-sheet-scroll')).toBe(true);
+    const footer = sheet.querySelector('[data-slot="combobox-footer"]')!;
+    expect(footer.closest('[data-sheet-scroll]')).toBeNull();
     // The search isn't focused, so the phone keyboard stays down.
     expect(document.activeElement?.getAttribute('data-slot')).not.toBe(
       'command-input',
     );
+    const search = sheet.querySelector('input')!;
+    await act(async () => {
+      search.focus();
+      viewport.height = 504;
+      viewport.dispatchEvent(new Event('resize'));
+    });
+    expect(document.activeElement).toBe(search);
+    expect(footer.closest('[data-sheet-scroll]')?.contains(list)).toBe(true);
+    expect(footer.closest('[cmdk-root]')).toBeNull();
     await act(async () => item('strict').click());
     expect(onValueChange).toHaveBeenCalledWith('strict', prompts[1]);
     expect(

@@ -2679,6 +2679,7 @@ describe('NewAgent drafter', () => {
     await act(async () => root.unmount());
     container.remove();
     drafter.config = null;
+    localStorage.removeItem('docsgpt-side-panel:drafter');
     stream.reset();
     drafter.gaps = null;
     drafter.gapsCalls = [];
@@ -3337,6 +3338,29 @@ describe('NewAgent drafter', () => {
     await type(nameInput(container), 'Shipping help');
     expect(doneLine().querySelector('[data-slot="alert"]')).toBeNull();
     expect(doneLine().textContent).toBe('drafter.agent.build.done');
+  });
+
+  it('uncovers the missing field when the drawer fills a narrow desktop host', async () => {
+    stream.scripts = [
+      [
+        proposal(
+          { description: 'Helps with shipping' },
+          { steps: ['basics', 'knowledge', 'prompt', 'safety'] },
+        ),
+        { type: 'end' },
+      ],
+    ];
+    await render();
+    Object.defineProperty(container.firstElementChild!, 'clientWidth', {
+      value: 720,
+    });
+    await ask('Shipping agent');
+    await click(next()!);
+    expect(panel()!.dataset.width).toBe('full');
+    await click(buttonByText('drafter.agent.build.goTo', panel()!)!);
+    await act(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+    expect(panel()).toBeNull();
+    expect(document.activeElement).toBe(nameInput(container));
   });
 
   it('reads an agent as unchanged once its drafted guardrails are undone', async () => {
@@ -4597,6 +4621,26 @@ describe('NewAgent drafter', () => {
     ];
     const review = () =>
       view()?.querySelector<HTMLElement>('[data-slot="prompt-review"]') ?? null;
+
+    it('uncovers the agent prompt for one-by-one review with a saved full drawer', async () => {
+      localStorage.setItem(
+        'docsgpt-side-panel:drafter',
+        JSON.stringify({ w: 480, full: true }),
+      );
+      await renderWithPrompt('p1');
+      stream.scripts = [
+        promptEdits([
+          { id: 'e1', find: 'Text', replace: 'Words', reason: 'Plainer.' },
+        ]),
+      ];
+      await ask('Make the prompt plainer');
+      expect(panel()!.dataset.width).toBe('full');
+      await click(buttonByText('drafter.prompt.reviewOneByOne', panel()!)!);
+      expect(panel()).toBeNull();
+      expect(document.activeElement).toBe(
+        review()!.querySelector('[data-change-id="e1"] [data-action="accept"]'),
+      );
+    });
 
     it("reviews changes to the agent's own prompt in its view, then saves it", async () => {
       await renderWithPrompt('p1');

@@ -21,7 +21,8 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import { useFocusReturn } from '@/components/ui/use-focus-return';
+import { useBottomSheet } from '@/components/ui/use-bottom-sheet';
+import { focusSheet, useFocusReturn } from '@/components/ui/use-focus-return';
 import { useMediaQuery } from '@/hooks';
 import { useSmallScreen } from '@/hooks/useSmallScreen';
 import { cn, focusRing } from '@/lib/utils';
@@ -65,10 +66,12 @@ export type ModalProps = {
    * confirmation. Desktop is always the centred dialog.
    */
   mobileVariant?: ModalMobileVariant;
+  /** Open a long form at full height on phones, before its first field takes focus. */
+  longForm?: boolean;
   /**
    * Where focus goes on open, instead of the first focusable: call
-   * `preventDefault()` and focus it. A phone sheet ignores it (it opens
-   * without autofocus).
+   * `preventDefault()` and focus it. A phone sheet ignores this callback
+   * and focuses its container to keep the keyboard down.
    */
   onOpenAutoFocus?: (event: Event) => void;
 };
@@ -91,6 +94,7 @@ const Modal = React.forwardRef<HTMLDivElement, ModalProps>(function Modal(
     isPerformingTask = false,
     size = 'md',
     mobileVariant = 'sheet',
+    longForm = false,
     onOpenAutoFocus,
   },
   ref,
@@ -98,14 +102,20 @@ const Modal = React.forwardRef<HTMLDivElement, ModalProps>(function Modal(
   const { t } = useTranslation();
   const { isMobile } = useMediaQuery();
   const isMobileSheet = mobileVariant === 'sheet' && isMobile;
+  const sheet = useBottomSheet({
+    enabled: isMobileSheet,
+    forwardedRef: ref,
+    onDismiss: () => onOpenChange(false),
+    dismissible: !isPerformingTask,
+    longForm,
+  });
   const shouldShowCloseButton = showCloseButton && !isPerformingTask;
-  // The phone sheet opens without autofocus so the keyboard stays down.
   const focusReturn = useFocusReturn(
-    isMobileSheet ? (event) => event.preventDefault() : onOpenAutoFocus,
+    isMobileSheet ? focusSheet : onOpenAutoFocus,
   );
 
-  // When a task is performing, block click-outside / pointer-outside to
-  // mirror the legacy WrapperModal lock. Esc remains enabled (Radix default).
+  // Keep the outside-click and swipe lock while the task runs. Escape
+  // remains available, including for the one-time token dialog.
   const blockOutsideInteractions = isPerformingTask
     ? (event: Event) => event.preventDefault()
     : undefined;
@@ -144,21 +154,29 @@ const Modal = React.forwardRef<HTMLDivElement, ModalProps>(function Modal(
   ) : null;
 
   const headerNode = showTitle ? (
-    backNode || leading ? (
-      <div data-slot="modal-header" className="flex shrink-0 items-start gap-3">
-        {backNode}
-        {leading}
+    <div
+      data-slot="modal-header"
+      data-sheet-drag={isMobileSheet ? '' : undefined}
+      className={cn(
+        'shrink-0',
+        isMobileSheet && 'touch-none',
+        (backNode || leading) && 'flex items-start gap-3',
+      )}
+    >
+      {backNode}
+      {leading}
+      {backNode || leading ? (
         <div className="min-w-0 flex-1">
           <DialogTitle>{title}</DialogTitle>
           {descriptionNode}
         </div>
-      </div>
-    ) : (
-      <div data-slot="modal-header" className="shrink-0">
-        <DialogTitle>{title}</DialogTitle>
-        {descriptionNode}
-      </div>
-    )
+      ) : (
+        <>
+          <DialogTitle>{title}</DialogTitle>
+          {descriptionNode}
+        </>
+      )}
+    </div>
   ) : (
     <>
       <VisuallyHidden.Root>
@@ -168,12 +186,60 @@ const Modal = React.forwardRef<HTMLDivElement, ModalProps>(function Modal(
     </>
   );
 
+  // Keep the same parent across tablet rotation and keyboard changes so
+  // stateful fields (including connector file picks) stay mounted.
+  const scrollWithFooter = isMobileSheet && sheet.keyboardOpen;
+  const body = (
+    <div
+      data-sheet-scroll={scrollWithFooter ? '' : undefined}
+      className={
+        scrollWithFooter
+          ? 'no-scrollbar flex min-h-0 grow flex-col gap-3 overflow-y-auto'
+          : 'contents'
+      }
+    >
+      <div
+        data-slot="modal-body"
+        data-sheet-scroll={isMobileSheet && !scrollWithFooter ? '' : undefined}
+        className={cn(
+          // Reserve room above a floating label in the first field.
+          'text-foreground px-1 pt-3 pb-0.5',
+          scrollWithFooter
+            ? 'shrink-0'
+            : 'no-scrollbar min-h-0 grow overflow-y-auto',
+          contentClassName,
+        )}
+      >
+        {children}
+      </div>
+      {footer ? (
+        // Phones stack the buttons full width, primary on top; from sm
+        // up they sit in one right-aligned row. ModalActions puts its
+        // DOM in the stacked order below sm, so Tab follows the stack;
+        // any other footer lists its primary last and is reversed.
+        <div
+          data-slot="modal-footer"
+          className={cn(
+            'flex shrink-0 gap-3 sm:flex-row sm:justify-end',
+            React.isValidElement(footer) && footer.type === ModalActions
+              ? 'flex-col'
+              : 'flex-col-reverse',
+          )}
+        >
+          {footer}
+        </div>
+      ) : null}
+    </div>
+  );
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogPortal>
-        <DialogOverlay />
+        <DialogOverlay
+          className={isMobileSheet ? 'bottom-sheet-overlay' : undefined}
+        />
         <DialogPrimitive.Content
-          ref={ref}
+          ref={isMobileSheet ? sheet.ref : ref}
           data-slot="modal-content"
           data-mobile-sheet={isMobileSheet ? '' : undefined}
           onPointerDownOutside={blockOutsideInteractions}
@@ -186,14 +252,14 @@ const Modal = React.forwardRef<HTMLDivElement, ModalProps>(function Modal(
           // onClick when the user interacts inside the modal.
           onClick={(event) => event.stopPropagation()}
           className={cn(
-            'bg-card text-foreground data-[state=open]:animate-in data-[state=closed]:animate-out fixed z-50 duration-200 outline-none',
+            'bg-card text-foreground fixed z-50 outline-none',
             isMobileSheet
               ? // The shared bottom-sheet shape and the sheet elevation;
                 // pb-safe clears the iPhone home indicator and keeps 1rem
                 // under the footer elsewhere.
                 `${sheetBottomShape} pb-safe flex w-full flex-col gap-3 px-4 shadow-lg`
               : cn(
-                  'shadow-modal',
+                  'shadow-modal data-[state=open]:animate-in data-[state=closed]:animate-out duration-200',
                   'data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 top-1/2 left-1/2 flex max-h-[85dvh] w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col gap-4 rounded-2xl p-8',
                   SIZE_CLASSES[size],
                   className,
@@ -201,38 +267,9 @@ const Modal = React.forwardRef<HTMLDivElement, ModalProps>(function Modal(
           )}
         >
           {isMobileSheet && <BottomTintReset />}
-          {isMobileSheet && <SheetHandle />}
+          {isMobileSheet && <SheetHandle sheet={sheet} />}
           {headerNode}
-          <div
-            className={cn(
-              // overflow-y-auto forces overflow-x:auto and establishes a clip
-              // box. pt-3 reserves room so a floating Input label (which sits
-              // ~10px above its field) at the top of the scroll area isn't
-              'no-scrollbar text-foreground overflow-y-auto px-1 pt-3 pb-0.5',
-              // The body is the one scroller; header and footer stay put.
-              'min-h-0 grow',
-              contentClassName,
-            )}
-          >
-            {children}
-          </div>
-          {footer ? (
-            // Phones stack the buttons full width, primary on top; from sm
-            // up they sit in one right-aligned row. ModalActions puts its
-            // DOM in the stacked order below sm, so Tab follows the stack;
-            // any other footer lists its primary last and is reversed.
-            <div
-              data-slot="modal-footer"
-              className={cn(
-                'flex shrink-0 gap-3 sm:flex-row sm:justify-end',
-                React.isValidElement(footer) && footer.type === ModalActions
-                  ? 'flex-col'
-                  : 'flex-col-reverse',
-              )}
-            >
-              {footer}
-            </div>
-          ) : null}
+          {body}
           {shouldShowCloseButton && !isMobileSheet && (
             <DialogClose asChild>
               <IconButton
