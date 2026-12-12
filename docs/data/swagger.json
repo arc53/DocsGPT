@@ -1359,7 +1359,7 @@
     "ReingestSourceModel": {
       "properties": {
         "remove_manual": {
-          "description": "Also delete the chunks added by hand (kept by default). 409 source_busy while a sync or an edit holds the source. They go before the reingest is queued, so the answer carries manual_chunks_removed, a failure to queue it included. When they can't be removed (the index can't be opened or listed) the reingest is queued all the same and keeps the ones still there; the answer then carries manual_chunks_error instead.",
+          "description": "Also delete the chunks added by hand (kept by default). 409 source_busy while a sync or an edit holds the source. They go before the reingest is queued, so the answer carries manual_chunks_removed, a failure to queue it included. When they can't be removed (the index can't be opened or listed) the reingest is queued all the same and keeps the ones still there; the answer then carries manual_chunks_error instead. When the store deletes only some, the answer carries both: how many went, and manual_chunks_error for the ones left. With an Idempotency-Key that can't be looked up, 503 idempotency_unavailable: nothing is removed or queued, and a retry with the same key is safe. One that can't be claimed once the chunks are gone answers the same 503 with manual_chunks_removed (or manual_chunks_error): nothing is queued.",
           "type": "boolean"
         },
         "source_id": {
@@ -2347,7 +2347,7 @@
     },
     "/api/add_chunk": {
       "post": {
-        "description": "Adds a new chunk to the document. 400 when ``metadata`` is not an object or its title or file fields are not text. 409 (code source_busy) while a sync or page change on the source runs. 409 (code embedding_model_mismatch, with source_model and current_model) when the source was indexed with another embedding model: re-ingest it to edit its chunks.",
+        "description": "Adds a new chunk to the document. 400 when ``metadata`` is not an object or its title or file fields are not text. 409 (code wiki) on a wiki source, whose chunks are made from its pages: write the text to a page with PUT /api/sources/{source_id}/wiki/page. 409 (code source_busy) while a sync or page change on the source runs. 409 (code embedding_model_mismatch, with source_model and current_model) when the source was indexed with another embedding model: re-ingest it to edit its chunks.",
         "operationId": "post_add_chunk",
         "parameters": [
           {
@@ -7012,7 +7012,7 @@
     },
     "/api/sources/reingest": {
       "post": {
-        "description": "Re-run ingestion for a source — e.g. to recover a stalled embed flagged by the reconciler, or to apply a chunking change. A source with no stored files (Website, crawler, connector) is synced from its stored config instead; either way the answer is ``{success, task_id}`` and the task's source.ingest events carry that task_id. A connector source can be refused with a 409: code connection_missing when its connection was removed, reconnect_needed when the owner must sign it in again, connection_paused (with paused_for) when a team's account it reads through is paused. Honours an Idempotency-Key header: a repeat with the same key runs nothing new, and a rebuild's repeat answers with the first request's task_id.",
+        "description": "Re-run ingestion for a source — e.g. to recover a stalled embed flagged by the reconciler, or to apply a chunking change. A source with no stored files (Website, crawler, connector) is synced from its stored config instead; either way the answer is ``{success, task_id}`` and the task's source.ingest events carry that task_id. A connector source can be refused with a 409: code connection_missing when its connection was removed, reconnect_needed when the owner must sign it in again, connection_paused (with paused_for) when a team's account it reads through is paused. Honours an Idempotency-Key header: a repeat with the same key runs nothing new, and a rebuild's repeat, or the repeat of a reingest asked to remove the chunks added by hand (which removes none again), answers with the first request's task_id.",
         "operationId": "post_reingest_source",
         "parameters": [
           {
@@ -7102,7 +7102,7 @@
     },
     "/api/sources/{source_id}/chunk": {
       "get": {
-        "description": "The chunk behind a citation, found by its content key (its document's copy first, when the citation names its document), else by its excerpt (the cited document's chunks before any other document's), with what the reader needs about its source. 404 when the caller cannot see the source, or with reason chunk_missing when neither finds the chunk (the source was edited); 501 with reason unsupported when the vector store cannot look chunks up. ``matched`` says how it was found: ``key`` (the very chunk the answer read), ``recut`` (found by the excerpt, and the whole cited text is still in its document word for word: the document was only cut into chunks differently) or ``excerpt`` (only its opening words were found: its text changed). ``other_document`` is true when the citation names a document and the chunk is another document's (the cited one holds neither the key nor the excerpt): the chunk's facts are then not the cited passage's. ``indexed_at`` is when the chunk's document's current revision was indexed (null for a chunk without a document), and ``labels`` the chunk's current location, origin date and author.\nArgs:\n    source_id: The source the citation names.\n\nReturns:\n    Response: ``{\"success\", \"chunk\", \"source\", \"page_path\", \"matched\",\n    \"other_document\", \"indexed_at\", \"labels\"}``, or an\n    error with ``reason`` ``chunk_missing`` (404) or ``unsupported``\n    (501) the reader tells apart from a source out of reach.",
+        "description": "The chunk behind a citation, found by its content key (its document's copy first, when the citation names its document), else by its excerpt (the cited document's chunks before any other document's), with what the reader needs about its source. 404 when the caller cannot see the source, or with reason chunk_missing when neither finds the chunk (the source was edited); 501 with reason unsupported when the vector store cannot look chunks up. ``matched`` says how it was found: ``key`` (the very chunk the answer read), ``recut`` (found by the excerpt, and the whole cited text is still in its document word for word: the document was only cut into chunks differently) or ``excerpt`` (only its opening words were found: its text changed). ``other_document`` is true when the citation names a document and the chunk is another document's (the cited one holds neither the key nor the excerpt): the chunk's facts are then not the cited passage's. ``indexed_at`` is when the chunk's document's current revision was indexed (null for a chunk without a document), and ``labels`` the chunk's current location (``location``, in English, and ``loc``, the parts it is worded from), origin date and author.\nArgs:\n    source_id: The source the citation names.\n\nReturns:\n    Response: ``{\"success\", \"chunk\", \"source\", \"page_path\", \"matched\",\n    \"other_document\", \"indexed_at\", \"labels\"}``, or an\n    error with ``reason`` ``chunk_missing`` (404) or ``unsupported``\n    (501) the reader tells apart from a source out of reach.",
         "operationId": "get_chunk_by_key",
         "parameters": [
           {
@@ -7248,7 +7248,7 @@
     },
     "/api/sources/{source_id}/graph/chunk/{chunk_id}": {
       "get": {
-        "description": "One chunk of a graphrag source, named by its document, with the strongest relationships it supports (read access: owner or shared). 404 when the source holds no such chunk.\nArgs:\n    source_id: The source.\n    chunk_id: The chunk's id in the vector store.\n\nReturns:\n    Response: ``{\"success\", \"chunk\": {chunk_id, text, metadata\n    (allowlisted, ``allowlisted_chunk_metadata``), document_title,\n    location, doc_id}, \"facts\": [{id, source, type,\n    target, description, weight, source_node_id, target_node_id}]}``.",
+        "description": "One chunk of a graphrag source, named by its document, with the strongest relationships it supports (read access: owner or shared). 404 when the source holds no such chunk.\nArgs:\n    source_id: The source.\n    chunk_id: The chunk's id in the vector store.\n\nReturns:\n    Response: ``{\"success\", \"chunk\": {chunk_id, text, metadata\n    (allowlisted, ``allowlisted_chunk_metadata``), document_title,\n    location, loc, doc_id}, \"facts\": [{id, source, type,\n    target, description, weight, source_node_id, target_node_id}]}``.",
         "operationId": "get_source_graph_chunk",
         "responses": {
           "200": {
@@ -7458,7 +7458,7 @@
     },
     "/api/sources/{source_id}/wiki/deleted": {
       "get": {
-        "description": "A wiki's deleted pages, newest first (write access): each one's tombstone revision, without the text. Its id restores the page; its page_id lists the page's history. One page of them at a time: has_more says whether another follows; ask for it with after = the last id returned (a page restored meanwhile shifts an offset, never after).",
+        "description": "A wiki's deleted pages, newest first (write access): each one's tombstone revision, without the text. Its id restores the page; its page_id lists the page's history. One page of them at a time: has_more says whether another follows; ask for it with after = the last id returned (a page restored meanwhile shifts an offset, never after). 409 when after names a deleted page this wiki no longer holds (restored and edited many times since): list again from the start.",
         "operationId": "get_wiki_deleted_pages",
         "parameters": [
           {
@@ -8752,7 +8752,7 @@
     },
     "/api/user/models/test": {
       "post": {
-        "description": "Test an arbitrary BYOM payload (display_name / model id / base_url / api_key) without saving. Used by the UI's 'Test connection' button so the user can validate before they Save. Uses the selected API protocol with the same SSRF guard and 5s timeout as the by-id variant.",
+        "description": "Test an arbitrary BYOM payload (display_name / model id / base_url / api_key) without saving. Used by the UI's 'Test connection' button so the user can validate before they Save. Uses the selected API protocol with the same SSRF guard and 20s inactivity timeout as the by-id variant.",
         "operationId": "post_user_model_test_payload_resource",
         "responses": {
           "200": {
@@ -8857,7 +8857,7 @@
         }
       ],
       "post": {
-        "description": "Test a saved BYOM record. Defaults to the stored base_url / upstream_model_id / encrypted api_key, but any of those can be overridden via the request body so the UI can test in-flight edits before saving. Used by the 'Test connection' button in edit mode.",
+        "description": "Test a saved BYOM record. Defaults to the stored base_url / upstream_model_id / encrypted api_key, but any of those can be overridden via the request body so the UI can test in-flight edits before saving. Used by the 'Test connection' button in edit mode. Gives up when the endpoint stays silent for 20s.",
         "operationId": "post_user_model_test_resource",
         "responses": {
           "200": {

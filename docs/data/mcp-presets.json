@@ -88,6 +88,19 @@
     "docs_url": "https://docs.coingecko.com/docs/mcp-server"
   },
   {
+    "key": "mcp:composio",
+    "name": "Composio Connect",
+    "description": "Access tools from multiple apps through a single connection.",
+    "category": "business",
+    "sign_in": "oauth",
+    "capabilities": [
+      "read",
+      "write"
+    ],
+    "mcp_url": "https://connect.composio.dev/mcp",
+    "docs_url": "https://docs.composio.dev/docs/composio-connect"
+  },
+  {
     "key": "mcp:context7",
     "name": "Context7",
     "description": "Look up up-to-date documentation and code examples for libraries.",
