@@ -81,6 +81,12 @@ describe('aiDecisionErrors', () => {
       'agents.workflow.validation.aiTooManyBranches',
     ]);
   });
+
+  it('folds case like the server, so Straße and STRASSE repeat', () => {
+    expect(
+      aiDecisionErrors(t, 'Route', [branch('Straße', 0), branch('STRASSE', 1)]),
+    ).toEqual(['agents.workflow.validation.aiDuplicateName']);
+  });
 });
 
 describe('panToReveal', () => {

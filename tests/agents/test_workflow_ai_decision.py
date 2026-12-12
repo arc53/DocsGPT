@@ -5,6 +5,7 @@ import pytest
 
 from docsgpt.agents.workflows.retry import TRANSIENT, DecisionUnavailableError, classify_failure
 from docsgpt.agents.workflows.schemas import (
+    ConditionNodeConfig,
     NodeType,
     Workflow,
     WorkflowEdge,
@@ -263,6 +264,23 @@ def test_validation_limits_branches_and_confidence():
 
     assert "AI decision 'Route' can have at most 15 branches" in errors
     assert "AI decision 'Route' minimum confidence must be a number from 0 to 1" in errors
+
+
+def test_min_confidence_binds_only_an_ai_decision():
+    assert ConditionNodeConfig(mode="simple", min_confidence=2).min_confidence == 2
+    assert ConditionNodeConfig(mode="ai", min_confidence=None).min_confidence == 0.0
+    with pytest.raises(ValueError, match="min_confidence"):
+        ConditionNodeConfig(mode="ai", min_confidence=2)
+
+
+def test_validation_rejects_names_that_casefold_alike():
+    nodes, edges = _decision_graph(
+        [{"name": "Straße", "sourceHandle": "case_0"}, {"name": "STRASSE", "sourceHandle": "case_1"}]
+    )
+
+    errors = validate_workflow_structure(nodes, edges)
+
+    assert any("more than one branch named 'STRASSE'" in err for err in errors), errors
 
 
 def test_validation_checks_retry_settings():
