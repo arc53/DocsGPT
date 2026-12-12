@@ -974,6 +974,43 @@ describe('ActionBar', () => {
     expect(document.activeElement).toBe(button('Publish'));
   });
 
+  // Radix reports no close of a tooltip it is told is closed: a blur while
+  // the status is out of the tooltip must not leave it to reopen.
+  it('a tooltip open when the row widened stays closed once the row narrows, focus gone', async () => {
+    widths = builderWidths();
+    available = row(1100);
+    await render(busyBar({ loading: true }));
+    const rowResize = resize;
+    await act(async () => mainTrigger().focus());
+    expect(
+      document.querySelector('[data-slot="tooltip-content"]'),
+    ).not.toBeNull();
+    available = row(1440);
+    await act(async () => rowResize?.());
+    expect(live().getAttribute('data-step')).toBe('0');
+    await act(async () => button('Preview')!.focus());
+    available = row(1100);
+    await act(async () => rowResize?.());
+    expect(live().getAttribute('data-step')).toBe('2');
+    expect(document.activeElement).toBe(button('Preview'));
+    expect(document.querySelector('[data-slot="tooltip-content"]')).toBeNull();
+  });
+
+  it('a tooltip open when the status cleared stays closed once it returns, focus gone', async () => {
+    widths = builderWidths();
+    available = row(1100);
+    await render(bar());
+    await act(async () => button('Publish')!.focus());
+    expect(
+      document.querySelector('[data-slot="tooltip-content"]'),
+    ).not.toBeNull();
+    await render(bar({ status: undefined }));
+    await act(async () => button('Preview')!.focus());
+    await render(bar());
+    expect(document.activeElement).toBe(button('Preview'));
+    expect(document.querySelector('[data-slot="tooltip-content"]')).toBeNull();
+  });
+
   // A popover trigger (the composer's): the bar measures it in both forms.
   it('tells a render item which copies only measure it', async () => {
     widths = builderWidths();

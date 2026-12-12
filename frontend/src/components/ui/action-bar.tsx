@@ -833,6 +833,9 @@ function BarMain({
   // status there is no tooltip: open, it would point at a missing one.
   const [opened, setOpen] = React.useState(false);
   const open = tip && opened;
+  // Radix reports no close of a tooltip it is told is closed: a blur while
+  // the status is away would leave it to reopen when the status returns.
+  if (!tip && opened) setOpen(false);
 
   // Only focus that was already on the Main moves, between its two parts.
   React.useLayoutEffect(() => {
