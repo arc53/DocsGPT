@@ -1,6 +1,10 @@
-import { act, useState } from 'react';
+import { act, createRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
 
 import * as sheetModule from './sheet';
 import {
@@ -25,6 +29,8 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 const render = async (element: React.ReactElement) => {
@@ -48,6 +54,7 @@ describe('SheetContent side="bottom"', () => {
     const classes = content().className.split(' ');
     expect(classes).toEqual(
       expect.arrayContaining([
+        'bottom-sheet',
         'bg-card',
         'rounded-t-2xl',
         'max-h-sheet',
@@ -57,9 +64,10 @@ describe('SheetContent side="bottom"', () => {
     expect(classes).not.toContain('bg-background');
     expect(classes).not.toContain('border-t');
     expect(content().dataset.side).toBe('bottom');
+    expect(document.querySelector('.bottom-sheet-overlay')).not.toBeNull();
   });
 
-  it('draws the grab handle first only when asked', async () => {
+  it('draws a drag target without a tab stop when there is only one height', async () => {
     await render(
       <Sheet open>
         <SheetContent
@@ -75,11 +83,45 @@ describe('SheetContent side="bottom"', () => {
     const handle = content().querySelector('[data-slot="sheet-handle"]');
     expect(handle).not.toBeNull();
     expect(handle!.getAttribute('aria-hidden')).toBe('true');
+    expect(handle!.hasAttribute('data-sheet-drag')).toBe(true);
     // The sr-only title comes first; the handle is the first visible child.
     const visible = Array.from(content().children).filter(
       (el) => !el.classList.contains('sr-only'),
     );
     expect(visible[0]).toBe(handle);
+  });
+
+  it('offers an accessible toggle between stops and forwards the content ref', async () => {
+    vi.stubGlobal('innerHeight', 844);
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(
+      1200,
+    );
+    const ref = createRef<HTMLDivElement>();
+    await render(
+      <Sheet open>
+        <SheetContent
+          ref={ref}
+          side="bottom"
+          handle
+          title="Tools"
+          aria-describedby={undefined}
+        >
+          <div data-sheet-scroll>Tools list</div>
+        </SheetContent>
+      </Sheet>,
+    );
+    expect(ref.current).toBe(content());
+    const handle = content().querySelector<HTMLButtonElement>(
+      'button[data-sheet-drag]',
+    )!;
+    expect(handle).not.toBeNull();
+    expect(handle.tabIndex).toBe(0);
+    expect(handle.classList.contains('h-11')).toBe(true);
+    expect(handle.getAttribute('aria-label')).toBe('sidePanel.expand');
+    expect(handle.getAttribute('aria-expanded')).toBe('false');
+    await act(async () => handle.click());
+    expect(handle.getAttribute('aria-label')).toBe('sidePanel.collapse');
+    expect(handle.getAttribute('aria-expanded')).toBe('true');
   });
 
   it('has no handle by default', async () => {
@@ -95,6 +137,35 @@ describe('SheetContent side="bottom"', () => {
     expect(content().querySelector('[data-slot="sheet-handle"]')).toBeNull();
   });
 
+  it('uses the same change callback as Radix on a downward swipe', async () => {
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(320);
+    const change = vi.fn();
+    await render(
+      <Sheet defaultOpen onOpenChange={change}>
+        <SheetContent
+          side="bottom"
+          handle
+          title="Tools"
+          aria-describedby={undefined}
+        />
+      </Sheet>,
+    );
+    const handle = content().querySelector('[data-sheet-drag]')!;
+    await act(async () => {
+      for (const [type, y] of [
+        ['pointerdown', 0],
+        ['pointermove', 200],
+        ['pointerup', 200],
+      ] as const) {
+        handle.dispatchEvent(
+          new PointerEvent(type, { bubbles: true, clientY: y, button: 0 }),
+        );
+      }
+    });
+    expect(change).toHaveBeenCalledExactlyOnceWith(false);
+    expect(content()).toBeNull();
+  });
+
   it('leaves the side sheets on the page background with their border', async () => {
     await render(
       <Sheet open>
@@ -106,6 +177,7 @@ describe('SheetContent side="bottom"', () => {
       expect.arrayContaining(['bg-background', 'border-l']),
     );
     expect(classes).not.toContain('rounded-t-2xl');
+    expect(document.querySelector('.bottom-sheet-overlay')).toBeNull();
   });
 });
 
