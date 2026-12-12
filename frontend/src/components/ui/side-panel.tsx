@@ -9,84 +9,21 @@ import { Sheet, SheetContent } from '@/components/ui/sheet';
 import { useMediaQuery } from '@/hooks';
 import { cn } from '@/lib/utils';
 
+import { useSidePanelResize } from './use-side-panel-resize';
+
 type SidePanelSize = 'default' | 'wide';
-/** A docked panel's width: its `size`, half of the host, or all of it. */
-type SidePanelWidth = 'compact' | 'half' | 'full';
-
-const NEXT_WIDTH: Record<SidePanelWidth, SidePanelWidth> = {
-  compact: 'half',
-  half: 'full',
-  full: 'compact',
-};
-
-const WIDTH_RANK: Record<SidePanelWidth, number> = {
-  compact: 0,
-  half: 1,
-  full: 2,
-};
-
-/** The wider of a remembered width and a floor (`atLeast`). */
-const widest = (
-  width: SidePanelWidth,
-  floor: SidePanelWidth | undefined,
-): SidePanelWidth =>
-  floor && WIDTH_RANK[floor] > WIDTH_RANK[width] ? floor : width;
-
-// The panel grows its width from the host's right edge and shrinks back on
-// close, so the page beside it narrows with it, like the sidebar. Never a
-// transform: a panel translated off the edge overflows the host, and the
-// host (overflow-hidden, still scrollable by focus) jumps sideways when the
-// panel focuses a field.
 const DOCKED_MS = 300;
-
-// Per width, open and closing. Compact is the 480px default role (wide is a
-// modal-only size); half is half of the host, never narrower than compact;
-// full covers the `relative` host, the page keeping its scroll underneath,
-// and fades, as `auto` can't animate.
-const DOCKED_FULL = 'absolute inset-0 z-20 w-auto border-l-0';
-const DOCKED_WIDTH: Record<SidePanelWidth, { open: string; closing: string }> =
-  {
-    compact: { open: 'w-120 starting:w-0', closing: 'w-0' },
-    half: {
-      open: 'w-1/2 min-w-120 starting:w-0 starting:min-w-0',
-      closing: 'w-0 min-w-0',
-    },
-    full: {
-      open: `${DOCKED_FULL} starting:opacity-0`,
-      closing: `${DOCKED_FULL} opacity-0`,
-    },
-  };
 
 const prefersReducedMotion = () =>
   typeof window.matchMedia === 'function' &&
   window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-const storageKey = (surface: string) => `docsgpt-side-panel:${surface}`;
-
-function readWidth(surface?: string): SidePanelWidth {
-  if (!surface) return 'compact';
-  try {
-    const value = localStorage.getItem(storageKey(surface));
-    return value === 'half' || value === 'full' ? value : 'compact';
-  } catch {
-    return 'compact';
-  }
-}
-
-function writeWidth(surface: string, width: SidePanelWidth) {
-  try {
-    localStorage.setItem(storageKey(surface), width);
-  } catch {
-    // A blocked store only loses the remembered width.
-  }
-}
 
 type SidePanelContextValue = {
   /** Inside a Radix Dialog (modal, or docked on a phone). */
   inDialog: boolean;
   close: () => void;
   titleId: string;
-  expand: { width: SidePanelWidth; next: () => void } | null;
+  expand: ReturnType<typeof useSidePanelResize>['expand'];
 };
 
 const SidePanelContext = React.createContext<SidePanelContextValue | null>(
@@ -128,7 +65,7 @@ type SidePanelBaseProps = {
  * `modal`: over the blurred scrim, for a form, one record, editing or a
  * preview. `docked`: beside the page, which stays live, for what you read or
  * tweak alongside it (an artifact, sources, a node's settings). The union
- * keeps `size` on modal panels and `expandable` on docked ones.
+ * keeps `size` on modal panels and `surface` on docked ones.
  */
 type SidePanelProps = SidePanelBaseProps &
   (
@@ -140,25 +77,16 @@ type SidePanelProps = SidePanelBaseProps &
          * editor).
          */
         size?: SidePanelSize;
-        expandable?: never;
+        surface?: never;
         atLeast?: never;
       }
     | {
         variant: 'docked';
-        /** Always 480px compact; Expand widens it. */
         size?: never;
-        /**
-         * A key naming the surface ("artifact"). Adds the header's Expand
-         * button, which steps compact, half and full, and remembers the last
-         * width per surface.
-         */
-        expandable?: string;
-        /**
-         * While set, an expandable panel is at least this wide, without
-         * changing the width it remembers: a second level that needs room
-         * (a workflow step's prompt). Expand steps on from the width shown.
-         */
-        atLeast?: SidePanelWidth;
+        /** The key for this panel's remembered width. Related surfaces can share it. */
+        surface: string;
+        /** A subview's temporary floor, subject to the page minimum. */
+        atLeast?: 'half';
       }
   );
 
@@ -190,7 +118,7 @@ function SidePanel({
   onClosed,
   variant = 'modal',
   size = 'default',
-  expandable,
+  surface,
   atLeast,
   className,
   children,
@@ -200,25 +128,9 @@ function SidePanel({
 }: SidePanelProps) {
   const { isMobile } = useMediaQuery();
   const titleId = React.useId();
-  // One slot can swap surfaces (sources, then an artifact): each brings back
-  // its own remembered width.
-  const [state, setState] = React.useState(() => ({
-    surface: expandable,
-    width: readWidth(expandable),
-  }));
-  if (state.surface !== expandable) {
-    setState({ surface: expandable, width: readWidth(expandable) });
-  }
-  // The width shown: the remembered one, widened to `atLeast` while set.
-  const width = widest(state.width, atLeast);
+  const panelId = React.useId();
+  const { t } = useTranslation();
   const close = React.useCallback(() => onOpenChange(false), [onOpenChange]);
-  const next = React.useCallback(() => {
-    setState((current) => {
-      const nextWidth = NEXT_WIDTH[widest(current.width, atLeast)];
-      if (current.surface) writeWidth(current.surface, nextWidth);
-      return { ...current, width: nextWidth };
-    });
-  }, [atLeast]);
 
   // A docked panel stays mounted while it shrinks out, showing what it held
   // when it closed (callers often drop the content with the open flag).
@@ -234,8 +146,7 @@ function SidePanel({
     if (open) lastChildren.current = children;
   });
   // Settled once it has grown in. Only while it moves does the content keep
-  // the compact width; at rest it fills the panel, which a host narrower
-  // than compact (or the panel's own border) would otherwise clip.
+  // its opening width. At rest it fills the panel inside its border.
   const [settled, setSettled] = React.useState(false);
   if (!open && settled) setSettled(false);
   // The page's latest callback, without restarting the timer on each render.
@@ -287,15 +198,33 @@ function SidePanel({
     else focusFallback?.()?.focus();
   }, [open, dialog]);
 
-  const context = React.useMemo<SidePanelContextValue>(
-    () => ({
-      inDialog: dialog,
-      close,
-      titleId,
-      expand: !dialog && expandable ? { width, next } : null,
-    }),
-    [dialog, close, titleId, expandable, width, next],
-  );
+  const resize = useSidePanelResize({
+    panelRef: asideRef,
+    surface,
+    atLeast,
+    open: open && !dialog,
+  });
+
+  // Keyboard focus must not land on the page covered by a full panel.
+  React.useLayoutEffect(() => {
+    const panel = asideRef.current;
+    const page = panel?.previousElementSibling;
+    if (!open || !resize.full || !(page instanceof HTMLElement) || page.inert)
+      return;
+    if (page.contains(document.activeElement))
+      panel?.focus({ preventScroll: true });
+    page.inert = true;
+    return () => {
+      page.inert = false;
+    };
+  }, [open, dialog, resize.full]);
+
+  const context: SidePanelContextValue = {
+    inDialog: dialog,
+    close,
+    titleId,
+    expand: dialog ? null : resize.expand,
+  };
 
   if (dialog) {
     return (
@@ -321,37 +250,60 @@ function SidePanel({
   }
 
   if (!present) return null;
-  const current = expandable ? width : 'compact';
   return (
     <SidePanelContext.Provider value={context}>
       <aside
+        id={panelId}
+        tabIndex={-1}
         ref={asideRef}
         data-slot="side-panel"
-        data-width={current}
+        data-width={resize.full ? 'full' : resize.width}
         data-state={closing ? 'closed' : 'open'}
         aria-labelledby={titleId}
         inert={closing}
         className={cn(
-          // z-20: above the app's floating top actions (Share, account, z-10),
-          // which the open panel covers.
-          'bg-background border-border relative z-20 flex max-w-full shrink-0 flex-col overflow-clip border-l transition-[width,min-width,opacity] duration-300 ease-in-out motion-reduce:transition-none',
-          DOCKED_WIDTH[current][closing ? 'closing' : 'open'],
+          // Grow from the right without a transform. A translated panel can
+          // overflow its host and make it scroll sideways on focus.
+          'group/panel bg-background border-border relative z-20 max-w-full shrink-0 transition-[width,margin-left] ease-in-out outline-none data-[drag=free]:transition-none data-[drag=full]:border-transparent motion-reduce:transition-none',
+          settled ? 'duration-200' : 'duration-300',
+          !resize.full && 'border-l',
+          closing
+            ? 'w-0'
+            : 'ml-[calc(var(--panel-space)-var(--panel-width))] w-(--panel-width) starting:ml-0 starting:w-0',
           className,
         )}
       >
-        {/* Pinned right and, while the panel moves, at least the compact
-            width, so the content slides with the edge instead of
-            reflowing. */}
-        <div
-          data-slot="side-panel-content"
-          className={cn(
-            'absolute inset-y-0 right-0 flex w-full flex-col',
-            !settled && 'min-w-120',
-          )}
-        >
-          {closing ? lastChildren.current : children}
+        <div className="absolute inset-0 overflow-clip">
+          <div
+            data-slot="side-panel-content"
+            className={cn(
+              'absolute inset-y-0 right-0 flex w-full flex-col',
+              !settled && 'min-w-(--panel-width)',
+            )}
+          >
+            {closing ? lastChildren.current : children}
+          </div>
         </div>
+        {!resize.full && (
+          <div
+            role="separator"
+            aria-label={t('sidePanel.resize')}
+            aria-orientation="vertical"
+            aria-controls={panelId}
+            tabIndex={0}
+            className="hover:after:bg-primary focus-visible:after:bg-primary group-data-[drag]/panel:after:bg-primary absolute inset-y-0 -left-1.5 z-10 flex w-3 cursor-col-resize touch-none justify-center outline-none select-none group-data-[drag=full]/panel:opacity-0 after:w-0.5"
+            {...resize.edge}
+          />
+        )}
       </aside>
+      {/* Iframes in the page or panel must not swallow a resize gesture. */}
+      <div
+        ref={resize.coverRef}
+        data-slot="panel-resize-cover"
+        className="absolute inset-0 z-50 cursor-col-resize touch-none select-none"
+        aria-hidden="true"
+        hidden
+      />
     </SidePanelContext.Provider>
   );
 }
@@ -394,7 +346,7 @@ function PanelHeader({
 }: PanelHeaderProps) {
   const { t } = useTranslation();
   const { inDialog, close, titleId, expand } = useSidePanel();
-  const full = expand?.width === 'full';
+  const full = expand?.full;
 
   return (
     <>
@@ -450,7 +402,8 @@ function PanelHeader({
                 side="bottom"
                 label={full ? t('sidePanel.collapse') : t('sidePanel.expand')}
                 icon={full ? Minimize2 : Maximize2}
-                onClick={expand.next}
+                ref={expand.ref}
+                onClick={expand.toggle}
               />
             ) : null}
             <IconButton
@@ -511,4 +464,4 @@ function PanelFooter({ className, ...props }: React.ComponentProps<'div'>) {
 }
 
 export { SidePanel, PanelHeader, PanelBody, PanelFooter };
-export type { SidePanelProps, SidePanelSize, SidePanelWidth };
+export type { SidePanelProps, SidePanelSize };

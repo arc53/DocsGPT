@@ -1529,6 +1529,22 @@ describe('WorkflowBuilder canvas', () => {
       });
     });
 
+    it('waits for the resize to finish even if the pointer pauses', async () => {
+      await render();
+      await select('agent');
+      const host = container.querySelector('[data-testid="canvas"]')!
+        .parentElement!.parentElement!;
+      canvasWidth(1000);
+      host.setAttribute('data-resizing-panel', '');
+      canvasWidth(700);
+      act(() => vi.runAllTimers());
+      expect(flowState.setViewport).not.toHaveBeenCalled();
+      host.removeAttribute('data-resizing-panel');
+      host.dispatchEvent(new Event('panelresizeend'));
+      act(() => vi.runAllTimers());
+      expect(flowState.setViewport).toHaveBeenCalledTimes(1);
+    });
+
     it('leaves the canvas where it is while the step stays in view', async () => {
       await render();
       await select('agent');

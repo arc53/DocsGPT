@@ -32,6 +32,10 @@ let root: Root;
 
 beforeEach(() => {
   container = document.createElement('div');
+  Object.defineProperty(container, 'clientWidth', {
+    value: 1200,
+    configurable: true,
+  });
   document.body.appendChild(container);
   root = createRoot(container);
   localStorage.clear();
@@ -68,7 +72,10 @@ const panel = (
     open
     onOpenChange={() => undefined}
     aria-describedby={undefined}
-    {...(props as object)}
+    {...({
+      surface: props.variant === 'docked' ? 'artifact' : undefined,
+      ...props,
+    } as object)}
   >
     <PanelHeader title="renewal-note.md" {...header} />
     <PanelBody>Body</PanelBody>
@@ -201,10 +208,10 @@ describe('SidePanel variant="modal"', () => {
     expect(document.activeElement).not.toBe(button('settings'));
   });
 
-  it('never offers Expand, and its types refuse expandable', async () => {
+  it('never offers Expand, and its types refuse surface', async () => {
     await render(
-      // @ts-expect-error expandable is docked-only
-      <SidePanel open onOpenChange={() => undefined} expandable="artifact">
+      // @ts-expect-error surface is docked-only
+      <SidePanel open onOpenChange={() => undefined} surface="artifact">
         <PanelHeader title="renewal-note.md" />
       </SidePanel>,
     );
@@ -218,7 +225,7 @@ describe('SidePanel variant="docked"', () => {
     const el = aside()!;
     expect(el.tagName).toBe('ASIDE');
     expect(el.className.split(' ')).toEqual(
-      expect.arrayContaining(['bg-background', 'border-l', 'w-120']),
+      expect.arrayContaining(['bg-background', 'border-l']),
     );
     // Above the app's floating top actions (Share, account), which it covers.
     expect(el.className.split(' ')).toEqual(
@@ -251,7 +258,12 @@ describe('SidePanel variant="docked"', () => {
       opener.focus();
       await render(panel({ variant: 'docked', open: false }));
       await render(
-        <SidePanel variant="docked" open onOpenChange={() => undefined}>
+        <SidePanel
+          variant="docked"
+          surface="artifact"
+          open
+          onOpenChange={() => undefined}
+        >
           <PanelHeader title="renewal-note.md" />
           <PanelBody>
             <input data-testid="field" />
@@ -308,10 +320,11 @@ describe('SidePanel variant="docked"', () => {
     }
   });
 
-  it('is always 480px compact: wide is a modal-only size', async () => {
+  it('defaults to 480px and refuses the modal-only wide size', async () => {
     await render(
       <SidePanel
         variant="docked"
+        surface="artifact"
         open
         onOpenChange={() => undefined}
         // @ts-expect-error a docked panel has no size
@@ -321,7 +334,7 @@ describe('SidePanel variant="docked"', () => {
       </SidePanel>,
     );
     const classes = aside()!.className.split(' ');
-    expect(classes).toContain('w-120');
+    expect(aside()!.dataset.width).toBe('480');
     expect(classes).not.toContain('w-[800px]');
   });
 
@@ -330,9 +343,8 @@ describe('SidePanel variant="docked"', () => {
     const classes = aside()!.className.split(' ');
     // Width, not a transform: an offscreen transform overflows the host,
     // which then scrolls sideways when the panel focuses a field.
-    expect(classes).toEqual(
-      expect.arrayContaining(['starting:w-0', 'overflow-clip']),
-    );
+    expect(classes).toContain('starting:w-0');
+    expect(aside()!.querySelector('.overflow-clip')).not.toBeNull();
     expect(aside()!.className).not.toContain('slide-in');
     const content = aside()!.querySelector<HTMLElement>(
       '[data-slot="side-panel-content"]',
@@ -340,7 +352,7 @@ describe('SidePanel variant="docked"', () => {
     // The content keeps its width, pinned right, so it slides rather than
     // reflowing while the panel grows.
     expect(content.className.split(' ')).toEqual(
-      expect.arrayContaining(['absolute', 'right-0', 'min-w-120']),
+      expect.arrayContaining(['absolute', 'right-0', 'min-w-(--panel-width)']),
     );
   });
 
@@ -362,7 +374,12 @@ describe('SidePanel variant="docked"', () => {
     it('keeps its last content while it shrinks out', async () => {
       await render(panel({ variant: 'docked' }));
       await render(
-        <SidePanel variant="docked" open={false} onOpenChange={() => {}}>
+        <SidePanel
+          variant="docked"
+          surface="artifact"
+          open={false}
+          onOpenChange={() => {}}
+        >
           {null}
         </SidePanel>,
       );
@@ -373,7 +390,12 @@ describe('SidePanel variant="docked"', () => {
       await render(panel({ variant: 'docked' }));
       await render(panel({ variant: 'docked' }, { title: 'later-note.md' }));
       await render(
-        <SidePanel variant="docked" open={false} onOpenChange={() => {}}>
+        <SidePanel
+          variant="docked"
+          surface="artifact"
+          open={false}
+          onOpenChange={() => {}}
+        >
           {null}
         </SidePanel>,
       );
@@ -386,15 +408,15 @@ describe('SidePanel variant="docked"', () => {
           .querySelector<HTMLElement>('[data-slot="side-panel-content"]')!
           .className.split(' ');
       await render(panel({ variant: 'docked' }));
-      // While it moves the content keeps the compact width and slides.
-      expect(content()).toContain('min-w-120');
+      // While it moves the content keeps the opening width and slides.
+      expect(content()).toContain('min-w-(--panel-width)');
       await act(async () => vi.advanceTimersByTime(300));
       // At rest it is the panel's width: a host narrower than 480px, or the
       // panel's own border, would clip its left side.
       expect(content()).toContain('w-full');
-      expect(content()).not.toContain('min-w-120');
+      expect(content()).not.toContain('min-w-(--panel-width)');
       await render(panel({ variant: 'docked', open: false }));
-      expect(content()).toContain('min-w-120');
+      expect(content()).toContain('min-w-(--panel-width)');
     });
 
     it('tells the page once it has shrunk out', async () => {
@@ -446,89 +468,288 @@ describe('SidePanel variant="docked"', () => {
     });
   });
 
-  it('has no Expand unless expandable', async () => {
-    await render(panel({ variant: 'docked' }));
-    expect(button('sidePanel.expand')).toBeNull();
-  });
-
-  it('steps compact, half, full and back from one button', async () => {
-    await render(panel({ variant: 'docked', expandable: 'artifact' }));
-    expect(aside()!.dataset.width).toBe('compact');
-
-    await click(button('sidePanel.expand'));
-    expect(aside()!.dataset.width).toBe('half');
-    // Half of a narrow host never shrinks it below its compact size.
-    expect(aside()!.className.split(' ')).toEqual(
-      expect.arrayContaining(['w-1/2', 'min-w-120']),
-    );
-
-    await click(button('sidePanel.expand'));
-    expect(aside()!.dataset.width).toBe('full');
-    expect(aside()!.className.split(' ')).toEqual(
-      expect.arrayContaining(['absolute', 'inset-0', 'z-20']),
-    );
-
-    await click(button('sidePanel.collapse'));
-    expect(aside()!.dataset.width).toBe('compact');
-    expect(aside()!.className.split(' ')).toContain('w-120');
-  });
-
-  it('remembers the last width per surface', async () => {
-    await render(panel({ variant: 'docked', expandable: 'artifact' }));
-    await click(button('sidePanel.expand'));
-    await act(async () => root.unmount());
-    root = createRoot(container);
-
-    await render(panel({ variant: 'docked', expandable: 'artifact' }));
-    expect(aside()!.dataset.width).toBe('half');
-
-    await act(async () => root.unmount());
-    root = createRoot(container);
-    await render(panel({ variant: 'docked', expandable: 'workflow-node' }));
-    expect(aside()!.dataset.width).toBe('compact');
-  });
-
-  // A second level that needs room (a workflow step's prompt): the panel
-  // shows it at least half wide, and the remembered width comes back after.
-  it('widens to atLeast while it is set, without remembering it', async () => {
-    await render(
-      panel({ variant: 'docked', expandable: 'artifact', atLeast: 'half' }),
-    );
-    expect(aside()!.dataset.width).toBe('half');
-    expect(localStorage.getItem('docsgpt-side-panel:artifact')).toBeNull();
-
-    await click(button('sidePanel.expand'));
-    expect(aside()!.dataset.width).toBe('full');
-    await click(button('sidePanel.collapse'));
-    expect(aside()!.dataset.width).toBe('half');
-
-    await render(panel({ variant: 'docked', expandable: 'artifact' }));
-    expect(aside()!.dataset.width).toBe('compact');
-  });
-
-  it('re-reads the width when the slot switches surface', async () => {
-    localStorage.setItem('docsgpt-side-panel:artifact', 'full');
-    await render(panel({ variant: 'docked' }));
-    expect(aside()!.dataset.width).toBe('compact');
-    await render(panel({ variant: 'docked', expandable: 'artifact' }));
-    expect(aside()!.dataset.width).toBe('full');
-  });
-
-  it('opens compact when storage is unavailable', async () => {
-    const spy = vi
-      .spyOn(Storage.prototype, 'getItem')
-      .mockImplementation(() => {
-        throw new Error('blocked');
+  describe('resizing', () => {
+    const key = 'docsgpt-side-panel:artifact';
+    const dock = (
+      props: Pick<Partial<SidePanelProps>, 'open' | 'surface' | 'atLeast'> = {},
+    ) => render(panel({ variant: 'docked', ...props }));
+    const edge = () =>
+      container.querySelector<HTMLElement>('[aria-label="sidePanel.resize"]');
+    const width = () => aside()!.style.getPropertyValue('--panel-width');
+    const reserved = () => aside()!.style.getPropertyValue('--panel-space');
+    const press = async (key: string, shiftKey = false) => {
+      await act(async () => {
+        edge()!.dispatchEvent(
+          new KeyboardEvent('keydown', { bubbles: true, key, shiftKey }),
+        );
       });
-    await render(panel({ variant: 'docked', expandable: 'artifact' }));
-    expect(aside()!.dataset.width).toBe('compact');
-    spy.mockRestore();
+    };
+    const drag = async (type: string, clientX: number, pointerId = 1) => {
+      await act(async () => {
+        edge()!.dispatchEvent(
+          new PointerEvent(type, { bubbles: true, pointerId, clientX }),
+        );
+      });
+    };
+
+    it('lets the separator resize with the keyboard and resets on double-click', async () => {
+      await dock();
+      expect(edge()!.getAttribute('role')).toBe('separator');
+      expect(edge()!.getAttribute('aria-orientation')).toBe('vertical');
+      expect(edge()!.getAttribute('aria-controls')).toBe(aside()!.id);
+      expect(edge()!.getAttribute('aria-valuemin')).toBe('360');
+      expect(edge()!.getAttribute('aria-valuemax')).toBe('800');
+      expect(edge()!.getAttribute('aria-valuenow')).toBe('480');
+      await press('ArrowLeft');
+      expect(width()).toBe('496px');
+      await press('ArrowRight', true);
+      expect(width()).toBe('432px');
+      await press('Home');
+      expect(width()).toBe('360px');
+      await press('End');
+      expect(width()).toBe('800px');
+      await act(async () => {
+        edge()!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+      });
+      expect(width()).toBe('480px');
+      expect(JSON.parse(localStorage.getItem(key)!)).toEqual({
+        w: 480,
+        full: false,
+      });
+    });
+
+    it('expands over the page, then returns to the last free width', async () => {
+      const show = (open: boolean) =>
+        render(
+          <>
+            <main />
+            {panel({ variant: 'docked', open })}
+          </>,
+        );
+      await show(true);
+      await press('ArrowLeft', true);
+      edge()!.focus();
+      await press('Enter');
+      expect(aside()!.dataset.width).toBe('full');
+      expect(width()).toBe('1200px');
+      expect(reserved()).toBe('544px');
+      expect(container.querySelector('main')!.inert).toBe(true);
+      expect(edge()).toBeNull();
+      expect(document.activeElement).toBe(button('sidePanel.collapse'));
+      await click(button('sidePanel.collapse'));
+      expect(width()).toBe('544px');
+      expect(container.querySelector('main')!.inert).toBe(false);
+      await click(button('sidePanel.expand'));
+      expect(aside()!.dataset.width).toBe('full');
+      expect(JSON.parse(localStorage.getItem(key)!)).toEqual({
+        w: 544,
+        full: true,
+      });
+      await show(false);
+      expect(container.querySelector('main')!.inert).toBe(false);
+    });
+
+    it('tracks a single pointer, clamps at min and saves only on release', async () => {
+      await dock();
+      const released = vi.fn(reserved);
+      container.addEventListener('panelresizeend', released);
+      await drag('pointerdown', 720);
+      expect(container.hasAttribute('data-resizing-panel')).toBe(true);
+      expect(
+        container.querySelector<HTMLElement>(
+          '[data-slot="panel-resize-cover"]',
+        )!.hidden,
+      ).toBe(false);
+      mediaReads.count = 0;
+      await drag('pointermove', 1060);
+      expect(width()).toBe('360px');
+      await drag('pointermove', 600);
+      expect(width()).toBe('600px');
+      expect(reserved()).toBe('600px');
+      await drag('pointerup', 800, 2);
+      expect(mediaReads.count).toBe(0);
+      expect(localStorage.getItem(key)).toBeNull();
+      await drag('pointerup', 580);
+      expect(width()).toBe('620px');
+      expect(JSON.parse(localStorage.getItem(key)!)).toEqual({
+        w: 620,
+        full: false,
+      });
+      expect(container.hasAttribute('data-resizing-panel')).toBe(false);
+      expect(
+        container.querySelector<HTMLElement>(
+          '[data-slot="panel-resize-cover"]',
+        )!.hidden,
+      ).toBe(true);
+      expect(released).toHaveBeenCalledTimes(1);
+      expect(released).toHaveReturnedWith('620px');
+    });
+
+    it('keeps focus and the saved width on a click mid-open', async () => {
+      await dock();
+      const close = button('sidePanel.close')!;
+      close.focus();
+      vi.spyOn(aside()!, 'getBoundingClientRect').mockReturnValue(
+        new DOMRect(0, 0, 180, 600),
+      );
+      await drag('pointerdown', 1020);
+      await drag('pointerup', 1020);
+      expect(document.activeElement).toBe(close);
+      expect(width()).toBe('480px');
+      expect(localStorage.getItem(key)).toBeNull();
+    });
+
+    it('resists past max, snaps after 96px and reverses after 32px in one drag', async () => {
+      await dock();
+      await drag('pointerdown', 720);
+      await drag('pointermove', 305);
+      expect(parseFloat(width())).toBeCloseTo(815, 0);
+      expect(reserved()).toBe('800px');
+      await drag('pointermove', 304);
+      expect(width()).toBe('1200px');
+      expect(reserved()).toBe('800px');
+      await drag('pointermove', 335);
+      expect(width()).toBe('1200px');
+      await drag('pointermove', 336);
+      expect(parseFloat(width())).toBeLessThan(815);
+      expect(localStorage.getItem(key)).toBeNull();
+      await drag('pointerup', 320);
+      expect(width()).toBe('800px');
+      expect(JSON.parse(localStorage.getItem(key)!)).toEqual({
+        w: 800,
+        full: false,
+      });
+    });
+
+    it('restores max after a drag to full and remembers the result per surface', async () => {
+      await dock();
+      await drag('pointerdown', 720);
+      await drag('pointerup', 300);
+      expect(edge()).toBeNull();
+      expect(JSON.parse(localStorage.getItem(key)!)).toEqual({
+        w: 800,
+        full: true,
+      });
+      await dock({ surface: 'drafter' });
+      expect(width()).toBe('480px');
+      await dock();
+      expect(width()).toBe('1200px');
+      await click(button('sidePanel.collapse'));
+      expect(width()).toBe('800px');
+    });
+
+    it.each(['pointercancel', 'lostpointercapture'])(
+      'cancels a resize on %s',
+      async (type) => {
+        await dock();
+        await drag('pointerdown', 720);
+        await drag('pointermove', 300);
+        await drag(type, 300);
+        expect(width()).toBe('480px');
+        expect(container.hasAttribute('data-resizing-panel')).toBe(false);
+        expect(localStorage.getItem(key)).toBeNull();
+      },
+    );
+
+    it('removes the cover and clears the host on close during a drag', async () => {
+      await dock();
+      await drag('pointerdown', 720);
+      await drag('pointermove', 450);
+      await dock({ open: false });
+      expect(container.hasAttribute('data-resizing-panel')).toBe(false);
+      expect(localStorage.getItem(key)).toBeNull();
+    });
+
+    it('temporarily clamps the remembered width and forces full below 760px', async () => {
+      let resize!: () => void;
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          constructor(callback: () => void) {
+            resize = callback;
+          }
+          observe() {}
+          disconnect() {}
+          unobserve() {}
+        },
+      );
+      const setHost = async (value: number) => {
+        Object.defineProperty(container, 'clientWidth', { value });
+        await act(async () => resize());
+      };
+      try {
+        localStorage.setItem(key, JSON.stringify({ w: 750, full: false }));
+        await dock();
+        await setHost(900);
+        expect(width()).toBe('500px');
+        await setHost(760);
+        expect(width()).toBe('360px');
+        expect(edge()).not.toBeNull();
+        await setHost(759);
+        expect(width()).toBe('759px');
+        expect(reserved()).toBe('0px');
+        expect(edge()).toBeNull();
+        expect(button('sidePanel.expand')).toBeNull();
+        expect(button('sidePanel.collapse')).toBeNull();
+        await setHost(1200);
+        expect(width()).toBe('750px');
+        expect(JSON.parse(localStorage.getItem(key)!)).toEqual({
+          w: 750,
+          full: false,
+        });
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it('uses the half floor only for the current subview', async () => {
+      await dock({ atLeast: 'half' });
+      expect(width()).toBe('600px');
+      expect(edge()!.getAttribute('aria-valuemin')).toBe('600');
+      expect(localStorage.getItem(key)).toBeNull();
+      await click(button('sidePanel.expand'));
+      await click(button('sidePanel.collapse'));
+      expect(width()).toBe('600px');
+      await dock();
+      expect(width()).toBe('480px');
+    });
+
+    it.each([
+      ['compact', '480px'],
+      ['half', '600px'],
+      ['full', '1200px'],
+      ['invalid', '480px'],
+      ['{"w":"oops","full":true}', '480px'],
+    ])('reads old or invalid storage (%s)', async (value, expected) => {
+      localStorage.setItem(key, value);
+      await dock();
+      expect(width()).toBe(expected);
+    });
+
+    it('still resizes when storage is blocked', async () => {
+      vi.stubGlobal('localStorage', {
+        getItem: () => {
+          throw new Error('blocked');
+        },
+        setItem: () => {
+          throw new Error('blocked');
+        },
+      });
+      try {
+        await dock();
+        expect(width()).toBe('480px');
+        await press('ArrowLeft');
+        expect(width()).toBe('496px');
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
   });
 
   it('is a full-width right sheet on a phone', async () => {
     media.isMobile = true;
     media.isDesktop = false;
-    await render(panel({ variant: 'docked', expandable: 'artifact' }));
+    await render(panel({ variant: 'docked', surface: 'artifact' }));
     expect(aside()).toBeNull();
     const content = document.querySelector<HTMLElement>(
       '[data-slot="sheet-content"]',
@@ -590,7 +811,12 @@ describe('SidePanel variant="docked"', () => {
     media.isMobile = true;
     media.isDesktop = false;
     await render(
-      <SidePanel variant="docked" open onOpenChange={() => undefined}>
+      <SidePanel
+        variant="docked"
+        surface="artifact"
+        open
+        onOpenChange={() => undefined}
+      >
         <PanelHeader title="renewal-note.md" />
         <PanelBody>
           <input data-testid="field" autoFocus />
@@ -648,7 +874,12 @@ describe('PanelHeader', () => {
 describe('PanelBody scroll={false}', () => {
   it('lets the content own its scroller', async () => {
     await render(
-      <SidePanel open onOpenChange={() => undefined} variant="docked">
+      <SidePanel
+        open
+        onOpenChange={() => undefined}
+        variant="docked"
+        surface="artifact"
+      >
         <PanelHeader title="Artifact" />
         <PanelBody scroll={false}>Body</PanelBody>
       </SidePanel>,
@@ -662,7 +893,12 @@ describe('PanelBody scroll={false}', () => {
 describe('PanelFooter', () => {
   it('is a separated, right-aligned action row', async () => {
     await render(
-      <SidePanel open onOpenChange={() => undefined} variant="docked">
+      <SidePanel
+        open
+        onOpenChange={() => undefined}
+        variant="docked"
+        surface="artifact"
+      >
         <PanelHeader title="Details" />
         <PanelBody>Body</PanelBody>
         <PanelFooter>

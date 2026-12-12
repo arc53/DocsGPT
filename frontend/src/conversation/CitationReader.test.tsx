@@ -111,7 +111,12 @@ describe('CitationReader', () => {
     await act(async () => {
       root.render(
         <MemoryRouter>
-          <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+          <SidePanel
+            variant="docked"
+            surface="artifact"
+            open
+            onOpenChange={vi.fn()}
+          >
             <CitationReader source={source} number={2} onBack={onBack} />
           </SidePanel>
         </MemoryRouter>,
@@ -371,7 +376,12 @@ describe('CitationReader › Open in Knowledge', () => {
     await act(async () => {
       root.render(
         <MemoryRouter>
-          <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+          <SidePanel
+            variant="docked"
+            surface="artifact"
+            open
+            onOpenChange={vi.fn()}
+          >
             <CitationReader source={source} number={1} onBack={vi.fn()} />
           </SidePanel>
         </MemoryRouter>,
@@ -506,7 +516,12 @@ describe('CitationReader › provenance', () => {
     await act(async () => {
       root.render(
         <MemoryRouter>
-          <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+          <SidePanel
+            variant="docked"
+            surface="artifact"
+            open
+            onOpenChange={vi.fn()}
+          >
             <CitationReader
               source={source}
               number={1}

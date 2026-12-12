@@ -75,7 +75,7 @@ export default function NodePanel({
   return (
     <SidePanel
       variant="docked"
-      expandable="workflow-node"
+      surface="workflow-node"
       atLeast={subview ? 'half' : undefined}
       open
       onOpenChange={(open) => !open && onClose()}

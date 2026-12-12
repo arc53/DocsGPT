@@ -6106,7 +6106,8 @@
     "back": "戻る",
     "close": "閉じる",
     "collapse": "縮小",
-    "expand": "拡大"
+    "expand": "拡大",
+    "resize": "パネルのサイズを変更"
   },
   "sourceDocs": "ソース",
   "tagline": "DocsGPTはGenAIを使用しています。重要な情報はソースで確認してください。",

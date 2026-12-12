@@ -1,0 +1,238 @@
+import * as React from 'react';
+
+const DEFAULT = 480;
+const MIN = 360;
+const PAGE_MIN = 400;
+const PULL = 96;
+const PULL_BACK = 32;
+
+type Width = { w: number; full: boolean };
+type Preference = { w: number | 'half'; full: boolean };
+
+const storageKey = (surface: string) => `docsgpt-side-panel:${surface}`;
+
+function readWidth(surface?: string): Preference {
+  const fallback = { w: DEFAULT, full: false };
+  if (!surface) return fallback;
+  try {
+    const raw = localStorage.getItem(storageKey(surface));
+    if (!raw || raw === 'compact') return fallback;
+    // The old half step needs a measured host. The next user action will
+    // save its resolved width in pixels, just like a newly dragged width.
+    if (raw === 'half') return { w: 'half', full: false };
+    if (raw === 'full') return { w: DEFAULT, full: true };
+    const { w, full } = JSON.parse(raw);
+    if (Number.isFinite(w) && w > 0 && typeof full === 'boolean') {
+      return { w, full };
+    }
+  } catch {
+    // Invalid JSON or storage blocked.
+  }
+  return fallback;
+}
+
+// A negative left margin offsets any width beyond the reserved space. The
+// overlay can travel to full without squeezing the adjacent page below 400px.
+function setWidth(panel: HTMLElement, width: number, space: number) {
+  panel.style.setProperty('--panel-width', `${width}px`);
+  panel.style.setProperty('--panel-space', `${space}px`);
+}
+
+type Drag = {
+  id: number;
+  startX: number;
+  startWidth: number;
+  snapped: boolean;
+  panel: HTMLElement;
+  edge: HTMLElement;
+  finish: (next?: Width) => void;
+};
+
+type ResizeOptions = {
+  panelRef: React.RefObject<HTMLElement | null>;
+  surface?: string;
+  atLeast?: 'half';
+  open: boolean;
+};
+
+function useSidePanelResize({
+  panelRef,
+  surface,
+  atLeast,
+  open,
+}: ResizeOptions) {
+  const coverRef = React.useRef<HTMLDivElement>(null);
+  const expandRef = React.useRef<HTMLButtonElement>(null);
+  const drag = React.useRef<Drag | null>(null);
+  const [host, setHost] = React.useState(
+    () => globalThis.innerWidth || DEFAULT + PAGE_MIN,
+  );
+  const [saved, setSaved] = React.useState(() => ({
+    surface,
+    ...readWidth(surface),
+  }));
+  if (saved.surface !== surface) {
+    setSaved({ surface, ...readWidth(surface) });
+  }
+
+  const half = Math.round(host / 2);
+  const max = host - PAGE_MIN;
+  const forced = max < MIN;
+  const min = atLeast ? Math.min(half, max) : MIN;
+  const clamp = (w: number) => Math.min(max, Math.max(min, Math.round(w)));
+  const preferred = saved.w === 'half' ? half : saved.w;
+  const free = forced ? 0 : clamp(preferred);
+  const full = forced || saved.full;
+  const width = full ? host : free;
+
+  // A change of host, surface or subview also ends any outstanding capture.
+  // Read the host only on resize, never on a pointermove.
+  React.useLayoutEffect(() => {
+    if (panelRef.current && open) setWidth(panelRef.current, width, free);
+    return () => drag.current?.finish();
+  }, [open, panelRef, surface, atLeast, host, width, free]);
+
+  React.useLayoutEffect(() => {
+    const parent = panelRef.current?.parentElement;
+    if (!open || !parent) return;
+    const measure = () => {
+      const available = parent.clientWidth;
+      if (available) setHost(available);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(parent);
+    return () => observer.disconnect();
+  }, [open, panelRef]);
+
+  function save(next: Width) {
+    if (!surface) return;
+    setSaved({ surface, ...next });
+    try {
+      localStorage.setItem(storageKey(surface), JSON.stringify(next));
+    } catch {
+      // The panel remains resizable when storage is blocked.
+    }
+  }
+
+  function toggle() {
+    // A window clamp or a temporary subview floor must not overwrite the
+    // width that should come back when there is room again.
+    save({ w: preferred, full: !full });
+  }
+
+  function onKeyDown(event: React.KeyboardEvent) {
+    if (drag.current) return;
+    const step = event.shiftKey ? 64 : 16;
+    const targets: Record<string, number> = {
+      ArrowLeft: free + step,
+      ArrowRight: free - step,
+      Home: min,
+      End: max,
+    };
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      expandRef.current?.focus();
+      toggle();
+    } else if (Object.hasOwn(targets, event.key)) {
+      event.preventDefault();
+      const w = clamp(targets[event.key]);
+      if (w !== free) save({ w, full: false });
+    }
+  }
+
+  function onPointerDown(event: React.PointerEvent<HTMLDivElement>) {
+    const panel = panelRef.current;
+    const parent = panel?.parentElement;
+    const cover = coverRef.current;
+    if (!panel || !parent || !cover || event.button !== 0 || drag.current)
+      return;
+    event.preventDefault();
+    const edge = event.currentTarget;
+    const id = event.pointerId;
+    const startWidth = panel.getBoundingClientRect().width || free;
+    edge.setPointerCapture(id);
+    parent.dataset.resizingPanel = '';
+    panel.dataset.drag = 'free';
+    cover.hidden = false;
+    setWidth(panel, startWidth, Math.min(startWidth, max));
+
+    const cancel = () => finish();
+    const finish = (next?: Width) => {
+      drag.current = null;
+      window.removeEventListener('blur', cancel);
+      if (edge.hasPointerCapture(id)) edge.releasePointerCapture(id);
+      cover.hidden = true;
+      const w = next?.w ?? free;
+      setWidth(panel, next?.full ? host : w, w);
+      edge.setAttribute('aria-valuenow', String(w));
+      if (next) save(next);
+      // The canvas can now measure the final page allocation, even if the
+      // last pointerup moved further than the preceding pointermove.
+      delete parent.dataset.resizingPanel;
+      parent.dispatchEvent(new Event('panelresizeend', { bubbles: true }));
+      delete panel.dataset.drag;
+    };
+    drag.current = {
+      id,
+      startX: event.clientX,
+      startWidth,
+      snapped: false,
+      panel,
+      edge,
+      finish,
+    };
+    window.addEventListener('blur', cancel);
+  }
+
+  function onPointerMove(event: React.PointerEvent) {
+    const d = drag.current;
+    if (!d || d.id !== event.pointerId) return;
+    const raw = d.startWidth + d.startX - event.clientX;
+    const space = clamp(raw);
+    const over = Math.max(0, raw - max);
+    const snap = d.snapped ? over > PULL - PULL_BACK : over >= PULL;
+    if (snap !== d.snapped) {
+      d.snapped = snap;
+      d.panel.dataset.drag = snap ? 'full' : 'return';
+    } else if (!over) {
+      d.panel.dataset.drag = 'free';
+    }
+    // Resistance grows smoothly from one pixel per five of extra pull.
+    const give = 40 * (1 - Math.exp(-over / 200));
+    setWidth(d.panel, snap ? host : space + give, space);
+    d.edge.setAttribute('aria-valuenow', String(space));
+    return { w: space, full: snap };
+  }
+
+  function onPointerUp(event: React.PointerEvent) {
+    const d = drag.current;
+    if (!d || d.id !== event.pointerId) return;
+    d.finish(event.clientX === d.startX ? undefined : onPointerMove(event));
+  }
+
+  function onPointerCancel(event: React.PointerEvent) {
+    if (drag.current?.id === event.pointerId) drag.current.finish();
+  }
+
+  return {
+    width,
+    full,
+    coverRef,
+    expand: forced ? null : { full, toggle, ref: expandRef },
+    edge: {
+      'aria-valuemin': min,
+      'aria-valuemax': max,
+      'aria-valuenow': free,
+      onKeyDown,
+      onPointerDown,
+      onPointerMove,
+      onPointerUp,
+      onPointerCancel,
+      onLostPointerCapture: onPointerCancel,
+      onDoubleClick: () => save({ w: DEFAULT, full: false }),
+    },
+  };
+}
+
+export { useSidePanelResize };

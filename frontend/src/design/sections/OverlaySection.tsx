@@ -144,7 +144,7 @@ export default function OverlaySection() {
       </Example>
       <Example
         title="Docked side panel"
-        code='<div className="relative flex"><main className="min-w-0 flex-1"/><SidePanel variant="docked" expandable="design-demo">…</SidePanel></div>'
+        code='<div className="relative flex"><main className="min-w-0 flex-1"/><SidePanel variant="docked" surface="design-demo">…</SidePanel></div>'
       >
         <DockedPanelDemo />
       </Example>
