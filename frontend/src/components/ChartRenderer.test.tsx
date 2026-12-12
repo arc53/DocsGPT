@@ -104,6 +104,22 @@ describe('ChartRenderer', () => {
     expect(container.querySelector('pre')?.textContent).toContain('{not json');
   });
 
+  it('shows the original code instead of plotting an overflowing aggregate', async () => {
+    const code = JSON.stringify({
+      type: 'bar',
+      labels: ['A', 'B'],
+      datasets: [
+        ...Array.from({ length: 4 }, () => ({ data: [1.6e308, 0] })),
+        { data: [1e308, 0] },
+        { data: [1e308, 0] },
+      ],
+    });
+    await render(code);
+    expect(chartProps.bar).toBeNull();
+    expect(container.textContent).toContain('chart.errors.invalidShape');
+    expect(container.querySelector('pre')?.textContent).toContain(code);
+  });
+
   it('downloads the canvas as a PNG', async () => {
     const toDataURL = vi
       .spyOn(HTMLCanvasElement.prototype, 'toDataURL')

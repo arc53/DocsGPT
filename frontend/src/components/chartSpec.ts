@@ -132,15 +132,17 @@ export function parseChartSpec(source: string): ChartSpecResult {
 export function foldChartDatasets(
   datasets: ChartDataset[],
   otherLabel: string,
-): ChartDataset[] {
+): ChartDataset[] | null {
   if (datasets.length <= 5) return datasets;
 
+  const ranked = datasets.map(({ data }, index) => ({
+    index,
+    total: data.reduce((sum, value) => sum + value, 0),
+  }));
+  if (ranked.some(({ total }) => !Number.isFinite(total))) return null;
+
   const retained = new Set(
-    datasets
-      .map(({ data }, index) => ({
-        index,
-        total: data.reduce((sum, value) => sum + value, 0),
-      }))
+    ranked
       .sort((a, b) => b.total - a.total)
       .slice(0, 4)
       .map(({ index }) => index),
@@ -151,6 +153,7 @@ export function foldChartDatasets(
       0,
     ),
   );
+  if (other.some((value) => !Number.isFinite(value))) return null;
   return [
     ...datasets.filter((_dataset, index) => retained.has(index)),
     { label: otherLabel, data: other },

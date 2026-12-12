@@ -240,6 +240,18 @@ describe('chart fences', () => {
     ).toBe(spec);
   });
 
+  it('preserves a nested chart instance when streaming finishes', () => {
+    const answer = ['> ```chart', '> ' + spec, '> ```'].join('\n');
+    render(answer, true);
+    const chart = container.querySelector('blockquote [data-testid="chart"]');
+    expect(chart).not.toBeNull();
+
+    render(answer);
+    expect(container.querySelector('blockquote [data-testid="chart"]')).toBe(
+      chart,
+    );
+  });
+
   it('resolves links on both sides of a chart against shared references', () => {
     render(
       [

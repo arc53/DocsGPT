@@ -56,7 +56,6 @@ const ChartContent: React.FC<ChartRendererProps> = ({ code }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const [hiddenSeries, setHiddenSeries] = useState<Set<number>>(new Set());
   const result = useMemo(() => parseChartSpec(code), [code]);
-  const errorMessage = result.ok ? null : t(`chart.errors.${result.code}`);
 
   const chart = useMemo(() => {
     if (!result.ok) return null;
@@ -69,6 +68,7 @@ const ChartContent: React.FC<ChartRendererProps> = ({ code }) => {
       })),
       t('chart.other'),
     );
+    if (!series) return null;
 
     const options = {
       responsive: true,
@@ -130,6 +130,9 @@ const ChartContent: React.FC<ChartRendererProps> = ({ code }) => {
 
     return { spec, datasets, options };
   }, [result, palette, foreground, t]);
+  const errorMessage = result.ok
+    ? t('chart.errors.invalidShape')
+    : t(`chart.errors.${result.code}`);
 
   const toggleSeries = (index: number) => {
     setHiddenSeries((previous) => {
