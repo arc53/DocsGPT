@@ -1589,6 +1589,51 @@ describe('Prompts page', () => {
     },
   );
 
+  it.each(['phone', 'desktop'])(
+    'returns to the same change after reopening the full drafter on %s',
+    async (device) => {
+      media.isMobile = device === 'phone';
+      localStorage.setItem(
+        'docsgpt-side-panel:drafter',
+        JSON.stringify({ w: 480, full: true }),
+      );
+      drafter.config = { enabled: true };
+      stream.scripts = [proposal(REVIEW)];
+      withText('You check vendors.');
+      await render();
+      await openCard('Vendor checks');
+      const improve = button('drafter.improve', view()!)!;
+      const activate = (target: HTMLButtonElement) =>
+        act(async () => {
+          target.focus();
+          target.click();
+        });
+      await activate(improve);
+      await activate(
+        document.querySelector<HTMLButtonElement>(
+          '[data-suggestion="review"]',
+        )!,
+      );
+      const change = () =>
+        button('drafter.prompt.review.change:{"number":1}', document.body)!;
+      const accept = button('drafter.prompt.accept', view()!)!;
+      await activate(change());
+      expect(document.activeElement).toBe(accept);
+
+      const edit = view()!.querySelector<HTMLElement>('[data-edit-id="e1"]')!;
+      edit.scrollIntoView = vi.fn();
+      await activate(
+        media.isMobile
+          ? button('drafter.prompt.backToDrafter', view()!)!
+          : improve,
+      );
+      await activate(change());
+      expect(improve.getAttribute('aria-expanded')).toBe('false');
+      expect(document.activeElement).toBe(accept);
+      expect(edit.scrollIntoView).toHaveBeenCalledOnce();
+    },
+  );
+
   it('reviews the prompt against the checklist and lists what it found', async () => {
     drafter.config = { enabled: true };
     stream.scripts = [proposal(REVIEW), [{ type: 'end' }]];
