@@ -83,7 +83,6 @@ import {
   roleOf,
   type AccessFields,
 } from '../utils/accessUtils';
-import { formatCount } from '../utils/dateTimeUtils';
 import { readerIdFromToken } from '../utils/personLabel';
 import { agentUseCount } from '../utils/resourceUsage';
 import {
@@ -119,7 +118,7 @@ import {
   type ToolKindFilter,
 } from './toolGroups';
 import { APIToolType, UserToolType } from './types';
-import UsedByAgents from './UsedByAgents';
+import UsedByAgents, { usedBySentence } from './UsedByAgents';
 import { useFolderPage } from './useFolderPage';
 import { selectCanCreateHere, selectInTeam } from './workspaceAccess';
 
@@ -425,7 +424,6 @@ export default function Tools() {
         label: t('settings.tools.delete'),
         onClick: () => handleDeleteTool(tool),
         variant: 'destructive',
-        separatorBefore: true,
       });
     }
     return options;
@@ -1183,8 +1181,8 @@ export default function Tools() {
         description={
           agentUseCount(toolToDelete?.used_by) > 0
             ? t('settings.tools.deleteUsedBy', {
-                count: agentUseCount(toolToDelete?.used_by),
-                formatted: formatCount(agentUseCount(toolToDelete?.used_by)),
+                ...usedBySentence(t, toolToDelete?.used_by),
+                interpolation: { escapeValue: false },
               })
             : t('settings.tools.deleteConsequence')
         }

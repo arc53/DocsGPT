@@ -47,17 +47,19 @@ describe('usePromptDetail', () => {
   let container: HTMLDivElement;
   let root: Root;
   const current = { detail: null as PromptDetail | null };
+  const onSaved = vi.fn();
 
   function Host() {
     current.detail = usePromptDetail({
       prompts: [own, other],
-      onSaved: () => undefined,
+      onSaved,
     });
     return null;
   }
 
   beforeEach(async () => {
     Object.values(service).forEach((fn) => fn.mockReset());
+    onSaved.mockReset();
     const store = configureStore({
       reducer: {
         preference: preferenceReducer,
@@ -199,5 +201,39 @@ describe('usePromptDetail', () => {
       detail().setContent('Hello.');
     });
     expect(detail().canSave).toBe(false);
+  });
+
+  // Saved, closed and another prompt opened before the save landed: the
+  // save is no longer the open prompt's, so it leaves that one alone.
+  it("leaves a prompt opened during another's save as it is", async () => {
+    service.getSinglePrompt.mockImplementation((id: string) =>
+      response({
+        content: id === own.id ? 'Hello.' : 'Tier 2.',
+        updated_at: 'v1',
+      }),
+    );
+    const late = deferred();
+    service.updatePrompt.mockImplementation(() => late.promise);
+    await act(async () => detail().open(own));
+    await act(async () => detail().setContent('Hello there.'));
+    let saving: Promise<unknown> = Promise.resolve();
+    await act(async () => {
+      saving = detail().save();
+    });
+    await act(async () => detail().close());
+    await act(async () => detail().open(other));
+    expect(detail().dirty).toBe(false);
+    await act(async () => {
+      late.resolve({ success: true, updated_at: 'v2' });
+      await saving;
+    });
+    expect(detail().target).toEqual({ kind: 'edit', prompt: other });
+    expect(detail().content).toBe('Tier 2.');
+    expect(detail().dirty).toBe(false);
+    expect(onSaved).toHaveBeenCalledWith({
+      id: own.id,
+      name: own.name,
+      current: false,
+    });
   });
 });

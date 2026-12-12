@@ -9,6 +9,7 @@ import devicesService, {
 } from '../api/services/devicesService';
 import CopyButton from '../components/CopyButton';
 import ToolIcon from '../components/ToolIcon';
+import UnsavedChangesDialog from '../components/UnsavedChangesDialog';
 import DetailBreadcrumb from '../navigation/DetailBreadcrumb';
 import DeviceAuditList from './DeviceAuditList';
 import { Alert, AlertDescription } from '../components/ui/alert';
@@ -32,6 +33,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from '../components/ui/select';
+import { useLeaveGuard } from '../hooks/useLeaveGuard';
+import { useQueuedSave } from '../hooks/useQueuedSave';
 import ConfirmationModal from '../modals/ConfirmationModal';
 import { ActiveState } from '../models/misc';
 import { selectToken } from '../preferences/preferenceSlice';
@@ -67,11 +70,17 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
   const loadRequestId = React.useRef(0);
 
   const [revokeState, setRevokeState] = React.useState<ActiveState>('INACTIVE');
+  const [showLeaveModal, setShowLeaveModal] = React.useState(false);
   const [auditOpen, setAuditOpen] = React.useState(false);
   const [auditLoaded, setAuditLoaded] = React.useState(false);
   const auditId = React.useId();
 
+  // The device as the server last stored it, set before the page renders
+  // it: a save queued behind another compares with what that one stored.
+  const storedDevice = React.useRef<Device | null>(null);
+
   const applyDevice = React.useCallback((d: Device) => {
+    storedDevice.current = d;
     setDevice(d);
     setName(d.name || '');
     setDescription(d.description || '');
@@ -106,34 +115,67 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
     };
   }, [loadDevice]);
 
+  // A failed reload shows only its error, and Retry replaces the form: no
+  // edit is left to keep.
   const hasUnsavedChanges =
     !!device &&
-    !!name.trim() &&
+    !loadFailed &&
     ((device.name || '') !== name ||
       (device.description || '') !== description ||
       device.approval_mode !== approvalMode);
+  // A blank name can't be saved; leaving still asks about the edit.
+  const canSave = hasUnsavedChanges && !!name.trim();
 
-  const handleSaveChanges = async () => {
-    if (!deviceId || !device || !hasUnsavedChanges) return;
+  // The crumb goes back through a callback, not a route, so it asks here;
+  // the guard covers a reload or a closed tab.
+  useLeaveGuard(hasUnsavedChanges);
+  const handleBackClick = () => {
+    if (hasUnsavedChanges) {
+      setShowLeaveModal(true);
+    } else {
+      handleGoBack();
+    }
+  };
+
+  // Rejects on failure, so the leave prompt can keep its error open. The
+  // inline Save and the leave prompt's share one queue: a save asked for
+  // while another runs waits, then sends the edit as it stands.
+  const saveDevice = useQueuedSave(async (queued) => {
+    const stored = storedDevice.current;
+    if (!deviceId || !stored || loadFailed || !name.trim()) return;
     const payload: Partial<
       Pick<Device, 'name' | 'description' | 'approval_mode'>
     > = {};
-    if ((device.name || '') !== name) payload.name = name;
-    if ((device.description || '') !== description)
+    if ((stored.name || '') !== name) payload.name = name;
+    if ((stored.description || '') !== description)
       payload.description = description;
-    if (device.approval_mode !== approvalMode)
+    if (stored.approval_mode !== approvalMode)
       payload.approval_mode = approvalMode;
+    if (Object.keys(payload).length === 0) return;
 
     setSaving(true);
     setSaveFailed(false);
     try {
       const next = await devicesService.update(deviceId, payload, token);
-      applyDevice(next);
+      // A save waiting behind this one sends the edit made meanwhile, so
+      // this answer mustn't put the older values back in the form first.
+      if (queued()) {
+        storedDevice.current = next;
+        setDevice(next);
+      } else {
+        applyDevice(next);
+      }
+    } finally {
+      setSaving(false);
+    }
+  });
+
+  const handleSaveChanges = async () => {
+    try {
+      await saveDevice();
     } catch (err) {
       console.error('update device failed', err);
       setSaveFailed(true);
-    } finally {
-      setSaving(false);
     }
   };
 
@@ -163,7 +205,7 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
           <DetailBreadcrumb
             parentLabel={t('settings.tools.label')}
             currentLabel={tool.customName || tool.displayName || tool.name}
-            onParentClick={handleGoBack}
+            onParentClick={handleBackClick}
           />
         </div>
         <EmptyState
@@ -184,7 +226,7 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
           currentLabel={
             device?.name || tool.customName || tool.displayName || tool.name
           }
-          onParentClick={handleGoBack}
+          onParentClick={handleBackClick}
         />
         <div className="flex shrink-0 items-center gap-2">
           <Button
@@ -192,7 +234,7 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
             size="field"
             shape="pill"
             onClick={handleSaveChanges}
-            disabled={!hasUnsavedChanges || loading}
+            disabled={!canSave || loading}
             loading={saving}
           >
             {t('settings.tools.save')}
@@ -393,6 +435,24 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
         submitLabel={t('settings.devices.revoke')}
         variant="destructive"
       />
+      {showLeaveModal && (
+        <UnsavedChangesDialog
+          name={device?.name}
+          // Offered only while the edit can be saved; a blank name can't.
+          onSave={
+            canSave
+              ? async () => {
+                  await saveDevice();
+                  setShowLeaveModal(false);
+                  handleGoBack();
+                }
+              : undefined
+          }
+          error={t('common.actionFailed')}
+          onClose={() => setShowLeaveModal(false)}
+          onLeave={handleGoBack}
+        />
+      )}
     </div>
   );
 }

@@ -7,7 +7,7 @@ import os.path
 from functools import partial
 from typing import Any, Callable, Optional
 
-from openai import BadRequestError, OpenAI
+from openai import APIError, BadRequestError, OpenAI
 
 from docsgpt.attachment_names import normalize_attachment_filename
 from docsgpt.core import log_context
@@ -109,6 +109,19 @@ def _is_previous_response_not_found(error: Exception) -> bool:
     return "previous response" in text and "not found" in text
 
 
+def _is_chain_rejection(error: Exception) -> bool:
+    """The provider refused a chained request because its stored transcript disagrees with it.
+
+    Either the response it chains onto is gone, or the request answers a call
+    that transcript does not hold (or misses one it does). The same input sent
+    unchained, as the full local history, is accepted.
+    """
+    if _is_previous_response_not_found(error):
+        return True
+    text = str(error)
+    return "No tool call found for function call output" in text or "No tool output found for function call" in text
+
+
 def _data_url_mime(value) -> Optional[str]:
     """The MIME type of a ``data:`` URL, or None."""
     if isinstance(value, str) and value.startswith("data:"):
@@ -165,6 +178,28 @@ def _truncate_base64_for_logging(messages):
         truncated.append(msg_copy)
 
     return truncated
+
+
+class ResponsesAPIError(RuntimeError):
+    """A Responses call the provider failed, with the provider's error code.
+
+    Attributes:
+        code: The provider's error code (``server_error``, ...), or None
+            when it sent none.
+        param: The request field the error names, or None.
+    """
+
+    def __init__(self, message: str, code: Optional[str] = None, param: Optional[str] = None) -> None:
+        """Keep the message as the exception text, and the code and param beside it.
+
+        Args:
+            message: The error text.
+            code: The provider's error code.
+            param: The request field the error names.
+        """
+        super().__init__(message)
+        self.code = code
+        self.param = param
 
 
 class _RespFunction:
@@ -290,6 +325,14 @@ class OpenAILLM(BaseLLM):
         # call_ids the most recent response emitted; the chained-request
         # coverage guard checks the next turn answers all of them.
         self._last_response_call_ids = set()
+        # True when ``_last_response_call_ids`` is known to list every call of
+        # the response the next request chains onto, even when it is empty (a
+        # finished answer). The guard then also drops outputs that response
+        # never asked for; while unknown it only runs on a non-empty set.
+        self._chain_call_ids_known = False
+        # Whether the request in flight went out chained, so a rejection of
+        # the chain can be retried unchained.
+        self._request_chained = False
         self._last_reasoning_items = []
         self._last_usage = None
         # One-shot guard consumed by ``_prefer_provider_usage``: fresh
@@ -392,6 +435,7 @@ class OpenAILLM(BaseLLM):
         # Tolerant of rows persisted before ``call_ids`` existed: an empty
         # set keeps the guard disabled rather than rejecting the state.
         self._last_response_call_ids = set(state.get("call_ids") or ())
+        self._chain_call_ids_known = "call_ids" in state
         self._last_reasoning_items = list(state.get("reasoning_items") or [])
         self._reasoning_for_calls = dict(state.get("reasoning_for_calls") or {})
         self._call_rounds = [list(r) for r in state.get("call_rounds") or [] if isinstance(r, list)]
@@ -526,6 +570,38 @@ class OpenAILLM(BaseLLM):
         else:
             self._chain_reset_hint = "previous_call_failed"
 
+    def _unchain_after_rejection(self, error: Exception, model: Any) -> bool:
+        """Drop the chain when the provider refused it, so the call can be retried unchained.
+
+        A chained request is checked only against what this process knows of
+        the stored transcript; a rejection means the two disagree. The full
+        local history is accepted, so the same model retries once with it
+        rather than the turn moving to the fallback model.
+
+        Args:
+            error: What the chained request raised.
+            model: The model it went to.
+
+        Returns:
+            True when the request was chained and the error is a chain
+            rejection; the caller then retries without ``previous_response_id``.
+        """
+        if not (self._request_chained and _is_chain_rejection(error)):
+            return False
+        # A read the consumer abandoned (a stalled first token) stops here
+        # instead of resetting chain state that later calls rely on.
+        with stream_commit():
+            logger.warning(
+                "Chained Responses request rejected; retrying unchained on %s: %s",
+                model,
+                str(error)[:300],
+            )
+            self._request_chained = False
+            self._last_response_id = None
+            self._imported_response_id = None
+            self._chain_reset_hint = "not_found" if _is_previous_response_not_found(error) else "chain_rejected"
+        return True
+
     def start_responses_turn(self, reason: Optional[str] = None) -> None:
         """Reset continuity accumulated during the preceding user turn.
 
@@ -539,6 +615,7 @@ class OpenAILLM(BaseLLM):
         self._last_reasoning_items = []
         self._last_response_id = None
         self._last_response_call_ids = set()
+        self._chain_call_ids_known = False
         self._imported_response_id = None
         self._chain_system_hash = None
         self._pending_system_hash = None
@@ -1046,6 +1123,14 @@ class OpenAILLM(BaseLLM):
                     **kwargs,
                 )
             except Exception as error:
+                if not self._unchain_after_rejection(error, model):
+                    self._note_chain_failure(error, model)
+                    raise
+            try:
+                return self._responses_gen(
+                    model, messages, tools=tools, response_format=response_format, **kwargs
+                )
+            except Exception as error:
                 self._note_chain_failure(error, model)
                 raise
 
@@ -1112,14 +1197,26 @@ class OpenAILLM(BaseLLM):
 
         previous_response_id = kwargs.pop("previous_response_id", None)
         if self._uses_responses_api():
+            yielded = False
             try:
-                yield from self._responses_gen_stream(
+                for chunk in self._responses_gen_stream(
                     model,
                     messages,
                     tools=tools,
                     response_format=response_format,
                     previous_response_id=previous_response_id,
                     **kwargs,
+                ):
+                    yielded = True
+                    yield chunk
+                return
+            except Exception as error:
+                if yielded or not self._unchain_after_rejection(error, model):
+                    self._note_chain_failure(error, model)
+                    raise
+            try:
+                yield from self._responses_gen_stream(
+                    model, messages, tools=tools, response_format=response_format, **kwargs
                 )
             except Exception as error:
                 self._note_chain_failure(error, model)
@@ -1167,8 +1264,35 @@ class OpenAILLM(BaseLLM):
                 reasoning_text = self._extract_reasoning_text(delta)
                 if reasoning_text:
                     yield {"type": "thought", "thought": reasoning_text}
+                    # Already emitted as a thought. A choice forwarded for
+                    # its tool calls is parsed again, so leaving the same
+                    # reasoning on the delta records it twice for
+                    # DeepSeek-style providers. Drop it the way content is
+                    # dropped below.
+                    for key in (
+                        "reasoning_content",
+                        "reasoning",
+                        "thinking",
+                        "thinking_content",
+                    ):
+                        if getattr(delta, key, None) is not None:
+                            setattr(delta, key, None)
 
                 content = getattr(delta, "content", None)
+                finish_reason = getattr(choice, "finish_reason", None)
+                if finish_reason:
+                    # Recorded before the text branch below can ``continue``,
+                    # since a text chunk can carry the reason too. The answer
+                    # is complete; only trailing frames (usage chunk, [DONE])
+                    # remain. ``_stream_with_fallback`` reads
+                    # this to refuse restreaming a delivered answer when a
+                    # trailing frame fails.
+                    self._stream_reached_finish = True
+                    # Capture the reason itself (not just the bool) so the save
+                    # path can classify an empty answer: a ``stop`` with no
+                    # content is a genuine dead-end, ``tool_calls`` is a tool
+                    # request, and the cache does not store a ``length`` stop.
+                    self._last_finish_reason = finish_reason
                 if isinstance(content, list):
                     thought, text = self._split_content_parts(content)
                     if thought:
@@ -1181,21 +1305,13 @@ class OpenAILLM(BaseLLM):
                     delta.content = content = None
                 if isinstance(content, str) and content:
                     yield content
-                    continue
+                    # Some providers (vLLM, Gemini's OpenAI-compatible
+                    # endpoint) send the last text delta together with the
+                    # finish reason or tool calls, so the chunk still has to
+                    # go through the handling below.
+                    delta.content = content = None
 
                 has_tool_calls = bool(getattr(delta, "tool_calls", None))
-                finish_reason = getattr(choice, "finish_reason", None)
-                if finish_reason:
-                    # The answer is complete; only trailing frames (usage
-                    # chunk, [DONE]) remain. ``_stream_with_fallback`` reads
-                    # this to refuse restreaming a delivered answer when a
-                    # trailing frame fails.
-                    self._stream_reached_finish = True
-                    # Capture the reason itself (not just the bool) so the save
-                    # path can classify an empty answer: a ``stop`` with no
-                    # content is a genuine dead-end, ``tool_calls`` is a tool
-                    # request. Previously the chat path discarded this.
-                    self._last_finish_reason = finish_reason
 
                 # Yield non-content chunks only when needed for tool-call handling.
                 if has_tool_calls or finish_reason == "tool_calls":
@@ -1393,14 +1509,24 @@ class OpenAILLM(BaseLLM):
         the earlier turns, so only system context plus the tool results
         answering the chained response's calls need to be sent again.
 
-        The cut is the last assistant message. Any ``tool`` message inside the
-        trailing assistant/tool run *before* that cut is carried over too: a
-        batch written as one assistant message per call — instead of one
-        message carrying the whole batch — would otherwise lose every result
-        but the last, and the provider then rejects the request with "No tool
-        output found for function call <first unpaired call>". The assistant
-        messages in that run are not carried: the server already holds those
-        calls, and chained mode accepts bare ``function_call_output`` items.
+        The cut is the last assistant message. When that message made tool
+        calls, any ``tool`` message inside the trailing assistant/tool run
+        *before* the cut is carried over too: a batch written as one assistant
+        message per call — instead of one message carrying the whole batch —
+        would otherwise lose every result but the last, and the provider then
+        rejects the request with "No tool output found for function call
+        <first unpaired call>". The assistant messages in that run are not
+        carried: the server already holds those calls, and chained mode
+        accepts bare ``function_call_output`` items.
+
+        When the cut is an answer without calls (the previous turn's final
+        answer, as a later turn replays it), nothing is carried: that response
+        waits on no output. Carrying the turn's tool rounds re-sent every
+        result as a bare output, and when the stored transcript behind the
+        answer no longer held those calls (a compression during that turn
+        restarted it, or a fallback model answered some rounds) the provider
+        rejected the request with "No tool call found for function call
+        output".
         """
         last_assistant = -1
         for i, message in enumerate(messages):
@@ -1409,7 +1535,7 @@ class OpenAILLM(BaseLLM):
         if last_assistant < 0:
             return messages
         carried = []
-        i = last_assistant - 1
+        i = last_assistant - 1 if messages[last_assistant].get("tool_calls") else -1
         while i >= 0:
             role = messages[i].get("role")
             if role == "tool":
@@ -1516,7 +1642,7 @@ class OpenAILLM(BaseLLM):
             self._pending_system_hash = head_hash or self._chain_system_hash
         input_items = self._to_responses_input(trimmed, chained=True)
         expected = set(self._last_response_call_ids or ())
-        if expected:
+        if expected or self._chain_call_ids_known:
             kept, dropped = [], []
             for item in input_items:
                 if (
@@ -1778,6 +1904,7 @@ class OpenAILLM(BaseLLM):
             self._chain_tools_hash = self._pending_tools_hash
             self._pending_tools_hash = None
         self._last_response_call_ids = self._function_call_ids(response)
+        self._chain_call_ids_known = True
         usage = getattr(response, "usage", None)
         if usage is not None:
             prompt = int(getattr(usage, "input_tokens", 0) or 0)
@@ -1882,8 +2009,10 @@ class OpenAILLM(BaseLLM):
         # the call_ids the chained response emitted.
         input_items, previous_response_id = self._build_responses_input(messages, wanted)
         self._note_chain(wanted, previous_response_id, model)
+        self._request_chained = bool(previous_response_id)
         self._last_response_id = None
         self._last_response_call_ids = set()
+        self._chain_call_ids_known = False
         self._last_usage = None
         self._last_finish_reason = None
         params = self._build_responses_params(
@@ -1963,8 +2092,10 @@ class OpenAILLM(BaseLLM):
         # the call_ids the chained response emitted.
         input_items, previous_response_id = self._build_responses_input(messages, wanted)
         self._note_chain(wanted, previous_response_id, model)
+        self._request_chained = bool(previous_response_id)
         self._last_response_id = None
         self._last_response_call_ids = set()
+        self._chain_call_ids_known = False
         self._last_usage = None
         self._last_finish_reason = None
         self._stream_reached_finish = False
@@ -1986,8 +2117,12 @@ class OpenAILLM(BaseLLM):
         func_calls = {}
         reasoning_items = []
         refusal_delta_seen = False
+        # A ``response.failed`` whose ``error`` is empty: Azure sends the
+        # reason in an ``error`` event right after it, so the stream is read
+        # on to that event before the failure is raised.
+        failed = None
         try:
-            for event in response:
+            for event in self._responses_events(response, lambda: failed):
                 provider_event()
                 etype = getattr(event, "type", "")
                 if etype == "response.output_text.delta":
@@ -2087,18 +2222,60 @@ class OpenAILLM(BaseLLM):
                     raise RuntimeError(
                         status_error or "Responses API incomplete: unknown reason"
                     )
-                elif etype in ("response.failed", "error"):
+                elif etype == "response.failed":
                     resp = getattr(event, "response", None)
-                    err = self._responses_status_error(resp)
-                    if err is None:
-                        err = (
-                            getattr(event, "message", None)
-                            or "Responses API stream error"
-                        )
-                    raise RuntimeError(err)
+                    error = getattr(resp, "error", None)
+                    if error is None:
+                        failed = resp
+                        continue
+                    raise ResponsesAPIError(
+                        self._responses_status_error(resp) or "Responses API failed: unknown error",
+                        code=getattr(error, "code", None),
+                    )
+                elif etype == "error":
+                    raise ResponsesAPIError(
+                        getattr(event, "message", None) or "Responses API stream error",
+                        code=getattr(event, "code", None),
+                        param=getattr(event, "param", None),
+                    )
+            if failed is not None:
+                raise ResponsesAPIError(
+                    f"Responses API failed: unknown error (response {getattr(failed, 'id', None)})"
+                )
         finally:
             if hasattr(response, "close"):
                 response.close()
+
+    @staticmethod
+    def _responses_events(response, failed: Callable[[], Any]):
+        """Yield a Responses stream's events, naming the reason a failed response gives after it.
+
+        The SDK raises an ``APIError`` for an ``error`` event whose data
+        nests the error (``{"error": {...}}``), which is how Azure sends the
+        reason for a ``response.failed`` that carries none. That error is
+        raised as the failure itself; any other error passes through as is.
+
+        Args:
+            response: The stream the SDK returned.
+            failed: Returns the failed response the stream reported without
+                an error, or None.
+
+        Yields:
+            The stream's events.
+
+        Raises:
+            ResponsesAPIError: The reason for a failure reported without one.
+        """
+        try:
+            yield from response
+        except APIError as exc:
+            if failed() is None:
+                raise
+            raise ResponsesAPIError(
+                f"Responses API failed: {exc.message}",
+                code=getattr(exc, "code", None),
+                param=getattr(exc, "param", None),
+            ) from exc
 
     def _supports_tools(self):
         # A 400 already told us this endpoint can't serve tool calling

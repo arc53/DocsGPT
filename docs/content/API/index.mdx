@@ -2,7 +2,7 @@
 title: API Overview
 sidebarTitle: 🧭 API Overview
 description: How to call the DocsGPT API — agent API keys, personal access tokens and session tokens, which page covers which endpoints, and where your instance serves its Swagger UI and OpenAPI document.
-lastUpdated: 2026-11-01
+lastUpdated: 2026-11-18
 ---
 
 # API Overview
@@ -58,7 +58,7 @@ An agent API key doesn't need either: it always runs its own agent, wherever tha
 | To... | Use | Page |
 | --- | --- | --- |
 | Ask an agent a question, with or without streaming | `POST /api/answer`, `POST /stream` | [Agent API](/API/agent-api) |
-| Search an agent's sources without calling a model | `POST /api/search` | [Agent API](/API/agent-api#search-api) |
+| Search an agent's sources without generating an answer | `POST /api/search` | [Agent API](/API/agent-api#search-api) |
 | List an agent's starters (suggested first questions) | `POST /api/agent_starters` | [Agent API](/API/agent-api#starters-api) |
 | Connect an OpenAI SDK or an OpenAI-compatible tool | `/v1/chat/completions`, `/v1/models` | [OpenAI-compatible API](/API/openai-compatible) |
 | Search an agent's sources from an MCP client (Claude, Cursor, ...) | `/mcp` | [MCP server](/API/mcp-server) |

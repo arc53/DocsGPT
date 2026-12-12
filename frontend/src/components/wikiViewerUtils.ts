@@ -1,7 +1,7 @@
-import { isWikiUnsupported } from '../settings/wikiConvertUtils';
 import type { NavigatorNode } from './tree/navigatorUtils';
 
 export interface WikiPageNode {
+  id?: string | null;
   path: string;
   title?: string | null;
   token_count?: number;
@@ -9,27 +9,88 @@ export interface WikiPageNode {
   version?: number;
   updated_by?: string | null;
   updated_via?: string | null;
+  /** The agent whose run made the last edit. */
+  updated_agent?: { id: string; name: string } | null;
   updated_at?: string | null;
   content?: string;
 }
 
+export type ProvenanceKey =
+  'you' | 'agent' | 'human' | 'widget' | 'apiKey' | 'conversion' | 'unknown';
+
+/**
+ * Who last changed a page, for its stamp. The channel comes first: an agent
+ * edit made in the user's own chat is the agent's, not "you", and an edit
+ * through an agent's widget or API key is that channel's, not the owner's.
+ *
+ * @param via The channel (`human`, `agent`, `widget`, `api_key` or `conversion`).
+ * @param by The editor's user id.
+ * @param currentUserSub The viewing user's id.
+ * @returns The stamp key.
+ */
 export function provenanceKey(
   via?: string | null,
   by?: string | null,
   currentUserSub?: string | null,
-): 'you' | 'agent' | 'human' | 'unknown' {
-  if (by && currentUserSub && by === currentUserSub) return 'you';
+): ProvenanceKey {
   if (via === 'agent') return 'agent';
-  if (via === 'human') return 'human';
-  return 'unknown';
+  if (via === 'widget') return 'widget';
+  if (via === 'api_key') return 'apiKey';
+  if (via === 'conversion') return 'conversion';
+  if (via !== 'human') return 'unknown';
+  if (by && currentUserSub && by === currentUserSub) return 'you';
+  return 'human';
+}
+
+type Translate = (key: string, opts?: Record<string, unknown>) => string;
+
+/**
+ * The "who" of a page's stamp: "Support Bot (widget)" for an edit made
+ * through an agent's widget, the agent's name for its own edit, "you" or
+ * "human" for a person. A converted page's stamp is the conversion itself.
+ *
+ * @param page The page (its channel, editor and agent).
+ * @param currentUserSub The viewing user's id.
+ * @param t The translator.
+ * @returns The label.
+ */
+export function stampWho(
+  page: Pick<WikiPageNode, 'updated_via' | 'updated_by' | 'updated_agent'>,
+  currentUserSub: string | null | undefined,
+  t: Translate,
+): string {
+  const key = provenanceKey(page.updated_via, page.updated_by, currentUserSub);
+  const agentName = page.updated_agent?.name?.trim() || null;
+  if (key === 'agent' && agentName) return agentName;
+  if (key === 'widget' || key === 'apiKey') {
+    return t(`settings.sources.wiki.stamp.${key}`, {
+      name: agentName ?? t('settings.sources.wiki.stamp.agent'),
+      interpolation: { escapeValue: false },
+    });
+  }
+  return t(`settings.sources.wiki.stamp.${key}`);
+}
+
+/**
+ * What a page's stamp says about its search index: nothing once embedded.
+ *
+ * @param status The page's `embed_status`.
+ * @returns `indexing` (pending), `notIndexed` (failed), or null.
+ */
+export function embedStatusKey(
+  status?: string | null,
+): 'indexing' | 'notIndexed' | null {
+  if (status === 'pending') return 'indexing';
+  if (status === 'failed') return 'notIndexed';
+  return null;
 }
 
 export type SaveOutcome =
   | { status: 'saved'; page: WikiPageNode | null }
   | { status: 'conflict'; page: WikiPageNode | null }
+  | { status: 'deleted' }
   | { status: 'forbidden' }
-  /** The vector store can't change single pages (`wiki_unsupported`). */
-  | { status: 'unsupported' }
+  | { status: 'tooLarge' }
   | { status: 'error' };
 
 interface WikiSaveService {
@@ -63,11 +124,12 @@ export async function saveWikiPage(
     return { status: 'saved', page: data?.page ?? null };
   }
   if (response.status === 403) return { status: 'forbidden' };
-  // Refused before anything was written, whatever its status.
-  const refusal = await response.json().catch(() => null);
-  if (isWikiUnsupported(refusal)) return { status: 'unsupported' };
+  // Over the page size cap: saving the same draft again can't succeed.
+  if (response.status === 413) return { status: 'tooLarge' };
   if (response.status === 409) {
     const refreshed = await service.getWikiPage(sourceId, path, token);
+    // Deleted since it was opened: there is no newer page to reload.
+    if (refreshed.status === 404) return { status: 'deleted' };
     const data = await refreshed.json();
     return { status: 'conflict', page: data?.page ?? null };
   }

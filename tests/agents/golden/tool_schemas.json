@@ -359,6 +359,47 @@
       }
     }
   },
+  "internal_search.list_documents": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "query": {
+        "type": "string"
+      },
+      "name_contains": {
+        "type": "string"
+      },
+      "doc_type": {
+        "type": "string"
+      },
+      "path_prefix": {
+        "type": "string"
+      },
+      "date_from": {
+        "type": "string"
+      },
+      "date_to": {
+        "type": "string"
+      },
+      "offset": {
+        "type": "integer"
+      }
+    }
+  },
+  "internal_search.read_document": {
+    "type": "object",
+    "required": [
+      "file"
+    ],
+    "properties": {
+      "file": {
+        "type": "string"
+      },
+      "query": {
+        "type": "string"
+      }
+    }
+  },
   "internal_search.search": {
     "type": "object",
     "required": [
@@ -366,6 +407,21 @@
     ],
     "properties": {
       "query": {
+        "type": "string"
+      },
+      "name_contains": {
+        "type": "string"
+      },
+      "doc_ids": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "date_from": {
+        "type": "string"
+      },
+      "date_to": {
         "type": "string"
       }
     }
@@ -698,7 +754,6 @@
   "ntfy.ntfy_send_message": {
     "type": "object",
     "required": [
-      "server_url",
       "message",
       "topic"
     ],
@@ -735,6 +790,29 @@
     "type": "object",
     "required": [],
     "properties": {}
+  },
+  "query_tool_result.query_tool_result": {
+    "type": "object",
+    "required": [
+      "ref"
+    ],
+    "properties": {
+      "ref": {
+        "type": "string"
+      },
+      "expression": {
+        "type": "string"
+      },
+      "pattern": {
+        "type": "string"
+      },
+      "offset": {
+        "type": "integer"
+      },
+      "limit": {
+        "type": "integer"
+      }
+    }
   },
   "read_document.read_document": {
     "type": "object",
@@ -827,6 +905,17 @@
       }
     }
   },
+  "run_tool_script.run_tool_script": {
+    "type": "object",
+    "required": [
+      "code"
+    ],
+    "properties": {
+      "code": {
+        "type": "string"
+      }
+    }
+  },
   "scheduler.cancel_scheduled_task": {
     "type": "object",
     "required": [
@@ -860,6 +949,20 @@
       },
       "timezone": {
         "type": "string"
+      }
+    }
+  },
+  "search_tools.search_tools": {
+    "type": "object",
+    "required": [
+      "query"
+    ],
+    "properties": {
+      "query": {
+        "type": "string"
+      },
+      "limit": {
+        "type": "integer"
       }
     }
   },
@@ -989,6 +1092,9 @@
       },
       "content": {
         "type": "string"
+      },
+      "version": {
+        "type": "integer"
       }
     }
   },
@@ -1019,6 +1125,9 @@
       },
       "insert_text": {
         "type": "string"
+      },
+      "version": {
+        "type": "integer"
       }
     }
   },
@@ -1053,6 +1162,9 @@
       },
       "new_str": {
         "type": "string"
+      },
+      "version": {
+        "type": "integer"
       }
     }
   },

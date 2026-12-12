@@ -12,6 +12,7 @@ from docsgpt.api.answer.services.compression.types import is_compression_summary
 from docsgpt.api.answer.services.conversation_service import (
     TERMINATED_RESPONSE_PLACEHOLDER,
 )
+from docsgpt.person_requests.chat import is_request_turn, outside_metadata
 from docsgpt.storage.db.base_repository import looks_like_uuid, row_to_dict
 from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.repositories.attachments import AttachmentsRepository
@@ -318,14 +319,21 @@ class GetSingleConversation(Resource):
                     return make_response(jsonify({"status": "not found"}), 404)
                 conv_pg_id = str(conversation["id"])
                 messages = repo.get_messages(conv_pg_id)
+                # Someone the chat is shared with reads a request as a share's reader does: never who was
+                # asked, who answered or the comment.
+                outsider = str(conversation.get("user_id")) != str(user_id)
 
                 # Resolve attachment details (id, fileName) for each message.
                 attachments_repo = AttachmentsRepository(conn)
                 queries = []
                 for msg in messages:
                     metadata = msg.get("metadata") or {}
+                    hide_prompt = outsider and is_request_turn(metadata)
+                    if outsider:
+                        metadata = outside_metadata(metadata)
                     query = {
-                        "prompt": msg.get("prompt"),
+                        # The rest of a run after its request: the prompt names the answer and the comment.
+                        "prompt": "" if hide_prompt else msg.get("prompt"),
                         "response": msg.get("response"),
                         "thought": msg.get("thought"),
                         "sources": msg.get("sources") or [],
@@ -395,6 +403,8 @@ class GetSingleConversation(Resource):
             return make_response(jsonify({"success": False}), 400)
         data = {
             "queries": queries,
+            # The title, for a chat that is not in the sidebar's loaded page.
+            "name": conversation.get("name"),
             "agent_id": (
                 str(conversation["agent_id"]) if conversation.get("agent_id") else None
             ),
@@ -554,7 +564,7 @@ class GetMessageTail(Resource):
                 # ``ConversationsRepository.get``.
                 row = conn.execute(
                     sql_text(
-                        "SELECT m.* FROM conversation_messages m "
+                        "SELECT m.*, c.user_id AS conversation_owner FROM conversation_messages m "
                         "JOIN conversations c ON c.id = m.conversation_id "
                         "WHERE m.id = CAST(:mid AS uuid) "
                         "AND (c.user_id = :uid OR :uid = ANY(c.shared_with)) "
@@ -594,6 +604,9 @@ class GetMessageTail(Resource):
             )
             return make_response(jsonify({"success": False}), 400)
         metadata = msg.get("message_metadata") or {}
+        if str(msg.get("conversation_owner")) != str(user_id):
+            # Someone the chat is shared with: the request's status, title and deadline only.
+            metadata = outside_metadata(metadata)
         return make_response(
             jsonify(
                 {
@@ -613,6 +626,11 @@ class GetMessageTail(Resource):
                     # The values the curated text is built from, so the
                     # chat can word it in the user's language.
                     "error_params": metadata.get("error_params"),
+                    # A turn (or the rest of a run, in a new message) that
+                    # stopped at an Ask a Person step: the chat draws its
+                    # request card from this, as it does on a reload.
+                    "person_request": metadata.get("person_request"),
+                    "workflow_run_id": metadata.get("workflow_run_id"),
                 }
             ),
             200,

@@ -155,8 +155,12 @@ export function RelevanceModelNotice({ model }: { model: RelevanceModel }) {
  */
 export default function Defaults() {
   const token = useSelector(selectToken);
-  const { graphRAGAvailable, hybridAvailable, availableModels } =
-    useRetrievalAvailability(token);
+  const {
+    graphRAGAvailable,
+    hybridAvailable,
+    storeCapabilities,
+    availableModels,
+  } = useRetrievalAvailability(token);
   const { catalog, loadError, retry } = useGuardrailCatalog(token);
   const [sources, setSources] = useState<SourceDefaultsBody | null>(null);
   const [agents, setAgents] = useState<AgentDefaultsBody | null>(null);
@@ -365,6 +369,7 @@ export default function Defaults() {
             retrievalOnly
             hybridAvailable={hybridAvailable}
             graphRAGAvailable={graphRAGAvailable}
+            storeCapabilities={storeCapabilities}
             availableModels={availableModels}
             decision={{ relevance: sources.relevance_model.enabled }}
           />

@@ -237,19 +237,48 @@ def health():
     return jsonify({"status": "ok"})
 
 
+def _source_ocr_mode() -> str:
+    """What OCR of source files is on this deployment: ``off``, ``free`` or ``paid``."""
+    if not settings.OCR_ENABLED:
+        return "off"
+    from docsgpt.core.ocr_models import ocr_is_free
+
+    try:
+        return "free" if ocr_is_free() else "paid"
+    except Exception:
+        # An engine that cannot be resolved is not known to be free.
+        return "paid"
+
+
 @app.route("/api/config")
 def get_config():
     from docsgpt import decisions
     from docsgpt.graphrag import graphrag_available
     from docsgpt.stt.stt_creator import STTCreator
     from docsgpt.tts.tts_creator import TTSCreator
+    from docsgpt.vectorstore.vector_creator import VectorCreator
 
     decision_available = decisions.available()
+    store = str(settings.VECTOR_STORE or "").lower()
+    store_capabilities = VectorCreator.capabilities(store)
     response = {
         "auth_type": settings.AUTH_TYPE,
         "requires_auth": settings.AUTH_TYPE in ["simple_jwt", "session_jwt", "oidc"],
         "graphrag_available": graphrag_available(),
-        "hybrid_available": settings.VECTOR_STORE == "pgvector",
+        # Both kept one release for older frontends; ``vector_store`` says the same and more.
+        "hybrid_available": "keyword_search" in store_capabilities,
+        # The vector store, its tier and capabilities (vectorstore/base.py),
+        # so the UI hides a control the store can't honour.
+        "vector_store": {
+            "name": store,
+            "tier": VectorCreator.tier(store),
+            "capabilities": sorted(store_capabilities),
+        },
+        # What OCR is here, for a source's "Read scanned pages and images"
+        # switch: "off" (OCR_ENABLED is off: nothing to switch), "free" (a
+        # local engine or the operator's own hardware) or "paid" (its pages
+        # are billed to the user's usage).
+        "source_ocr": _source_ocr_mode(),
         "tts_available": TTSCreator.is_enabled(settings.TTS_PROVIDER),
         "stt_available": STTCreator.is_enabled(settings.STT_PROVIDER),
         # Lets a frontend built before the Connectors page run against this

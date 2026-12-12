@@ -6,14 +6,17 @@ import json
 import logging
 import mimetypes
 import os
+import posixpath
 import re
 import shutil
 import string
 import tempfile
 import threading
 import traceback
-from contextlib import ExitStack
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from contextlib import ExitStack, contextmanager
+import dataclasses
+from dataclasses import dataclass, replace
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Tuple
 
 import uuid
 from collections import Counter
@@ -30,18 +33,31 @@ from docsgpt.decisions.features import INJECTION_ATTACHMENT_PARSE
 from docsgpt.events.publisher import publish_user_event
 from docsgpt.guardrails import injection_scoring
 from docsgpt.parser.chunking_creator import ChunkerCreator
-from docsgpt.parser import incremental
+from docsgpt.parser import incremental, sync_health, sync_schedule
 from docsgpt.parser.connectors.base import BaseConnectorLoader, ConnectorAuthError, FileEntry, SelectionListing
 from docsgpt.parser.connectors.connector_creator import ConnectorCreator
+from docsgpt.parser.connectors.listing_filter import skip_counts
 from docsgpt.parser.embedding_pipeline import (
     assert_index_complete,
     embed_and_store_documents,
     sanitize_content,
 )
-from docsgpt.parser.file.base_parser import DocumentParseError, NoTextLayerError
+from docsgpt.parser.file.base_parser import DocumentParseError, NoTextLayerError, OcrRefusedError
 from docsgpt.parser.file.bulk import SimpleDirectoryReader, get_default_file_extractor
 from docsgpt.parser.file.constants import SUPPORTED_SOURCE_EXTENSIONS, is_attachment_archive
-from docsgpt.parser.ingest_limits import check_file_count, check_token_count, failure_fields
+from docsgpt.parser.ingest_limits import (
+    TokenBudget,
+    budget_order,
+    check_file_count,
+    check_listing,
+    check_token_count,
+    estimate_listing,
+    failure_fields,
+    nothing_fits,
+    token_limit_for,
+    too_big_by_estimate,
+)
+from docsgpt.parser.file import ocr_usage
 from docsgpt.parser.file.image_parser import (
     VISION_CONVERTIBLE_MIME_TYPES,
     convert_image_to_png,
@@ -56,7 +72,24 @@ from docsgpt.parser.remote.website_tree import (
     stored_page_key as _web_page_key,
     tree_leaves as _tree_leaves,
 )
+from docsgpt.parser.connector_documents import (
+    Relocation,
+    connector_key,
+    connector_records,
+    manifest_document_keys,
+    stamp_connector_chunks,
+)
 from docsgpt.parser.schema.base import Document
+from docsgpt.parser.upload_documents import (
+    UPLOAD_FACT_KEYS,
+    note_original_paths,
+    note_uploads,
+    previous_original_paths,
+    recorded_original_paths,
+    stamp_upload_documents,
+    upload_content_hashes,
+    upload_original_paths,
+)
 from docsgpt.parser.tokenization import count_tokens_windowed
 from docsgpt.security.zip_archive import (
     extract_zip_safely,
@@ -74,14 +107,35 @@ from docsgpt.storage.db.repositories.attachments import AttachmentsRepository
 from docsgpt.storage.db.repositories.ingest_chunk_progress import (
     IngestChunkProgressRepository,
 )
+from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
 from docsgpt.storage.db.repositories.sources import SourcesRepository
 from docsgpt.storage.db.repositories.wiki_pages import (
+    WikiEdit,
     WikiPagesRepository,
-    _content_hash,
     rebuild_wiki_directory_structure,
+    wiki_purge_target,
+    wiki_reembed_key,
+    wiki_reembed_target,
+    wiki_tree_path,
 )
+from docsgpt.quotas.payer import (
+    agent_payer_and_team, billed_to, carried_agent_id, carried_billing, current_run_billing, payer_for,
+)
+from docsgpt.quotas.run_limits import RunLimits
 from docsgpt.storage.db.session import db_readonly, db_session
+from docsgpt.storage.db.document_identity import (
+    DocumentRecord,
+    legacy_chunk_count,
+    manual_chunk_entry,
+    records_from_chunks,
+    stamp_chunk_metadata,
+    url_key,
+    wiki_page_key,
+)
 from docsgpt.storage.db.source_config import SourceConfig
+from docsgpt.storage.db.source_record import (
+    SourceOperationalState, chunk_totals, same_model, source_model, store_totals,
+)
 from docsgpt.storage.storage_creator import StorageCreator
 from docsgpt.workspaces.principal import is_principal_id, team_of_principal
 from docsgpt.workspaces.roles import role_at_least, team_role_for
@@ -91,10 +145,21 @@ from docsgpt.upload_limits import (
 )
 from docsgpt.vectorstore.index_lock import (
     WORKER_WAIT_SECONDS,
+    SameJobRunning,
     SourceBusy,
     connection_fetch_lock,
     graph_extract_lock,
+    job_finished,
+    record_job_finished,
     source_index_lock,
+)
+from docsgpt.vectorstore.staged_rebuild import (
+    begin_catalog_write,
+    discard_staged_index,
+    end_catalog_write,
+    promote_staged_index,
+    request_catalog_repair,
+    staged_index_id,
 )
 from docsgpt.utils import (
     count_tokens_docs,
@@ -221,11 +286,14 @@ def graph_extraction_key(source_id, updated_at) -> str:
 
 
 def _source_updated_at(source) -> str:
-    """Return the source's ``updated_at`` (falling back to ``date``) as a string."""
+    """Return the source's ``updated_at`` and ``date`` (its last index build) as one string.
+
+    ``updated_at`` no longer moves for a write to ``date`` alone (migration
+    0072), so a reingest that changed no other column is told apart by ``date``.
+    """
     if not source:
         return ""
-    stamp = source.get("updated_at") or source.get("date")
-    return str(stamp) if stamp is not None else ""
+    return "|".join(str(stamp) for stamp in (source.get("updated_at"), source.get("date")) if stamp)
 
 
 def _reset_graph_for_source(source_id) -> None:
@@ -477,11 +545,174 @@ def _unparsed_files_report(reader: Any, base_dir: str) -> Dict[str, Any]:
     return {"files_unparsed": len(paths), "unparsed_files": paths[:_UNPARSED_FILES_LISTED]}
 
 
-# Define a function to extract metadata from a given filename.
+def filename_metadata(name: str) -> Dict[str, str]:
+    """Every reader's file callback: the file's name as ``filename``, never as ``title`` (D14).
+
+    The parser's title (an HTML ``<title>``, a PDF's) is left to win; a file
+    without one is titled by its original name or its upstream title when its
+    identity is stamped (``stamp_upload_documents``, ``stamp_connector_chunks``).
+    """
+    return {"filename": name}
 
 
-def metadata_from_filename(title):
-    return {"title": title}
+def _upload_documents(
+    docs: List[Any], source_id: Any, structure: Any, sync_manifest: Any, file_name_map: Any,
+) -> Dict[str, Any]:
+    """Stamp document identity on an upload source's parsed files; returns their content hashes by key.
+
+    Args:
+        docs: The parsed documents (before chunking), ``source`` each one's stored path.
+        source_id: The source.
+        structure: The source's ``directory_structure`` as this run built it.
+        sync_manifest: The source's ``sync_manifest`` (or the one the upload built).
+        file_name_map: The source's ``file_name_map``.
+
+    Returns:
+        ``{doc_key: sha256}`` of every stored file, for the documents' catalog rows.
+    """
+    entries = _structure_files(structure)
+    sources = {
+        doc.extra_info.get("source") for doc in docs if isinstance(getattr(doc, "extra_info", None), dict)
+    }
+    paths = upload_original_paths({*entries, *filter(None, sources)}, sync_manifest, file_name_map)
+    stamp_upload_documents(docs, source_id, paths, entries)
+    # Each entry keeps its key, which a later reingest keeps it at.
+    note_original_paths(entries, paths)
+    return upload_content_hashes(paths, entries)
+
+
+def _previous_upload_paths(
+    source_id: str, entries: Dict[str, dict], sync_manifest: Any, file_name_map: Any,
+) -> Dict[str, str]:
+    """The original path the last ingest keyed each of an upload source's files by (``previous_original_paths``).
+
+    The catalog's rows are read only when an entry, saved before entries
+    recorded their path, needs them; when that read fails, such an entry
+    gets the path the files give it now.
+
+    Args:
+        source_id: The source.
+        entries: The file entries by stored path, as the last ingest saved them.
+        sync_manifest: The source's ``sync_manifest``.
+        file_name_map: The source's ``file_name_map``.
+
+    Returns:
+        ``{stored path: original relative path}``.
+    """
+    row_hashes: Dict[str, Any] = {}
+    if len(recorded_original_paths(entries)) < len(entries):
+        try:
+            with db_readonly() as conn:
+                row_hashes = {
+                    row["doc_key"]: row.get("content_hash")
+                    for row in SourceDocumentsRepository(conn).list_for_source(source_id)
+                }
+        except Exception as err:  # noqa: BLE001 - the files' paths are guessed as before
+            logging.warning(f"Could not read the catalog of source {source_id} to key its files: {err}")
+    return previous_original_paths(entries, sync_manifest, file_name_map, row_hashes)
+
+
+def _note_attachments(entries: Dict[str, dict], copy_files: Optional[List[dict]], file_path: str) -> None:
+    """Record on each promoted attachment's file entry the attachment and conversation it came from (M04).
+
+    Args:
+        entries: The file entries by stored path relative to the source (``_structure_files``).
+        copy_files: The ingest's ``copy_files``, each naming the ``attachment_id`` (and, when it was
+            sent in one, the ``conversation_id``) it copies.
+        file_path: The source's storage folder, which every ``to`` is under.
+    """
+    for planned in copy_files or []:
+        attachment_id = planned.get("attachment_id") if isinstance(planned, dict) else None
+        target = str(planned.get("to") or "") if attachment_id else ""
+        if not target.startswith(f"{file_path}/"):
+            continue
+        entry = entries.get(target[len(file_path) + 1:])
+        if not isinstance(entry, dict):
+            continue
+        entry["attachment_id"] = str(attachment_id)
+        for key, name in (("conversation_id", "conversation_id"), ("media_type", "attachment_media_type")):
+            if planned.get(key):
+                entry[name] = str(planned[key])
+
+
+def _replace_source_documents(source_id: str, records: List[DocumentRecord], legacy: Optional[int] = None) -> None:
+    """Make ``records`` the source's document catalog, once its whole index is stored (decision D39).
+
+    For an index written whole (a first ingest, or one delivered again): the
+    rows follow the index, and ``legacy``, how many of its chunks carry no
+    identity (``legacy_chunk_count``), goes on the source's stamp mark with
+    them. A failure leaves the source marked for a catalog
+    repair (``request_catalog_repair``); when the mark fails too,
+    ``CatalogRepairUnrecorded`` stops the run before it records its files.
+    """
+    try:
+        with db_session() as conn:
+            SourceDocumentsRepository(conn).replace_for_source(source_id, records, legacy)
+    except Exception as e:
+        logging.error(f"Error recording the documents of source {source_id}: {e}", exc_info=True)
+        request_catalog_repair(source_id)
+
+
+def _delete_documents(source_id: str, keys: Iterable[str]) -> None:
+    """Delete documents' catalog rows, after their chunks were deleted (decision D39).
+
+    A failure marks the source for a catalog repair; ``CatalogRepairUnrecorded``
+    when the mark fails too.
+
+    A sync that then dies before storing the documents' new chunks leaves
+    neither, rather than rows naming chunks the index no longer holds.
+    """
+    keys = set(keys)
+    if not keys:
+        return
+    try:
+        with db_session() as conn:
+            SourceDocumentsRepository(conn).delete_keys(source_id, keys)
+    except Exception as e:
+        logging.error(f"Error removing documents of source {source_id} from its catalog: {e}", exc_info=True)
+        request_catalog_repair(source_id)
+
+
+def _write_document_changes(
+    source_id: str,
+    records: List[DocumentRecord],
+    keep_keys: Iterable[str],
+    moved: Iterable[DocumentRecord] = (),
+    refreshed: Iterable[Relocation] = (),
+) -> None:
+    """Record a file-by-file change in the catalog, after its chunk writes and deletes (decision D39).
+
+    A failure marks the source for a catalog repair (``request_catalog_repair``);
+    ``CatalogRepairUnrecorded`` when the mark fails too, so the sync stores no manifest.
+
+    Args:
+        source_id: The source.
+        records: The documents whose chunks this run stored.
+        keep_keys: The key of every document the index still holds; any other row goes.
+        moved: The documents whose chunks only took a new path, name or link
+            (a metadata-only rewrite): only those fields of their rows change.
+        refreshed: Connector files whose listed facts alone changed, their
+            chunks left as they were: their rows take the facts (``Relocation.facts_record``).
+    """
+    moved = list(moved)
+    refreshed = list(refreshed)
+    try:
+        with db_session() as conn:
+            repo = SourceDocumentsRepository(conn)
+            repo.upsert(source_id, records)
+            if refreshed:
+                rows = {row["doc_key"]: row for row in repo.list_for_source(source_id)}
+                moved += [
+                    record for record in (move.facts_record(rows.get(connector_key(move.entry))) for move in refreshed)
+                    if record
+                ]
+            repo.relocate(source_id, moved)
+            repo.prune(source_id, {*keep_keys, *(record.doc_key for record in [*records, *moved])})
+    except Exception as e:
+        # The chunks are stored and the manifest will say so: the stamp pass
+        # rebuilds the rows from them, embedding nothing.
+        logging.error(f"Error recording the document changes of source {source_id}: {e}", exc_info=True)
+        request_catalog_repair(source_id)
 
 
 def _normalize_file_name_map(file_name_map):
@@ -618,7 +849,10 @@ def _structure_with_pending(old: Any, new: Any, added: List[str], changed: List[
     stored without a hash counts as edited, so if the run dies between
     changing the chunks and saving the final structure, the next run deletes
     whatever chunks those files have and, where the file is (still, or
-    again) stored, embeds it again.
+    again) stored, embeds it again. An edited file's entry takes its upload
+    facts (who uploaded it, :data:`UPLOAD_FACT_KEYS`) and its size from
+    ``new``, which holds the replacing upload's: a retry has no hash to tell
+    the bytes apart by.
 
     An added file is left out when a file or folder ``old`` lists is in its
     way (``guide`` was a file and is a folder now): the old entries are the
@@ -654,7 +888,17 @@ def _structure_with_pending(old: Any, new: Any, added: List[str], changed: List[
         if entry is None:
             entry = new_files.get(rel_path)
         if _is_file_entry(entry):
-            node[parts[-1]] = {key: value for key, value in entry.items() if key != "sha256"}
+            entry = {key: value for key, value in entry.items() if key != "sha256"}
+            replacement = new_files.get(rel_path)
+            if _is_file_entry(replacement):
+                # Who uploaded the bytes now stored (``note_uploads``): a retry finds no
+                # hash to compare and keeps the pending entry's, so they must be the new ones;
+                # so must their size, which it compares instead.
+                for key in (*UPLOAD_FACT_KEYS, "size_bytes"):
+                    entry.pop(key, None)
+                    if key in replacement:
+                        entry[key] = replacement[key]
+            node[parts[-1]] = entry
     return pending
 
 
@@ -859,52 +1103,34 @@ def upload_index(full_path: str, file_data: Dict[str, Any]) -> Dict[str, Any]:
 
     Raises:
         requests.RequestException: The call failed or answered an HTTP error.
-        FileNotFoundError: A FAISS index file is missing.
+        FileNotFoundError: An index file the store builds is missing.
     """
-    files = None
+    from docsgpt.vectorstore.vector_creator import VectorCreator
+
+    files: Dict[str, Any] = {}
     try:
         headers = {}
         if settings.INTERNAL_KEY:
             headers["X-Internal-Key"] = settings.INTERNAL_KEY
 
-        if settings.VECTOR_STORE == "faiss":
-            faiss_path = full_path + "/index.faiss"
-            pkl_path = full_path + "/index.pkl"
-
-            if not os.path.exists(faiss_path):
-                logging.error(f"FAISS index file not found: {faiss_path}")
-                raise FileNotFoundError(f"FAISS index file not found: {faiss_path}")
-
-            if not os.path.exists(pkl_path):
-                logging.error(f"FAISS pickle file not found: {pkl_path}")
-                raise FileNotFoundError(f"FAISS pickle file not found: {pkl_path}")
-
-            files = {
-                "file_faiss": open(faiss_path, "rb"),
-                "file_pkl": open(pkl_path, "rb"),
-            }
-            response = requests.post(
-                urljoin(_worker_api_url(), "/api/upload_index"),
-                files=files,
-                data=file_data,
-                headers=headers,
-                timeout=100,
-            )
-        else:
-            response = requests.post(
-                urljoin(_worker_api_url(), "/api/upload_index"),
-                data=file_data,
-                headers=headers,
-                timeout=100,
-            )
+        # A store that builds its index as local files (FAISS) sends them along;
+        # the others wrote theirs as they embedded.
+        for field, path in VectorCreator.store_class(settings.VECTOR_STORE).index_files(full_path).items():
+            files[field] = open(path, "rb")
+        response = requests.post(
+            urljoin(_worker_api_url(), "/api/upload_index"),
+            data=file_data,
+            headers=headers,
+            timeout=100,
+            **({"files": files} if files else {}),
+        )
         response.raise_for_status()
     except (requests.RequestException, FileNotFoundError) as e:
         logging.error(f"Error uploading index: {e}")
         raise
     finally:
-        if settings.VECTOR_STORE == "faiss" and files is not None:
-            for file in files.values():
-                file.close()
+        for file in files.values():
+            file.close()
     try:
         answer = response.json()
     except ValueError:
@@ -929,22 +1155,25 @@ def _upload_refusal(answer: Any) -> Optional[str]:
 def _drop_refused_sync_vectors(reason: str, source_id: str) -> None:
     """Clear what a refused sync wrote to the vector store for a source deleted while it ran.
 
-    A sync wipes and re-fills the source's chunks before it uploads; on a store
-    other than FAISS they are already written under the source's id, and the
-    delete that ran meanwhile has already cleared it, so nothing else would.
-    FAISS keeps the index in the sync's scratch directory, which the API never
-    saved. A source that became a wiki keeps its chunks: they may already be
-    the wiki's pages. Best effort: a failure is logged.
+    A sync that rebuilds in place wipes and re-fills the source's chunks before
+    it uploads; on a store that writes as it embeds they are already written
+    under the source's id, and the delete that ran meanwhile has already
+    cleared it, so nothing else would. (A staged rebuild wrote under its
+    staging id, which the sync drops itself: ``discard_staged_index``.)
+    A store that builds index files (FAISS) keeps them in the sync's scratch
+    directory, which the API never saved. A source that became a wiki keeps
+    its chunks: they may already be the wiki's pages. Best effort: a failure
+    is logged.
 
     Args:
         reason: The API's refusal.
         source_id: The source.
     """
-    if reason != "gone" or settings.VECTOR_STORE == "faiss":
+    from docsgpt.vectorstore.vector_creator import VectorCreator
+
+    if reason != "gone" or VectorCreator.store_class(settings.VECTOR_STORE).builds_index_files():
         return
     try:
-        from docsgpt.vectorstore.vector_creator import VectorCreator
-
         VectorCreator.create_vectorstore(
             settings.VECTOR_STORE, source_id=source_id, embeddings_key=settings.EMBEDDINGS_KEY,
         ).delete_index()
@@ -1124,38 +1353,43 @@ def ingest_worker(
                 recursive=recursive,
                 required_exts=formats,
                 exclude_hidden=exclude,
-                file_metadata=metadata_from_filename,
+                file_metadata=filename_metadata,
                 parse_cache_user=user,
             )
             check_file_count(len(getattr(reader, "input_files", None) or []))
             # Parsing/OCR owns 1-50% of the bar; embedding takes 50-100%.
-            raw_docs = reader.load_data(
-                progress_callback=_make_parse_progress_callback(
-                    self, user, source_uuid, start_pct=1, end_pct=50, actor_id=actor_id,
+            # Remote OCR is billed, as it is sent, to whoever added the files.
+            with _ocr_billed(user, actor_id, str(source_uuid), config=config) as ocr_tally:
+                raw_docs = reader.load_data(
+                    progress_callback=_make_parse_progress_callback(
+                        self, user, source_uuid, start_pct=1, end_pct=50, actor_id=actor_id,
+                    )
                 )
-            )
 
             directory_structure = getattr(reader, "directory_structure", {})
             # A file that failed to parse is stored without its hash, so a
             # reingest counts it as edited and tries it again; the others it
             # leaves unparsed.
             stored_entries = _structure_files(directory_structure)
-            for rel_path in {**_reader_failures(reader, temp_dir), **_incomplete_files(raw_docs, temp_dir)}:
+            # So is a file that needs OCR which was refused for this ingest
+            # (the payer is out of allowance): left out, or indexed from its
+            # text layer alone, and read again by a reingest.
+            ocr_left_out, ocr_kept = _ocr_refused_files(reader, raw_docs, temp_dir)
+            for rel_path in {
+                **_reader_failures(reader, temp_dir), **_incomplete_files(raw_docs, temp_dir),
+                **ocr_left_out, **ocr_kept,
+            }:
                 stored_entries.get(rel_path, {}).pop("sha256", None)
             logging.info(f"Directory structure from reader: {directory_structure}")
             file_name_map = _normalize_file_name_map(file_name_map)
+            # Who uploaded every file (the person, not a team principal); a promoted attachment's lineage.
+            note_uploads(stored_entries, actor_id or user)
+            _note_attachments(stored_entries, copy_files, file_path)
+            # Each file's identity, keyed by the path it was uploaded under (not its stored name).
+            content_hashes = _upload_documents(
+                raw_docs, source_uuid, directory_structure, sync_manifest, file_name_map,
+            )
             if file_name_map:
-                for doc in raw_docs:
-                    extra_info = getattr(doc, "extra_info", None)
-                    if not isinstance(extra_info, dict):
-                        continue
-                    rel_path = extra_info.get("source") or extra_info.get("file_path")
-                    display_name = _get_display_name(file_name_map, rel_path)
-                    if display_name:
-                        display_name = str(display_name)
-                        extra_info["filename"] = display_name
-                        extra_info["file_name"] = display_name
-                        extra_info["title"] = display_name
                 directory_structure = _apply_display_names_to_structure(
                     directory_structure, file_name_map
                 )
@@ -1173,7 +1407,7 @@ def ingest_worker(
 
             docs = [Document.to_vector_format(raw_doc) for raw_doc in raw_docs]
             tokens = count_tokens_docs(docs)
-            check_token_count(tokens)
+            check_token_count(tokens, token_limit_for(user))
 
             vector_store_path = os.path.join(temp_dir, "vector_store")
             os.makedirs(vector_store_path, exist_ok=True)
@@ -1204,7 +1438,7 @@ def ingest_worker(
                 "file": filename,
                 "user": user,
                 "tokens": tokens,
-                "retriever": retriever,
+                **chunk_totals(docs),
                 "id": source_id_for_events,
                 "type": "local",
                 "file_path": file_path,
@@ -1219,6 +1453,16 @@ def ingest_worker(
             if folder_id:
                 file_data["folder_id"] = folder_id
             upload_index(vector_store_path, file_data)
+            # The index is stored whole, so its documents' rows follow it now.
+            _replace_source_documents(
+                source_id_for_events,
+                records_from_chunks(
+                    docs, content_hashes, fetched_at=datetime.datetime.now(datetime.timezone.utc),
+                ),
+                legacy_chunk_count(docs),
+            )
+            _save_source_ocr(source_id_for_events, user, ocr_tally)
+            _save_ocr_skipped(source_id_for_events, user, ocr_tally.refused(), actor_id)
             # A file that could not be read or parsed was not indexed: without
             # a record the source's first sync uploads the files and indexes
             # them all.
@@ -1275,6 +1519,45 @@ _REINGEST_NO_FILES = "This source keeps no files to re-ingest; sync it to rebuil
 _REINGEST_WIKI = "This source is a wiki now; its pages are edited in place and it isn't re-ingested"
 
 
+def _reembed_for_current_model(source: Dict[str, Any], user: str) -> Optional[int]:
+    """Re-embed a source built by another embedding model with the configured one, and record the model.
+
+    A reingest reads only the files that changed, and their chunks must not sit
+    beside another model's vectors (see ``_can_edit_index_in_place``). So the
+    source's stored chunks are re-embedded first, as ``docsgpt reembed`` does:
+    their ids, chunk edits and graph vectors stay.
+
+    Args:
+        source: The source's row, read under its index lock.
+        user: The source's owner.
+
+    Returns:
+        How many chunks were re-embedded, or ``None`` when the source already has the configured model.
+
+    Raises:
+        ReembedError: The vector store can't re-embed a source, or can't hold the model's width.
+    """
+    from docsgpt.scripts import reembed
+    from docsgpt.storage.db.source_record import same_model, source_model
+    from docsgpt.vectorstore.vector_creator import VectorCreator
+
+    built_with = source_model(source)
+    if same_model(built_with, settings.EMBEDDINGS_NAME):
+        return None
+    store_type = (settings.VECTOR_STORE or "").lower()
+    if "ops_tooling" not in VectorCreator.capabilities(store_type):
+        raise reembed.ReembedError(
+            f"This source was indexed with {built_with}, and the current embedding model is "
+            f"{settings.EMBEDDINGS_NAME}. The {store_type} vector store can't re-embed it: "
+            "delete the source and add its files again"
+        )
+    _seen, written = reembed.reembed_source(store_type, str(source["id"]))
+    with db_session() as conn:
+        SourcesRepository(conn).update(str(source["id"]), user, {"model": settings.EMBEDDINGS_NAME})
+    logging.info("Re-embedded %d chunk(s) of source %s with %s", written, source["id"], settings.EMBEDDINGS_NAME)
+    return written
+
+
 def reingest_source_worker(self, source_id, user, actor_id=None):
     """
     Re-ingestion worker that handles incremental updates by:
@@ -1304,12 +1587,20 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
         or ``failed``. v1 limitation; revisit if reingest gains a
         progress-driven UI.
 
+        A source built by another embedding model than the configured one
+        has its stored chunks re-embedded with it first, and the model
+        recorded (``_reembed_for_current_model``), so its new chunks never sit
+        beside another model's vectors; a vector store that can't re-embed it
+        refuses the run (``reason`` ``model``).
+
         A source that keeps no files (a Website, crawler or connector
         source) or is a wiki is refused with a ``failed`` event (``reason``
         ``no_files`` / ``wiki``) rather than raised, which would retry. The
         work holds the source's index lock (``source_index_lock``); a source
         busy past the wait, or deleted meanwhile, is refused the same way
-        (``busy`` / ``gone``).
+        (``busy`` / ``gone``). While it changes the chunks, document filters
+        read chunk metadata rather than the catalog (``begin_catalog_write``);
+        a run that raises leaves them so until the stamp pass repairs the rows.
     """
     # Declared at the function scope so the outer except can include
     # ``name`` in the failed event payload when the failure happens
@@ -1401,6 +1692,12 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
         if _is_wiki_config(source.get("config")):
             # Converted while this waited: the wiki's pages are the source now.
             return _not_run("wiki", _REINGEST_WIKI)
+        from docsgpt.scripts.reembed import ReembedError
+
+        try:
+            reembedded = _reembed_for_current_model(source, user)
+        except ReembedError as err:
+            return _not_run("model", str(err))
         # Re-chunk with the source's persisted config (classic defaults
         # when absent/empty), keeping reingest consistent with ingest.
         cfg = SourceConfig.parse(source.get("config"))
@@ -1429,7 +1726,7 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                 recursive=True,
                 required_exts=list(SUPPORTED_SOURCE_EXTENSIONS),
                 exclude_hidden=True,
-                file_metadata=metadata_from_filename,
+                file_metadata=filename_metadata,
             )
             # Hash the stored files without parsing them: only the added and
             # edited ones are parsed (below), and an unchanged file keeps the
@@ -1461,6 +1758,8 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                         "token_count" in old_entry
                     ):
                         entry["token_count"] = old_entry["token_count"]
+                # The new bytes are this run's uploader's; a file read again keeps whose they were.
+                note_uploads(new_files, actor_id or user, old_files)
 
                 added_files = sorted(new_files.keys() - old_files.keys())
                 removed_files = sorted(old_files.keys() - new_files.keys())
@@ -1515,6 +1814,7 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                             "no_changes": True,
                             "chunks_added": 0,
                             "chunks_deleted": 0,
+                            "reembedded": reembedded or 0,
                         },
                         scope={"kind": "source", "id": source_id},
                     )
@@ -1529,13 +1829,27 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                         # sync left them; a client keeps no "up to date"
                         # record of its own otherwise.
                         "index_current": index_current,
+                        # Chunks re-embedded because the source had another model.
+                        "reembedded": reembedded or 0,
                     }
 
+                # Filters leave the catalog alone until the run ends cleanly: one that raises keeps the mark.
+                begin_catalog_write(source_id)
                 vector_store = VectorCreator.create_vectorstore(
                     settings.VECTOR_STORE,
                     source_id,
                     settings.EMBEDDINGS_KEY,
                 )
+                # Each stored file's original relative path: its document's key. A file
+                # kept from the last run keeps the key it had there, which its chunks hold.
+                original_paths = upload_original_paths(
+                    _structure_files(directory_structure), source.get("sync_manifest"), file_name_map,
+                    previous=_previous_upload_paths(
+                        source_id, _structure_files(old_directory_structure), source.get("sync_manifest"),
+                        file_name_map,
+                    ),
+                )
+                note_original_paths(_structure_files(directory_structure), original_paths)
 
                 self.update_state(
                     state="PROGRESS",
@@ -1566,9 +1880,9 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                     # any sync left: a rechunk, too, starts from a current one.
                     repo.clear_sync_indexed(source_id)
 
-                # 1) Delete chunks of removed files, of edited files before
-                # their new content is embedded, and any an earlier run that
-                # died left for the files being added
+                # 1) Delete chunks of removed files, and any an earlier run
+                # that died left for the files being added. An edited file's
+                # are deleted once it is read (``_delete_stale`` below).
                 deleted = 0
                 # Files whose chunks may not match their content after this run.
                 # They are stored without a hash, so the next reingest counts
@@ -1576,15 +1890,25 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                 unsynced: set = set()
                 # Files with a chunk that could not be deleted.
                 undeleted: set = set()
-                stale_files = set(removed_files) | set(modified_files) | set(added_files)
-                if stale_files:
+                # Files whose chunks are known gone, and files whose new chunks this run stored:
+                # the catalog follows both once the chunk work is done (D39).
+                cleared: set = set()
+                stored_paths: set = set()
+                stored_docs: list = []
+
+                def _delete_stale(paths: set) -> None:
+                    """Delete the chunks of ``paths``, counting them; a failure leaves the edited ones unsynced."""
+                    nonlocal deleted
+                    if not paths:
+                        return
                     try:
-                        deleted, undeleted = incremental.delete_chunk_ids(
-                            vector_store, incremental.chunk_ids_by_path(vector_store, stale_files),
+                        count, missed = incremental.delete_chunk_ids(
+                            vector_store, incremental.chunk_ids_by_path(vector_store, paths),
                         )
-                        logging.info(
-                            f"Deleted {deleted} chunks of {len(stale_files)} removed, edited or added files"
-                        )
+                        deleted += count
+                        undeleted.update(missed)
+                        cleared.update(set(paths) - set(missed))
+                        logging.info(f"Deleted {count} chunks of {len(paths)} removed, edited or added files")
                     except Exception as e:
                         logging.error(
                             f"Error during deletion of removed file chunks: {e}",
@@ -1594,11 +1918,19 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                             f"deletion failed: {str(e)[:200]}"
                         )
                         # Their old chunks may remain beside the new ones.
-                        unsynced.update(modified_files)
+                        unsynced.update(paths & set(modified_files))
+
+                _delete_stale(set(removed_files) | set(added_files))
+                # Edited files whose old chunks are still in the index, and
+                # those of them kept there because OCR was refused for their new text.
+                edited_undeleted = set(modified_files)
+                kept_for_ocr: set = set()
 
                 # 2) Add chunks from new and edited files
                 added = 0
                 files_to_embed = added_files + modified_files
+                # Whether any file is read this run (each read records what waits for OCR).
+                files_read = False
                 if files_to_embed:
                     try:
                         # Build list of local files for added and edited files only
@@ -1609,15 +1941,29 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                                 added_local_files.append(local_path)
 
                         if added_local_files:
+                            files_read = True
                             reader_new = SimpleDirectoryReader(
                                 input_files=added_local_files,
+                                # Each chunk's ``source`` is its path in the source (docs/notes.md), not its name.
+                                base_dir=temp_dir,
                                 exclude_hidden=True,
                                 errors="ignore",
-                                file_metadata=metadata_from_filename,
+                                file_metadata=filename_metadata,
                                 parse_cache_user=user,
+                                # The tree was built and hashed by the scan above.
+                                build_structure=False,
                             )
                             try:
-                                raw_docs_new = reader_new.load_data()
+                                # The config as stored, not ``cfg``: parsed, a section that no
+                                # longer validates resets every other to its default, OCR on among them.
+                                with _ocr_billed(
+                                    user, actor_id, str(source_id), config=source.get("config"),
+                                ) as ocr_tally:
+                                    try:
+                                        raw_docs_new = reader_new.load_data()
+                                    finally:
+                                        # Spent whether or not every file parsed.
+                                        _save_source_ocr(str(source_id), user, ocr_tally)
                             except DocumentParseError:
                                 # None of them could be parsed; each is listed below.
                                 raw_docs_new = []
@@ -1629,12 +1975,24 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                             }
                             # Read without every page (OCR left some out): indexed, and read again next time.
                             unread |= set(_incomplete_files(raw_docs_new, temp_dir))
+                            # So are the files whose OCR was refused for this run: all
+                            # of them are read on every reingest, so this run's count is
+                            # the source's.
+                            ocr_left_out, ocr_kept = _ocr_refused_files(reader_new, raw_docs_new, temp_dir)
+                            unread |= set(ocr_left_out) | set(ocr_kept)
+                            _save_ocr_skipped(str(source_id), user, ocr_tally.refused(), actor_id)
                             unsynced.update(unread)
                             scanned_all = scanned_all and not unread
+                            # The old chunks of an edited file go before its new ones
+                            # are added, but not those of one OCR was refused for that
+                            # has no text without it: until OCR runs (it has no hash, so
+                            # the next reingest reads it again), they keep it searchable.
+                            kept_for_ocr = edited_undeleted & set(ocr_left_out)
+                            _delete_stale(edited_undeleted - kept_for_ocr)
+                            edited_undeleted = set(kept_for_ocr)
                             if unread:
-                                # Their old chunks are gone: the completed event says so.
-                                # Reported only: they are stored without a hash, so
-                                # the next reingest tries them again anyway.
+                                # The completed event says so. Reported only: they are
+                                # stored without a hash, so the next reingest tries them again.
                                 read_notes.append(f"{len(unread)} edited file(s) could not be read and were left out")
                             chunker_new = ChunkerCreator.create_chunker(
                                 cfg.chunking.strategy,
@@ -1643,6 +2001,9 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                                 min_tokens=cfg.chunking.min_tokens,
                                 chunk_overlap=cfg.chunking.chunk_overlap,
                                 duplicate_headers=cfg.chunking.duplicate_headers,
+                            )
+                            stamp_upload_documents(
+                                raw_docs_new, source_id, original_paths, _structure_files(directory_structure),
                             )
                             chunked_new = chunker_new.chunk(documents=raw_docs_new)
 
@@ -1693,17 +2054,10 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                                         )
                                 except Exception:
                                     pass
-                                display_name = _get_display_name(
-                                    file_name_map, meta.get("source")
-                                )
-                                if display_name:
-                                    display_name = str(display_name)
-                                    meta["filename"] = display_name
-                                    meta["file_name"] = display_name
-                                    meta["title"] = display_name
-
                                 new_chunks.append((d.text, meta))
                             added = incremental.add_chunks(vector_store, new_chunks, source_id=source_id)
+                            stored_docs = list(chunked_new)
+                            stored_paths = {meta.get("source") for _, meta in new_chunks}
                             logging.info(
                                 f"Added {added} chunks from {len(files_to_embed)} new or edited files"
                             )
@@ -1715,6 +2069,21 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                             f"add failed: {str(e)[:200]}"
                         )
                         unsynced.update(files_to_embed)
+                # Nothing was read (none of the files is on disk), or the read
+                # failed: their old chunks go, as before; the failed are unsynced.
+                _delete_stale(edited_undeleted - kept_for_ocr)
+                if kept_for_ocr:
+                    # Their old chunks are what the index holds of them, so their old counts are too.
+                    old_entries = _structure_files(old_directory_structure)
+                    kept_entries = _structure_files(directory_structure)
+                    for rel_path in kept_for_ocr:
+                        if rel_path in old_entries and rel_path in kept_entries:
+                            kept_entries[rel_path]["token_count"] = old_entries[rel_path].get("token_count") or 0
+                if not files_read:
+                    # A file waiting for OCR has no hash and is read on every
+                    # reingest, so a run that reads none leaves none waiting:
+                    # the last was removed.
+                    _save_ocr_skipped(str(source_id), user, None, actor_id)
 
                 if undeleted:
                     inner_warnings.append(f"chunks of {len(undeleted)} files could not be deleted")
@@ -1730,12 +2099,28 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                 for rel_path in unsynced:
                     new_entries.get(rel_path, {}).pop("sha256", None)
 
+                # The catalog, after the chunks: rows for the files stored this
+                # run; every file whose chunks went without new ones loses its row.
+                gone = cleared - stored_paths
+                _write_document_changes(
+                    source_id,
+                    records_from_chunks(
+                        stored_docs,
+                        upload_content_hashes(original_paths, new_entries),
+                        fetched_at=datetime.datetime.now(datetime.timezone.utc),
+                    ),
+                    # The keys of every file still in the index.
+                    upload_content_hashes(
+                        original_paths, {path: entry for path, entry in new_entries.items() if path not in gone},
+                    ).keys(),
+                )
+
                 # 3) Update source directory structure timestamp
                 try:
                     total_tokens = sum(
                         int(entry.get("token_count") or 0)
                         for entry in _structure_files(directory_structure).values()
-                    )
+                    ) + _manual_tokens(source.get("metadata"))
                     directory_structure = _apply_display_names_to_structure(
                         directory_structure, file_name_map
                     )
@@ -1749,6 +2134,7 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                                 "directory_structure": directory_structure,
                                 "date": now,
                                 "tokens": total_tokens,
+                                **store_totals(vector_store),
                             },
                         )
                         if rechunk and not inner_warnings:
@@ -1762,6 +2148,7 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                         f"Error updating directory_structure in DB: {e}", exc_info=True
                     )
 
+                end_catalog_write(source_id)
                 self.update_state(
                     state="PROGRESS",
                     meta={"current": 100, "status": "Re-ingestion completed"},
@@ -1774,6 +2161,7 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                     "operation": "reingest",
                     "chunks_added": added,
                     "chunks_deleted": deleted,
+                    "reembedded": reembedded or 0,
                     "tokens": int(total_tokens) if "total_tokens" in locals() else 0,
                 }
                 if inner_warnings or read_notes:
@@ -1797,6 +2185,7 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                     "modified_files": modified_files,
                     "chunks_added": added,
                     "chunks_deleted": deleted,
+                    "reembedded": reembedded or 0,
                     "index_current": index_current,
                 }
             except Exception as e:
@@ -2022,6 +2411,415 @@ def _knowledge_payer(
     return _team_payer(conn, owner, created_by)
 
 
+def _ingest_payer(
+    owner: str, actor_id: Optional[str], source_id: Optional[str] = None, connection_id: Optional[str] = None,
+) -> Optional[str]:
+    """Who pays for what reading a source's files costs (its OCR), read now.
+
+    The same person as for its graph (:func:`_knowledge_payer`): whoever
+    started the work, else a person's source bills its owner and a team's
+    the person who connected or added it.
+
+    Args:
+        owner: The source's owner.
+        actor_id: The person who started the ingest or sync, if any.
+        source_id: The source, when it exists already (a sync, a re-ingest).
+        connection_id: The connection a new connector source reads through.
+
+    Returns:
+        The payer, or ``None`` for a team's source nobody can pay for (also
+        when that could not be read).
+    """
+    actor = _person(actor_id)
+    if actor:
+        return actor
+    if not is_principal_id(owner):
+        return owner
+    # A team's source with nobody asking: its connection's or its creator's payer.
+    try:
+        with db_readonly() as conn:
+            source = SourcesRepository(conn).get_any(str(source_id), owner) if source_id else None
+            source = source or {}
+            return _knowledge_payer(
+                conn, owner, actor_id, source.get("created_by"), source.get("connection_id") or connection_id,
+            )
+    except Exception:  # noqa: BLE001 - the ingest goes on; a principal is never billed
+        logging.warning("Could not read who pays for source %s", source_id, exc_info=True)
+        return None
+
+
+@contextmanager
+def _chat_ocr_billed(
+    payer: Optional[str],
+    *,
+    kind: str = "chat",
+    team_id: Optional[str] = None,
+    request_id: Optional[str] = None,
+    agent_id: Optional[str] = None,
+) -> Iterator[None]:
+    """Bill the OCR of a document a chat (or a run) reads, and hold it to the payer's limits.
+
+    For the parses that happen outside the run they belong to: an attachment
+    parsed by its own task, a ``read_document`` parse on the parsing queue.
+    The limits are the payer's own, resolved here; OCR spend has no agent, so
+    it counts in the ``direct`` bucket. A run held to an agent's token limit
+    holds its OCR to it too, as a request made inline in the run would be
+    (``ocr_usage.ocr_refusal`` checks the run's limits as a model call does).
+    With no payer the block still has billing, so a hosted OCR engine is
+    refused rather than run for nobody.
+
+    Args:
+        payer: Who pays, or None when nobody can be billed.
+        kind: What the run is (``chat``, ``published``...).
+        team_id: The workspace the spend belongs to.
+        request_id: The request the OCR counts with, when it is part of one.
+        agent_id: The agent whose token limit the run is held to, if any.
+    """
+    if is_principal_id(payer):
+        payer = None
+    limits = RunLimits.start(
+        payer, bucket="direct", outside=kind == "published", kind=kind,
+        **({"agent_id": agent_id} if agent_id else {}),
+    )
+    with billed_to(payer, request_id, kind=kind, team_id=team_id, limits=limits):
+        yield
+
+
+#: What a ``/v1`` attachment's task payload carries about who pays for its OCR;
+#: a zip hands the same to each of its members.
+_ATTACHMENT_BILLING_KEYS = ("agent_id", "billing")
+
+
+def _attachment_billing(
+    file_info: Mapping[str, Any], user: str,
+) -> Tuple[Optional[str], str, Optional[str], Optional[str]]:
+    """Who pays for an attachment's OCR, as what kind of run, in which workspace.
+
+    An attachment sent with a ``/v1`` request carries the billing that
+    request's stream opens (``file_info["billing"]``): it is used as it is,
+    so the file and the chat it came with count toward the same budget. One
+    that carries only its agent is outside traffic on that agent, paid for by
+    its published-access payer. Any other attachment is part of the
+    uploader's own chat.
+
+    Args:
+        file_info: The task's payload.
+        user: The uploader (on ``/v1``, the agent's owner).
+
+    Returns:
+        ``(payer, kind, team_id, request_id)``; the payer is None when nobody
+        can be billed, and the request id is the carried request's, so the
+        file's OCR rows can be told from that request's by it (None when none
+        was carried: the block then gets an id of its own).
+    """
+    billing = file_info.get("billing")
+    carried = carried_billing(billing)
+    if carried is not None:
+        request_id = billing.get("request_id") if isinstance(billing, Mapping) else None
+        return (
+            carried.payer, carried.kind or "chat", carried.team_id,
+            carried.request_id if isinstance(request_id, str) and request_id else None,
+        )
+    agent_id = file_info.get("agent_id") or None
+    if agent_id:
+        try:
+            payer, team_id = agent_payer_and_team(str(agent_id))
+        except Exception:  # noqa: BLE001 - nobody is billed rather than the wrong person
+            logging.warning("Could not read who pays for agent %s", agent_id, exc_info=True)
+            payer, team_id = None, None
+        return payer, "published", team_id, None
+    return payer_for(user), "chat", None, None
+
+
+def _attachment_agent(file_info: Mapping[str, Any]) -> Optional[str]:
+    """The agent a ``/v1`` attachment was sent through, whose token limit its OCR is held to; else None."""
+    carried = carried_agent_id(file_info.get("billing"))
+    if carried:
+        return carried
+    agent_id = file_info.get("agent_id")
+    return str(agent_id) if agent_id and looks_like_uuid(str(agent_id)) else None
+
+
+@dataclass
+class _OcrRun:
+    """Who an ingest's OCR bills, and the limits it is held to; resolved once per ingest.
+
+    Attributes:
+        payer: The payer (:func:`_ingest_payer`), or None when nobody can be billed.
+        limits: The payer's limits, checked before each OCR request; None with no payer.
+    """
+
+    payer: Optional[str]
+    limits: Optional[RunLimits]
+
+
+def _ocr_run(
+    owner: str, actor_id: Optional[str] = None, source_id: Optional[str] = None, connection_id: Optional[str] = None,
+) -> _OcrRun:
+    """Resolve who an ingest's OCR bills and their limits, as graph extraction resolves its own.
+
+    Args:
+        owner: The source's owner.
+        actor_id: The person who started the ingest or sync, if any.
+        source_id: The source being read into.
+        connection_id: The connection a new connector source reads through.
+    """
+    payer = _ingest_payer(owner, actor_id, source_id, connection_id)
+    if is_principal_id(payer):
+        # Never billed; :func:`_ingest_payer` does not return one.
+        payer = None
+    return _OcrRun(payer=payer, limits=RunLimits.start(payer, bucket="direct", kind="knowledge"))
+
+
+@contextmanager
+def _ocr_billed(
+    owner: str,
+    actor_id: Optional[str] = None,
+    source_id: Optional[str] = None,
+    connection_id: Optional[str] = None,
+    run: Optional[_OcrRun] = None,
+    config: Any = None,
+) -> Iterator["ocr_usage.OcrTally"]:
+    """Bill the OCR requests a source's parse makes, hold them to the payer's limits, and total them.
+
+    Inside the block every billed OCR request writes a usage row for the
+    source's payer (:func:`_ingest_payer`) as a ``knowledge`` run in the
+    owner's workspace, as graph extraction does, and is checked first against
+    the payer's limits (``ocr_usage.ocr_refusal``): once they are reached, or
+    when nobody can be billed, no request is sent and the files that need OCR
+    are left for a later run.
+
+    Args:
+        owner: The source's owner.
+        actor_id: The person who started the ingest or sync, if any.
+        source_id: The source being read into.
+        connection_id: The connection a new connector source reads through.
+        run: The payer and limits when the ingest resolved them already.
+        config: The source's config (``SourceConfig``, or as stored). With
+            ``parsing.ocr`` off the block's files are read without OCR
+            (``ocr_usage.ocr_turned_off``): text layers only, scans and
+            images left out, no engine built and nothing to bill.
+
+    Yields:
+        The block's OCR tally, for :func:`_save_source_ocr`.
+    """
+    run = run or _ocr_run(owner, actor_id, source_id, connection_id)
+    with billed_to(run.payer, kind="knowledge", team_id=team_of_principal(owner), limits=run.limits):
+        with ocr_usage.tallied(source_id) as tally, ocr_usage.ocr_turned_off(_ocr_off(config)):
+            yield tally
+
+
+def _ocr_off(config: Any) -> bool:
+    """Whether a source's config turns OCR off (``parsing.ocr: "off"``); False for none.
+
+    A stored config is read for this one field, not through
+    ``SourceConfig.parse``: that falls back to the defaults when any other
+    section no longer validates, and the default here is OCR on, which the
+    owner turned off and would be billed for.
+    """
+    if isinstance(config, SourceConfig):
+        return config.parsing.ocr_off
+    parsing = config.get("parsing") if isinstance(config, dict) else None
+    return isinstance(parsing, dict) and parsing.get("ocr") == "off"
+
+
+def _ocr_refused_now(owner: str, run: _OcrRun) -> Optional["ocr_usage.OcrRefusal"]:
+    """Whether OCR would be refused for this ingest right now (one limit check, no request).
+
+    A sync asks before it reads the files an earlier one left waiting for
+    OCR: while this still refuses, they are not downloaded again.
+
+    Args:
+        owner: The source's owner.
+        run: The ingest's payer and limits.
+    """
+    with billed_to(run.payer, kind="knowledge", team_id=team_of_principal(owner), limits=run.limits):
+        return ocr_usage.ocr_refusal()
+
+
+def _ocr_refused_files(
+    reader: Any, docs: Iterable[Any], base_dir: str,
+) -> Tuple[Dict[str, str], Dict[str, str]]:
+    """The files a read handled without the OCR they need, because it was refused for the run.
+
+    Args:
+        reader: The reader (its ``ocr_refused``); may be None.
+        docs: The documents it returned, or their chunks (the ``ocr`` of their
+            parse record; ``ocr_refused`` metadata on a parsed document).
+        base_dir: The directory the files are under.
+
+    Returns:
+        ``(left out, kept)``: each ``{relative path: refusal reason}``. A
+        file left out has no text without OCR; a kept one is indexed from the
+        text it has (its text layer, the pages recognised before the refusal).
+    """
+    refused = getattr(reader, "ocr_refused", None)
+    # The reader keys them by resolved path, which a temp directory's own path may not be.
+    real_base = os.path.realpath(base_dir)
+    left_out = {
+        os.path.relpath(os.path.realpath(str(path)), real_base): str(reason)
+        for path, reason in (refused.items() if isinstance(refused, dict) else ())
+    }
+    kept: Dict[str, str] = {}
+    for doc in docs:
+        meta = getattr(doc, "extra_info", None) or {}
+        reason = meta.get("ocr_refused") or _parse_ocr(doc).get("refused")
+        source = meta.get("source")
+        if reason and source:
+            path = os.path.relpath(source, start=base_dir) if os.path.isabs(str(source)) else str(source)
+            kept[path] = str(reason)
+    return left_out, kept
+
+
+def _worst_ocr_refusal(reasons: Iterable[str]) -> Optional[str]:
+    """The refusal to name among files OCR did not run on.
+
+    ``budget``, else ``no_payer``, else ``off``; None for none.
+    """
+    found = set(reasons)
+    for reason in (ocr_usage.REFUSED_BUDGET, ocr_usage.REFUSED_NO_PAYER, ocr_usage.REFUSED_OFF):
+        if reason in found:
+            return reason
+    return next(iter(found), None)
+
+
+def _ocr_skips(
+    refused: Dict[str, str], entries: Dict[str, FileEntry],
+) -> Dict[str, "incremental.SkippedFile"]:
+    """The manifest's skip records for the files waiting for OCR.
+
+    Args:
+        refused: ``{file id: refusal reason}``.
+        entries: The listed files by id.
+    """
+    return {
+        file_id: incremental.SkippedFile(
+            id=file_id, path=entries[file_id].path, version=entries[file_id].version,
+            reason=incremental.ocr_skip_reason(reason),
+        )
+        for file_id, reason in refused.items()
+        if file_id in entries
+    }
+
+
+def _ocr_skipped_state(
+    skipped: Dict[str, "incremental.SkippedFile"],
+) -> Optional[Dict[str, Any]]:
+    """``{reason, files}`` for the files a manifest records as waiting for OCR, else None.
+
+    The reason is the worst among them: an allowance used up (``budget``),
+    else nobody to bill (``no_payer``), else OCR turned off for the source (``off``).
+    """
+    waiting = [skip for skip in skipped.values() if skip.reason in incremental.OCR_REASONS]
+    if not waiting:
+        return None
+    reasons = {skip.reason for skip in waiting}
+    if incremental.OCR_BUDGET in reasons:
+        reason = ocr_usage.REFUSED_BUDGET
+    elif incremental.NO_PAYER in reasons:
+        reason = ocr_usage.REFUSED_NO_PAYER
+    else:
+        reason = ocr_usage.REFUSED_OFF
+    return {"reason": reason, "files": len(waiting)}
+
+
+def _save_ocr_skipped(
+    source_id: str, owner: str, state: Optional[Dict[str, Any]], actor_id: Optional[str] = None,
+) -> None:
+    """Write (or, for ``None``, clear) a source's ``metadata.ocr_skipped``; best effort.
+
+    ``{reason, files, since, period_start}``: why OCR was not run (``budget``,
+    ``no_payer`` or ``off``), for how many of the source's files, since when, and
+    the quota period its owner was last told in. The ``since`` of a state
+    that goes on for the same reason is kept.
+
+    The owner is told the first time OCR is skipped for a reason in a quota
+    period (``sync_health.NOTICE_OCR_SKIPPED``): not on every sync that finds
+    the same files still waiting, and again once a new period has begun and
+    they still are. Not for ``off``: turning OCR off was their own choice.
+
+    Args:
+        source_id: The source.
+        owner: Its owner.
+        state: ``{reason, files}``, or None when no file waits for OCR.
+        actor_id: The person who started the ingest or sync, if any.
+    """
+    notice: Optional[sync_health.SourceNotice] = None
+    try:
+        with db_session() as conn:
+            repo = SourcesRepository(conn)
+            row = repo.get_for_update(str(source_id), owner)
+            if row is None:
+                return
+            stored = _json_object(row.get("metadata")).get("ocr_skipped")
+            if not state:
+                if stored is not None:
+                    repo.remove_metadata_key(str(row["id"]), owner, "ocr_skipped")
+                return
+            same = isinstance(stored, dict) and stored.get("reason") == state["reason"]
+            period = ocr_usage._period_start().isoformat()
+            new_state = {
+                "reason": state["reason"],
+                "files": int(state["files"]),
+                "since": (stored.get("since") if same else None)
+                or datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                "period_start": period,
+            }
+            if new_state == stored:
+                # The same files still wait, told in this period: nothing to write.
+                return
+            repo.set_metadata_key(str(row["id"]), owner, "ocr_skipped", new_state)
+            # OCR turned off is the owner's own choice: shown on the source, not announced.
+            if state["reason"] != ocr_usage.REFUSED_OFF and (not same or stored.get("period_start") != period):
+                notice = sync_health.SourceNotice(
+                    kind=sync_health.NOTICE_OCR_SKIPPED, source_id=str(row["id"]), owner=owner,
+                    name=str(row.get("name") or ""), body=sync_health.ocr_skipped_text(new_state),
+                    detail=new_state, actor_id=actor_id,
+                )
+    except Exception:  # noqa: BLE001 - the files are marked in the manifest, or read again anyway
+        logging.warning("Could not store the OCR state of source %s", source_id, exc_info=True)
+        # Nothing was stored: the owner is not told of a state the source does not show.
+        notice = None
+    if notice is not None:
+        # After the transaction: a notice must not hold the row's lock.
+        sync_health.send_notice(notice)
+
+
+def _ocr_skipped_fields(state: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """The ``ocr_skipped`` field of a result or event for a source with files waiting for OCR; else ``{}``."""
+    return {"ocr_skipped": {"reason": state["reason"], "files": int(state["files"])}} if state else {}
+
+
+def _save_source_ocr(source_id: str, owner: str, tally: Optional["ocr_usage.OcrTally"]) -> None:
+    """Add a run's billed OCR to its source's totals (``metadata.ocr``).
+
+    The last run's pages and cost, and the running total of the current quota
+    window (``ocr_usage.merge_source_ocr``). A run that billed nothing (no
+    scans, or every parse reused from the cache) leaves the totals as they
+    are. Best effort: the usage rows are already written.
+
+    Args:
+        source_id: The source.
+        owner: Its owner.
+        tally: The run's OCR tally, or ``None`` when it parsed nothing.
+    """
+    run = tally.snapshot() if tally is not None else {}
+    if not run.get("requests"):
+        return
+    try:
+        with db_session() as conn:
+            repo = SourcesRepository(conn)
+            # Locked from the read to the write: a sync and a re-ingest that
+            # end together each add to the total the other left.
+            row = repo.get_for_update(str(source_id), owner)
+            if row is None:
+                return
+            stored = _json_object(row.get("metadata")).get("ocr")
+            repo.set_metadata_key(str(row["id"]), owner, "ocr", ocr_usage.merge_source_ocr(stored, run))
+    except Exception:  # noqa: BLE001 - only the displayed total is lost
+        logging.warning("Could not store the OCR totals of source %s", source_id, exc_info=True)
+
+
 def _publish_source_event(
     user: str, actor_id: Optional[str], event_type: str, payload: Dict[str, Any], **kwargs: Any,
 ) -> None:
@@ -2150,6 +2948,44 @@ def remote_worker(
                 from docsgpt.connectors.service import ConnectionUnavailable
 
                 raise ConnectionUnavailable("Reconnect to continue", connection_id=str(connection_id))
+
+        # A sync fetches only what changed upstream where it can (D22): nothing
+        # at all when the source's fingerprint is the last complete sync's.
+        fetch_inputs = _fetch_inputs(loader, source_data, config)
+        conditional = (
+            _conditional_sync(
+                source_id_for_events, user,
+                incremental.settings_keys(config, _REMOTE_INGEST_VERSION, settings.EMBEDDINGS_NAME),
+                fetch_inputs=fetch_inputs,
+            )
+            if operation_mode == "sync" and doc_id else None
+        )
+        # The source's fingerprint as this run found it before loading (a first ingest's too).
+        fingerprinted: Dict[str, Optional[str]] = {"value": None}
+
+        def _load(loader_input: Any, connection: Optional[str] = None) -> Tuple[Any, "ocr_usage.OcrTally"]:
+            """Load the remote's documents, billing the OCR a loader that parses files (S3) makes.
+
+            ``None`` for the documents when the source is unchanged since its last complete sync.
+            """
+            with _ocr_billed(user, actor_id, source_id_for_events, connection, config=config) as tally:
+                try:
+                    fingerprinted["value"] = _remote_fingerprint(
+                        remote_loader, loader_input, source_data, fetch_inputs,
+                    )
+                    if conditional is not None:
+                        conditional.current = fingerprinted["value"]
+                        if conditional.unchanged():
+                            return None, tally
+                        remote_loader.previous = conditional.previous
+                        remote_loader.held_paths = conditional.paths
+                    return remote_loader.load_data(loader_input), tally
+                finally:
+                    if operation_mode == "sync" and doc_id:
+                        # Spent whether or not the load, or the sync, goes on to
+                        # finish; a new source's row exists only after its upload.
+                        _save_source_ocr(source_id_for_events, user, tally)
+
         try:
             if connection_id:
                 # One download at a time per connection: sources added together
@@ -2162,9 +2998,9 @@ def remote_worker(
                         from docsgpt.connectors.service import ConnectionUnavailable
 
                         raise ConnectionUnavailable("Reconnect to continue", connection_id=str(connection_id))
-                    raw_docs = remote_loader.load_data(loader_input)
+                    raw_docs, ocr_tally = _load(loader_input, str(connection_id))
             else:
-                raw_docs = remote_loader.load_data(loader_input)
+                raw_docs, ocr_tally = _load(loader_input)
         except GitHubTokenRejected as exc:
             # A revoked token pauses the connection's sources until the
             # owner reconnects, instead of failing on every schedule.
@@ -2176,7 +3012,30 @@ def remote_worker(
             raise connection_service.ConnectionUnavailable(
                 str(exc), connection_id=str(connection_id),
             ) from exc
+        if raw_docs is None:
+            return _remote_unchanged(self, user, actor_id, name_job, loader, source_id_for_events)
+        # The files the load found unchanged upstream and did not fetch: kept as they are.
+        not_modified = (
+            conditional.paths_of(getattr(remote_loader, "not_modified", None)) if conditional is not None else set()
+        )
+        # Stored only by a run that read the source whole: one with failures must look again next time.
+        fingerprint = fingerprinted["value"]
         check_file_count(_loaded_file_count(raw_docs))
+        from docsgpt.parser.remote.remote_documents import stamp_remote_documents
+
+        # A page's tree entry keeps the title the page itself gave (none when it gave none).
+        page_titles = {
+            doc.extra_info.get("source"): doc.extra_info.get("title") for doc in raw_docs if doc.extra_info
+        }
+        # Each document's identity, before chunking copies it to every chunk;
+        # the hashes of their texts go on their catalog rows.
+        content_hashes = stamp_remote_documents(raw_docs, source_id_for_events)
+        # Files read without every page (OCR failed for some, an S3 PDF say):
+        # their text is indexed, but no validator nor fingerprint vouches for
+        # it, so the next sync reads them again.
+        partly_read = _partly_read_paths(raw_docs)
+        if partly_read:
+            fingerprint = None
 
         cfg = SourceConfig.parse(config)
         chunker = ChunkerCreator.create_chunker(
@@ -2191,12 +3050,13 @@ def remote_worker(
         docs = [Document.to_vector_format(raw_doc) for raw_doc in raw_docs]
         tokens = count_tokens_docs(docs)
         logging.info("Total tokens calculated: %d", tokens)
-        check_token_count(tokens)
+        check_token_count(tokens, token_limit_for(user))
 
         # Build directory structure from loaded documents
         # Format matches local file uploads: nested structure with type, size_bytes, token_count
         directory_structure = {}
-        fetched_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        fetched = datetime.datetime.now(datetime.timezone.utc)
+        fetched_at = fetched.isoformat()
         for doc in raw_docs:
             # Get the file path from extra_info
             # For crawlers: file_path is a virtual path like "guides/setup.md"
@@ -2252,7 +3112,7 @@ def remote_worker(
                     page = strip_null_bytes({
                         "url": doc.extra_info["source"],
                         **_alias_fields(_page_aliases(doc.extra_info["source"], doc.extra_info)),
-                        "title": doc.extra_info.get("title"),
+                        "title": page_titles.get(doc.extra_info["source"]),
                         "fetched_at": fetched_at,
                     })
 
@@ -2273,19 +3133,38 @@ def remote_worker(
             f"{list(directory_structure.keys())}"
         )
 
-        content_key = incremental.settings_key(config, _REMOTE_INGEST_VERSION, settings.EMBEDDINGS_NAME)
+        content_key, legacy_content_key = incremental.settings_keys(
+            config, _REMOTE_INGEST_VERSION, settings.EMBEDDINGS_NAME,
+        )
         content_files = _content_files(docs)
+        for path in partly_read & set(content_files or {}):
+            content_files[path]["partial"] = True
+        if content_files is not None:
+            # The settings this load extracted the files' text with, kept beside their validators.
+            for group in content_files.values():
+                group["fetch_inputs"] = fetch_inputs
         if operation_mode == "sync" and doc_id and content_files is not None:
             outcome = _sync_remote_changes(
                 self,
                 user=user, actor_id=actor_id, name_job=name_job, loader=loader, source_id=source_id_for_events,
-                docs=docs, content_files=content_files, key=content_key, cfg=cfg, tokens=tokens,
+                docs=docs, content_files=content_files, key=content_key, legacy_key=legacy_content_key,
+                cfg=cfg, tokens=tokens,
                 directory_structure=directory_structure, connection_id=connection_id,
-                remote_loader=remote_loader, fetched_at=fetched_at,
+                remote_loader=remote_loader, fetched_at=fetched_at, content_hashes=content_hashes,
+                not_modified=not_modified, fingerprint=fingerprint,
             )
             if outcome is not None:
+                if outcome.get("incremental"):
+                    # As for a rebuild below: what this load counted is what
+                    # waits for OCR now, newly refused or read at last.
+                    _save_ocr_skipped(
+                        source_id_for_events, user, ocr_tally.refused() if ocr_tally is not None else None,
+                        actor_id,
+                    )
                 return outcome
 
+        staged = None
+        carried = _Carried()
         if operation_mode == "upload":
             embed_and_store_documents(
                 docs, full_path, source_uuid, self,
@@ -2298,16 +3177,48 @@ def remote_worker(
             if not doc_id:
                 logging.error("Invalid doc_id provided for sync operation: %s", doc_id)
                 raise ValueError("doc_id must be provided for sync operation.")
+            from docsgpt.vectorstore.base import legacy_path_key
+
+            # What the rebuild keeps from the index it replaces, read before it
+            # changes: the files it could not fetch (D1) and the chunks added by hand (D23).
+            with db_readonly() as conn:
+                before = SourcesRepository(conn).get_any(source_id_for_events, user)
+            carried = _carry_into_rebuild(
+                source_id_for_events, user,
+                _kept_on_rebuild(
+                    remote_loader, (before or {}).get("directory_structure"),
+                    # The files the chunks name, when one names none (no ``content_files``) too.
+                    content_files if content_files is not None else {
+                        legacy_path_key(doc.metadata) for doc in docs
+                        if isinstance(getattr(doc, "metadata", None), dict) and legacy_path_key(doc.metadata)
+                    },
+                    not_modified, documents=len(docs),
+                ),
+                lambda metadata: legacy_path_key(metadata) or "",
+            )
+            if carried.docs:
+                tokens += carried.tokens
+                directory_structure = incremental.structure_from_files({
+                    **incremental.structure_files(directory_structure), **carried.tree,
+                })
             # The index is rebuilt now: until it is stored again no manifest
             # vouches for it, so a sync that dies here leaves the next one full.
-            _save_source_sync_state(source_id_for_events, remote_files=None)
-            embed_and_store_documents(
-                docs, full_path, source_uuid, self,
+            # A rebuild in place keeps what it carries there meanwhile.
+            _save_source_sync_state(source_id_for_events, remote_files=carried.record)
+            # Under a staging id where the store can swap it in at once, so
+            # searches read the old index until the new one is complete.
+            staged = staged_index_id(source_id_for_events)
+            embedded = embed_and_store_documents(
+                [*docs, *carried.docs], full_path, source_uuid, self,
                 attempt_id=getattr(self.request, "id", None),
                 user_id=progress_user,
                 actor_id=progress_actor,
+                index_id=staged,
             )
             assert_index_complete(source_uuid)
+            if carried.record is not None:
+                # The index holds what it carried now.
+                _save_source_sync_state(source_id_for_events, remote_files=None)
         self.update_state(state="PROGRESS", meta={"current": 100})
 
         # Serialize remote_data as JSON if it's a dict (for S3, Reddit, etc.)
@@ -2318,7 +3229,7 @@ def remote_worker(
             "name": name_job,
             "user": user,
             "tokens": tokens,
-            "retriever": retriever,
+            **chunk_totals([*docs, *carried.docs]),
             "id": source_id_for_events,
             "type": loader,
             "remote_data": remote_data_serialized,
@@ -2350,20 +3261,57 @@ def remote_worker(
                 )
         if folder_id and operation_mode != "sync":
             file_data["folder_id"] = folder_id
+        if staged:
+            # The model and totals wait for the swap (_publish_swapped_index).
+            file_data["staged"] = "1"
         refused = _upload_refusal(upload_index(full_path, file_data))
         if refused:
+            if staged:
+                discard_staged_index(source_id_for_events)
             # No website report either: nothing was stored.
             return _skip_refused_sync(self, user, source_id_for_events, name_job, loader, refused, actor_id)
+        # The documents' rows follow the index (D39): swapped in with a staged
+        # rebuild, written once an index built whole is stored otherwise.
+        documents = [*records_from_chunks(docs, content_hashes, fetched_at=fetched), *carried.records]
+        legacy = legacy_chunk_count([*docs, *carried.docs])
+        if staged:
+            promote_staged_index(source_id_for_events, staged, embedded, documents=documents, legacy=legacy)
+            if not _publish_swapped_index(source_id_for_events, file_data):
+                # No manifest vouches for an index the row doesn't describe: the next sync rebuilds it.
+                content_files = None
+        else:
+            _replace_source_documents(source_id_for_events, documents, legacy)
+        # The rebuilt index is live: the mark says which chunks added by hand it holds.
+        _write_manual_mark(source_id_for_events, carried)
         if connection_id:
             _link_source_to_connection(source_id_for_events, str(connection_id))
+        if operation_mode != "sync":
+            # A new source's row exists only now; a sync stored its totals after loading.
+            _save_source_ocr(source_id_for_events, user, ocr_tally)
+        # A loader that parses files (S3) reads them all on every sync, so
+        # what this run counted is what waits for OCR.
+        _save_ocr_skipped(
+            source_id_for_events, user, ocr_tally.refused() if ocr_tally is not None else None, actor_id,
+        )
         if content_files is not None:
             try:
                 _save_source_sync_state(
                     source_id_for_events,
-                    remote_files=incremental.build_manifest("content", content_key, _content_manifest(content_files)),
+                    remote_files=incremental.build_manifest(
+                        "content", content_key, {**_content_manifest(content_files), **carried.manifest},
+                        fingerprint=(
+                            fingerprint
+                            if not carried.failed and not _refused_any(remote_loader)
+                            and not _failed_any(remote_loader)
+                            and getattr(remote_loader, "listing_complete", None) is not False else None
+                        ),
+                    ),
                 )
             except Exception as err:  # noqa: BLE001 - the index is stored; the next sync is only a full one
                 logging.warning(f"Could not record what source {source_id_for_events} indexed: {err}")
+        if carried.row is not None:
+            # The kept files whose fetch failed count one more failed sync; the others' counts end (D1).
+            _record_fetch_failures(carried.row, carried.failed)
         website_fields = {}
         if loader == "website":
             website_fields = _record_website_report(
@@ -2420,13 +3368,446 @@ def remote_worker(
     }
 
 
-# Raised when a remote ingest starts storing something new per chunk, so
-# remote sources rebuild their index once on their next sync.
+# Raised only for a real format break, so remote sources rebuild their index
+# once on their next sync. A new per-chunk metadata key needs no bump: a file
+# whose stable metadata alone changed has its chunks' metadata rewritten in
+# place (``incremental.STABLE_METADATA_KEYS``), and any other key is in no hash.
 _REMOTE_INGEST_VERSION = 1
+
+# ``sources.metadata`` key holding, per path of a remote source, how many syncs
+# in a row could not fetch it while its earlier chunks were kept.
+FETCH_FAILURES_KEY = "fetch_failures"
+
+
+def _fetch_failed_paths(remote_loader: Any, indexed: Iterable[str], tree: Any) -> Dict[str, str]:
+    """``{path: reason}`` of the indexed files a remote load could not fetch.
+
+    A loader reports a file it could not fetch by its path (GitHub) or a page
+    by its address (``fetch_failed``; a 404 or 410 is no failure), and a site
+    whose pages it could not all list by the site's ``accepts``
+    (``incomplete_scopes``); a page whose own address answered 404 or 410
+    (``gone``) is not kept for its site, nor for an old address of its that
+    failed. An address is matched to its path through the source's tree, whose
+    page leaves keep the address they were fetched from and the ones that led there.
+
+    Args:
+        remote_loader: The loader, after its load.
+        indexed: The paths the source has indexed.
+        tree: The source's ``directory_structure`` before this sync.
+
+    Returns:
+        The failed paths among ``indexed``, with why.
+    """
+    failed = getattr(remote_loader, "fetch_failed", None)
+    failed = failed if isinstance(failed, dict) else {}
+    scopes = getattr(remote_loader, "incomplete_scopes", None)
+    scopes = [scope for scope in scopes if callable(scope)] if isinstance(scopes, list) else []
+    if not failed and not scopes:
+        return {}
+    gone = getattr(remote_loader, "gone", None)
+    gone = {_web_page_key(str(address)) for address in gone} if isinstance(gone, (set, list, tuple)) else set()
+    indexed = set(indexed)
+    out = {str(key): str(reason) for key, reason in failed.items() if key in indexed}
+    by_address: Dict[str, str] = {}
+    gone_paths = set()
+    for path, leaf in incremental.structure_files(tree).items():
+        if path not in indexed or not leaf.get("url"):
+            continue
+        addresses = [leaf["url"], *_page_aliases(leaf["url"], leaf)]
+        keys = [_web_page_key(address) for address in addresses]
+        for page_key in keys:
+            by_address.setdefault(page_key, path)
+        # Only the page's own address answering 404 or 410 shows it is gone; an old
+        # address that once redirected to it can go while the page stays.
+        if keys[0] in gone:
+            gone_paths.add(path)
+        if path in out or keys[0] in gone:
+            continue
+        if any(scope(address) for scope in scopes for address in addresses):
+            out[path] = "The site's pages could not all be listed"
+    for key, reason in failed.items():
+        path = by_address.get(_web_page_key(str(key)))
+        # An old address failing doesn't bring back a page whose own address is gone.
+        if path and path not in gone_paths:
+            out[path] = str(reason)
+    return out
+
+
+def _refused_any(remote_loader: Any) -> bool:
+    """Whether the load left a file out because OCR was refused for it."""
+    refused = getattr(remote_loader, "ocr_refused", None)
+    return isinstance(refused, dict) and bool(refused)
+
+
+def _failed_any(remote_loader: Any) -> bool:
+    """Whether the load could not read a file it listed, one never indexed included (``fetch_failed``).
+
+    A run with one stores no source fingerprint, so the next sync of the same
+    listing loads and tries that file again instead of skipping the source.
+    """
+    failed = getattr(remote_loader, "fetch_failed", None)
+    return isinstance(failed, dict) and bool(failed)
+
+
+def _record_fetch_failures(row: Dict[str, Any], failed: Dict[str, str]) -> None:
+    """Count, per path, the syncs in a row that could not fetch it (``metadata.fetch_failures``).
+
+    A path fetched again, or confirmed gone, loses its count. Best effort:
+    the sync has already been saved.
+
+    Args:
+        row: The source's row as the sync read it.
+        failed: ``{path: reason}`` of the paths this sync kept because their fetch failed.
+    """
+    try:
+        # Legacy rows hold the metadata as JSON text.
+        previous = _json_object(row.get("metadata")).get(FETCH_FAILURES_KEY)
+        previous = previous if isinstance(previous, dict) else {}
+        if not failed and not previous:
+            return
+        now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        current = {}
+        for path, reason in failed.items():
+            before = previous.get(path) if isinstance(previous.get(path), dict) else {}
+            current[path] = {
+                "failures": int(before.get("failures") or 0) + 1,
+                "error": reason[:300],
+                "since": before.get("since") or now,
+            }
+        with db_session() as conn:
+            repo = SourcesRepository(conn)
+            if current:
+                repo.set_metadata_key(str(row["id"]), row.get("user_id"), FETCH_FAILURES_KEY, current)
+            else:
+                repo.remove_metadata_key(str(row["id"]), row.get("user_id"), FETCH_FAILURES_KEY)
+            # Each failing document's own row says so too (D1, M06b); after
+            # ``STALE_AFTER_FAILURES`` in a row it is shown stale, still kept.
+            SourceDocumentsRepository(conn).record_fetch_failures(
+                str(row["id"]),
+                {path: (entry["failures"], entry["error"], entry["since"]) for path, entry in current.items()},
+            )
+    except Exception as err:  # noqa: BLE001 - the sync itself is saved
+        logging.warning(f"Could not record the failed fetches of source {row.get('id')}: {err}")
+
+
+@dataclass
+class _Carried:
+    """What a full rebuild of a source keeps from the index it replaces (D1, D23).
+
+    Attributes:
+        docs: The kept chunks, to embed into the new index with the loaded
+            ones: the files the load could not fetch (or left out for OCR,
+            or found unchanged upstream) and every chunk added by hand.
+        manifest: The content records of the kept files.
+        tree: Their entries in the source's file tree.
+        records: Their catalog rows.
+        failed: ``{path: reason}`` of the kept files whose fetch failed.
+        tokens: What the kept files and the chunks added by hand hold.
+        row: The source's row as the rebuild found it.
+        record: What a rebuild in place keeps in ``sources.remote_files``
+            until its index is stored (:data:`REBUILD_CARRY_KIND`); ``None``
+            when it carries nothing or keeps the live index until a swap.
+        manual: The chunks added by hand it carries, as ``_carried_chunk``
+            gives them: once its index is live they are all the index holds,
+            and :func:`_write_manual_mark` writes the source's mark from
+            them. Empty when it could carry none (the index held none, can
+            never be read, or cannot be listed); ``None`` when it did not
+            read the index, which leaves the mark as it is.
+    """
+
+    docs: List[Any] = dataclasses.field(default_factory=list)
+    manifest: Dict[str, Dict[str, Any]] = dataclasses.field(default_factory=dict)
+    tree: Dict[str, dict] = dataclasses.field(default_factory=dict)
+    records: List[DocumentRecord] = dataclasses.field(default_factory=list)
+    failed: Dict[str, str] = dataclasses.field(default_factory=dict)
+    tokens: int = 0
+    row: Optional[Dict[str, Any]] = None
+    record: Optional[Dict[str, Any]] = None
+    manual: Optional[List[Dict[str, Any]]] = None
+
+
+#: ``sources.remote_files`` while a rebuild in place runs: the chunks it
+#: carries, which its delete takes out of the index. A rebuild that fails part
+#: way leaves it, so the next one (which it forces, being no manifest) reads
+#: them from here; the rebuild that stores its index clears it.
+REBUILD_CARRY_KIND = incremental.REBUILD_CARRY_KIND
+
+
+def _carried_chunk(chunk: Any) -> Dict[str, Any]:
+    """A stored chunk as a rebuild carries it: its text and its metadata, less the store's source id."""
+    metadata = incremental._metadata_of(chunk)
+    return {
+        "text": str((chunk.get("text") if isinstance(chunk, dict) else getattr(chunk, "text", "")) or ""),
+        "metadata": {k: v for k, v in (metadata or {}).items() if k != "source_id"},
+    }
+
+
+def _rebuilds_in_place(source_id: str) -> bool:
+    """Whether a full rebuild of the source deletes its live chunks before it embeds: Milvus, Elasticsearch, MongoDB."""
+    from docsgpt.vectorstore.vector_creator import VectorCreator
+
+    if staged_index_id(source_id) is not None:
+        return False
+    return not VectorCreator.store_class(settings.VECTOR_STORE).builds_index_files()
+
+
+def _vector_doc(chunk: Any) -> Any:
+    """A stored chunk as a document to embed again: its text and metadata, less the store's source id."""
+    from docsgpt.vectorstore.document_class import Document as VectorDocument
+
+    text = chunk.get("text") if isinstance(chunk, dict) else getattr(chunk, "text", "")
+    metadata = chunk.get("metadata") if isinstance(chunk, dict) else getattr(chunk, "metadata", None)
+    metadata = {k: v for k, v in (metadata or {}).items() if k != "source_id"}
+    return VectorDocument(page_content=str(text or ""), metadata=metadata)
+
+
+def _record_of(row: Dict[str, Any]) -> DocumentRecord:
+    """A catalog row as the record a rebuild writes back, unchanged.
+
+    Its file was not read again (``indexed`` false), so the row keeps its ``indexed_at``.
+    """
+    return DocumentRecord(**{
+        name: row.get(name) for name in (f.name for f in dataclasses.fields(DocumentRecord)) if name != "indexed"
+    }, indexed=False)
+
+
+def _carry_into_rebuild(
+    source_id: str, user: str, keep: Dict[str, Optional[str]], key: Callable[[dict], str],
+) -> _Carried:
+    """Read what a full rebuild keeps from the source's current index, before the rebuild replaces it.
+
+    A file that could not be fetched (D1) keeps its previous chunks, row,
+    tree entry and record, as a file-by-file sync keeps it: the rebuild
+    embeds those chunks again beside the loaded ones. Every chunk added by
+    hand (D23) is carried the same way. A file with no chunks left is not
+    kept. With no file to keep and no ``manual_chunks`` mark on the source,
+    the index is not read at all.
+
+    An index that is not there, or that can never be read (index files out
+    of step with each other, or bytes that are no index), has nothing to
+    carry, and a store that cannot list its chunks carries nothing: the
+    rebuild goes on from the load alone, as before (it is what repairs such
+    an index). Any other failure
+    to read raises, so the rebuild stops before it replaces an index whose
+    hand-added chunks it could not read.
+
+    A rebuild in place (:func:`_rebuilds_in_place`) deletes the index before
+    it embeds what it carries, so what it carries is also returned as
+    ``record``, for the caller to keep in ``sources.remote_files`` until the
+    index is stored. When an earlier one failed part way and left that
+    record, the kept files and the hand-added chunks are read from it, not
+    from the half-built index (which adds only hand-added chunks it lacks),
+    so the rebuild embeds the same chunks in the same order and resumes it.
+
+    Args:
+        source_id: The source.
+        user: Its owner.
+        keep: ``{path: reason}`` of the files to keep; a reason names a failed
+            fetch, ``None`` a file kept for another reason.
+        key: Reads a chunk's tree path from its metadata.
+
+    Returns:
+        What to carry; empty when nothing is kept.
+
+    Raises:
+        Exception: The source's row or its index could not be read for now.
+    """
+    carried = _Carried()
+    with db_readonly() as conn:
+        repo = SourcesRepository(conn)
+        carried.row = repo.get_any(source_id, user)
+        stored = incremental._manifest_object(repo.get_remote_files(source_id)) if carried.row else None
+        rows = SourceDocumentsRepository(conn).list_for_source(source_id) if keep else []
+    if carried.row is None:
+        return carried
+    left = (stored or {}) if (stored or {}).get("kind") == REBUILD_CARRY_KIND else {}
+    if not keep and not left and not _json_object(carried.row.get("metadata")).get("manual_chunks"):
+        # No file to keep, and no chunk added by hand: the chunk API marks the
+        # source when it adds one. Nothing to read the index for.
+        return carried
+    # From here the rebuilt index holds only the hand-added chunks carried, none when nothing is.
+    carried.manual = []
+    store = _open_index_to_carry(source_id)
+    if store is None:
+        return carried
+    try:
+        found, found_manual = incremental.carried_chunks(store, keep, key)
+    except NotImplementedError as err:
+        logging.warning(f"The rebuild of source {source_id} keeps nothing of its index: {err}")
+        return carried
+    by_path = {path: [_carried_chunk(c) for c in chunks] for path, chunks in found.items()}
+    manual = [_carried_chunk(c) for c in found_manual]
+    if left:
+        # What a rebuild in place that failed part way carried, which its delete took out of the index.
+        left_paths = left.get("paths") if isinstance(left.get("paths"), dict) else {}
+        by_path = {
+            **{
+                path: list(chunks) for path, chunks in left_paths.items()
+                if path in keep and isinstance(chunks, list)
+            },
+            **{path: chunks for path, chunks in by_path.items() if path not in left_paths},
+        }
+        left_manual = [c for c in left.get("manual") or [] if isinstance(c, dict)]
+        seen = {incremental.chunk_identity(c) for c in left_manual}
+        manual = [*left_manual, *(c for c in manual if incremental.chunk_identity(c) not in seen)]
+    carried.manual = manual
+    old_files = (stored or {}).get("files") if isinstance((stored or {}).get("files"), dict) else {}
+    tree = incremental.structure_files(carried.row.get("directory_structure"))
+    for path, chunks in by_path.items():
+        texts = [str((c.get("text") if isinstance(c, dict) else getattr(c, "text", "")) or "") for c in chunks]
+        metas = [incremental._metadata_of(c) for c in chunks]
+        old = old_files.get(path) if isinstance(old_files.get(path), dict) else {}
+        tokens = int(old.get("tokens") or 0) or sum(count_tokens_windowed(text) for text in texts)
+        # Without its fetch validators: it was not read under this rebuild's
+        # settings, so the next sync fetches it whole instead of keeping it on a 304.
+        carried.manifest[path] = {**incremental.file_hashes(texts, metas), "tokens": tokens}
+        carried.tokens += tokens
+        carried.docs.extend(_vector_doc(chunk) for chunk in chunks)
+        if path in tree:
+            carried.tree[path] = tree[path]
+        if keep.get(path):
+            carried.failed[path] = str(keep[path])
+    carried.records = [_record_of(row) for row in rows if row.get("path") in by_path]
+    carried.docs.extend(_vector_doc(chunk) for chunk in manual)
+    # Counted as the chunk API counted them in, so deleting one later takes out what it put in.
+    carried.tokens += sum(count_tokens_windowed(chunk["text"]) for chunk in manual)
+    if carried.docs and _rebuilds_in_place(source_id):
+        carried.record = {"kind": REBUILD_CARRY_KIND, "paths": by_path, "manual": manual}
+    if carried.docs:
+        logging.info(
+            f"The rebuild of source {source_id} keeps {len(by_path)} file(s) it could not fetch or left alone "
+            f"and {len(manual)} chunk(s) added by hand"
+        )
+    return carried
+
+
+def _write_manual_mark(source_id: str, carried: _Carried) -> None:
+    """Write a source's ``metadata.manual_chunks`` from the chunks added by hand its rebuild carried (D23).
+
+    Called once the rebuilt index is live. The rebuild is the one writer
+    that replaces the whole index, so the mark it leaves is what the index
+    holds: one entry per chunk carried, or no mark when it carried none. A
+    legacy ``true`` becomes the list. A rebuild that did not read the index
+    (``carried.manual`` is ``None``) leaves the mark alone, as does one that
+    would write what the row already holds. Best effort, as the totals
+    written beside it: a write that fails leaves the mark as it was.
+
+    Args:
+        source_id: The source.
+        carried: What the rebuild carried (:func:`_carry_into_rebuild`).
+    """
+    if carried.manual is None or carried.row is None:
+        return
+    entries = [manual_chunk_entry(_json_object(chunk.get("metadata"))) for chunk in carried.manual]
+    if _json_object(carried.row.get("metadata")).get("manual_chunks") == (entries or None):
+        return
+    try:
+        with db_session() as conn:
+            repo = SourcesRepository(conn)
+            if entries:
+                repo.set_metadata_key(source_id, carried.row.get("user_id"), "manual_chunks", entries)
+            else:
+                repo.remove_metadata_key(source_id, carried.row.get("user_id"), "manual_chunks")
+    except Exception as err:  # noqa: BLE001 - the index is stored; only the mark lags
+        logging.warning(f"Could not write the manual-chunks mark of source {source_id}: {err}")
+
+
+def _open_index_to_carry(source_id: str) -> Optional[Any]:
+    """The source's current index, opened to read what a rebuild keeps; ``None`` when it has none to read.
+
+    A store that builds index files (FAISS) is opened whatever embedding
+    model it was built with (its chunks are embedded again anyway, and a
+    model change is what makes the rebuild) and as empty when it has no
+    files. Its files missing, out of step with each other, or an
+    ``index.faiss`` FAISS can't read as an index answer ``None``: they can
+    never be read, and the rebuild replaces them.
+
+    Raises:
+        Exception: Any other failure to open it (a storage error): the rebuild must not go on.
+    """
+    from docsgpt.vectorstore.vector_creator import VectorCreator
+
+    store_cls = VectorCreator.store_class(settings.VECTOR_STORE)
+    builds_files = store_cls.builds_index_files()
+    extra = {"create_if_missing": True, "skip_dimension_check": True} if builds_files else {}
+    try:
+        return VectorCreator.create_vectorstore(settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY, **extra)
+    except Exception as err:
+        causes = []
+        cause: Optional[BaseException] = err
+        while cause is not None and len(causes) < 10:
+            causes.append(cause)
+            cause = cause.__cause__ or cause.__context__
+        if builds_files and any(isinstance(c, (FileNotFoundError, ValueError)) for c in causes):
+            logging.warning(f"The index of source {source_id} can't be read; the rebuild replaces it: {err}")
+            return None
+        raise
+
+
+def _kept_on_rebuild(
+    remote_loader: Any, tree: Any, loaded: Iterable[str], not_modified: Iterable[str] = (),
+    documents: Optional[int] = None,
+) -> Dict[str, Optional[str]]:
+    """The indexed files a remote rebuild keeps as they are, as a file-by-file sync would (D1).
+
+    Those whose fetch failed (with why), those the load left out because OCR
+    was refused, and those found unchanged upstream without being fetched.
+    A load of nothing that reports no failure, nor any page gone, nor a
+    listing read whole (GitHub, S3: ``listing_complete``), keeps them all;
+    a listing cut short (``listing_complete`` false) keeps those it did not reach.
+
+    Args:
+        remote_loader: The loader, after its load.
+        tree: The source's ``directory_structure`` before the rebuild.
+        loaded: The tree paths the load read.
+        not_modified: Tree paths the load found unchanged and did not fetch.
+        documents: How many chunks the load gave, those naming no file
+            included; ``None`` counts ``loaded``. A load with any is no load of nothing.
+
+    Returns:
+        ``{path: reason or None}``.
+    """
+    indexed = set(incremental.structure_files(tree))
+    loaded = set(loaded)
+    refused = getattr(remote_loader, "ocr_refused", None)
+    refused = set(refused) if isinstance(refused, dict) else set()
+    unfetched = _fetch_failed_paths(remote_loader, indexed, tree)
+    nothing = not loaded if documents is None else not documents
+    if (
+        nothing and not unfetched and indexed and not getattr(remote_loader, "gone", None) and not not_modified
+        and getattr(remote_loader, "listing_complete", False) is not True
+    ):
+        unfetched = {path: "The load returned nothing" for path in indexed if path not in refused}
+    if getattr(remote_loader, "listing_complete", None) is False:
+        # An S3 listing whose last page says there is more: the objects it did not reach are not gone.
+        unfetched = {
+            **{path: "The listing was cut short" for path in indexed - refused - set(not_modified)},
+            **unfetched,
+        }
+    keep: Dict[str, Optional[str]] = {path: None for path in (refused | set(not_modified)) & indexed}
+    keep.update(unfetched)
+    return {path: reason for path, reason in keep.items() if path not in loaded}
+
+
+def _partly_read_paths(raw_docs: Iterable[Any]) -> set:
+    """The tree paths of the loaded documents read without every page: OCR failed for some (``pages_failed``).
+
+    A path as :func:`_content_files` names it (``legacy_path_key``).
+    """
+    from docsgpt.vectorstore.base import legacy_path_key
+
+    out = set()
+    for doc in raw_docs:
+        meta = getattr(doc, "extra_info", None) or {}
+        if meta.get("ocr_pages_failed") or _parse_ocr(doc).get("pages_failed"):
+            path = legacy_path_key(meta) or getattr(doc, "doc_id", None)
+            if path:
+                out.add(str(path))
+    return out
 
 
 def _content_files(docs: List[Any]) -> Optional[Dict[str, Dict[str, Any]]]:
-    """A remote ingest's chunks grouped by the file they came from, with a hash of each file's chunks.
+    """A remote ingest's chunks grouped by the file they came from, with each file's two hashes.
 
     A chunk's file is its ``file_path``, else its ``key``, else its ``title``
     (``legacy_path_key``), as the source's file tree names it.
@@ -2435,8 +3816,9 @@ def _content_files(docs: List[Any]) -> Optional[Dict[str, Dict[str, Any]]]:
         docs: The chunks, in vector-store form (``page_content``, ``metadata``).
 
     Returns:
-        ``{path: {"docs": [...], "sha256": ..., "tokens": ...}}``, or ``None``
-        when a chunk names no file, so the sync can't tell its file apart.
+        ``{path: {"docs": [...], "text_sha": ..., "meta_sha": ..., "tokens": ...}}``
+        (``incremental.file_hashes``), or ``None`` when a chunk names no
+        file, so the sync can't tell its file apart.
     """
     from docsgpt.vectorstore.base import legacy_path_key
 
@@ -2449,31 +3831,256 @@ def _content_files(docs: List[Any]) -> Optional[Dict[str, Dict[str, Any]]]:
         files.setdefault(path, {"docs": []})["docs"].append(doc)
     for group in files.values():
         texts = [str(getattr(doc, "page_content", "") or "") for doc in group["docs"]]
-        group["sha256"] = incremental.content_hash(texts, [dict(doc.metadata) for doc in group["docs"]])
+        group.update(incremental.file_hashes(texts, [dict(doc.metadata) for doc in group["docs"]]))
         group["tokens"] = sum(count_tokens_windowed(text) for text in texts)
     return files
 
 
 def _content_manifest(files: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
-    """A content manifest's files: each path's hash and token count."""
-    return {path: {"sha256": group["sha256"], "tokens": group["tokens"]} for path, group in files.items()}
+    """A content manifest's files: each path's text and metadata hashes, token count and fetch validators.
+
+    A file read without every page (``partial``) keeps no validators: its next fetch is never skipped.
+    """
+    out = {}
+    for path, group in files.items():
+        record = {"text_sha": group["text_sha"], "meta_sha": group["meta_sha"], "tokens": group["tokens"]}
+        docs = group.get("docs") or []
+        fetch = incremental.fetch_validators(dict(docs[0].metadata)) if docs and not group.get("partial") else None
+        if fetch:
+            # What the next sync's fetch of the file can be conditional on (D22).
+            record["fetch"] = _with_fetch_inputs(fetch, group.get("fetch_inputs"))
+        out[path] = record
+    return out
+
+
+def _fetch_inputs(loader: str, source_data: Any, config: Any = None) -> Optional[Dict[str, Any]]:
+    """The loader settings that change the text a fetched document gives, or ``None`` when none do.
+
+    A Website source's ``keep_links`` keeps link URLs in page text, so a page
+    unchanged upstream reads differently once it is switched. An S3 object
+    that is not plain text goes through a file parser, so its text follows
+    the parse settings (``_parse_settings_key``). A manifest record keeps
+    them beside its validators (``_with_fetch_inputs``), and a sync sends
+    those validators only while the settings are the same
+    (``_conditional_sync``): a switch fetches every file whole once, and the
+    text hash re-embeds only the files whose text changed.
+
+    Args:
+        loader: The remote loader's name.
+        source_data: The loader's input (a Website source's config, as a dict or JSON).
+        config: The source's config: with OCR turned off for it the parse settings are others.
+    """
+    if loader == "s3":
+        return {"parse": _parse_settings_key(config)}
+    if loader != "website":
+        return None
+    try:
+        raw = json.loads(source_data) if isinstance(source_data, str) else source_data
+    except ValueError:
+        raw = None
+    return {"keep_links": bool(raw.get("keep_links")) if isinstance(raw, dict) else False}
+
+
+def _with_fetch_inputs(fetch: Dict[str, Any], inputs: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """A manifest record's ``fetch`` with the settings its text was extracted under (``_fetch_inputs``)."""
+    return {**fetch, "inputs": inputs} if inputs is not None else fetch
+
+
+@dataclass
+class _ConditionalSync:
+    """What a remote sync knows before it loads, to fetch only what changed (D22, M06b).
+
+    Attributes:
+        previous: ``{doc_key: validators}`` for the loader (``BaseRemote.previous``).
+        paths: The tree path of each of those documents, by ``doc_key``.
+        fingerprint: The source fingerprint the last complete sync stored.
+        clean: Whether that sync left nothing to retry: no file whose fetch
+            failed, none waiting for OCR, none half-written.
+        current: The fingerprint this sync computed, once it has.
+    """
+
+    previous: Dict[str, Dict[str, Any]]
+    paths: Dict[str, str]
+    fingerprint: Optional[str]
+    clean: bool
+    current: Optional[str] = None
+
+    def unchanged(self) -> bool:
+        """Whether the source is as the last complete sync left it: nothing to load."""
+        return bool(self.clean and self.current and self.current == self.fingerprint)
+
+    def paths_of(self, doc_keys: Any) -> set:
+        """The tree paths of the documents a load found unchanged."""
+        if not isinstance(doc_keys, (set, frozenset, list, tuple)):
+            return set()
+        return {self.paths[key] for key in doc_keys if key in self.paths}
+
+
+def _conditional_sync(
+    source_id: str, user: str, keys: Tuple[str, Optional[str]], fetch_inputs: Optional[Dict[str, Any]] = None,
+) -> Optional[_ConditionalSync]:
+    """What a sync may skip fetching, from the manifest its last sync stored; ``None`` when it must load all.
+
+    Only a manifest a file-by-file sync can use (the current settings, the
+    current stable keys, an index it may edit in place) vouches for the
+    files: a sync that would rebuild the index must read every file. A file
+    waiting for OCR is always read again, so is every file of a source with
+    any (the OCR state counts them, it doesn't name them). Never raises.
+
+    Args:
+        source_id: The source.
+        user: Its owner.
+        keys: The settings key and its legacy form (``incremental.settings_keys``).
+        fetch_inputs: The loader settings the load extracts text with (``_fetch_inputs``):
+            a record's validators are sent only when it was fetched under the same ones.
+    """
+    try:
+        with db_readonly() as conn:
+            repo = SourcesRepository(conn)
+            row = repo.get_any(source_id, user)
+            raw = repo.get_remote_files(source_id) if row is not None else None
+    except Exception as err:  # noqa: BLE001 - the sync then loads every file
+        logging.warning(f"Could not read what source {source_id} indexed; loading it whole: {err}")
+        return None
+    if row is None or not _can_edit_index_in_place(row):
+        return None
+    key, legacy = keys
+    manifest = incremental.load_manifest(raw, "content", (key, legacy) if legacy else key)
+    if manifest is None or incremental.manifest_meta_keys(raw) != incremental.stable_keys_tag():
+        return None
+    metadata = _json_object(row.get("metadata"))
+    if metadata.get("ocr_skipped"):
+        return None
+    previous: Dict[str, Dict[str, Any]] = {}
+    paths: Dict[str, str] = {}
+    pending = False
+    for path, record in manifest.items():
+        if not record.get("text_sha"):
+            pending = True
+            continue
+        fetch = record.get("fetch")
+        if not isinstance(fetch, dict) or not isinstance(fetch.get("doc_key"), str):
+            continue
+        if fetch.get("inputs") != fetch_inputs:
+            # Its text was extracted under other settings (or before they were
+            # recorded): a 304 would keep it, so it is fetched whole.
+            continue
+        previous[fetch["doc_key"]] = {k: v for k, v in fetch.items() if k not in ("doc_key", "inputs")}
+        paths[fetch["doc_key"]] = path
+    return _ConditionalSync(
+        previous=previous, paths=paths, fingerprint=incremental.manifest_fingerprint(raw),
+        clean=not pending and not metadata.get(FETCH_FAILURES_KEY),
+    )
+
+
+def _remote_fingerprint(
+    remote_loader: Any, loader_input: Any, source_data: Any, fetch_inputs: Optional[Dict[str, Any]] = None,
+) -> Optional[str]:
+    """A remote load's source fingerprint: the loader's, bound to its input and the release (M06b).
+
+    ``None`` when the loader gives none or fails to (logged): the sync loads.
+    Errors a load would stop on too (a rate limit, a rejected token) are raised.
+
+    Args:
+        remote_loader: The loader.
+        loader_input: What the loader reads (with a connection's credentials).
+        source_data: The source's stored input.
+        fetch_inputs: The settings the load extracts text with (``_fetch_inputs``):
+            once they change, the source is loaded even with the same listing.
+    """
+    from docsgpt.parser.remote.github_loader import GitHubRateLimited
+
+    try:
+        found = remote_loader.sync_fingerprint(loader_input)
+    except (GitHubRateLimited, GitHubTokenRejected):
+        raise
+    except Exception as err:  # noqa: BLE001 - the sync loads everything instead
+        logging.warning(f"Could not fingerprint a {type(remote_loader).__name__} load: {err}")
+        return None
+    if not isinstance(found, str) or not found:
+        return None
+    from docsgpt.version import __version__
+
+    # A new release may read upstream differently (new metadata): its first sync loads instead of
+    # skipping the whole source. Files whose validators still match (an ETag, a blob sha, a 304) are
+    # not read again even then; a parser fix that changes their text bumps ``_REMOTE_INGEST_VERSION``.
+    payload = {"loader": found, "input": source_data, "release": __version__}
+    if fetch_inputs is not None:
+        payload["inputs"] = fetch_inputs
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+
+def _remote_unchanged(
+    task: Any, user: str, actor_id: Optional[str], name_job: str, loader: str, source_id: str,
+) -> Dict[str, Any]:
+    """Close a remote sync whose fingerprint matches the last one: the index is kept, nothing was loaded."""
+    _mark_source_synced(source_id, user)
+    logging.info(f"Synced {loader} source {source_id}: unchanged upstream, nothing fetched")
+    task.update_state(state="PROGRESS", meta={"current": 100})
+    _publish_source_event(
+        user, actor_id,
+        "source.ingest.completed",
+        {
+            "source_id": source_id, "job_name": name_job, "loader": loader, "operation": "sync",
+            "limited": False, "incremental": True, "no_changes": True, **_task_id_field(task),
+        },
+        scope={"kind": "source", "id": source_id},
+    )
+    return {"id": source_id, "name_job": name_job, "user": user, "limited": False, "incremental": True,
+            "no_changes": True}
 
 
 def _discard_orphan_index(source_id: str) -> None:
     """Remove the index a sync wrote for a source deleted while it ran.
 
     The delete cleared the source's vectors before this sync added its own;
-    a store other than FAISS is cleared by ``_skip_refused_sync``, while a
-    FAISS index the sync saved again to storage is removed here. Best effort.
+    a store that writes as it embeds is cleared by ``_skip_refused_sync``,
+    while index files the sync saved again to storage (FAISS) are removed
+    here. Best effort.
     """
-    if settings.VECTOR_STORE != "faiss":
+    from docsgpt.vectorstore.vector_creator import VectorCreator
+
+    store_class = VectorCreator.store_class(settings.VECTOR_STORE)
+    if not store_class.builds_index_files():
         return
     try:
-        from docsgpt.vectorstore.faiss import delete_stored_index
-
-        delete_stored_index(StorageCreator.get_storage(), f"indexes/{source_id}")
+        store_class.delete_index_files(StorageCreator.get_storage(), source_id)
     except Exception as err:  # noqa: BLE001 - the sync's outcome is already decided
         logging.warning(f"Could not remove the index of deleted source {source_id}: {err}")
+
+
+def _write_remote_document_changes(
+    source_id: str, records: List[DocumentRecord], loaded_keys: Iterable[str], kept_paths: Iterable[str],
+) -> None:
+    """Record a remote sync's file-by-file changes in the catalog, after its chunk writes and deletes (D39).
+
+    Rows are written for the documents whose chunks this sync stored or
+    rewrote; every other row goes unless its document was loaded again
+    (unchanged) or kept while its fetch failed, found by its ``path``, which
+    is the tree path the sync keeps it under. A failure marks the source for
+    a catalog repair (``request_catalog_repair``); ``CatalogRepairUnrecorded``
+    when the mark fails too, so the sync stores no manifest or fingerprint.
+
+    Args:
+        source_id: The source.
+        records: The documents whose chunks were stored or rewritten.
+        loaded_keys: The key of every document this sync loaded.
+        kept_paths: The tree paths of the files kept with their earlier chunks.
+    """
+    kept_paths = set(kept_paths)
+    try:
+        with db_session() as conn:
+            repo = SourceDocumentsRepository(conn)
+            kept_keys = {
+                row["doc_key"] for row in repo.list_for_source(source_id) if row.get("path") in kept_paths
+            } if kept_paths else set()
+            repo.upsert(source_id, records)
+            repo.prune(source_id, {*loaded_keys, *kept_keys, *(record.doc_key for record in records)})
+    except Exception as e:
+        # The chunks are stored and the manifest will say so: the stamp pass
+        # rebuilds the rows from them, embedding nothing.
+        logging.error(f"Error recording the document changes of source {source_id}: {e}", exc_info=True)
+        request_catalog_repair(source_id)
 
 
 def _sync_remote_changes(
@@ -2493,16 +4100,35 @@ def _sync_remote_changes(
     connection_id: Optional[str],
     remote_loader: Any,
     fetched_at: str,
+    legacy_key: Optional[str] = None,
+    content_hashes: Optional[Dict[str, str]] = None,
+    not_modified: Iterable[str] = (),
+    fingerprint: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Sync a remote source by re-embedding only the files whose content changed.
+    """Sync a remote source by re-embedding only the files whose text changed.
 
     The loader has already read every file (a remote loader has no cheaper
-    listing); this compares each file's chunks with the hash the manifest
-    (``sources.remote_files``) recorded when they were indexed. Files that
-    changed or were added get their chunks replaced, removed files lose
-    theirs, and the rest are left alone, so a sync of a large repository or
-    site where a few pages changed embeds only those. The source's file
-    tree is written from this read either way.
+    listing); this compares each file's chunks with the hashes the manifest
+    (``sources.remote_files``) recorded when they were indexed (D21). Files
+    whose text changed, or that were added, get their chunks replaced;
+    removed files lose theirs; files whose stable metadata alone changed
+    (a title, a link, an upstream date) have their chunks' metadata rewritten
+    in place on a store with the ``metadata_rewrite`` capability, which embeds
+    nothing (on another store only their rows and records take it, and their
+    chunks when they are next embedded); the rest are left alone, a change of a volatile field (a
+    score, a fetch time) included. So a sync of a large repository or site
+    where a few pages changed embeds only those. The source's file tree is
+    written from this read either way.
+
+    A record from before D21 holds one hash of text and metadata together;
+    its file's hashes are taken from the chunks the store holds (no
+    embedding), as are those of a manifest hashed under another
+    ``STABLE_METADATA_KEYS``.
+
+    A file the load found unchanged upstream without fetching it
+    (``not_modified``, D22) is kept as it is, with its record. The manifest
+    keeps ``fingerprint`` when nothing failed, so the next sync of an
+    unchanged source loads nothing.
 
     Returns:
         The sync's result, or ``None`` when there is no usable manifest (a
@@ -2518,37 +4144,147 @@ def _sync_remote_changes(
         stored_manifest = repo.get_remote_files(source_id) if row is not None else None
     if row is None or not _can_edit_index_in_place(row):
         return None
-    manifest = incremental.load_manifest(stored_manifest, "content", key)
+    # A manifest under the legacy key is accepted; this sync stores it again under ``key``.
+    manifest = incremental.load_manifest(stored_manifest, "content", (key, legacy_key) if legacy_key else key)
     if manifest is None:
         return None
-    plan = incremental.plan_content_sync(manifest, {path: group["sha256"] for path, group in content_files.items()})
+
+    def path_key(metadata: dict) -> str:
+        return legacy_path_key(metadata) or ""
+
+    store = None
+    # Every chunk of the source by path, listed once for the hashes and the rewrites below.
+    held: Optional[Dict[str, List[Any]]] = None
+    rehash = incremental.rehash_paths(
+        manifest, content_files,
+        same_keys=incremental.manifest_meta_keys(stored_manifest) == incremental.stable_keys_tag(),
+    )
+    if rehash:
+        store = VectorCreator.create_vectorstore(settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY)
+        try:
+            held = incremental.chunks_by_path(store, key=path_key)
+        except Exception as err:  # noqa: BLE001 - those files are only re-embedded, as before
+            logging.warning(f"Could not read the chunks of source {source_id} to hash them: {err}")
+        else:
+            manifest = incremental.rehashed(manifest, rehash, held)
+    # Files the loader left out because OCR was refused for this load (an S3
+    # scan with no text without it) are still there: their chunks, record and
+    # tree entry stay as they are, and the next load with OCR reads them again.
+    # So are files whose fetch failed (D1): only a sync that finds one gone
+    # removes it.
+    refused = getattr(remote_loader, "ocr_refused", None)
+    refused = refused if isinstance(refused, dict) else {}
+    unfetched = _fetch_failed_paths(remote_loader, manifest, row.get("directory_structure"))
+    not_modified = {path for path in not_modified if path in manifest and path not in content_files}
+    if (
+        not content_files and not unfetched and manifest and not getattr(remote_loader, "gone", None)
+        and not not_modified and getattr(remote_loader, "listing_complete", False) is not True
+    ):
+        # A load of nothing that reports no failure, nor any page gone, nor a
+        # file found unchanged, nor a listing read whole (GitHub, S3), is no
+        # proof every file is gone:
+        # they are kept as failed.
+        logging.warning(f"The {loader} load of source {source_id} returned nothing; keeping its indexed files")
+        unfetched = {path: "The load returned nothing" for path in manifest if path not in refused}
+    listing_cut = getattr(remote_loader, "listing_complete", None) is False
+    if listing_cut:
+        # An S3 listing whose last page says there is more: the files it did
+        # not reach are kept as failed, not removed.
+        unfetched = {
+            **{
+                path: "The listing was cut short" for path in manifest
+                if path not in content_files and path not in refused and path not in not_modified
+            },
+            **unfetched,
+        }
+    # A file whose fetch failed is kept with its record as it is, a pending one
+    # (no hash: a sync died part way through it) included, so a later sync
+    # that reads it redoes it.
+    kept = {
+        path: record for path, record in manifest.items()
+        if path not in content_files
+        and (
+            (path in refused and (record.get("text_sha") or record.get("sha256")))
+            or path in unfetched or path in not_modified
+        )
+    }
+    fetch_failed = {path: unfetched[path] for path in kept if path in unfetched}
+    plan = incremental.plan_content_sync(
+        manifest,
+        {
+            **content_files,
+            # Only those with a hash: one without counts as changed, and has no content to write.
+            **{path: record for path, record in kept.items() if record.get("text_sha")},
+        },
+    )
+    plan.removed = [path for path in plan.removed if path not in kept]
+    updates: Dict[str, dict] = {}
+    if plan.metadata_changed and not _stamp_rewrites_in_place():
+        # A store without ``metadata_rewrite`` would embed every chunk of these
+        # files again, one request each: the catalog and the manifest take the
+        # change, the chunks when the file's text next changes or the source is rebuilt.
+        logging.info(
+            f"Source {source_id}: {len(plan.metadata_changed)} file(s) changed only their metadata; "
+            "their chunks keep theirs until they are embedded again"
+        )
+    elif plan.metadata_changed:
+        if store is None:
+            store = VectorCreator.create_vectorstore(settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY)
+        if held is None:
+            held = incremental.chunks_by_path(store, key=path_key)
+        updates, unmatched = incremental.metadata_updates(
+            held,
+            {
+                path: [(doc.page_content, dict(doc.metadata)) for doc in content_files[path]["docs"]]
+                for path in plan.metadata_changed
+            },
+            source_id=source_id,
+        )
+        # Not held one chunk per new chunk: re-embedded instead.
+        plan.metadata_changed = [path for path in plan.metadata_changed if path not in unmatched]
+        plan.changed += sorted(unmatched)
     now = datetime.datetime.now(datetime.timezone.utc)
-    new_manifest = incremental.build_manifest("content", key, _content_manifest(content_files))
-    fields = {"directory_structure": directory_structure, "tokens": tokens, "date": now}
+    new_manifest = incremental.build_manifest(
+        "content", key, {**_content_manifest(content_files), **kept},
+        fingerprint=(
+            fingerprint if not fetch_failed and not refused and not _failed_any(remote_loader) and not listing_cut
+            else None
+        ),
+    )
+    if kept:
+        # Their chunks are still indexed: the source's total counts them as recorded.
+        tokens += sum(int(record.get("tokens") or 0) for record in kept.values())
+        old_tree = incremental.structure_files(row.get("directory_structure"))
+        directory_structure = incremental.structure_from_files({
+            **incremental.structure_files(directory_structure),
+            **{path: old_tree[path] for path in kept if path in old_tree},
+        })
+    fields = {
+        "directory_structure": directory_structure, "tokens": tokens + _manual_tokens(row.get("metadata")), "date": now,
+    }
     deleted = added = 0
-    if not plan.empty:
+    if plan.reembeds:
         # Before the index changes: the files about to change lose their
         # hash, so a sync that dies part way redoes them.
         pending = {path: dict(record) for path, record in manifest.items()}
         # Added paths too: if this sync dies after writing their chunks and the
         # file is gone by the next one, that one still finds and removes them.
         for path in [*plan.changed, *plan.removed, *plan.added]:
-            pending[path] = {**pending.get(path, {}), "sha256": None}
+            pending[path] = incremental.pending_content_record(pending.get(path))
         if not _save_source_sync_state(source_id, remote_files=incremental.build_manifest("content", key, pending)):
             return _skip_refused_sync(task, user, source_id, name_job, loader, "gone", actor_id)
         task.update_state(state="PROGRESS", meta={"current": 60, "status": "Storing changed documents"})
-        store = VectorCreator.create_vectorstore(settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY)
+        if store is None:
+            store = VectorCreator.create_vectorstore(settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY)
         touched = {*plan.added, *plan.changed, *plan.removed}
-        ids = incremental.chunk_ids_by_path(store, touched, key=lambda metadata: legacy_path_key(metadata) or "")
-        deleted, undeleted = incremental.delete_chunk_ids(
-            store, ids, key=lambda metadata: legacy_path_key(metadata) or "",
-        )
+        ids = incremental.chunk_ids_by_path(store, touched, key=path_key)
+        deleted, undeleted = incremental.delete_chunk_ids(store, ids, key=path_key)
         if undeleted:
             raise RuntimeError(f"Could not delete the old chunks of {len(undeleted)} file(s); the sync will redo them")
         added = incremental.add_chunks(
             store,
             source_id=source_id,
-            key=lambda metadata: legacy_path_key(metadata) or "",
+            key=path_key,
             chunks=[
                 (doc.page_content, dict(doc.metadata))
                 for path in [*plan.added, *plan.changed]
@@ -2556,10 +4292,44 @@ def _sync_remote_changes(
                 if str(doc.page_content or "").strip()
             ],
         )
+    # A file whose stable metadata alone changed: its chunks' metadata is
+    # rewritten in place. A rewrite that fails leaves the manifest's old
+    # ``meta_sha``, so the next sync tries again.
+    incremental.rewrite_chunks_metadata(store, updates)
+    if not plan.empty:
+        # The catalog, after the chunks: rows for the files stored or rewritten
+        # (an existing source's files gain theirs here, as a metadata change).
+        # A rewritten file's text was not indexed again: its row keeps its
+        # ``indexed_at`` (none for a row it gains) and takes the text's hash.
+        def _records(paths: List[str]) -> List[DocumentRecord]:
+            return records_from_chunks(
+                [doc for path in paths for doc in content_files.get(path, {}).get("docs", [])],
+                content_hashes,
+                fetched_at=datetime.datetime.fromisoformat(fetched_at),
+            )
+
+        _write_remote_document_changes(
+            source_id,
+            [
+                *(dataclasses.replace(record, indexed=False) for record in _records(plan.metadata_changed)),
+                *_records([*plan.added, *plan.changed]),
+            ],
+            {doc.metadata.get("doc_key") for doc in docs if isinstance(getattr(doc, "metadata", None), dict)},
+            kept,
+        )
+        fields.update(store_totals(store))
+    elif row.get("chunk_count") is None or row.get("byte_size") is None:
+        # Nothing changed, but the totals were never counted (or were lost): count them now.
+        try:
+            store = VectorCreator.create_vectorstore(settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY)
+            fields.update(store_totals(store))
+        except Exception as err:  # noqa: BLE001 - the counts are a convenience; nothing else changes
+            logging.warning(f"Could not count the chunks of source {source_id}: {err}")
     if not _save_source_sync_state(source_id, remote_files=new_manifest, fields=fields):
         if not plan.empty:
             _discard_orphan_index(source_id)
         return _skip_refused_sync(task, user, source_id, name_job, loader, "gone", actor_id)
+    _record_fetch_failures(row, fetch_failed)
     if connection_id:
         _link_source_to_connection(source_id, str(connection_id))
     website_fields = {}
@@ -2573,6 +4343,10 @@ def _sync_remote_changes(
         "files_removed": len(plan.removed),
         "chunks_added": added,
         "chunks_deleted": deleted,
+        # Only their metadata changed: rewritten in place.
+        **({"files_metadata_updated": len(plan.metadata_changed)} if plan.metadata_changed else {}),
+        # Kept with their earlier chunks: their fetch failed (D1).
+        **({"files_failed": len(fetch_failed)} if fetch_failed else {}),
     }
     logging.info(
         f"Synced {loader} source {source_id} incrementally: "
@@ -2711,16 +4485,208 @@ def _skip_refused_sync(
     return {"id": source_id, "status": "skipped", "reason": reason}
 
 
+def _celery_task_id(task: Any) -> Optional[str]:
+    """The running Celery task's id, or ``None`` when there is none to go by (a direct call, a test double)."""
+    task_id = getattr(getattr(task, "request", None), "id", None)
+    return task_id if isinstance(task_id, str) and task_id else None
+
+
+def _ignore_redelivered_sync(doc_id: str, task_id: str, why: str) -> None:
+    """End a redelivered copy of a sync without running it, and without recording a result.
+
+    Celery redelivers a task that outlives the broker's visibility timeout
+    under the same task id; the copy's result would overwrite the one the
+    first delivery records under that id, so it raises ``Ignore``, like
+    ``with_idempotency`` does for a deferred copy, and tells nobody.
+
+    Raises:
+        Ignore: Always.
+    """
+    from celery.exceptions import Ignore
+
+    logging.info("Not running sync of source %s again: task %s %s", doc_id, task_id, why)
+    raise Ignore()
+
+
+def _sync_ocr_allowed(owner: str, source_id: str, config: Any = None) -> bool:
+    """Whether OCR may run for a source's sync now: not turned off for it, and one limit check passes (no request)."""
+    if _ocr_off(config):
+        return False
+    return _ocr_refused_now(owner, _ocr_run(owner, None, source_id)) is None
+
+
+def _sync_pause_holds(row: Mapping[str, Any], metadata: Any) -> bool:
+    """Whether a source's scheduled sync stays paused for its failures (``sync_health``).
+
+    A pause that no longer holds (the selection changed, the cap it was over
+    went up, OCR may run again) is lifted here, with the count of failures,
+    and the sync goes ahead. A pause for repeated failures that has waited
+    out its backoff is lifted for one try, its failures kept. A pause for
+    want of a payer is not this function's: it answers False.
+
+    Args:
+        row: The source row (``id``, ``user_id``, ``remote_data``).
+        metadata: Its parsed ``metadata``.
+
+    Returns:
+        True to skip this sync.
+    """
+    pause = metadata.get(sync_health.PAUSED_KEY) if isinstance(metadata, dict) else None
+    if not sync_health.is_failure_pause(pause):
+        return False
+    owner, source_id = row.get("user_id"), str(row.get("id"))
+    try:
+        lifted = sync_health.pause_lifted(
+            pause,
+            remote_data=row.get("remote_data"),
+            token_limit=int(token_limit_for(owner) or 0),
+            file_limit=int(settings.INGEST_MAX_FILES or 0),
+            ocr_allowed=lambda: _sync_ocr_allowed(owner, source_id, row.get("config")),
+        )
+        if lifted:
+            with db_session() as conn:
+                if pause["reason"] == sync_health.REPEATED_FAILURES and not sync_health.selection_changed(
+                    pause, row.get("remote_data"),
+                ):
+                    # Its wait is over: one sync is tried, and a failure pauses it again for longer.
+                    sync_health.lift_for_retry(conn, source_id, owner)
+                else:
+                    # What stopped it changed (a re-picked selection included): a fresh start.
+                    sync_health.clear_failure_pause(conn, source_id, owner)
+            logging.info("Resuming the sync of source %s: its pause (%s) no longer holds", source_id, pause["reason"])
+        return not lifted
+    except Exception:  # noqa: BLE001 - one source must not stop the tick; a pause that can't be checked stays
+        logging.exception("Could not check the sync pause of source %s", source_id)
+        return True
+
+
+def _record_sync_failure(
+    task: Any, row: Mapping[str, Any], owner: str, error: BaseException, actor_id: Optional[str], *, final: bool,
+    manual: bool = False,
+) -> None:
+    """Count a failed sync on its source, and pause its schedule when it is not worth running again.
+
+    Counted once per sync, on the attempt Celery will not retry. A failure
+    that would repeat (a size cap, nothing but scans refused OCR) pauses at
+    once; others after ``SYNC_PAUSE_AFTER_FAILURES`` in a row. A connection
+    that needs signing in again is not counted: its own pause covers it.
+    Never raises.
+
+    The owner is told when the source pauses, once: not when a retry after a
+    pause for repeated failures fails and the pause is renewed, and not when
+    the only person the notice would reach is the one who asked for this
+    sync, who has its failure on screen already.
+
+    Args:
+        task: The bound Celery task.
+        row: The source row the sync ran on.
+        owner: The source's owner.
+        error: What the sync raised.
+        actor_id: The person who started the sync, if any.
+        final: The failure is final whatever the task's retry settings (a
+            sync that reports its error instead of raising it).
+        manual: A person asked for this sync and is waiting on it (not a schedule).
+    """
+    from docsgpt.connectors.service import ConnectionUnavailable
+
+    if isinstance(error, (ConnectorAuthError, ConnectionUnavailable)):
+        return
+    notice: Optional[sync_health.SourceNotice] = None
+    source_id = str(row.get("id"))
+    try:
+        if not final and not _is_final_attempt(task, error):
+            return
+        failure = sync_health.classify(error)
+        with db_session() as conn:
+            repo = SourcesRepository(conn)
+            current = repo.get_for_update(source_id, owner)
+            if current is None:
+                return
+            metadata = _json_object(current.get("metadata"))
+            failures = sync_health.failures_after(metadata.get(sync_health.FAILURES_KEY), failure)
+            repo.set_metadata_key(source_id, owner, sync_health.FAILURES_KEY, failures)
+            stored = metadata.get(sync_health.PAUSED_KEY)
+            if stored is not None:
+                # Paused already (a sync queued before the pause, or one for want of a payer).
+                return
+            pause = sync_health.pause_after(
+                failure, failures, threshold=int(settings.SYNC_PAUSE_AFTER_FAILURES or 0),
+                remote_data=current.get("remote_data"),
+            )
+            if pause is None:
+                return
+            repo.set_metadata_key(source_id, owner, sync_health.PAUSED_KEY, pause)
+            if not pause.get("renewed"):
+                notice = sync_health.SourceNotice(
+                    kind=sync_health.NOTICE_PAUSED, source_id=source_id, owner=owner,
+                    name=str(current.get("name") or ""), detail=dict(pause),
+                    body=sync_health.pause_text(
+                        pause, retry_at=sync_health.retry_at(pause, source_id, current.get("sync_frequency")),
+                    ),
+                    actor_id=actor_id,
+                )
+        logging.warning("Paused the sync of source %s: %s", source_id, pause["reason"])
+        if notice is not None and manual:
+            # Whoever pressed Sync now sees it fail: a notice to them alone says nothing new.
+            starter = _person(actor_id) or (None if is_principal_id(owner) else owner)
+            if starter and sync_health.notice_recipients(owner, actor_id, notice.kind) == [starter]:
+                notice = None
+    except Exception:  # noqa: BLE001 - the sync's own error is what matters
+        logging.exception("Could not record the failed sync of source %s", source_id)
+        # The pause was not stored: no notice of one.
+        notice = None
+    if notice is not None:
+        sync_health.send_notice(notice)
+
+
+def _record_sync_success(row: Mapping[str, Any], owner: str, result: Any) -> None:
+    """Forget a source's failures, and lift a pause for them, once a sync of it ran through.
+
+    A sync that was skipped or could not start (``status`` ``skipped`` or
+    ``error``) proves nothing and changes nothing. Costs a write only for a
+    source that has failures or a failure pause recorded. Never raises.
+
+    Args:
+        row: The source row the sync ran on (its ``metadata`` as read under the lock).
+        owner: The source's owner.
+        result: What the sync returned.
+    """
+    if isinstance(result, dict) and result.get("status") in ("skipped", "error"):
+        return
+    metadata = _json_object(row.get("metadata"))
+    if sync_health.FAILURES_KEY not in metadata and not sync_health.is_failure_pause(
+        metadata.get(sync_health.PAUSED_KEY)
+    ):
+        return
+    try:
+        with db_session() as conn:
+            sync_health.clear_failure_pause(conn, str(row.get("id")), owner)
+    except Exception:  # noqa: BLE001 - the next success clears it
+        logging.exception("Could not clear the failures of source %s", row.get("id"))
+
+
 def _run_locked_sync(
     task: Any, user: str, doc_id: str, name: str, loader: str, run: Callable[[Dict[str, Any]], Dict[str, Any]],
     *, lock_wait_seconds: float = WORKER_WAIT_SECONDS, notify_skip: bool = True, actor_id: Optional[str] = None,
+    failures_final: bool = False,
 ) -> Dict[str, Any]:
     """Run a sync on its source's row, read holding the source's index lock.
 
     The lock makes a sync take turns with a Website page change, a wiki
     conversion or another sync on the source: each rewrites the index, and a
-    FAISS index is saved whole. A source busy past the wait, deleted or made a
+    FAISS index is saved whole. While the sync runs, document filters read
+    chunk metadata rather than the catalog (``begin_catalog_write``); one
+    that raises leaves them so until the stamp pass repairs the rows. A source busy past the wait, deleted or made a
     wiki meanwhile is skipped; one whose row can't be read doesn't run.
+
+    A redelivered copy of a sync (the same Celery task id) never runs it
+    twice: while the first delivery still runs, the copy finds its own id on
+    the lock and stops as soon as it sees the lock renewed; once the first
+    delivery finished (``record_job_finished``), the copy stops before taking
+    the lock, or right after. Either way it raises ``celery.exceptions.Ignore``
+    and publishes nothing. A different sync of the same source (a manual
+    "Sync now" while a scheduled one runs) still waits its turn, up to
+    ``lock_wait_seconds``, and then runs.
 
     Args:
         task: The bound Celery task.
@@ -2733,10 +4699,20 @@ def _run_locked_sync(
         notify_skip: Publish a ``source.ingest.failed`` event (with ``reason``)
             for a skip. Off for scheduled syncs: nobody waits on them.
         actor_id: The user who asked for the sync, if not the owner; told too.
+        failures_final: A failure of ``run`` is the sync's last word (its
+            caller reports the error instead of letting Celery retry), so it
+            is counted on the source whatever the task's retry settings.
+
+    The sync's outcome is recorded on the source: a failure is counted and
+    may pause its schedule (:func:`_record_sync_failure`), a sync that ran
+    through clears the count and any pause for failures.
 
     Returns:
         What ``run`` returned, ``{"status": "skipped", "reason": "busy" | "gone" | "wiki"}``,
         or ``{"status": "error", "error": ...}`` when the row couldn't be read.
+
+    Raises:
+        Ignore: This is a redelivered copy of a sync that is running or ran.
     """
 
     def _skipped(reason: str) -> Dict[str, Any]:
@@ -2745,8 +4721,14 @@ def _run_locked_sync(
             _publish_sync_not_run(task, user, doc_id, name, loader, _SYNC_SKIP_MESSAGES[reason], reason, actor_id)
         return {"status": "skipped", "reason": reason}
 
+    task_id = _celery_task_id(task)
+    if task_id and job_finished(task_id):
+        _ignore_redelivered_sync(str(doc_id), task_id, "already ran it")
     try:
-        with source_index_lock(str(doc_id), wait_seconds=lock_wait_seconds):
+        with source_index_lock(str(doc_id), wait_seconds=lock_wait_seconds, holder=task_id):
+            if task_id and job_finished(task_id):
+                # Its first delivery finished while this copy waited for the lock.
+                _ignore_redelivered_sync(str(doc_id), task_id, "already ran it")
             try:
                 with db_readonly() as conn:
                     row = SourcesRepository(conn).get_any(str(doc_id), user)
@@ -2759,7 +4741,25 @@ def _run_locked_sync(
             if _is_wiki_config(row.get("config")):
                 # A sync would replace a wiki's pages with the remote content.
                 return _skipped("wiki")
-            return run(row)
+            try:
+                # Filters leave the catalog alone until the sync ends cleanly: one that raises keeps the mark.
+                begin_catalog_write(str(doc_id))
+                result = run(row)
+            except Exception as error:
+                from celery.exceptions import Ignore
+
+                if not isinstance(error, Ignore):
+                    # ``notify_skip`` is off only for a scheduled sync: with it on, a person is waiting.
+                    _record_sync_failure(
+                        task, row, user, error, actor_id, final=failures_final, manual=notify_skip,
+                    )
+                raise
+            end_catalog_write(str(doc_id))
+            _record_sync_success(row, user, result)
+            record_job_finished(task_id)
+            return result
+    except SameJobRunning:
+        _ignore_redelivered_sync(str(doc_id), str(task_id), "is still running it")
     except SourceBusy:
         return _skipped("busy")
 
@@ -2771,7 +4771,7 @@ def sync(
     user: str,
     loader: str,
     sync_frequency: str,
-    retriever: str,
+    retriever: str = "classic",
     doc_id: Optional[str] = None,
     directory: str = "temp",
     connection_id: Optional[str] = None,
@@ -2791,7 +4791,7 @@ def sync(
         user: Its owner.
         loader: The remote loader when queued.
         sync_frequency: Its schedule when queued.
-        retriever: Its retriever when queued.
+        retriever: Unused (a source has none); ``sync_source`` passes it on.
         doc_id: The source.
         directory: Scratch directory for the build.
         connection_id: The connection the loader reads through, if any.
@@ -2821,7 +4821,7 @@ def sync(
             user,
             row_loader,
             directory,
-            row.get("retriever") or retriever,
+            retriever,
             row.get("sync_frequency") or sync_frequency,
             "sync",
             doc_id,
@@ -2835,11 +4835,18 @@ def sync(
             return {"status": "skipped", "reason": result.get("reason")}
         return {"status": "success"}
 
+    from celery.exceptions import Ignore
+
     try:
         return _run_locked_sync(
             self, user, doc_id, name_job, loader, _run,
             lock_wait_seconds=lock_wait_seconds, notify_skip=notify_skip, actor_id=actor_id,
+            # The error is returned below, not raised: Celery never retries this sync.
+            failures_final=True,
         )
+    except Ignore:
+        # A redelivered copy of this sync: it records no result of its own.
+        raise
     except Exception as e:
         logging.error(f"Error during sync: {e}", exc_info=True)
         return {"status": "error", "error": str(e)}
@@ -2849,17 +4856,14 @@ def sync(
 _CONNECTION_ONLY_LOADERS = frozenset({"linear"})
 
 
-def _scheduled_sync_key(task: Any, doc_id: str) -> str:
-    """The idempotency key of one source's sync in this beat tick.
+def _scheduled_sync_key(doc_id: str, slot: datetime.datetime) -> str:
+    """The idempotency key of a source's scheduled sync for one of its slots.
 
-    A redelivered ``schedule_syncs`` keeps its task id, so it maps each source
+    The same for every tick that finds the source due for that slot, so a
+    tick delivered again, or one that runs beside another, maps the source
     to the key it was already queued under.
     """
-    request = getattr(task, "request", None)
-    tick = getattr(request, "id", None) if request is not None else None
-    if not isinstance(tick, str) or not tick:
-        tick = str(uuid.uuid4())
-    return f"scheduled-sync:{tick}:{doc_id}"
+    return f"scheduled-sync:{doc_id}:{int(slot.timestamp())}"
 
 
 def _dispatch_scheduled_sync(key: str, **sync_kwargs: Any) -> str:
@@ -2937,7 +4941,11 @@ def _scheduled_sync_payer(doc: Dict[str, Any], metadata: Any, checks: Optional[A
     """
     owner = doc.get("user_id")
     source_id = str(doc.get("id"))
-    flagged = isinstance(metadata, dict) and SYNC_PAUSED_KEY in metadata
+    # Its own flag only: a pause for failures (``sync_health``) shares the key.
+    flagged = (
+        isinstance(metadata, dict) and isinstance(metadata.get(SYNC_PAUSED_KEY), dict)
+        and metadata[SYNC_PAUSED_KEY].get("reason") == SYNC_NO_PAYER
+    )
     with db_session() as conn:
         payer = _team_payer(conn, owner, doc.get("created_by"), checks=checks)
         repo = SourcesRepository(conn)
@@ -2980,124 +4988,267 @@ def _connection_sync_actor(
         return True, None
 
 
-def sync_worker(self, frequency):
+@dataclass(frozen=True)
+class _DueSync:
+    """A source whose scheduled sync is due.
+
+    Attributes:
+        source_id: The source.
+        frequency: Its ``sync_frequency`` when it was found due.
+        due_at: When it came due (``sync_schedule.next_due``).
+        scheduled: Its stored ``metadata.sync_scheduled_at`` as read, for the claim.
+    """
+
+    source_id: str
+    frequency: str
+    due_at: datetime.datetime
+    scheduled: Optional[str]
+
+
+#: Full rows read at a time for the due sources: a tick stops at its cap, and reads no more than it needs.
+_DUE_SYNC_BATCH = 100
+
+
+def _due_syncs(now: datetime.datetime) -> List[_DueSync]:
+    """The scheduled sources whose sync is due at ``now``, the longest overdue first."""
+    from sqlalchemy import text as sql_text
+
+    with db_readonly() as conn:
+        rows = conn.execute(
+            sql_text(
+                # Written as the predicate of ``sources_scheduled_sync_idx`` (migration 0070) is, so
+                # the planner can use it; a frequency this release does not know is passed over below.
+                "SELECT id, sync_frequency, date, metadata->>CAST(:key AS text) AS scheduled FROM sources "
+                "WHERE sync_frequency <> 'never'"
+            ),
+            {"key": sync_schedule.SCHEDULED_KEY},
+        ).fetchall()
+    due: List[_DueSync] = []
+    for row in rows:
+        source_id, frequency = str(row.id), row.sync_frequency
+        at = sync_schedule.next_due(
+            source_id, frequency, scheduled_at=sync_schedule.parse_time(row.scheduled), synced_at=row.date,
+        )
+        if at is not None and at <= now:
+            due.append(_DueSync(source_id, frequency, at, row.scheduled))
+    due.sort(key=lambda item: (item.due_at, item.source_id))
+    return due
+
+
+def _move_sync_slot(source_id: str, slot: Optional[str], previous: Optional[str]) -> bool:
+    """Set a source's ``metadata.sync_scheduled_at`` to ``slot`` if it still is ``previous``.
+
+    Returns:
+        Whether it was set. False when another tick got there first, the
+        source is gone, or the write failed: the source is then left to it,
+        or to the next tick.
+    """
+    try:
+        with db_session() as conn:
+            return SourcesRepository(conn).move_sync_slot(source_id, slot, previous)
+    except Exception:  # noqa: BLE001 - one source must not stop the tick
+        logging.exception("Could not record the scheduled sync of source %s", source_id)
+        return False
+
+
+def _queue_scheduled_sync(
+    doc: Dict[str, Any],
+    slot: datetime.datetime,
+    checks: Any,
+    connections: Dict[str, Any],
+) -> str:
+    """Queue one due source's sync, or pass it over, with the checks every scheduled sync gets.
+
+    Args:
+        doc: The source row.
+        slot: The slot it is queued for.
+        checks: The tick's ``PayerChecks``, so each person is asked about once.
+        connections: The tick's team connection rows by id.
+
+    Returns:
+        ``dispatched``; ``skipped`` (a wiki, a sync paused for its failures, a
+        connection gone or waiting to be reconnected, nothing left to sync);
+        ``no_payer`` (a team's source nobody can pay for); ``already_queued``
+        (queued for this slot before); or ``failed`` (the broker refused it).
+    """
+    name = doc.get("name")
+    user = doc.get("user_id")
+    source_type = doc.get("type")
+    doc_id = str(doc.get("id"))
+
+    if _is_wiki_config(doc.get("config")):
+        # A sync would replace a wiki's pages with the remote content.
+        return "skipped"
+
+    metadata = doc.get("metadata")
+    if isinstance(metadata, str):
+        try:
+            metadata = json.loads(metadata)
+        except ValueError:
+            metadata = {}
+    if _sync_pause_holds(doc, metadata):
+        # It failed the same way before and would again: it keeps its
+        # last index until someone resumes it or what stopped it changes.
+        return "skipped"
+
+    # Connector sources sync from their connection, whose token the
+    # worker can refresh. Legacy ones with no connection still need the
+    # browser, so they are skipped as before. A team's source waits while
+    # the person who connected the team's account can't pay for it.
+    if source_type and source_type.startswith("connector"):
+        through_connection, payer = (
+            _connection_sync_actor(doc, checks, connections) if is_principal_id(user) else (False, user)
+        )
+        if not doc.get("connection_id") or payer is None:
+            return "no_payer" if through_connection else "skipped"
+        from docsgpt.api.user.tasks import sync_connector_source as sync_task
+
+        try:
+            sync_task.delay(doc_id)
+        except Exception:  # noqa: BLE001 - one source the broker refused must not stop the rest
+            logging.exception("Could not queue the scheduled sync of source %s", doc_id)
+            return "failed"
+        return "dispatched"
+
+    if (
+        doc.get("connection_id")
+        and isinstance(metadata, dict)
+        and metadata.get("sync_state") == "paused_reconnect"
+    ):
+        # An S3 or GitHub source whose connection needs reconnecting:
+        # it resumes when the owner reconnects, rather than failing (and
+        # notifying) on every schedule until then.
+        return "skipped"
+    if source_type in _CONNECTION_ONLY_LOADERS and not doc.get("connection_id"):
+        # Linear is read only with a connection's sign-in; its
+        # connection was removed and the content kept.
+        return "skipped"
+
+    source_data = normalize_remote_data(source_type, doc.get("remote_data"))
+    if not source_data:
+        # No syncable URL/config — skip instead of dispatching a sync
+        # that can only fail (and emit a spurious failed event).
+        return "skipped"
+
+    # A team's source runs as its principal, which never pays: the sync bills
+    # (and tells) the person who connected the team's account it reads
+    # through, else the person who added it, or doesn't run.
+    actor = None
+    if is_principal_id(user):
+        try:
+            through_connection, actor = _connection_sync_actor(doc, checks, connections)
+            if not through_connection:
+                actor = _scheduled_sync_payer(doc, metadata, checks)
+        except Exception:  # noqa: BLE001 - one source must not stop the tick
+            actor = None
+            logging.exception("Could not find who pays for the sync of source %s", doc_id)
+        if actor is None:
+            return "no_payer"
+
+    return _dispatch_scheduled_sync(
+        _scheduled_sync_key(doc_id, slot),
+        source_data=source_data,
+        job_name=name,
+        user=user,
+        loader=source_type,
+        sync_frequency=doc.get("sync_frequency"),
+        retriever="classic",
+        doc_id=doc_id,
+        connection_id=str(doc["connection_id"]) if doc.get("connection_id") else None,
+        **_actor_kwargs(actor),
+    )
+
+
+def sync_worker(self, now: Optional[datetime.datetime] = None) -> Dict[str, int]:
+    """Queue the scheduled sources whose sync is due: one tick of ``schedule_due_syncs``.
+
+    Each source syncs at its own slot of its period (``sync_schedule``), so a
+    tick finds a few sources due, not every source of a frequency. They are
+    taken the longest overdue first, and at most ``SYNC_MAX_PER_TICK`` are
+    queued; the rest wait for the next tick, five minutes later.
+
+    A source is claimed for its slot before it is queued
+    (``metadata.sync_scheduled_at``, set only if no other tick has), so two
+    ticks never queue one source for the same slot; a source the broker
+    refused gives its claim back and is queued by the next tick. A source
+    passed over (paused, a wiki, nobody to pay) keeps its claim: it is
+    looked at again at its next slot, not every five minutes.
+
+    Args:
+        self: The Celery task.
+        now: The time of the tick; the current time by default.
+
+    Returns:
+        Counts: ``total_sync_count`` (sources due), ``sync_dispatched``,
+        ``sync_skipped``, ``sync_failure``, ``sync_no_payer`` (among the
+        skipped) and ``sync_deferred`` (due, left to the next tick by the cap).
+    """
     from sqlalchemy import text as sql_text
 
     from docsgpt.quotas.pause import PayerChecks
 
-    sync_counts = Counter()
-    with db_readonly() as conn:
-        result = conn.execute(
-            sql_text(
-                "SELECT id, name, user_id, type, remote_data, retriever, connection_id, metadata, config, "
-                "created_by FROM sources WHERE sync_frequency = :freq"
-            ),
-            {"freq": frequency},
-        )
-        rows = result.fetchall()
+    current = now or datetime.datetime.now(datetime.timezone.utc)
+    due = _due_syncs(current)
+    cap = max(0, int(settings.SYNC_MAX_PER_TICK or 0))
+    sync_counts: Counter = Counter(total_sync_count=len(due))
 
     # One tick asks about each person (role, account, allowance) and reads each team connection once.
     checks = PayerChecks()
     connections: Dict[str, Any] = {}
-    for row in rows:
-        doc = dict(row._mapping)
-        name = doc.get("name")
-        user = doc.get("user_id")
-        source_type = doc.get("type")
-        retriever = doc.get("retriever")
-        doc_id = str(doc.get("id"))
-
-        sync_counts["total_sync_count"] += 1
-
-        if _is_wiki_config(doc.get("config")):
-            # A sync would replace a wiki's pages with the remote content.
-            sync_counts["sync_skipped"] += 1
-            continue
-
-        # Connector sources sync from their connection, whose token the
-        # worker can refresh. Legacy ones with no connection still need the
-        # browser, so they are skipped as before. A team's source waits while
-        # the person who connected the team's account can't pay for it.
-        if source_type and source_type.startswith("connector"):
-            through_connection, payer = (
-                _connection_sync_actor(doc, checks, connections) if is_principal_id(user) else (False, user)
+    handled = 0
+    for start in range(0, len(due), _DUE_SYNC_BATCH):
+        if cap and sync_counts["sync_dispatched"] >= cap:
+            break
+        batch = due[start:start + _DUE_SYNC_BATCH]
+        with db_readonly() as conn:
+            result = conn.execute(
+                sql_text(
+                    "SELECT id, name, user_id, type, remote_data, connection_id, metadata, config, "
+                    "created_by, sync_frequency FROM sources WHERE id = ANY(CAST(:ids AS uuid[]))"
+                ),
+                {"ids": [item.source_id for item in batch]},
             )
-            if not doc.get("connection_id") or payer is None:
+            docs = {str(row._mapping["id"]): dict(row._mapping) for row in result.fetchall()}
+        for item in batch:
+            if cap and sync_counts["sync_dispatched"] >= cap:
+                break
+            handled += 1
+            doc = docs.get(item.source_id)
+            if doc is None or doc.get("sync_frequency") != item.frequency:
+                # Deleted, or its schedule changed since it was found due: the next tick decides.
                 sync_counts["sync_skipped"] += 1
-                if through_connection:
-                    sync_counts[SYNC_NO_PAYER] += 1
-            else:
-                from docsgpt.api.user.tasks import sync_connector_source as sync_task
-
-                sync_task.delay(doc_id)
-                sync_counts["sync_dispatched"] += 1
-            continue
-
-        metadata = doc.get("metadata")
-        if isinstance(metadata, str):
-            try:
-                metadata = json.loads(metadata)
-            except ValueError:
-                metadata = {}
-        if (
-            doc.get("connection_id")
-            and isinstance(metadata, dict)
-            and metadata.get("sync_state") == "paused_reconnect"
-        ):
-            # An S3 or GitHub source whose connection needs reconnecting:
-            # it resumes when the owner reconnects, rather than failing (and
-            # notifying) on every schedule until then.
-            sync_counts["sync_skipped"] += 1
-            continue
-        if source_type in _CONNECTION_ONLY_LOADERS and not doc.get("connection_id"):
-            # Linear is read only with a connection's sign-in; its
-            # connection was removed and the content kept.
-            sync_counts["sync_skipped"] += 1
-            continue
-
-        source_data = normalize_remote_data(source_type, doc.get("remote_data"))
-        if not source_data:
-            # No syncable URL/config — skip instead of dispatching a sync
-            # that can only fail (and emit a spurious failed event).
-            sync_counts["sync_skipped"] += 1
-            continue
-
-        # A team's source runs as its principal, which never pays: the sync bills
-        # (and tells) the person who connected the team's account it reads
-        # through, else the person who added it, or doesn't run.
-        actor = None
-        if is_principal_id(user):
-            try:
-                through_connection, actor = _connection_sync_actor(doc, checks, connections)
-                if not through_connection:
-                    actor = _scheduled_sync_payer(doc, metadata, checks)
-            except Exception:  # noqa: BLE001 - one source must not stop the tick
-                actor = None
-                logging.exception("Could not find who pays for the sync of source %s", doc_id)
-            if actor is None:
-                sync_counts["sync_skipped"] += 1
-                sync_counts[SYNC_NO_PAYER] += 1
                 continue
-
-        outcome = _dispatch_scheduled_sync(
-            _scheduled_sync_key(self, doc_id),
-            source_data=source_data,
-            job_name=name,
-            user=user,
-            loader=source_type,
-            sync_frequency=frequency,
-            retriever=retriever,
-            doc_id=doc_id,
-            connection_id=str(doc["connection_id"]) if doc.get("connection_id") else None,
-            **_actor_kwargs(actor),
+            slot = sync_schedule.slot_at_or_before(item.source_id, item.frequency, current)
+            if not _move_sync_slot(item.source_id, slot.isoformat(), item.scheduled):
+                # Another tick took it for this slot.
+                sync_counts["sync_skipped"] += 1
+                continue
+            try:
+                outcome = _queue_scheduled_sync(doc, slot, checks, connections)
+            except Exception:  # noqa: BLE001 - one source must not stop the tick
+                logging.exception("Could not schedule the sync of source %s", item.source_id)
+                outcome = "failed"
+            if outcome == "failed":
+                # Not queued: the claim goes back, and the next tick queues it.
+                _move_sync_slot(item.source_id, item.scheduled, slot.isoformat())
+                sync_counts["sync_failure"] += 1
+            elif outcome == "dispatched":
+                sync_counts["sync_dispatched"] += 1
+            else:
+                sync_counts["sync_skipped"] += 1
+                if outcome == "no_payer":
+                    sync_counts[SYNC_NO_PAYER] += 1
+    sync_counts["sync_deferred"] = len(due) - handled
+    if sync_counts["sync_deferred"]:
+        logging.info(
+            "Scheduled syncs: %d queued (SYNC_MAX_PER_TICK), %d more due and left to the next tick",
+            sync_counts["sync_dispatched"], sync_counts["sync_deferred"],
         )
-        sync_counts[
-            {"dispatched": "sync_dispatched", "already_queued": "sync_skipped"}.get(outcome, "sync_failure")
-        ] += 1
     return {
         key: sync_counts[key]
         for key in [
             "total_sync_count", "sync_success", "sync_failure", "sync_skipped", "sync_dispatched", SYNC_NO_PAYER,
+            "sync_deferred",
         ]
     }
 
@@ -3558,6 +5709,11 @@ def _find_reusable_parse(user: str, content_hash: Optional[str], attachment_id: 
         # upload gets the whole text and later reuses copy it.
         logging.info(f"Attachment parse {row.get('id')} kept no full text; parsing again")
         return None
+    if row is not None and (row.get("metadata") or {}).get("ocr_refused"):
+        # Parsed without the OCR it needs (the allowance was used up then):
+        # parse again, so it is read whole once OCR may run.
+        logging.info(f"Attachment parse {row.get('id')} was read without OCR; parsing again")
+        return None
     return row
 
 
@@ -3820,7 +5976,7 @@ def _single_attachment_worker(self, file_info, user, *, emit_events: bool = True
                         exclude_hidden=True,
                         errors="ignore",
                         file_extractor=file_extractor,
-                        file_metadata=metadata_from_filename,
+                        file_metadata=filename_metadata,
                     ).load_data()
                 )
             finally:
@@ -3833,21 +5989,33 @@ def _single_attachment_worker(self, file_info, user, *, emit_events: bool = True
         extraction_status = "ok"
         no_text_reason = None
         try:
-            attachment_document = storage.process_file(relative_path, _parse_local_file)
-        except NoTextLayerError as exc:
+            # OCR of a scanned attachment is part of the chat it was added to:
+            # billed to whoever pays for that chat, as its model calls are
+            # (:func:`_attachment_billing`), and refused once their allowance
+            # is used up.
+            payer, run_kind, billing_team, request_id = _attachment_billing(file_info, user)
+            with _chat_ocr_billed(
+                payer, kind=run_kind, team_id=billing_team, request_id=request_id,
+                agent_id=_attachment_agent(file_info),
+            ):
+                attachment_document = storage.process_file(relative_path, _parse_local_file)
+        except (NoTextLayerError, OcrRefusedError) as exc:
             # A PDF with no text layer is still a usable attachment: models
             # that read PDFs natively, or as page images, are sent the stored
             # file rather than its text. Keep it with nothing to inline; the
-            # LLM handler names it to any model that cannot read it.
+            # LLM handler names it to any model that cannot read it. The same
+            # goes for a scan whose OCR was refused (no allowance, no payer).
             if not _readable_without_text(filename):
                 raise
             logging.info(
-                f"Attachment {filename} has no text layer; keeping it for native reading",
+                f"Attachment {filename} has no text ({type(exc).__name__}); keeping it for native reading",
                 extra={"user": user},
             )
             attachment_document = Document(text="", extra_info={})
             extraction_status = "no_text"
             no_text_reason = str(exc)[:1024]
+            if isinstance(exc, OcrRefusedError):
+                metadata = {**metadata, "ocr_refused": exc.reason}
         content = attachment_document.text
         # A fast-path parser may have delegated to its fallback for this file,
         # so record the engine that actually ran rather than the one selected.
@@ -3963,6 +6131,9 @@ def _single_attachment_worker(self, file_info, user, *, emit_events: bool = True
                 "token_count": token_count,
                 "mime_type": mime_type,
                 "extraction_status": extraction_status,
+                # Why OCR was not run for its scanned pages (``budget``,
+                # ``no_payer``), so the chip can say it; absent when it ran.
+                **({"ocr_refused": metadata["ocr_refused"]} if metadata.get("ocr_refused") else {}),
             },
             scope={"kind": "attachment", "id": str(attachment_id)},
         )
@@ -4218,10 +6389,11 @@ def _is_final_attempt(task: Any, exc: BaseException) -> bool:
     if no_retry and isinstance(exc, no_retry):
         return True
     max_retries = getattr(task, "max_retries", None)
-    if max_retries is None:
+    if not isinstance(max_retries, int) or isinstance(max_retries, bool):
+        # No retry settings (a stand-in, a task that retries forever is not ours): never retried.
         return True
     retries = getattr(getattr(task, "request", None), "retries", 0) or 0
-    return retries >= max_retries
+    return not isinstance(retries, int) or retries >= max_retries
 
 
 def _apply_archive_outcomes(
@@ -4791,6 +6963,8 @@ def _archive_attachment_worker(self, file_info, user):
                         "archive_path": member.archive_path,
                         "archive_index": index,
                     },
+                    # Whoever pays for the zip's OCR pays for each member's.
+                    **{key: file_info[key] for key in _ATTACHMENT_BILLING_KEYS if file_info.get(key)},
                 }
             )
 
@@ -4820,6 +6994,36 @@ def _archive_attachment_worker(self, file_info, user):
 def parse_document_worker(self, artifact_id, parent, user_id, options):
     """Thin Celery-task wrapper; delegates to the process-agnostic ``run_parse_document``."""
     return run_parse_document(artifact_id, parent, user_id, options)
+
+
+@contextmanager
+def _resuming_ocr(user_id: Optional[str], data: bytes) -> Iterator[None]:
+    """Let a document's OCR resume from, and add to, the pages kept for these bytes (``parse_cache.keeping_pages``).
+
+    For ``read_document``: the record is the one an ingest of the same bytes
+    by the same user reads and writes, so a scan whose OCR either of them
+    left unfinished (no allowance, a rate limit) is finished by the other
+    without paying for a page twice. The parse holds the file's lock
+    (``ParseLock``) when it is free, as an ingest's does; when another parse
+    holds it this one goes ahead at once: a chat does not wait for an ingest.
+
+    Args:
+        user_id: Whose parse cache; none, or the cache off, changes nothing.
+        data: The document's bytes.
+    """
+    from docsgpt.parser import parse_cache
+
+    if not user_id or not parse_cache.cache_enabled():
+        yield
+        return
+    content_sha256 = hashlib.sha256(data).hexdigest()
+    lock = parse_cache.ParseLock(str(user_id), content_sha256)
+    lock.acquire()
+    try:
+        with parse_cache.keeping_pages(parse_cache.ParseCache(str(user_id)), content_sha256):
+            yield
+    finally:
+        lock.release()
 
 
 def run_parse_document(artifact_id, parent, user_id, options):
@@ -4874,30 +7078,51 @@ def run_parse_document(artifact_id, parent, user_id, options):
         logging.error("run_parse_document: failed to read input artifact bytes", exc_info=True)
         return {"status": "error", "error": f"failed to read input artifact {artifact_id}."}
 
+    # Parse returns the FULL content (no max_chars/window here) so the persisted artifact is the
+    # complete parse; all view-bounding is applied by ``bound_parse_payload`` below.
+    # Inline, the chat or run that called read_document already bills its OCR. On the
+    # parsing queue it bills the run that queued the parse, whose billing rides in the
+    # task's options (payer, kind, workspace, request); a parse queued without one
+    # bills the user the tool ran for. Either way it is held to the payer's limits.
+    billing = ExitStack()
+    if current_run_billing() is None:
+        carried = carried_billing(options.get("billing"))
+        if carried is not None:
+            billing.enter_context(_chat_ocr_billed(
+                carried.payer, kind=carried.kind or "chat", team_id=carried.team_id, request_id=carried.request_id,
+                agent_id=carried_agent_id(options.get("billing")),
+            ))
+        else:
+            billing.enter_context(_chat_ocr_billed(payer_for(user_id)))
     if options.get("output") == "lines":
         # A workflow's numbered document text (file_passing: lines). Returned
         # whole: the caller fails the node rather than cut it, and it is
         # bounded by the parse byte cap. Never persisted as an artifact.
         from docsgpt.parser import document_lines
 
-        lines = document_lines.extract_document_lines(data, display_name, mime_type=version.get("mime_type"))
+        with billing, _resuming_ocr(user_id, data):
+            lines = document_lines.extract_document_lines(data, display_name, mime_type=version.get("mime_type"))
         if lines.get("error"):
             return {"status": "error", "error": lines["error"]}
-        return {"status": "ok", "lines": lines["lines"], "tables": lines["tables"]}
+        # Pages OCR was refused for are missing from the lines: said, so the caller does not keep them.
+        skipped = {"ocr_skipped": lines["ocr_skipped"]} if lines.get("ocr_skipped") else {}
+        return {"status": "ok", "lines": lines["lines"], "tables": lines["tables"], **skipped}
 
-    # Parse returns the FULL content (no max_chars/window here) so the persisted artifact is the
-    # complete parse; all view-bounding is applied by ``bound_parse_payload`` below.
-    result = parse_document_bytes(
-        data,
-        filename,
-        output=options.get("output", "markdown"),
-        ocr=options.get("ocr", "auto"),
-        pages=options.get("pages"),
-        engine=options.get("engine", "auto"),
-        include_tables=bool(options.get("include_tables", True)),
-    )
+    with billing, _resuming_ocr(user_id, data):
+        result = parse_document_bytes(
+            data,
+            filename,
+            output=options.get("output", "markdown"),
+            ocr=options.get("ocr", "auto"),
+            pages=options.get("pages"),
+            engine=options.get("engine", "auto"),
+            include_tables=bool(options.get("include_tables", True)),
+        )
     if result.get("error"):
-        return {"status": "error", "error": result["error"]}
+        return {
+            "status": "error", "error": result["error"],
+            **({"code": result["code"]} if result.get("code") else {}),
+        }
 
     payload = {"status": "ok", **result}
     if options.get("persist"):
@@ -5030,6 +7255,14 @@ def agent_webhook_worker(self, agent_id, payload):
             # The payer's allowance reads as a pause, as before the run.
             status = PAUSED_CODE if outcome.get("error_type") == PAYER_OUT_OF_ALLOWANCE else "quota_exceeded"
             return {"status": status, "error": outcome.get("error"), "result": result}
+        if isinstance(outcome.get("waiting"), dict):
+            # The workflow stopped at an Ask a Person step and was saved waiting: the
+            # task ends cleanly. The run goes on in the app once someone answers;
+            # its result is then on the workflow run, not on this task.
+            from docsgpt.person_requests.chat import waiting_view
+
+            logging.info(f"Webhook run for agent {agent_id} waits for an answer", extra={"agent_id": agent_id})
+            return {"status": "waiting", "result": result, "waiting": waiting_view(outcome["waiting"])}
     except QuotaExceededError as e:
         # Returned, not raised: retrying cannot succeed before the quota resets.
         logging.warning(
@@ -5275,38 +7508,71 @@ def _connector_download_losses(download_info: Dict[str, Any]) -> Tuple[int, int]
     return int(download_info.get("files_failed") or 0), int(download_info.get("folders_failed") or 0)
 
 
-def _connector_sync_fingerprint(selection_fingerprint: Optional[str], config: Any) -> Optional[str]:
-    """Combine a connector's selection fingerprint with the source's processing settings.
+def _connector_sync_fingerprint(
+    selection_fingerprint: Optional[str], config: Any, *, legacy: bool = False,
+) -> Optional[str]:
+    """Combine a connector's selection fingerprint with what the source's settings make an ingest write.
 
-    Changing the chunking or retrieval settings changes the result, so the
-    next sync re-ingests even when no file changed. So does a new
-    ``_CONNECTOR_INGEST_VERSION``. ``retrieval.show_links`` is left out: it
-    only decides what a search returns, not what is ingested.
+    Changing the chunking settings (``incremental.ingest_settings``) changes
+    the result, so the next sync re-ingests even when no file changed. So
+    does a new ``_CONNECTOR_INGEST_VERSION``. Retrieval settings don't: they
+    take effect live and don't change what is ingested.
 
     Args:
         selection_fingerprint: The loader's fingerprint of the selected files, or ``None``.
         config: The source's ``SourceConfig`` dict (or its JSON), or ``None``.
+        legacy: Compute the fingerprint stored before retrieval settings were
+            left out (the whole config less ``retrieval.show_links``), which a
+            sync still accepts once (``_connector_fingerprint_match``).
 
     Returns:
         A hex digest, or ``None`` when the loader gave no fingerprint.
     """
     if not selection_fingerprint:
         return None
-    if isinstance(config, str):
-        try:
-            config = json.loads(config)
-        except ValueError:
-            # Not JSON: hash the raw string, which still changes when the settings do.
-            pass
-    if isinstance(config, dict) and isinstance(config.get("retrieval"), dict):
-        retrieval = {k: v for k, v in config["retrieval"].items() if k != "show_links"}
-        config = {**config, "retrieval": retrieval}
-    payload = json.dumps(
-        {"selection": selection_fingerprint, "config": config or {}, "version": _CONNECTOR_INGEST_VERSION},
-        sort_keys=True,
-        default=str,
-    )
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    if legacy:
+        if isinstance(config, str):
+            try:
+                config = json.loads(config)
+            except ValueError:
+                # Not JSON: hash the raw string, which still changes when the settings do.
+                pass
+        if isinstance(config, dict) and isinstance(config.get("retrieval"), dict):
+            retrieval = {k: v for k, v in config["retrieval"].items() if k != "show_links"}
+            config = {**config, "retrieval": retrieval}
+        payload = {"selection": selection_fingerprint, "config": config or {}, "version": _CONNECTOR_INGEST_VERSION}
+    else:
+        payload = {
+            "selection": selection_fingerprint,
+            "ingest": incremental.ingest_settings(config),
+            "version": _CONNECTOR_INGEST_VERSION,
+        }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+
+def _connector_fingerprint_match(
+    previous: Optional[str], selection_fingerprint: Optional[str], config: Any,
+) -> Optional[str]:
+    """Which fingerprint of this selection and config a stored one is.
+
+    Args:
+        previous: ``remote_data.sync_fingerprint`` as stored.
+        selection_fingerprint: The loader's fingerprint of the selection now.
+        config: The source's ``SourceConfig`` dict, or ``None``.
+
+    Returns:
+        ``"current"``, ``"legacy"`` (stored before retrieval settings were left
+        out, for the config as it is now: store the current one), or ``None``
+        when it matches neither, so the sync re-ingests.
+    """
+    current = _connector_sync_fingerprint(selection_fingerprint, config)
+    if not previous or not current:
+        return None
+    if previous == current:
+        return "current"
+    if previous == _connector_sync_fingerprint(selection_fingerprint, config, legacy=True):
+        return "legacy"
+    return None
 
 
 def _connector_selection_unchanged(
@@ -5333,11 +7599,20 @@ def _connector_selection_unchanged(
         previous = remote_data.get("sync_fingerprint") if isinstance(remote_data, dict) else None
         if not previous:
             return False
-        current = _connector_sync_fingerprint(loader.sync_fingerprint(source_config), config)
+        selection_fingerprint = loader.sync_fingerprint(source_config)
+        match = _connector_fingerprint_match(previous, selection_fingerprint, config)
     except Exception:
         logging.warning("Could not check source %s for changes; syncing it in full", source_id, exc_info=True)
         return False
-    return current == previous
+    if match == "legacy":
+        # Stored before retrieval settings were left out: store it as it is computed now.
+        try:
+            _save_source_sync_state(
+                source_id, fingerprint=_connector_sync_fingerprint(selection_fingerprint, config),
+            )
+        except Exception:  # noqa: BLE001 - the legacy one still matches next time
+            logging.warning("Could not store the fingerprint of source %s again", source_id, exc_info=True)
+    return match is not None
 
 
 def _mark_source_synced(source_id: str, user: str) -> None:
@@ -5363,6 +7638,23 @@ def _json_object(value: Any) -> Dict[str, Any]:
         except ValueError:
             return {}
     return dict(value) if isinstance(value, dict) else {}
+
+
+def _manual_tokens(metadata: Any) -> int:
+    """The tokens of the chunks added by hand a source holds (D23), from its ``metadata.manual_chunks`` entries.
+
+    A source total recomputed from the files adds them, as the chunk API
+    added them when it stored each chunk. A mark from before the entries
+    (``true``) and an entry without ``tokens`` count none.
+
+    Args:
+        metadata: The source row's ``metadata``.
+    """
+    entries = _json_object(metadata).get("manual_chunks")
+    return sum(
+        entry["tokens"] for entry in (entries if isinstance(entries, list) else [])
+        if isinstance(entry, dict) and isinstance(entry.get("tokens"), int) and not isinstance(entry["tokens"], bool)
+    )
 
 
 def _save_source_sync_state(
@@ -5426,23 +7718,56 @@ def _save_source_sync_state(
         return True
 
 
+def _publish_swapped_index(source_id: str, file_data: Dict[str, Any]) -> bool:
+    """Write a staged rebuild's model, totals and tree onto its source, once the rebuild is swapped in.
+
+    A staged sync's upload leaves them out (``staged``): written before the
+    swap, a swap that failed would leave the row describing an index that
+    never went live, and a page edit would then add vectors of the new model
+    beside the old ones (:func:`_can_edit_index_in_place`). Best effort: the
+    index is live already. A caller that gets ``False`` stores no manifest or
+    fingerprint, so the next sync rebuilds and writes them again rather than
+    find nothing changed and keep the old totals.
+
+    Args:
+        source_id: The source.
+        file_data: The form its upload sent.
+
+    Returns:
+        Whether the row was written.
+    """
+    fields: Dict[str, Any] = {
+        "model": settings.EMBEDDINGS_NAME,
+        "tokens": file_data["tokens"],
+        "directory_structure": json.loads(file_data["directory_structure"]),
+    }
+    for total in ("chunk_count", "byte_size"):
+        if file_data.get(total) is not None:
+            fields[total] = file_data[total]
+    try:
+        _save_source_sync_state(source_id, fields=fields)
+    except Exception as err:  # noqa: BLE001 - the swapped-in index serves; the row catches up at the next sync
+        logging.warning(f"Could not record the swapped-in index of source {source_id}: {err}")
+        return False
+    return True
+
+
 def _can_edit_index_in_place(row: Dict[str, Any]) -> bool:
     """Whether a sync may change a source's index file by file rather than rebuild it.
 
-    Not when the vector store can't list, add and delete single chunks
-    (``supports_chunk_edits``), and not when the index was embedded with
-    another model than the one configured now: new chunks would sit beside
-    vectors of another model.
+    Every store lists, adds and deletes single chunks; not when the index was
+    embedded with another model than the one configured now: new chunks would
+    sit beside vectors of another model. A row without a model was built by
+    the legacy model, and an alias names its model (``source_model``,
+    ``same_model``), as the chunk routes and the boot check read it.
 
     Args:
         row: The source's row.
-    """
-    from docsgpt.vectorstore.vector_creator import VectorCreator
 
-    if not VectorCreator.supports_chunk_edits(settings.VECTOR_STORE):
-        return False
-    model = row.get("model")
-    return not model or model == settings.EMBEDDINGS_NAME
+    Returns:
+        Whether the index may be edited file by file.
+    """
+    return same_model(source_model(row), settings.EMBEDDINGS_NAME)
 
 
 def _lists_selection(loader: Any) -> bool:
@@ -5453,11 +7778,23 @@ def _lists_selection(loader: Any) -> bool:
 
 def _connector_unchanged(
     task: Any, user: str, actor_id: Optional[str], source_id: str, job_name: str, source_type: str,
-    files_failed: int = 0,
+    files_failed: int = 0, listing: Optional[SelectionListing] = None,
 ) -> Dict[str, Any]:
-    """Close a sync that found nothing to change: the source is marked synced, the index kept."""
+    """Close a sync that found nothing to change: the source is marked synced, the index kept.
+
+    Args:
+        task: The bound Celery task.
+        user: The source's owner.
+        actor_id: Who asked for the sync, if not the owner.
+        source_id: The source.
+        job_name: The source's name.
+        source_type: The connector.
+        files_failed: Failed files still recorded on the source.
+        listing: The selection as listed, for what its filter skipped.
+    """
     logging.info(f"No changes in {source_type} source {source_id}; sync skipped")
     _mark_source_synced(source_id, user)
+    skipped = _listing_skipped(listing)
     _publish_source_event(
         user, actor_id,
         "source.ingest.completed",
@@ -5470,10 +7807,11 @@ def _connector_unchanged(
             "tokens": 0,
             "no_changes": True,
             **({"files_failed": files_failed} if files_failed else {}),
+            **skipped,
         },
         scope={"kind": "source", "id": source_id},
     )
-    return {"user": user, "name": job_name, "type": source_type, "id": source_id, "status": "unchanged"}
+    return {"user": user, "name": job_name, "type": source_type, "id": source_id, "status": "unchanged", **skipped}
 
 
 def _listing_partial(listing: Optional[SelectionListing]) -> Dict[str, Any]:
@@ -5483,6 +7821,28 @@ def _listing_partial(listing: Optional[SelectionListing]) -> Dict[str, Any]:
     return {"partial": True, "folders_failed": max(1, int(listing.unread or 0))}
 
 
+def _listing_skipped(
+    listing: Optional[SelectionListing], download_info: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """The ``skipped`` field of a result or event: what the connector's listing filter left out, by reason.
+
+    Read from the listing, else from the download summary of a loader that
+    cannot list. These files are not failures and are in no manifest, so no
+    sync retries them.
+
+    Args:
+        listing: The selection as listed, or ``None``.
+        download_info: The download summary, when there was a download.
+
+    Returns:
+        ``{"skipped": {reason: count}}``, or ``{}`` when nothing was skipped.
+    """
+    counts = skip_counts(getattr(listing, "skipped", None)) if listing is not None else {}
+    if not counts and isinstance(download_info, dict):
+        counts = skip_counts(download_info.get("skipped"))
+    return {"skipped": counts} if counts else {}
+
+
 def _connector_partial_listing(
     task: Any, user: str, actor_id: Optional[str], source_id: str, job_name: str, source_type: str,
     listing: SelectionListing, files_failed: int = 0,
@@ -5490,7 +7850,7 @@ def _connector_partial_listing(
     """Close a sync that found nothing to change in the part of the selection it could read."""
     logging.warning(f"Part of {source_type} source {source_id} could not be listed; its index was kept")
     _mark_source_synced(source_id, user)
-    partial = _listing_partial(listing)
+    partial = {**_listing_partial(listing), **_listing_skipped(listing)}
     _publish_source_event(
         user, actor_id,
         "source.ingest.completed",
@@ -5509,15 +7869,26 @@ def _connector_partial_listing(
     return {"user": user, "name": job_name, "type": source_type, "id": source_id, "status": "partial", **partial}
 
 
+def _parse_ocr(doc: Any) -> Dict[str, Any]:
+    """The ``ocr`` part of a parsed document's (or chunk's) parse record; ``{}`` when it has none.
+
+    A chunk carries no file-level OCR numbers (D20), only its file's parse record.
+    """
+    parse = getattr(doc, "parse", None)
+    ocr = parse.get("ocr") if isinstance(parse, dict) else None
+    return ocr if isinstance(ocr, dict) else {}
+
+
 def _incomplete_files(docs: Iterable[Any], base_dir: Optional[str] = None) -> Dict[str, Tuple[str, str]]:
     """``{path: (kind, error)}`` for files indexed without every page: OCR left some out (``ocr_pages_failed``).
 
-    They count as passing failures, so a later sync reads them again.
+    They count as passing failures, so a later sync reads them again. ``docs``
+    may be parsed documents or their chunks (read through their parse record).
     """
     out: Dict[str, Tuple[str, str]] = {}
     for doc in docs:
         meta = getattr(doc, "extra_info", None) or {}
-        missing = meta.get("ocr_pages_failed")
+        missing = meta.get("ocr_pages_failed") or _parse_ocr(doc).get("pages_failed")
         source = meta.get("source")
         if missing and source:
             path = os.path.relpath(source, start=base_dir) if base_dir and os.path.isabs(source) else str(source)
@@ -5556,8 +7927,19 @@ def _reader_failures(reader: Any, base_dir: str) -> Dict[str, Tuple[str, str]]:
     return failures
 
 
-def _connector_chunks(raw_docs: List[Document], cfg: Any, base_dir: str, urls: Dict[str, str]) -> List[Document]:
-    """Chunk a connector's parsed files; each chunk's ``source`` is its file's path, and ``url`` its link."""
+def _connector_chunks(
+    raw_docs: List[Document],
+    cfg: Any,
+    base_dir: str,
+    urls: Dict[str, str],
+    source_id: Optional[str] = None,
+    entries: Optional[Dict[str, FileEntry]] = None,
+) -> List[Document]:
+    """Chunk a connector's parsed files; each chunk's ``source`` is its file's path, and ``url`` its link.
+
+    With ``source_id`` and the listed ``entries`` (by path), every chunk of a
+    listed file also carries its document identity (``stamp_connector_chunks``).
+    """
     chunker = ChunkerCreator.create_chunker(
         cfg.chunking.strategy,
         chunking_strategy=cfg.chunking.strategy,
@@ -5576,6 +7958,8 @@ def _connector_chunks(raw_docs: List[Document], cfg: Any, base_dir: str, urls: D
             url = file_urls.get(os.path.normpath(doc.extra_info.get("source") or "."))
             if url:
                 doc.extra_info["url"] = url
+    if source_id and entries:
+        stamp_connector_chunks(chunks, source_id, entries)
     return chunks
 
 
@@ -5598,6 +7982,8 @@ def _connector_failed_files(
     parse_failures: Dict[str, Tuple[str, str]],
     base_dir: str,
     previous: Dict[str, "incremental.FailedFile"],
+    left_out: Iterable[str] = (),
+    config: Any = None,
 ) -> Dict[str, "incremental.FailedFile"]:
     """The files a full connector ingest left out: not downloaded, or not parsed.
 
@@ -5611,10 +7997,14 @@ def _connector_failed_files(
         parse_failures: ``{path: (kind, error)}`` from the reader.
         base_dir: The download directory.
         previous: The failed files recorded before (a sync's), for attempt counts.
+        left_out: Ids left out on purpose (over the token limit): they may
+            never have been downloaded, and are not failures.
+        config: The source's config, for the parse settings the failures are recorded under.
 
     Returns:
         ``{id: FailedFile}``.
     """
+    left_out = set(left_out)
     if listing is not None:
         entries = list(listing.entries)
     else:
@@ -5632,22 +8022,33 @@ def _connector_failed_files(
         )
         failures[str(file_id)] = (kind, str(info.get("error") or "download failed"))
     for entry in entries:
-        if entry.id not in failures and not os.path.isfile(os.path.join(base_dir, entry.path)):
+        if (
+            entry.id not in failures and entry.id not in left_out
+            and not os.path.isfile(os.path.join(base_dir, entry.path))
+        ):
             failures[entry.id] = (incremental.TRANSIENT, "not downloaded")
     for path, failure in parse_failures.items():
         entry = by_path.get(path)
-        if entry is not None:
+        if entry is not None and entry.id not in left_out:
             failures[entry.id] = failure
+    for file_id in left_out:
+        failures.pop(file_id, None)
     # A full ingest tried every listed file.
-    return incremental.record_failures(previous, entries, failures, listing, parse_key=_parse_settings_key())
+    return incremental.record_failures(
+        previous, entries, failures, listing, parse_key=_parse_settings_key(config),
+    )
 
 
-def _parse_settings_key() -> Optional[str]:
-    """The parse settings now (``parse_cache.settings_key``), recorded on failed files; ``None`` if unreadable."""
+def _parse_settings_key(config: Any = None) -> Optional[str]:
+    """The parse settings now (``parse_cache.settings_key``), recorded on failed files; ``None`` if unreadable.
+
+    Args:
+        config: The source's config: with OCR turned off for it the key is another.
+    """
     try:
         from docsgpt.parser.parse_cache import settings_key
 
-        return settings_key()
+        return settings_key(ocr="off" if _ocr_off(config) else None)
     except Exception:  # noqa: BLE001 - a failure then waits for its file to change, as before
         logging.warning("Could not read the parse settings", exc_info=True)
         return None
@@ -5666,6 +8067,317 @@ def _listing_of(loader: Any, selection: Dict[str, Any]) -> Optional[SelectionLis
     if not _lists_selection(loader):
         return None
     return loader.list_selection(selection)
+
+
+#: Files fetched at a time when a token budget may end the read early: what is
+#: downloaded past the file that reaches it is at most the rest of one batch.
+_BUDGET_FETCH_BATCH = 20
+
+
+def _reader_takes(path: str) -> bool:
+    """Whether the ingest reader would read a file at this path: not hidden, and of a type it parses."""
+    name = os.path.basename(path)
+    return not name.startswith(".") and os.path.splitext(name)[1].lower() in SUPPORTED_SOURCE_EXTENSIONS
+
+
+class _LazyFetch:
+    """Downloads a connector's files a batch at a time, just before the reader opens the first of each batch.
+
+    Given to ``SimpleDirectoryReader.load_data`` as ``before_file``: the
+    reader stops calling it once its token budget is reached, so the files
+    after that point are never downloaded.
+
+    Attributes:
+        info: The downloads so far, as one ``download_files`` summary
+            (``files_downloaded``, ``files_failed``, ``file_ids``, ``file_urls``, ``failures``).
+    """
+
+    def __init__(self, loader: Any, base_dir: str, entries: List[FileEntry]) -> None:
+        self._loader = loader
+        self._base_dir = base_dir
+        self._entries = entries
+        self._position = {self._key(self.path_of(entry)): index for index, entry in enumerate(entries)}
+        self._fetched = 0
+        self.info: Dict[str, Any] = {
+            "files_downloaded": 0, "files_failed": 0, "file_ids": {}, "file_urls": {}, "failures": {},
+        }
+
+    @staticmethod
+    def _key(path: Any) -> str:
+        return os.path.realpath(str(path))
+
+    def path_of(self, entry: FileEntry) -> str:
+        """Where an entry's file is written."""
+        return os.path.join(self._base_dir, entry.path)
+
+    def paths(self) -> List[str]:
+        """Every entry's file path, in the order they are read."""
+        return [self.path_of(entry) for entry in self._entries]
+
+    def __call__(self, path: Any) -> bool:
+        """Make sure the file at ``path`` is downloaded; False when it could not be."""
+        index = self._position.get(self._key(path))
+        if index is not None and index >= self._fetched:
+            batch = self._entries[self._fetched: max(index + 1, self._fetched + _BUDGET_FETCH_BATCH)]
+            self._fetched += len(batch)
+            got = self._loader.download_files(self._base_dir, [entry.id for entry in batch]) or {}
+            self.info["files_downloaded"] += int(got.get("files_downloaded") or 0)
+            self.info["files_failed"] += int(got.get("files_failed") or 0)
+            for key in ("file_ids", "file_urls", "failures"):
+                self.info[key].update(got.get(key) or {})
+        return os.path.isfile(str(path))
+
+
+@dataclass
+class _BudgetedRead:
+    """What reading a connector's files against a token budget produced.
+
+    Attributes:
+        reader: The reader, for its failures and structure; ``None`` when no entry is a file it reads.
+        raw_docs: The parsed documents of the files that fit.
+        downloaded: The downloads made, as one ``download_files`` summary.
+        unreadable: The entries the reader does not read (a hidden name, a
+            type no parser reads); they were not downloaded.
+        over_budget: ``{relative path: tokens}`` for the files left out
+            because the budget was reached; ``None`` tokens for one that was
+            never read (nor, past its batch, downloaded).
+    """
+
+    reader: Any
+    raw_docs: List[Document]
+    downloaded: Dict[str, Any]
+    unreadable: List[FileEntry]
+    over_budget: Dict[str, Optional[int]]
+
+
+def _over_budget(reader: Any, base_dir: str) -> Dict[str, Optional[int]]:
+    """``{relative path: tokens or None}`` for the files a reader left out for its token budget."""
+    paths = getattr(reader, "over_budget", None)
+    if not isinstance(paths, list):
+        return {}
+    tokens = getattr(reader, "over_budget_tokens", None)
+    tokens = tokens if isinstance(tokens, dict) else {}
+    return {
+        os.path.relpath(str(path), start=base_dir): tokens.get(os.path.realpath(str(path)))
+        for path in paths
+    }
+
+
+def _read_within_budget(
+    task: Any,
+    *,
+    loader: Any,
+    entries: List[FileEntry],
+    base_dir: str,
+    user: str,
+    actor_id: Optional[str],
+    source_id: Any,
+    budget: TokenBudget,
+    nothing_read_ok: bool = True,
+) -> _BudgetedRead:
+    """Download and parse a connector's files in order, stopping both when the token budget is reached.
+
+    The files are fetched a batch at a time as the reader gets to them
+    (:class:`_LazyFetch`), so those past the budget are neither downloaded
+    nor parsed, and no OCR is sent for them.
+
+    Args:
+        task: The bound Celery task, for progress.
+        loader: The connector loader; its ``download_files`` fetches by id.
+        entries: The listed files to read, in the order to read them.
+        base_dir: The directory to download into.
+        user: The source's owner, whose stored parses are reused.
+        actor_id: Who asked, for the progress events.
+        source_id: The source, for the progress events.
+        budget: The budget the parsed text is counted against.
+        nothing_read_ok: Whether a read none of whose files could be parsed
+            (or OCR'd) is a result like any other. A sync wants that: each
+            file is recorded and the index stays. A full ingest has nothing
+            to index, and wants the reader's error.
+
+    Returns:
+        The read.
+
+    Raises:
+        DocumentParseError: No file could be read, with ``nothing_read_ok`` off.
+    """
+    readable = [entry for entry in entries if _reader_takes(entry.path)]
+    unreadable = [entry for entry in entries if not _reader_takes(entry.path)]
+    fetch = _LazyFetch(loader, base_dir, readable)
+    if not readable:
+        return _BudgetedRead(reader=None, raw_docs=[], downloaded=fetch.info, unreadable=unreadable, over_budget={})
+    reader = SimpleDirectoryReader(
+        input_files=fetch.paths(),
+        base_dir=base_dir,
+        recursive=True,
+        required_exts=list(SUPPORTED_SOURCE_EXTENSIONS),
+        exclude_hidden=True,
+        file_metadata=filename_metadata,
+        parse_cache_user=user,
+    )
+    try:
+        raw_docs = reader.load_data(
+            progress_callback=_make_parse_progress_callback(
+                task, user, source_id, start_pct=40, end_pct=60, actor_id=actor_id,
+            ),
+            budget=budget,
+            before_file=fetch,
+        )
+    except DocumentParseError:
+        if not nothing_read_ok:
+            raise
+        # Every file failed to parse; the caller records each.
+        raw_docs = []
+    return _BudgetedRead(
+        reader=reader,
+        raw_docs=raw_docs,
+        downloaded=fetch.info,
+        unreadable=unreadable,
+        over_budget=_over_budget(reader, base_dir),
+    )
+
+
+def _over_limit_skips(
+    over_limit: Dict[str, Optional[int]], entries: Dict[str, FileEntry], limit: int, indexed_tokens: int,
+    held: Optional[Dict[str, "incremental.SkippedFile"]] = None,
+    estimates: Optional[Dict[str, int]] = None,
+) -> Dict[str, "incremental.SkippedFile"]:
+    """The manifest's skip records for the files left out as over the token limit.
+
+    Each records the room left under the limit now: a file that was never
+    read is read again only once there is more than that.
+
+    Args:
+        over_limit: ``{file id: tokens when it was read, else None}`` for the
+            files this read left out.
+        entries: The listed files by id.
+        limit: The token limit they did not fit under.
+        indexed_tokens: Tokens the index holds after this sync.
+        held: The skip records earlier syncs left, which this one kept.
+        estimates: ``{file id: estimated tokens}`` for the files left out
+            unread because their listed size alone is clearly over the limit.
+
+    Returns:
+        ``{id: SkippedFile}``: the kept records, then this read's.
+    """
+    room = max(0, limit - indexed_tokens)
+    out: Dict[str, "incremental.SkippedFile"] = {}
+    for file_id, skip in (held or {}).items():
+        if skip.reason == incremental.OVER_LIMIT and skip.room is not None and room < skip.room:
+            # Less room than when it was left out: it waits for more than there is now.
+            skip = replace(skip, room=room)
+        out[file_id] = skip
+    for file_id, tokens in over_limit.items():
+        if file_id in entries:
+            out[file_id] = incremental.SkippedFile(
+                id=file_id, path=entries[file_id].path, version=entries[file_id].version,
+                reason=incremental.OVER_LIMIT, limit=limit, tokens=tokens, room=room,
+                estimate=(estimates or {}).get(file_id),
+            )
+    return out
+
+
+def _ingest_limit_state(
+    skipped: Dict[str, "incremental.SkippedFile"], *, indexed_files: int, total_files: int, indexed_tokens: int,
+    limit: int,
+) -> Optional[Dict[str, Any]]:
+    """A source's ``metadata.ingest_limit`` after a sync, or ``None`` when every file fits.
+
+    Args:
+        skipped: The skip records the sync leaves in the manifest.
+        indexed_files: Files the index holds.
+        total_files: Files listed.
+        indexed_tokens: Tokens the index holds.
+        limit: The source's token limit.
+
+    Returns:
+        ``{state: "partial", indexed_files, total_files, skipped_files, indexed_tokens, limit, at}``.
+    """
+    over_limit = incremental.skipped_for(skipped, incremental.OVER_LIMIT)
+    if not over_limit:
+        return None
+    return {
+        "state": "partial",
+        "indexed_files": int(indexed_files),
+        "total_files": int(total_files),
+        "skipped_files": len(over_limit),
+        "indexed_tokens": int(indexed_tokens),
+        "limit": int(limit),
+        "at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    }
+
+
+def _save_ingest_limit(
+    source_id: str, user: str, state: Optional[Dict[str, Any]], actor_id: Optional[str] = None,
+) -> None:
+    """Write (or, for ``None``, clear) a source's ``metadata.ingest_limit``; best effort.
+
+    The owner is told when the source first becomes partly indexed
+    (``sync_health.NOTICE_PARTIAL``), not on each sync that leaves it so.
+
+    Args:
+        source_id: The source.
+        user: Its owner.
+        state: :func:`_ingest_limit_state`'s result.
+        actor_id: The person who started the ingest or sync, if any.
+    """
+    notice: Optional[sync_health.SourceNotice] = None
+    try:
+        with db_session() as conn:
+            repo = SourcesRepository(conn)
+            row = repo.get_for_update(str(source_id), user)
+            if row is None:
+                return
+            stored = _json_object(row.get("metadata")).get("ingest_limit")
+            if state:
+                repo.set_metadata_key(str(row["id"]), user, "ingest_limit", state)
+                if not isinstance(stored, dict):
+                    notice = sync_health.SourceNotice(
+                        kind=sync_health.NOTICE_PARTIAL, source_id=str(row["id"]), owner=user,
+                        name=str(row.get("name") or ""), body=sync_health.partial_text(state), detail=dict(state),
+                        actor_id=actor_id,
+                    )
+            elif stored is not None:
+                repo.remove_metadata_key(str(row["id"]), user, "ingest_limit")
+    except Exception:  # noqa: BLE001 - the manifest already holds the skipped files
+        logging.warning("Could not store the limit state of source %s", source_id, exc_info=True)
+        # Nothing was stored: the owner is not told of a state the source does not show.
+        notice = None
+    if notice is not None:
+        # After the transaction: a notice must not hold the row's lock.
+        sync_health.send_notice(notice)
+
+
+def _limit_fields(state: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """The ``ingest_limit`` field of a result or event for a source left partial by its token limit; else ``{}``."""
+    return {"ingest_limit": {k: v for k, v in state.items() if k != "at"}} if state else {}
+
+
+def _indexed_within_limit(source_id: str, user: str, limit: int) -> bool:
+    """Whether the index a source already has was counted at no more than ``limit`` tokens.
+
+    A count made by parsing beats an estimate made from file sizes: a source
+    that fitted when it was last indexed is rebuilt (after a change of
+    embedding model or chunking, say) whatever its listing estimates to, and
+    the exact count made while parsing still stops one that has outgrown the
+    cap since.
+
+    Args:
+        source_id: The source.
+        user: Its owner.
+        limit: The owner's token cap.
+
+    Returns:
+        False for a source never indexed, one indexed over the cap, or a row
+        that can't be read: the estimate then decides.
+    """
+    try:
+        with db_readonly() as conn:
+            row = SourcesRepository(conn).get_any(source_id, user)
+        tokens = int((row or {}).get("tokens") or 0)
+    except Exception:  # noqa: BLE001 - unreadable or not a number: the estimate decides
+        return False
+    return 0 < tokens <= limit
 
 
 def _sync_connector_changes(
@@ -5716,7 +8428,7 @@ def _sync_connector_changes(
         stored_manifest = repo.get_remote_files(source_id) if row is not None else None
     if row is None:
         return None
-    if row.get("model") and row["model"] != settings.EMBEDDINGS_NAME:
+    if not _can_edit_index_in_place(row):
         # Built with another embedding model: rebuild it whole.
         return None
     remote_data = _json_object(row.get("remote_data"))
@@ -5725,20 +8437,25 @@ def _sync_connector_changes(
         if _connector_selection_unchanged(loader, selection, config, source_id, user):
             return _connector_unchanged(task, user, actor_id, source_id, job_name, source_type, len(failed))
         return None
-    key = incremental.settings_key(config, _CONNECTOR_INGEST_VERSION, settings.EMBEDDINGS_NAME)
-    manifest = incremental.load_manifest(stored_manifest, "connector", key)
-    record_manifest = False
+    key, legacy_key = incremental.settings_keys(config, _CONNECTOR_INGEST_VERSION, settings.EMBEDDINGS_NAME)
+    manifest = incremental.load_manifest(stored_manifest, "connector", (key, legacy_key))
+    # A manifest stored under the legacy key is stored again under the current one.
+    record_manifest = manifest is not None and incremental.manifest_settings(stored_manifest) != key
+    restored_fingerprint: Any = _UNSET
     if manifest is None:
         previous = remote_data.get("sync_fingerprint")
         try:
-            current = _connector_sync_fingerprint(loader.sync_fingerprint(selection), config)
+            selection_fingerprint = loader.sync_fingerprint(selection)
+            match = _connector_fingerprint_match(previous, selection_fingerprint, config)
         except ConnectorAuthError:
             raise
         except Exception:
             logging.warning(f"Could not fingerprint source {source_id}; syncing it in full", exc_info=True)
-            current = None
-        if not previous or current != previous:
+            match = None
+        if match is None:
             return None
+        if match == "legacy":
+            restored_fingerprint = _connector_sync_fingerprint(selection_fingerprint, config)
         # The index was built from exactly this listing, less the files that failed.
         tokens = {
             path: int(entry.get("token_count") or 0)
@@ -5746,9 +8463,27 @@ def _sync_connector_changes(
         }
         manifest = incremental.manifest_from_listing(listing, tokens, left_out=failed)
         record_manifest = True
-    parse_key = _parse_settings_key()
+    parse_key = _parse_settings_key(config)
+    # Files an earlier sync left out as over the token limit are not read
+    # again until they change, files are removed, or the limit goes up.
+    skipped = incremental.stored_skipped_files(stored_manifest)
+    token_limit = token_limit_for(user)
+    # Files waiting for OCR (the payer was out of allowance, there was none,
+    # or OCR was turned off for the source) are read again only once OCR may
+    # run: never while it is off for the source, and otherwise after one
+    # limit check, made here with the limits the whole sync is then held to.
+    # Nothing is downloaded while it still refuses. So turning OCR back on
+    # reads exactly the files that were left out or read from their text
+    # layer alone, and turning it off reads nothing again.
+    ocr_run: Optional[_OcrRun] = None
+    retry_reasons: Tuple[str, ...] = ()
+    if not _ocr_off(config) and any(skip.reason in incremental.OCR_REASONS for skip in skipped.values()):
+        ocr_run = _ocr_run(user, actor_id, source_id)
+        if _ocr_refused_now(user, ocr_run) is None:
+            retry_reasons = incremental.OCR_REASONS
     plan = incremental.plan_connector_sync(
         manifest, listing, failed, parse_key=parse_key, retry_failed=retry_failed,
+        skipped=skipped, token_limit=token_limit, retry_reasons=retry_reasons,
     )
     if not listing.complete and not listing.entries and manifest:
         # Nothing could be read: an outage, not a selection emptied.
@@ -5757,18 +8492,37 @@ def _sync_connector_changes(
         )
     if plan.empty:
         remaining = incremental.record_failures(failed, [], {}, listing)
+        # A skipped file that left the selection, or moved, changes the record.
+        record_manifest = record_manifest or plan.skipped != skipped
         if record_manifest or remaining.keys() != failed.keys():
             _save_source_sync_state(
                 source_id,
-                remote_files=incremental.build_manifest("connector", key, manifest) if record_manifest else _UNSET,
+                remote_files=(
+                    incremental.build_manifest("connector", key, manifest, skipped=plan.skipped)
+                    if record_manifest else _UNSET
+                ),
                 failed_files=remaining,
+                fingerprint=restored_fingerprint,
             )
+        if plan.skipped != skipped:
+            _save_ingest_limit(source_id, user, _ingest_limit_state(
+                plan.skipped, indexed_files=len(manifest), total_files=len(listing.entries),
+                indexed_tokens=sum(int(record.get("tokens") or 0) for record in manifest.values()),
+                limit=token_limit,
+            ), actor_id)
+        ocr_state = _ocr_skipped_state(plan.skipped)
+        if plan.skipped != skipped or ocr_state is not None:
+            # Also when nothing changed while files still wait: in a new quota
+            # period the owner is told again (the writer tells once a period).
+            _save_ocr_skipped(source_id, user, ocr_state, actor_id)
         if not listing.complete:
             # Part of the selection couldn't be read: the index is kept, but
             # this sync can't say nothing changed.
             return _connector_partial_listing(task, user, actor_id, source_id, job_name, source_type, listing,
                                               len(remaining))
-        return _connector_unchanged(task, user, actor_id, source_id, job_name, source_type, len(remaining))
+        return _connector_unchanged(
+            task, user, actor_id, source_id, job_name, source_type, len(remaining), listing=listing,
+        )
     if not _can_edit_index_in_place(row):
         # Something changed, and this index can't be edited file by file
         # (see ``_can_edit_index_in_place``): rebuild it whole. An unchanged
@@ -5777,8 +8531,68 @@ def _sync_connector_changes(
     return _apply_connector_plan(
         task, user=user, actor_id=actor_id, job_name=job_name, source_type=source_type, source_id=source_id,
         loader=loader, selection=selection, row=row, listing=listing, manifest=manifest, failed=failed,
-        plan=plan, config=config, key=key, parse_key=parse_key,
+        plan=plan, config=config, key=key, parse_key=parse_key, skipped=skipped, token_limit=token_limit,
+        ocr_run=ocr_run,
     )
+
+
+def _give_back_deferred_credit(
+    to_download: List[FileEntry],
+    read: set,
+    manifest: Dict[str, Dict[str, Any]],
+    removed_ids: set,
+    replaced: Dict[str, int],
+    changed: List[Tuple[Dict[str, Any], FileEntry]],
+    tokens_by_path: Dict[str, int],
+    token_limit: int,
+    held_tokens: int,
+    over_limit: Dict[str, Optional[int]],
+    by_path_maps: Tuple[Dict[str, Any], ...],
+) -> None:
+    """Leave out, for the token limit, the files admitted against the room a deferred change was credited with.
+
+    Admission credits a changed file with what its new version gives back. A
+    file deferred after that (it waits for another to give up its path) keeps
+    its old chunks, so the credit is void: the files read last that add
+    tokens are left out (``over_limit``), latest first, until what the index
+    would hold is within the limit again, or no larger than what it holds now
+    (an index over a lowered limit takes in nothing new, but is kept). The
+    sync then goes on with the rest, removals and moves included.
+
+    Args:
+        to_download: The changed and added files, in the order they were admitted.
+        read: The ids read and admitted; updated in place.
+        manifest: The records of the indexed files.
+        removed_ids: The files the sync removes.
+        replaced: What each changed file's old version holds.
+        changed: The plan's ``(record, entry)`` of changed files.
+        tokens_by_path: What each read file adds to the index.
+        token_limit: The owner's token limit.
+        held_tokens: What the index holds once the removed files are gone.
+        over_limit: The files left out for the limit; updated in place.
+        by_path_maps: Per-path maps a file left out is dropped from (docs, tokens, tree entries).
+    """
+    replaced_ids = {entry.id for _, entry in changed if entry.id in read}
+    total = sum(
+        int(record.get("tokens") or 0)
+        for file_id, record in manifest.items()
+        if file_id not in removed_ids and file_id not in replaced_ids
+    ) + sum(tokens_by_path.get(entry.path, 0) for entry in to_download if entry.id in read)
+    for entry in reversed(to_download):
+        if total <= token_limit or total <= held_tokens:
+            return
+        if entry.id not in read:
+            continue
+        tokens = tokens_by_path.get(entry.path, 0)
+        adds = tokens - replaced.get(entry.id, 0)
+        if adds <= 0:
+            continue
+        # A changed file left out keeps its old chunks, as one cut at admission does.
+        read.discard(entry.id)
+        over_limit[entry.id] = tokens
+        for by_path in by_path_maps:
+            by_path.pop(entry.path, None)
+        total -= adds
 
 
 def _apply_connector_plan(
@@ -5799,6 +8613,9 @@ def _apply_connector_plan(
     config: Any,
     key: str,
     parse_key: Optional[str] = None,
+    skipped: Optional[Dict[str, "incremental.SkippedFile"]] = None,
+    token_limit: int = 0,
+    ocr_run: Optional[_OcrRun] = None,
 ) -> Dict[str, Any]:
     """Bring a connector source's index to its listed selection by changing only the files that differ.
 
@@ -5812,8 +8629,28 @@ def _apply_connector_plan(
     chunks and is recorded in the failed files. Never downloads a file that
     didn't change.
 
+    The changes are applied against the source's token limit: the changed
+    and added files are read in order, and reading (and downloading) stops at
+    the first that would take the index over it. That file and those after it
+    are recorded in the manifest as skipped (``over_limit``), which no later
+    sync reads again until they change, files are removed or the limit goes
+    up; a changed one keeps its old chunks. Removals and moves always apply.
+
+    Remote OCR is held to the payer's limits (:func:`_ocr_billed`). A file
+    that needs OCR which may not run is not failed: one with a text layer is
+    indexed from it, an image-only one is left out (a changed one keeps its
+    old chunks), and both are recorded as skipped (``ocr_budget``,
+    ``no_payer``), to be read again by the first sync for which OCR may run.
+
+    Args:
+        skipped: The skip records the manifest held before this sync.
+        token_limit: The owner's token limit (``token_limit_for``); ``0`` is none.
+        ocr_run: The sync's OCR payer and limits, when it resolved them already.
+
     Returns:
-        The sync's result (``status: "complete"``, ``incremental: True``).
+        The sync's result (``incremental: True``); its ``status`` is
+        ``"partial"``, with ``ingest_limit``, when files are left out as over
+        the limit, else ``"complete"``.
 
     Raises:
         Exception: A failure while changing the index; the manifest keeps the
@@ -5823,68 +8660,135 @@ def _apply_connector_plan(
 
     cfg = SourceConfig.parse(config)
     check_file_count(len(listing.entries))
-    to_download = plan.to_download()
+    removed_ids = {file_id for file_id, _ in plan.removed}
+    # What the index holds once the removed files are gone, and what each
+    # changed file gives back when its new version replaces the old one.
+    held_tokens = sum(
+        int(record.get("tokens") or 0) for file_id, record in manifest.items() if file_id not in removed_ids
+    )
+    replaced = {entry.id: int(record.get("tokens") or 0) for record, entry in plan.changed}
+    limited = token_limit > 0
+    room = max(0, token_limit - held_tokens) if limited else None
+    # Changed files first, so the budget keeps what is indexed current before
+    # it takes in new files; smallest first when they may not all fit.
+    reading_room = None if room is None else room + sum(replaced.values())
+    to_download = [
+        *budget_order([entry for _, entry in plan.changed], reading_room),
+        *budget_order(plan.added, reading_room),
+    ]
     failures: Dict[str, Tuple[str, str]] = {}
     docs_by_path: Dict[str, List[Document]] = {}
     tokens_by_path: Dict[str, int] = {}
     new_structure: Dict[str, dict] = {}
+    # Files left out because reading them would take the source over its
+    # token limit: id -> the tokens it came to, or None when it was never read.
+    # A file whose listed size alone is clearly over the whole limit is one
+    # of them from the start: it is not downloaded to learn what is known.
+    by_estimate = too_big_by_estimate(to_download, token_limit)
+    over_limit: Dict[str, Optional[int]] = {file_id: None for file_id in by_estimate}
+    to_read = [entry for entry in to_download if entry.id not in by_estimate]
+    # Files that need OCR which may not run for this sync: id -> the refusal's
+    # reason. ``ocr_left_out`` have no text without it; ``ocr_kept`` are
+    # indexed from the text they have.
+    ocr_left_out: Dict[str, str] = {}
+    ocr_kept: Dict[str, str] = {}
     with tempfile.TemporaryDirectory() as temp_dir:
         task.update_state(state="PROGRESS", meta={"current": 20, "status": "Downloading changed files"})
         downloaded: Dict[str, Any] = {}
-        if to_download:
-            downloaded = loader.download_files(temp_dir, [entry.id for entry in to_download]) or {}
+        by_path = {entry.path: entry for entry in to_download}
+        reading: Optional[_BudgetedRead] = None
+        if to_read and limited and not reading_room:
+            # No room at all: nothing is downloaded.
+            over_limit.update({entry.id: None for entry in to_read})
+        elif to_read:
+            # Files are fetched as the reader gets to them and counted as they
+            # are parsed: once the budget is reached none is downloaded, parsed
+            # or OCR'd. That includes a changed file further on whose new
+            # version is smaller than its old one: it keeps its old chunks,
+            # and is read once there is more room.
+            with _ocr_billed(user, actor_id, source_id, run=ocr_run, config=config) as ocr_tally:
+                try:
+                    reading = _read_within_budget(
+                        task, loader=loader, entries=to_read, base_dir=temp_dir, user=user,
+                        actor_id=actor_id, source_id=source_id,
+                        budget=TokenBudget(reading_room or 0, ceiling=token_limit),
+                    )
+                finally:
+                    # Spent whether or not every file parsed, or the sync goes on to finish.
+                    _save_source_ocr(source_id, user, ocr_tally)
+            downloaded = reading.downloaded
+            over_limit.update({
+                by_path[path].id: tokens for path, tokens in reading.over_budget.items() if path in by_path
+            })
         for file_id, info in (downloaded.get("failures") or {}).items():
             info = info if isinstance(info, dict) else {}
             kind = info.get("kind") if info.get("kind") in (incremental.TRANSIENT, incremental.PERMANENT) else (
                 incremental.TRANSIENT
             )
             failures[str(file_id)] = (kind, str(info.get("error") or "download failed"))
+        if reading is not None:
+            for entry in reading.unreadable:
+                # A hidden name, a type no parser reads: not indexed, and
+                # recorded rather than taken as read. It was not downloaded.
+                failures.setdefault(entry.id, (incremental.PERMANENT, "not a file DocsGPT reads"))
         for entry in to_download:
-            if entry.id not in failures and not os.path.isfile(os.path.join(temp_dir, entry.path)):
+            if (
+                entry.id not in failures and entry.id not in over_limit
+                and not os.path.isfile(os.path.join(temp_dir, entry.path))
+            ):
                 failures[entry.id] = (incremental.TRANSIENT, "not downloaded")
-        by_path = {entry.path: entry for entry in to_download}
-        if any(entry.id not in failures for entry in to_download):
-            task.update_state(state="PROGRESS", meta={"current": 40, "status": "Processing files"})
-            reader = SimpleDirectoryReader(
-                input_dir=temp_dir,
-                recursive=True,
-                required_exts=list(SUPPORTED_SOURCE_EXTENSIONS),
-                exclude_hidden=True,
-                file_metadata=metadata_from_filename,
-                parse_cache_user=user,
-            )
-            try:
-                raw_docs = reader.load_data(
-                    progress_callback=_make_parse_progress_callback(
-                        task, user, source_id, start_pct=40, end_pct=60, actor_id=actor_id,
-                    )
-                )
-            except DocumentParseError:
-                # Every file failed to parse; each is recorded below.
-                raw_docs = []
+        if reading is not None and reading.reader is not None:
+            reader = reading.reader
             for rel_path, failure in _reader_failures(reader, temp_dir).items():
                 entry = by_path.get(rel_path)
                 if entry is not None:
                     failures[entry.id] = failure
+            left_out_paths, kept_paths = _ocr_refused_files(reader, reading.raw_docs, temp_dir)
+            ocr_left_out = {by_path[path].id: reason for path, reason in left_out_paths.items() if path in by_path}
+            ocr_kept = {by_path[path].id: reason for path, reason in kept_paths.items() if path in by_path}
             new_structure = incremental.structure_files(getattr(reader, "directory_structure", None) or {})
             urls = {entry.path: entry.url for entry in to_download if entry.url}
             urls.update(downloaded.get("file_urls") or {})
-            for doc in _connector_chunks(raw_docs, cfg, temp_dir, urls):
+            for doc in _connector_chunks(reading.raw_docs, cfg, temp_dir, urls, source_id, by_path):
                 docs_by_path.setdefault(str((doc.extra_info or {}).get("source") or ""), []).append(doc)
             # What the index holds, counted as a full sync counts it: the chunks.
             tokens_by_path = _chunk_tokens(docs_by_path)
-            # A downloaded file the reader passed over (a hidden name, a type no
-            # parser reads) is not indexed: it is recorded, not taken as read.
-            taken = {os.path.relpath(str(path), temp_dir) for path in getattr(reader, "input_files", None) or []}
+            # The reader counts a file's text, the index its chunks, which an
+            # overlap makes a little larger: admit the files in the order they
+            # were read by what they add to the index, and leave out the first
+            # that does not fit and every file after it. A file over the whole
+            # limit on its own is left out without ending the admission: it
+            # could never fit, and must not keep the files after it out.
+            exact_room = room
+            cut = False
             for entry in to_download:
-                if entry.id not in failures and entry.path not in taken:
-                    failures[entry.id] = (incremental.PERMANENT, "not a file DocsGPT reads")
-    read = {entry.id for entry in to_download if entry.id not in failures}
+                if entry.id in failures or entry.id in over_limit or entry.id in ocr_left_out:
+                    continue
+                tokens = tokens_by_path.get(entry.path, 0)
+                adds = tokens - replaced.get(entry.id, 0)
+                if exact_room is None:
+                    continue
+                if adds > 0 and tokens > token_limit:
+                    over_limit[entry.id] = tokens
+                elif adds > 0 and (cut or adds > exact_room):
+                    cut = True
+                    over_limit[entry.id] = tokens
+                else:
+                    # A changed file that got no larger always fits, and gives room back.
+                    exact_room -= adds
+            for entry in to_download:
+                if entry.id in over_limit:
+                    docs_by_path.pop(entry.path, None)
+                    tokens_by_path.pop(entry.path, None)
+                    new_structure.pop(entry.path, None)
+    read = {
+        entry.id for entry in to_download
+        if entry.id not in failures and entry.id not in over_limit and entry.id not in ocr_left_out
+    }
     # A file whose new path another file still holds, and that file was not
     # read this time (its new version failed), waits: the holder keeps its
     # chunks, and both are tried again by the next sync. Repeated, since a
     # file that waits keeps holding its own old path.
-    removed_ids = {file_id for file_id, _ in plan.removed}
     # Every record that may own each path: after a sync that died, a pending
     # record and another file's record can both name one.
     holders: Dict[str, set] = {}
@@ -5893,8 +8797,9 @@ def _apply_connector_plan(
             for path in incremental.record_paths(record):
                 holders.setdefault(path, set()).add(file_id)
     # Only while the holder may still be read: a holder out of retries (or
-    # failed for good) gives its path up, as the plan's contested rule then
-    # clears its chunks, so nothing waits on it forever.
+    # failed for good, or left out for the token limit) gives its path up,
+    # as the plan's contested rule then clears its chunks, so nothing waits
+    # on it forever.
     provisional = incremental.record_failures(failed, to_download, failures, listing, parse_key=parse_key)
 
     def holds_on(file_id: str) -> bool:
@@ -5924,6 +8829,11 @@ def _apply_connector_plan(
         if entry.id in deferred:
             # Shown with the failed files; the next sync plans it again.
             failures[entry.id] = (incremental.TRANSIENT, "waits for the file that held its path to be read")
+    if limited and deferred:
+        _give_back_deferred_credit(
+            to_download, read, manifest, removed_ids, replaced, plan.changed, tokens_by_path, token_limit,
+            held_tokens, over_limit, (docs_by_path, tokens_by_path, new_structure),
+        )
     # Indexed without every page (OCR left some out): kept, and tried again.
     partly = {
         by_path[path].id: failure
@@ -5940,7 +8850,11 @@ def _apply_connector_plan(
         for file_id, record in manifest.items()
         if file_id not in removed_ids and file_id not in replaced_ids
     ) + sum(tokens_by_path.get(entry.path, 0) for entry in to_download if entry.id in read)
-    check_token_count(total_tokens)
+    if total_tokens > held_tokens:
+        # A last guard, which the budget above keeps from firing. Only growth
+        # is checked: an index already over a limit that was lowered since is
+        # kept as it is, it just takes in nothing new.
+        check_token_count(total_tokens, token_limit)
 
     # Before the index changes: the files about to change are recorded as
     # pending (no version), so a sync that dies part way redoes them.
@@ -5955,7 +8869,7 @@ def _apply_connector_plan(
             # dies before the end still finds (and, if it is gone, removes) them.
             pending[entry.id] = incremental.pending_record(None, entry)
     if not _save_source_sync_state(
-        source_id, remote_files=incremental.build_manifest("connector", key, pending, failed),
+        source_id, remote_files=incremental.build_manifest("connector", key, pending, failed, skipped=skipped),
     ):
         return _skip_refused_sync(task, user, source_id, job_name, source_type, "gone", actor_id)
 
@@ -5977,12 +8891,31 @@ def _apply_connector_plan(
     # belonged only to the files being replaced, added or removed.
     if undeleted:
         raise RuntimeError(f"Could not delete the old chunks of {len(undeleted)} file(s); the sync will redo them")
+    # Their rows follow the chunks out; the read files' rows come back once their new chunks are stored.
+    listed = listing.by_id()
+    _delete_documents(source_id, {
+        *manifest_document_keys(dict(plan.removed), listed),
+        *(connector_key(entry) for _, entry in changed_read),
+        *(connector_key(entry) for entry in plan.added if entry.id in read),
+    })
+    # A file at a new path takes its new path and name, one with only a new
+    # link (finding 5) the link; both keep a title of their own, and their
+    # document identity (``Relocation``), with no embedding where the store allows.
+    # A file the index holds at an older version than listed (it failed for good) keeps that version's facts.
+    holds_listed = {entry.id: incremental.holds_listed_version(record, entry) for record, entry in plan.moved}
+    relocations = {
+        old_path: Relocation(source_id, entry, facts=holds_listed[entry.id]) for old_path, entry in moved_from.items()
+    }
+    # New facts alone, on a store that would embed every chunk to write them:
+    # the manifest and the catalog take them, the chunks at the file's next embed.
+    facts_kept = set() if _stamp_rewrites_in_place() else {
+        record["path"] for record, entry in plan.moved if record.get("path") and incremental.facts_only(record, entry)
+    }
     moved_chunks = incremental.rewrite_chunk_paths(
         store,
         {
-            old_path: (ids[old_path], {"source": entry.path, "url": entry.url, "title": os.path.basename(entry.path)})
-            for old_path, entry in moved_from.items()
-            if old_path in ids
+            old_path: (ids[old_path], relocations[old_path])
+            for old_path in moved_from if old_path in ids and old_path not in facts_kept
         },
     )
     chunks = [
@@ -5997,14 +8930,28 @@ def _apply_connector_plan(
     new_manifest = {file_id: record for file_id, record in manifest.items() if file_id not in removed_ids}
     for record, entry in plan.changed:
         if entry.id not in read and incremental.record_paths(record) & stale:
-            # Its old chunks went with a path another file took; it is
-            # recorded as failed, and the next sync adds it again.
+            # Its old chunks went with a path another file took. It is added
+            # again like a new file: by the next sync when it failed, or once
+            # it fits when it was left out for the limit (it is listed as skipped).
             new_manifest.pop(entry.id, None)
     for record, entry in plan.moved:
-        new_manifest[entry.id] = {**record, "path": entry.path, "url": entry.url}
+        new_manifest[entry.id] = incremental.moved_record(record, entry)
     for entry in to_download:
         if entry.id in read:
             new_manifest[entry.id] = incremental.connector_record(entry, tokens_by_path.get(entry.path, 0))
+    # The catalog follows the chunks: rows for the files stored and moved, none for those gone.
+    read_entries = [entry for entry in to_download if entry.id in read]
+    fetched_at = datetime.datetime.now(datetime.timezone.utc)
+    _write_document_changes(
+        source_id,
+        connector_records(
+            [doc for entry in read_entries for doc in docs_by_path.get(entry.path, [])],
+            read_entries, new_structure, fetched_at=fetched_at,
+        ),
+        manifest_document_keys(new_manifest, listed),
+        moved=[record for record in (move.record(fetched_at) for move in relocations.values()) if record],
+        refreshed=[relocations[old_path] for old_path in facts_kept],
+    )
     new_failed = incremental.record_failures(
         failed, to_download, {**failures, **partly}, listing, parse_key=parse_key,
     )
@@ -6021,28 +8968,59 @@ def _apply_connector_plan(
             files.pop(entry.path, None)
             if entry.path in new_structure:
                 files[entry.path] = new_structure[entry.path]
+    tokens = sum(int(record.get("tokens") or 0) for record in new_manifest.values())
+    # The files this sync left out for the limit, with those earlier syncs
+    # left out and the plan kept: none is read again until something changes.
+    new_skipped = _over_limit_skips(
+        over_limit, {entry.id: entry for entry in to_download}, token_limit, tokens, held=plan.skipped,
+        estimates=by_estimate,
+    )
+    # ... and those waiting for OCR: left out, or indexed (and read) without it.
+    new_skipped.update(_ocr_skips(
+        {
+            file_id: reason for file_id, reason in {**ocr_kept, **ocr_left_out}.items()
+            if file_id not in over_limit and (file_id in read or file_id in ocr_left_out)
+        },
+        {entry.id: entry for entry in to_download},
+    ))
     try:
         fingerprint = _connector_sync_fingerprint(loader.sync_fingerprint(selection), config)
     except ConnectorAuthError:
         raise
     except Exception:
         fingerprint = None
-    tokens = sum(int(record.get("tokens") or 0) for record in new_manifest.values())
+    if new_skipped:
+        # It would vouch for an index that holds the whole selection.
+        fingerprint = None
     now = datetime.datetime.now(datetime.timezone.utc)
     if not _save_source_sync_state(
         source_id,
-        remote_files=incremental.build_manifest("connector", key, new_manifest),
+        remote_files=incremental.build_manifest("connector", key, new_manifest, skipped=new_skipped),
         failed_files=new_failed,
         fingerprint=fingerprint,
-        fields={"directory_structure": incremental.structure_from_files(files), "tokens": tokens, "date": now},
+        fields={
+            "directory_structure": incremental.structure_from_files(files),
+            "tokens": tokens + _manual_tokens(row.get("metadata")), "date": now,
+            **store_totals(store),
+        },
     ):
         _discard_orphan_index(source_id)
         return _skip_refused_sync(task, user, source_id, job_name, source_type, "gone", actor_id)
+    limit_state = _ingest_limit_state(
+        new_skipped, indexed_files=len(new_manifest), total_files=len(listing.entries), indexed_tokens=tokens,
+        limit=token_limit,
+    )
+    _save_ingest_limit(source_id, user, limit_state, actor_id)
+    ocr_state = _ocr_skipped_state(new_skipped)
+    _save_ocr_skipped(source_id, user, ocr_state, actor_id)
 
+    # A file whose listed facts alone changed (or predate the facts) is a metadata update, not a move.
+    refreshed = sum(1 for record, entry in plan.moved if incremental.facts_only(record, entry))
     counts = {
         "files_added": sum(1 for entry in plan.added if entry.id in read),
         "files_changed": len(changed_read),
-        "files_moved": len(plan.moved),
+        "files_moved": len(plan.moved) - refreshed,
+        **({"files_metadata_updated": refreshed} if refreshed else {}),
         "files_removed": len(plan.removed),
         "files_failed": len(new_failed),
         "files_deferred": len(deferred) + plan.deferred,
@@ -6067,6 +9045,9 @@ def _apply_connector_plan(
             "incremental": True,
             **counts,
             **_listing_partial(listing),
+            **_listing_skipped(listing),
+            **_limit_fields(limit_state),
+            **_ocr_skipped_fields(ocr_state),
         },
         scope={"kind": "source", "id": source_id},
     )
@@ -6077,9 +9058,13 @@ def _apply_connector_plan(
         "tokens": tokens,
         "type": source_type,
         "id": source_id,
-        "status": "complete",
+        # Partial while files are left out as over the token limit.
+        "status": "partial" if limit_state else "complete",
         "incremental": True,
         **counts,
+        **_listing_skipped(listing),
+        **_limit_fields(limit_state),
+        **_ocr_skipped_fields(ocr_state),
     }
 
 
@@ -6109,7 +9094,7 @@ def sync_connector_source(self, source_id: str) -> Dict[str, Any]:
 
         row = conn.execute(
             sql_text(
-                "SELECT id, name, user_id, remote_data, retriever, sync_frequency, config, connection_id "
+                "SELECT id, name, user_id, remote_data, sync_frequency, config, connection_id, metadata "
                 "FROM sources WHERE id = CAST(:id AS uuid)"
             ),
             {"id": str(source_id)},
@@ -6143,6 +9128,9 @@ def sync_connector_source(self, source_id: str) -> Dict[str, Any]:
     if is_principal_id(source.get("user_id")) and payer is None:
         # Its account is paused, or whoever connected it is out of allowance.
         return {"status": "paused"}
+    if _sync_pause_holds(source, _json_object(source.get("metadata"))):
+        # Paused for its failures since this sync was queued.
+        return {"status": "paused"}
     remote_data = source.get("remote_data") or {}
     if isinstance(remote_data, str):
         try:
@@ -6160,13 +9148,15 @@ def sync_connector_source(self, source_id: str) -> Dict[str, Any]:
             file_ids=remote_data.get("file_ids") or [],
             folder_ids=remote_data.get("folder_ids") or [],
             recursive=remote_data.get("recursive", True),
-            retriever=source.get("retriever") or "classic",
             operation_mode="sync",
             doc_id=str(source["id"]),
             sync_frequency=source.get("sync_frequency") or "never",
             config=source.get("config") or None,
-            # A scheduled run: nobody waits on it, so a skip goes unannounced.
+            # A scheduled run: nobody waits on it, so a skip goes unannounced,
+            # and a source busy with another job is left to the next schedule
+            # rather than held up for (as scheduled content syncs are).
             notify_skip=False,
+            lock_wait_seconds=0,
             # The payer of a team's sync hears its events and pays for its graph.
             **_actor_kwargs(payer),
         )
@@ -6199,6 +9189,7 @@ def ingest_connector(
     actor_id: Optional[str] = None,
     folder_id: Optional[str] = None,
     retry_failed: bool = False,
+    lock_wait_seconds: float = WORKER_WAIT_SECONDS,
 ) -> Dict[str, Any]:
     """
     Ingestion for internal knowledge bases (GoogleDrive, etc.).
@@ -6239,6 +9230,9 @@ def ingest_connector(
         folder_id: One of the uploader's source folders to file a new source in.
         retry_failed: For a sync someone asked for: try every file the last
             sync could not read again, whatever its kind and attempts.
+        lock_wait_seconds: How long a sync waits for another job on the
+            source (``0`` for a scheduled one: a busy source waits for the
+            next schedule).
 
     Returns:
         The ingest summary, ``{"status": "skipped", "reason": "busy" | "wiki" | "gone"}``
@@ -6269,13 +9263,14 @@ def ingest_connector(
         return _ingest_connector(
             self, row.get("name") or job_name, user, source_type, session_token,
             selection.get("file_ids", file_ids), selection.get("folder_ids", folder_ids),
-            selection.get("recursive", recursive), row.get("retriever") or retriever, operation_mode, doc_id,
+            selection.get("recursive", recursive), retriever, operation_mode, doc_id,
             row.get("sync_frequency") or sync_frequency, row.get("config") or None, idempotency_key, source_id,
             connection_id, actor_id=actor_id, retry_failed=retry_failed,
         )
 
     return _run_locked_sync(
-        self, user, doc_id, job_name, source_type, _run, notify_skip=notify_skip, actor_id=actor_id,
+        self, user, doc_id, job_name, source_type, _run,
+        lock_wait_seconds=lock_wait_seconds, notify_skip=notify_skip, actor_id=actor_id,
     )
 
 
@@ -6376,6 +9371,13 @@ def _ingest_connector(
             # downloaded: a sync diffs it against what the index holds, and
             # an ingest records it so the next sync can.
             listing = _listing_of(remote_loader, api_source_config)
+            # How big the selection is, from the listed sizes alone. A listing
+            # that read nothing (an outage) says nothing about its size.
+            estimate = (
+                estimate_listing(listing.entries)
+                if listing is not None and (listing.complete or listing.entries)
+                else None
+            )
             if operation_mode == "sync" and doc_id:
                 outcome = _sync_connector_changes(
                     self, user=user, actor_id=actor_id, job_name=job_name, source_type=source_type,
@@ -6388,15 +9390,81 @@ def _ingest_connector(
             else:
                 previous_failed = {}
 
+            # From here every listed file is downloaded and parsed (a first
+            # ingest, or a sync that rebuilds the index). A selection over the
+            # file cap, or clearly over the token cap by its listed sizes,
+            # stops before that work; one near the cap goes on to the exact
+            # count. An incremental sync never comes here, and a rebuild of a
+            # source whose index was counted within the cap is not refused on
+            # an estimate.
+            token_limit = token_limit_for(user)
+            if listing is not None:
+                check_file_count(len(listing.entries))
+            if estimate is not None:
+                rebuild = operation_mode == "sync" and doc_id
+                if not (rebuild and _indexed_within_limit(source_id_for_events, user, token_limit)):
+                    check_listing(estimate, token_limit)
+            # The files are read against the owner's token limit: reading stops
+            # at the first that would pass it, and what fits is indexed. Only
+            # for a connector that lists its selection: the files left out are
+            # recorded by id in its manifest, so no later sync reads them again.
+            budget = TokenBudget(token_limit) if listing is not None else None
+            # Estimated not to fit: the files are fetched as they are read,
+            # smallest first, so those past the limit are never downloaded.
+            # Estimated to fit, everything is downloaded in one go as before,
+            # and the budget only stops the parsing should the estimate be wrong.
+            reading: Optional[_BudgetedRead] = None
+            ocr_tally = None
+            # Files whose listed size alone is clearly over the limit: left out unread.
+            by_estimate: Dict[str, int] = {}
+
             # Step 2: Download files to temp directory
             self.update_state(
                 state="PROGRESS", meta={"current": 20, "status": "Downloading files"}
             )
-            download_info = remote_loader.download_to_directory(
-                temp_dir, api_source_config
-            )
+            if budget is not None and budget.limit and estimate is not None and estimate.tokens > budget.limit:
+                by_estimate = too_big_by_estimate(listing.entries, budget.limit)
+                to_read = [
+                    entry for entry in budget_order(listing.entries, budget.limit) if entry.id not in by_estimate
+                ]
+                if not to_read:
+                    raise nothing_fits(
+                        token_limit, len(listing.entries),
+                        next(entry.path for entry in listing.entries if entry.id in by_estimate),
+                    )
+                with _ocr_billed(user, actor_id, source_id_for_events, connection_id, config=config) as ocr_tally:
+                    try:
+                        reading = _read_within_budget(
+                            self, loader=remote_loader, entries=to_read,
+                            base_dir=temp_dir, user=user, actor_id=None, source_id=source_uuid, budget=budget,
+                            # With nothing read there is nothing to index: the reader's error says why.
+                            nothing_read_ok=False,
+                        )
+                    finally:
+                        if operation_mode == "sync":
+                            # Spent whether or not the rebuild goes on to finish; a
+                            # new source's row exists only after its upload.
+                            _save_source_ocr(source_id_for_events, user, ocr_tally)
+                try:
+                    selection_fingerprint = remote_loader.sync_fingerprint(api_source_config)
+                except ConnectorAuthError:
+                    raise
+                except Exception:  # noqa: BLE001 - the next sync is then a full one
+                    selection_fingerprint = None
+                download_info = {
+                    **reading.downloaded,
+                    "empty_result": not reading.downloaded["files_downloaded"],
+                    "sync_fingerprint": selection_fingerprint,
+                }
+            else:
+                download_info = remote_loader.download_to_directory(
+                    temp_dir, api_source_config
+                )
             files_downloaded = int(download_info.get("files_downloaded") or 0)
             files_failed, folders_failed = _connector_download_losses(download_info)
+            # Left out on purpose before download (code folders, media, oversized
+            # files): reported by reason, never as a failure.
+            skipped = _listing_skipped(listing, download_info)
             counts = (
                 f"downloaded={files_downloaded} failed={files_failed} folders_failed={folders_failed} "
                 f"skipped={int(download_info.get('files_skipped') or 0)}"
@@ -6436,6 +9504,7 @@ def _ingest_connector(
                         **_task_id_field(self),
                         "tokens": 0,
                         "no_changes": True,
+                        **skipped,
                     },
                     scope={"kind": "source", "id": source_id_for_events},
                 )
@@ -6447,6 +9516,7 @@ def _ingest_connector(
                     "type": source_type,
                     "source_config": api_source_config,
                     "directory_structure": "{}",
+                    **skipped,
                 }
 
             # Step 3: Use SimpleDirectoryReader to process downloaded files
@@ -6460,21 +9530,34 @@ def _ingest_connector(
             listing_partial = _listing_partial(listing)
             if listing_partial and not partial:
                 partial = listing_partial
-            reader = SimpleDirectoryReader(
-                input_dir=temp_dir,
-                recursive=True,
-                required_exts=list(SUPPORTED_SOURCE_EXTENSIONS),
-                exclude_hidden=True,
-                file_metadata=metadata_from_filename,
-                parse_cache_user=user,
-            )
-            check_file_count(len(getattr(reader, "input_files", None) or []))
-            # Parsing/OCR fills 40-60% of the bar; embedding takes 60-100%.
-            raw_docs = reader.load_data(
-                progress_callback=_make_parse_progress_callback(
-                    self, user, source_uuid, start_pct=40, end_pct=60,
+            if reading is not None:
+                # Read while it was fetched, above.
+                reader, raw_docs = reading.reader, reading.raw_docs
+            else:
+                reader = SimpleDirectoryReader(
+                    input_dir=temp_dir,
+                    recursive=True,
+                    required_exts=list(SUPPORTED_SOURCE_EXTENSIONS),
+                    exclude_hidden=True,
+                    file_metadata=filename_metadata,
+                    parse_cache_user=user,
                 )
-            )
+                check_file_count(len(getattr(reader, "input_files", None) or []))
+                # Parsing/OCR fills 40-60% of the bar; embedding takes 60-100%.
+                # Remote OCR is billed, as it is sent, to whoever pays for the source.
+                with _ocr_billed(user, actor_id, source_id_for_events, connection_id, config=config) as ocr_tally:
+                    try:
+                        raw_docs = reader.load_data(
+                            progress_callback=_make_parse_progress_callback(
+                                self, user, source_uuid, start_pct=40, end_pct=60,
+                            ),
+                            **({"budget": budget} if budget is not None else {}),
+                        )
+                    finally:
+                        if operation_mode == "sync":
+                            # Spent whether or not the rebuild goes on to finish; a
+                            # new source's row exists only after its upload.
+                            _save_source_ocr(source_id_for_events, user, ocr_tally)
             # A file no parser could read is left out of the index (load_data
             # logs each one); the ingest fails only when every file did.
             unparsed = _unparsed_files_report(reader, temp_dir)
@@ -6495,23 +9578,127 @@ def _ingest_connector(
                 for entry in (listing.entries if listing is not None else [])
                 if entry.path not in taken and os.path.isfile(os.path.join(temp_dir, entry.path))
             }
-            failed_files = _connector_failed_files(
-                listing, download_info, {**passed_over, **_reader_failures(reader, temp_dir), **partly}, temp_dir,
-                previous_failed,
-            )
-            indexed_anyway = {listing.by_path()[p].id for p in partly if p in listing.by_path()} if listing else set()
+            if reading is not None:
+                # Known from their names, so they were not downloaded either.
+                passed_over.update({
+                    entry.path: (incremental.PERMANENT, "not a file DocsGPT reads") for entry in reading.unreadable
+                })
 
             # Step 4: Process documents (chunking, embedding, etc.), each
-            # chunk keeping its file's path and its link in the service.
+            # chunk keeping its file's path, its link in the service and its
+            # document identity (by the listing, else by the id the download gave).
             cfg = SourceConfig.parse(config)
-            raw_docs = _connector_chunks(raw_docs, cfg, temp_dir, download_info.get("file_urls") or {})
+            file_urls = download_info.get("file_urls") or {}
+            listed_files = {
+                **{
+                    path: FileEntry(id=str(file_id), path=path, url=file_urls.get(path))
+                    for path, file_id in (download_info.get("file_ids") or {}).items()
+                    if file_id
+                },
+                **(listing.by_path() if listing is not None else {}),
+            }
+            raw_docs = _connector_chunks(raw_docs, cfg, temp_dir, file_urls, source_id_for_events, listed_files)
             chunks_by_path: Dict[str, List[Any]] = {}
             for doc in raw_docs:
                 chunks_by_path.setdefault(str((doc.extra_info or {}).get("source") or ""), []).append(doc)
 
+            # The files left out for the token limit: those over the whole
+            # limit on their own (by their listed size, unread, or as parsed),
+            # those the reader stopped before, and those whose chunks (which an
+            # overlap makes a little larger than the text the reader counted)
+            # no longer fit, in the order the files were read. They are
+            # recorded as skipped, not failed, and nothing of them is indexed.
+            over_paths: Dict[str, Optional[int]] = _over_budget(reader, temp_dir) if budget is not None else {}
+            if by_estimate:
+                over_paths.update({entry.path: None for entry in listing.entries if entry.id in by_estimate})
+            if budget is not None and budget.limit:
+                fits = TokenBudget(budget.limit)
+                chunk_tokens = _chunk_tokens(chunks_by_path)
+                for input_file in getattr(reader, "input_files", None) or []:
+                    rel_path = os.path.relpath(str(input_file), temp_dir)
+                    if rel_path in chunks_by_path and rel_path not in over_paths:
+                        if not fits.admit(chunk_tokens[rel_path]):
+                            over_paths[rel_path] = chunk_tokens[rel_path]
+            listed_by_path = listing.by_path() if listing is not None else {}
+            over_limit = {
+                listed_by_path[path].id: over_tokens
+                for path, over_tokens in over_paths.items() if path in listed_by_path
+            }
+            # The files that need OCR which may not run for this ingest (the
+            # payer is out of allowance, or there is none). Not failures: one
+            # with no text without OCR is left out, one with a text layer is
+            # indexed from it, and both are recorded so the first sync for
+            # which OCR may run reads them again.
+            ocr_left_out_paths, ocr_kept_paths = _ocr_refused_files(reader, raw_docs, temp_dir)
+            ocr_left_out = {
+                listed_by_path[path].id: reason
+                for path, reason in ocr_left_out_paths.items() if path in listed_by_path
+            }
+            if ocr_left_out_paths:
+                left_files = {
+                    path: entry for path, entry in incremental.structure_files(directory_structure).items()
+                    if path not in ocr_left_out_paths
+                }
+                directory_structure = incremental.structure_from_files(left_files)
+            if over_paths:
+                if not set(chunks_by_path) - set(over_paths):
+                    # Nothing was admitted. A file over the limit on its own
+                    # does not stop the read, so every file that was read is
+                    # one (but for a first file within a chunk overlap of the
+                    # whole limit, which the reader's count lets in and the
+                    # chunk count does not).
+                    in_the_way = next(
+                        (path for path, read in over_paths.items() if read is not None), next(iter(over_paths)),
+                    )
+                    # Scans OCR may not read are not over the limit: the error says why they are out.
+                    waiting = [path for path in ocr_left_out_paths if path not in over_paths]
+                    raise nothing_fits(
+                        token_limit, len(listing.entries), in_the_way,
+                        ocr=_worst_ocr_refusal(ocr_left_out_paths[path] for path in waiting),
+                        ocr_files=len(waiting),
+                    )
+                for path in over_paths:
+                    chunks_by_path.pop(path, None)
+                    partly.pop(path, None)
+                raw_docs = [
+                    doc for doc in raw_docs if str((doc.extra_info or {}).get("source") or "") in chunks_by_path
+                ]
+                kept_files = {
+                    path: entry for path, entry in incremental.structure_files(directory_structure).items()
+                    if path not in over_paths
+                }
+                directory_structure = incremental.structure_from_files(kept_files)
+            # In the listing, and not in the index on purpose.
+            not_indexed = set(over_limit) | set(ocr_left_out)
+            failed_files = _connector_failed_files(
+                listing, download_info, {**passed_over, **_reader_failures(reader, temp_dir), **partly}, temp_dir,
+                previous_failed, left_out=not_indexed, config=config,
+            )
+            indexed_anyway = {listed_by_path[p].id for p in partly if p in listed_by_path}
             docs = [Document.to_vector_format(raw_doc) for raw_doc in raw_docs]
+            # The rows of the documents the index will hold, kept until it is stored (decision D39).
+            document_records = connector_records(
+                docs, listed_files.values(), incremental.structure_files(directory_structure),
+                fetched_at=datetime.datetime.now(datetime.timezone.utc),
+            )
             tokens = count_tokens_docs(docs)
-            check_token_count(tokens)
+            skipped_files = _over_limit_skips(
+                over_limit, listing.by_id() if listing is not None else {}, token_limit, tokens,
+                estimates=by_estimate,
+            )
+            skipped_files.update(_ocr_skips(
+                {
+                    **{
+                        listed_by_path[path].id: reason
+                        for path, reason in ocr_kept_paths.items()
+                        if path in listed_by_path and path in chunks_by_path
+                    },
+                    **{file_id: reason for file_id, reason in ocr_left_out.items() if file_id not in over_limit},
+                },
+                listing.by_id() if listing is not None else {},
+            ))
+            # A last guard: the budget above keeps a connector that lists from reaching it.
+            check_token_count(tokens, token_limit if budget is not None else None)
 
             # Validate operation_mode here too (the source_uuid path
             # at the top of the function only branches on the
@@ -6528,22 +9715,38 @@ def _ingest_connector(
             vector_store_path = os.path.join(temp_dir, "vector_store")
             os.makedirs(vector_store_path, exist_ok=True)
 
+            # A sync rebuilds the index under a staging id where the store can
+            # swap it in at once, so searches read the old index until the new
+            # one is complete (``docsgpt.vectorstore.staged_rebuild``).
+            staged = staged_index_id(source_id_for_events) if operation_mode == "sync" else None
+            # The chunks added by hand (D23) are carried into the rebuilt index.
+            hand_added: List[Any] = []
+            carry_record: Optional[Dict[str, Any]] = None
+            hand_tokens = 0
+            carried = _Carried()
             if operation_mode == "sync":
+                carried = _carry_into_rebuild(source_id_for_events, user, {}, incremental.source_path_key)
+                hand_added, carry_record, hand_tokens = carried.docs, carried.record, carried.tokens
                 # The index is rebuilt now: until it is stored again, neither a
                 # manifest nor a fingerprint vouches for it, so a sync that dies
-                # here leaves the next one a full sync.
-                _save_source_sync_state(source_id_for_events, remote_files=None, fingerprint=None)
+                # here leaves the next one a full sync. A rebuild in place keeps
+                # what it carries there meanwhile.
+                _save_source_sync_state(source_id_for_events, remote_files=carry_record, fingerprint=None)
             self.update_state(
                 state="PROGRESS", meta={"current": 60, "status": "Storing documents"}
             )
-            embed_and_store_documents(
-                docs, vector_store_path, source_uuid, self,
+            embedded = embed_and_store_documents(
+                [*docs, *hand_added], vector_store_path, source_uuid, self,
                 attempt_id=getattr(self.request, "id", None),
                 user_id=user,
                 actor_id=actor_id,
                 progress_start=60, progress_end=100,
+                index_id=staged,
             )
             assert_index_complete(source_uuid)
+            if carry_record is not None:
+                # The index holds what it carried now.
+                _save_source_sync_state(source_id_for_events, remote_files=None)
 
             # The fingerprint lets the next sync skip an unchanged selection,
             # and the manifest change only what changed. Both are kept when a
@@ -6559,10 +9762,12 @@ def _ingest_connector(
             # With a manifest, the fingerprint is stored with it and the failed
             # files, in one write after the upload: a fingerprint stored without
             # them would vouch for files the index lacks.
-            if listing is not None and not listing.complete:
+            if (listing is not None and not listing.complete) or skipped_files:
                 # It would vouch for an index built from part of the selection.
                 sync_fingerprint = None
-            upload_fingerprint = sync_fingerprint if listing is None else None
+            # A staged rebuild stores it only once the new index is swapped in:
+            # stored with the upload, it would vouch for a swap that may fail.
+            upload_fingerprint = sync_fingerprint if listing is None and not staged else None
             if upload_fingerprint:
                 remote_data["sync_fingerprint"] = upload_fingerprint
             if failed_files:
@@ -6577,16 +9782,31 @@ def _ingest_connector(
                     incremental.settings_key(config, _CONNECTOR_INGEST_VERSION, settings.EMBEDDINGS_NAME),
                     incremental.manifest_from_listing(
                         listing, _chunk_tokens(chunks_by_path),
-                        left_out=set(failed_files) - indexed_anyway,
+                        left_out=(set(failed_files) - indexed_anyway) | not_indexed,
                     ),
+                    skipped=skipped_files,
                 )
+            limit_state = (
+                _ingest_limit_state(
+                    skipped_files,
+                    indexed_files=len(listing.entries) - len((set(failed_files) - indexed_anyway) | not_indexed),
+                    total_files=len(listing.entries), indexed_tokens=tokens, limit=token_limit,
+                )
+                if listing is not None else None
+            )
+            # The files waiting for OCR: by the manifest when there is one,
+            # else by what this read counted.
+            ocr_state = (
+                _ocr_skipped_state(skipped_files) if listing is not None
+                else (ocr_tally.refused() if ocr_tally is not None else None)
+            )
 
             # Step 6: Upload index files
             file_data = {
                 "user": user,
                 "name": job_name,
-                "tokens": tokens,
-                "retriever": retriever,
+                "tokens": tokens + hand_tokens,
+                **chunk_totals([*docs, *hand_added]),
                 "id": source_id_for_events,
                 "type": "connector:file",
                 "remote_data": json.dumps(remote_data),
@@ -6623,16 +9843,45 @@ def _ingest_connector(
 
             if folder_id and operation_mode != "sync":
                 file_data["folder_id"] = folder_id
+            if staged:
+                # The model and totals wait for the swap, as the fingerprint does.
+                file_data["staged"] = "1"
             refused = _upload_refusal(upload_index(vector_store_path, file_data))
             if refused:
+                if staged:
+                    discard_staged_index(source_id_for_events)
                 return _skip_refused_sync(self, user, source_id_for_events, job_name, source_type, refused, actor_id)
+            recorded = True
+            if staged:
+                # The rows become current with the rebuilt index; a swap that fails leaves the old ones.
+                promote_staged_index(
+                    source_id_for_events, staged, embedded, documents=document_records,
+                    legacy=legacy_chunk_count([*docs, *hand_added]),
+                )
+                recorded = _publish_swapped_index(source_id_for_events, file_data)
+            else:
+                # Stored whole (a first ingest, or a rebuild in place): the rows follow it now.
+                _replace_source_documents(
+                    source_id_for_events, document_records, legacy_chunk_count([*docs, *hand_added]),
+                )
+            # The rebuilt index is live: the mark says which chunks added by hand it holds.
+            _write_manual_mark(source_id_for_events, carried)
             if connection_id:
                 _link_source_to_connection(source_id_for_events, connection_id)
+            if operation_mode != "sync":
+                # A new source's row exists only now; a sync stored its totals earlier.
+                _save_source_ocr(source_id_for_events, user, ocr_tally)
+            if listing is not None:
+                # Partial while files are left out as over the limit; cleared when everything fits.
+                _save_ingest_limit(source_id_for_events, user, limit_state, actor_id)
+            _save_ocr_skipped(source_id_for_events, user, ocr_state, actor_id)
             try:
-                _save_source_sync_state(
-                    source_id_for_events, remote_files=remote_files, failed_files=failed_files,
-                    **({"fingerprint": sync_fingerprint} if listing is not None else {}),
-                )
+                # Neither manifest nor fingerprint for an index the row doesn't describe: the next sync rebuilds.
+                if recorded:
+                    _save_source_sync_state(
+                        source_id_for_events, remote_files=remote_files, failed_files=failed_files,
+                        **({"fingerprint": sync_fingerprint} if listing is not None or staged else {}),
+                    )
             except Exception as err:  # noqa: BLE001 - the index is stored; the next sync is only a full one
                 logging.warning(f"Could not record what source {source_id_for_events} indexed: {err}")
 
@@ -6656,6 +9905,9 @@ def _ingest_connector(
                     **partial,
                     **unparsed,
                     **({"files_failed": len(failed_files)} if failed_files else {}),
+                    **skipped,
+                    **_limit_fields(limit_state),
+                    **_ocr_skipped_fields(ocr_state),
                 },
                 scope={"kind": "source", "id": source_id_for_events},
             )
@@ -6672,10 +9924,14 @@ def _ingest_connector(
                 "tokens": tokens,
                 "type": source_type,
                 "id": source_id_for_events,
-                "status": "complete",
+                # Partial while files are left out as over the token limit.
+                "status": "partial" if limit_state else "complete",
                 **partial,
                 **unparsed,
                 **({"files_failed": len(failed_files)} if failed_files else {}),
+                **skipped,
+                **_limit_fields(limit_state),
+                **_ocr_skipped_fields(ocr_state),
             }
     except Exception as e:
         logging.error(f"Error during remote ingestion: {e}", exc_info=True)
@@ -6827,13 +10083,16 @@ def mcp_oauth(
         return {"success": False, "error": error_msg}
 
 
-def reembed_wiki_page_worker(self, source_id, path, content_hash, user):
+def reembed_wiki_page_worker(self, source_id, path, content_hash, user, idempotency_key=None):
     """Re-embed one wiki page after an edit, or purge its chunks on delete.
 
     Targeted delete of the page's existing chunks runs first, so a deleted
     page becomes a pure purge and an edited page is re-embedded cleanly. The
     chunk metadata shape matches the reingest path (``source``/``title``/
-    ``filename``) so retrieval and future targeted deletes line up.
+    ``filename``/``file_path``, each the page's tree path without the leading
+    slash, as ``directory_structure`` keys it) so path lookups line up, and names
+    the page revision embedded (``page_id``/``version``/``content_hash``).
+    The page is marked ``embedded`` only while it is still at that version.
 
     The work holds the source's index lock (``source_index_lock``): pages
     re-embedded at once (a wiki conversion queues one task per page) would
@@ -6845,8 +10104,11 @@ def reembed_wiki_page_worker(self, source_id, path, content_hash, user):
         self: Celery task instance.
         source_id: Source the page belongs to.
         path: Page path; doubles as the chunk ``source`` metadata key.
-        content_hash: The edit's content hash (idempotency anchor).
+        content_hash: The edit's content hash (idempotency anchor); empty for a purge.
         user: Owner identifier used to load the source row.
+        idempotency_key: The task's key: the page id and version a re-embed
+            was sent for (``wiki_reembed_key``), the only page a failure before
+            the page is read marks ``failed``.
 
     Returns:
         A status dict: ``{"status", "added", "deleted"}`` on re-embed, or
@@ -6863,15 +10125,43 @@ def reembed_wiki_page_worker(self, source_id, path, content_hash, user):
     if not source:
         raise ValueError(f"Source {source_id} not found or access denied")
     source_id = str(source["id"])
+    sent_for = _wiki_failure_mark(content_hash, idempotency_key)
 
     def _out_of_retries(_busy: SourceBusy) -> None:
-        # The page is not embedded, and says so.
-        with db_session() as conn:
-            WikiPagesRepository(conn).set_embed_status(source_id, path, "failed")
+        # The page it was sent for is not embedded, and says so.
+        if sent_for is not None:
+            with db_session() as conn:
+                WikiPagesRepository(conn).set_embed_status(source_id, path, "failed", **sent_for)
 
     return _locked_or_retry(
-        self, source_index_lock, source_id, lambda: _reembed_wiki_page(source, path, user), _out_of_retries,
+        self, source_index_lock, source_id, lambda: _reembed_wiki_page(source, path, user, sent_for),
+        _out_of_retries,
     )
+
+
+def _wiki_failure_mark(content_hash: Any, idempotency_key: Optional[str]) -> Optional[Dict[str, Any]]:
+    """Which page a wiki task that fails before it reads the page at its path marks ``failed``.
+
+    A re-embed marks the page id and version its key names, never another
+    page at the path. A purge (its key, or no key and no content hash) has no
+    page of its own: a page made at the path since keeps its status. A
+    re-embed sent with no key (before keys named the page) marks the page at
+    the path.
+
+    Args:
+        content_hash: The hash the task was sent with; empty for a purge.
+        idempotency_key: The task's key.
+
+    Returns:
+        ``set_embed_status``'s ``version``/``page_id`` arguments (empty for
+        whatever page is at the path), or ``None`` to mark nothing.
+    """
+    target = wiki_reembed_target(idempotency_key)
+    if target is not None:
+        return {"page_id": target[0], "version": target[1]}
+    if (idempotency_key and wiki_purge_target(idempotency_key)) or not content_hash:
+        return None
+    return {}
 
 
 def _locked_or_retry(
@@ -6905,73 +10195,402 @@ def _locked_or_retry(
             raise
 
 
-def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str, Any]:
-    """The body of ``reembed_wiki_page_worker``, run holding the source's index lock."""
+def _open_wiki_store(source_id: str) -> Any:
+    """Open a wiki source's vector store, creating a FAISS index the source doesn't have yet.
+
+    A wiki made from nothing (not converted from an ingested source) has no
+    index files until its first page is embedded (FAISS), and opening an index
+    that isn't stored raises.
+
+    Args:
+        source_id: The wiki source.
+
+    Returns:
+        The source's vector store.
+    """
     from docsgpt.vectorstore.vector_creator import VectorCreator
 
+    store_cls = VectorCreator.store_class(settings.VECTOR_STORE)
+    extra = {"create_if_missing": True} if store_cls.builds_index_files() else {}
+    return VectorCreator.create_vectorstore(settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY, **extra)
+
+
+def _purge_wiki_page_chunks(store: Any, path: str) -> int:
+    """Delete the chunks of the page at ``path``, under either path form; returns how many went.
+
+    Chunks embedded before they named the page by its tree path carry the
+    leading slash, so both forms go. A delete the store logs and doesn't
+    count (MongoDB, Qdrant, Milvus, Elasticsearch) raises rather than leave
+    the old text searchable: the page is then not re-embedded, and the task
+    runs again.
+
+    Args:
+        store: The wiki's vector store.
+        path: The page path.
+
+    Returns:
+        The number of chunks deleted.
+
+    Raises:
+        RuntimeError: Some of the page's chunks are still stored.
+    """
+    tree_path = wiki_tree_path(path)
+    paths = [tree_path, f"/{tree_path}"]
+    stale = store.chunk_ids_by_source_paths(paths)
+    if not stale:
+        return 0
+    _delete_chunks_checked(store, stale, lambda: store.chunk_ids_by_source_paths(paths))
+    return len(stale)
+
+
+def _wiki_page_document_key(page: Dict[str, Any]) -> Optional[str]:
+    """A page's document key (``wiki_page_key`` of its id), or None for a row without a page id."""
+    try:
+        return wiki_page_key(page.get("id")) if page.get("id") is not None and page.get("source_id") else None
+    except ValueError:
+        return None
+
+
+def _row_time(value: Any) -> Optional[datetime.datetime]:
+    """A page row's timestamp (a datetime, or ISO text as rows read back) as a datetime."""
+    if isinstance(value, datetime.datetime):
+        return value
+    try:
+        return datetime.datetime.fromisoformat(value) if isinstance(value, str) and value else None
+    except ValueError:
+        return None
+
+
+def _wiki_page_record(page: Dict[str, Any], tree_path: str) -> Optional[DocumentRecord]:
+    """A wiki page's catalog row: its key, path, file name, title, hash, version and the page's own times.
+
+    Args:
+        page: The page row embedded.
+        tree_path: Its path without the leading slash.
+
+    Returns:
+        The record, or None for a row without a page id.
+    """
+    key = _wiki_page_document_key(page)
+    if key is None:
+        return None
+    filename = posixpath.basename(tree_path) or tree_path
+    return DocumentRecord(
+        doc_key=key,
+        path=tree_path,
+        filename=filename,
+        title=page.get("title") or filename,
+        content_hash=page.get("content_hash"),
+        version=str(page["version"]) if page.get("version") is not None else None,
+        origin_created_at=_row_time(page.get("created_at")),
+        origin_modified_at=_row_time(page.get("updated_at")),
+    )
+
+
+def _add_wiki_page_chunks(store: Any, cfg: SourceConfig, path: str, page: Dict[str, Any]) -> int:
+    """Chunk a page and add its chunks to the store in one call; returns how many were added.
+
+    Each chunk carries the page's document identity (``doc_id`` of
+    ``wiki_page_key(page id)``, ``path`` = tree path, ``filename`` = its last
+    segment, ``title`` = the page title, else that file name) beside the
+    tree-path ``source``/``file_path`` the wiki's path lookups use.
+
+    Args:
+        store: The wiki's vector store.
+        cfg: The source's config (its chunking settings).
+        path: The page path.
+        page: The page row.
+
+    Returns:
+        The number of chunks added.
+    """
+    tree_path = wiki_tree_path(path)
+    filename = posixpath.basename(tree_path) or tree_path
+    title = page.get("title") or filename
+    doc_key = _wiki_page_document_key(page)
+    chunker = ChunkerCreator.create_chunker(
+        cfg.chunking.strategy,
+        chunking_strategy=cfg.chunking.strategy,
+        max_tokens=cfg.chunking.max_tokens,
+        min_tokens=cfg.chunking.min_tokens,
+        chunk_overlap=cfg.chunking.chunk_overlap,
+        duplicate_headers=cfg.chunking.duplicate_headers,
+    )
+    chunks = chunker.chunk(
+        documents=[
+            Document(
+                text=page["content"],
+                extra_info={
+                    "source": tree_path,
+                    "title": title,
+                    "filename": filename,
+                    "file_path": tree_path,
+                },
+            )
+        ]
+    )
+
+    texts, metadatas = [], []
+    for chunk in chunks:
+        # Start from what the chunker produced -- ``token_count`` above
+        # all, which the source viewer reads per chunk -- and let the
+        # page's own identity win over anything stale it inherited.
+        metadata = dict(chunk.extra_info or {})
+        metadata.update({"source": tree_path, "title": title, "filename": filename, "file_path": tree_path})
+        if doc_key is not None:
+            stamp_chunk_metadata(
+                metadata, page["source_id"], doc_key, path=tree_path, filename=filename, title=title,
+            )
+        # Which page and revision the chunk was cut from.
+        metadata.update(
+            {
+                "page_id": str(page["id"]) if page.get("id") is not None else None,
+                "version": page.get("version"),
+                "content_hash": page.get("content_hash"),
+            }
+        )
+        texts.append(chunk.text)
+        metadatas.append(metadata)
+    # One call for the page: FAISS saves the whole index on every add.
+    if texts:
+        store.add_chunks(texts, metadatas)
+    return len(texts)
+
+
+def _write_wiki_page_document(source_id: str, page: Optional[Dict[str, Any]], path: str, added: int) -> None:
+    """Keep the catalog in step with a page's chunks once they are stored or purged (D39).
+
+    The page's row is written when its chunks were added; any other row at
+    the page's path goes (a page deleted there, or one moved away and since
+    embedded at its new path keeps its row, which names the new path).
+
+    Args:
+        source_id: The wiki source.
+        page: The page embedded, or None when only its path was purged.
+        path: The page path the task ran for.
+        added: How many chunks were added.
+
+    Raises:
+        CatalogRepairUnrecorded: The write failed and the source could not be
+            marked for a repair either; the page's task fails, so its retries
+            write the row again.
+    """
+    tree_path = wiki_tree_path(path)
+    record = _wiki_page_record(page, tree_path) if page is not None and added else None
+    _write_page_documents(source_id, [record] if record is not None else [], [tree_path])
+
+
+def _replace_wiki_page_chunks(store: Any, cfg: SourceConfig, source_id: str, path: str, page: Dict[str, Any]) -> int:
+    """Add a page's new chunks after its old ones were purged, then write its catalog row (D39).
+
+    A failed add drops the page's row before raising: its old chunks are
+    gone, and a row never outlives its chunks.
+
+    Args:
+        store: The wiki's vector store.
+        cfg: The source's config.
+        source_id: The wiki source.
+        path: The page path.
+        page: The page row.
+
+    Returns:
+        The number of chunks added.
+    """
+    try:
+        added = _add_wiki_page_chunks(store, cfg, path, page)
+    except Exception:
+        _write_wiki_page_document(source_id, None, path, 0)
+        raise
+    _write_wiki_page_document(source_id, page, path, added)
+    return added
+
+
+def _reembed_other_wiki_pages(
+    store: Any, cfg: SourceConfig, source_id: str, done_path: str,
+) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """Re-embed every page of a wiki but ``done_path``, each marked at the version it embedded.
+
+    A failed page is marked ``failed`` and the rest still run. A page whose
+    old chunks were deleted before it failed holds no chunks; one that failed
+    while its old chunks were being deleted may still hold the old model's.
+
+    Args:
+        store: The wiki's vector store.
+        cfg: The source's config.
+        source_id: The wiki source.
+        done_path: The page this run already embedded.
+
+    Returns:
+        ``(the rows of the pages that failed, the paths of those whose old chunks may still be stored)``.
+    """
+    with db_readonly() as conn:
+        pages = WikiPagesRepository(conn).list_for_source(source_id)
+    failed: List[Dict[str, Any]] = []
+    stale: List[str] = []
+    for page in pages:
+        if page["path"] == done_path:
+            continue
+        status = "embedded"
+        purged = False
+        try:
+            _purge_wiki_page_chunks(store, page["path"])
+            purged = True
+            _replace_wiki_page_chunks(store, cfg, source_id, page["path"], page)
+        except Exception:
+            logging.exception("Re-embedding wiki page %s of %s failed", page["path"], source_id)
+            failed.append(page)
+            if not purged:
+                stale.append(page["path"])
+            status = "failed"
+        with db_session() as conn:
+            WikiPagesRepository(conn).set_embed_status(
+                source_id, page["path"], status, version=page.get("version"), page_id=page.get("id"),
+            )
+    return failed, stale
+
+
+def _queue_failed_wiki_pages(source_id: str, user: str, pages: List[Dict[str, Any]]) -> None:
+    """Queue one re-embed per page that failed during a model rebuild, so a passing failure heals itself.
+
+    The key is the page's own re-embed key plus the model, so it is not
+    answered from the cached result of the page's earlier re-embed, and a
+    later rebuild for another model gets a key of its own. The task runs
+    after the model is stamped, so it re-embeds its page only: a page that
+    fails every time ends ``failed`` once the task's retries run out, and
+    queues nothing more.
+
+    Args:
+        source_id: The wiki source.
+        user: Its owner.
+        pages: The rows of the pages that failed.
+    """
+    from docsgpt.api.user.tasks import reembed_wiki_page
+
+    for page in pages:
+        reembed_wiki_page.delay(
+            source_id,
+            page["path"],
+            page.get("content_hash") or "",
+            user=user,
+            idempotency_key=f"{wiki_reembed_key(page)}:rebuild:{settings.EMBEDDINGS_NAME}",
+        )
+
+
+def _reembed_wiki_page(
+    source: Dict[str, Any], path: str, user: str, sent_for: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """The body of ``reembed_wiki_page_worker``, run holding the source's index lock.
+
+    Everything from opening the store on runs inside the ``try``, so any
+    failure leaves the page ``failed`` rather than ``pending`` (a page that no
+    longer exists has no row to mark).
+
+    A wiki whose stored ``model`` is not the configured one re-embeds every
+    page here (D8): the pages are the source of truth, so nothing needs
+    re-ingesting, and the source names the new model once no page holds the
+    old model's chunks. A page that failed after its old chunks were deleted
+    stays ``failed`` and gets a re-embed task of its own; one whose old
+    chunks are still stored fails the task, so its retry rebuilds again.
+
+    Args:
+        source: The source row.
+        path: The page path.
+        user: The source owner.
+        sent_for: What a failure before the page is read marks
+            (``_wiki_failure_mark``); a failure after marks the page read,
+            whose chunks were purged.
+
+    Returns:
+        The status dict ``reembed_wiki_page_worker`` returns, with
+        ``failed_pages`` when other pages of a rebuild failed and were queued.
+
+    Raises:
+        RuntimeError: A page's old chunks could not be deleted, this page's
+            or, in a rebuild, another's.
+    """
     source_id = str(source["id"])
     cfg = SourceConfig.parse(source.get("config"))
-
-    store = VectorCreator.create_vectorstore(
-        settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY
-    )
-    deleted = store.delete_chunks_by_source_path(path)
-
-    with db_readonly() as conn:
-        page = WikiPagesRepository(conn).get_by_path(source_id, path)
-
-    if page is None:
-        return {"status": "deleted", "deleted": deleted}
+    # The page and version embedded: the status is written only while the page
+    # is still that row at that version, so an edit made meanwhile stays pending
+    # for its own re-embed, and a page made again at the path is left alone.
+    version = None
+    page_id = None
+    page: Optional[Dict[str, Any]] = None
+    read = False
 
     try:
-        title = page.get("title") or path
-        chunker = ChunkerCreator.create_chunker(
-            cfg.chunking.strategy,
-            chunking_strategy=cfg.chunking.strategy,
-            max_tokens=cfg.chunking.max_tokens,
-            min_tokens=cfg.chunking.min_tokens,
-            chunk_overlap=cfg.chunking.chunk_overlap,
-            duplicate_headers=cfg.chunking.duplicate_headers,
-        )
-        chunks = chunker.chunk(
-            documents=[
-                Document(
-                    text=page["content"],
-                    extra_info={
-                        "source": path,
-                        "title": title,
-                        "filename": path,
-                    },
+        store = _open_wiki_store(source_id)
+        deleted = _purge_wiki_page_chunks(store, path)
+
+        with db_readonly() as conn:
+            page = WikiPagesRepository(conn).get_by_path(source_id, path)
+        read = True
+
+        if page is None:
+            # The page's chunks are gone: so is its row (and any other row at the path).
+            _write_wiki_page_document(source_id, None, path, 0)
+            _record_index_totals(store, source_id, user)
+        else:
+            version = page.get("version")
+            page_id = page.get("id")
+
+            added = _replace_wiki_page_chunks(store, cfg, source_id, path, page)
+
+            with db_session() as conn:
+                marked = WikiPagesRepository(conn).set_embed_status(
+                    source_id, path, "embedded", version=version, page_id=page_id,
                 )
-            ]
-        )
-
-        added = 0
-        for chunk in chunks:
-            # Start from what the chunker produced -- ``token_count`` above
-            # all, which the source viewer reads per chunk -- and let the
-            # page's own identity win over anything stale it inherited.
-            metadata = dict(chunk.extra_info or {})
-            metadata.update({"source": path, "title": title, "filename": path})
-            store.add_chunk(chunk.text, metadata=metadata)
-            added += 1
-
-        with db_session() as conn:
-            WikiPagesRepository(conn).set_embed_status(source_id, path, "embedded")
-            # These chunks were just embedded with the configured model, so the
-            # source now names it. Wiki sources created before this was recorded
-            # carry NULL, which the boot mismatch check reads as the legacy
-            # model and reports as stale; stamping here heals them on the next
-            # page edit.
-            SourcesRepository(conn).update(
-                source_id, user, {"model": settings.EMBEDDINGS_NAME}
-            )
+                if not marked:
+                    logging.info(
+                        "Wiki page %s of %s changed while it embedded; its own re-embed follows", path, source_id,
+                    )
     except Exception:
-        with db_session() as conn:
-            WikiPagesRepository(conn).set_embed_status(source_id, path, "failed")
+        # Before the read, only the page the task was sent for; after it, the page read (none for a purge).
+        mark = ({"version": version, "page_id": page_id} if page is not None else None) if read else sent_for
+        if mark is not None:
+            with db_session() as conn:
+                WikiPagesRepository(conn).set_embed_status(source_id, path, "failed", **mark)
         raise
 
-    return {"status": "embedded", "added": added, "deleted": deleted}
+    if page is None:
+        # The page a converted wiki's agent move waited for may be the one deleted.
+        _finish_wiki_agent_move(source_id, user)
+        return {"status": "deleted", "deleted": deleted}
+
+    # Read now, under the lock: an earlier task may have re-embedded the wiki already.
+    with db_readonly() as conn:
+        current = SourcesRepository(conn).get_any(source_id, user) or {}
+    from docsgpt.storage.db.source_record import same_model
+    from docsgpt.vectorstore.model_registry import DEFAULT_LEGACY
+
+    stored_model = current.get("model")
+    # A wiki created before the model was recorded carries NULL: its vectors
+    # are the legacy model's, as the boot mismatch check reads it. An alias
+    # names the same model, so it needs no rebuild.
+    rebuild = not same_model(stored_model or DEFAULT_LEGACY, settings.EMBEDDINGS_NAME)
+    failed, stale = _reembed_other_wiki_pages(store, cfg, source_id, path) if rebuild else ([], [])
+    if not stale and (rebuild or stored_model is None):
+        # No chunk of the old model is left; stamping a NULL also heals it. A
+        # page that failed after its old chunks went holds none until its
+        # own re-embed, queued below, succeeds.
+        with db_session() as conn:
+            SourcesRepository(conn).update(source_id, user, {"model": settings.EMBEDDINGS_NAME})
+
+    _record_index_totals(store, source_id, user)
+    if stale:
+        # The old model's chunks of these pages are still searchable, so the
+        # source keeps the old model and the task's retry rebuilds the wiki again.
+        raise RuntimeError(
+            f"Wiki {source_id} keeps model {stored_model}: {len(stale)} page(s) kept chunks of the old model "
+            f"and {len(failed)} failed to re-embed with {settings.EMBEDDINGS_NAME}"
+        )
+    _queue_failed_wiki_pages(source_id, user, failed)
+    # A converted wiki's agents move once its last page has embedded.
+    _finish_wiki_agent_move(source_id, user)
+    result: Dict[str, Any] = {"status": "embedded", "added": added, "deleted": deleted}
+    if failed:
+        result["failed_pages"] = [page["path"] for page in failed]
+    return result
 
 
 def _alias_fields(aliases: List[str]) -> Dict[str, Any]:
@@ -7190,7 +10809,8 @@ def _update_page_graph(
 
 
 def _replace_web_page(store: Any, chunker: Any, doc: Document, path: str, old_url: Optional[str],
-                      fetched_at: str) -> Dict[str, Any]:
+                      fetched_at: str, source_id: str,
+                      fetch_inputs: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Store a fetched page's new chunks, in one batch; its previous copy stays until the tree is written.
 
     ``add_chunks`` stores all of them or none, so a page is never left with
@@ -7205,11 +10825,15 @@ def _replace_web_page(store: Any, chunker: Any, doc: Document, path: str, old_ur
         path: Its tree path.
         old_url: The stored address of the copy it replaces, if any.
         fetched_at: When it was fetched (ISO 8601).
+        source_id: The source, whose identity the page's chunks are stamped with.
+        fetch_inputs: The settings the page was extracted with (``_fetch_inputs``),
+            kept with its validators.
 
     Returns:
         ``{"key", "path", "leaf", "old_url", "requested_urls", "old_ids",
-        "new_ids"}``: the tree change for the page, the chunks it replaces and
-        the ones it added.
+        "new_ids", "documents", "record"}``: the tree change for the page, the
+        chunks it replaces and the ones it added, its catalog row, and its
+        sync manifest record (``None`` when it stored no chunk).
 
     Raises:
         Exception: Whatever adding the chunks raised; none of them stay.
@@ -7220,8 +10844,13 @@ def _replace_web_page(store: Any, chunker: Any, doc: Document, path: str, old_ur
     # pgvector refuses a NUL in a chunk's text, and JSONB one in its metadata
     # or the tree's leaf; the full ingest strips them too.
     title = strip_null_bytes(doc.extra_info.get("title"))
+    from docsgpt.parser.remote.remote_documents import stamp_remote_documents
+
+    # Its identity, now that its tree path is final.
+    content_hashes = stamp_remote_documents([doc], source_id)
     # A copy stored under an asked-for address (before it redirected) is this page too.
-    old_ids = store.chunk_ids_by_source_paths([u for u in dict.fromkeys([old_url, url, *aliases]) if u])
+    # A chunk added by hand under one of them stays (D23).
+    old_ids = store.chunk_ids_by_source_paths([u for u in dict.fromkeys([old_url, url, *aliases]) if u], manual=False)
     texts: List[str] = []
     metadatas: List[Dict[str, Any]] = []
     token_count = 0
@@ -7238,7 +10867,19 @@ def _replace_web_page(store: Any, chunker: Any, doc: Document, path: str, old_ur
         size_bytes += len(text.encode("utf-8"))
     # One batch per page: FAISS saves the whole index once, not once per chunk.
     added = store.add_chunks(texts, metadatas) if texts else []
+    documents = records_from_chunks(
+        [{"text": text, "metadata": metadata} for text, metadata in zip(texts, metadatas)],
+        content_hashes, fetched_at=datetime.datetime.fromisoformat(fetched_at),
+    )
     new_ids = [chunk_id for chunk_id in added if chunk_id is not None]
+    # What the next sync compares the page with (D21) and asks for it by (D22):
+    # this copy's, never the one it replaced.
+    record = None
+    if texts:
+        record = {**incremental.file_hashes(texts, metadatas), "tokens": token_count}
+        fetch = incremental.fetch_validators(metadatas[0])
+        if fetch:
+            record["fetch"] = _with_fetch_inputs(fetch, fetch_inputs)
     leaf = {
         "type": "text/markdown",
         "size_bytes": size_bytes,
@@ -7256,6 +10897,8 @@ def _replace_web_page(store: Any, chunker: Any, doc: Document, path: str, old_ur
         "old_ids": old_ids,
         "new_ids": new_ids,
         "leaf": leaf,
+        "documents": documents,
+        "record": record,
     }
 
 
@@ -7275,7 +10918,11 @@ def _apply_page_changes(structure: Dict[str, Any], changes: List[Dict[str, Any]]
     included) is removed first, so an address variant or a page that now
     redirects doesn't leave a second entry behind. A removed entry for the
     same fetched page hands its ``requested_urls`` on to the new one: a page
-    two entries redirect to, added one entry at a time, keeps both.
+    two entries redirect to, added one entry at a time, keeps both. Each
+    change gets ``stale_urls``, the addresses of the entries it removed that
+    ``_replace_web_page`` did not list, whose chunks go with its old copy
+    (``_save_page_changes``), and ``stale_paths``, the paths of the entries it
+    removed other than its own, where those chunks are stored.
 
     Args:
         structure: ``directory_structure``.
@@ -7301,6 +10948,9 @@ def _apply_page_changes(structure: Dict[str, Any], changes: List[Dict[str, Any]]
         aliases = _page_aliases(url, {"requested_urls": [*kept_aliases, *change.get("requested_urls", ())]})
         leaf = {k: v for k, v in change["leaf"].items() if k != "requested_urls"}
         stale_paths = [path for path, _leaf in stale]
+        listed = {url, change.get("old_url"), *change.get("requested_urls", ())}
+        change["stale_urls"] = [leaf["url"] for _path, leaf in stale if leaf["url"] not in listed]
+        change["stale_paths"] = [path for path in stale_paths if path != change["path"]]
         remove_pages(structure, stale_paths)
         set_page(structure, change["path"], {**leaf, **_alias_fields(aliases)})
         touched += [*stale_paths, change["path"]]
@@ -7310,7 +10960,7 @@ def _apply_page_changes(structure: Dict[str, Any], changes: List[Dict[str, Any]]
 def _tree_fields(row: Dict[str, Any], structure: Dict[str, Any]) -> Dict[str, Any]:
     """The fields a page change writes with a source's new tree.
 
-    ``tokens`` follows the tree, and so does the page count of the source's
+    ``tokens`` follows the tree (and the chunks added by hand), and so does the page count of the source's
     Website report (``metadata.website.pages``), when it has one.
 
     Args:
@@ -7322,32 +10972,188 @@ def _tree_fields(row: Dict[str, Any], structure: Dict[str, Any]) -> Dict[str, An
     """
     from docsgpt.parser.remote.website_tree import count_pages, total_tokens
 
-    fields: Dict[str, Any] = {"directory_structure": structure, "tokens": str(total_tokens(structure))}
+    fields: Dict[str, Any] = {
+        "directory_structure": structure, "tokens": str(total_tokens(structure) + _manual_tokens(row.get("metadata"))),
+    }
     metadata = row.get("metadata")
     if isinstance(metadata, dict) and isinstance(metadata.get("website"), dict):
         fields["metadata"] = {**metadata, "website": {**metadata["website"], "pages": count_pages(structure)}}
     return fields
 
 
-def _delete_change_chunks(store: Any, change: Dict[str, Any], which: str) -> None:
+def _record_index_totals(store: Any, source_id: str, user: str) -> None:
+    """Store the chunk totals of the index as it is now, best effort (a page change is already written).
+
+    An index that can't be listed stores unknown (NULL) totals, as :func:`store_totals` returns them: the
+    totals from before the change no longer hold.
+
+    Args:
+        store: The source's vector store.
+        source_id: The source.
+        user: Its owner.
+    """
+    totals = store_totals(store)
+    try:
+        with db_session() as conn:
+            SourcesRepository(conn).update(source_id, user, totals)
+    except Exception:  # noqa: BLE001 - only the totals lag; the next change or sync counts again
+        logging.warning("Could not store the chunk totals of source %s", source_id, exc_info=True)
+
+
+def _delete_change_chunks(store: Any, change: Dict[str, Any], which: str) -> bool:
     """Delete a page change's old or new chunks, logging rather than raising.
+
+    On a failure, ``change[which]`` keeps only the ids no longer stored (none
+    when the store can't be listed), so a graph drops only the chunks that went.
 
     Args:
         store: The source's vector store.
         change: A ``_replace_web_page`` result.
         which: ``"old_ids"`` or ``"new_ids"``.
+
+    Returns:
+        False when some of them may still be stored.
     """
     ids = change[which]
     if not ids:
-        return
-    urls = [change["leaf"]["url"]] + [u for u in (change.get("old_url"), *change.get("requested_urls", ())) if u]
+        return True
+    urls = [change["leaf"]["url"]] + [
+        u for u in (change.get("old_url"), *change.get("requested_urls", ()), *change.get("stale_urls", ())) if u
+    ]
+
+    def _listed() -> List[str]:
+        return store.chunk_ids_by_source_paths(urls)
+
     try:
-        _delete_chunks_checked(store, ids, lambda: store.chunk_ids_by_source_paths(urls))
+        _delete_chunks_checked(store, ids, _listed)
     except Exception:  # noqa: BLE001 - the tree is settled; the caller reports the rest
         logging.error(
             "Could not delete the %s chunks of %s; they stay stored: %s",
             "previous" if which == "old_ids" else "new", change["leaf"]["url"], ids, exc_info=True,
         )
+        try:
+            still = {str(chunk_id) for chunk_id in _listed()}
+        except Exception:  # noqa: BLE001 - can't tell which went; the next full build settles the graph
+            still = None
+        change[which] = [] if still is None else [chunk_id for chunk_id in ids if str(chunk_id) not in still]
+        return False
+    return True
+
+
+def _take_stale_copies(store: Any, change: Dict[str, Any], added: set) -> bool:
+    """Add to a page change's ``old_ids`` the chunks of the tree entries it removed, in place.
+
+    An entry for the same page under an address variant (``/b`` for a page
+    now fetched as ``/b/``, after a redirect) holds chunks stored under that
+    address, which ``_replace_web_page`` did not list: they go with the old
+    copy. A failed listing is logged, as a failed delete is: the tree is settled.
+
+    Args:
+        store: The source's vector store.
+        change: A ``_replace_web_page`` result, with its ``stale_urls`` (``_apply_page_changes``).
+        added: The ids of every chunk the run stored, which never go.
+
+    Returns:
+        False when the listing failed, so those chunks may stay stored.
+    """
+    urls = [url for url in change.get("stale_urls", ()) if url]
+    if not urls:
+        return True
+    try:
+        found = store.chunk_ids_by_source_paths(urls, manual=False)
+    except Exception:  # noqa: BLE001 - the tree is settled; those chunks stay stored
+        logging.error("Could not list the chunks of %s's previous entries: %s", change["leaf"]["url"], urls,
+                      exc_info=True)
+        return False
+    stale = [chunk_id for chunk_id in found if str(chunk_id) not in added]
+    change["old_ids"] = list(dict.fromkeys([*change["old_ids"], *stale]))
+    return True
+
+
+def _mark_pages_pending(source_id: str, user: str, records: Dict[str, Optional[Dict[str, Any]]]) -> None:
+    """Store the records of pages whose previous copy may still be stored as pending, best effort.
+
+    The tree and the manifest already name the new copy; a pending record
+    (no text hash) makes the next sync fetch the page whole and replace every
+    chunk at its path, the old copy's included, rather than keep it by its hash.
+
+    Args:
+        source_id: The source.
+        user: Its owner.
+        records: ``{path: the record the page change stored}``.
+    """
+    try:
+        with db_session() as conn:
+            repo = SourcesRepository(conn)
+            if repo.get_for_update(source_id, user) is None:
+                return
+            manifest = _manifest_with_pages(
+                repo.get_remote_files(source_id),
+                {path: incremental.pending_content_record(record) for path, record in records.items()},
+            )
+            if manifest is not None:
+                repo.update(source_id, user, {"remote_files": manifest})
+    except Exception:  # noqa: BLE001 - the change stands; the old copy stays until the page next changes
+        logging.error("Could not mark pages of source %s for the next sync: %s", source_id, list(records),
+                      exc_info=True)
+
+
+def _manifest_with_pages(raw: Any, records: Dict[str, Optional[Dict[str, Any]]]) -> Optional[Dict[str, Any]]:
+    """A Website source's sync manifest with the records of the pages a page change wrote or removed.
+
+    A refreshed page's record holds its new copy's hashes and validators, so
+    the next sync never takes the replaced copy's for the page as indexed: a
+    ``304`` to the old ETag, or the old text back upstream, would otherwise
+    keep the refreshed copy (D21, D22). A removed page's record goes.
+
+    Args:
+        raw: ``sources.remote_files`` as stored.
+        records: ``{path: record}``; ``None`` drops the path's record.
+
+    Returns:
+        The manifest to store, or ``None`` when the source has no content
+        manifest to change (the next sync then reads every page anyway).
+    """
+    manifest = incremental._manifest_object(raw)
+    if manifest is None or manifest.get("kind") != "content" or not isinstance(manifest.get("files"), dict):
+        return None
+    files = dict(manifest["files"])
+    for path, record in records.items():
+        if record is None:
+            files.pop(path, None)
+        else:
+            files[path] = record
+    return {**manifest, "files": files}
+
+
+def _write_page_documents(source_id: str, records: List[DocumentRecord], paths: Iterable[str]) -> None:
+    """Record a Website or wiki page change in the catalog once its new chunks are stored and old ones deleted (D39).
+
+    A failure marks the source for a catalog repair (``request_catalog_repair``);
+    ``CatalogRepairUnrecorded`` when the mark fails too.
+
+    Args:
+        source_id: The source.
+        records: The rows of the pages stored.
+        paths: The tree paths the change wrote or removed; any other row at
+            one of them (a page that now has another address, or none) goes.
+    """
+    paths = set(paths)
+    try:
+        with db_session() as conn:
+            repo = SourceDocumentsRepository(conn)
+            repo.upsert(source_id, records)
+            written = {record.doc_key for record in records}
+            stale = [
+                row["doc_key"] for row in repo.list_for_source(source_id)
+                if row.get("path") in paths and row["doc_key"] not in written
+            ]
+            if stale:
+                repo.delete_keys(source_id, stale)
+    except Exception as e:
+        # The pages' chunks are stored: the stamp pass rebuilds the rows from them, embedding nothing.
+        logging.error(f"Error recording the page changes of source {source_id}: {e}", exc_info=True)
+        request_catalog_repair(source_id)
 
 
 def _save_page_changes(
@@ -7359,7 +11165,10 @@ def _save_page_changes(
     chunks, so no page is ever without content and no chunk is left that no
     tree entry lists. A failed tree write deletes the new chunks and raises,
     leaving every page its old copy; a failed delete of an old copy leaves it
-    beside the new one under the same address (logged).
+    beside the new one under the same address (logged), and the page's
+    manifest record pending, so the next sync redoes the page; so is the
+    record of each entry the change removed at another path, so that sync
+    deletes the chunks stored there too.
 
     The row is re-read under a row lock, so a change made while the pages
     were fetched is kept. A replaced page that has left the tree meanwhile
@@ -7383,6 +11192,7 @@ def _save_page_changes(
 
     kept: List[Dict[str, Any]] = []
     paths: List[str] = []
+    written: Dict[str, Optional[Dict[str, Any]]] = {}
     try:
         with db_session() as conn:
             repo = SourcesRepository(conn)
@@ -7393,21 +11203,51 @@ def _save_page_changes(
                 present = {_web_page_key(url) for _, url in web_pages(structure)}
                 kept = [change for change in changes if change["old_url"] is None or _change_keys(change) & present]
                 paths = _apply_page_changes(structure, kept)
-                repo.update(source_id, user, _tree_fields(row, structure))
+                written = {change["path"]: change.get("record") for change in kept}
+                leaves = {path for path, _leaf in _tree_leaves(structure)}
+                manifest = _manifest_with_pages(
+                    repo.get_remote_files(source_id),
+                    {path: written.get(path) if path in leaves else None for path in paths},
+                )
+                repo.update(
+                    source_id, user,
+                    {**_tree_fields(row, structure), **({"remote_files": manifest} if manifest is not None else {})},
+                )
     except Exception:
         # No entry lists the new chunks: take them out, and the old copies stay as they were.
         for change in changes:
             _delete_change_chunks(store, change, "new_ids")
         raise
+    added = {str(chunk_id) for change in changes for chunk_id in change["new_ids"]}
+    # The kept pages whose old copy may still be stored beside the new one.
+    undeleted: Dict[str, Optional[Dict[str, Any]]] = {}
     for change in changes:
         if gone:
             _delete_change_chunks(store, change, "new_ids")
             continue
-        _delete_change_chunks(store, change, "old_ids")
+        listed = _take_stale_copies(store, change, added)
+        deleted = _delete_change_chunks(store, change, "old_ids")
+        if change in kept and not (listed and deleted):
+            undeleted[change["path"]] = change.get("record")
+            # An entry it removed may still hold chunks at its own path, which
+            # the next sync deletes by: a pending record there makes that sync
+            # find the path removed (or changed, when another page took it).
+            for path in change.get("stale_paths", ()):
+                undeleted.setdefault(path, written.get(path))
         if change not in kept:
             _delete_change_chunks(store, change, "new_ids")
     if gone:
         raise ValueError("The source was deleted or became a wiki while its pages were fetched; nothing was changed")
+    if undeleted:
+        _mark_pages_pending(source_id, user, undeleted)
+    # A page left out lost both copies' chunks: no row stays at its path
+    # either, nor at the path of an entry the tree dropped for a page.
+    _write_page_documents(
+        source_id,
+        [record for change in kept for record in change.get("documents", [])],
+        {*paths, *(change["path"] for change in changes)},
+    )
+    _record_index_totals(store, source_id, user)
     return kept, paths
 
 
@@ -7542,10 +11382,12 @@ def _remove_web_pages(
         if isinstance(page, dict) and page.get("url") and page.get("path") in legacy_paths
     ))
 
+    # A chunk added by hand to one of the pages stays, as a sync keeps it (D23): the file tree lists it under
+    # "Added by hand" once its page is gone.
     def _listed() -> List[str]:
-        ids = store.chunk_ids_by_source_paths(urls) if urls else []
-        ids += store.chunk_ids_by_file_paths(legacy_paths) if legacy_paths else []
-        return ids + (store.chunk_ids_by_source_paths(legacy_urls) if legacy_urls else [])
+        ids = store.chunk_ids_by_source_paths(urls, manual=False) if urls else []
+        ids += store.chunk_ids_by_file_paths(legacy_paths, manual=False) if legacy_paths else []
+        return ids + (store.chunk_ids_by_source_paths(legacy_urls, manual=False) if legacy_urls else [])
 
     chunk_ids = list(dict.fromkeys(_listed()))
     cfg = SourceConfig.parse(source.get("config"))
@@ -7568,6 +11410,8 @@ def _remove_web_pages(
     _update_page_graph(cfg, source_id, user, task_id, chunk_ids, actor_id=actor_id)
 
     removed_keys = {_web_page_key(url) for url in urls}
+    # Read before the row lock: it scans every chunk, and the index lock already keeps the index still.
+    totals = store_totals(store)
     with db_session() as conn:
         repo = SourcesRepository(conn)
         row = repo.get_for_update(source_id, user)
@@ -7580,7 +11424,16 @@ def _remove_web_pages(
             if (_web_page_key(leaf["url"]) in removed_keys if leaf.get("url") else path in legacy_paths)
         ]
         remove_pages(tree, stale)
-        repo.update(source_id, user, _tree_fields(row, tree))
+        manifest = _manifest_with_pages(repo.get_remote_files(source_id), dict.fromkeys(stale))
+        repo.update(
+            source_id, user,
+            {
+                **_tree_fields(row, tree), **totals,
+                **({"remote_files": manifest} if manifest is not None else {}),
+            },
+        )
+    # Their rows go after their chunks.
+    _write_page_documents(source_id, [], {*stale, *(path for path, _url in found)})
     return {"pages": len(found), "paths": [path for path, _url in found]}
 
 
@@ -7614,19 +11467,34 @@ def _sync_instead_of_overfilling(
     adds_pages = any(_web_page_key(page_url) not in tree_held for page_url in urls)
     if not adds_pages or held["count"] <= cap:
         return None
+    logging.info(
+        "website_pages add on %s: %s pages held past the cap of %s; syncing instead", source["id"], held["count"], cap,
+    )
+    return _queue_website_sync(source, config, user, actor_id)
+
+
+def _queue_website_sync(source: Dict[str, Any], config: Dict[str, Any], user: str, actor_id: Optional[str]) -> str:
+    """Queue a sync of a Website source in place of a page change.
+
+    Args:
+        source: The source row, read under the index lock.
+        config: Its Website config.
+        user: Its owner.
+        actor_id: The user who asked for the change, told about the sync too.
+
+    Returns:
+        The queued sync's task id.
+    """
     from docsgpt.api.user.tasks import sync_source
 
     source_id = str(source["id"])
-    logging.info(
-        "website_pages add on %s: %s pages held past the cap of %s; syncing instead", source_id, held["count"], cap,
-    )
     task = sync_source.delay(
         source_data=config,
         job_name=source.get("name", ""),
         user=user,
         loader="website",
         sync_frequency=source.get("sync_frequency") or "never",
-        retriever=source.get("retriever") or "classic",
+        retriever="classic",
         doc_id=source_id,
         **({"actor_id": actor_id} if actor_id else {}),
     )
@@ -7637,14 +11505,8 @@ def _website_to_change(source_id: str, user: str) -> Dict[str, Any]:
     """Read a Website source under its index lock, refusing a page change it can't take.
 
     Raises:
-        ValueError: The store can't change single pages, or the source is gone or a wiki.
+        ValueError: The source is gone or a wiki.
     """
-    from docsgpt.vectorstore.vector_creator import VectorCreator
-
-    if not VectorCreator.supports_chunk_edits(settings.VECTOR_STORE):
-        raise ValueError(
-            f"The {settings.VECTOR_STORE} vector store can't change single pages; sync the source instead"
-        )
     with db_readonly() as conn:
         source = SourcesRepository(conn).get_any(source_id, user)
     if not source:
@@ -7704,8 +11566,10 @@ def website_pages_worker(
         ``{"status": "ok", "pages": n, "paths": [...]}`` (``paths``: the tree
         paths written or removed), plus ``failed_pages`` (the addresses that
         gave no page) when an add fetched only some; or ``{"status": "ok",
-        "pages": 0, "mode": "sync", "sync_task_id": ...}`` when the added pages
-        no longer fit within ``WEB_MAX_PAGES`` and a sync was queued instead.
+        "pages": 0, "mode": "sync", "sync_task_id": ...}`` when a sync was
+        queued instead: the added pages no longer fit within ``WEB_MAX_PAGES``,
+        or the index was embedded with another model than the one configured
+        now (new chunks would sit beside its vectors).
         The completed event carries the same fields.
 
     Raises:
@@ -7734,10 +11598,13 @@ def website_pages_worker(
         )
         with source_index_lock(source_id):
             source = _website_to_change(source_id, user)
+            # Filters leave the catalog alone until the change ends cleanly: one that raises keeps the mark.
+            begin_catalog_write(source_id)
             if operation == "remove":
                 outcome = _remove_web_pages(source, user, task_id, pages, actor_id)
             else:
                 outcome = _run_website_pages(source, user, operation, urls, file_path, task_id, url, actor_id)
+            end_catalog_write(source_id)
     except Exception as e:
         # The UI waits on this task's id: every way out ends it.
         logging.error("website_pages_worker %s failed: %s", event_operation, e, exc_info=True)
@@ -7778,7 +11645,9 @@ def _run_website_pages(
 
     Returns:
         The completed event's fields: ``{"pages", "paths", "failed_pages"?}``,
-        or ``{"pages": 0, "mode": "sync", "sync_task_id"}``.
+        or ``{"pages": 0, "mode": "sync", "sync_task_id"}`` when a sync was
+        queued instead: the pages no longer fit, or the index was embedded
+        with another model than the one configured now.
 
     Raises:
         ValueError: As ``website_pages_worker``.
@@ -7800,6 +11669,13 @@ def _run_website_pages(
         if not urls:
             logging.info("website_pages add on %s: every page left the config before the run", source_id)
             return {"pages": 0, "paths": []}
+    if not _can_edit_index_in_place(source):
+        # Embedded with another model than the one configured now: new chunks
+        # would sit beside its vectors, so a sync re-embeds the whole source.
+        logging.info("website_pages %s on %s: the index has another embedding model; syncing instead",
+                     operation, source_id)
+        return {"pages": 0, "mode": "sync", "sync_task_id": _queue_website_sync(source, config, user, actor_id)}
+    if operation == "add":
         sync_task_id = _sync_instead_of_overfilling(source, config, structure, urls, user, actor_id)
         if sync_task_id is not None:
             return {"pages": 0, "mode": "sync", "sync_task_id": sync_task_id}
@@ -7899,14 +11775,19 @@ def _run_website_pages(
                 f"{moved} outside this source's sites or skip rules, so the page was removed, as a sync would"
             )
         try:
-            changes.append(_replace_web_page(store, chunker, doc, target["path"], target["old_url"], fetched_at))
+            changes.append(
+                _replace_web_page(
+                    store, chunker, doc, target["path"], target["old_url"], fetched_at, source_id,
+                    fetch_inputs=_fetch_inputs("website", config),
+                )
+            )
         except Exception as err:  # noqa: BLE001 - re-raised once the finished pages are saved
             failure = err
             break
 
     kept, paths = _save_page_changes(store, source_id, user, changes) if changes else ([], [])
     if changes:
-        # Every replaced copy's chunks were deleted, kept or not; only kept pages add any.
+        # Every replaced copy's deleted chunks leave the graph, kept or not; only kept pages add any.
         old_ids = [chunk_id for change in changes for chunk_id in change["old_ids"]]
         new_ids = [chunk_id for change in kept for chunk_id in change["new_ids"]]
         _update_page_graph(cfg, source_id, user, task_id, old_ids, new_ids, actor_id=actor_id)
@@ -7941,12 +11822,6 @@ def _chunk_metadata(chunk) -> dict:
     return meta if isinstance(meta, dict) else {}
 
 
-def _chunk_doc_id(chunk):
-    if isinstance(chunk, dict):
-        return chunk.get("doc_id")
-    return getattr(chunk, "doc_id", None)
-
-
 def _url_to_virtual_path(value: str) -> str:
     parts = urlsplit(value)
     path = parts.path.strip("/")
@@ -7958,6 +11833,15 @@ def _url_to_virtual_path(value: str) -> str:
 
 
 def _chunk_page_path(metadata) -> str:
+    """Where a chunk's page goes in a wiki copy: a stamped document's ``path``, else the first legacy field set.
+
+    Only the page's place: which chunks make one page is
+    :func:`_chunk_page_key`'s, so two documents that land on one path get two
+    pages (:func:`_unique_page_paths`).
+    """
+    stamped = metadata.get("path") if metadata.get("doc_id") else None
+    if isinstance(stamped, str) and stamped.strip():
+        return stamped
     for key in ("file_path", "file_name", "filename", "title", "source"):
         value = metadata.get(key)
         if value:
@@ -7968,8 +11852,77 @@ def _chunk_page_path(metadata) -> str:
     return ""
 
 
+def _url_identity(value: Any) -> Optional[str]:
+    """An address's document key (``url_key``: host and query kept, fragment dropped); None for anything else."""
+    if not isinstance(value, str) or "://" not in value:
+        return None
+    try:
+        return url_key(value)
+    except ValueError:
+        return None
+
+
+#: The legacy fields one document's chunks all share (a loader sets them per document).
+_LEGACY_IDENTITY_FIELDS = ("source", "file_path", "file_name", "filename", "url")
+
+
+def _chunk_page_key(metadata: Dict[str, Any], position: int) -> str:
+    """Which page of a wiki copy a chunk belongs to: one per original document, never one per title.
+
+    A stamped chunk goes by its ``doc_id``. A legacy one goes by every field
+    its document's chunks share (an address as its ``url_key``, so two hosts
+    or two queries are two documents); a chunk with none of them, only a
+    title, is a page of its own.
+
+    Args:
+        metadata: The chunk's metadata.
+        position: The chunk's place in the listing, which keys a chunk with nothing else.
+
+    Returns:
+        The group key.
+    """
+    doc_id = metadata.get("doc_id")
+    if isinstance(doc_id, str) and doc_id:
+        return f"doc:{doc_id}"
+    shared = []
+    for field in _LEGACY_IDENTITY_FIELDS:
+        value = metadata.get(field)
+        shared.append(_url_identity(value) or (str(value) if value else ""))
+    if not any(shared):
+        return f"chunk:{position}"
+    return "legacy:" + json.dumps(shared, ensure_ascii=False)
+
+
+def _unique_page_paths(paths: Dict[str, str]) -> Dict[str, str]:
+    """Give each page of a wiki copy its own path: of two on one, the later (by key) gets ``-2`` before its extension.
+
+    Args:
+        paths: ``{page key: relative path}``, each path valid (``_wiki_page_path_from_rel``).
+
+    Returns:
+        ``{page key: relative path}``, no two of them one wiki page path.
+    """
+    taken: set = set()
+    unique: Dict[str, str] = {}
+    for key in sorted(paths, key=lambda k: (paths[k], k)):
+        rel_path = candidate = paths[key]
+        count = 1
+        while _wiki_page_path_from_rel(candidate) in taken:
+            count += 1
+            stem, ext = posixpath.splitext(rel_path)
+            candidate = f"{stem}-{count}{ext}"
+        taken.add(_wiki_page_path_from_rel(candidate))
+        unique[key] = candidate
+    return unique
+
+
 def _chunk_order_hint(metadata):
-    for key in ("chunk", "chunk_index", "index", "start", "start_index", "offset"):
+    """Where a chunk sits in its document, for putting a page's text back in order.
+
+    ``ordinal`` is what a chunker writes now (``chunk_locators``); the other
+    keys are what older or outside chunks may carry. None when a chunk has none.
+    """
+    for key in ("ordinal", "chunk", "chunk_index", "index", "start", "start_index", "offset"):
         value = metadata.get(key)
         if isinstance(value, (int, float)):
             return value
@@ -7981,6 +11934,37 @@ def _chunk_order_hint(metadata):
     return None
 
 
+def _origin_document(source_id: str, metadata: Dict[str, Any], rows: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+    """Where a wiki copy's page came from (D31): the original document as its first chunk and catalog row name it.
+
+    A stamped chunk gives its ``doc_id``, ``doc_key``, ``path``, ``title`` and
+    ``url``; the source's catalog row adds what the chunk lacks (``upstream_id``
+    above all). A legacy chunk gives its path and its address, when it has one.
+    Unknown fields are left out.
+
+    Args:
+        source_id: The original source.
+        metadata: The page's first chunk's metadata.
+        rows: The original's catalog rows by id (``source_documents``).
+
+    Returns:
+        One ``origin_documents`` entry.
+    """
+    origin: Dict[str, Any] = {"source_id": source_id}
+    doc_id = metadata.get("doc_id")
+    row = rows.get(str(doc_id)) if doc_id else None
+    if doc_id:
+        for field in ("doc_id", "doc_key", "path", "title", "url", "upstream_id"):
+            origin[field] = metadata.get(field) or (row or {}).get(field)
+    else:
+        origin["path"] = metadata.get("file_path") or metadata.get("path") or metadata.get("filename")
+        address = next(
+            (value for value in (metadata.get("url"), metadata.get("source")) if _url_identity(value)), None,
+        )
+        origin["url"] = address
+    return {key: str(value) for key, value in origin.items() if value}
+
+
 MIN_CHUNK_OVERLAP_TRIM = 32
 
 
@@ -7990,6 +11974,18 @@ def _join_chunk_texts(texts: list[str]) -> str:
     Only an exact suffix/prefix overlap of at least ``MIN_CHUNK_OVERLAP_TRIM``
     characters between consecutive chunks is removed (the common
     ``chunk_overlap`` case); shorter, possibly legitimate repeats are kept.
+    """
+    return "\n\n".join(_trimmed_chunk_texts(texts))
+
+
+def _trimmed_chunk_texts(texts: list[str]) -> list[str]:
+    """Chunk texts with the overlap each shares with the one before it trimmed (``_join_chunk_texts``).
+
+    Args:
+        texts: The chunk texts, in page order.
+
+    Returns:
+        The trimmed texts, empty ones left out.
     """
     parts: list[str] = []
     for text in texts:
@@ -8005,48 +12001,161 @@ def _join_chunk_texts(texts: list[str]) -> str:
                 text = text[overlap:]
         if text:
             parts.append(text)
-    return "\n\n".join(parts)
+    return parts
 
 
-def convert_source_to_wiki_worker(self, source_id, user, actor_id=None):
-    """Convert an ingested source into a wiki by reassembling pages from chunks.
+#: The most UTF-8 bytes a page a conversion writes holds: nine tenths of the
+#: save cap (``MAX_WIKI_PAGE_BYTES``, 1,000,000), so a split page can still be
+#: edited and saved.
+WIKI_COPY_PAGE_MAX_BYTES = 900_000
 
-    Groups the source's existing vector-store chunks by their page path
-    (``metadata.source``), concatenating each group into one wiki page. This
-    works uniformly for every source type, including crawler/remote/connector
-    sources that hold no stored originals. Chunks with a missing or invalid
-    path are skipped and reported. Embedding is enqueued per page (async); the
-    source's ``config.kind`` flips to ``wiki`` only after at least one page is
-    materialized — a source with no usable chunks keeps its original kind and
-    directory structure.
+
+def _cut_text(text: str, limit: int) -> list[str]:
+    """Cut a text into pieces of at most ``limit`` UTF-8 bytes, joined back by ``""``.
+
+    A piece ends after a line break when one falls in the second half of
+    the room it has, else at the last whole character that fits.
+
+    Args:
+        text: The text.
+        limit: The most bytes a piece may hold (at least 4).
+
+    Returns:
+        The pieces, in order; ``[text]`` when it fits.
+    """
+    data = text.encode("utf-8")
+    if len(data) <= limit:
+        return [text]
+    pieces: list[str] = []
+    start = 0
+    while len(data) - start > limit:
+        cut = start + limit
+        # Never inside a character: a UTF-8 continuation byte is 10xxxxxx.
+        while cut > start and (data[cut] & 0xC0) == 0x80:
+            cut -= 1
+        newline = data.rfind(b"\n", start, cut)
+        if newline >= start + limit // 2:
+            cut = newline + 1
+        pieces.append(data[start:cut].decode("utf-8"))
+        start = cut
+    pieces.append(data[start:].decode("utf-8"))
+    return pieces
+
+
+def _wiki_copy_page_contents(parts: list[str], limit: int) -> list[str]:
+    """Pack a page's chunk texts into pages of at most ``limit`` UTF-8 bytes.
+
+    Chunks are joined by a blank line as on one page (``_join_chunk_texts``)
+    and a page ends between two chunks, so the pages joined by a blank line
+    are the one page's text. Only a chunk too big for a page by itself is cut
+    (``_cut_text``), and its pieces join back with nothing between them.
+
+    Args:
+        parts: The trimmed chunk texts, in page order (``_trimmed_chunk_texts``).
+        limit: The most bytes a page may hold.
+
+    Returns:
+        The pages' contents, in order; one when everything fits.
+    """
+    pages: list[str] = []
+    current: list[str] = []
+    size = 0
+    for part in parts:
+        for index, piece in enumerate(_cut_text(part, limit)):
+            separator = "\n\n" if current and index == 0 else ""
+            grown = size + len(separator) + len(piece.encode("utf-8"))
+            if current and grown > limit:
+                pages.append("".join(current))
+                current, separator = [], ""
+                grown = len(piece.encode("utf-8"))
+            current.append(separator + piece)
+            size = grown
+    if current or not pages:
+        pages.append("".join(current))
+    return pages
+
+
+#: Appended to a source's name for the wiki a conversion copies it into.
+WIKI_COPY_SUFFIX = " (wiki)"
+
+#: The ``sources.metadata`` key of a wiki copy whose agents move once its pages embedded.
+AGENTS_MOVE_PENDING = "agents_move_pending"
+
+
+def convert_source_to_wiki_worker(
+    self, source_id, user, actor_id=None, copy_id=None, move_agents=False,
+):
+    """Copy an ingested source into a new wiki source, reassembling pages from its chunks.
+
+    Groups the source's existing vector-store chunks by original document
+    (``doc_id``, else the legacy fields its chunks share, never the title
+    alone: ``_chunk_page_key``), concatenating each group into one wiki page
+    of a new wiki source: ``"<name> (wiki)"``, filed at the root (an agent fed
+    by the original's folder would otherwise read the copy before its agents
+    move), with the original's settings and the graph off
+    (``SourceConfig.wiki_enabled``). A page over ``WIKI_COPY_PAGE_MAX_BYTES``
+    goes on as ``page-2.md``, ``page-3.md``, ..., split between chunks.
+    This works uniformly for every source type, including crawler/remote/
+    connector sources that hold no stored originals. Chunks with a missing or
+    invalid path are skipped and reported. Embedding is enqueued per page
+    (async).
+
+    The original is left as it was: its chunks, graph and sync schedule stay,
+    and the owner deletes it when ready. A source with no usable chunks gets
+    no copy.
 
     Args:
         self: Celery task instance.
         source_id: ID of the source to convert.
-        user: Owner identifier used to load the source row.
+        user: Owner identifier used to load the source row; the copy is theirs.
         actor_id: The person who asked for the conversion. A team's source is
             owned by the team's principal, which is never a person, so its
             pages name this person (or, with none, whoever added the source).
+        copy_id: The id the copy is created under. The route picks it, so a
+            redelivered task finds the copy it already made rather than making
+            a second one, and leaves its pages as they are (a page edited,
+            renamed or deleted meanwhile stays so), queueing only those still
+            waiting to embed. ``None`` picks a fresh one.
+        move_agents: Point the owner's agents that use the original at the
+            copy (``AgentsRepository.move_source``), those ``actor_id`` may
+            edit only (``_move_agents_to_copy``), once every page of the copy
+            has embedded (``_move_wiki_agents_if_embedded``); a page that
+            fails keeps them on the original until it embeds or is deleted.
+            Shares and team access stay on the original.
 
     Returns:
-        A summary dict ``{"status": "converted", "pages_created", "skipped"}``,
-        ``{"status": "no_pages", ...}`` when nothing was reassembled, or
-        ``{"status": "already_wiki"}`` when the source is already a wiki.
+        A summary dict ``{"status": "converted", "source_id", "pages_created",
+        "skipped", "agents_moved", "agents_move_pending"}`` (the move waits
+        for the pages while ``agents_move_pending``), ``{"status": "no_pages", ...}`` when
+        nothing was reassembled, or ``{"status": "already_wiki"}`` when the
+        source is already a wiki.
     """
-    # It reads every chunk and deletes them: a sync or a Website page change
-    # on the source meanwhile would be lost or half-converted.
+    # It reads every chunk: a sync or a Website page change on the source
+    # meanwhile would leave the copy half one version and half the other.
     with source_index_lock(str(source_id)):
-        return _convert_source_to_wiki(self, source_id, user, actor_id)
+        return _convert_source_to_wiki(
+            self, source_id, user, actor_id, copy_id=copy_id, move_agents=move_agents,
+        )
 
 
 def _convert_source_to_wiki(
-    self: Any, source_id: str, user: str, actor_id: Optional[str] = None
+    self: Any, source_id: str, user: str, actor_id: Optional[str] = None,
+    copy_id: Optional[str] = None, move_agents: bool = False,
 ) -> Dict[str, Any]:
     """The body of ``convert_source_to_wiki_worker``, run holding the source's index lock."""
-    from docsgpt.api.user.tasks import reembed_wiki_page
+    from docsgpt.api.audit import record_event
     from docsgpt.vectorstore.vector_creator import VectorCreator
 
     source_id = str(source_id)
+
+    if copy_id:
+        # A redelivered task finishes the copy it already made (below) without
+        # reading the original, which may have lost its chunks or been deleted since.
+        with db_readonly() as conn:
+            made = SourcesRepository(conn).get_any(str(copy_id), user) is not None
+            kept = WikiPagesRepository(conn).list_for_source(str(copy_id)) if made else []
+        if made:
+            return _queue_wiki_copy_pages(str(copy_id), user, [], kept, [])
 
     with db_readonly() as conn:
         source = SourcesRepository(conn).get_any(source_id, user)
@@ -8062,22 +12171,21 @@ def _convert_source_to_wiki(
 
     file_name_map = _normalize_file_name_map(source.get("file_name_map"))
 
-    created_pages: list[tuple[str, str]] = []
+    created_pages: list[dict] = []
+    # Pages a redelivered task found already in the copy, kept as they are.
+    kept_pages: list[dict] = []
     skipped: list[dict] = []
 
     store = VectorCreator.create_vectorstore(
         settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY
     )
 
+    # One page per original document (``_chunk_page_key``), at the path of its first chunk.
     grouped: dict[str, list[tuple[object, str]]] = {}
-    original_doc_ids: list[object] = []
-    for chunk in store.get_chunks() or []:
-        # Track every original chunk so a skipped one (empty/no-path/invalid)
-        # is purged on convert too, not left orphaned in the vector store after
-        # the source flips to wiki. Only deleted once pages are created below.
-        doc_id = _chunk_doc_id(chunk)
-        if doc_id is not None:
-            original_doc_ids.append(doc_id)
+    page_paths: dict[str, str] = {}
+    # Each page's first chunk's metadata: where the page came from (D31).
+    page_origins: dict[str, Dict[str, Any]] = {}
+    for position, chunk in enumerate(store.get_chunks() or []):
         metadata = _chunk_metadata(chunk)
         rel_path = _chunk_page_path(metadata)
         text = _chunk_text(chunk)
@@ -8089,79 +12197,299 @@ def _convert_source_to_wiki(
         if _wiki_page_path_from_rel(rel_path) is None:
             skipped.append({"file": rel_path, "reason": "invalid path"})
             continue
-        grouped.setdefault(rel_path, []).append((_chunk_order_hint(metadata), text))
+        key = _chunk_page_key(metadata, position)
+        page_paths.setdefault(key, rel_path)
+        page_origins.setdefault(key, metadata)
+        grouped.setdefault(key, []).append((_chunk_order_hint(metadata), text))
 
-    with db_session() as conn:
-        repo = WikiPagesRepository(conn)
-        for rel_path in sorted(grouped):
-            page_path = _wiki_page_path_from_rel(rel_path)
-            entries = grouped[rel_path]
-            if any(hint is not None for hint, _ in entries):
-                entries = sorted(
-                    enumerate(entries),
-                    key=lambda item: (
-                        item[1][0] if item[1][0] is not None else float("inf"),
-                        item[0],
-                    ),
-                )
-                entries = [entry for _, entry in entries]
-            content = _join_chunk_texts([text for _, text in entries])
-            title = _get_display_name(file_name_map, rel_path) or os.path.basename(
-                rel_path
-            )
-            repo.upsert(
-                source_id,
-                page_path,
-                content,
-                title=title,
-                updated_by=author,
-                updated_via="agent",
-            )
-            created_pages.append((page_path, _content_hash(content)))
-
-    if not created_pages:
+    if not grouped:
         return {
             "status": "no_pages",
             "pages_created": 0,
             "skipped": skipped,
+            "agents_moved": 0,
         }
 
+    copy_id = str(copy_id or uuid.uuid4())
     with db_session() as conn:
-        rebuild_wiki_directory_structure(conn, source_id, user)
-
-    # One batched delete: FAISS rewrites (and uploads) the whole index once,
-    # not once per chunk. A store without a batch delete loops in the base class.
-    if original_doc_ids:
-        try:
-            deleted = store.delete_chunks(original_doc_ids)
-            if isinstance(deleted, int) and deleted < len(original_doc_ids):
-                logging.error(
-                    f"Deleted {deleted} of {len(original_doc_ids)} original chunks of {source_id}; the rest stay"
+        sources_repo = SourcesRepository(conn)
+        repo = WikiPagesRepository(conn)
+        # The copy and its pages commit together, so a redelivered task that
+        # finds the copy finds every page the first run wrote, as its owner
+        # has kept them since: it writes none (a page edited, renamed or
+        # deleted meanwhile stays so) and queues only those still waiting to
+        # embed.
+        if sources_repo.get_any(copy_id, user) is not None:
+            kept_pages = repo.list_for_source(copy_id)
+        else:
+            catalog = {str(row["id"]): row for row in SourceDocumentsRepository(conn).list_for_source(source_id)}
+            # The pages are the conversion's (D31), naming who asked for it.
+            conversion = WikiEdit(actor=author, channel="conversion")
+            copy_name = f"{source.get('name') or 'Source'}{WIKI_COPY_SUFFIX}"
+            sources_repo.create(
+                copy_name,
+                source_id=copy_id,
+                user_id=user,
+                created_by=author,
+                type="wiki",
+                # A wiki is edited in place, so it never syncs: a sync would
+                # replace its pages with the remote content.
+                sync_frequency="never",
+                config=cfg.wiki_enabled(),
+                directory_structure={},
+                tokens=0,
+                model=settings.EMBEDDINGS_NAME,
+                # The agents move once the copy can answer for them: when
+                # its last page has embedded (_finish_wiki_agent_move).
+                metadata=(
+                    {AGENTS_MOVE_PENDING: {"from": source_id, "actor": actor_id}} if move_agents else None
+                ),
+            )
+            # Filed at the root, not in the original's folder: an agent fed by
+            # that folder would read the copy as soon as it commits, whatever
+            # ``move_agents`` says.
+            record_event(
+                conn,
+                "source.created",
+                actor=author or user,
+                source_id=copy_id,
+                name=copy_name,
+                type="wiki",
+                copied_from=source_id,
+                **({"owner": user} if author and author != user else {}),
+            )
+            unique_paths = _unique_page_paths(page_paths)
+            # Every page's own path first: a split page must not take one and be overwritten by it.
+            taken = {_wiki_page_path_from_rel(rel_path) for rel_path in unique_paths.values()}
+            for key, rel_path in sorted(unique_paths.items(), key=lambda item: item[1]):
+                page_path = _wiki_page_path_from_rel(rel_path)
+                entries = grouped[key]
+                if any(hint is not None for hint, _ in entries):
+                    entries = sorted(
+                        enumerate(entries),
+                        key=lambda item: (
+                            item[1][0] if item[1][0] is not None else float("inf"),
+                            item[0],
+                        ),
+                    )
+                    entries = [entry for _, entry in entries]
+                title = _get_display_name(file_name_map, rel_path) or os.path.basename(
+                    rel_path
                 )
-        except Exception as exc:
-            logging.error(f"Failed deleting the original chunks of {source_id}: {exc}", exc_info=True)
+                # A page over the save cap could never be saved again: it goes
+                # on as page-2.md, page-3.md, ..., split between chunks.
+                contents = _wiki_copy_page_contents(
+                    _trimmed_chunk_texts([text for _, text in entries]), WIKI_COPY_PAGE_MAX_BYTES,
+                )
+                origin = _origin_document(source_id, page_origins[key], catalog)
+                for number, content in enumerate(contents, start=1):
+                    path = page_path if number == 1 else _unique_page_path(page_path, taken)
+                    taken.add(path)
+                    created_pages.append(
+                        repo.upsert(
+                            copy_id,
+                            path,
+                            content,
+                            title=title if number == 1 else f"{title} ({number})",
+                            edit=conversion,
+                            origin_documents=[origin],
+                        )
+                    )
+            rebuild_wiki_directory_structure(conn, copy_id, user)
 
-    for page_path, content_hash in created_pages:
+    return _queue_wiki_copy_pages(copy_id, user, created_pages, kept_pages, skipped)
+
+
+def _queue_wiki_copy_pages(
+    copy_id: str, user: str, created_pages: List[Dict[str, Any]], kept_pages: List[Dict[str, Any]],
+    skipped: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Queue a wiki copy's pages to embed, and move its agents if every page has embedded already.
+
+    Args:
+        copy_id: The wiki copy.
+        user: Its owner.
+        created_pages: The pages this run wrote; each is queued.
+        kept_pages: The pages a redelivered task found in the copy; those still pending are queued.
+        skipped: The chunks left out, and why.
+
+    Returns:
+        ``convert_source_to_wiki_worker``'s ``converted`` summary.
+    """
+    from docsgpt.api.user.tasks import reembed_wiki_page
+
+    for page in created_pages + [page for page in kept_pages if page.get("embed_status") == "pending"]:
         reembed_wiki_page.delay(
-            source_id,
-            page_path,
-            content_hash,
+            copy_id,
+            page["path"],
+            page.get("content_hash") or "",
             user=user,
-            idempotency_key=f"reembed-wiki:{source_id}:{page_path}:{content_hash}",
+            idempotency_key=wiki_reembed_key(page),
         )
-
-    with db_session() as conn:
-        # A wiki is edited in place, so it stops syncing: a sync would
-        # replace its pages with the remote content.
-        SourcesRepository(conn).update(
-            source_id, user, {"config": cfg.wiki_enabled(), "sync_frequency": "never"}
-        )
+    # A redelivered task may find every page embedded already.
+    agents_moved, move_pending = _finish_wiki_agent_move(copy_id, user)
 
     return {
         "status": "converted",
-        "pages_created": len(created_pages),
+        "source_id": copy_id,
+        # A redelivered task counts the copy's pages as it found them.
+        "pages_created": len(created_pages) + len(kept_pages),
         "skipped": skipped,
+        "agents_moved": agents_moved,
+        "agents_move_pending": move_pending,
     }
+
+
+def _move_agents_to_copy(conn: Any, owner: str, actor_id: Optional[str], old_source_id: str, copy_id: str) -> int:
+    """Point the owner's agents that use the original at the wiki copy, those the actor may edit only.
+
+    The route lets only the source's owner, or a team member who edits the
+    team's agents, ask for the move; this checks each agent again as the
+    person who asked, so an agent they can't edit keeps the original.
+
+    Args:
+        conn: Open database connection (the copy's write transaction).
+        owner: The agents' owner (the team's principal for a team's source).
+        actor_id: The person who asked; None or the owner moves every agent.
+        old_source_id: The original source.
+        copy_id: The wiki copy.
+
+    Returns:
+        How many agents moved.
+    """
+    from docsgpt.api.user.resource_access import resolve
+
+    agents = AgentsRepository(conn)
+    if not actor_id or actor_id == owner:
+        return agents.move_source(owner, old_source_id, copy_id)
+    editable = []
+    for agent_id in agents.ids_using_source(owner, old_source_id):
+        access = resolve(conn, "agent", agent_id, actor_id)
+        if access is not None and access.can("edit"):
+            editable.append(agent_id)
+    return agents.move_source(owner, old_source_id, copy_id, agent_ids=editable)
+
+
+def move_waiting_agents_before_delete(conn: Any, source_id: str) -> int:
+    """Make the agent moves that wiki copies of a source still wait on, before the source is deleted.
+
+    ``agents.source_id`` is ``ON DELETE SET NULL``: a move that waits for the
+    copy's pages would find no agent once the original is gone, and leave
+    them with no source. So the delete makes it now, pages embedded or not,
+    as the deferred move would have: as the person who asked for it (the
+    recorded ``actor``, not whoever deletes), each agent checked again
+    (``_move_agents_to_copy``). Each copy's move runs in its own savepoint
+    under the copy's row lock; one that fails is logged and rolled back, and
+    never fails the delete.
+
+    Args:
+        conn: The delete's open transaction; the moves commit with it.
+        source_id: The source about to be deleted.
+
+    Returns:
+        How many agents moved.
+    """
+    sources = SourcesRepository(conn)
+    moved = 0
+    for copy_id, copy_owner in sources.wiki_copies_awaiting_agents(source_id):
+        try:
+            with conn.begin_nested():
+                row = sources.get_for_update(copy_id, copy_owner)
+                pending = SourceOperationalState.parse(row.get("metadata")).agents_move_pending if row else None
+                # A page embed may have made the move meanwhile.
+                if not isinstance(pending, dict) or str(pending.get("from") or "") != str(source_id):
+                    continue
+                moved += _move_agents_to_copy(conn, copy_owner, pending.get("actor"), str(source_id), copy_id)
+                sources.remove_metadata_key(copy_id, copy_owner, AGENTS_MOVE_PENDING)
+        except Exception:
+            logging.exception("Moving the agents of deleted source %s to wiki copy %s failed", source_id, copy_id)
+    return moved
+
+
+def _move_wiki_agents_if_embedded(copy_id: str, user: str) -> Tuple[int, bool]:
+    """Move the agents a conversion asked to move, once every page of the wiki copy has embedded.
+
+    The conversion records the move on the copy (``agents_move_pending``)
+    instead of making it, since the copy's pages embed after it. Until every
+    page is ``embedded`` the agents stay on the original, which still answers
+    for them; a page that failed holds the move until it embeds or is
+    deleted, and a copy left with no pages holds it until one embeds. So
+    does a model rebuild of the copy, until it names the configured model. The
+    record goes in the same transaction as the move, under the copy's row
+    lock, so the move happens once.
+
+    Args:
+        copy_id: The wiki copy.
+        user: Its owner.
+
+    Returns:
+        ``(agents moved, whether a move still waits)``.
+
+    Raises:
+        Exception: The move's transaction failed; the record stays.
+    """
+    from docsgpt.storage.db.source_record import same_model
+    from docsgpt.vectorstore.model_registry import DEFAULT_LEGACY
+
+    with db_session() as conn:
+        sources = SourcesRepository(conn)
+        row = sources.get_for_update(copy_id, user)
+        pending = SourceOperationalState.parse(row.get("metadata")).agents_move_pending if row else None
+        if not isinstance(pending, dict):
+            return 0, False
+        pages, unembedded = WikiPagesRepository(conn).embed_counts(copy_id)
+        # A rebuild keeps each page embedded with the old model's chunks until
+        # every page has embedded with the configured one, and names it then.
+        rebuilding = not same_model(row.get("model") or DEFAULT_LEGACY, settings.EMBEDDINGS_NAME)
+        if unembedded or not pages or rebuilding:
+            return 0, True
+        moved = _move_agents_to_copy(conn, user, pending.get("actor"), str(pending.get("from") or ""), copy_id)
+        sources.remove_metadata_key(copy_id, user, AGENTS_MOVE_PENDING)
+    return moved, False
+
+
+def _finish_wiki_agent_move(copy_id: str, user: str) -> Tuple[int, bool]:
+    """Move a wiki copy's agents if its pages have embedded (``_move_wiki_agents_if_embedded``).
+
+    Each page embed or purge of the copy, and the conversion, calls this. A
+    failed move is logged and queued as ``finish_wiki_agent_move``, which
+    retries it, so it doesn't wait for another page to change.
+
+    Args:
+        copy_id: The wiki copy.
+        user: Its owner.
+
+    Returns:
+        ``(agents moved, whether a move still waits)``.
+    """
+    try:
+        return _move_wiki_agents_if_embedded(copy_id, user)
+    except Exception:
+        logging.exception("Moving the agents to wiki copy %s failed; a task tries again", copy_id)
+    from docsgpt.api.user.tasks import finish_wiki_agent_move
+
+    finish_wiki_agent_move.delay(copy_id, user)
+    return 0, True
+
+
+def finish_wiki_agent_move_worker(copy_id: str, user: str) -> Dict[str, Any]:
+    """The body of ``finish_wiki_agent_move``: retry a wiki copy's agent move that failed.
+
+    A move already made, or one no longer recorded, is a no-op, so a
+    redelivered task does nothing.
+
+    Args:
+        copy_id: The wiki copy.
+        user: Its owner.
+
+    Returns:
+        ``{"agents_moved", "agents_move_pending"}``.
+
+    Raises:
+        Exception: The move failed again; the task's autoretry runs it later.
+    """
+    moved, pending = _move_wiki_agents_if_embedded(str(copy_id), user)
+    return {"agents_moved": moved, "agents_move_pending": pending}
 
 
 def extract_graph_worker(self, source_id, user, chunk_ids=None, sync=False, actor_id=None):
@@ -8357,3 +12685,295 @@ def _extract_graph(
         actor_id=actor_id,
     )
     return summary
+
+
+#: ``sources.metadata`` key: the stamp pass's last visit, ``{"version", "done", "at", "legacy"}`` (decision D12);
+#: ``legacy`` counts the chunks it left without document identity (a document filter reads it).
+DOCUMENTS_STAMPED = "documents_stamped"
+#: Sources the beat's stamp pass visits per tick (``stamp_pending_sources``).
+STAMP_SOURCES_PER_TICK = 5
+#: How far down its queue a tick looks past busy sources, per source it may visit.
+STAMP_CANDIDATES_PER_SOURCE = 4
+#: Visits of a source at the current stamp version that may begin and never report (a worker killed
+#: mid-scan) before the beat leaves the source alone; ``docsgpt stamp-documents --source`` still visits it.
+STAMP_MAX_ATTEMPTS = 3
+
+
+def _stamp_rewrites_in_place() -> bool:
+    """Whether the configured store rewrites chunk metadata without embedding (``metadata_rewrite``)."""
+    from docsgpt.vectorstore.vector_creator import VectorCreator
+
+    return "metadata_rewrite" in VectorCreator.capabilities(settings.VECTOR_STORE)
+
+
+def _mark_stamped(row: Dict[str, Any], done: bool, legacy: Optional[int] = None) -> None:
+    """Record the stamp pass's visit on the source (``DOCUMENTS_STAMPED``), in place of its start.
+
+    The whole mark is written again, so the count of visits begun
+    (``_begin_stamp_visit``) goes. Never raises: without the mark the beat
+    only visits the source again.
+
+    Args:
+        row: The source row.
+        done: Whether the pass finished.
+        legacy: How many chunks it left without document identity (hand-added
+            ones not counted); ``None`` when it did not finish.
+    """
+    from docsgpt.parser.document_stamp import STAMP_VERSION
+
+    value = {
+        "version": STAMP_VERSION, "done": done, "at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    }
+    if legacy is not None:
+        value["legacy"] = legacy
+    if not done and _repair_requested(row):
+        # A visit that failed leaves the repair a failed catalog write asked for pending.
+        value["repair"] = True
+    try:
+        with db_session() as conn:
+            SourcesRepository(conn).set_metadata_key(str(row["id"]), row["user_id"], DOCUMENTS_STAMPED, value)
+    except Exception:  # noqa: BLE001 - the pass is done; the next one finds nothing to write
+        logging.warning("Could not record the stamp pass on source %s", row.get("id"), exc_info=True)
+
+
+def _begin_stamp_visit(source_id: str) -> None:
+    """Record a visit's start before its scan (``SourcesRepository.begin_stamp_visit``). Never raises.
+
+    A visit killed before it reports (an OOM on a very large source) then
+    still moves the source behind the others, and counts toward
+    ``STAMP_MAX_ATTEMPTS``.
+    """
+    from docsgpt.parser.document_stamp import STAMP_VERSION
+
+    try:
+        with db_session() as conn:
+            SourcesRepository(conn).begin_stamp_visit(source_id, STAMP_VERSION)
+    except Exception:  # noqa: BLE001 - the visit still runs; only a killed one goes unrecorded
+        logging.warning("Could not record the start of the stamp pass on source %s", source_id, exc_info=True)
+
+
+def _repair_pending(source_id: str) -> bool:
+    """Whether a source's catalog waits for a repair, read without its lock (``request_catalog_repair``)."""
+    if not looks_like_uuid(source_id):
+        return False
+    with db_readonly() as conn:
+        row = SourcesRepository(conn).get_by_id(source_id)
+    return row is not None and _repair_requested(row)
+
+
+def _repair_requested(row: Dict[str, Any]) -> bool:
+    """Whether the source's rows wait for a repair from its chunks.
+
+    Asked for by a failed catalog write (``request_catalog_repair``), or left
+    by a job that changed the chunks and failed (``begin_catalog_write``):
+    read holding the source's lock, no such job is still running.
+    """
+    mark = SourceOperationalState.parse(row.get("metadata")).documents_stamped
+    return isinstance(mark, dict) and (mark.get("repair") is True or mark.get("writing") is True)
+
+
+def _repair_catalog(catalog: SourceDocumentsRepository, source_id: str, plan: Any, chunks: List[Any]) -> int:
+    """Rebuild a source's rows from its chunks after a catalog write failed (``request_catalog_repair``).
+
+    Each document whose chunks carry identity gets where it is, what it is
+    called, its listed facts and the content hash its plan knows from them
+    (``relocate``: fetch times and the facts the chunks leave out stay); a
+    row whose document no chunk names goes.
+
+    Returns:
+        How many rows were written or removed.
+    """
+    keep = {record.doc_key for record in plan.records}
+    for chunk in chunks:
+        metadata = chunk.get("metadata") if isinstance(chunk, dict) else getattr(chunk, "metadata", None)
+        if isinstance(metadata, dict) and isinstance(metadata.get("doc_key"), str):
+            # A chunk added by hand to a document keeps that document's row.
+            keep.add(metadata["doc_key"])
+    return catalog.relocate(source_id, plan.records, refresh_hash=True) + catalog.prune(source_id, keep)
+
+
+def _stamp_source(row: Dict[str, Any], remote_files: Any, dry_run: bool) -> Dict[str, Any]:
+    """The body of ``stamp_source_documents``, run holding the source's index lock."""
+    from docsgpt.parser.document_stamp import plan_stamp
+    from docsgpt.vectorstore.vector_creator import VectorCreator
+
+    source_id = str(row["id"])
+    store = VectorCreator.create_vectorstore(settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY)
+    # The raising listing: a store error must not read as "no chunks".
+    chunks = store._scan_chunks()
+    plan = plan_stamp(
+        source_id, row, chunks, remote_files, _structure_files(_json_object(row.get("directory_structure"))),
+    )
+    counts = {
+        "origin": plan.origin,
+        "chunks_stamped": len(plan.updates),
+        "chunks_already_stamped": plan.stamped,
+        "chunks_left_legacy": plan.legacy,
+    }
+    if dry_run:
+        return {"status": "dry_run", **counts, "documents": len(plan.records)}
+    # Chunks first, then rows (decision D39): a failure between leaves
+    # chunks without a row, read as legacy, never a row without chunks.
+    incremental.rewrite_chunks_metadata(store, plan.updates)
+    repaired = None
+    with db_session() as conn:
+        catalog = SourceDocumentsRepository(conn)
+        have = {doc["doc_key"] for doc in catalog.list_for_source(source_id)}
+        missing = [record for record in plan.records if record.doc_key not in have]
+        if _repair_requested(row):
+            repaired = _repair_catalog(catalog, source_id, plan, chunks)
+            added = len(missing)
+        else:
+            added = catalog.upsert(source_id, missing) if missing else 0
+    _mark_stamped(row, done=True, legacy=plan.legacy)
+    report = {"status": "stamped", **counts, "documents_added": added}
+    if repaired is not None:
+        report["documents_repaired"] = repaired
+    return report
+
+
+def _repair_rows_only(row: Dict[str, Any], remote_files: Any, dry_run: bool) -> Dict[str, Any]:
+    """A pending catalog repair on a store whose metadata rewrite embeds: the rows alone, from the chunks.
+
+    Run holding the source's index lock. The chunks are read, never written:
+    a chunk without identity stays legacy (stamping it would embed), and only
+    documents whose chunks already carry identity keep or gain a row.
+    """
+    from docsgpt.parser.document_stamp import plan_stamp
+    from docsgpt.vectorstore.vector_creator import VectorCreator
+
+    source_id = str(row["id"])
+    store = VectorCreator.create_vectorstore(settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY)
+    chunks = store._scan_chunks()
+    plan = plan_stamp(
+        source_id, row, chunks, remote_files, _structure_files(_json_object(row.get("directory_structure"))),
+    )
+    # Not written here: those chunks keep no identity, so their documents get no row.
+    legacy = plan.legacy + len(plan.updates)
+    carried = {
+        metadata.get("doc_key")
+        for metadata in (chunk.get("metadata") if isinstance(chunk, dict) else None for chunk in chunks)
+        if isinstance(metadata, dict) and metadata.get("doc_id")
+    }
+    plan.records = [record for record in plan.records if record.doc_key in carried]
+    plan.updates = {}
+    counts = {"origin": plan.origin, "chunks_left_legacy": legacy, "documents": len(plan.records)}
+    if dry_run:
+        return {"status": "dry_run", **counts}
+    with db_session() as conn:
+        repaired = _repair_catalog(SourceDocumentsRepository(conn), source_id, plan, chunks)
+    _mark_stamped(row, done=True, legacy=legacy)
+    return {"status": "repaired", **counts, "documents_repaired": repaired}
+
+
+def stamp_source_documents(
+    source_id: str, *, dry_run: bool = False, wait_seconds: float = WORKER_WAIT_SECONDS,
+) -> Dict[str, Any]:
+    """Stamp document identity on a source's legacy chunks and write their catalog rows (decision D12).
+
+    Each chunk without ``doc_id`` gets the identity its origin's rule
+    recovers from what the source stores (``docsgpt.parser.document_stamp``),
+    written with ``update_chunks_metadata``: no embedding, so it runs only
+    where the store rewrites metadata in place (``metadata_rewrite``: pgvector,
+    FAISS, Qdrant). On another store the source is skipped and its chunks keep
+    the legacy fallbacks until a sync or re-ingest writes them, unless a failed
+    catalog write marked it for a repair: its rows are then rebuilt from the
+    chunks that carry identity, writing no chunk (``_repair_rows_only``). Then
+    each document whose chunks carry identity and that has no row gets one. A
+    second run writes nothing. A wiki's page chunks are keyed by their page id.
+
+    Args:
+        source_id: The source.
+        dry_run: Report what would be written, writing nothing.
+        wait_seconds: How long to wait for the source's index lock (a sync or
+            re-ingest holding it); the source is skipped after that.
+
+    Returns:
+        ``{"source_id", "status", ...}``: ``status`` is ``stamped`` (with the
+        chunk and document counts), ``repaired`` (rows only), ``dry_run``, ``skipped`` (with a
+        ``reason``: ``store_reembeds``, ``not_found``, ``busy``) or
+        ``failed`` (with the ``error``; the source is marked so the beat tries
+        the others first).
+    """
+    report: Dict[str, Any] = {"source_id": str(source_id)}
+    rewrites = _stamp_rewrites_in_place()
+    if not rewrites and not _repair_pending(str(source_id)):
+        return {**report, "status": "skipped", "reason": "store_reembeds"}
+    if not looks_like_uuid(str(source_id)):
+        return {**report, "status": "skipped", "reason": "not_found"}
+    try:
+        # The lock first, then the row and manifest: read before it, they may
+        # predate a sync that finished meanwhile and wrote the chunks scanned.
+        with source_index_lock(str(uuid.UUID(str(source_id))), wait_seconds=wait_seconds):
+            with db_readonly() as conn:
+                sources = SourcesRepository(conn)
+                row = sources.get_by_id(str(source_id))
+                remote_files = sources.get_remote_files(str(source_id)) if row else None
+            if row is None:
+                return {**report, "status": "skipped", "reason": "not_found"}
+            if not rewrites and not _repair_requested(row):
+                # Repaired by another run while this one waited.
+                return {**report, "status": "skipped", "reason": "store_reembeds"}
+            if not dry_run:
+                _begin_stamp_visit(str(row["id"]))
+            try:
+                if not rewrites:
+                    return {**report, **_repair_rows_only(row, remote_files, dry_run)}
+                return {**report, **_stamp_source(row, remote_files, dry_run)}
+            except Exception as err:  # noqa: BLE001 - one source's failure is reported, the rest still run
+                logging.exception("The stamp pass failed on source %s", source_id)
+                if not dry_run:
+                    _mark_stamped(row, done=False)
+                return {**report, "status": "failed", "error": str(err)[:1024]}
+    except SourceBusy:
+        return {**report, "status": "skipped", "reason": "busy"}
+
+
+def stamp_pending_sources(limit: Optional[int] = STAMP_SOURCES_PER_TICK, dry_run: bool = False) -> Dict[str, Any]:
+    """Run the stamp pass on the sources it has not finished, never-visited ones first (the beat's tick).
+
+    A source busy with a sync is left for a later tick without waiting, and
+    does not count toward ``limit``: the pass goes on down the queue (at most
+    ``STAMP_CANDIDATES_PER_SOURCE`` times ``limit`` sources deep), so sources
+    that keep being busy at its head can't hold back the ones behind them.
+
+    Args:
+        limit: At most this many sources stamped or failed; None for all of them.
+        dry_run: Report what would be written, writing nothing.
+
+    On a store whose metadata rewrite would embed, only sources a failed
+    catalog write marked for a repair are visited, for their rows alone.
+
+    Returns:
+        ``{"sources": [per-source reports], "stamped", "repaired", "skipped", "failed"}``, or
+        ``{"sources": [], "skipped": "store_reembeds"}`` on a store that would embed and no repair waiting.
+    """
+    from docsgpt.parser.document_stamp import STAMP_VERSION
+
+    rewrites = _stamp_rewrites_in_place()
+    candidates = limit * STAMP_CANDIDATES_PER_SOURCE if limit is not None else 2**31 - 1
+    with db_readonly() as conn:
+        sources = SourcesRepository(conn)
+        if rewrites:
+            ids = sources.list_to_stamp(DOCUMENTS_STAMPED, STAMP_VERSION, candidates, max_attempts=STAMP_MAX_ATTEMPTS)
+        else:
+            ids = sources.list_documents_repairs(candidates, STAMP_VERSION, STAMP_MAX_ATTEMPTS)
+    if not rewrites and not ids:
+        return {"sources": [], "skipped": "store_reembeds"}
+    reports: List[Dict[str, Any]] = []
+    worked = 0
+    for source_id in ids:
+        if limit is not None and worked >= limit:
+            break
+        report = stamp_source_documents(source_id, dry_run=dry_run, wait_seconds=0)
+        reports.append(report)
+        if report.get("reason") != "busy":
+            worked += 1
+    statuses = Counter(report["status"] for report in reports)
+    return {
+        "sources": reports,
+        "stamped": statuses["stamped"],
+        "repaired": statuses["repaired"],
+        "skipped": statuses["skipped"],
+        "failed": statuses["failed"],
+    }

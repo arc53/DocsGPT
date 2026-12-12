@@ -20,18 +20,30 @@ vi.mock('../navigation/DetailBreadcrumb', () => ({
     </button>
   ),
 }));
+type ConfirmProps = {
+  message: string;
+  description?: string;
+  modalState: string;
+  setModalState: (state: string) => void;
+  submitLabel: string;
+  handleSubmit: () => void | Promise<unknown>;
+  cancelLabel?: string;
+  handleCancel?: () => void;
+  error?: string;
+  extra?: {
+    kind: string;
+    label?: string;
+    destructive?: boolean;
+    onClick?: () => void;
+  };
+};
 const confirm = vi.hoisted(() => ({
-  props: null as null | {
-    handleSubmit: () => void | Promise<unknown>;
-    error?: string;
-  },
+  props: null as null | ConfirmProps,
 }));
 vi.mock('../modals/ConfirmationModal', () => ({
-  default: (props: {
-    handleSubmit: () => void | Promise<unknown>;
-    error?: string;
-  }) => {
-    confirm.props = props;
+  // Only an open confirm counts.
+  default: (props: ConfirmProps) => {
+    if (props.modalState === 'ACTIVE') confirm.props = props;
     return null;
   },
 }));
@@ -265,6 +277,61 @@ describe('ToolConfig', () => {
     });
     await expect(result!).rejects.toThrow();
     expect(handleGoBack).not.toHaveBeenCalled();
+  });
+
+  it('asks "Save changes before leaving?" and stays, with the edits, on Cancel', async () => {
+    const handleGoBack = vi.fn();
+    await act(async () => {
+      root.render(
+        <ToolConfig
+          tool={{ ...userTool, customName: '' }}
+          setTool={() => {}}
+          handleGoBack={handleGoBack}
+        />,
+      );
+    });
+    const name = () =>
+      container.querySelector<HTMLInputElement>(
+        'input[placeholder="settings.tools.customNamePlaceholder"]',
+      );
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )?.set;
+      setter?.call(name(), 'Renamed');
+      name()?.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    confirm.props = null;
+    await act(async () => buttonByText('back')?.click());
+    const dialog = confirm.props!;
+    expect(dialog.message).toBe('components.unsavedChanges.saveTitle');
+    expect(dialog.description).toBe(
+      'components.unsavedChanges.saveDescriptionNamed',
+    );
+    expect(dialog.submitLabel).toBe('components.unsavedChanges.save');
+    // Cancel is the generic one, and it doesn't leave.
+    expect(dialog.cancelLabel).toBeUndefined();
+    expect(dialog.handleCancel).toBeUndefined();
+    // Don't save is the red Quiet extra (ConfirmationModal turns it off
+    // while Save runs).
+    expect(dialog.extra).toMatchObject({
+      kind: 'action',
+      label: 'components.unsavedChanges.dontSave',
+      destructive: true,
+    });
+
+    // Cancel closes the dialog and stays on the tool, the edit kept.
+    confirm.props = null;
+    await act(async () => dialog.setModalState('INACTIVE'));
+    expect(confirm.props).toBeNull();
+    expect(handleGoBack).not.toHaveBeenCalled();
+    expect(name()?.value).toBe('Renamed');
+
+    // Don't save goes back.
+    await act(async () => buttonByText('back')?.click());
+    await act(async () => confirm.props!.extra!.onClick!());
+    expect(handleGoBack).toHaveBeenCalledTimes(1);
   });
 
   it('shows a save the server refused as failed', async () => {

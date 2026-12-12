@@ -21,12 +21,19 @@ vi.mock('react-i18next', () => ({
   Trans: ({ i18nKey }: { i18nKey: string }) => <>{i18nKey}</>,
 }));
 
+// The node React Flow reports as measured, and the canvas's pans.
+const flowState = vi.hoisted(() => ({
+  node: null as Record<string, unknown> | null,
+  setViewport: vi.fn(),
+}));
 // The canvas as one button per node, so a test can select one.
 vi.mock('reactflow', () => {
   const noop = () => undefined;
   const flow = {
     fitView: noop,
     getViewport: () => ({ x: 0, y: 0, zoom: 1 }),
+    getNode: () => flowState.node,
+    setViewport: (...a: unknown[]) => flowState.setViewport(...a),
     screenToFlowPosition: (p: unknown) => p,
     project: (p: unknown) => p,
     setCenter: noop,
@@ -40,9 +47,11 @@ vi.mock('reactflow', () => {
     default: ({
       nodes,
       onNodeClick,
+      children,
     }: {
       nodes: FlowNode[];
       onNodeClick: (event: unknown, node: FlowNode) => void;
+      children?: React.ReactNode;
     }) => (
       // React Flow's own renderer class: the builder reads canvas keys by it.
       <div
@@ -59,6 +68,7 @@ vi.mock('reactflow', () => {
             {node.id}
           </button>
         ))}
+        {children}
       </div>
     ),
     ReactFlowProvider: ({ children }: { children: React.ReactNode }) => (
@@ -113,18 +123,51 @@ vi.mock('../components/SponsorConfirmModal', () => ({
 vi.mock('../../teams/ShareToTeamModal', () => ({ default: () => null }));
 vi.mock('../components/AgentPreviewSheet', () => ({ default: () => null }));
 vi.mock('./WorkflowPreview', () => ({ default: () => null }));
+// One add button per palette type.
 vi.mock('./NodePalette', () => ({
   default: ({ onAdd }: { onAdd: (type: string) => void }) => (
-    <button type="button" data-add="agent" onClick={() => onAdd('agent')}>
-      add agent
-    </button>
+    <>
+      {[
+        'agent',
+        'end',
+        'note',
+        'state',
+        'condition',
+        'ask_person',
+        'code',
+        'loop',
+      ].map((type) => (
+        <button
+          key={type}
+          type="button"
+          data-add={type}
+          onClick={() => onAdd(type)}
+        >
+          add {type}
+        </button>
+      ))}
+    </>
   ),
 }));
-vi.mock('./CanvasControls', () => ({ default: () => null }));
+// The canvas toolbar's props (its Undo and Redo) are read, not drawn.
+const controls = vi.hoisted(() => ({
+  props: null as Record<string, unknown> | null,
+}));
+vi.mock('./CanvasControls', () => ({
+  default: (props: Record<string, unknown>) => {
+    controls.props = props;
+    return null;
+  },
+}));
+// The node panel's own props (its lead and extra menu items) are read, not drawn.
+const nodePanel = vi.hoisted(() => ({
+  props: null as Record<string, unknown> | null,
+}));
 vi.mock('./panels/NodePanel', () => ({
-  default: ({ children }: { children: React.ReactNode }) => (
-    <div data-testid="node-panel">{children}</div>
-  ),
+  default: (props: { children: React.ReactNode }) => {
+    nodePanel.props = props;
+    return <div data-testid="node-panel">{props.children}</div>;
+  },
 }));
 const panel = vi.hoisted(() => ({
   props: null as Record<string, unknown> | null,
@@ -255,6 +298,8 @@ describe('WorkflowBuilder canvas', () => {
     api.createAgent.mockReset();
     api.updateAgent.mockReset().mockImplementation(() => ok({ id: 'a1' }));
     panel.props = null;
+    nodePanel.props = null;
+    controls.props = null;
     sheet.props = null;
     dialogs.props = [];
     container = document.createElement('div');
@@ -622,7 +667,7 @@ describe('WorkflowBuilder canvas', () => {
       );
     const asked = () =>
       container.querySelector('[data-testid="confirm"]')?.textContent ===
-      'agents.form.leave.title';
+      'components.unsavedChanges.leaveTitle';
     const addAgent = async () =>
       act(async () =>
         container
@@ -1134,6 +1179,720 @@ describe('WorkflowBuilder canvas', () => {
           'agents.workflow.builder.unsavedChanges',
         ),
       ).toBe(true);
+    });
+  });
+
+  describe('an Ask a Person step', () => {
+    const json = (status: number, body: unknown) =>
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    const button = (label: string) =>
+      [...container.querySelectorAll('button')].find(
+        (b) => b.textContent === label,
+      );
+    const ASK_CONFIG = {
+      message: 'Refund {{ agent.amount }}?',
+      answers: [
+        { label: 'Approve', sourceHandle: 'approve' },
+        { label: 'Reject', sourceHandle: 'reject' },
+      ],
+      fields: [
+        {
+          key: 'refund_amount',
+          label: 'Refund amount',
+          type: 'number',
+          default: '{{ agent.amount }}',
+          options: [],
+        },
+      ],
+      ask: { mode: 'roles', role: 'admin', people: [] },
+      wait: '3d',
+      output_variable: 'review',
+    };
+    const withAsk = (edges: Record<string, unknown>[]) => ({
+      workflow: { name: 'Refunds', description: '' },
+      nodes: [
+        {
+          id: 'start',
+          type: 'start',
+          title: 'Start',
+          position: { x: 0, y: 0 },
+        },
+        {
+          id: 'agent',
+          type: 'agent',
+          title: 'Agent',
+          position: { x: 0, y: 100 },
+          data: { model_id: 'm1', llm_name: 'openai', prompt_template: 'Hi' },
+        },
+        {
+          id: 'ask',
+          type: 'ask_person',
+          title: 'Approve refund',
+          position: { x: 0, y: 200 },
+          data: ASK_CONFIG,
+        },
+        { id: 'end', type: 'end', title: 'End', position: { x: 0, y: 300 } },
+      ],
+      edges: [
+        { id: 'e1', source: 'start', target: 'agent' },
+        { id: 'e2', source: 'agent', target: 'ask' },
+        ...edges,
+      ],
+    });
+
+    const publishAsk = async () => {
+      api.agentStatus = 'draft';
+      api.workflow = withAsk([
+        { id: 'e3', source: 'ask', target: 'end', sourceHandle: 'approve' },
+        { id: 'e4', source: 'ask', target: 'end', sourceHandle: 'reject' },
+      ]);
+      api.updateAgent.mockImplementation(async () =>
+        json(200, { success: true, id: 'a1', workflow_id: 'w1', key: 'k' }),
+      );
+      await render();
+      expect(button('agents.form.buttons.publish')!.disabled).toBe(false);
+      await act(async () => button('agents.form.buttons.publish')!.click());
+      await act(async () => undefined);
+      const form = api.updateAgent.mock.calls.at(-1)![1] as FormData;
+      const graph = JSON.parse(form.get('workflow_graph') as string) as {
+        nodes: { id: string; type: string; data: { ask: unknown } }[];
+      };
+      return graph.nodes.find((n) => n.id === 'ask')!;
+    };
+
+    it('asks whoever started the run once the workflow is in Personal', async () => {
+      // Moved from a team: the saved step still asks the Admins, which the
+      // backend refuses in Personal.
+      const ask = await publishAsk();
+      expect(ask.data.ask).toEqual({ ...ASK_CONFIG.ask, mode: 'starter' });
+    });
+
+    it('saves its config as the node data, as it was loaded', async () => {
+      api.agentExtra = { workspace: { kind: 'team', team_id: 't1' } };
+      api.agentStatus = 'draft';
+      api.workflow = withAsk([
+        { id: 'e3', source: 'ask', target: 'end', sourceHandle: 'approve' },
+        { id: 'e4', source: 'ask', target: 'end', sourceHandle: 'reject' },
+      ]);
+      api.updateAgent.mockImplementation(async () =>
+        json(200, { success: true, id: 'a1', workflow_id: 'w1', key: 'k' }),
+      );
+      await render();
+      await act(async () => button('agents.form.buttons.publish')!.click());
+      await act(async () => undefined);
+      const form = api.updateAgent.mock.calls.at(-1)![1] as FormData;
+      const graph = JSON.parse(form.get('workflow_graph') as string) as {
+        nodes: { id: string; type: string; data: unknown }[];
+      };
+      const ask = graph.nodes.find((n) => n.id === 'ask')!;
+      expect(ask.type).toBe('ask_person');
+      expect(ask.data).toEqual(ASK_CONFIG);
+    });
+
+    it('refuses to publish while an answer leads nowhere', async () => {
+      api.agentStatus = 'draft';
+      api.workflow = withAsk([
+        { id: 'e3', source: 'ask', target: 'end', sourceHandle: 'approve' },
+      ]);
+      await render();
+      await act(async () => button('agents.form.buttons.publish')!.click());
+      await act(async () => undefined);
+      expect(api.updateAgent).not.toHaveBeenCalled();
+      expect(container.querySelector('[role="alert"]')!.textContent).toContain(
+        'agents.workflow.validation.askPerson.answerNoConnection',
+      );
+    });
+  });
+
+  describe("an AI Agent step's prompt", () => {
+    const button = (label: string) =>
+      [...container.querySelectorAll('button')].find(
+        (b) => b.textContent === label,
+      );
+    const config = () =>
+      (panel.props!.node as { data: { config: Record<string, unknown> } }).data
+        .config;
+    const publishErrors = async () => {
+      await act(async () => button('agents.form.buttons.publish')!.click());
+      await act(async () => undefined);
+      return container.querySelector('[role="alert"]')?.textContent ?? '';
+    };
+
+    // As a new agent does: the default prompt, so the step runs as added.
+    // Its own text stays empty until the first row is picked.
+    it('starts a new step on the default prompt', async () => {
+      await render();
+      await act(async () =>
+        container
+          .querySelector<HTMLButtonElement>('[data-add="agent"]')!
+          .click(),
+      );
+      const added = [
+        ...container.querySelectorAll<HTMLButtonElement>('[data-node]'),
+      ].find((b) => b.dataset.node!.startsWith('agent_'))!;
+      await act(async () => added.click());
+      expect(config()).toEqual(
+        expect.objectContaining({ system_prompt: '', prompt_id: 'default' }),
+      );
+      // Named as the palette names it, translated, not "agent node".
+      expect(
+        (panel.props!.node as { data: { title: string; label: string } }).data,
+      ).toEqual(
+        expect.objectContaining({
+          title: 'agents.workflow.builder.aiAgent',
+          label: 'agents.workflow.builder.aiAgent',
+        }),
+      );
+    });
+
+    // Like a step's model: a draft saves without it, publishing asks for it.
+    it('asks for a prompt before publishing a step with neither text nor a saved one', async () => {
+      api.agentStatus = 'draft';
+      api.workflow = workflowWith({
+        model_id: 'm1',
+        llm_name: 'openai',
+        system_prompt: '  ',
+        prompt_id: null,
+      });
+      await render();
+      expect(await publishErrors()).toContain(
+        'agents.workflow.validation.agentPrompt',
+      );
+    });
+
+    // A null text runs nothing, unlike a graph saved without the key.
+    it('asks for a prompt before publishing a step whose text is null', async () => {
+      api.agentStatus = 'draft';
+      api.workflow = workflowWith({
+        model_id: 'm1',
+        llm_name: 'openai',
+        system_prompt: null,
+        prompt_id: null,
+      });
+      await render();
+      expect(await publishErrors()).toContain(
+        'agents.workflow.validation.agentPrompt',
+      );
+    });
+
+    it('publishes a step that runs a saved prompt over empty text', async () => {
+      api.agentStatus = 'draft';
+      api.updateAgent.mockImplementation(() =>
+        ok({ success: true, id: 'a1', workflow_id: 'w1', key: 'k' }),
+      );
+      api.workflow = workflowWith({
+        model_id: 'm1',
+        llm_name: 'openai',
+        system_prompt: '',
+        prompt_id: 'p1',
+      });
+      await render();
+      expect(await publishErrors()).toBe('');
+      const form = api.updateAgent.mock.calls.at(-1)![1] as FormData;
+      expect(form.get('status')).toBe('published');
+      // An agent step's saved data is its config.
+      const graph = JSON.parse(form.get('workflow_graph') as string) as {
+        nodes: { id: string; data: Record<string, unknown> }[];
+      };
+      expect(graph.nodes.find((n) => n.id === 'agent')!.data).toEqual(
+        expect.objectContaining({ prompt_id: 'p1' }),
+      );
+    });
+
+    it("hands the panel the prompts' names and who added them", async () => {
+      api.workflow = {
+        ...workflowWith({ model_id: 'm1', prompt_id: 'p9' }),
+        ref_details: {
+          tools: [],
+          sources: [],
+          folders: [],
+          prompts: [{ id: 'p9', name: "Lena's rules" }],
+        },
+        resource_sponsors: [
+          {
+            key: 'prompt:p9',
+            type: 'prompt',
+            id: 'p9',
+            user_id: 'lena',
+            label: 'lena@example.com',
+            active: true,
+          },
+        ],
+      };
+      await render();
+      await select('agent');
+      expect(panel.props!.attachedPrompts).toEqual([
+        { id: 'p9', label: "Lena's rules" },
+      ]);
+      const addedBy = panel.props!.promptAddedBy as (id: string) => string;
+      expect(addedBy('p9')).toBe('agents.form.sponsors.addedBy');
+      expect(addedBy('p1')).toBeNull();
+    });
+  });
+
+  // Every type the palette adds is named as the palette names it, in the
+  // user's language, not "state node" or a literal English name.
+  describe("a new step's title", () => {
+    it.each([
+      ['agent', 'agents.workflow.builder.aiAgent'],
+      ['end', 'agents.workflow.nodes.end'],
+      ['note', 'agents.workflow.nodes.note'],
+      ['state', 'agents.workflow.nodes.setState'],
+      ['condition', 'agents.workflow.nodes.condition'],
+      ['ask_person', 'agents.workflow.nodes.askPerson'],
+      ['code', 'agents.workflow.nodes.code'],
+      ['loop', 'agents.workflow.nodes.loop'],
+    ])('names a new %s step %s', async (type, key) => {
+      await render();
+      await act(async () =>
+        container
+          .querySelector<HTMLButtonElement>(`[data-add="${type}"]`)!
+          .click(),
+      );
+      const added = [
+        ...container.querySelectorAll<HTMLButtonElement>('[data-node]'),
+      ].find((b) => b.dataset.node!.startsWith(`${type}_`))!;
+      await act(async () => added.click());
+      expect(
+        (nodePanel.props!.node as { data: { title: string; label: string } })
+          .data,
+      ).toEqual(expect.objectContaining({ title: key, label: key }));
+    });
+
+    it('keeps the title a saved step already has', async () => {
+      await render();
+      await select('agent');
+      expect(
+        (nodePanel.props!.node as { data: { title: string } }).data.title,
+      ).toBe('Agent');
+    });
+  });
+
+  // An AI Agent step's prompt view (or Expand) widens the docked panel,
+  // narrowing the canvas: a step it hid pans back into view.
+  describe('the docked panel widening', () => {
+    let resize: ((width: number) => void) | null = null;
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      flowState.setViewport.mockReset();
+      // The step sits at 600..800 across, 100..160 down.
+      flowState.node = {
+        positionAbsolute: { x: 600, y: 100 },
+        width: 200,
+        height: 60,
+      };
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          constructor(
+            callback: (entries: { contentRect: { width: number } }[]) => void,
+          ) {
+            resize = (width) => callback([{ contentRect: { width } }]);
+          }
+          observe() {}
+          disconnect() {}
+        },
+      );
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+      resize = null;
+    });
+
+    const canvasWidth = (width: number) => {
+      const canvas = container.querySelector(
+        '[data-testid="canvas"]',
+      )!.parentElement!;
+      canvas.getBoundingClientRect = () =>
+        ({ left: 0, top: 0, right: width, width, height: 600 }) as DOMRect;
+      act(() => resize!(width));
+    };
+
+    it('pans a step the panel now covers into what is left, once it settles', async () => {
+      await render();
+      await select('agent');
+      canvasWidth(1000);
+      canvasWidth(700);
+      expect(flowState.setViewport).not.toHaveBeenCalled();
+      act(() => vi.runAllTimers());
+      expect(flowState.setViewport).toHaveBeenCalledTimes(1);
+      expect(flowState.setViewport.mock.calls[0][0]).toEqual({
+        x: 350 - 700,
+        y: 0,
+        zoom: 1,
+      });
+    });
+
+    it('leaves the canvas where it is while the step stays in view', async () => {
+      await render();
+      await select('agent');
+      canvasWidth(1200);
+      canvasWidth(900);
+      act(() => vi.runAllTimers());
+      expect(flowState.setViewport).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('Start from an agent', () => {
+    type Lead = {
+      props: {
+        requested: boolean;
+        onCopy: (patch: Record<string, unknown>, schemaText: string) => void;
+      };
+    };
+    const lead = () => nodePanel.props!.lead as Lead;
+    const menu = () =>
+      (nodePanel.props!.menuOptions ?? []) as {
+        label: string;
+        onClick: () => void;
+      }[];
+
+    it("offers Copy from agent… in an AI Agent step's menu, which opens the picker", async () => {
+      await render();
+      await select('agent');
+      expect(lead().props.requested).toBe(false);
+      expect(menu().map((option) => option.label)).toEqual([
+        'agents.workflow.builder.fromAgent.menu',
+      ]);
+      await act(async () => menu()[0].onClick());
+      expect(lead().props.requested).toBe(true);
+
+      // Another node has neither.
+      await select('end');
+      expect(nodePanel.props!.lead).toBeUndefined();
+      expect(menu()).toEqual([]);
+      await select('agent');
+      expect(lead().props.requested).toBe(false);
+    });
+
+    it("puts the copy on the step, its schema in the step's schema field", async () => {
+      await render();
+      await select('agent');
+      const schemaText = '{\n  "type": "object"\n}';
+      await act(async () =>
+        lead().props.onCopy(
+          {
+            prompt_id: 'p1',
+            tools: ['t1'],
+            sources: [],
+            folders: [],
+            agent_type: 'research',
+            json_schema: { type: 'object' },
+          },
+          schemaText,
+        ),
+      );
+      const config = (
+        panel.props!.node as { data: { config: Record<string, unknown> } }
+      ).data.config;
+      expect(config).toEqual(
+        expect.objectContaining({
+          prompt_id: 'p1',
+          tools: ['t1'],
+          agent_type: 'research',
+          json_schema: { type: 'object' },
+          // Not copied: the step's own message stays.
+          prompt_template: 'Hi',
+        }),
+      );
+      expect(panel.props!.jsonSchemaText).toBe(schemaText);
+      expect(panel.props!.jsonSchemaError).toBeNull();
+    });
+  });
+
+  // The open step's prompt view may hold unsaved text: closing the panel or
+  // opening another node waits for its answer.
+  describe("leaving an AI Agent step's prompt view", () => {
+    type Leave = { current: ((then: () => void) => void) | null };
+    const shownNode = () => (nodePanel.props!.node as { id: string }).id;
+
+    it('opens another node only once the step lets go', async () => {
+      await render();
+      await select('agent');
+      const leaveRef = panel.props!.leaveRef as Leave;
+      let held: (() => void) | null = null;
+      leaveRef.current = (then) => {
+        held = then;
+      };
+      await select('end');
+      expect(shownNode()).toBe('agent');
+      await act(async () => held!());
+      expect(shownNode()).toBe('end');
+    });
+
+    it('closes the panel only once the step lets go', async () => {
+      await render();
+      await select('agent');
+      const leaveRef = panel.props!.leaveRef as Leave;
+      let held: (() => void) | null = null;
+      leaveRef.current = (then) => {
+        held = then;
+      };
+      const onClose = nodePanel.props!.onClose as () => void;
+      await act(async () => onClose());
+      expect(
+        container.querySelector('[data-testid="node-panel"]'),
+      ).not.toBeNull();
+      await act(async () => held!());
+      expect(container.querySelector('[data-testid="node-panel"]')).toBeNull();
+    });
+
+    // Its text isn't in the graph, so the step reports it: the header's
+    // exits and a reload ask for it too.
+    it("asks before the header's Agents crumb leaves unsaved prompt text", async () => {
+      await render();
+      await select('agent');
+      const onDirty = panel.props!.onPromptDirtyChange as (d: boolean) => void;
+      await act(async () => onDirty(true));
+      const unload = new Event('beforeunload', { cancelable: true });
+      window.dispatchEvent(unload);
+      expect(unload.defaultPrevented).toBe(true);
+      await act(async () =>
+        container
+          .querySelector<HTMLAnchorElement>('a[href="/agents/manage"]')!
+          .click(),
+      );
+      expect(
+        container.querySelector('[data-testid="confirm"]')?.textContent,
+      ).toBe('components.unsavedChanges.leaveTitle');
+      expect(nodeButton('end')).not.toBeNull();
+    });
+
+    it('asks on Escape too, and reselecting the same node does not ask', async () => {
+      await render();
+      await select('agent');
+      const leaveRef = panel.props!.leaveRef as Leave;
+      const guard = vi.fn();
+      leaveRef.current = guard;
+      await select('agent');
+      expect(guard).not.toHaveBeenCalled();
+      await press(document.body, { key: 'Escape' });
+      expect(guard).toHaveBeenCalledTimes(1);
+      expect(
+        container.querySelector('[data-testid="node-panel"]'),
+      ).not.toBeNull();
+    });
+
+    // Undo and Redo that would remove the open step leave it first: its
+    // unsaved prompt text isn't in the graph history.
+    const nodeIds = () =>
+      Array.from(container.querySelectorAll<HTMLElement>('[data-node]')).map(
+        (el) => el.dataset.node!,
+      );
+    const panelOpen = () =>
+      container.querySelector('[data-testid="node-panel"]') !== null;
+    const holdLeave = () => {
+      const leaveRef = panel.props!.leaveRef as Leave;
+      const held: { then: (() => void) | null } = { then: null };
+      const guard = vi.fn((then: () => void) => {
+        held.then = then;
+      });
+      leaveRef.current = guard;
+      return { guard, held };
+    };
+    const addAgentStep = async () => {
+      const before = nodeIds();
+      await act(async () =>
+        container
+          .querySelector<HTMLButtonElement>('[data-add="agent"]')!
+          .click(),
+      );
+      const added = nodeIds().find((id) => !before.includes(id))!;
+      await select(added);
+      return added;
+    };
+
+    it.each([
+      ['Cmd+Z', { key: 'z', metaKey: true }],
+      ['Ctrl+Z', { key: 'z', ctrlKey: true }],
+      ['the toolbar', null],
+    ])(
+      'asks before %s undoes the open step away, and changes nothing until it lets go',
+      async (_label, keys) => {
+        await render();
+        const added = await addAgentStep();
+        expect(shownNode()).toBe(added);
+        const { guard, held } = holdLeave();
+
+        if (keys) await press(document.body, keys);
+        else await act(async () => (controls.props!.onUndo as () => void)());
+        expect(guard).toHaveBeenCalledTimes(1);
+        // Cancelled (still unanswered): the step, its panel and its prompt
+        // view stay as they were.
+        expect(nodeIds()).toContain(added);
+        expect(panelOpen()).toBe(true);
+        expect(shownNode()).toBe(added);
+
+        await act(async () => held.then!());
+        expect(nodeIds()).not.toContain(added);
+        expect(panelOpen()).toBe(false);
+      },
+    );
+
+    it.each([
+      ['Cmd+Shift+Z', { key: 'z', metaKey: true, shiftKey: true }],
+      ['Ctrl+Y', { key: 'y', ctrlKey: true }],
+      ['the toolbar', null],
+    ])('asks before %s redoes the open step away', async (_label, keys) => {
+      await render();
+      await select('end');
+      await press(document.body, { key: 'Backspace' });
+      expect(nodeIds()).not.toContain('end');
+      await press(document.body, { key: 'z', ctrlKey: true });
+      expect(nodeIds()).toContain('end');
+      await select('agent');
+      const { guard, held } = holdLeave();
+      await select('end');
+      await act(async () => held.then!());
+      expect(shownNode()).toBe('end');
+      guard.mockClear();
+      held.then = null;
+
+      if (keys) await press(document.body, keys);
+      else await act(async () => (controls.props!.onRedo as () => void)());
+      expect(guard).toHaveBeenCalledTimes(1);
+      expect(nodeIds()).toContain('end');
+      expect(shownNode()).toBe('end');
+
+      await act(async () => held.then!());
+      expect(nodeIds()).not.toContain('end');
+      expect(panelOpen()).toBe(false);
+    });
+
+    it('undoes at once while the open step stays in the graph', async () => {
+      await render();
+      await select('agent');
+      const { guard } = holdLeave();
+      const before = nodeIds();
+      await act(async () =>
+        container
+          .querySelector<HTMLButtonElement>('[data-add="note"]')!
+          .click(),
+      );
+      expect(nodeIds()).toHaveLength(before.length + 1);
+
+      await press(document.body, { key: 'z', ctrlKey: true });
+      expect(guard).not.toHaveBeenCalled();
+      expect(nodeIds()).toEqual(before);
+      expect(shownNode()).toBe('agent');
+    });
+
+    // Duplicate and Delete from the panel's menu, and Delete from the
+    // canvas, leave the open step first: Duplicate opens the copy, Delete
+    // closes the panel.
+    it('asks before the menu duplicates the open step, and opens the copy only once it lets go', async () => {
+      await render();
+      await select('agent');
+      const { guard, held } = holdLeave();
+      const before = nodeIds();
+
+      await act(async () => (nodePanel.props!.onDuplicate as () => void)());
+      expect(guard).toHaveBeenCalledTimes(1);
+      // Stayed (still unanswered): no copy, the step stays open.
+      expect(nodeIds()).toEqual(before);
+      expect(shownNode()).toBe('agent');
+
+      await act(async () => held.then!());
+      const copy = nodeIds().find((id) => !before.includes(id));
+      expect(copy).toBeDefined();
+      expect(shownNode()).toBe(copy);
+    });
+
+    // Save and leave puts the prompt view's text (or a new saved prompt) on
+    // the step just before it lets go: the copy holds it; Leave without
+    // saving copies the step as it was.
+    type Config = { system_prompt?: string; prompt_id?: string | null };
+    it.each([
+      ['its own text', { system_prompt: 'Saved now' }],
+      ['a new saved prompt', { prompt_id: 'p2' }],
+      ['nothing (left without saving)', null],
+    ])(
+      'duplicates the step with %s saved on the way out',
+      async (_label, saved) => {
+        api.workflow = workflowWith({
+          model_id: 'm1',
+          llm_name: 'openai',
+          system_prompt: 'Saved before',
+          prompt_id: null,
+        });
+        await render();
+        await select('agent');
+        const leaveRef = panel.props!.leaveRef as Leave;
+        leaveRef.current = (then) => {
+          if (saved) {
+            const onUpdate = panel.props!.onUpdate as (data: object) => void;
+            const node = panel.props!.node as { data: { config: Config } };
+            onUpdate({ config: { ...node.data.config, ...saved } });
+          }
+          then();
+        };
+        const before = nodeIds();
+
+        await act(async () => (nodePanel.props!.onDuplicate as () => void)());
+        const copy = nodeIds().find((id) => !before.includes(id))!;
+        expect(shownNode()).toBe(copy);
+        const shownConfig = () =>
+          (nodePanel.props!.node as { data: { config: Config } }).data.config;
+        const expected = {
+          system_prompt: 'Saved before',
+          prompt_id: null,
+          ...saved,
+        };
+        expect(shownConfig()).toMatchObject(expected);
+        // The graph's copy too: picked again from the canvas.
+        await select(copy);
+        expect(shownConfig()).toMatchObject(expected);
+      },
+    );
+
+    it.each([
+      ['the menu', null],
+      ['Delete on the canvas', { key: 'Delete' }],
+      ['Backspace on the page', { key: 'Backspace' }],
+    ])(
+      'asks before %s deletes the open step, and deletes it only once it lets go',
+      async (_label, keys) => {
+        await render();
+        await select('agent');
+        const { guard, held } = holdLeave();
+
+        if (keys)
+          await press(
+            keys.key === 'Delete' ? nodeButton('agent')! : document.body,
+            keys,
+          );
+        else await act(async () => (nodePanel.props!.onDelete as () => void)());
+        expect(guard).toHaveBeenCalledTimes(1);
+        // Stayed (still unanswered): the step and its panel stay.
+        expect(nodeIds()).toContain('agent');
+        expect(panelOpen()).toBe(true);
+        expect(shownNode()).toBe('agent');
+
+        await act(async () => held.then!());
+        expect(nodeIds()).not.toContain('agent');
+        expect(panelOpen()).toBe(false);
+      },
+    );
+
+    it('deletes at once once no step is open', async () => {
+      await render();
+      await select('agent');
+      const { guard, held } = holdLeave();
+      await act(async () => (nodePanel.props!.onClose as () => void)());
+      await act(async () => held.then!());
+      expect(panelOpen()).toBe(false);
+      guard.mockClear();
+
+      // The closed step is still the selection: the canvas deletes it as is.
+      await press(document.body, { key: 'Delete' });
+      expect(guard).not.toHaveBeenCalled();
+      expect(nodeIds()).not.toContain('agent');
     });
   });
 });

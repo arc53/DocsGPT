@@ -8,6 +8,7 @@ import {
   Play,
   Repeat,
   StickyNote,
+  UserCheck,
 } from 'lucide-react';
 
 // Components, not elements: the preview's step list draws them at 12px, its
@@ -21,6 +22,7 @@ export const NODE_ICONS: Record<string, LucideIcon> = {
   condition: GitBranch,
   code: CodeXml,
   loop: Repeat,
+  ask_person: UserCheck,
 };
 
 export const NODE_COLORS: Record<string, string> = {
@@ -32,4 +34,5 @@ export const NODE_COLORS: Record<string, string> = {
   condition: 'text-warning',
   code: 'text-info',
   loop: 'text-primary',
+  ask_person: 'text-warning',
 };

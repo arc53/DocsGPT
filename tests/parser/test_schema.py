@@ -90,6 +90,15 @@ class TestDocumentBase:
         lc_doc = doc.to_vector_format()
         assert lc_doc.metadata == {}
 
+    def test_the_parsers_own_id_never_becomes_the_chunks_document_id(self):
+        """The catalog's ``doc_id`` (derived from the source and key) is the only one a chunk carries."""
+        from docsgpt.parser.schema.base import Document
+
+        stamped = Document(text="a", doc_id="drive-file-1-0", extra_info={"doc_id": "derived", "source": "a.md"})
+        unstamped = Document(text="b", doc_id="drive-file-1-1", extra_info={"source": "a.md"})
+        assert stamped.to_vector_format().metadata == {"doc_id": "derived", "source": "a.md"}
+        assert unstamped.to_vector_format().metadata == {"source": "a.md"}
+
     def test_document_from_vector_format(self):
         """Cover line 34: Document.from_vector_format creates Document."""
         from docsgpt.parser.schema.base import Document

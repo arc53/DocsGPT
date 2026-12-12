@@ -72,7 +72,9 @@ def stored_graph_errors(conn, workflow_id, owner_id: str) -> list:
     if workflow is None:
         return []
     nodes, edges = stored_graph(conn, workflow)
-    return validate_workflow_structure(nodes, edges, user_id=owner_id)
+    # Everyone the stored steps name in Specific people mode was checked when named, a draft save included
+    # (``workflow_graph_errors``); one who has left since is skipped at run time.
+    return validate_workflow_structure(nodes, edges, user_id=owner_id, stored_nodes=nodes)
 
 
 def runs_outside_builder(conn, agent: dict) -> bool:
@@ -229,7 +231,7 @@ def agent_borrowed_refs(
 
     Its own tools and sources, the sources of its knowledge folders, and for
     a workflow agent those of its nodes (see ``resource_access.borrowed_refs``).
-    A prompt counts only when another team owns it: a team's items stay with
+    A prompt (its own, or a node's) counts only when another team owns it: a team's items stay with
     the people who reach them, while a prompt a person lends never did. A
     share paused by its team's lock still counts: unlocking brings it back.
     Such an agent may not get a key, a public link or a webhook.
@@ -251,8 +253,38 @@ def agent_borrowed_refs(
         conn, owner, agent_refs(agent), agent.get("knowledge_folder_ids") or [],
         holder_type="agent" if holder else None, holder=holder,
     )
-    prompt_id = str(agent.get("prompt_id") or "").lower()
-    if looks_like_uuid(prompt_id):
+    found.extend(_team_prompts_borrowed(conn, owner, [agent.get("prompt_id")]))
+    if agent.get("agent_type") != "workflow":
+        return found
+    reads = reads or WorkflowReads(conn)
+    workflow = reads.workflow(agent)
+    nodes = reads.nodes(agent, nodes)
+    node_refs = _node_refs(nodes)
+    for ref in borrowed_refs(
+        conn, owner, node_refs, _node_folder_refs(nodes),
+        holder_type="workflow" if workflow else None, holder=workflow,
+    ) + _team_prompts_borrowed(conn, owner, [rid for kind, rid in node_refs if kind == "prompt"]):
+        if ref not in found:
+            found.append(ref)
+    return found
+
+
+def _team_prompts_borrowed(conn, owner: Optional[str], prompt_ids: list) -> list:
+    """The ``("prompt", id)`` pairs among ``prompt_ids`` that another team owns and ``owner`` reaches.
+
+    Args:
+        conn: Open database connection.
+        owner: The holder's owner.
+        prompt_ids: An agent's prompt, or its workflow nodes' (presets and empties are skipped).
+
+    Returns:
+        list: The borrowed pairs, ids lowercased, each once.
+    """
+    found: list = []
+    for raw in prompt_ids:
+        prompt_id = str(raw or "").lower()
+        if not looks_like_uuid(prompt_id) or ("prompt", prompt_id) in found:
+            continue
         prompt_owner = resource_owner(conn, "prompt", prompt_id)
         if (
             is_principal_id(prompt_owner)
@@ -260,17 +292,6 @@ def agent_borrowed_refs(
             and (can_use_ref(conn, "prompt", prompt_id, owner) or shared_in(conn, "prompt", prompt_id, owner))
         ):
             found.append(("prompt", prompt_id))
-    if agent.get("agent_type") != "workflow":
-        return found
-    reads = reads or WorkflowReads(conn)
-    workflow = reads.workflow(agent)
-    nodes = reads.nodes(agent, nodes)
-    for ref in borrowed_refs(
-        conn, owner, _node_refs(nodes), _node_folder_refs(nodes),
-        holder_type="workflow" if workflow else None, holder=workflow,
-    ):
-        if ref not in found:
-            found.append(ref)
     return found
 
 

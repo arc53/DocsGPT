@@ -32,12 +32,14 @@ const cardVariants = cva(
       },
       tone: {
         default: '',
-        // Danger zones and a red stat tile: the status soft fill and border.
+        // Danger zones and a red stat tile: the status border on a red tint
+        // lighter than the Alert's /10, so red text on it (a
+        // destructive-outline Remove) reaches AA: 4.51:1 in light, 4.23 at /10.
         // Listed after `variant` so twMerge lets it win on any surface. Muted
         // text fails AA on the red fill, so it reads as foreground inside,
         // except a hovered Button, which keeps its own hover colour.
         destructive:
-          'border-destructive/50 bg-destructive/10 border [&_.text-muted-foreground:not([data-slot=button]:hover)]:text-foreground',
+          'border-destructive/50 bg-destructive/5 border [&_.text-muted-foreground:not([data-slot=button]:hover)]:text-foreground',
       },
       padding: {
         none: 'p-0',

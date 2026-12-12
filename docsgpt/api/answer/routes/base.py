@@ -52,6 +52,7 @@ from docsgpt.storage.db.repositories.user_logs import UserLogsRepository
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.activity.flags import clear_stop, stop_requested
 from docsgpt.events.publisher import publish_user_event
+from docsgpt.notifications.paused_turn import notify_paused_turn
 from docsgpt.streaming.event_replay import format_sse_event, sse_json
 from docsgpt.streaming.message_journal import (
     BatchedJournalWriter,
@@ -914,7 +915,6 @@ class BaseAnswerResource:
         conversation_id: Optional[str],
         user_api_key: Optional[str],
         decoded_token: Dict[str, Any],
-        isNoneDoc: bool = False,
         index: Optional[int] = None,
         should_persist: bool = True,
         visibility: str = "hidden",
@@ -941,7 +941,6 @@ class BaseAnswerResource:
             conversation_id: Existing conversation ID
             user_api_key: User's API key if any
             decoded_token: Decoded JWT token
-            isNoneDoc: Flag for document-less responses
             index: Index of message to update
             should_persist: Whether to persist the conversation
             visibility: ``listed`` (sidebar) or ``hidden`` for a new
@@ -1047,6 +1046,8 @@ class BaseAnswerResource:
         # mid-stream still leaves the question queryable. Continuations
         # reuse the original placeholder.
         reserved_message_id: Optional[str] = None
+        # The reserved row's ``timestamp``, which the conversation API returns for the turn.
+        reserved_timestamp: Optional[str] = None
         # Intentional: a continuation round reserves no new WAL row, so on the
         # stateless ``/v1`` path the intermediate tool rounds aren't persisted
         # (only the first turn + the final answer turn are). Accepted as-is.
@@ -1090,6 +1091,7 @@ class BaseAnswerResource:
                 )
                 conversation_id = reservation["conversation_id"]
                 reserved_message_id = reservation["message_id"]
+                reserved_timestamp = reservation.get("timestamp")
             except Exception as e:
                 logger.error(
                     f"Failed to reserve message row before stream: {e}",
@@ -1415,6 +1417,9 @@ class BaseAnswerResource:
                             str(conversation_id) if conversation_id else None
                         ),
                         "request_id": request_id,
+                        # A resumed turn reserves no row here; its client
+                        # already has the timestamp from the first stream.
+                        **({"timestamp": reserved_timestamp} if reserved_timestamp else {}),
                     }
                 )
 
@@ -1633,6 +1638,14 @@ class BaseAnswerResource:
                         if workflow_run_id:
                             query_metadata["workflow_run_id"] = workflow_run_id
                         yield _emit(line)
+                    elif line.get("type") == "person_request":
+                        # The workflow stopped at an Ask a Person step and was saved
+                        # waiting; the turn ends here. The message keeps the request
+                        # so the chat draws its card on reload; the rest of the run
+                        # arrives later as a new message.
+                        if isinstance(line.get("request"), dict):
+                            query_metadata["person_request"] = line["request"]
+                        yield _emit(line)
                     else:
                         yield _emit(line)
             _record_answered_by(agent, query_metadata)
@@ -1645,6 +1658,36 @@ class BaseAnswerResource:
                         "schema": schema_info,
                     }
                 )
+
+            # A team agent's key with its setting on ``ask``: the gated calls are asked about in
+            # Activity (``person_requests.tool_pause``) and the turn ends like any other, waiting.
+            # Nothing is saved under the team's principal, whom nobody can answer for.
+            if paused and getattr(getattr(agent, "tool_executor", None), "asks_for_approval", False) is True:
+                from docsgpt.person_requests.tool_pause import pause_key_turn
+
+                paused = False
+                pending_pause_event = None
+                waiting_request = pause_key_turn(
+                    agent,
+                    getattr(agent, "_pending_continuation", None) or {},
+                    conversation_id=str(conversation_id) if conversation_id else None,
+                    query=question,
+                    model_id=model_id,
+                )
+                if waiting_request is not None:
+                    query_metadata["person_request"] = waiting_request
+                    yield _emit({"type": "person_request", "request": waiting_request})
+                else:
+                    from docsgpt.agents import unattended_approvals
+
+                    # Other turns may have taken the agent's last places since the call was made.
+                    full = unattended_approvals.tool_requests_full(getattr(agent, "agent_id", None))
+                    stream_error = (
+                        unattended_approvals.TOO_MANY_WAITING
+                        if full
+                        else "Nobody could be asked to approve this action, so it did not run."
+                    )
+                    yield _emit({"type": "error", "error": stream_error})
 
             # Record a yielded error before any early return so the pause /
             # stateless-tool-round paths persist it too. No producer currently
@@ -1802,59 +1845,22 @@ class BaseAnswerResource:
                         prior_turn={"response": response_full, "thought": thought, "segments": segments.items},
                     )
 
-                    # Notify the user out-of-band so they can navigate back and
-                    # resolve the pause. Only ``awaiting_approval`` pauses need a
-                    # human; ``requires_client_execution`` pauses are resolved by
-                    # the client, so notifying for those is non-actionable noise.
-                    # Also gated on ``state_saved``: a missing pending_tool_state
-                    # row would 404 the resume endpoint.
-                    user_id_for_event = (
-                        decoded_token.get("sub") if decoded_token else None
-                    )
-                    approval_calls = [
-                        tc
-                        for tc in (
-                            continuation.get("pending_tool_calls", [])
-                            if continuation
-                            else []
-                        )
-                        if isinstance(tc, dict)
-                        and tc.get("pause_type") == "awaiting_approval"
-                    ]
-                    if (
-                        state_saved
-                        and user_id_for_event
-                        and conversation_id
-                        and approval_calls
-                    ):
-                        # Trim each pending tool call to its identifying metadata
-                        # so a multi-MB argument can't blow out the per-event
-                        # payload cap. Full args come from pending_tool_state.
-                        pending_summaries = [
-                            {
-                                k: tc.get(k)
-                                for k in (
-                                    "call_id",
-                                    "tool_name",
-                                    "action_name",
-                                    "name",
-                                )
-                                if tc.get(k) is not None
-                            }
-                            for tc in approval_calls
-                        ]
-                        publish_user_event(
-                            user_id_for_event,
-                            "tool.approval.required",
-                            {
-                                "conversation_id": str(conversation_id),
-                                "message_id": reserved_message_id,
-                                "pending_tool_calls": pending_summaries,
-                            },
-                            scope={
-                                "kind": "conversation",
-                                "id": str(conversation_id),
-                            },
+                    # Tell the person the turn waits on (an approval or the
+                    # assistant's questions): the approval event, then a toast
+                    # or a push and the unread mark unless they watch the chat.
+                    # A ``requires_client_execution`` pause is the client's to
+                    # resolve, so nobody is told. Gated on ``state_saved``: a
+                    # missing pending_tool_state row would 404 the resume.
+                    if state_saved:
+                        notify_paused_turn(
+                            user_id=decoded_token.get("sub") if decoded_token else None,
+                            conversation_id=str(conversation_id),
+                            message_id=reserved_message_id,
+                            pending_tool_calls=continuation.get("pending_tool_calls") or [],
+                            # An API-key or widget client answers its own questions.
+                            outside_caller=getattr(
+                                getattr(agent, "tool_executor", None), "external_caller", False
+                            ) is True,
                         )
 
                 # Continuation state (and any first-turn conversation row) is
@@ -1870,9 +1876,6 @@ class BaseAnswerResource:
                     journal_writer.close()
                 return
 
-            if isNoneDoc:
-                for doc in source_log_docs:
-                    doc["source"] = "None"
             # Hidden API conversations keep the deterministic fallback title.
             # Do not put an extra (potentially high-reasoning) LLM request on
             # their response critical path.
@@ -2135,9 +2138,6 @@ class BaseAnswerResource:
             finalized_complete = False
             if should_persist and response_full:
                 try:
-                    if isNoneDoc:
-                        for doc in source_log_docs:
-                            doc["source"] = "None"
                     llm = None
                     if visibility == "listed":
                         title_model_id = settings.TITLE_MODEL_ID or model_id
@@ -2745,6 +2745,8 @@ class BaseAnswerResource:
         pending_tool_calls = None
         artifacts: List[Dict[str, Any]] = []
         attachments: List[Dict[str, Any]] = []
+        # The request a workflow run stopped at, if it did.
+        waiting: Optional[Dict[str, Any]] = None
 
         for line in stream:
             try:
@@ -2783,6 +2785,10 @@ class BaseAnswerResource:
                     )
                 elif event["type"] == "thought":
                     thought += event["thought"]
+                elif event["type"] == "person_request":
+                    from docsgpt.person_requests.chat import waiting_view
+
+                    waiting = waiting_view(event.get("request"))
                 elif event["type"] == "error":
                     logger.error(f"Error from stream: {event['error']}")
                     return {
@@ -2831,6 +2837,9 @@ class BaseAnswerResource:
 
         if is_structured:
             result["extra"] = {"structured": True, "schema": schema_info}
+
+        if waiting is not None:
+            result["extra"] = {**(result.get("extra") or {}), "waiting": waiting}
 
         return result
 

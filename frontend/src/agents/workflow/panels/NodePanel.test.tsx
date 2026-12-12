@@ -1,4 +1,4 @@
-import { act } from 'react';
+import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { type Node } from 'reactflow';
 
@@ -40,7 +40,11 @@ describe('NodePanel', () => {
     document.body.innerHTML = '';
   });
 
-  const render = (node: Node) => {
+  const render = (
+    node: Node,
+    subview = false,
+    extra: Partial<ComponentProps<typeof NodePanel>> = {},
+  ) => {
     const handlers = {
       onClose: vi.fn(),
       onDuplicate: vi.fn(),
@@ -49,7 +53,7 @@ describe('NodePanel', () => {
     };
     act(() => {
       root.render(
-        <NodePanel node={node} {...handlers}>
+        <NodePanel node={node} subview={subview} {...handlers} {...extra}>
           <div data-testid="body">body</div>
         </NodePanel>,
       );
@@ -126,5 +130,54 @@ describe('NodePanel', () => {
     expect(label.className).toContain('bg-background');
     expect(container.querySelector('[data-testid="body"]')).not.toBeNull();
     expect(onUpdate).not.toHaveBeenCalled();
+  });
+
+  // A step's prompt fills the body: the title field steps aside and the
+  // panel takes at least half the canvas, keeping the step's header.
+  it('gives a subview the body and at least half the width', () => {
+    render(agentNode, true);
+    const panel = container.querySelector<HTMLElement>(
+      '[data-slot="side-panel"]',
+    )!;
+    expect(panel.dataset.width).not.toBe('compact');
+    expect(container.querySelector('input')).toBeNull();
+    expect(container.querySelector('[data-testid="body"]')).not.toBeNull();
+    expect(panel.querySelector('h2')!.textContent).toBe('Classify request');
+  });
+
+  // An AI Agent step's Start from an agent sits above its title, and its
+  // Copy from agent… leads the node menu.
+  it("puts the type's lead above the title and its items first in the menu", () => {
+    const copy = vi.fn();
+    render(agentNode, false, {
+      lead: <div data-testid="lead">lead</div>,
+      menuOptions: [{ label: 'copy-from-agent', onClick: copy }],
+    });
+    const lead = container.querySelector('[data-testid="lead"]')!;
+    const title = container.querySelector('input')!;
+    expect(
+      lead.compareDocumentPosition(title) &
+        globalThis.Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    act(() => {
+      menuTrigger()!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    const items = Array.from(
+      document.querySelectorAll('[role="menuitem"]'),
+    ) as HTMLElement[];
+    expect(items.map((i) => i.textContent)).toEqual([
+      'copy-from-agent',
+      'agents.workflow.builder.duplicateNode',
+      'agents.workflow.builder.deleteNode',
+    ]);
+    act(() => items[0].click());
+    expect(copy).toHaveBeenCalled();
+  });
+
+  it('drops the lead while a subview has the body', () => {
+    render(agentNode, true, { lead: <div data-testid="lead">lead</div> });
+    expect(container.querySelector('[data-testid="lead"]')).toBeNull();
   });
 });

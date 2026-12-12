@@ -70,6 +70,7 @@ _PLACEHOLDER_USER_TEXT = "(no user message provided)"
 _STOP_REASON_MAP = {
     "tool_use": "tool_calls",
     "max_tokens": "length",
+    "model_context_window_exceeded": "length",
     "end_turn": "stop",
     "stop_sequence": "stop",
     "pause_turn": "stop",
@@ -206,6 +207,8 @@ class AnthropicLLM(BaseLLM):
     provider_name = "anthropic"
     # Internal gen kwarg; ``_build_request`` sends it as ``output_config.format``.
     structured_output_kwarg = "output_format"
+    # The Messages API requires ``max_tokens``; a call that names none gets this.
+    default_max_tokens = DEFAULT_MAX_TOKENS
 
     def __init__(self, api_key=None, user_api_key=None, base_url=None, *args, **kwargs):
 

@@ -12,6 +12,9 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Generator, Iterator, List, Optional, TYPE_CHECKING
 
+from celery.exceptions import SoftTimeLimitExceeded
+from pydantic import ValidationError
+
 from docsgpt import tracing
 from docsgpt.agents.cannot_complete import cannot_complete_reason
 from docsgpt.agents.workflows.cel_evaluator import CelEvaluationError, evaluate_cel
@@ -47,6 +50,7 @@ from docsgpt.agents.workflows.schemas import (
     STREAM_OUTPUT_VALUES,
     AgentNodeConfig,
     AgentType,
+    AskPersonNodeConfig,
     CodeNodeConfig,
     ConditionNodeConfig,
     ExecutionStatus,
@@ -83,6 +87,18 @@ StateValue = Any
 WorkflowState = Dict[str, StateValue]
 TEMPLATE_RESERVED_NAMESPACES = {"agent", "artifacts", "system", "source", "tools", "passthrough"}
 
+# ``_build_template_context`` fills ``source.*`` with the run's documents unless given a step's own.
+_RUN_DOCUMENTS = object()
+
+
+def _uses_template_syntax(text: Optional[str]) -> bool:
+    """Whether a step's system prompt is a template, by the rule chat prompts follow (``PromptRenderer``).
+
+    Text without ``{{ }}`` is sent as typed.
+    """
+    return bool(text) and "{{" in text and "}}" in text
+
+
 # Run ids become a sandbox-session / kernel-workspace path component; the gateway
 # only accepts [A-Za-z0-9_-]+, so any disallowed character is stripped before binding.
 _SESSION_ID_RE = re.compile(r"[^A-Za-z0-9_-]+")
@@ -108,6 +124,8 @@ _FREE_TEXT_FIELDS = ("error", "retry_error")
 # rest of an ``answer`` event, when cutting a long answer into chunks.
 _JSON_BYTES_PER_CHAR = 6
 _ANSWER_EVENT_OVERHEAD = 64
+# A step the run's task time limit cut off (the run then ends ``timeout``).
+_TIMED_OUT_STEP = "This step ran out of time."
 _NO_OUTPUT = object()
 
 # Sentinel id stamped on the synthetic text attachment that flags documents a
@@ -146,6 +164,44 @@ class WorkflowLoopError(ValueError):
 
 class WorkflowDecisionError(ValueError):
     """An AI decision is misconfigured or the decision model is off; the message is safe to show."""
+
+
+class WorkflowToolPauseError(ValueError):
+    """A step's tool stopped to wait for a person, which a step can't do; the message is safe to show."""
+
+
+class WorkflowAskPersonError(ValueError):
+    """An Ask a Person step could not stop the run to ask; the message is safe to show."""
+
+
+
+def tool_pause_message(pending_calls: Any) -> str:
+    """What to tell the person when a step's tool call waits for someone.
+
+    Args:
+        pending_calls: The ``pending_tool_calls`` of a ``tool_calls_pending`` event.
+
+    Returns:
+        A sentence that says why the step stopped and what to change.
+    """
+    calls = [call for call in pending_calls if isinstance(call, dict)] if isinstance(pending_calls, list) else []
+    first = calls[0] if calls else {}
+    if first.get("connection_required"):
+        return (
+            "A tool in this step needs its account connected first, and a workflow step can't wait for that. "
+            "Connect the account in the tool's settings, then run the workflow again."
+        )
+    if first.get("pause_type") not in (None, "awaiting_approval"):
+        return (
+            "A tool in this step needs someone to act in the chat, and a workflow step can't wait for that. "
+            "Remove the tool from this step."
+        )
+    action = str(first.get("action_name") or "").strip()
+    subject = f'The "{action}" action' if action else "One of this step's tool actions"
+    return (
+        f"{subject} asks for approval first, and a workflow step can't wait for approval yet. "
+        "Set the action to Allow in the tool's settings, or remove the tool from this step."
+    )
 
 
 class _LoopItemFailed(Exception):
@@ -311,6 +367,9 @@ class WorkflowEngine:
         # Serializes code nodes on the run's one sandbox session: concurrent loop
         # items would otherwise overwrite each other's state.json and captures.
         self._sandbox_lock = threading.Lock()
+        # The run stopped at an Ask a Person step and closed its sandbox session then (``_stop_to_ask``): the
+        # session id is the run's, and a resume may hold it by the time this engine's generator ends.
+        self._sandbox_handed_on = False
         # Tokens the run's agent nodes used, loop items included: each node
         # agent owns its LLM, so the run's agent never sees them on its own.
         self.node_token_usage: Dict[str, int] = {"prompt_tokens": 0, "generated_tokens": 0}
@@ -318,6 +377,16 @@ class WorkflowEngine:
         self._condition_result: Optional[str] = None
         self._template_engine = TemplateEngine()
         self._namespace_manager = NamespaceManager()
+        # Set by an Ask a Person handler for ``_walk`` to stop the run there.
+        self._pending_ask: Optional[Dict[str, Any]] = None
+        # Set once the run stopped at an Ask a Person step and was saved
+        # ``waiting``: ``{node_id, request_id, step_count}``. The run's
+        # finalizer then leaves the row alone; a resume carries it on.
+        self.paused: Optional[Dict[str, Any]] = None
+        # Steps a resumed run saved before its pause: new steps' indexes follow them.
+        self._step_index_offset = 0
+        # What a resume's answer added to state, for the ask step's saved entry.
+        self.resumed_state_delta: Dict[str, Any] = {}
 
     def execute(
         self, initial_inputs: WorkflowState, query: str
@@ -326,18 +395,133 @@ class WorkflowEngine:
         try:
             yield from self._run_graph(initial_inputs, query)
         finally:
-            # The sandbox session is keyed by the run id and shared by every code
-            # node and agent-node tool in this run, so it is torn down exactly once
-            # here rather than per node. peek_manager() never builds the manager, so
-            # a run that never opened a session closes nothing.
-            from docsgpt.sandbox.sandbox_creator import SandboxCreator
+            self._close_sandbox()
 
-            mgr = SandboxCreator.peek_manager()
-            if mgr is not None:
-                try:
-                    mgr.close(self._session_id())
-                except Exception:
-                    logger.exception("Workflow run failed to close its sandbox session")
+    def resume(
+        self,
+        state: WorkflowState,
+        *,
+        node_id: str,
+        handle: str,
+        output: Dict[str, Any],
+        output_variable: Optional[str],
+        step_count: int,
+        step_offset: int,
+        reload_documents: bool = False,
+    ) -> Generator[Dict[str, Any], None, None]:
+        """Carry a run on from the Ask a Person step it waited at, down the way out ``handle``.
+
+        The answer (``output``) lands under ``node_<id>_output`` and
+        ``output_variable`` like any node's output, the step is reported
+        completed, and the walk goes on from the edge whose ``source_handle``
+        is ``handle``; with no such edge the run ends there. Steps count on
+        from ``step_count``, so the run's step cap spans the pause, and new
+        steps are numbered after the ``step_offset`` steps saved before it.
+        Another Ask a Person step later on stops the run again.
+
+        Args:
+            state: The run's state at the stop (``checkpoint.state``).
+            node_id: The Ask a Person node.
+            handle: The way out: an answer's handle, or ``no_answer``.
+            output: What the answer puts in state (``person_requests.state``).
+            output_variable: The step's ``output_variable``, if set.
+            step_count: Steps the run made before, the ask step included.
+            step_offset: Steps saved before the resume, the ask step included.
+            reload_documents: ``state["documents"]`` is the engine's own list as the record keeps it
+                (:meth:`documents_published` at the stop): metadata without the text. It is dropped, so
+                the first reader loads the documents again, as in a fresh run, instead of taking that
+                list for one the workflow set itself.
+
+        Yields:
+            The run's events, as :meth:`execute` does.
+        """
+        if reload_documents:
+            state = {key: value for key, value in state.items() if key != DOCUMENTS_STATE_KEY}
+        try:
+            yield from self._resume_graph(
+                state,
+                node_id=node_id,
+                handle=handle,
+                output=output,
+                output_variable=output_variable,
+                step_count=step_count,
+                step_offset=step_offset,
+            )
+        finally:
+            self._close_sandbox()
+
+    def _resume_graph(
+        self,
+        state: WorkflowState,
+        *,
+        node_id: str,
+        handle: str,
+        output: Dict[str, Any],
+        output_variable: Optional[str],
+        step_count: int,
+        step_offset: int,
+    ) -> Generator[Dict[str, Any], None, None]:
+        self.state.update(state)
+        tracing.bind_if_unset(workflow_run_id=self.workflow_run_id)
+        self._step_index_offset = step_offset
+        yield {
+            "type": "workflow_run",
+            "workflow_run_id": self.workflow_run_id,
+            "step_total": None,
+            "run_saved": self.run_persisted,
+            "resumed": True,
+        }
+        node = self.graph.get_node_by_id(node_id)
+        if node is None:
+            # The checkpoint's own graph lacks the step: the run can't go on (its finalizer fails it).
+            raise WorkflowAskPersonError(f"The step the run waited at ({node_id}) is not in its workflow.")
+        pre_state = dict(self.state)
+        self.state[f"node_{node.id}_output"] = output
+        if output_variable:
+            self.state[output_variable] = output
+        self.resumed_state_delta = self._state_delta(pre_state)
+        yield self._finished_step_event(
+            node, "completed", step_offset - 1, self.resumed_state_delta, output=output
+        )
+        next_id = self.way_out(node.id, handle)
+        if next_id is None:
+            logger.warning(f"Ask a Person step '{node.title}' ({node.id}) has no way out for {handle!r}")
+            return
+        yield from self._walk(next_id, dict(self.state), steps=step_count)
+
+    def way_out(self, node_id: str, handle: str) -> Optional[str]:
+        """The node the edge leaving ``node_id`` by ``handle`` leads to, or None when none does.
+
+        Args:
+            node_id: The node (an Ask a Person or a condition).
+            handle: The edge's ``source_handle``.
+
+        Returns:
+            The target node id, or None.
+        """
+        for edge in self.graph.get_outgoing_edges(node_id):
+            if edge.source_handle == handle:
+                return edge.target_id
+        return None
+
+    def _close_sandbox(self) -> None:
+        """Close the run's sandbox session (a run stopping, a pause included)."""
+        # The sandbox session is keyed by the run id and shared by every code
+        # node and agent-node tool in this run, so it is torn down exactly once
+        # here rather than per node. peek_manager() never builds the manager, so
+        # a run that never opened a session closes nothing. A run that stopped to
+        # ask closed it before its request existed; closing it again here could
+        # tear down the session its resume reopened under the same id.
+        if self._sandbox_handed_on:
+            return
+        from docsgpt.sandbox.sandbox_creator import SandboxCreator
+
+        mgr = SandboxCreator.peek_manager()
+        if mgr is not None:
+            try:
+                mgr.close(self._session_id())
+            except Exception:
+                logger.exception("Workflow run failed to close its sandbox session")
 
     def _run_graph(
         self, initial_inputs: WorkflowState, query: str
@@ -373,20 +557,21 @@ class WorkflowEngine:
         yield from self._walk(start_node.id, {})
 
     def _walk(
-        self, current_node_id: Optional[str], pre_state: Dict[str, Any]
+        self, current_node_id: Optional[str], pre_state: Dict[str, Any], *, steps: int = 0
     ) -> Generator[Dict[str, Any], None, None]:
         """Run nodes from ``current_node_id`` along the graph's edges.
 
-        The top-level run stops at an end node or a failed node. A loop item
-        walks its body the same way and stops where the body has no next node;
-        a failed node there raises ``_LoopItemFailed`` instead of yielding the
-        run's error event.
+        The top-level run stops at an end node, a failed node, or an Ask a
+        Person step (the run is then saved ``waiting``; see :attr:`paused`). A
+        loop item walks its body the same way and stops where the body has no
+        next node; a failed node there raises ``_LoopItemFailed`` instead of
+        yielding the run's error event.
 
         Args:
             current_node_id: The node to start at.
             pre_state: State before the first node, for its delta.
+            steps: Steps already made (a resumed run's), toward ``MAX_EXECUTION_STEPS``.
         """
-        steps = 0
         while current_node_id and steps < self.MAX_EXECUTION_STEPS:
             if self._loop_cancel is not None and self._loop_cancel.is_set():
                 raise _LoopItemCancelled()
@@ -399,7 +584,7 @@ class WorkflowEngine:
             log_entry = self._create_log_entry(node)
             # The entry's place in the saved steps, so a client can fetch a
             # summarized step's full values later.
-            step_index = len(self.execution_log)
+            step_index = self._step_index_offset + len(self.execution_log)
             self._last_node_tool_calls = []
             self._last_loop_items = None
             self._last_node_attempts = []
@@ -416,9 +601,19 @@ class WorkflowEngine:
 
             yield self._step_event(node, "running")
 
+            pause_event: Optional[Dict[str, Any]] = None
             try:
                 with step_span:
                     yield from self._execute_node(node)
+                    if self._pending_ask is not None:
+                        pause_event = self._stop_to_ask(node, log_entry, pre_state, steps + 1)
+                if pause_event is not None:
+                    yield self._step_event(
+                        node, ExecutionStatus.WAITING.value, step_index=step_index,
+                        request_id=self.paused["request_id"],
+                    )
+                    yield pause_event
+                    return
                 log_entry["status"] = ExecutionStatus.COMPLETED.value
                 self._finalize_log_entry(log_entry, pre_state)
 
@@ -439,7 +634,7 @@ class WorkflowEngine:
             except Exception as e:
                 logger.error(f"Error executing node {node.id}: {e}", exc_info=True)
                 log_entry["status"] = ExecutionStatus.FAILED.value
-                log_entry["error"] = str(e)
+                log_entry["error"] = _TIMED_OUT_STEP if isinstance(e, SoftTimeLimitExceeded) else str(e)
                 self._finalize_log_entry(log_entry, pre_state)
                 self.execution_log.append(log_entry)
 
@@ -460,6 +655,8 @@ class WorkflowEngine:
                         WorkflowDocumentError,
                         WorkflowDecisionError,
                         DecisionUnavailableError,
+                        WorkflowToolPauseError,
+                        WorkflowAskPersonError,
                     ),
                 )
                 user_friendly_error = (
@@ -476,6 +673,8 @@ class WorkflowEngine:
                     curated = {"code": public.code}
                     if public.params:
                         curated["params"] = public.params
+                if isinstance(e, SoftTimeLimitExceeded):
+                    user_friendly_error = _TIMED_OUT_STEP
                 yield self._finished_step_event(
                     node,
                     "failed",
@@ -484,6 +683,9 @@ class WorkflowEngine:
                     error=user_friendly_error,
                     **self._attempts_field(),
                 )
+                if isinstance(e, SoftTimeLimitExceeded):
+                    # The task's time limit: the step is recorded failed, and the run's task ends it as timed out.
+                    raise
                 if self._loop_item is not None:
                     raise _LoopItemFailed(user_friendly_error) from e
                 yield {
@@ -678,6 +880,10 @@ class WorkflowEngine:
         """
         return {key: self._snapshot_value(key, value) for key, value in self.state.items()}
 
+    def documents_published(self) -> bool:
+        """Whether ``state["documents"]`` is the list the engine read (snapshots keep it without the text)."""
+        return self._is_published_documents(DOCUMENTS_STATE_KEY, self.state.get(DOCUMENTS_STATE_KEY))
+
     def _snapshot_value(self, key: Any, value: Any) -> Any:
         """``value`` as snapshots and stream events carry it."""
         if self._is_published_documents(key, value):
@@ -711,10 +917,7 @@ class WorkflowEngine:
         if node and node.type == NodeType.CONDITION and self._condition_result:
             target_handle = self._condition_result
             self._condition_result = None
-            for edge in edges:
-                if edge.source_handle == target_handle:
-                    return edge.target_id
-            return None
+            return self.way_out(current_node_id, target_handle)
 
         return edges[0].target_id
 
@@ -740,6 +943,7 @@ class WorkflowEngine:
             NodeType.CONDITION: self._execute_condition_node,
             NodeType.END: self._execute_end_node,
             NodeType.LOOP: self._execute_loop_node,
+            NodeType.ASK_PERSON: self._execute_ask_person_node,
         }
 
         handler = node_handlers.get(node.type)
@@ -900,6 +1104,7 @@ class WorkflowEngine:
 
         from docsgpt.api.answer.services.prompt_renderer import (
             prompt_embeds_documents as _prompt_embeds_documents,
+            prompt_requests_citations as _prompt_requests_citations,
         )
 
         raw_config = node.config.get("config", node.config)
@@ -974,12 +1179,23 @@ class WorkflowEngine:
                     f'Model "{node_model_id}" does not support structured output for node "{node.title}"'
                 )
 
-        node_prompt = node_config.system_prompt
+        # A saved prompt wins over the step's own text. Either is rendered like
+        # a chat prompt once the step's tools are known (below); text without
+        # template syntax is sent as typed.
+        raw_system_prompt = self._node_system_prompt(node_config)
+        renders_system_prompt = _uses_template_syntax(raw_system_prompt)
+        template_embeds_documents = _prompt_embeds_documents(node_config.prompt_template)
         doc_manifest = self._node_document_manifest(node_config)
-        if doc_manifest:
-            node_prompt = f"{node_prompt}\n\n{doc_manifest}" if node_prompt else doc_manifest
-        if node_config.file_passing == "lines" and node_config.input_documents:
-            node_prompt = f"{node_prompt}\n\n{LINES_INSTRUCTION}" if node_prompt else LINES_INSTRUCTION
+
+        def _with_notes(prompt: str) -> str:
+            # The documents manifest and the line rule follow the step's prompt.
+            if doc_manifest:
+                prompt = f"{prompt}\n\n{doc_manifest}" if prompt else doc_manifest
+            if node_config.file_passing == "lines" and node_config.input_documents:
+                prompt = f"{prompt}\n\n{LINES_INSTRUCTION}" if prompt else LINES_INSTRUCTION
+            return prompt
+
+        node_prompt = _with_notes(raw_system_prompt)
 
         # No ``agent_config`` here, deliberately: per-agent guardrails are not
         # wired through workflows yet, so a node runs the instance floor (which
@@ -997,17 +1213,22 @@ class WorkflowEngine:
             "tool_owner": self._workflow_owner_id(),
             "tool_holder": getattr(self.agent, "workflow_row", None),
             "prompt": node_prompt,
+            "prompt_template": node_config.system_prompt,
             "chat_history": self.agent.chat_history,
             "decoded_token": self.agent.decoded_token,
             # Attributes the node's token usage to the workflow agent.
             "agent_id": getattr(self.agent, "agent_id", None),
             "json_schema": node_json_schema,
             "retrieved_docs": node_docs,
-            # A template that interpolates the documents itself already carries
-            # them; suppress the user-turn block so they are not sent twice.
-            "prompt_embeds_documents": _prompt_embeds_documents(
-                node_config.prompt_template
+            # A template (the message, or a rendered system prompt) that
+            # interpolates the documents itself already carries them; suppress
+            # the user-turn block so they are not sent twice.
+            "prompt_embeds_documents": template_embeds_documents or (
+                renders_system_prompt and _prompt_embeds_documents(raw_system_prompt)
             ),
+            # A system prompt with ``{{ source.citation_rules }}`` asks for
+            # ``[n]`` citations itself, as in chat.
+            "prompt_cites_sources": renders_system_prompt and _prompt_requests_citations(raw_system_prompt),
             # What the retrieval actually covered: a node whose folders are gone
             # or empty, or whose sources all went, searched nothing.
             "sources_were_searched": bool(self._node_search_outcome and self._node_search_outcome.searched),
@@ -1062,6 +1283,23 @@ class WorkflowEngine:
         node_attachments = self._materialize_node_attachments(
             node_config, node.title, self._agent_supported_attachment_types(node_agent)
         )
+        if renders_system_prompt:
+            # Rendered with the step's real tool set, read from its own
+            # executor once the caller's rules are on it.
+            rendered = self._render_node_prompt(
+                raw_system_prompt,
+                node_config,
+                node_docs,
+                self._node_enabled_tool_names(node_agent),
+                node_attachments,
+            )
+            if rendered is not None:
+                node_prompt = _with_notes(rendered)
+                node_agent.prompt = node_prompt
+            else:
+                # Sent raw: it no longer carries the documents or the citation rule.
+                node_agent.prompt_embeds_documents = template_embeds_documents
+                node_agent.prompt_cites_sources = False
         if node_attachments:
             if node_config.file_passing == "lines":
                 self._check_documents_fit(
@@ -1089,12 +1327,11 @@ class WorkflowEngine:
                 # A tool that pauses for approval makes the LLM handler yield
                 # ``tool_calls_pending`` and end. An ephemeral node agent has no resume path,
                 # so silently continuing would leave the node with empty output (or a confusing
-                # "Structured output was expected" when it has a json_schema). Fail visibly.
+                # "Structured output was expected" when it has a json_schema). Fail visibly,
+                # with a sentence the person chatting can act on.
                 if event.get("type") == "tool_calls_pending":
-                    raise ValueError(
-                        f'Node "{node.title}" uses a tool that requires approval, which is not '
-                        "supported inside a workflow. Disable require_approval for tools used in "
-                        "workflow nodes."
+                    raise WorkflowToolPauseError(
+                        tool_pause_message((event.get("data") or {}).get("pending_tool_calls"))
                     )
                 if event.get("type") == "tool_call":
                     last_round_parts = []
@@ -1824,9 +2061,12 @@ class WorkflowEngine:
                     "Workflow node: parse budget exhausted; skipping %s", artifact_id
                 )
                 return None
+        from docsgpt.quotas.payer import with_billing
+
         try:
             async_result = parse_document.apply_async(
-                args=[artifact_id, {"workflow_run_id": self.workflow_run_id}, user_id, options],
+                # The parse may OCR a scan: it bills the run that reads the document.
+                args=[artifact_id, {"workflow_run_id": self.workflow_run_id}, user_id, with_billing(options)],
                 queue=queue,
                 **parse_task_time_limits(timeout),
             )
@@ -2070,6 +2310,94 @@ class WorkflowEngine:
             for chunk in _answer_chunks(formatted_output):
                 yield {"answer": chunk}
             self._has_streamed = True
+
+    def _execute_ask_person_node(
+        self, node: WorkflowNode
+    ) -> Generator[Dict[str, Any], None, None]:
+        """Read an Ask a Person step and render what the person reads; ``_walk`` then stops the run there.
+
+        The message and each field's "Starts as" are rendered with the run's
+        state, once, now. Nothing is written here: the run is saved
+        ``waiting`` and the request made by :meth:`_stop_to_ask`, after the
+        step's span closes.
+
+        Raises:
+            WorkflowAskPersonError: The step is in a loop body, or its settings can't be read.
+        """
+        title = node.title or "Ask a Person"
+        if self._loop_item is not None:
+            raise WorkflowAskPersonError(
+                f'"{title}" asks a person, which a loop body can\'t do: its items run side by side. '
+                "Move the step out of the loop."
+            )
+        raw = node.config.get("config", node.config) if isinstance(node.config, dict) else {}
+        raw = raw if isinstance(raw, dict) else {}
+        try:
+            # An explicit null means the default, as an omitted key does.
+            config = AskPersonNodeConfig(**{key: value for key, value in raw.items() if value is not None})
+        except ValidationError as exc:
+            problem = exc.errors()[0].get("msg") if exc.errors() else str(exc)
+            raise WorkflowAskPersonError(
+                f'"{title}" is not set up right ({problem}). Fix the step in the workflow builder.'
+            ) from exc
+        fields = []
+        for spec in config.fields:
+            field = spec.model_dump()
+            field["default"] = self._format_template(spec.default) if spec.default else ""
+            fields.append(field)
+        self._pending_ask = {
+            "config": config,
+            "title": title,
+            "message": self._format_template(config.message) if config.message else "",
+            "fields": fields,
+        }
+        yield from ()
+
+    def _stop_to_ask(
+        self, node: WorkflowNode, log_entry: Dict[str, Any], pre_state: Dict[str, Any], step_count: int
+    ) -> Dict[str, Any]:
+        """Stop the run at an Ask a Person step: save it ``waiting`` and make the request.
+
+        The step's log entry is kept as ``waiting`` (it becomes completed when
+        the run resumes). The run's agent does the writing
+        (``pause_for_person``): the run row first, then the request, so an
+        answer never reaches a run that is not yet waiting for it.
+
+        Args:
+            node: The Ask a Person node.
+            log_entry: The step's log entry.
+            pre_state: State before the step.
+            step_count: Steps made so far, this one included.
+
+        Returns:
+            The ``person_request`` event the stream carries.
+
+        Raises:
+            WorkflowAskPersonError: The run can't wait (no saved run row, or no agent able to save it).
+        """
+        ask, self._pending_ask = self._pending_ask, None
+        pause = getattr(self.agent, "pause_for_person", None)
+        if not callable(pause) or not self.run_persisted:
+            raise WorkflowAskPersonError(
+                f'"{ask["title"]}" waits for a person, which needs the workflow saved: save it, then run it again.'
+            )
+        log_entry["status"] = ExecutionStatus.WAITING.value
+        log_entry["state_delta"] = self._state_delta(pre_state)
+        self.execution_log.append(log_entry)
+        # The run's sandbox session closes now, before the request can be answered: a resume opens a session
+        # under the same id, and this engine's own cleanup must not tear that one down.
+        self._close_sandbox()
+        self._sandbox_handed_on = True
+        try:
+            event, request = pause(node=node, step_count=step_count, **ask)
+        except Exception:
+            # The step failed instead; ``_walk`` logs it as failed.
+            self.execution_log.pop()
+            log_entry["status"] = ExecutionStatus.RUNNING.value
+            self._sandbox_handed_on = False
+            raise
+        self.paused = {"node_id": node.id, "request_id": str(request["id"]), "step_count": step_count}
+        return event
 
     def _execute_loop_node(
         self, node: WorkflowNode
@@ -2416,8 +2744,127 @@ class WorkflowEngine:
             )
             return template
 
-    def _build_template_context(self) -> Dict[str, Any]:
-        docs, docs_together = self._get_source_template_data()
+    def _node_system_prompt(self, node_config: AgentNodeConfig) -> str:
+        """The unrendered system prompt a step runs: its saved prompt, else its own text.
+
+        A saved prompt (``prompt_id``) resolves as the workflow's owner, like an
+        agent's prompt: one the owner can't use still runs while the editor who
+        attached it (its sponsor) qualifies, and otherwise falls back to the
+        ``default`` preset (``authorized_prompt_id``). A prompt that can't be
+        read falls back to the same preset rather than failing the step.
+
+        Args:
+            node_config: The step's configuration.
+
+        Returns:
+            The prompt text, before rendering.
+        """
+        prompt_id = (node_config.prompt_id or "").strip()
+        if not prompt_id:
+            return node_config.system_prompt
+        # Lazy: the chat service pulls in the API package.
+        from docsgpt.api.answer.services import stream_processor
+
+        resolved = stream_processor.authorized_prompt_id(
+            prompt_id, self._workflow_owner_id(), getattr(self.agent, "workflow_row", None), holder_type="workflow",
+        )
+        try:
+            return stream_processor.get_prompt(resolved)
+        except Exception:
+            logger.warning("Workflow step prompt %s could not be read; using the default prompt", resolved)
+            return stream_processor.get_prompt("default")
+
+    @staticmethod
+    def _node_enabled_tool_names(node_agent: Any) -> Optional[set]:
+        """The names of the tools a step's agent runs, for ``tools.enabled``.
+
+        Read from the step's own executor, so a prompt's tool sections follow
+        the step's tools. None when they can't be worked out, so the sections
+        fail open as they do in chat.
+
+        Args:
+            node_agent: The step's agent.
+
+        Returns:
+            The tool names, an empty set for an agent without an executor, or None.
+        """
+        executor = getattr(node_agent, "tool_executor", None)
+        if executor is None:
+            return set()
+        try:
+            return set(executor.get_enabled_tool_names())
+        except Exception:
+            logger.warning("Could not resolve the workflow step's tool names for its prompt", exc_info=True)
+            return None
+
+    def _render_node_prompt(
+        self,
+        prompt: str,
+        node_config: AgentNodeConfig,
+        node_docs: list,
+        enabled_tools: Optional[set],
+        attachments: Optional[list],
+    ) -> Optional[str]:
+        """Render a step's system prompt through the chat prompt namespaces.
+
+        The context is a chat prompt's (``source.*`` from the step's own
+        documents, ``tools.enabled`` from its tools, ``attachments.files``)
+        plus the workflow's ``agent.*`` variables, as the step's message gets them.
+
+        Args:
+            prompt: The unrendered prompt, with template syntax.
+            node_config: The step's configuration.
+            node_docs: The documents the step retrieved.
+            enabled_tools: The step's tool names, or None to fail open.
+            attachments: The step's documents, as passed to its model.
+
+        Returns:
+            The rendered prompt, or None when it fails to render (the caller
+            then sends the raw text, as :meth:`_format_template` does).
+        """
+        from docsgpt.api.answer.services.prompt_renderer import format_docs_for_prompt
+
+        if self._template_engine.references_variable(prompt, DOCUMENTS_STATE_KEY, via={"agent"}):
+            self._load_all_documents()
+        context = self._build_template_context(
+            docs=node_docs or None,
+            docs_together=format_docs_for_prompt(node_docs),
+            enabled_tools=enabled_tools,
+            sources_attached=bool(node_config.sources or node_config.folders),
+            attachments=attachments,
+        )
+        try:
+            return self._template_engine.render(prompt, context)
+        except TemplateRenderError as e:
+            logger.warning("Workflow step prompt rendering failed, using the raw prompt: %s", str(e))
+            return None
+
+    def _build_template_context(
+        self,
+        *,
+        docs: Any = _RUN_DOCUMENTS,
+        docs_together: Optional[str] = None,
+        enabled_tools: Optional[set] = frozenset(),
+        sources_attached: bool = False,
+        attachments: Optional[list] = None,
+    ) -> Dict[str, Any]:
+        """The template context of a step's message, or of its system prompt.
+
+        Args:
+            docs: The step's own documents for a system prompt; left out, the
+                run's documents fill ``source.*`` (a step's message).
+            docs_together: The documents as one text, with ``docs``.
+            enabled_tools: Tool names for ``tools.enabled``. A step's message
+                gets none: an unresolved set would fail open and advertise
+                tools the node does not have. None fails open.
+            sources_attached: The step has sources, so ``source.citation_rules`` is set.
+            attachments: The step's documents, for ``attachments.files``.
+
+        Returns:
+            The context, with the workflow's state under ``agent``.
+        """
+        if docs is _RUN_DOCUMENTS:
+            docs, docs_together = self._get_source_template_data()
         passthrough_data = (
             self.state.get("passthrough")
             if isinstance(self.state.get("passthrough"), dict)
@@ -2436,9 +2883,9 @@ class WorkflowEngine:
             tools_data=tools_data,
             artifacts_data=self._collect_artifact_refs(),
             artifact_parent={"workflow_run_id": self.workflow_run_id},
-            # Node templates gate tool-specific sections on this; an unresolved
-            # set would fail open and advertise tools the node does not have.
-            enabled_tools=set(),
+            enabled_tools=enabled_tools,
+            sources_attached=sources_attached,
+            attachments=attachments,
         )
 
         agent_context: Dict[str, Any] = {}

@@ -14,8 +14,21 @@ vi.mock('../hooks', () => ({
 
 // The reader is covered on its own; here it only has to be the second level.
 vi.mock('./CitationReader', () => ({
-  default: ({ number, onBack }: { number: number; onBack: () => void }) => (
-    <button type="button" data-testid="reader" onClick={onBack}>
+  default: ({
+    number,
+    onBack,
+    answeredAt,
+  }: {
+    number: number;
+    onBack: () => void;
+    answeredAt?: string;
+  }) => (
+    <button
+      type="button"
+      data-testid="reader"
+      data-answered-at={answeredAt}
+      onClick={onBack}
+    >
       {`reader ${number}`}
     </button>
   ),
@@ -61,6 +74,7 @@ describe('SourcesPanel', () => {
         <SidePanel variant="docked" open onOpenChange={vi.fn()}>
           <SourcesPanel
             sources={sources}
+            answeredAt="2026-11-30T09:00:00"
             openIndex={openIndex}
             onOpenIndexChange={onOpenIndexChange}
           />
@@ -110,6 +124,8 @@ describe('SourcesPanel', () => {
       '[data-testid="reader"]',
     );
     expect(reader?.textContent).toBe('reader 1');
+    // The reader compares the document's index time with the answer's.
+    expect(reader?.dataset.answeredAt).toBe('2026-11-30T09:00:00');
     expect(container.querySelector('[data-slot="card"]')).toBeNull();
 
     await act(async () => reader!.click());

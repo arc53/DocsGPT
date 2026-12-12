@@ -396,6 +396,183 @@ describe('Combobox list', () => {
   });
 });
 
+describe('Combobox highlight on open', () => {
+  const input = () =>
+    document.body.querySelector<HTMLInputElement>(
+      '[data-slot="command-input"]',
+    )!;
+  const highlighted = () =>
+    items().filter((el) => el.getAttribute('data-selected') === 'true');
+  const nextFrame = () =>
+    act(
+      () =>
+        new Promise<void>((resolve) => requestAnimationFrame(() => resolve())),
+    );
+
+  it('highlights the picked row, so Enter keeps it', async () => {
+    const onValueChange = vi.fn();
+    await render(
+      <Combobox
+        options={options}
+        value="cr"
+        onValueChange={onValueChange}
+        placeholder="Pick"
+      />,
+    );
+    await open();
+    expect(highlighted()).toEqual([item('Carrier Relations')]);
+    await act(async () => {
+      input().dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    expect(onValueChange).toHaveBeenCalledWith('cr', options[2]);
+  });
+
+  it('scrolls the picked row into view and names it the active option', async () => {
+    const scrolled: Element[] = [];
+    const scrollIntoView = vi
+      .spyOn(Element.prototype, 'scrollIntoView')
+      .mockImplementation(function (this: Element) {
+        scrolled.push(this);
+      });
+    try {
+      await render(
+        <Combobox
+          options={options}
+          value="cr"
+          onValueChange={() => undefined}
+          placeholder="Pick"
+        />,
+      );
+      await open();
+      await nextFrame();
+      const row = item('Carrier Relations');
+      expect(scrolled).toContain(row);
+      expect(row.id).not.toBe('');
+      expect(input().getAttribute('aria-activedescendant')).toBe(row.id);
+    } finally {
+      scrollIntoView.mockRestore();
+    }
+  });
+
+  it('highlights the first row when nothing listed is picked', async () => {
+    await render(
+      <Combobox
+        options={options}
+        value={null}
+        onValueChange={() => undefined}
+        placeholder="Pick"
+      />,
+    );
+    await open();
+    expect(highlighted()).toEqual([item('Customer Support')]);
+    await act(async () => root.render(<></>));
+    await render(
+      <Combobox
+        options={options}
+        value="gone"
+        valueOption={{ value: 'gone', label: 'Unlisted team' }}
+        onValueChange={() => undefined}
+        placeholder="Pick"
+      />,
+    );
+    await open();
+    expect(highlighted()).toEqual([item('Customer Support')]);
+    await act(async () => root.render(<></>));
+    await render(
+      <Combobox
+        mode="add"
+        options={options}
+        value="cr"
+        onValueChange={() => undefined}
+        placeholder="Pick"
+      />,
+    );
+    await open();
+    expect(highlighted()).toEqual([item('Customer Support')]);
+  });
+
+  it('moves the highlight to the first match as the search is typed', async () => {
+    await render(
+      <Combobox
+        options={options}
+        value="cr"
+        onValueChange={() => undefined}
+        placeholder="Pick"
+      />,
+    );
+    await open();
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(input(), 'people');
+      input().dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(highlighted()).toEqual([item('People Ops')]);
+  });
+});
+
+describe('Combobox search ranking', () => {
+  const ranked: ComboboxOption[] = [
+    {
+      value: 'creative',
+      label: 'Creative',
+      description: 'Supports open-ended writing',
+    },
+    { value: 'tagged', label: 'Tagged', keywords: ['support'] },
+    { value: 'p1', label: 'Support reply — cite sources' },
+  ];
+
+  const typeSearch = async (text: string) => {
+    const input = document.body.querySelector<HTMLInputElement>(
+      '[data-slot="command-input"]',
+    )!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(input, text);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+
+  it('ranks a name match above a description or keyword match, and keeps both', async () => {
+    await render(
+      <Combobox
+        options={ranked}
+        value={null}
+        onValueChange={() => undefined}
+        placeholder="Pick"
+      />,
+    );
+    await open();
+    await typeSearch('sup');
+    const shown = items().map((el) => el.dataset.value);
+    expect(shown[0]).toBe('p1');
+    expect(shown.slice(1).sort()).toEqual(['creative', 'tagged']);
+    expect(items()[0].getAttribute('data-selected')).toBe('true');
+  });
+
+  it('ranks name matches by how well they match', async () => {
+    await render(
+      <Combobox
+        options={[
+          { value: 'a', label: 'Customer Support' },
+          { value: 'b', label: 'Support reply' },
+        ]}
+        value={null}
+        onValueChange={() => undefined}
+        placeholder="Pick"
+      />,
+    );
+    await open();
+    await typeSearch('support');
+    expect(items().map((el) => el.dataset.value)).toEqual(['b', 'a']);
+  });
+});
+
 describe('Combobox mode="add"', () => {
   it('always shows the placeholder and marks nothing', async () => {
     const onValueChange = vi.fn();
@@ -572,6 +749,12 @@ describe('Combobox footer', () => {
       </MemoryRouter>,
     );
     await open();
+    // A picker's footer is a footer: its action is an lg pill.
+    const add = footer()!.querySelector<HTMLButtonElement>('button')!;
+    expect(add.textContent).toBe('Add prompt');
+    expect(add.dataset.place).toBe('footer');
+    expect(add.dataset.size).toBe('lg');
+    expect(add.dataset.shape).toBe('pill');
     const link = footer()!.querySelector('a')!;
     expect(link.getAttribute('href')).toBe('/settings/prompts');
     await act(async () => link.click());
@@ -611,6 +794,12 @@ describe('Combobox rowAction', () => {
     expect(actions[0].getAttribute('aria-label')).toBe(
       `Edit ${options[0].label}`,
     );
+    // A row IconButton: a 32 pill named by its tooltip, never a native title.
+    expect(actions[0].dataset.place).toBe('row');
+    expect(actions[0].dataset.shape).toBe('pill');
+    expect(actions[0].dataset.size).toBe('icon-sm');
+    expect(actions[0].dataset.state).toBe('closed');
+    expect(actions[0].hasAttribute('title')).toBe(false);
     // Only the highlighted row's (cmdk's first) is a tab stop, and its
     // Enter doesn't reach cmdk's root, which would pick the row.
     expect(actions[0].tabIndex).toBe(0);

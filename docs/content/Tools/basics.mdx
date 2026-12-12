@@ -2,7 +2,7 @@
 title: Tools Basics
 sidebarTitle: 🔧 Tools Basics
 description: Understand what DocsGPT Tools are, how they work, and explore the built-in tools available to extend DocsGPT's functionality.
-lastUpdated: 2026-10-31
+lastUpdated: 2026-12-05
 ---
 
 import Image from 'next/image';
@@ -55,7 +55,7 @@ DocsGPT includes a suite of pre-built tools designed to expand its capabilities 
     {
       title: 'Ntfy',
       link: 'https://github.com/arc53/DocsGPT/blob/main/docsgpt/agents/tools/ntfy.py',
-      description: 'Allows DocsGPT to send push notifications to ntfy topics on a specified server, ideal for alerts and updates.'
+      description: 'Allows DocsGPT to send push notifications to ntfy topics, ideal for alerts and updates. The access token is sent only to ntfy.sh or to the server URL set for the tool.'
     },
     {
       title: 'Telegram Bot',
@@ -174,6 +174,7 @@ Understanding the basics of DocsGPT Tools opens up many possibilities:
 
 * **Leverage the API Tool:** For quick integrations with numerous external services, explore the [API Tool Detailed Guide](/Tools/api-tool).
 * **Develop Custom Tools:** If you have specific needs not covered by built-in tools or the generic API tool, you can develop your own. See [Developing Custom Tools](/Tools/creating-a-tool).
+* **Give an agent many tools:** Large results, tool search and tool scripts keep the context small when an agent has dozens of actions or its tools return a lot of data. See [Many Tools and Large Results](/Tools/large-toolsets).
 * **Build AI Agents:** Tools are the fundamental building blocks for creating sophisticated AI agents within DocsGPT. See [Agents Basics](/Agents/basics) for how to combine them in an agent.
 
 By harnessing the power of Tools, you can transform DocsGPT into a more versatile and proactive assistant tailored to your unique workflows.

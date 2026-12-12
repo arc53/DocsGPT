@@ -5,8 +5,9 @@ Contains parser for md files.
 """
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union, cast
+from typing import Any, Dict, List, Optional, Tuple, Union
 
+from docsgpt.parser.chunk_locators import LAYOUT_KEY, PARSED_TEXT_JOINER, section_spans
 from docsgpt.parser.file.base_parser import BaseParser
 from docsgpt.parser.tokenization import count_tokens_windowed
 
@@ -63,6 +64,16 @@ _FENCE_OPEN = re.compile(r"^ {0,3}(?:(`{3,})[^`]*|(~{3,}).*)$")
 _FENCE_CLOSE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t\r]*$")
 
 
+# The leading hashes and an optional closing run of hashes (CommonMark ATX) are not part of the title.
+# A closing run follows a space or tab, so "C#" keeps its "#".
+_ATX_MARKS = re.compile(r"^#+|[ \t]#+[ \t\r]*$")
+
+
+def _header_text(line: str) -> str:
+    """Return the title of a heading line, keeping any "#" inside it (C#, [#anchor])."""
+    return _ATX_MARKS.sub("", line).strip()
+
+
 class MarkdownParser(BaseParser):
     """Markdown parser.
 
@@ -105,13 +116,38 @@ class MarkdownParser(BaseParser):
         The keys are the headers and the values are the text under each header.
 
         """
+        return self.markdown_to_sections(markdown_text)[0]
+
+    def markdown_to_sections(
+        self, markdown_text: str,
+    ) -> Tuple[List[Tuple[Optional[str], str]], List[List[str]]]:
+        """Split Markdown into ``(header, text)`` sections and each section's heading path.
+
+        Args:
+            markdown_text: The Markdown.
+
+        Returns:
+            ``(tups, paths)``: the sections as ``markdown_to_tups`` gives them,
+            and per section the headings it sits under, outermost first
+            (``[]`` for text before the first heading).
+        """
         markdown_tups: List[Tuple[Optional[str], str]] = []
+        paths: List[List[str]] = []
         lines = markdown_text.split("\n")
 
         current_header = None
         current_text = ""
+        # Headings open above the current line: (level, title).
+        stack: List[Tuple[int, str]] = []
+        current_path: List[str] = []
         # Marker of the open fenced code block, or None outside a code block.
         open_fence: Optional[str] = None
+
+        def append(header: Optional[str], text: str) -> None:
+            nonlocal markdown_tups
+            before = len(markdown_tups)
+            markdown_tups = self.tups_chunk_append(markdown_tups, header, text)
+            paths.extend([list(current_path)] * (len(markdown_tups) - before))
 
         for line in lines:
             # A "#" line inside a fenced code block is code (a shell comment, say), not a heading.
@@ -122,18 +158,25 @@ class MarkdownParser(BaseParser):
                 # An empty section contributes no tuple, but the header still
                 # advances: a body after a header chain belongs to the last one.
                 if current_header is not None and current_text:
-                    markdown_tups = self.tups_chunk_append(markdown_tups, current_header, current_text)
+                    append(current_header, current_text)
+                elif current_header is None and current_text.strip():
+                    # Text before the first heading is a section of its own, without a header.
+                    append(None, current_text)
 
                 current_header = line
                 current_text = ""
+                level = len(header_match.group(0).strip())
+                while stack and stack[-1][0] >= level:
+                    stack.pop()
+                stack.append((level, re.sub(r"#", "", line).strip()))
+                current_path = [title for _, title in stack if title]
             else:
                 current_text += line + "\n"
-        markdown_tups = self.tups_chunk_append(markdown_tups, current_header, current_text)
+        append(current_header, current_text)
 
         if current_header is not None:
-            # pass linting, assert keys are defined
             markdown_tups = [
-                (re.sub(r"#", "", cast(str, key)).strip(), _strip_html(value))
+                (None if key is None else _header_text(key), _strip_html(value))
                 for key, value in markdown_tups
             ]
         else:
@@ -141,7 +184,7 @@ class MarkdownParser(BaseParser):
                 (key, re.sub("\n", "", value)) for key, value in markdown_tups
             ]
 
-        return markdown_tups
+        return markdown_tups, paths
 
     @staticmethod
     def _next_fence_state(line: str, open_fence: Optional[str]) -> Optional[str]:
@@ -192,10 +235,7 @@ class MarkdownParser(BaseParser):
         """Initialize the parser with the config."""
         return {}
 
-    def parse_tups(
-            self, filepath: Path, errors: str = "ignore"
-    ) -> List[Tuple[Optional[str], str]]:
-        """Parse file into tuples."""
+    def _read_content(self, filepath: Path, errors: str) -> str:
         with open(filepath, "r", encoding="utf-8", errors=errors) as f:
             content = f.read()
         if self._remove_hyperlinks:
@@ -204,14 +244,20 @@ class MarkdownParser(BaseParser):
             content = self.remove_images(content)
         # if self._remove_tables:
         #     content = self.remove_tables(content)
-        markdown_tups = self.markdown_to_tups(content)
-        return markdown_tups
+        return content
+
+    def parse_tups(
+            self, filepath: Path, errors: str = "ignore"
+    ) -> List[Tuple[Optional[str], str]]:
+        """Parse file into tuples."""
+        return self.markdown_to_tups(self._read_content(filepath, errors))
 
     def parse_file(
             self, filepath: Path, errors: str = "ignore"
     ) -> Union[str, List[str]]:
-        """Parse file into string."""
-        tups = self.parse_tups(filepath, errors=errors)
+        """Parse file into its sections, noting each one's heading path for ``get_file_metadata``."""
+        self._last_layout = None
+        tups, paths = self.markdown_to_sections(self._read_content(filepath, errors))
         results = []
         # TODO: don't include headers right now
         for header, value in tups:
@@ -219,4 +265,11 @@ class MarkdownParser(BaseParser):
                 results.append(value)
             else:
                 results.append(f"\n\n{header}\n{value}")
+        spans = section_spans(results, paths, PARSED_TEXT_JOINER)
+        self._last_layout = (Path(filepath), {"headings": spans})
         return results
+
+    def get_file_metadata(self, file: Path) -> Dict:
+        """The heading path of each section of the file just parsed (in the parsed text's offsets)."""
+        last = getattr(self, "_last_layout", None)
+        return {LAYOUT_KEY: last[1]} if last is not None and last[0] == Path(file) else {}

@@ -265,6 +265,19 @@ class AgentsRepository:
         )
         return int(result.scalar() or 0)
 
+    def count_by_prompt(self, prompt_id: str, *, exclude_agent_id: Optional[str] = None) -> int:
+        """Number of agents, anyone's, that use the stored prompt ``prompt_id``, leaving out ``exclude_agent_id``."""
+        if not looks_like_uuid(prompt_id):
+            return 0
+        result = self._conn.execute(
+            text(
+                "SELECT COUNT(*) FROM agents WHERE prompt_id = CAST(:prompt AS uuid) "
+                "AND (CAST(:exclude AS uuid) IS NULL OR id <> CAST(:exclude AS uuid))"
+            ),
+            {"prompt": prompt_id, "exclude": exclude_agent_id},
+        )
+        return int(result.scalar() or 0)
+
     def touch_for_workflow(self, workflow_id: str) -> None:
         """Move ``updated_at`` on every agent linked to ``workflow_id``.
 
@@ -280,6 +293,72 @@ class AgentsRepository:
             text("UPDATE agents SET updated_at = now() WHERE workflow_id = CAST(:wf AS uuid)"),
             {"wf": workflow_id},
         )
+
+    def ids_using_source(self, user_id: str, source_id: str) -> list[str]:
+        """The ids of one owner's agents that use ``source_id``, as primary or extra source.
+
+        Args:
+            user_id: The agents' owner (a team's principal for team agents).
+            source_id: The source.
+
+        Returns:
+            The agent ids.
+        """
+        if not looks_like_uuid(source_id):
+            return []
+        rows = self._conn.execute(
+            text(
+                "SELECT id FROM agents WHERE user_id = :user_id "
+                "AND (source_id = CAST(:sid AS uuid) OR CAST(:sid AS uuid) = ANY(extra_source_ids))"
+            ),
+            {"user_id": user_id, "sid": str(source_id)},
+        ).fetchall()
+        return [str(row[0]) for row in rows]
+
+    def move_source(
+        self, user_id: str, old_source_id: str, new_source_id: str, agent_ids: Optional[list[str]] = None,
+    ) -> int:
+        """Point one owner's agents at ``new_source_id`` wherever they use ``old_source_id``.
+
+        Both the primary ``source_id`` and ``extra_source_ids`` move. Only the
+        owner's own agents change: another person's agent reaching the source
+        through a share keeps it.
+
+        Args:
+            user_id: The agents' owner (a team's principal for team agents).
+            old_source_id: The source the agents use now.
+            new_source_id: The source they use instead.
+            agent_ids: Move only these of the owner's agents; None for all of them.
+
+        Returns:
+            How many agents changed.
+        """
+        if not (looks_like_uuid(old_source_id) and looks_like_uuid(new_source_id)):
+            return 0
+        only = ""
+        params = {"user_id": user_id, "old": str(old_source_id), "new": str(new_source_id)}
+        if agent_ids is not None:
+            ids = [str(i) for i in agent_ids if looks_like_uuid(str(i))]
+            if not ids:
+                return 0
+            only = "AND id = ANY(CAST(:ids AS uuid[]))"
+            params["ids"] = ids
+        result = self._conn.execute(
+            text(
+                f"""
+                UPDATE agents SET
+                    source_id = CASE WHEN source_id = CAST(:old AS uuid)
+                                     THEN CAST(:new AS uuid) ELSE source_id END,
+                    extra_source_ids = array_replace(extra_source_ids, CAST(:old AS uuid), CAST(:new AS uuid)),
+                    updated_at = now()
+                WHERE user_id = :user_id
+                  AND (source_id = CAST(:old AS uuid) OR CAST(:old AS uuid) = ANY(extra_source_ids))
+                  {only}
+                """
+            ),
+            params,
+        )
+        return int(result.rowcount or 0)
 
     def get_by_id(self, agent_id: str) -> Optional[dict]:
         """Fetch an agent by id with NO ownership scoping.
@@ -491,17 +570,5 @@ class AgentsRepository:
         result = self._conn.execute(
             text("DELETE FROM agents WHERE id = CAST(:id AS uuid) AND user_id = :user_id"),
             {"id": agent_id, "user_id": user_id},
-        )
-        return result.rowcount > 0
-
-    def delete_by_legacy_id(self, legacy_mongo_id: str, user_id: str) -> bool:
-        """Delete an agent addressed by the Mongo ObjectId string."""
-        legacy_mongo_id = str(legacy_mongo_id) if legacy_mongo_id is not None else None
-        result = self._conn.execute(
-            text(
-                "DELETE FROM agents "
-                "WHERE legacy_mongo_id = :legacy_id AND user_id = :user_id"
-            ),
-            {"legacy_id": legacy_mongo_id, "user_id": user_id},
         )
         return result.rowcount > 0

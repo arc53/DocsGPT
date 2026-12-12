@@ -7,15 +7,15 @@ import {
   AlertTitle,
 } from '../components/ui/alert';
 import { Button } from '../components/ui/button';
+import UnsavedChangesDialog from '../components/UnsavedChangesDialog';
 import type { DraftPanelHelpers } from '../drafter/DraftPanel';
 import type {
   PromptReview,
   PromptReviewState,
 } from '../drafter/usePromptReview';
-import ConfirmationModal from '../modals/ConfirmationModal';
 import type { PromptDetail } from './usePromptDetail';
 
-/** What Save and leave says when it can't save, by the reason it rejected. */
+/** What the leave dialog's Save says when it can't save, by the reason. */
 const LEAVE_ERRORS: Record<string, string> = {
   // Another try saves a copy: a save at the same version fails the same.
   conflict: 'settings.prompts.editConflictLeave',
@@ -106,16 +106,15 @@ export function PromptConflictNotice({
 }
 
 /**
- * Leaving a prompt with unsaved changes: Save and leave (a copy after a
- * conflict), or leave without saving. Pending while the save runs; a
- * refused save rejects, so its error stays in the dialog and the view
- * stays. A prompt that can't be saved yet (an open review, no name) rejects
- * with what stops it, which the dialog says.
+ * Leaving a prompt with unsaved changes (UnsavedChangesDialog): Save saves
+ * it, as a copy after a conflict. A refused save rejects, so its error stays
+ * in the dialog and the view stays. A prompt that can't be saved yet (an
+ * open review, no name) rejects with what stops it, which the dialog says.
  *
  * Args:
  *   detail: The open prompt.
  *   reviewing: The drafter's changes are under review in the text.
- *   onClose: Close the dialog (after a save, or with leave without saving).
+ *   onClose: Close the dialog (after a save, or on Don't save).
  *   onLeave: Leave the prompt without saving.
  */
 export function PromptLeaveDialog({
@@ -131,18 +130,14 @@ export function PromptLeaveDialog({
 }) {
   const { t } = useTranslation();
   return (
-    <ConfirmationModal
-      message={t('settings.prompts.unsavedChanges')}
-      modalState="ACTIVE"
-      setModalState={(state) => {
-        if (state !== 'ACTIVE') onClose();
-      }}
-      submitLabel={
-        detail.conflict
-          ? t('settings.prompts.saveCopyAndLeave')
-          : t('settings.prompts.saveAndLeave')
+    <UnsavedChangesDialog
+      name={
+        detail.target?.kind === 'edit' ? detail.target.prompt.name : undefined
       }
-      handleSubmit={async () => {
+      submitLabel={
+        detail.conflict ? t('settings.prompts.saveAsCopy') : undefined
+      }
+      onSave={async () => {
         if (reviewing) throw new Error('review');
         if (!detail.canSave) throw new Error(detail.saveBlocker ?? 'failed');
         const result = await savePrompt(detail, { quiet: true });
@@ -155,11 +150,8 @@ export function PromptLeaveDialog({
             'settings.prompts.saveFailed',
         )
       }
-      cancelLabel={t('settings.prompts.leaveWithoutSaving')}
-      handleCancel={() => {
-        onClose();
-        onLeave();
-      }}
+      onClose={onClose}
+      onLeave={onLeave}
     />
   );
 }

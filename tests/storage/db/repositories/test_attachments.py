@@ -347,3 +347,94 @@ class TestGetForUpdate:
             )
         ).scalar()
         assert locks >= 1
+
+
+class TestFirstConversations:
+    """M04: a promoted attachment's lineage names the conversation it was first sent in."""
+
+    def _message(self, conn, conversation, user, position, attachments, when):
+        conn.execute(
+            text(
+                "INSERT INTO conversation_messages (conversation_id, user_id, position, attachments, timestamp) "
+                "VALUES (CAST(:c AS uuid), :u, :p, CAST(:a AS uuid[]), CAST(:t AS timestamptz))"
+            ),
+            {"c": conversation, "u": user, "p": position, "a": [str(a) for a in attachments], "t": when},
+        )
+
+    def _conversation(self, conn, user="u"):
+        return str(conn.execute(
+            text("INSERT INTO conversations (user_id, name) VALUES (:u, 'chat') RETURNING id"), {"u": user},
+        ).scalar())
+
+    def test_the_first_conversation_wins_and_a_member_takes_its_archives(self, pg_conn):
+        repo = _repo(pg_conn)
+        sent = repo.create("u", "a.txt", "/a")
+        never = repo.create("u", "b.txt", "/b")
+        parent = repo.create("u", "bundle.zip", "/z", metadata={"archive": {"members": 1}})
+        member = repo.create("u", "m.txt", "/m", metadata={"parent_attachment_id": str(parent["id"])})
+        early, late = self._conversation(pg_conn), self._conversation(pg_conn)
+        self._message(pg_conn, late, "u", 0, [sent["id"]], "2024-02-01T00:00:00Z")
+        self._message(pg_conn, early, "u", 0, [sent["id"], parent["id"]], "2024-01-01T00:00:00Z")
+
+        found = repo.first_conversations([sent, never, member], "u")
+
+        assert found == {str(sent["id"]): early, str(member["id"]): early}
+
+    def test_a_member_sent_on_its_own_takes_its_own_first_conversation(self, pg_conn):
+        repo = _repo(pg_conn)
+        parent = repo.create("u", "bundle.zip", "/z", metadata={"archive": {"members": 2}})
+        alone = repo.create("u", "m.txt", "/m", metadata={"parent_attachment_id": str(parent["id"])})
+        never = repo.create("u", "n.txt", "/n", metadata={"parent_attachment_id": str(parent["id"])})
+        first, later = self._conversation(pg_conn), self._conversation(pg_conn)
+        self._message(pg_conn, first, "u", 0, [alone["id"]], "2024-01-01T00:00:00Z")
+        self._message(pg_conn, later, "u", 0, [parent["id"]], "2024-02-01T00:00:00Z")
+
+        found = repo.first_conversations([alone, never], "u")
+
+        # The member was sent before its archive; the other member only came with the archive.
+        assert found == {str(alone["id"]): first, str(never["id"]): later}
+
+    def test_a_member_sent_only_on_its_own_takes_that_conversation(self, pg_conn):
+        repo = _repo(pg_conn)
+        parent = repo.create("u", "bundle.zip", "/z", metadata={"archive": {"members": 1}})
+        member = repo.create("u", "m.txt", "/m", metadata={"parent_attachment_id": str(parent["id"])})
+        conversation = self._conversation(pg_conn)
+        self._message(pg_conn, conversation, "u", 0, [member["id"]], "2024-01-01T00:00:00Z")
+
+        assert repo.first_conversations([member], "u") == {str(member["id"]): conversation}
+
+    def test_the_messages_are_found_through_the_attachments_index(self, pg_conn):
+        """Not by reading every message of the owner: a heavy user has hundreds of thousands."""
+        from sqlalchemy import event
+
+        repo = _repo(pg_conn)
+        sent = repo.create("u", "a.txt", "/a")
+        conversation = self._conversation(pg_conn)
+        self._message(pg_conn, conversation, "u", 0, [sent["id"]], "2024-01-01T00:00:00Z")
+        pg_conn.execute(text(
+            "INSERT INTO conversation_messages (conversation_id, user_id, position, attachments) "
+            "SELECT CAST(:c AS uuid), 'u', g, '{}' FROM generate_series(1, 5000) g"
+        ), {"c": conversation})
+        pg_conn.execute(text("ANALYZE conversation_messages"))
+        statements = []
+
+        def capture(conn, cursor, statement, parameters, context, executemany):
+            if "conversation_messages" in statement:
+                statements.append((statement, parameters))
+
+        event.listen(pg_conn, "before_cursor_execute", capture)
+        try:
+            assert repo.first_conversations([sent], "u") == {str(sent["id"]): conversation}
+        finally:
+            event.remove(pg_conn, "before_cursor_execute", capture)
+        (statement, parameters), = statements
+        plan = "\n".join(row[0] for row in pg_conn.exec_driver_sql("EXPLAIN " + statement, parameters))
+        assert "conversation_messages_attachments_idx" in plan, plan
+
+    def test_only_the_owners_messages_count(self, pg_conn):
+        repo = _repo(pg_conn)
+        sent = repo.create("u", "a.txt", "/a")
+        other = self._conversation(pg_conn, "someone")
+        self._message(pg_conn, other, "someone", 0, [sent["id"]], "2024-01-01T00:00:00Z")
+
+        assert repo.first_conversations([sent], "u") == {}

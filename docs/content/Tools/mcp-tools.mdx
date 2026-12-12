@@ -2,7 +2,7 @@
 title: MCP Tool Integration
 sidebarTitle: 🔗 MCP Tools
 description: Connect any MCP (Model Context Protocol) server to DocsGPT agents as a tool, with bearer, API key, basic or OAuth sign-in, a worked example and troubleshooting.
-lastUpdated: 2026-11-03
+lastUpdated: 2026-12-05
 ---
 
 # MCP Tool Integration
@@ -37,7 +37,21 @@ In your agent configuration, enable the MCP tools you want the agent to use.
 
 Presets need no URL entry. Most sign in with OAuth; draw.io, CoinGecko and Excalidraw connect with one click and need no credentials. draw.io's `create_diagram` tool returns a link to an editable diagram in draw.io. The hosted server receives the diagram content; [draw.io's MCP server](https://github.com/jgraph/drawio-mcp) also documents a self-hosted option. CoinGecko gives agents live crypto market data through two tools: CoinGecko's `search_docs` looks up its SDK documentation (methods, parameters and request structure), and `execute` runs the TypeScript the agent writes against the CoinGecko SDK in a sandbox. Its keyless server shares rate limits across all users. Neon's consent screen lets each member choose a project, turn off write access and pick tool categories; its URL parameters — `readonly=true`, `projectId=<project-id>` and `category=<name>` — fix those choices instead, so add it as a custom MCP server only when a grant has to be fixed; see [Neon](/Sources/Connectors#neon). For Excalidraw, `read_me` describes the diagram format and `create_view` draws the diagram as an interactive canvas in the answer (see [MCP Apps](#mcp-apps)); the canvas exports it to an editable `https://excalidraw.com/#json=…` link. Admins can turn presets off one by one, and turn off custom MCP servers, in **Admin > Connectors**. See [Connectors](/Sources/Connectors).
 
+Composio Connect sits between DocsGPT and the apps connected through Composio, exposing their tools through one MCP connection. After connecting the preset, an agent can search Composio’s tool catalog. When an app such as Gmail needs to be connected, the agent displays an authorization link in chat. The user opens the link and approves access on the provider’s sign-in page. Allowing the agent to use Composio’s execute tool lets it use tools across the apps linked to that Composio connection, according to the granted access and the agent’s permissions; each app does not need to be enabled separately in DocsGPT.
+
 A server's tool descriptions reach the model verbatim, so a hostile server can plant instructions in them. While an admin has turned on **Warn about tool descriptions that look like prompt injection** in **Admin > Guardrails**, and the operator has turned the decision model on, each action is scored when the server is saved or refreshed, and an action that reads like a prompt injection is marked in the tool's permissions. Nothing is turned off; check the action under **Customize** before you allow it. See [MCP tool descriptions](/Agents/guardrails#mcp-tool-descriptions).
+
+## Read and write actions
+
+Each action of an MCP server is a **Read** or a **Write**, and writes start as **Needs approval**. DocsGPT decides from the server's tool annotations, then from the name:
+
+- `destructiveHint: true` or `readOnlyHint: false` makes a write.
+- `readOnlyHint: true` makes a read only when the action's name has no write verb (`create`, `update`, `delete`, `send`, `run`, `mark`, and so on). A server can mark anything read-only, so the name has to agree: `mark_all_notifications_read` is a write whatever its hint says.
+- Without either hint, an action is a read when its name has a read verb (`get`, `list`, `search`, `read`, `fetch`, ...) and no write verb.
+
+You can change any action's permission in the tool's settings. [Tool scripts](/Tools/large-toolsets#tool-scripts) can call an action only when the server marks it `readOnlyHint: true` and the name check above agrees, unless it is set to **Needs approval**. A read decided from the name alone, or set to **Read** in the tool's settings, is not enough: the model has to call it directly. The exception is a built-in connector's read-only endpoint, such as GitHub's: the server itself refuses writes there, so its actions can be called from a script unless they are set to **Needs approval**.
+
+When a server declares a tool's `outputSchema`, DocsGPT keeps it as what the action returns. It is not sent to the model with the tool: [tool search](/Tools/large-toolsets#tool-search) shows it in a match, and tool scripts type the action's function from it. A script gets the call's `structuredContent` as data. What the model reads from a direct call is unchanged.
 
 ## MCP servers in a team
 

@@ -312,4 +312,24 @@ describe('Monitors page', () => {
     await act(async () => retry?.click());
     expect(service.list).toHaveBeenCalledTimes(2);
   });
+
+  // Cancel stops the monitor; the row stays, so it is not a delete glyph.
+  it('gives Cancel monitor the stop glyph, not a trash can', async () => {
+    service.list.mockResolvedValue([sampleMonitor()]);
+    await render();
+    const trigger = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="monitors.menu"]',
+    )!;
+    await act(async () => {
+      trigger.dispatchEvent(
+        new PointerEvent('pointerdown', { bubbles: true, button: 0 }),
+      );
+    });
+    const cancel = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).find((item) => item.textContent === 'monitors.cancel')!;
+    const icon = cancel.querySelector('svg')!;
+    expect(icon.classList).toContain('lucide-circle-stop');
+    expect(icon.classList).not.toContain('lucide-trash-2');
+  });
 });

@@ -173,6 +173,8 @@ export default function AgentPreview() {
             status={status}
             showHeroOnEmpty={false}
             onQuestionAction={handleQuestionAction}
+            // A preview run's rest goes to its run row, not this chat.
+            personRequestMode="outside"
           />
         )}
       </div>

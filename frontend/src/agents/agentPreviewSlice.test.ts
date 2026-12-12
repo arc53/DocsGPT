@@ -16,10 +16,12 @@ import {
   handleFetchAnswerSteaming,
   handleSubmitToolActions,
 } from '../conversation/conversationHandlers';
+import { readChatRequest } from '../personRequests/chatRequest';
 import reducer, {
   addQuery,
   fetchPreviewAnswer,
   raiseError,
+  resendQuery,
   resumePreviewQuestion,
   updateQuery,
   updateToolCall,
@@ -222,5 +224,29 @@ describe('agent preview questions', () => {
     expect(
       store.getState().agentPreview.queries[0].tool_calls?.[0].status,
     ).toBe('success');
+  });
+});
+
+describe('agent preview resend', () => {
+  it('forgets the request the turn stopped at when it is sent again', () => {
+    let state = reducer(undefined, addQuery({ prompt: 'refund it' }));
+    state = reducer(
+      state,
+      updateQuery({
+        index: 0,
+        query: {
+          personRequest: readChatRequest({
+            id: 'r1',
+            status: 'open',
+            title: 'Approve',
+            deadline: null,
+          })!,
+        },
+      }),
+    );
+    expect(state.queries[0].personRequest).toBeDefined();
+    state = reducer(state, resendQuery({ index: 0, prompt: 'refund it now' }));
+    expect(state.queries[0].personRequest).toBeUndefined();
+    expect(state.queries[0].prompt).toBe('refund it now');
   });
 });

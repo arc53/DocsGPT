@@ -3,7 +3,6 @@ import { ArrowLeft, Maximize2, Minimize2, XIcon } from 'lucide-react';
 import { Dialog as SheetPrimitive } from 'radix-ui';
 import { useTranslation } from 'react-i18next';
 
-import { Button } from '@/components/ui/button';
 import { IconButton } from '@/components/ui/icon-button';
 import { Separator } from '@/components/ui/separator';
 import { Sheet, SheetContent } from '@/components/ui/sheet';
@@ -19,6 +18,19 @@ const NEXT_WIDTH: Record<SidePanelWidth, SidePanelWidth> = {
   half: 'full',
   full: 'compact',
 };
+
+const WIDTH_RANK: Record<SidePanelWidth, number> = {
+  compact: 0,
+  half: 1,
+  full: 2,
+};
+
+/** The wider of a remembered width and a floor (`atLeast`). */
+const widest = (
+  width: SidePanelWidth,
+  floor: SidePanelWidth | undefined,
+): SidePanelWidth =>
+  floor && WIDTH_RANK[floor] > WIDTH_RANK[width] ? floor : width;
 
 // The panel grows its width from the host's right edge and shrinks back on
 // close, so the page beside it narrows with it, like the sidebar. Never a
@@ -129,6 +141,7 @@ type SidePanelProps = SidePanelBaseProps &
          */
         size?: SidePanelSize;
         expandable?: never;
+        atLeast?: never;
       }
     | {
         variant: 'docked';
@@ -140,13 +153,19 @@ type SidePanelProps = SidePanelBaseProps &
          * width per surface.
          */
         expandable?: string;
+        /**
+         * While set, an expandable panel is at least this wide, without
+         * changing the width it remembers: a second level that needs room
+         * (a workflow step's prompt). Expand steps on from the width shown.
+         */
+        atLeast?: SidePanelWidth;
       }
   );
 
 /**
- * A docked panel's phone sheet opening: focus goes to the sheet itself (it
- * draws no ring) instead of its first control, and a control inside that
- * already took focus keeps it.
+ * A side panel's sheet opening (a modal panel, a docked panel's phone sheet):
+ * focus goes to the sheet itself (it draws no ring) instead of its first
+ * control, and a control inside that already took focus keeps it.
  *
  * Args:
  *   event: Radix's open auto-focus event, dispatched on the sheet.
@@ -172,6 +191,7 @@ function SidePanel({
   variant = 'modal',
   size = 'default',
   expandable,
+  atLeast,
   className,
   children,
   onOpenAutoFocus,
@@ -189,15 +209,16 @@ function SidePanel({
   if (state.surface !== expandable) {
     setState({ surface: expandable, width: readWidth(expandable) });
   }
-  const width = state.width;
+  // The width shown: the remembered one, widened to `atLeast` while set.
+  const width = widest(state.width, atLeast);
   const close = React.useCallback(() => onOpenChange(false), [onOpenChange]);
   const next = React.useCallback(() => {
     setState((current) => {
-      const nextWidth = NEXT_WIDTH[current.width];
+      const nextWidth = NEXT_WIDTH[widest(current.width, atLeast)];
       if (current.surface) writeWidth(current.surface, nextWidth);
       return { ...current, width: nextWidth };
     });
-  }, []);
+  }, [atLeast]);
 
   // A docked panel stays mounted while it shrinks out, showing what it held
   // when it closed (callers often drop the content with the open flag).
@@ -283,12 +304,11 @@ function SidePanel({
           side="right"
           size={size}
           className={cn('gap-0 p-0', variant === 'modal' && className)}
-          // A docked panel's phone sheet opens on the panel, not with a ring
-          // on its first control (DESIGN.md "Focus"): the sheet itself takes
-          // focus, so it doesn't stay on the page behind it.
-          onOpenAutoFocus={
-            onOpenAutoFocus ?? (variant === 'docked' ? focusSheet : undefined)
-          }
+          // Every side panel opens on the panel, not with a ring and a
+          // tooltip on its first control (a header action), which also took
+          // a second Escape (DESIGN.md "Focus"). The sheet itself takes focus,
+          // so it doesn't stay on the page behind it.
+          onOpenAutoFocus={onOpenAutoFocus ?? focusSheet}
           focusFallback={focusFallback}
           {...contentProps}
         >
@@ -433,14 +453,17 @@ function PanelHeader({
                 onClick={expand.next}
               />
             ) : null}
-            <Button
+            <IconButton
               variant="ghost-muted"
               size="icon-sm"
-              aria-label={t('sidePanel.close')}
+              side="bottom"
+              label={t('sidePanel.close')}
+              icon={XIcon}
               onClick={close}
-            >
-              <XIcon />
-            </Button>
+              // Only where Escape closes the panel anyway: a docked panel
+              // beside the page doesn't take Escape.
+              closesOnEscape={inDialog}
+            />
           </div>
         </div>
         {children}

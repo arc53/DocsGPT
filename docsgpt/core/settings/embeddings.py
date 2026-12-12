@@ -19,7 +19,8 @@ class EmbeddingsSettings(SettingsGroup):
             "Embedding model. Leave unset and the first boot pins one in the database: granite for a new "
             "install, this legacy default for an install that already has sources, since granite is the same "
             "width and a silent swap would degrade retrieval. Setting it overrides the pin; to switch an "
-            "existing index, set it and run docsgpt.scripts.reembed."
+            "existing index, set it and run docsgpt.scripts.reembed. Until a source is re-embedded or "
+            "re-ingested, adding or editing its chunks is refused (embedding_model_mismatch)."
         ),
     )
     EMBEDDINGS_BASE_URL: Optional[str] = Field(

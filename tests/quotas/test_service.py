@@ -88,6 +88,28 @@ class TestCheck:
         exceeded = QuotaService.check("u1", now=NOW)
         assert (exceeded.budget, exceeded.usage, exceeded.source) == ("cost", 1.5, "user")
 
+    def test_a_limit_under_a_hundredth_of_a_cent_blocks_once_it_is_reached(self, conn):
+        """A page of OCR costs about $0.00003: the second page reaches a $0.00005 limit."""
+        _policy(conn, "user", "u1", cost_limit_usd=0.00005)
+        _use(conn, cost=0.00003)
+        assert QuotaService.check("u1", now=NOW) is None
+        _use(conn, cost=0.00003)
+        exceeded = QuotaService.check("u1", now=NOW)
+        assert (exceeded.budget, exceeded.usage, exceeded.limit) == ("cost", 0.00006, 0.00005)
+
+    def test_a_tiny_limit_is_not_a_block(self, conn):
+        _policy(conn, "user", "u1", cost_limit_usd=0.00003)
+        assert QuotaService.check("u1", now=NOW) is None
+
+    def test_tiny_costs_add_up_to_exactly_the_limit(self, conn):
+        _policy(conn, "user", "u1", cost_limit_usd=0.00000007)
+        for _ in range(6):
+            _use(conn, cost=0.00000001)
+        assert QuotaService.check("u1", now=NOW) is None
+        _use(conn, cost=0.00000001)
+        exceeded = QuotaService.check("u1", now=NOW)
+        assert (exceeded.usage, exceeded.limit) == (0.00000007, 0.00000007)
+
     def test_zero_limit_blocks_without_usage(self, conn):
         _policy(conn, "user", "u1", token_limit=0)
         assert QuotaService.check("u1", now=NOW).limit == 0
@@ -235,3 +257,17 @@ class TestStatusAndPayload:
         assert payload["resets_at"] == "2026-10-01T00:00:00+00:00"
         assert "$1.25 of $1.00" in payload["message"]
         assert exceeded.retry_after_seconds >= 1
+
+    def test_payload_of_a_tiny_limit_names_the_amounts(self, conn):
+        _policy(conn, "user", "u1", cost_limit_usd=0.00005)
+        _use(conn, cost=0.00003)
+        _use(conn, cost=0.00003)
+        payload = QuotaService.check("u1", now=NOW).to_payload()
+        assert (payload["usage"], payload["limit"]) == (0.00006, 0.00005)
+        assert "$0.00006 of $0.00005" in payload["message"]
+
+    def test_status_reports_cost_to_the_eight_decimals_it_is_recorded_at(self, conn):
+        _policy(conn, "user", "u1", cost_limit_usd=0.00005)
+        _use(conn, cost=0.00000015)
+        (status,) = QuotaService.status("u1", now=NOW)
+        assert status.to_dict()["cost"] == {"limit": 0.00005, "used": 0.00000015, "source": "user", "source_id": None}

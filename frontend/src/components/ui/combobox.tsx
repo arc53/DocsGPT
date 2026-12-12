@@ -1,4 +1,4 @@
-import { useCommandState } from 'cmdk';
+import { defaultFilter, useCommandState } from 'cmdk';
 import { Check, ChevronDown } from 'lucide-react';
 import * as React from 'react';
 
@@ -12,6 +12,7 @@ import {
   CommandList,
 } from '@/components/ui/command';
 import { useFormFieldControl } from '@/components/ui/form-field';
+import { IconButton } from '@/components/ui/icon-button';
 import {
   Popover,
   PopoverContent,
@@ -44,6 +45,12 @@ export interface ComboboxOption {
   hint?: React.ReactNode;
   /** Before the label in the row (an Avatar). */
   leading?: React.ReactNode;
+  /**
+   * The trigger's text while this row is picked, when it reads differently
+   * from the row ("Write a prompt for this agent" picked is "Written for
+   * this agent"); the label by default.
+   */
+  selectedLabel?: string;
 }
 
 /** A row's own action, beside picking it (a prompt's Edit or View). */
@@ -129,6 +136,8 @@ type ComboboxProps = {
    * "Tools", "Prompt"). With one the list grows to 600px, as theirs does.
    */
   title?: string;
+  /** Take a titled picker's 600px height without the title. */
+  tall?: boolean;
   /**
    * Controls drawn under the search (a `usePickerKindFilter` track),
    * outside cmdk's key handling, so Enter and the arrows work them rather
@@ -140,6 +149,18 @@ type ComboboxProps = {
    * instead of a popover, like the multi-pick pickers.
    */
   mobileSheet?: boolean;
+};
+
+/**
+ * cmdk's filter with the label ranked first: a row whose label matches the
+ * search scores above every row matched only by its description, keywords
+ * or value, and each tier keeps cmdk's fuzzy order. The rows match the same
+ * as under cmdk's filter. Each row passes its label as its first keyword.
+ */
+const rankLabelFirst: typeof defaultFilter = (value, search, keywords = []) => {
+  const byLabel = defaultFilter(keywords[0] ?? '', search);
+  if (byLabel > 0) return 0.5 + byLabel / 2;
+  return defaultFilter(value, search, keywords) / 2;
 };
 
 /**
@@ -175,13 +196,14 @@ function Combobox({
   className,
   footer,
   title,
+  tall: tallProp = false,
   filters,
   mobileSheet = false,
 }: ComboboxProps) {
   const { isMobile } = useMediaQuery();
   const asSheet = mobileSheet && isMobile;
   // A titled picker or a sheet takes the multi-pick pickers' height.
-  const tall = Boolean(title) || asSheet;
+  const tall = tallProp || Boolean(title) || asSheet;
   const [openState, setOpenState] = React.useState(false);
   const open = openProp ?? openState;
   const setOpen = (next: boolean) => {
@@ -198,13 +220,15 @@ function Combobox({
 
   const sections: ComboboxGroup[] =
     groups ?? (options ? [{ heading: undefined, options }] : []);
-  const picked =
+  const listedPick =
     mode === 'add' || value == null
       ? undefined
-      : (sections
+      : sections
           .flatMap((section) => section.options)
-          .find((option) => option.value === value) ?? valueOption);
-  const shownLabel = picked?.label;
+          .find((option) => option.value === value);
+  const picked =
+    listedPick ?? (mode === 'add' || value == null ? undefined : valueOption);
+  const shownLabel = picked?.selectedLabel ?? picked?.label;
   // One row layout for the whole list, so a row without a line matches.
   const withLines = sections.some((section) =>
     section.options.some((option) => option.description),
@@ -215,6 +239,18 @@ function Combobox({
     setOpen(false);
     onSearchChange?.('');
   };
+
+  // The list opens on the picked row (cmdk's `defaultValue`, read as the
+  // Command mounts with the popover), or cmdk's first row when none is
+  // listed; then that row is brought into view.
+  const commandRef = React.useRef<HTMLDivElement>(null);
+  React.useEffect(() => {
+    if (!open) return;
+    const frame = requestAnimationFrame(() =>
+      revealHighlighted(commandRef.current),
+    );
+    return () => cancelAnimationFrame(frame);
+  }, [open]);
 
   const footerNode =
     typeof footer === 'function'
@@ -322,7 +358,10 @@ function Combobox({
 
   const commandBody = (
     <Command
+      ref={commandRef}
+      defaultValue={listedPick?.value.trim()}
       shouldFilter={shouldFilter}
+      filter={rankLabelFirst}
       className={tall ? 'min-h-0 flex-1' : undefined}
     >
       {title && (
@@ -366,6 +405,7 @@ function Combobox({
                   <CommandItem
                     key={option.value}
                     value={option.value}
+                    // The label first: `rankLabelFirst` ranks by it.
                     keywords={[
                       option.label,
                       ...(option.description ? [option.description] : []),
@@ -438,6 +478,24 @@ function Combobox({
 }
 
 /**
+ * Scrolls a just-opened list's highlighted row into view and names it the
+ * active option. cmdk sets `aria-activedescendant` only when the highlight
+ * moves, so a list opened on its `defaultValue` row would name none.
+ */
+function revealHighlighted(root: HTMLElement | null) {
+  const row = root?.querySelector<HTMLElement>(
+    '[cmdk-item][aria-selected="true"]',
+  );
+  if (!root || !row) return;
+  row.scrollIntoView({ block: 'nearest' });
+  root.querySelectorAll('[cmdk-input], [cmdk-list]').forEach((element) => {
+    if (!element.hasAttribute('aria-activedescendant')) {
+      element.setAttribute('aria-activedescendant', row.id);
+    }
+  });
+}
+
+/**
  * A row's action button. cmdk keeps focus in the search and highlights a
  * row by its value; only that row's button takes a tab stop.
  */
@@ -452,13 +510,11 @@ function ComboboxRowActionButton({
 }) {
   const highlighted = useCommandState((state) => state.value === value);
   return (
-    <Button
-      type="button"
+    <IconButton
       variant="ghost"
-      size="icon-sm"
+      place="row"
       tabIndex={highlighted ? 0 : -1}
-      aria-label={action.label}
-      title={action.label}
+      label={action.label}
       data-slot="combobox-row-action"
       className="shrink-0 opacity-0 transition-opacity group-hover/row:opacity-100 group-data-[selected=true]/row:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
       // The row picks on click, and cmdk's root on Enter; this button doesn't.
@@ -470,7 +526,7 @@ function ComboboxRowActionButton({
       onKeyDown={(event) => event.stopPropagation()}
     >
       {action.icon}
-    </Button>
+    </IconButton>
   );
 }
 

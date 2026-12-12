@@ -1,7 +1,7 @@
 import 'reactflow/dist/style.css';
 
 import isEqual from 'lodash/isEqual';
-import { Link, Pencil, Play, Trash2, Users } from 'lucide-react';
+import { Bot, Link, Pencil, Play, Trash2, Users } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
@@ -38,9 +38,11 @@ import ShareToTeamModal from '../../teams/ShareToTeamModal';
 import { can, canOpenShare, canPublish } from '../../utils/accessUtils';
 import {
   selectCurrentOutsidePolicyOrNull,
+  selectWorkspaceId,
   selectWorkspaceRoleOrNull,
+  selectWorkspaces,
 } from '../../workspace/workspaceSlice';
-import { selectToken } from '../../preferences/preferenceSlice';
+import { selectPrompts, selectToken } from '../../preferences/preferenceSlice';
 import { agentsListPath } from '../paths';
 import { ActionMenu } from '@/components/ui/dropdown-menu';
 import AgentPageHeader from '../AgentPageHeader';
@@ -90,7 +92,18 @@ import { extractUpstreamVariables } from './components/PromptTextArea';
 import { toDocumentVariableOptions } from './documentConfig';
 import { useUndoRedo, WorkflowSnapshot } from './hooks/useUndoRedo';
 import {
+  askPersonConfigToSave,
+  askPersonProblems,
+  askPersonSavedFieldKeys,
+  askPersonWorkspace,
+  createDefaultAskPersonConfig,
+  NO_ANSWER_HANDLE,
+  normalizeAskPersonConfig,
+} from './askPersonConfig';
+import { AskPersonWorkspaceContext } from './AskPersonWorkspaceContext';
+import {
   AgentNode,
+  AskPersonNode,
   CodeNode,
   ConditionNode,
   EndNode,
@@ -102,10 +115,14 @@ import {
 import CanvasControls from './CanvasControls';
 import NodePalette from './NodePalette';
 import { AI_DECISION_PALETTE_TYPE, paletteNodeType } from './paletteTypes';
+import { NODE_META, type WorkflowNodeType } from './nodeTones';
 import NodePanel from './panels/NodePanel';
 import { WorkflowModelsContext } from './WorkflowModelsContext';
+import { promptNameMap, WorkflowPromptNamesContext } from './stepPrompt';
 import type { ItemWorkspace } from '../../components/pickerScope';
-import AgentPanel from './panels/AgentPanel';
+import AgentPanel, { type NodeLeave } from './panels/AgentPanel';
+import StartFromAgent from './components/StartFromAgent';
+import AskPersonPanel from './panels/AskPersonPanel';
 import CodePanel from './panels/CodePanel';
 import ConditionPanel from './panels/ConditionPanel';
 import LoopPanel from './panels/LoopPanel';
@@ -113,8 +130,10 @@ import NotePanel from './panels/NotePanel';
 import StatePanel from './panels/StatePanel';
 import WorkflowPreview from './WorkflowPreview';
 import {
+  deletedNodeResources,
   nodeResourceIds,
   stoppedNodeResources,
+  WorkflowDeletedResourcesContext,
   withoutNodeResource,
 } from './nodeResources';
 import {
@@ -123,12 +142,14 @@ import {
   findFreePosition,
   NO_ESCAPE,
   normalizeConditionCases,
+  panToReveal,
   schemaErrorText,
   type UserTool,
   validateJsonSchemaConfig,
 } from './workflowHelpers';
 import { selectWorkflowPreviewStatus } from './workflowPreviewSlice';
 import { readerIdFromToken } from '../../utils/personLabel';
+import { sponsorAddedBy } from '../sponsorAddedBy';
 import { useLeaveGuard } from '../../hooks/useLeaveGuard';
 import { useBuilderDirtyState } from '../hooks/useBuilderDirtyState';
 import { useSponsoredSave } from '../hooks/useSponsoredSave';
@@ -151,6 +172,10 @@ const NEW_NODE_HALF_WIDTH = 100;
 const NEW_NODE_HALF_HEIGHT = 32;
 // A duplicate sits this far down and right of its original.
 const DUPLICATE_OFFSET = 40;
+// After the docked panel's last resize frame, how long to wait before
+// panning a node it hid back into view, and how long the pan takes.
+const REVEAL_SETTLE_MS = 100;
+const REVEAL_PAN_MS = 300;
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -186,6 +211,29 @@ function isCanvasTarget(target: EventTarget | null): boolean {
   return target.closest('.react-flow__renderer') !== null;
 }
 
+/**
+ * The ids a deletion removes: never Start, and a loop takes the nodes
+ * inside it.
+ *
+ * Args:
+ *   nodes: Every node on the canvas.
+ *   nodesToDelete: The nodes asked to go.
+ *
+ * Returns:
+ *   The ids of the nodes the deletion removes.
+ */
+function removableNodeIds(nodes: Node[], nodesToDelete: Node[]): Set<string> {
+  const removableIds = new Set(
+    nodesToDelete.filter((n) => n.type !== 'start').map((n) => n.id),
+  );
+  nodes.forEach((n) => {
+    if (n.parentNode && removableIds.has(n.parentNode)) {
+      removableIds.add(n.id);
+    }
+  });
+  return removableIds;
+}
+
 function createEmptyWorkflowAgent(): Agent {
   return {
     id: '',
@@ -218,19 +266,27 @@ function canReachEnd(
 }
 
 // Types whose saved ``data`` is the node's config rather than its canvas data.
-const CONFIG_DATA_TYPES = new Set(['agent', 'condition', 'state', 'loop']);
+const CONFIG_DATA_TYPES = new Set([
+  'agent',
+  'condition',
+  'state',
+  'loop',
+  'ask_person',
+]);
 
 /**
  * A canvas node as the workflow API stores it: the type's config (or the
  * node's data), plus the loop it sits in and a loop's canvas size.
  */
-function serializeNode(node: Node): WorkflowNode {
+function serializeNode(node: Node, personal: boolean): WorkflowNode {
   const data =
     node.type === 'code'
       ? serializeCodeConfig(node.data.config)
-      : CONFIG_DATA_TYPES.has(node.type ?? '')
-        ? node.data.config
-        : node.data;
+      : node.type === 'ask_person'
+        ? askPersonConfigToSave(node.data.config, personal)
+        : CONFIG_DATA_TYPES.has(node.type ?? '')
+          ? node.data.config
+          : node.data;
   const extra = containerData(node);
   return {
     id: node.id,
@@ -244,7 +300,8 @@ function serializeNode(node: Node): WorkflowNode {
 /**
  * What a save sends, and what the unsaved-changes check compares: the
  * agent's name, description and starters (cleaned, as the server stores
- * them), and the workflow's graph.
+ * them), and the workflow's graph. In Personal an Ask a Person step is sent
+ * asking whoever started the run, the only choice the backend takes there.
  */
 function createWorkflowPayload(
   name: string,
@@ -253,6 +310,7 @@ function createWorkflowPayload(
   workflowNodes: Node[],
   workflowEdges: Edge[],
   retryDefaults: RetryConfig | null,
+  personal = false,
 ) {
   return {
     name,
@@ -260,7 +318,7 @@ function createWorkflowPayload(
     starters: cleanStarters(starters),
     // Always sent, so clearing the defaults saves too.
     retry_defaults: normalizeRetryConfig(retryDefaults) ?? null,
-    nodes: workflowNodes.map(serializeNode),
+    nodes: workflowNodes.map((node) => serializeNode(node, personal)),
     edges: workflowEdges.map((edge) => ({
       id: edge.id,
       source: edge.source,
@@ -339,6 +397,7 @@ const NODE_TYPES: NodeTypes = {
   condition: ConditionNode,
   code: CodeNode,
   loop: LoopNode,
+  ask_person: AskPersonNode,
 };
 
 function WorkflowBuilderInner() {
@@ -347,6 +406,8 @@ function WorkflowBuilderInner() {
   const token = useSelector(selectToken);
   const workspaceRole = useSelector(selectWorkspaceRoleOrNull);
   const outsidePolicy = useSelector(selectCurrentOutsidePolicyOrNull);
+  const appWorkspaceId = useSelector(selectWorkspaceId);
+  const workspaceRows = useSelector(selectWorkspaces);
   const readerId = useMemo(() => readerIdFromToken(token), [token]);
   const previewStatus = useSelector(selectWorkflowPreviewStatus);
   const { agentId } = useParams<{ agentId?: string }>();
@@ -432,6 +493,17 @@ function WorkflowBuilderInner() {
   const [currentAgent, setCurrentAgent] = useState<Agent>(
     createEmptyWorkflowAgent(),
   );
+  const holderWorkspace = (currentAgent as { workspace?: ItemWorkspace })
+    .workspace;
+  // Where the workflow lives: Ask a Person asks only its starter in Personal.
+  const askWorkspace = useMemo(
+    () => askPersonWorkspace(holderWorkspace, appWorkspaceId, workspaceRows),
+    [holderWorkspace, appWorkspaceId, workspaceRows],
+  );
+  const askPersonal = askWorkspace.personal;
+  // Read by the graph load, which must not run again when it changes.
+  const askPersonalRef = useRef(askPersonal);
+  askPersonalRef.current = askPersonal;
   const [imageFile, setImageFile] = useState<File | null>(null);
   // The config keys changed in Workflow details (insights, context limit),
   // laid over the saved config with the next save; null when none changed.
@@ -475,7 +547,24 @@ function WorkflowBuilderInner() {
     tools: { id: string; label: string; name?: string }[];
     sources: { id: string; label: string }[];
     folders: FolderRefDetail[];
-  }>({ tools: [], sources: [], folders: [] });
+    prompts: { id: string; label: string }[];
+  }>({ tools: [], sources: [], folders: [], prompts: [] });
+  // The steps' prompt names for the canvas cards, as their panel names them.
+  const storedPrompts = useSelector(selectPrompts);
+  const promptNames = useMemo(
+    () =>
+      promptNameMap(
+        Array.isArray(storedPrompts) ? storedPrompts : null,
+        nodeRefNames.prompts,
+      ),
+    [storedPrompts, nodeRefNames.prompts],
+  );
+  // The open step's prompt view: the panel widens for it.
+  const [nodePromptOpen, setNodePromptOpen] = useState(false);
+  // The open step's prompt view holds unsaved text, which the graph doesn't.
+  const [nodePromptDirty, setNodePromptDirty] = useState(false);
+  // The AI Agent step whose menu asked for Start from an agent.
+  const [copyFromAgentFor, setCopyFromAgentFor] = useState<string | null>(null);
   const [agentJsonSchemaDrafts, setAgentJsonSchemaDrafts] = useState<
     Record<string, string>
   >({});
@@ -509,6 +598,7 @@ function WorkflowBuilderInner() {
         nodes,
         edges,
         retryDefaults,
+        askPersonal,
       ),
     [
       workflowName,
@@ -517,6 +607,7 @@ function WorkflowBuilderInner() {
       nodes,
       edges,
       retryDefaults,
+      askPersonal,
     ],
   );
 
@@ -546,6 +637,7 @@ function WorkflowBuilderInner() {
     dirty: hasUnsavedWork,
     hasBaseline,
     markSaved,
+    baseline: savedPayload,
   } = useBuilderDirtyState(workflowPayloadSignature, {
     ready: opensNew,
     extras:
@@ -554,11 +646,18 @@ function WorkflowBuilderInner() {
       takeovers.length > 0 ||
       pendingSchemaNodes.length > 0,
   });
+  // Each Ask a Person step's field keys as last loaded or saved: a renamed
+  // field keeps those, since later steps may read them.
+  const savedFieldKeys = useMemo(
+    () => askPersonSavedFieldKeys(savedPayload),
+    [savedPayload],
+  );
   // Saves wait for what they would replace: the graph (or, for a draft with
   // none yet, the agent) has loaded, and no load failed.
   const canSave = hasBaseline && !loadFailed;
-  // A node's Go to link asks first while there is unsaved work.
-  const leaveGuard = useLeaveGuard(hasUnsavedWork);
+  // A node's Go to link asks first while there is unsaved work, the open
+  // step's prompt text included.
+  const leaveGuard = useLeaveGuard(hasUnsavedWork || nodePromptDirty);
   // A broken connection signs in again in place, or on its connector page,
   // which is an exit like any other.
   const signInAgain = useSignInAgain({
@@ -586,14 +685,22 @@ function WorkflowBuilderInner() {
     [selectedNode],
   );
 
-  const { takeSnapshot, undo, redo, clearHistory, canUndo, canRedo } =
-    useUndoRedo({
-      nodes,
-      edges,
-      setNodes,
-      setEdges,
-      onRestore: handleHistoryRestore,
-    });
+  const {
+    takeSnapshot,
+    undo: undoNow,
+    redo: redoNow,
+    peekUndo,
+    peekRedo,
+    clearHistory,
+    canUndo,
+    canRedo,
+  } = useUndoRedo({
+    nodes,
+    edges,
+    setNodes,
+    setEdges,
+    onRestore: handleHistoryRestore,
+  });
 
   const snapshotBeforeCanvasChange = useCallback(
     () => takeSnapshot(),
@@ -695,14 +802,14 @@ function WorkflowBuilderInner() {
       takeSnapshot();
       const type = paletteNodeType(paletteType);
 
+      // Named as the palette names it, in the user's language.
+      const labelKey = NODE_META[type as WorkflowNodeType]?.labelKey;
+      const title = labelKey ? t(labelKey) : `${type} node`;
       const baseNode: Node = {
         id: `${type}_${Date.now()}`,
         type,
         position,
-        data: {
-          title: `${type} node`,
-          label: `${type} node`,
-        },
+        data: { title, label: title },
       };
 
       if (type === 'agent') {
@@ -714,14 +821,16 @@ function WorkflowBuilderInner() {
           agent_type: 'classic',
           model_id: defaultModelId,
           llm_name: defaultModelProvider || '',
-          system_prompt: 'You are a helpful assistant.',
+          // The default prompt, as on a new agent, so the step runs as
+          // added; its own text stays empty until the first row is picked.
+          system_prompt: '',
+          prompt_id: 'default',
           prompt_template: '',
           stream_to_user: true,
           sources: [],
           tools: [],
         } as AgentNodeConfig;
       } else if (type === 'state') {
-        baseNode.data.title = 'Set State';
         baseNode.data.config = {
           operations: [{ expression: '', target_variable: '' }],
         };
@@ -739,21 +848,18 @@ function WorkflowBuilderInner() {
           ],
         };
       } else if (type === 'condition') {
-        baseNode.data.title = 'If / Else';
         baseNode.data.config = {
           mode: 'simple',
           cases: [{ name: '', expression: '', sourceHandle: 'case_0' }],
         };
       } else if (type === 'code') {
-        baseNode.data.title = 'Code';
-        baseNode.data.label = 'Code';
         baseNode.data.config = createDefaultCodeConfig();
-      } else if (type === 'note') {
-        baseNode.data.title = 'Note';
-        baseNode.data.label = 'Note';
+      } else if (type === 'ask_person') {
+        baseNode.data.config = createDefaultAskPersonConfig({
+          approve: t('agents.workflow.askPerson.approve'),
+          reject: t('agents.workflow.askPerson.reject'),
+        });
       } else if (type === 'loop') {
-        baseNode.data.title = 'Loop';
-        baseNode.data.label = 'Loop';
         baseNode.data.config = createDefaultLoopConfig();
         baseNode.style = { ...LOOP_DEFAULT_SIZE };
       }
@@ -848,25 +954,56 @@ function WorkflowBuilderInner() {
     [selectedNode, nodes, createNode, reactFlowInstance],
   );
 
+  // The open AI Agent step's way out of its prompt view (AgentPanel fills
+  // it): closing the panel or opening another node waits until unsaved
+  // text there has its answer.
+  const nodeLeaveRef = useRef<NodeLeave | null>(null);
+  const leaveOpenNode = useCallback((then: () => void) => {
+    const leave = nodeLeaveRef.current;
+    if (leave) leave(then);
+    else then();
+  }, []);
+  const openNodeIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    openNodeIdRef.current = showNodeConfig ? (selectedNode?.id ?? null) : null;
+  });
+
+  // Undo and Redo that would remove the open node leave it first: unsaved
+  // prompt text there isn't in the graph history.
+  const restoreLeaving = useCallback(
+    (restored: WorkflowSnapshot | undefined, restore: () => void) => {
+      const openId = openNodeIdRef.current;
+      if (openId && restored && !restored.nodes.some((n) => n.id === openId)) {
+        leaveOpenNode(restore);
+      } else restore();
+    },
+    [leaveOpenNode],
+  );
+  const undo = useCallback(
+    () => restoreLeaving(peekUndo(), undoNow),
+    [restoreLeaving, peekUndo, undoNow],
+  );
+  const redo = useCallback(
+    () => restoreLeaving(peekRedo(), redoNow),
+    [restoreLeaving, peekRedo, redoNow],
+  );
+
   const handleNodeClick = useCallback(
     (_event: React.MouseEvent, node: Node) => {
-      setSelectedNode(node);
-      setShowNodeConfig(true);
+      const open = () => {
+        setSelectedNode(node);
+        setShowNodeConfig(true);
+      };
+      // The node whose panel is open already shows: nothing to leave.
+      if (openNodeIdRef.current === node.id) open();
+      else leaveOpenNode(open);
     },
-    [],
+    [leaveOpenNode],
   );
 
   const deleteNodesAndEdges = useCallback(
     (nodesToDelete: Node[], edgesToDelete: Edge[]) => {
-      const removableIds = new Set(
-        nodesToDelete.filter((n) => n.type !== 'start').map((n) => n.id),
-      );
-      // A loop goes with the nodes inside it.
-      nodes.forEach((n) => {
-        if (n.parentNode && removableIds.has(n.parentNode)) {
-          removableIds.add(n.id);
-        }
-      });
+      const removableIds = removableNodeIds(nodes, nodesToDelete);
       const edgeIdsToDelete = new Set(edgesToDelete.map((e) => e.id));
       if (removableIds.size === 0 && edgeIdsToDelete.size === 0) return;
 
@@ -901,17 +1038,40 @@ function WorkflowBuilderInner() {
     [nodes, selectedNode, takeSnapshot],
   );
 
+  // A deletion that takes the open node leaves it first, as Undo does:
+  // unsaved prompt text there isn't in the graph.
+  const deleteLeaving = useCallback(
+    (nodesToDelete: Node[], edgesToDelete: Edge[]) => {
+      const openId = openNodeIdRef.current;
+      const remove = () => deleteNodesAndEdges(nodesToDelete, edgesToDelete);
+      if (openId && removableNodeIds(nodes, nodesToDelete).has(openId)) {
+        leaveOpenNode(remove);
+      } else remove();
+    },
+    [nodes, deleteNodesAndEdges, leaveOpenNode],
+  );
+
   const handleDeleteNode = useCallback(() => {
     if (!selectedNode) return;
-    deleteNodesAndEdges([selectedNode], []);
-  }, [selectedNode, deleteNodesAndEdges]);
+    deleteLeaving([selectedNode], []);
+  }, [selectedNode, deleteLeaving]);
 
-  // Clone the open node beside itself and open the copy.
+  // Clone the open node beside itself and open the copy, once the open
+  // node lets go. The copy waits for the render after that: the leave
+  // dialog's Save puts the prompt view's text on the node just before it
+  // lets go, so the copy holds it.
+  const [duplicateOf, setDuplicateOf] = useState<string | null>(null);
   const handleDuplicateNode = useCallback(() => {
     if (!selectedNode || selectedNode.type === 'start') return;
-    const original = nodes.find((n) => n.id === selectedNode.id);
+    const id = selectedNode.id;
+    leaveOpenNode(() => setDuplicateOf(id));
+  }, [selectedNode, leaveOpenNode]);
+
+  useEffect(() => {
+    if (!duplicateOf) return;
+    setDuplicateOf(null);
+    const original = nodes.find((n) => n.id === duplicateOf);
     if (!original) return;
-    takeSnapshot();
     const stamp = Date.now();
     const copy: Node = {
       id: `${original.type}_${stamp}`,
@@ -952,6 +1112,7 @@ function WorkflowBuilderInner() {
         target: childIds.get(edge.target) as string,
         selected: false,
       }));
+    takeSnapshot();
     setNodes((nds) =>
       nds
         .map((n) => (n.selected ? { ...n, selected: false } : n))
@@ -960,7 +1121,7 @@ function WorkflowBuilderInner() {
     if (edgeCopies.length > 0) setEdges((eds) => eds.concat(edgeCopies));
     setSelectedNode(copy);
     setShowNodeConfig(true);
-  }, [selectedNode, nodes, edges, takeSnapshot]);
+  }, [duplicateOf, nodes, edges, takeSnapshot]);
 
   const handleRemoveConditionBranch = useCallback(
     (sourceHandle: string) => {
@@ -1034,6 +1195,87 @@ function WorkflowBuilderInner() {
           [nodeId]: 'must be valid JSON',
         }));
       }
+    },
+    [handleUpdateNodeData, selectedNode],
+  );
+
+  // The ask lasts while its step stays open.
+  const selectedNodeId = selectedNode?.id;
+  useEffect(() => {
+    setCopyFromAgentFor((asked) => (asked === selectedNodeId ? asked : null));
+  }, [selectedNodeId]);
+
+  // The docked panel narrows the canvas as it opens or widens (an AI Agent
+  // step's prompt view, Expand), or covers it at full width. Once it has
+  // settled, an open node it hid pans back into what is left; one still in
+  // view keeps the canvas where it is.
+  const openNodeId = showNodeConfig ? selectedNodeId : undefined;
+  useEffect(() => {
+    const canvas = reactFlowWrapper.current;
+    if (!openNodeId || !canvas || typeof ResizeObserver === 'undefined') {
+      return;
+    }
+    const reveal = () => {
+      const node = reactFlowInstance.getNode(openNodeId);
+      if (!node?.positionAbsolute) return;
+      const rect = canvas.getBoundingClientRect();
+      // At full width the panel lies over the canvas instead of beside it.
+      const panel = canvas.parentElement?.querySelector(
+        '[data-slot="side-panel"]',
+      );
+      const right = panel
+        ? Math.min(rect.right, panel.getBoundingClientRect().left)
+        : rect.right;
+      const next = panToReveal(
+        reactFlowInstance.getViewport(),
+        {
+          ...node.positionAbsolute,
+          width: node.width ?? 0,
+          height: node.height ?? 0,
+        },
+        { width: right - rect.left, height: rect.height },
+      );
+      if (!next) return;
+      const reduced =
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      reactFlowInstance.setViewport(next, {
+        duration: reduced ? 0 : REVEAL_PAN_MS,
+      });
+    };
+    // The first report is the width the node opened at, not a change.
+    let width: number | null = null;
+    let timer: number | undefined;
+    const observer = new ResizeObserver(([entry]) => {
+      const nextWidth = entry.contentRect.width;
+      const changed = width !== null && nextWidth !== width;
+      width = nextWidth;
+      if (!changed) return;
+      // The panel's width animates: wait for its last frame.
+      window.clearTimeout(timer);
+      timer = window.setTimeout(reveal, REVEAL_SETTLE_MS);
+    });
+    observer.observe(canvas);
+    return () => {
+      observer.disconnect();
+      window.clearTimeout(timer);
+    };
+  }, [openNodeId, reactFlowInstance]);
+
+  // An agent copied onto the open step: its config fields, and its schema
+  // as the step's schema field shows it.
+  const handleCopyFromAgent = useCallback(
+    (patch: Record<string, unknown>, schemaText: string) => {
+      if (!selectedNode || selectedNode.type !== 'agent') return;
+      const nodeId = selectedNode.id;
+      setAgentJsonSchemaDrafts((prev) => ({ ...prev, [nodeId]: schemaText }));
+      setAgentJsonSchemaErrors((prev) => ({
+        ...prev,
+        [nodeId]: validateJsonSchemaConfig(patch.json_schema),
+      }));
+      handleUpdateNodeData({
+        config: { ...(selectedNode.data.config || {}), ...patch },
+      });
     },
     [handleUpdateNodeData, selectedNode],
   );
@@ -1159,14 +1401,16 @@ function WorkflowBuilderInner() {
         isCanvasTarget(e.target)
       ) {
         e.preventDefault();
-        deleteNodesAndEdges(
+        deleteLeaving(
           nodes.filter((n) => n.selected || n.id === selectedNode?.id),
           edges.filter((edge) => edge.selected),
         );
       }
       if (e.key === 'Escape') {
-        setShowNodeConfig(false);
-        setSelectedNode(null);
+        leaveOpenNode(() => {
+          setShowNodeConfig(false);
+          setSelectedNode(null);
+        });
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -1175,17 +1419,20 @@ function WorkflowBuilderInner() {
     nodes,
     edges,
     selectedNode,
-    deleteNodesAndEdges,
+    deleteLeaving,
     undo,
     redo,
     showPreview,
     showDetails,
+    leaveOpenNode,
   ]);
 
   const handlePaneClick = useCallback(() => {
-    setShowNodeConfig(false);
-    setSelectedNode(null);
-  }, []);
+    leaveOpenNode(() => {
+      setShowNodeConfig(false);
+      setSelectedNode(null);
+    });
+  }, [leaveOpenNode]);
 
   // The tools a node can pick, loaded with the models and again when a node
   // adds one from its Tools picker. Shared tools the caller can't add to
@@ -1445,6 +1692,12 @@ function WorkflowBuilderInner() {
             }),
           ),
           folders: Array.isArray(refDetails?.folders) ? refDetails.folders : [],
+          prompts: (refDetails?.prompts ?? []).map(
+            (prompt: { id: string; name: string | null }) => ({
+              id: prompt.id,
+              label: prompt.name || '',
+            }),
+          ),
         });
         // The agent's own fields when there is one (an older agent's may
         // differ from its workflow's), else the workflow's.
@@ -1476,6 +1729,11 @@ function WorkflowBuilderInner() {
               };
             } else if (n.type === 'state' && n.data) {
               nodeData.config = savedData;
+            } else if (n.type === 'ask_person') {
+              nodeData.config = normalizeAskPersonConfig(
+                savedData,
+                askPersonalRef.current,
+              );
             } else if (n.type === 'code') {
               nodeData.config = normalizeCodeConfig(savedData);
             } else if (n.data) {
@@ -1524,6 +1782,7 @@ function WorkflowBuilderInner() {
               mappedNodes,
               mappedEdges,
               nextRetryDefaults,
+              askPersonalRef.current,
             ),
           ),
         );
@@ -1581,6 +1840,23 @@ function WorkflowBuilderInner() {
       if (!config?.llm_name && !config?.model_id) {
         errors.push(
           t('agents.workflow.validation.agentModel', {
+            ...NO_ESCAPE,
+            name: node.data?.title || node.id,
+          }),
+        );
+      }
+
+      // Like its model, a step needs a prompt to publish: its own text or a
+      // saved one. A step that omits the key runs the server's default; a
+      // null text (the API keeps one) runs nothing.
+      const ownText: unknown = config?.system_prompt;
+      if (
+        !config?.prompt_id &&
+        ownText !== undefined &&
+        !(typeof ownText === 'string' && ownText.trim())
+      ) {
+        errors.push(
+          t('agents.workflow.validation.agentPrompt', {
             ...NO_ESCAPE,
             name: node.data?.title || node.id,
           }),
@@ -1858,6 +2134,34 @@ function WorkflowBuilderInner() {
       }
     });
 
+    nodes
+      .filter((n) => n.type === 'ask_person')
+      .forEach((node) => {
+        const name = node.data?.title || node.id;
+        askPersonProblems(node, edges, askPersonal).forEach(({ key, values }) =>
+          errors.push(t(key, { ...NO_ESCAPE, ...values, name })),
+        );
+        // Each way out, No answer included, must lead to an End.
+        const answers = normalizeAskPersonConfig(node.data?.config).answers;
+        edges
+          .filter((edge) => edge.source === node.id)
+          .forEach((edge) => {
+            if (canReachEnd(edge.target, edges, nodeIds, endNodeIds)) return;
+            const answer =
+              edge.sourceHandle === NO_ANSWER_HANDLE
+                ? t('agents.workflow.askPerson.noAnswer')
+                : answers.find((a) => a.sourceHandle === edge.sourceHandle)
+                    ?.label || edge.sourceHandle;
+            errors.push(
+              t('agents.workflow.validation.askPerson.reachEnd', {
+                ...NO_ESCAPE,
+                name,
+                answer,
+              }),
+            );
+          });
+      });
+
     if (!isValidRetryConfig(retryDefaults)) {
       errors.push(t('agents.workflow.validation.retryDefaults'));
     }
@@ -1895,6 +2199,7 @@ function WorkflowBuilderInner() {
     agentJsonSchemaErrors,
     availableModels,
     retryDefaults,
+    askPersonal,
     t,
   ]);
 
@@ -2250,6 +2555,12 @@ function WorkflowBuilderInner() {
     void persistWorkflow('draft');
   }, [isPublishing, canSave, persistWorkflow]);
 
+  // The deleted tools and sources, which the canvas cards don't count.
+  const deletedResources = useMemo(
+    () => deletedNodeResources(workflowResources.states),
+    [workflowResources.states],
+  );
+
   // Stopped node resources still on the canvas.
   const stoppedResources = useMemo(
     () =>
@@ -2261,7 +2572,11 @@ function WorkflowBuilderInner() {
     (item: NamedResource): string => {
       if (item.name) return item.name;
       const known = (
-        item.type === 'tool' ? nodeRefNames.tools : nodeRefNames.sources
+        item.type === 'tool'
+          ? nodeRefNames.tools
+          : item.type === 'prompt'
+            ? nodeRefNames.prompts
+            : nodeRefNames.sources
       ).find((entry) => entry.id.toLowerCase() === item.id)?.label;
       return known || unnamedResourceLabel(t, item);
     },
@@ -2311,6 +2626,19 @@ function WorkflowBuilderInner() {
       );
     },
     [availableTools, signInAgain],
+  );
+
+  // "Added by …" for a step's prompt that runs with an editor's access.
+  const promptAddedBy = useCallback(
+    (promptId: string) =>
+      sponsorAddedBy(
+        t,
+        workflowResources.sponsors,
+        readerId,
+        'prompt',
+        promptId,
+      ),
+    [t, workflowResources.sponsors, readerId],
   );
 
   const resourceNoticeAgent = useMemo<Agent>(
@@ -2571,7 +2899,7 @@ function WorkflowBuilderInner() {
                       : t('agents.workflow.builder.unablePublish')}
                 </AlertTitle>
                 <AlertDescription>
-                  <ul className="mt-2 list-inside list-disc space-y-1 wrap-break-word">
+                  <ul className="mt-2 list-disc space-y-1 pl-5 wrap-break-word">
                     {publishErrors.map((error, index) => (
                       <li key={index}>{error}</li>
                     ))}
@@ -2633,33 +2961,41 @@ function WorkflowBuilderInner() {
               </div>
             ) : (
               <WorkflowModelsContext.Provider value={modelNames}>
-                <ReactFlow
-                  nodes={nodes}
-                  edges={edges}
-                  onNodesChange={onNodesChange}
-                  onEdgesChange={onEdgesChange}
-                  onConnect={onConnect}
-                  onEdgeClick={onEdgeClick}
-                  onDrop={onDrop}
-                  onDragOver={onDragOver}
-                  onNodeClick={handleNodeClick}
-                  onPaneClick={handlePaneClick}
-                  onNodeDragStart={snapshotBeforeCanvasChange}
-                  onSelectionDragStart={snapshotBeforeCanvasChange}
-                  nodeTypes={nodeTypes}
-                  nodeDragThreshold={1}
-                  deleteKeyCode={null}
-                  proOptions={{ hideAttribution: true }}
-                  fitView
-                >
-                  <Background />
-                  <CanvasControls
-                    onUndo={undo}
-                    onRedo={redo}
-                    canUndo={canUndo}
-                    canRedo={canRedo}
-                  />
-                </ReactFlow>
+                <WorkflowPromptNamesContext.Provider value={promptNames}>
+                  <WorkflowDeletedResourcesContext.Provider
+                    value={deletedResources}
+                  >
+                    <AskPersonWorkspaceContext.Provider value={askWorkspace}>
+                      <ReactFlow
+                        nodes={nodes}
+                        edges={edges}
+                        onNodesChange={onNodesChange}
+                        onEdgesChange={onEdgesChange}
+                        onConnect={onConnect}
+                        onEdgeClick={onEdgeClick}
+                        onDrop={onDrop}
+                        onDragOver={onDragOver}
+                        onNodeClick={handleNodeClick}
+                        onPaneClick={handlePaneClick}
+                        onNodeDragStart={snapshotBeforeCanvasChange}
+                        onSelectionDragStart={snapshotBeforeCanvasChange}
+                        nodeTypes={nodeTypes}
+                        nodeDragThreshold={1}
+                        deleteKeyCode={null}
+                        proOptions={{ hideAttribution: true }}
+                        fitView
+                      >
+                        <Background />
+                        <CanvasControls
+                          onUndo={undo}
+                          onRedo={redo}
+                          canUndo={canUndo}
+                          canRedo={canRedo}
+                        />
+                      </ReactFlow>
+                    </AskPersonWorkspaceContext.Provider>
+                  </WorkflowDeletedResourcesContext.Provider>
+                </WorkflowPromptNamesContext.Provider>
               </WorkflowModelsContext.Provider>
             )}
           </div>
@@ -2667,10 +3003,39 @@ function WorkflowBuilderInner() {
           {showNodeConfig && selectedNode && (
             <NodePanel
               node={selectedNode}
-              onClose={() => setShowNodeConfig(false)}
+              subview={selectedNode.type === 'agent' && nodePromptOpen}
+              onClose={() => leaveOpenNode(() => setShowNodeConfig(false))}
               onDuplicate={handleDuplicateNode}
               onDelete={handleDeleteNode}
               onUpdate={handleUpdateNodeData}
+              lead={
+                selectedNode.type === 'agent' ? (
+                  <StartFromAgent
+                    config={selectedNode.data.config || {}}
+                    requested={copyFromAgentFor === selectedNode.id}
+                    onRequestedChange={(requested) =>
+                      setCopyFromAgentFor(requested ? selectedNode.id : null)
+                    }
+                    availableTools={availableTools}
+                    availableModels={availableModels}
+                    holderWorkspace={
+                      (currentAgent as { workspace?: ItemWorkspace }).workspace
+                    }
+                    onCopy={handleCopyFromAgent}
+                  />
+                ) : undefined
+              }
+              menuOptions={
+                selectedNode.type === 'agent' && !nodePromptOpen
+                  ? [
+                      {
+                        label: t('agents.workflow.builder.fromAgent.menu'),
+                        icon: Bot,
+                        onClick: () => setCopyFromAgentFor(selectedNode.id),
+                      },
+                    ]
+                  : undefined
+              }
             >
               {selectedNode.type === 'agent' && (
                 <AgentPanel
@@ -2702,6 +3067,12 @@ function WorkflowBuilderInner() {
                     (currentAgent as { workspace?: ItemWorkspace }).workspace
                   }
                   holderFolderId={currentAgent.folder_id ?? folderId}
+                  attachedPrompts={nodeRefNames.prompts}
+                  promptAddedBy={promptAddedBy}
+                  onPromptViewChange={setNodePromptOpen}
+                  onPromptDirtyChange={setNodePromptDirty}
+                  leaveRef={nodeLeaveRef}
+                  agentId={effectiveAgentId || undefined}
                 />
               )}
               {selectedNode.type === 'note' && (
@@ -2724,6 +3095,17 @@ function WorkflowBuilderInner() {
                   nodes={nodes}
                   edges={edges}
                   retryDefaults={retryDefaults}
+                />
+              )}
+              {selectedNode.type === 'ask_person' && (
+                <AskPersonPanel
+                  node={selectedNode}
+                  onUpdate={handleUpdateNodeData}
+                  nodes={nodes}
+                  edges={edges}
+                  workspace={askWorkspace}
+                  onRemoveBranch={handleRemoveConditionBranch}
+                  savedFieldKeys={savedFieldKeys[selectedNode.id]}
                 />
               )}
               {selectedNode.type === 'loop' && (
@@ -2801,7 +3183,9 @@ function WorkflowBuilderInner() {
               name: workflowName,
               description: workflowDescription,
               retry_defaults: normalizeRetryConfig(retryDefaults) ?? null,
-              nodes: nodes.filter((n) => n.type !== 'note').map(serializeNode),
+              nodes: nodes
+                .filter((n) => n.type !== 'note')
+                .map((n) => serializeNode(n, askPersonal)),
               edges: edges.map((e) => ({
                 id: e.id,
                 source: e.source,

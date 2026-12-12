@@ -19,14 +19,17 @@ describe('Card', () => {
     expect(html).toContain('data-variant="outline"');
   });
 
-  it('destructive tone is the status soft fill and border on any variant', () => {
+  it('destructive tone is the status border and a lighter red tint on any variant', () => {
     const html = renderToStaticMarkup(
       <Card variant="subtle" tone="destructive">
         Danger
       </Card>,
     );
     expect(html).toContain('border-destructive/50');
-    expect(html).toContain('bg-destructive/10');
+    // /5, not the Alert's /10: red text on the card (a destructive-outline
+    // Remove) must reach AA, 4.51:1 in light.
+    expect(html).toContain('bg-destructive/5');
+    expect(html).not.toMatch(/bg-destructive\/10/);
     expect(html).not.toContain('bg-background');
     expect(html).not.toContain('border-border');
     expect(html).toContain('data-tone="destructive"');

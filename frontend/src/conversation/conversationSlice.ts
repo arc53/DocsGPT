@@ -10,6 +10,7 @@ import {
 import type { Agent } from '../agents/types';
 import activityService from '../api/services/activityService';
 import conversationService from '../api/services/conversationService';
+import devicesService from '../api/services/devicesService';
 import {
   sseEventReceived,
   type SSEEvent,
@@ -28,6 +29,7 @@ import {
   selectSendableAttachmentIds,
 } from '../upload/uploadSlice';
 import { wakeFromMetadata } from '../backgroundJobs/kinds';
+import { readChatRequest } from '../personRequests/chatRequest';
 import { newIdempotencyKey } from '../utils/idempotency';
 import {
   captureWorkspace,
@@ -43,6 +45,7 @@ import {
   recordToolCall,
 } from './answerSegments';
 import {
+  CONNECTION_LOST,
   type ErrorParams,
   readStreamError,
   setErrorDetail,
@@ -136,6 +139,7 @@ export function mapServerQueryToClient(raw: any): Query {
     workflow_run_id: raw?.workflow_run_id ?? undefined,
     attachments: raw?.attachments ?? undefined,
     messageId: raw?.message_id ?? undefined,
+    timestamp: raw?.timestamp ?? undefined,
     messageStatus: status,
     requestId: raw?.request_id ?? undefined,
     lastHeartbeatAt: raw?.last_heartbeat_at ?? undefined,
@@ -144,6 +148,9 @@ export function mapServerQueryToClient(raw: any): Query {
   if (raw?.compression_summary) query.compressionSummary = true;
   const wake = wakeFromMetadata(metadata);
   if (wake) query.wake = wake;
+  // The request the turn stopped at (an Ask a Person step): its card.
+  const personRequest = readChatRequest(metadata.person_request);
+  if (personRequest) query.personRequest = personRequest;
   const jobArtifacts = readJobArtifacts(metadata.job_artifacts);
   if (jobArtifacts) query.job_artifacts = jobArtifacts;
 
@@ -184,6 +191,7 @@ const initialState: ConversationState = {
   queries: [],
   status: 'idle',
   conversationId: null,
+  conversationName: null,
 };
 
 const API_STREAMING = envVar('VITE_API_STREAMING') === 'true';
@@ -319,6 +327,9 @@ export type LoadConversationArgs = {
   // A refresh nobody asked for (an event): dropped when this tab starts
   // streaming an answer before it lands, which it would otherwise overwrite.
   unlessStreaming?: boolean;
+  // A reload of the open chat: dropped when another chat (or a new one) is
+  // open by the time it lands, which it would otherwise replace.
+  whileOpen?: boolean;
 };
 
 let loadSeq = 0;
@@ -336,7 +347,7 @@ export const loadConversation = createAsyncThunk<
   LoadConversationResult,
   LoadConversationArgs
 >('loadConversation', async (args, { dispatch, getState }) => {
-  const { id, force, resolveAgent, unlessStreaming } = args;
+  const { id, force, resolveAgent, unlessStreaming, whileOpen } = args;
   const seq = ++loadSeq;
   const workspace = captureWorkspace();
   const state = getState() as RootState;
@@ -386,6 +397,8 @@ export const loadConversation = createAsyncThunk<
   ) {
     return { data: null, stale: true };
   }
+  if (whileOpen && (getState() as RootState).conversation.conversationId !== id)
+    return { data: null, stale: true };
 
   const mappedQueries = (data.queries || []).map(mapServerQueryToClient);
   if (agent !== undefined) dispatch(setSelectedAgent(agent));
@@ -394,6 +407,11 @@ export const loadConversation = createAsyncThunk<
     conversationSlice.actions.updateConversationId({
       query: { conversationId: id },
     }),
+  );
+  dispatch(
+    conversationSlice.actions.setConversationName(
+      typeof data.name === 'string' ? data.name : null,
+    ),
   );
 
   // Only tail the trailing message; earlier in-flight rows are rare.
@@ -537,6 +555,7 @@ async function answerQuestion(
                   index: targetIndex,
                   messageId: data.message_id,
                   requestId: data.request_id,
+                  timestamp: data.timestamp,
                 }),
               );
             } else if (data.type === 'thought') {
@@ -566,6 +585,13 @@ async function answerQuestion(
             } else if (data.type === 'tool_calls_pending') {
               dispatch(
                 conversationSlice.actions.setStatus('awaiting_tool_actions'),
+              );
+            } else if (data.type === 'person_request') {
+              dispatch(
+                conversationSlice.actions.setPersonRequest({
+                  index: targetIndex,
+                  request: data.request,
+                }),
               );
             } else if (data.type === 'notice') {
               dispatch(
@@ -678,6 +704,7 @@ async function answerQuestion(
                   index: targetIndex,
                   messageId: data.message_id,
                   requestId: data.request_id,
+                  timestamp: data.timestamp,
                 }),
               );
             } else if (data.type === 'thought') {
@@ -732,6 +759,15 @@ async function answerQuestion(
                   item: data,
                 }),
               );
+            } else if (data.type === 'person_request') {
+              // The run stopped at an Ask a Person step; the turn ends next
+              // (`end`), and its card shows who is asked.
+              dispatch(
+                conversationSlice.actions.setPersonRequest({
+                  index: targetIndex,
+                  request: data.request,
+                }),
+              );
             } else if (data.type === 'research_plan') {
               dispatch(
                 updateResearchPlan({
@@ -764,6 +800,23 @@ async function answerQuestion(
                   }),
                 );
               }
+            } else if (
+              data.type === 'error' &&
+              data.code === CONNECTION_LOST &&
+              data.message_id &&
+              currentConversationId
+            ) {
+              // Only this client lost the stream; the answer may still be
+              // running on the server. Follow it by polling, which shows it
+              // when it lands, rather than fail a turn the user would then
+              // resend, which supersedes the one still running.
+              dispatch(
+                tailInFlightMessage({
+                  messageId: data.message_id,
+                  index: targetIndex,
+                  conversationId: currentConversationId,
+                }),
+              );
             } else if (data.type === 'error') {
               // set status to 'failed'
               dispatch(conversationSlice.actions.setStatus('failed'));
@@ -821,18 +874,8 @@ async function answerQuestion(
         (state.preference.selectedFolders ?? []).map((folder) => folder.id),
       );
       if (answer) {
-        const sourcesPrepped = answer.sources.map(
-          (source: { title: string }) => {
-            if (source && source.title) {
-              const titleParts = source.title.split('/');
-              return {
-                ...source,
-                title: titleParts[titleParts.length - 1],
-              };
-            }
-            return source;
-          },
-        );
+        // A title is a name, not a path: shown whole (`API / Authentication`).
+        const sourcesPrepped = answer.sources;
 
         const targetIndex = indx ?? state.conversation.queries.length - 1;
 
@@ -958,6 +1001,14 @@ export const tailInFlightMessage = createAsyncThunk<
       }
 
       const data = await resp.json();
+      // The user may have opened another chat, or a newer answer may own
+      // this row, while the request was out: leave their state alone.
+      const now = (getState() as RootState).conversation;
+      if (
+        now.conversationId !== conversationId ||
+        now.queries[index]?.messageId !== messageId
+      )
+        return;
       dispatch(
         conversationSlice.actions.applyMessageTail({ index, tail: data }),
       );
@@ -985,24 +1036,264 @@ export const tailInFlightMessage = createAsyncThunk<
   },
 );
 
+/** A remote device's command approved with "don't ask again". */
+type AutoApprove = { callId: string; deviceId: string; command: string };
+
 type SubmitToolActionsArgs = {
   toolActions: ToolAction[];
   // The paused turn; the latest shown turn when not given.
   index?: number;
+  // Auto-approved on their device once the server takes the request.
+  autoApprove?: AutoApprove[];
 };
+
+/** Let each device run its approved command without asking again. */
+async function registerAutoApprove(
+  commands: AutoApprove[],
+  token: string | null,
+): Promise<void> {
+  for (const { deviceId, command } of commands) {
+    try {
+      await devicesService.addAutoApprovePattern(deviceId, command, token);
+    } catch (err) {
+      console.error('auto-approve register failed', err);
+    }
+  }
+}
 
 /**
  * How a tool-actions request went: `ran` once the server took it (the resumed
  * run may still fail later) or the pause was already over (the turn reloads),
  * `refused` when it was turned away before anything ran (an error frame
- * first: a 400, a 429).
+ * first: a 400, a 429), `lost` when the connection dropped before the server
+ * answered, so it may or may not have taken it.
  */
-export type ToolActionsOutcome = 'ran' | 'refused';
+export type ToolActionsOutcome = 'ran' | 'refused' | 'lost';
 
 export const submitToolActions = createAsyncThunk<
   ToolActionsOutcome,
   SubmitToolActionsArgs
 >('submitToolActions', streamed(sendToolActions));
+
+/**
+ * The latest turn holding ``callId`` (a provider may reuse a call id across
+ * turns) and its calls still waiting on an approval or a Connect card.
+ */
+function approvalTurn(
+  queries: Query[],
+  callId: string,
+): { index: number; waiting: ToolCallsType[] } | null {
+  const index = queries.findLastIndex((query) =>
+    query.tool_calls?.some((call) => call.call_id === callId),
+  );
+  if (index === -1) return null;
+  return {
+    index,
+    waiting: (queries[index].tool_calls ?? []).filter(
+      (call) => call.status === 'awaiting_approval',
+    ),
+  };
+}
+
+/**
+ * Send the turn's approval decisions once every waiting call has one. The
+ * server settles a paused turn in one resume and denies any call the request
+ * leaves out, so deciding one card must not resume the turn on its own.
+ */
+const submitTurnDecisions = createAsyncThunk<void, { callId: string }>(
+  'submitTurnDecisions',
+  async ({ callId }, { dispatch, getState }) => {
+    const { conversationId, queries } = (getState() as RootState).conversation;
+    const turn = approvalTurn(queries, callId);
+    if (!turn || !turn.waiting.length) return;
+    // Every card decided, and not already on its way.
+    if (
+      turn.waiting.some(
+        (call) => !call.local_decision || call.local_decision.sent,
+      )
+    )
+      return;
+    const { index } = turn;
+    const toolActions = turn.waiting.map((call) => {
+      const { decision, comment } = call.local_decision!;
+      return {
+        call_id: call.call_id,
+        decision,
+        ...(comment ? { comment } : {}),
+      };
+    });
+    // Sent: no Undo or second decision while the request is open.
+    turn.waiting.forEach((call) =>
+      dispatch(
+        conversationSlice.actions.setToolDecision({
+          callId: call.call_id,
+          index,
+          decision: { ...call.local_decision!, sent: true },
+        }),
+      ),
+    );
+    // A refused try's error leaves the turn: deciding again is the retry.
+    if (queries[index].error)
+      dispatch(
+        conversationSlice.actions.updateQuery({
+          index,
+          query: {
+            error: undefined,
+            errorCode: undefined,
+            errorParams: undefined,
+          },
+        }),
+      );
+    // The commands to auto-approve on their device once this is taken.
+    const autoApprove = turn.waiting.flatMap((call): AutoApprove[] => {
+      const command = call.arguments?.command;
+      return call.local_decision!.decision === 'approved' &&
+        call.local_decision!.sticky &&
+        call.device_id &&
+        typeof command === 'string' &&
+        command
+        ? [{ callId: call.call_id, deviceId: call.device_id, command }]
+        : [];
+    });
+    const sent = await dispatch(
+      submitToolActions({ toolActions, index, autoApprove }),
+    );
+    const outcome: ToolActionsOutcome | 'failed' =
+      submitToolActions.fulfilled.match(sent) ? sent.payload : 'failed';
+    // Only on this turn of the chat that sent them.
+    const stillOpen = () =>
+      (getState() as RootState).conversation.conversationId === conversationId;
+    const clearDecisions = () =>
+      toolActions.forEach((action) =>
+        dispatch(
+          conversationSlice.actions.setToolDecision({
+            callId: action.call_id,
+            index,
+            decision: null,
+          }),
+        ),
+      );
+    // The sent turn as the open chat now shows it: found by its message
+    // after a reload (a provider may reuse a call id in another turn).
+    const { messageId } = queries[index];
+    const sentTurn = () => {
+      if (!stillOpen()) return undefined;
+      const now = (getState() as RootState).conversation.queries;
+      return messageId
+        ? now.find((query) => query.messageId === messageId)
+        : now[index];
+    };
+    const callNow = (callId: string) =>
+      sentTurn()?.tool_calls?.find((call) => call.call_id === callId);
+    const stillWaiting = () =>
+      toolActions.some(
+        (action) => callNow(action.call_id)?.status === 'awaiting_approval',
+      );
+    // Turned away before anything ran: let the user decide again.
+    if (outcome === 'refused') {
+      if (stillOpen()) clearDecisions();
+      return;
+    }
+    if (outcome === 'ran' && !stillWaiting()) return;
+    // The request ended without settling the cards: stopped or dropped
+    // before an answer, so the server may or may not have taken it. Its
+    // record says which; when it cannot be read, the cards ask again (a
+    // decision the server already took is answered "not pending", which
+    // reloads the chat).
+    if (!stillOpen() || !conversationId) return;
+    await dispatch(
+      loadConversation({
+        id: conversationId,
+        force: true,
+        unlessStreaming: true,
+        whileOpen: true,
+      }),
+    );
+    if (!stillOpen()) return;
+    // Taken after all, with no answer to say so on the way: only a call
+    // the record shows run in this turn (not expired, moved on, missing or
+    // still waiting) is auto-approved.
+    const ran = (callId: string) => {
+      const call = callNow(callId);
+      return (
+        !!call &&
+        !call.not_run &&
+        call.status !== 'awaiting_approval' &&
+        call.status !== 'denied'
+      );
+    };
+    const taken =
+      outcome === 'ran' ? [] : autoApprove.filter((item) => ran(item.callId));
+    if (stillWaiting()) clearDecisions();
+    await registerAutoApprove(
+      taken,
+      (getState() as RootState).preference.token,
+    );
+  },
+);
+
+/** Record one approval decision; the turn resumes when all are decided. */
+export const decideToolCall = createAsyncThunk<
+  void,
+  {
+    callId: string;
+    decision: 'approved' | 'denied';
+    comment?: string;
+    /** Approve, don't ask again (a remote device's command). */
+    sticky?: boolean;
+  }
+>(
+  'decideToolCall',
+  async ({ callId, decision, comment, sticky }, { dispatch, getState }) => {
+    const turn = approvalTurn(
+      (getState() as RootState).conversation.queries,
+      callId,
+    );
+    const call = turn?.waiting.find((c) => c.call_id === callId);
+    // Already sent with the turn's other decisions.
+    if (!turn || call?.local_decision?.sent) return;
+    dispatch(
+      conversationSlice.actions.setToolDecision({
+        callId,
+        index: turn.index,
+        decision: {
+          decision,
+          ...(comment ? { comment } : {}),
+          ...(sticky && decision === 'approved' ? { sticky } : {}),
+        },
+      }),
+    );
+    await dispatch(submitTurnDecisions({ callId }));
+  },
+);
+
+/**
+ * Approve every undecided approval of the turn holding ``callId``, and resume
+ * it once nothing else in the turn is left to decide.
+ */
+export const approveAllToolCalls = createAsyncThunk<void, { callId: string }>(
+  'approveAllToolCalls',
+  async ({ callId }, { dispatch, getState }) => {
+    const turn = approvalTurn(
+      (getState() as RootState).conversation.queries,
+      callId,
+    );
+    if (!turn) return;
+    // A Connect card waits on an account, not a yes: it is left to the user.
+    turn.waiting
+      .filter((call) => !call.local_decision && !call.connection_required)
+      .forEach((call) =>
+        dispatch(
+          conversationSlice.actions.setToolDecision({
+            callId: call.call_id,
+            index: turn.index,
+            decision: { decision: 'approved' },
+          }),
+        ),
+      );
+    await dispatch(submitTurnDecisions({ callId }));
+  },
+);
 
 /**
  * Resume a turn paused on clarifying questions (`ask_user`) with the user's
@@ -1037,13 +1328,13 @@ export const resumeQuestion = createAsyncThunk<
       );
       return submitToolActions.rejected.match(sent)
         ? !sent.meta.aborted
-        : sent.payload === 'refused';
+        : sent.payload !== 'ran';
     },
   });
 });
 
 async function sendToolActions(
-  { toolActions, index }: SubmitToolActionsArgs,
+  { toolActions, index, autoApprove }: SubmitToolActionsArgs,
   {
     dispatch,
     getState,
@@ -1084,11 +1375,17 @@ async function sendToolActions(
       const data = JSON.parse(event.data);
       const targetIndex = pausedIndex;
       // The first frame tells whether the server took the request.
-      if (outcome === null)
+      if (outcome === null) {
         outcome =
           data.type !== 'error' || data.code === NOT_PENDING_CODE
             ? 'ran'
-            : 'refused';
+            : data.code === CONNECTION_LOST
+              ? 'lost'
+              : 'refused';
+        // Taken: from here on the device runs these commands unasked.
+        if (data.type !== 'error' && autoApprove?.length)
+          void registerAutoApprove(autoApprove, state.preference.token);
+      }
 
       if (data.type === 'end') {
         dispatch(conversationSlice.actions.setStatus('idle'));
@@ -1104,6 +1401,7 @@ async function sendToolActions(
             index: targetIndex,
             messageId: data.message_id,
             requestId: data.request_id,
+            timestamp: data.timestamp,
           }),
         );
       } else if (data.type === 'thought') {
@@ -1155,6 +1453,20 @@ async function sendToolActions(
         // The approval is over (another tab moved on, decided it, or it
         // expired); nothing ran. Show the turn as it ended, not a failure.
         dispatch(loadConversation({ id: conversationId, force: true }));
+      } else if (
+        data.type === 'error' &&
+        data.code === CONNECTION_LOST &&
+        data.message_id
+      ) {
+        // The server took the decision and may still finish the turn;
+        // follow it by polling, as a lost chat stream does.
+        dispatch(
+          tailInFlightMessage({
+            messageId: data.message_id,
+            index: targetIndex,
+            conversationId,
+          }),
+        );
       } else if (data.type === 'error') {
         dispatch(conversationSlice.actions.setStatus('failed'));
         dispatch(
@@ -1217,11 +1529,14 @@ export const conversationSlice = createSlice({
       // A new run answers it; the old run's files are not this answer's.
       delete state.queries[index].workflow_run_id;
       delete state.queries[index].workflow;
+      delete state.queries[index].personRequest;
       // Drop stale WAL refs; the next stream's message_id event repopulates.
       delete state.queries[index].messageId;
       delete state.queries[index].messageStatus;
       delete state.queries[index].requestId;
       delete state.queries[index].lastHeartbeatAt;
+      // The new answer's time comes with its stream's message_id event.
+      delete state.queries[index].timestamp;
       // Retry keeps the key so the server can dedupe; Edit drops it.
       if (!keepIdempotencyKey) {
         delete state.queries[index].idempotencyKey;
@@ -1259,13 +1574,21 @@ export const conversationSlice = createSlice({
       state,
       action: PayloadAction<{ query: Partial<Query> }>,
     ) {
-      state.conversationId = action.payload.query.conversationId ?? null;
+      const id = action.payload.query.conversationId ?? null;
+      if (id !== state.conversationId) state.conversationName = null;
+      state.conversationId = id;
       state.status = 'idle';
     },
     // Sets id without touching status; used mid-stream where the
     // status-flipping updateConversationId would drop later chunks.
     setConversationId(state, action: PayloadAction<string | null>) {
+      if (action.payload !== state.conversationId)
+        state.conversationName = null;
       state.conversationId = action.payload;
+    },
+    /** The open chat's name, from its load. */
+    setConversationName(state, action: PayloadAction<string | null>) {
+      state.conversationName = action.payload;
     },
     updateThought(
       state,
@@ -1296,6 +1619,28 @@ export const conversationSlice = createSlice({
       const { index, query } = action.payload;
       if (query.sources !== undefined)
         state.queries[index].sources = query.sources;
+    },
+    // Hold (or with ``null`` clear) the user's decision on a waiting approval.
+    setToolDecision(
+      state,
+      action: PayloadAction<{
+        callId: string;
+        decision: ToolCallsType['local_decision'] | null;
+        /** The turn; the latest one holding the call when not given. */
+        index?: number;
+      }>,
+    ) {
+      const { callId, decision, index } = action.payload;
+      const turn =
+        index === undefined
+          ? state.queries.findLast((query) =>
+              query.tool_calls?.some((c) => c.call_id === callId),
+            )
+          : state.queries[index];
+      const call = turn?.tool_calls?.find((c) => c.call_id === callId);
+      if (!call) return;
+      if (decision) call.local_decision = decision;
+      else delete call.local_decision;
     },
     updateToolCall(state, action) {
       const { index, tool_call } = action.payload;
@@ -1355,6 +1700,18 @@ export const conversationSlice = createSlice({
       if (!query || !step?.node_id) return;
       if (!query.workflow) query.workflow = { steps: [] };
       applyWorkflowStep(query.workflow, step, at, query.response);
+    },
+    // The request a workflow run stopped at: the turn ends at it and the
+    // chat shows its card (the stream's ``person_request`` event).
+    setPersonRequest(
+      state,
+      action: PayloadAction<{ index: number; request: unknown }>,
+    ) {
+      const { index, request } = action.payload;
+      const query = state.queries[index];
+      const view = readChatRequest(request);
+      if (!query || !view) return;
+      query.personRequest = view;
     },
     // One item of a loop ended; the loop's step counts it.
     updateWorkflowLoopItem(
@@ -1459,13 +1816,16 @@ export const conversationSlice = createSlice({
         index: number;
         messageId?: string;
         requestId?: string;
+        /** The saved row's ``timestamp``; a resumed turn's stream has none. */
+        timestamp?: string;
       }>,
     ) {
-      const { index, messageId, requestId } = action.payload;
+      const { index, messageId, requestId, timestamp } = action.payload;
       const query = state.queries[index];
       if (!query) return;
       if (messageId) query.messageId = messageId;
       if (requestId) query.requestId = requestId;
+      if (timestamp) query.timestamp = timestamp;
       // Mirror the server-side default so a refresh sees 'pending'.
       if (!query.messageStatus) query.messageStatus = 'pending';
     },
@@ -1526,6 +1886,12 @@ export const conversationSlice = createSlice({
         query.thought,
       );
       if (tailSegments) query.segments = tailSegments;
+      // A turn followed by polling (another tab's, or the rest of a run
+      // after its request was answered) that stopped at an Ask a Person step.
+      const personRequest = readChatRequest(tail?.person_request);
+      if (personRequest) query.personRequest = personRequest;
+      if (typeof tail?.workflow_run_id === 'string' && !query.workflow_run_id)
+        query.workflow_run_id = tail.workflow_run_id;
       if (status === 'complete') {
         delete query.error;
         delete query.errorCode;
@@ -1592,15 +1958,42 @@ export const conversationSlice = createSlice({
       state.queries = initialState.queries;
       state.status = initialState.status;
       state.conversationId = initialState.conversationId;
+      state.conversationName = initialState.conversationName;
       handleAbort();
     },
   },
   extraReducers(builder) {
     builder
+      // A rename from the sidebar or the phone top bar: the open chat's
+      // stored name follows, for a chat the sidebar's page doesn't hold.
+      .addCase(renameConversation, (state, action) => {
+        if (action.payload.id === state.conversationId)
+          state.conversationName = action.payload.name;
+      })
       // The open chat belongs to the old workspace: close it, as New chat
       // does. Its answer keeps being written on the server.
       .addCase(switchWorkspace, (state) => {
         conversationSlice.caseReducers.resetConversation(state);
+      })
+      // A run started here ended at its Ask a Person step without going on
+      // (its payer, a broken resume, or the request's own end): the server
+      // sends the card as it stored it, with why the run stopped, so the
+      // open chat shows it without a reload.
+      .addCase(sseEventReceived, (state, action) => {
+        if (action.payload.type !== 'conversation.request_ended') return;
+        const payload = (action.payload.payload || {}) as Record<
+          string,
+          unknown
+        >;
+        if (payload.conversation_id !== state.conversationId) return;
+        const view = readChatRequest(payload.person_request);
+        const query = state.queries.find(
+          (q) => q.messageId && q.messageId === payload.message_id,
+        );
+        if (!view || !query?.personRequest) return;
+        if (query.personRequest.id && query.personRequest.id !== view.id)
+          return;
+        query.personRequest = view;
       })
       .addCase(fetchAnswer.pending, (state) => {
         state.status = 'loading';
@@ -1649,6 +2042,24 @@ export const selectQueries = (state: RootState) => state.conversation.queries;
 
 export const selectStatus = (state: RootState) => state.conversation.status;
 
+/** The open chat's name from its load; null for a new chat. */
+export const selectConversationName = (state: RootState) =>
+  state.conversation.conversationName ?? null;
+
+const NO_CALLS: ToolCallsType[] = [];
+
+/**
+ * The calls of the latest turn holding ``callId``. Shared and embedded views
+ * render the approval cards without the chat slice, and get none.
+ */
+export const selectTurnToolCalls = (
+  state: RootState,
+  callId: string,
+): ToolCallsType[] =>
+  (state.conversation?.queries ?? []).findLast((query) =>
+    query.tool_calls?.some((call) => call.call_id === callId),
+  )?.tool_calls ?? NO_CALLS;
+
 export const {
   addQuery,
   updateQuery,
@@ -1658,9 +2069,11 @@ export const {
   updateThought,
   updateStreamingSource,
   updateToolCall,
+  setToolDecision,
   setWorkflowRunId,
   updateWorkflowStep,
   updateWorkflowLoopItem,
+  setPersonRequest,
   updateResearchPlan,
   updateResearchProgress,
   setConversation,
@@ -1861,32 +2274,52 @@ conversationListenerMiddleware.startListening({
     if (!conversationId) return;
     if (envelope.type === 'message.started') {
       // An answer this tab is not streaming started in the chat it shows: a
-      // continuation after a background job, or a turn from another tab.
-      // Loading the chat picks its in-flight message up and tails it, so it
-      // streams here and can be stopped. Never mid-stream (see above).
-      const state = listenerApi.getState() as RootState;
+      // continuation after a background job, the rest of a workflow run once
+      // its request was answered, or a turn from another tab. Loading the
+      // chat picks its in-flight message up and tails it, so it streams here
+      // and can be stopped. Never mid-stream (see above): one that starts
+      // while this tab streams its own answer is picked up once that ends.
       const messageId = String(payload.message_id ?? '');
-      if (
-        messageId &&
+      const shownHere = (state: RootState) =>
         state.conversation.conversationId === conversationId &&
-        state.conversation.status !== 'loading' &&
         !state.conversation.queries.some(
           (query) => query.messageId === messageId,
-        )
-      ) {
+        );
+      const load = () =>
         listenerApi.dispatch(
           loadConversation({
             id: conversationId,
             force: true,
             unlessStreaming: true,
+            whileOpen: true,
           }),
         );
-      }
+      const isStreaming = (state: RootState) =>
+        state.conversation.status === 'loading';
+      const state = listenerApi.getState() as RootState;
+      const streaming = isStreaming(state);
+      if (messageId && shownHere(state) && !streaming) load();
       await listNewConversation(
         conversationId,
         listenerApi.getState,
         listenerApi.dispatch,
       );
+      if (messageId && shownHere(state) && streaming) {
+        // The stream may have ended while the list loaded: a condition only
+        // sees the actions after it, so it would wait for the next one.
+        const now = listenerApi.getState() as RootState;
+        if (!isStreaming(now)) {
+          if (shownHere(now)) load();
+          return;
+        }
+        const ended = await listenerApi.condition(
+          (_, current) =>
+            (current as RootState).conversation.status !== 'loading',
+          CONTINUATION_REFRESH_WAIT_MS,
+        );
+        // This tab's own answer carries the id by now; another's does not.
+        if (ended && shownHere(listenerApi.getState() as RootState)) load();
+      }
     } else if (envelope.type === 'message.finished') {
       // An answer that ended while the user was elsewhere is marked unread
       // on the server; refresh the list for its mark. The chat this tab

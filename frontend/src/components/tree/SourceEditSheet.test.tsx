@@ -77,9 +77,9 @@ describe('SourceEditSheet', () => {
     await act(async () => button('settings.sources.editor.cancel')?.click());
     expect(props.onClose).not.toHaveBeenCalled();
     expect(document.body.textContent).toContain(
-      'settings.sources.editor.discardMessage',
+      'components.unsavedChanges.leaveTitle',
     );
-    await act(async () => button('settings.sources.editor.discard')?.click());
+    await act(async () => button('components.unsavedChanges.leave')?.click());
     expect(props.onClose).toHaveBeenCalledTimes(1);
   });
 

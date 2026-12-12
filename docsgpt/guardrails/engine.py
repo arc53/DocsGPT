@@ -114,18 +114,20 @@ class GuardrailEngine:
         text: str,
         stage: Stage,
         publish: Optional[Callable[[ControlVerdict], bool]] = None,
+        item_ref: Optional[str] = None,
     ) -> ControlVerdict:
         """Scan with one control and tell its check the verdict.
 
         ``publish`` hands the verdict to a stage running controls in parallel;
         when it returns False the stage already gave up on this control, so the
-        check is not told a verdict the stage never used.
+        check is not told a verdict the stage never used. ``item_ref`` is what
+        the verdict carries when the text is one item (a search hit).
         """
         try:
             check = GuardrailCreator.create(control.check, control.settings)
         except Exception as exc:
             logger.warning("Guardrail check %s unavailable: %s", control.check, exc)
-            verdict = self._verdict(control, stage, CheckOutcome.not_evaluated(f"unavailable: {exc}"))
+            verdict = self._verdict(control, stage, CheckOutcome.not_evaluated(f"unavailable: {exc}"), item_ref)
             if publish is not None:
                 publish(verdict)
             return verdict
@@ -136,7 +138,7 @@ class GuardrailEngine:
                 "Guardrail check %s raised at stage %s: %s", control.check, stage.value, exc
             )
             outcome = CheckOutcome.not_evaluated(f"error: {type(exc).__name__}")
-        verdict = self._verdict(control, stage, outcome)
+        verdict = self._verdict(control, stage, outcome, item_ref)
         if publish is not None and not publish(verdict):
             return verdict
         try:
@@ -158,7 +160,12 @@ class GuardrailEngine:
             return True
 
     def evaluate(
-        self, text: str, stage: Stage, controls=None, item_level: Optional[bool] = None
+        self,
+        text: str,
+        stage: Stage,
+        controls=None,
+        item_level: Optional[bool] = None,
+        item_ref: Optional[str] = None,
     ) -> StageDecision:
         """Scan ``text`` for ``stage`` and reduce to the most restrictive outcome.
 
@@ -171,6 +178,8 @@ class GuardrailEngine:
                 ``GuardrailsConfig.controls_for``). At an item stage the text
                 is the joined items, which the item-level checks already scored
                 one by one (``evaluate_items``), so they are always left out.
+            item_ref: When the text is one item (a search hit read on its
+                own), the ref its verdicts and journal rows carry.
         """
         decision = StageDecision(stage=stage, text=text, original_text=text)
         if controls is None:
@@ -182,14 +191,14 @@ class GuardrailEngine:
             # Remote checks (e.g. an LLM judge) cost real time, so they are
             # always traced; the judge's own LLM call nests under this span.
             with _start_guardrail_span(stage, controls) as span:
-                decision.verdicts = self._run_concurrent(controls, text, stage)
+                decision.verdicts = self._run_concurrent(controls, text, stage, item_ref)
                 self._reduce(decision)
                 _describe_decision(span, decision)
         else:
             # Bounded local checks are pattern matches measured in
             # microseconds. Running them inline keeps the streaming hot loop
             # free of thread churn.
-            decision.verdicts = [self._run_control(c, text, stage) for c in controls]
+            decision.verdicts = [self._run_control(c, text, stage, item_ref=item_ref) for c in controls]
             self._reduce(decision)
             # The output guard evaluates every streamed segment; tracing each
             # clean local scan would bury the trace, so only a firing is kept,
@@ -205,13 +214,15 @@ class GuardrailEngine:
         self._record(decision)
         return decision
 
-    def _run_concurrent(self, controls, text: str, stage: Stage) -> List[ControlVerdict]:
+    def _run_concurrent(
+        self, controls, text: str, stage: Stage, item_ref: Optional[str] = None
+    ) -> List[ControlVerdict]:
         """Run controls on one text in parallel under a single stage-wide deadline."""
         return self._concurrently(
             controls,
             stage,
-            lambda control, publish: self._run_control(control, text, stage, publish),
-            lambda control, error: self._verdict(control, stage, CheckOutcome.not_evaluated(error)),
+            lambda control, publish: self._run_control(control, text, stage, publish, item_ref),
+            lambda control, error: self._verdict(control, stage, CheckOutcome.not_evaluated(error), item_ref),
         )
 
     def _concurrently(self, controls, stage: Stage, run: Callable, missing: Callable) -> List[Any]:

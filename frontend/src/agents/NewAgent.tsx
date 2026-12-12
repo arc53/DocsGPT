@@ -4,11 +4,9 @@ import {
   CircleCheck,
   CircleMinus,
   CircleX,
-  Eye,
   Folder as FolderIcon,
   MessageCircleWarning,
   MessageSquare,
-  Pencil,
   PencilLine,
   Play,
   Save,
@@ -41,7 +39,6 @@ import { Collapsible, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { EmptyState } from '@/components/ui/empty-state';
-import { Combobox, type ComboboxGroup } from '@/components/ui/combobox';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
 import { Modal } from '@/components/ui/modal';
@@ -66,12 +63,11 @@ import {
   MultiSelectPopover,
   type MultiSelectPopoverItem,
 } from '../components/MultiSelectPopover';
-import PickerFooter from '../components/PickerFooter';
 import connectorsService from '../api/services/connectorsService';
 import { useSignInAgain } from '../connectors/SignInAgainNotice';
 import type { Connection, ConnectorDefinition } from '../connectors/types';
 import AgentDetailsModal from '../modals/AgentDetailsModal';
-import { ActiveState, Prompt } from '../models/misc';
+import { ActiveState } from '../models/misc';
 import {
   loadFolders,
   selectFolderList,
@@ -96,11 +92,11 @@ import {
   selectPrompts,
   setSelectedAgent,
 } from '../preferences/preferenceSlice';
-import { canEditPrompt, PRESET_PROMPT_IDS } from '../prompts/promptAccess';
+import { PRESET_PROMPT_IDS } from '../prompts/promptAccess';
+import { PromptPicker } from '../prompts/PromptPicker';
 import { PromptReviewActions } from '../prompts/PromptViewChrome';
 import type { AppDispatch } from '../store';
 
-import { usePickerKindFilter } from '../hooks/usePickerKindFilter';
 import { useLeaveGuard } from '../hooks/useLeaveGuard';
 import { useMediaQuery } from '../hooks';
 import {
@@ -132,7 +128,7 @@ import { UserToolType } from '../settings/types';
 import { joinList } from '../settings/insights/format';
 import { can, canPublish } from '../utils/accessUtils';
 import { formatCount } from '../utils/dateTimeUtils';
-import { isReader, personLabel, readerIdFromToken } from '../utils/personLabel';
+import { readerIdFromToken } from '../utils/personLabel';
 import {
   selectedSourceIdsFromAgent,
   serializeAgentSources,
@@ -150,6 +146,13 @@ import GuardrailsSection, {
 } from './components/GuardrailsSection';
 import AnalyticsSection from './components/AnalyticsSection';
 import ContextLimitRows from './components/ContextLimitRows';
+import UnattendedApprovalsRow from './components/UnattendedApprovalsRow';
+import {
+  offersUnattendedApprovals,
+  unattendedApprovalsConfigToSave,
+  unattendedApprovalsProblem,
+} from './unattendedApprovals';
+import { askPersonWorkspace } from './workflow/askPersonConfig';
 import { analyticsOf, configToSave } from './analyticsConfig';
 import {
   isContextLimitInvalid,
@@ -177,6 +180,7 @@ import { useAgentMenu } from './hooks/useAgentMenu';
 import { useAttachAddedTools } from './hooks/useAttachAddedTools';
 import { useBuilderDirtyState } from './hooks/useBuilderDirtyState';
 import { useSponsoredSave } from './hooks/useSponsoredSave';
+import { sponsorAddedBy } from './sponsorAddedBy';
 import { Agent, ResourceSponsor, ResourceState, ToolSummary } from './types';
 import {
   AGENT_BUILD_STEPS,
@@ -206,12 +210,7 @@ import {
 import { readDraftStart } from './draftStart';
 import { useAgentBuild } from './useAgentBuild';
 import { useAgentPromptView } from './useAgentPromptView';
-import {
-  type PickerPrompt,
-  PROMPT_KINDS,
-  promptOfKind,
-  promptPickerGroups,
-} from './promptPickerGroups';
+import type { PickerPrompt } from '../prompts/promptPickerGroups';
 import { useAgentProposals } from './useAgentProposals';
 import { useAgentGaps } from './useAgentGaps';
 import { IMPROVE_PARAMS, readImproveHandoff } from './improveLink';
@@ -220,22 +219,15 @@ import AgentGapCards from './AgentGapCards';
 import { customModelRefusedIds } from '../models/customModelErrors';
 import { groupModels } from '../models/modelGroups';
 import type { Model } from '../models/types';
-import { PERSONAL_WORKSPACE } from '../workspace/requestWorkspace';
 import {
   selectCurrentOutsidePolicyOrNull,
-  selectCurrentWorkspace,
   selectWorkspaceRoleOrNull,
   type WorkspaceState,
 } from '../workspace/workspaceSlice';
 
-/**
- * The team's name when the app is in a team, else null (Personal, or a
- * store without the workspace slice).
- */
-const selectTeamName = (state: { workspace?: WorkspaceState }) =>
-  state.workspace && state.workspace.current !== PERSONAL_WORKSPACE
-    ? selectCurrentWorkspace(state as { workspace: WorkspaceState }).name
-    : null;
+/** The app's workspace and the caller's workspaces; null in a store without the workspace slice. */
+const selectAppWorkspace = (state: { workspace?: WorkspaceState }) =>
+  state.workspace ?? null;
 
 const IMPROVE_ICONS: Record<ImproveSuggestion, LucideIcon> = {
   safety: ShieldCheck,
@@ -255,6 +247,7 @@ type PublishBlocker =
   | 'jsonSchema'
   | 'contextLimit'
   | 'origins'
+  | 'unattendedApprovals'
   | 'guardrails';
 /** Each blocker's field label, for "Go to Name". */
 const BLOCKER_LABEL_KEYS: Record<PublishBlocker, string> = {
@@ -265,6 +258,7 @@ const BLOCKER_LABEL_KEYS: Record<PublishBlocker, string> = {
   jsonSchema: 'agents.form.advanced.jsonSchema',
   contextLimit: 'agents.form.advanced.contextLimit',
   origins: 'agents.form.advanced.origins.label',
+  unattendedApprovals: 'agents.form.advanced.unattended.title',
   guardrails: 'agents.form.sections.guardrails',
 };
 /**
@@ -276,6 +270,7 @@ const DRAFT_BLOCKERS: PublishBlocker[] = [
   'jsonSchema',
   'contextLimit',
   'origins',
+  'unattendedApprovals',
   'guardrails',
 ];
 /** Blockers inside the Advanced section, which opens to show them. */
@@ -283,6 +278,7 @@ const ADVANCED_BLOCKERS: PublishBlocker[] = [
   'jsonSchema',
   'contextLimit',
   'origins',
+  'unattendedApprovals',
 ];
 /** A phone sheet's slide out (300ms), after which it hands focus back. */
 const SHEET_CLOSE_MS = 350;
@@ -392,7 +388,6 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
   const [systemDefaultModelId, setSystemDefaultModelId] = useState('');
   const [isSourcePopupOpen, setIsSourcePopupOpen] = useState(false);
   const [isToolsPopupOpen, setIsToolsPopupOpen] = useState(false);
-  const [isPromptPickerOpen, setIsPromptPickerOpen] = useState(false);
   const [isModelsPopupOpen, setIsModelsPopupOpen] = useState(false);
   const [selectedSourceIds, setSelectedSourceIds] = useState<Set<string>>(
     new Set(),
@@ -405,7 +400,17 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
   const pickerScope = usePickerScope(
     (agent as { workspace?: ItemWorkspace }).workspace,
   );
-  const teamName = useSelector(selectTeamName);
+  const appWorkspace = useSelector(selectAppWorkspace);
+  // Where the agent lives, for who its unattended tool approvals may ask.
+  const approvalsWorkspace = useMemo(
+    () =>
+      askPersonWorkspace(
+        (agent as { workspace?: ItemWorkspace }).workspace,
+        appWorkspace?.current,
+        appWorkspace?.workspaces,
+      ),
+    [agent, appWorkspace],
+  );
   const workspaceRole = useSelector(selectWorkspaceRoleOrNull);
   const outsidePolicy = useSelector(selectCurrentOutsidePolicyOrNull);
   // The agent's folder (a new one's, from the address it was started in):
@@ -575,6 +580,14 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
       ['jsonSchema', jsonSchemaText.trim() !== '' && !jsonSchemaValid],
       ['contextLimit', contextLimitInvalid],
       ['origins', originsIncomplete(agent.config)],
+      [
+        'unattendedApprovals',
+        unattendedApprovalsProblem(
+          agent.config?.unattended_approvals,
+          agent.agent_type,
+          approvalsWorkspace,
+        ) !== null,
+      ],
       ['guardrails', guardrailsIncomplete(agent.config?.guardrails)],
     ] as const
   )
@@ -624,24 +637,8 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
   // "Added by …" for a tool, source or prompt that runs with an editor's
   // access (`resource_sponsors`), shown where it is picked; null otherwise.
   const addedByLabel = useCallback(
-    (type: ResourceSponsor['type'], id: string): string | null => {
-      const sponsor = (agent.resource_sponsors ?? []).find(
-        (item) =>
-          item.active &&
-          item.type === type &&
-          item.id.toLowerCase() === id.toLowerCase(),
-      );
-      if (!sponsor) return null;
-      if (isReader(sponsor, readerId))
-        return t('agents.form.sponsors.addedByYou');
-      const person = sponsor.user_id ? personLabel(sponsor) : null;
-      return person
-        ? t('agents.form.sponsors.addedBy', {
-            person,
-            interpolation: { escapeValue: false },
-          })
-        : t('agents.form.sponsors.addedByOther');
-    },
+    (type: ResourceSponsor['type'], id: string): string | null =>
+      sponsorAddedBy(t, agent.resource_sponsors, readerId, type, id),
     [agent.resource_sponsors, readerId, t],
   );
 
@@ -649,66 +646,6 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
     ? addedByLabel('prompt', agent.prompt_id)
     : null;
 
-  // In a team its prompts are the team's, named by the team, not "Yours".
-  const teamLabel =
-    teamName === null ? null : teamName || t('workspace.pickers.thisTeam');
-  // The prompt picker's kind filter, back on All each time it opens.
-  const promptKinds = usePickerKindFilter(pickerPrompts, isPromptPickerOpen, {
-    kinds: PROMPT_KINDS,
-    matches: promptOfKind,
-    labelOf: (kind) =>
-      kind === 'all'
-        ? t('settings.prompts.filters.all')
-        : kind === 'shared'
-          ? t('settings.prompts.kinds.shared')
-          : kind === 'teamShared'
-            ? t('workspace.page.sharedFromTeams.title')
-            : kind === 'yours' && teamLabel !== null
-              ? teamLabel
-              : t(`settings.prompts.sections.${kind}`),
-    ariaLabel: t('settings.prompts.kindFilterLabel'),
-  });
-  // The prompt picker's search: while one is typed the folder groups give
-  // way to the kinds, each row naming its folder. Each open starts empty.
-  const [promptSearch, setPromptSearch] = useState('');
-  const [promptPickerWasOpen, setPromptPickerWasOpen] =
-    useState(isPromptPickerOpen);
-  if (promptPickerWasOpen !== isPromptPickerOpen) {
-    setPromptPickerWasOpen(isPromptPickerOpen);
-    if (isPromptPickerOpen) setPromptSearch('');
-  }
-  // A row's line, as its Prompts page card says it: a preset's purpose, else
-  // the start of the prompt (the list names no sharer for a teammate's), led
-  // by the team another team's prompt comes from.
-  const promptLine = (prompt: Prompt): string | undefined =>
-    PRESET_PROMPT_IDS.includes(prompt.id) && prompt.type === 'public'
-      ? t(`settings.prompts.presets.${prompt.id}`)
-      : [
-          prompt.origin === 'team_shared' && prompt.shared_from?.name
-            ? t('workspace.page.sharedFromTeams.from', {
-                team: prompt.shared_from.name,
-                interpolation: { escapeValue: false },
-              })
-            : null,
-          prompt.preview,
-        ]
-          .filter(Boolean)
-          .join(' · ') || undefined;
-  // The prompt picker's groups: the agent's folder first, then other
-  // folders, then the kinds as the Prompts page has them.
-  const promptGroups: ComboboxGroup[] = promptPickerGroups({
-    prompts: promptKinds.items,
-    headingOf: (kind) =>
-      kind === 'yours' && teamLabel !== null
-        ? teamLabel
-        : kind === 'teamShared'
-          ? t('workspace.page.sharedFromTeams.title')
-          : t(`settings.prompts.sections.${kind}`),
-    lineOf: promptLine,
-    holderFolder,
-    otherFoldersHeading: t('workspace.pickers.otherFolders'),
-    searching: promptSearch.trim() !== '',
-  });
   // The picked prompt's name for the trigger, from the full list, so a kind
   // filter that hides it never shows another; else, for the prompt the agent
   // was loaded with, its name from the agent (a teammate's agent names the
@@ -720,9 +657,6 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
       ? agent.prompt_name
       : '') ||
     (PRESET_PROMPT_IDS.includes(pickedPromptId) ? pickedPromptId : '');
-  const promptValueOption = pickedPromptLabel
-    ? { value: pickedPromptId, label: pickedPromptLabel }
-    : undefined;
 
   const location = useLocation();
 
@@ -820,11 +754,6 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
       : agentsListPath();
     navigate(targetPath);
   }, [navigate, validatedFolderId]);
-
-  const handleCancel = () => {
-    if (selectedAgent) dispatch(setSelectedAgent(null));
-    navigateBackToAgents();
-  };
 
   // Fresh sponsor details and run state after a save or a reconnect,
   // without touching unsaved fields.
@@ -1838,7 +1767,14 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
     formData.append('prompt_id', agent.prompt_id);
     formData.append('agent_type', agent.agent_type);
     formData.append('status', status);
-    formData.append('config', JSON.stringify(configToSave(agent.config)));
+    // What the server stores, kept as the saved config below: an allowlist
+    // change saves onto it and must not send the pre-save approvals back.
+    const savedConfig = unattendedApprovalsConfigToSave(
+      configToSave(agent.config),
+      agent.agent_type,
+      approvalsWorkspace,
+    );
+    formData.append('config', JSON.stringify(savedConfig));
 
     // Always send the limited mode fields
     if (agent.limited_token_mode && agent.token_limit) {
@@ -1907,7 +1843,7 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
       };
       // Edits made while the save was out stay.
       setAgent((prev) => ({ ...prev, ...saved }));
-      initialAgentRef.current = { ...agent, ...saved };
+      initialAgentRef.current = { ...agent, ...saved, config: savedConfig };
       // What was sent is saved: the avatar went with it.
       markSaved(saving);
       setImageFile(null);
@@ -2256,6 +2192,14 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
   const leaveGuard = useLeaveGuard(
     hasChanges || promptDraft !== null || promptView.dirty,
   );
+  // The header's Cancel asks too; Delete's exit (onDeleted) stays unguarded.
+  const handleCancel = () => {
+    leaveGuard.leaveTo(agentsListPath(validatedFolderId), {
+      beforeLeave: () => {
+        if (selectedAgent) dispatch(setSelectedAgent(null));
+      },
+    });
+  };
   // A broken connection signs in again in place, or on its connector page,
   // which is an exit like any other.
   const signInAgain = useSignInAgain({
@@ -2527,6 +2471,9 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
           variant="ghost"
           size="field"
           shape="pill"
+          // Held while a save is out: its prompt would outlive the save and
+          // still say the changes are lost.
+          disabled={publishLoading || draftLoading}
           onClick={handleCancel}
         >
           {t('agents.form.buttons.cancel')}
@@ -2839,66 +2786,21 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
                   <div className="flex flex-col">
                     <div className="contents" data-publish-blocker="prompt">
                       <DraftedField {...draftedProps('prompt')}>
-                        <FormField
+                        <PromptPicker
                           id={promptPickerId}
                           label={t('agents.form.sections.prompt')}
-                          labelSurface="background"
-                        >
-                          <Combobox
-                            open={isPromptPickerOpen}
-                            onOpenChange={setIsPromptPickerOpen}
-                            title={t('agents.form.sections.prompt')}
-                            mobileSheet
-                            filters={promptKinds.filters}
-                            search={promptSearch}
-                            onSearchChange={setPromptSearch}
-                            groups={promptGroups}
-                            value={agent.prompt_id || 'default'}
-                            valueOption={promptValueOption}
-                            onValueChange={(id) =>
-                              setAgent((prev) => ({ ...prev, prompt_id: id }))
-                            }
-                            // Any listed prompt opens in the prompt view
-                            // from its row, without picking it.
-                            rowAction={(option) => {
-                              const prompt = prompts.find(
-                                (item) => item.id === option.value,
-                              );
-                              if (!prompt) return undefined;
-                              const editable = canEditPrompt(prompt);
-                              return {
-                                label: t(
-                                  editable
-                                    ? 'settings.prompts.editNamed'
-                                    : 'settings.prompts.viewNamed',
-                                  {
-                                    name: prompt.name,
-                                    interpolation: { escapeValue: false },
-                                  },
-                                ),
-                                icon: editable ? <Pencil /> : <Eye />,
-                                onSelect: () => promptView.openPicker(prompt),
-                              };
-                            }}
-                            placeholder={t('settings.prompts.select')}
-                            searchPlaceholder={t(
-                              'settings.prompts.searchPlaceholder',
-                            )}
-                            emptyText={t('settings.prompts.noPromptsFound')}
-                            footer={({ close }) => (
-                              <PickerFooter
-                                to="/settings/prompts"
-                                linkLabel={t('settings.prompts.manage')}
-                                onNavigate={leaveGuard.onNavigate(close)}
-                                actionLabel={t('settings.prompts.addPrompt')}
-                                onAction={() => {
-                                  close();
-                                  promptView.addPicker();
-                                }}
-                              />
-                            )}
-                          />
-                        </FormField>
+                          prompts={pickerPrompts}
+                          value={agent.prompt_id || 'default'}
+                          valueLabel={pickedPromptLabel}
+                          onChange={(id) =>
+                            id !== null &&
+                            setAgent((prev) => ({ ...prev, prompt_id: id }))
+                          }
+                          preferredFolder={holderFolder}
+                          onOpenPrompt={promptView.openPicker}
+                          onAddPrompt={promptView.addPicker}
+                          onNavigate={leaveGuard.onNavigate}
+                        />
                       </DraftedField>
                     </div>
                     {/* The mark of the prompt running with an editor's
@@ -3313,6 +3215,22 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
                             }
                           />
                         </SettingRow>
+                        {offersUnattendedApprovals(agent.agent_type) && (
+                          <UnattendedApprovalsRow
+                            value={agent.config?.unattended_approvals}
+                            workspace={approvalsWorkspace}
+                            disabled={!canEditPolicy}
+                            onChange={(next) =>
+                              setAgent((prev) => ({
+                                ...prev,
+                                config: {
+                                  ...(prev.config ?? {}),
+                                  unattended_approvals: next,
+                                },
+                              }))
+                            }
+                          />
+                        )}
                       </SettingRows>
                     </div>
                   </Collapsible>

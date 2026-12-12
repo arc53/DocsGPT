@@ -12,6 +12,13 @@ import {
   quotaErrorMessage,
 } from './quotaError';
 
+/**
+ * The code of the error the client writes itself when a stream ends without
+ * a terminal frame: the connection dropped, so the server may or may not
+ * have taken the request.
+ */
+export const CONNECTION_LOST = 'connection_lost';
+
 /** Values a curated error was worded from (``needed_tokens``…). */
 export type ErrorParams = Record<string, unknown>;
 
@@ -103,6 +110,12 @@ export function curatedErrorText(
       return t('conversation.errors.stopped');
     case 'no_answer':
       return t('conversation.errors.noAnswer');
+    // An edit or retry that would delete a turn waiting for a person, or
+    // whose waiting turns could not be checked (sent again, it may pass).
+    case 'request_open':
+      return t('conversation.errors.requestOpen');
+    case 'request_check_failed':
+      return t('conversation.errors.requestCheckFailed');
     // The chat's agent lives in another workspace; the bubble offers the
     // switch when the caller is in that workspace.
     case 'workspace_mismatch':

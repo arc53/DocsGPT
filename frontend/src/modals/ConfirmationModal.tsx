@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Alert, AlertDescription } from '../components/ui/alert';
-import { Modal, ModalActions } from '../components/ui/modal';
+import { Modal, ModalActions, type ModalExtra } from '../components/ui/modal';
 import { ActiveState } from '../models/misc';
 
 function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
@@ -15,11 +15,15 @@ function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
 
 /**
  * The yes/no dialog: a title, an optional line and body, Cancel and a
- * submit. A sync `handleSubmit` closes it at once; one that returns a
+ * submit, and an optional third choice (`extra`). A sync `handleSubmit` closes it at once; one that returns a
  * promise keeps it open with a pending submit until the promise settles,
- * then closes on success or shows `error` in a destructive Alert. Closing
- * the dialog drops a request still in flight: its late result never reaches
- * the dialog when it is opened again.
+ * then closes on success or shows `error` in a destructive Alert. While it
+ * is pending the dialog can't be left: Cancel and the third choice are off
+ * and Escape, a click outside and the close button do nothing, so what the
+ * caller does once the request ends never follows a choice to stay. When
+ * the caller closes it (`modalState`) mid-request, the request's late
+ * result never reaches the dialog when it is opened again. It opens with
+ * focus on Cancel.
  */
 export default function ConfirmationModal({
   message,
@@ -32,6 +36,7 @@ export default function ConfirmationModal({
   handleCancel,
   variant = 'default',
   error,
+  extra,
   children,
 }: {
   message: string;
@@ -50,6 +55,11 @@ export default function ConfirmationModal({
    * rejection for a message that says why (e.g. the server's).
    */
   error?: string | ((reason: unknown) => string);
+  /**
+   * A third choice at the footer's start (ModalActions' `extra`). An
+   * action is off while the submit is pending, as Cancel is.
+   */
+  extra?: ModalExtra;
   /** A body under the title and description (choices, a list). */
   children?: ReactNode;
 }) {
@@ -58,6 +68,7 @@ export default function ConfirmationModal({
   const [failure, setFailure] = useState<{ reason: unknown } | null>(null);
   // Bumped on every close; a submit settling under an older one is dropped.
   const generation = useRef(0);
+  const cancelRef = useRef<HTMLButtonElement>(null);
 
   const reset = () => {
     generation.current += 1;
@@ -102,6 +113,7 @@ export default function ConfirmationModal({
   };
 
   const handleCancelClick = () => {
+    if (pending) return;
     close();
     handleCancel?.();
   };
@@ -123,8 +135,15 @@ export default function ConfirmationModal({
       mobileVariant="dialog"
       open={modalState === 'ACTIVE'}
       onOpenChange={(open) => {
-        if (!open) close();
+        if (!open && !pending) close();
       }}
+      // It opens on Cancel, the safe choice, even with an extra before it.
+      onOpenAutoFocus={(event) => {
+        event.preventDefault();
+        cancelRef.current?.focus();
+      }}
+      // No close button or outside click while the submit is pending.
+      isPerformingTask={pending}
       title={message}
       description={description}
       footer={
@@ -135,6 +154,13 @@ export default function ConfirmationModal({
           onSubmit={handleSubmitClick}
           pending={pending}
           destructive={variant === 'destructive'}
+          extra={
+            // Off while pending, with no reason: the submit running is it.
+            extra?.kind === 'action' && pending && !extra.disabled
+              ? { ...extra, disabled: true, disabledReason: undefined }
+              : extra
+          }
+          cancelProps={{ disabled: pending, ref: cancelRef }}
         />
       }
     >

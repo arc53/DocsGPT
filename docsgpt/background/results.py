@@ -118,15 +118,17 @@ def stored_result(
     return out
 
 
-def final_view(job: Dict[str, Any], *, max_chars: int) -> Dict[str, Any]:
+def final_view(job: Dict[str, Any], *, max_chars: int, by_ref: bool = False) -> Dict[str, Any]:
     """A finished job as a model reads it: status, result or error, bounded.
 
     Args:
         job: The ``background_jobs`` row.
         max_chars: Longest result text included (head and tail kept).
+        by_ref: A result stored whole (``result_ref``) is shown as its ref, shape and preview, for a model
+            that can query it with ``query_tool_result``.
 
     Returns:
-        ``{job_id, tool, status, result?, error?, artifacts?, note?}``.
+        ``{job_id, tool, status, result?, result_ref?, error?, artifacts?, note?}``.
     """
     status = job.get("status")
     view: Dict[str, Any] = {
@@ -135,7 +137,10 @@ def final_view(job: Dict[str, Any], *, max_chars: int) -> Dict[str, Any]:
         "status": model_status(status),
     }
     result = job.get("result") or {}
-    if isinstance(result, dict) and result.get("text") is not None:
+    if by_ref and isinstance(result, dict) and _is_ref(result.get("result_ref")) and result.get("ref_text"):
+        view["result"] = head_tail(str(result["ref_text"]), max_chars)
+        view["result_ref"] = result["result_ref"]
+    elif isinstance(result, dict) and result.get("text") is not None:
         view["result"] = head_tail(result.get("text") or "", max_chars)
     if isinstance(result, dict) and result.get("artifacts"):
         view["artifacts"] = result["artifacts"]
@@ -147,6 +152,13 @@ def final_view(job: Dict[str, Any], *, max_chars: int) -> Dict[str, Any]:
     elif status == "cancelled":
         view["note"] = "This job was cancelled."
     return view
+
+
+def _is_ref(value: Any) -> bool:
+    """Whether ``value`` is a stored tool result's ref (``tool_result_refs``)."""
+    from docsgpt.agents.tool_result_refs import is_ref
+
+    return is_ref(value)
 
 
 #: Notices a job card shows, by the error type (or result flag) that causes them.

@@ -248,6 +248,28 @@ class TestCeleryRunnerEdges:
         assert failed["status"] == "failed"
         assert "no longer available" in failed["error"]["message"]
 
+    @pytest.mark.parametrize("tool_name", ["internal_search", "graph_search"])
+    def test_a_search_tool_is_never_rebuilt_in_a_worker(self, monkeypatch, tool_name):
+        # A worker's executor has no agent screen, so a search run there would reach the model unscreened
+        # (``retrieval_screen``). The built-in search tools are no user tool row, so a worker finds none to run.
+        from docsgpt.agents.tools import graph_search, internal_search
+
+        monkeypatch.setattr(internal_search, "sources_have_directory_structure", lambda source: False)
+        tools = {}
+        if tool_name == "internal_search":
+            internal_search.add_internal_search_tool(tools, {"source": {"active_docs": ["src-1"]}, "chunks": 3})
+        else:
+            tools[graph_search.GRAPH_TOOL_ID] = {**graph_search.build_graph_tool_entry(), "id": graph_search.GRAPH_TOOL_ID}
+        (tool_data,) = tools.values()
+        payload = celery_runner.worker_payload(
+            SimpleNamespace(user="u1", user_api_key=None, agent_id=None, external_caller=False,
+                            public_link_caller=False, api_write_allowlist=[], conversation_id=None, message_id=None),
+            tool_data, "search", {"query": "q"},
+        )
+        executor = SimpleNamespace(get_tools=lambda: {"0": {"id": "6f1c0e4a-0000-0000-0000-000000000001",
+                                                            "name": "api_tool"}})
+        assert celery_runner._resolve_tool(executor, payload) is None
+
     def test_the_rebuilt_executor_keeps_the_turns_team_workspace(self, bg_db, conversation, monkeypatch):
         # An agentless team chat offers the team's tools; the worker must look them up there too.
         from types import SimpleNamespace

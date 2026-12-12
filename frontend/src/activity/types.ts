@@ -1,5 +1,13 @@
 /** The Activity › Now snapshot (`GET /api/activity/now`, docsgpt/activity/now.py). */
 
+import type {
+  PersonRef,
+  PersonRequestKind,
+  PersonRequestTrigger,
+  RequestSource,
+  WaitingFor,
+} from '../personRequests/types';
+
 export type RunningKind =
   'chat' | 'api' | 'job' | 'schedule' | 'workflow' | 'webhook' | 'ingest';
 
@@ -60,6 +68,11 @@ export type RunningItem = {
   stage?: 'reading' | 'embedding';
   embedded_chunks?: number;
   total_chunks?: number;
+  /**
+   * workflow (or the host a workflow run is folded into): the open request
+   * the run waits on; null while it runs. A waiting run has `status: waiting`.
+   */
+  waiting_for?: WaitingFor | null;
 };
 
 export type ApprovalItem = {
@@ -99,7 +112,27 @@ export type PausedScheduleItem = {
   last_failed_at?: string | null;
 };
 
-export type NeedsYouItem = ApprovalItem | QuestionItem | PausedScheduleItem;
+/** A request the caller may answer (Ask a Person, or a tool call to approve). */
+export type RequestItem = {
+  kind: 'request';
+  id: string;
+  request_id: string;
+  request_kind: PersonRequestKind;
+  title: string | null;
+  trigger: PersonRequestTrigger;
+  source: RequestSource;
+  /** Null for a webhook or API run. */
+  starter: PersonRef | null;
+  agent_id?: string | null;
+  agent_name?: string | null;
+  /** Set only when the caller started the run (their chat holds the card). */
+  conversation_id?: string | null;
+  created_at?: string | null;
+  deadline: string;
+};
+
+export type NeedsYouItem =
+  RequestItem | ApprovalItem | QuestionItem | PausedScheduleItem;
 
 /** A schedule due in the next day. */
 export type ScheduleUpNext = {
@@ -118,7 +151,10 @@ export type ScheduleUpNext = {
   runs_in_window: number;
 };
 
-/** One sync frequency's batch of sources due in the next day (docsgpt/activity/syncs.py). */
+/**
+ * The sources of one sync frequency due in the same hour of the next day
+ * (docsgpt/activity/syncs.py); each source syncs at a time of its own.
+ */
 export type SyncUpNext = {
   kind: 'sync';
   id: string;
@@ -142,5 +178,13 @@ export type NowSnapshot = {
   stats: {
     next_24h: number;
     failed_24h: number;
+    /** The Needs you item that runs out first, of any kind; null when none. */
+    soonest_deadline?: {
+      kind: 'request' | 'approval' | 'question';
+      id: string;
+      at: string;
+    } | null;
+    /** Rows under `running` that wait for an answer. */
+    waiting_runs?: number;
   };
 };

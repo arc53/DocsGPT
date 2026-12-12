@@ -13,6 +13,7 @@ import {
   Folder,
 } from 'lucide-react';
 import { useState } from 'react';
+import { ACTIONS } from '@/components/ui/actions';
 import { Button } from '@/components/ui/button';
 import {
   Command,
@@ -60,6 +61,7 @@ import {
   SheetTrigger,
 } from '@/components/ui/sheet';
 
+import UnsavedChangesDialog from '@/components/UnsavedChangesDialog';
 import ConfirmationModal from '@/modals/ConfirmationModal';
 import { Example, Section } from '../shared';
 import AgentPreviewDemo from './recipes/AgentPreviewDemo';
@@ -75,6 +77,7 @@ export default function OverlaySection() {
   const [confirmDemo, setConfirmDemo] = useState<'succeeds' | 'fails' | null>(
     null,
   );
+  const [leaveDemo, setLeaveDemo] = useState<'save' | 'leave' | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [sortBy, setSortBy] = useState('recent');
   return (
@@ -147,14 +150,18 @@ export default function OverlaySection() {
       </Example>
       <Example
         title="Modal sizes and footers"
-        code='size="sm | md | lg | xl" (md is the default) · onBack (a second step: Back beside the real title) · phones: a sheet by default, mobileVariant="dialog" for a yes/no · hideTitle · <ModalActions destructive | pending | footerStart> · no submitLabel = Cancel only'
+        code='size="sm | md | lg | xl" (md is the default) · onBack (a second step: Back beside the real title) · phones: a sheet by default, mobileVariant="dialog" for a yes/no · hideTitle · <ModalActions destructive | pending | extra={{ kind: action | link | note }}> · the action: label, icon (from ACTIONS), destructive, loading, disabled, disabledReason · no submitLabel = one button, the Main · phones stack Main, the extra, Cancel'
       >
         <div className="flex flex-wrap items-center gap-3">
           {(
             [
               ['sm', 'sm, destructive, dialog on phones'],
-              ['lg', 'lg, footerStart'],
-              ['xl', 'xl, cancel only'],
+              ['lg', 'lg, extra'],
+              ['link', 'md, extra link'],
+              ['note', 'md, extra note'],
+              ['reset', 'md, destructive extra'],
+              ['reason', 'md, disabled extra'],
+              ['xl', 'xl, one button'],
               ['pending', 'md, pending'],
               ['sheet', 'Sheet on phones (default)'],
               ['hidden', 'hideTitle'],
@@ -199,11 +206,12 @@ export default function OverlaySection() {
             title="Edit MCP server"
             footer={
               <ModalActions
-                footerStart={
-                  <Button variant="outline" size="lg" shape="pill">
-                    Test connection
-                  </Button>
-                }
+                extra={{
+                  kind: 'action',
+                  label: 'Test',
+                  icon: ACTIONS.test.icon,
+                  onClick: () => undefined,
+                }}
                 cancelLabel="Cancel"
                 onCancel={() => setModalDemo(null)}
                 submitLabel="Save"
@@ -220,11 +228,95 @@ export default function OverlaySection() {
             </div>
           </Modal>
           <Modal
+            open={modalDemo === 'link'}
+            onOpenChange={(open) => !open && setModalDemo(null)}
+            title="Install Carrier rates"
+            footer={
+              <ModalActions
+                extra={{ kind: 'link', label: 'Go to Tools', to: '/design' }}
+                cancelLabel="Cancel"
+                onCancel={() => setModalDemo(null)}
+                submitLabel="Install"
+                onSubmit={() => setModalDemo(null)}
+              />
+            }
+          >
+            <p className="text-muted-foreground text-sm">
+              A link extra goes to the next place, with its ArrowRight.
+            </p>
+          </Modal>
+          <Modal
+            open={modalDemo === 'note'}
+            onOpenChange={(open) => !open && setModalDemo(null)}
+            title="Sync Carrier contracts"
+            footer={
+              <ModalActions
+                extra={{ kind: 'note', text: 'Last synced 2 hours ago' }}
+                cancelLabel="Cancel"
+                onCancel={() => setModalDemo(null)}
+                submitLabel="Sync"
+                onSubmit={() => setModalDemo(null)}
+              />
+            }
+          >
+            <p className="text-muted-foreground text-sm">
+              A note extra is a status line, not a button.
+            </p>
+          </Modal>
+          <Modal
+            open={modalDemo === 'reset'}
+            onOpenChange={(open) => !open && setModalDemo(null)}
+            title="Edit system prompt"
+            footer={
+              <ModalActions
+                extra={{
+                  kind: 'action',
+                  label: 'Reset',
+                  icon: ACTIONS.reset.icon,
+                  destructive: true,
+                  onClick: () => undefined,
+                }}
+                cancelLabel="Cancel"
+                onCancel={() => setModalDemo(null)}
+                submitLabel="Save"
+                onSubmit={() => setModalDemo(null)}
+              />
+            }
+          >
+            <Input
+              label="Prompt name"
+              defaultValue="Customs paperwork review"
+            />
+          </Modal>
+          <Modal
+            open={modalDemo === 'reason'}
+            onOpenChange={(open) => !open && setModalDemo(null)}
+            title="Edit Carrier contracts"
+            footer={
+              <ModalActions
+                extra={{
+                  kind: 'action',
+                  label: 'Sync now',
+                  icon: ACTIONS.syncNow.icon,
+                  onClick: () => undefined,
+                  disabled: true,
+                  disabledReason: 'A sync is already running.',
+                }}
+                cancelLabel="Cancel"
+                onCancel={() => setModalDemo(null)}
+                submitLabel="Save"
+                onSubmit={() => setModalDemo(null)}
+              />
+            }
+          >
+            <Input label="Source name" defaultValue="Carrier contracts" />
+          </Modal>
+          <Modal
             size="xl"
             open={modalDemo === 'xl'}
             onOpenChange={(open) => !open && setModalDemo(null)}
             title="Run details"
-            description="Read only: the footer is Cancel alone."
+            description="Read only: the lone Close is the Main."
             footer={
               <ModalActions
                 cancelLabel="Close"
@@ -369,6 +461,43 @@ export default function OverlaySection() {
               )
             }
           />
+        </div>
+      </Example>
+      <Example
+        title="Unsaved changes"
+        code="<UnsavedChangesDialog name onSave submitLabel error onClose onLeave> · with onSave: Don't save (red Quiet extra) · Cancel · Save · without: Leave without saving? · Cancel · Leave (filled red) · open while rendered"
+      >
+        <div className="flex flex-wrap items-center gap-3">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setLeaveDemo('save')}
+          >
+            Saving possible
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setLeaveDemo('leave')}
+          >
+            Saving not possible
+          </Button>
+          {leaveDemo === 'save' && (
+            <UnsavedChangesDialog
+              name="Notes"
+              onSave={() =>
+                new Promise<void>((resolve) => window.setTimeout(resolve, 1200))
+              }
+              onClose={() => setLeaveDemo(null)}
+              onLeave={() => undefined}
+            />
+          )}
+          {leaveDemo === 'leave' && (
+            <UnsavedChangesDialog
+              onClose={() => setLeaveDemo(null)}
+              onLeave={() => undefined}
+            />
+          )}
         </div>
       </Example>
       <Example

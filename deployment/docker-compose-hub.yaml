@@ -1,7 +1,7 @@
 # Pre-built images from Docker Hub (mirrored at ghcr.io/arc53). setup.sh and
 # setup.ps1 run this file. Run it from the repository root:
 #   docker compose --env-file .env -f deployment/docker-compose-hub.yaml up -d
-#   DOCSGPT_IMAGE_TAG      develop (default, follows main) or a release, e.g. 1.1.0;
+#   DOCSGPT_IMAGE_TAG      develop (default, follows main) or a release, e.g. 1.2.0;
 #                          pin a release for anything beyond trying it out
 #   DOCSGPT_IMAGE_VARIANT  empty (default, slim) or -docling: docling parser engine,
 #                          its models, and tesseract baked in (OCR-ready)
@@ -125,7 +125,10 @@ services:
       - "127.0.0.1:6379:6379"
 
   postgres:
-    image: postgres:16-alpine
+    # postgres:16-alpine with the pgvector extension (deployment/postgres), so
+    # VECTOR_STORE=pgvector works; the same Alpine base as before, so an existing
+    # volume keeps its text sort order.
+    image: arc53/docsgpt-postgres:16-0.8.7
     environment:
       - POSTGRES_USER=docsgpt
       - POSTGRES_PASSWORD=docsgpt

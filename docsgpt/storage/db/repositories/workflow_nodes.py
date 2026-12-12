@@ -11,7 +11,7 @@ from typing import Optional
 from sqlalchemy import Connection, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-from docsgpt.storage.db.base_repository import row_to_dict
+from docsgpt.storage.db.base_repository import looks_like_uuid, row_to_dict
 from docsgpt.storage.db.models import workflow_nodes_table
 
 
@@ -132,6 +132,32 @@ class WorkflowNodesRepository:
         )
         row = result.fetchone()
         return row_to_dict(row) if row is not None else None
+
+    def count_by_prompt(self, prompt_id: str) -> int:
+        """Number of AI Agent steps, in anyone's workflow, that use the stored prompt ``prompt_id``.
+
+        Only each workflow's current graph version counts, whether or not an
+        agent runs the workflow. ``workflow_node_refs`` (migration 0060) reads
+        the step's ``prompt_id`` as the engine does, lower-cased.
+
+        Args:
+            prompt_id: The prompt's id.
+
+        Returns:
+            int: The number of steps naming it.
+        """
+        if not looks_like_uuid(prompt_id):
+            return 0
+        result = self._conn.execute(
+            text(
+                "SELECT COUNT(*) FROM workflow_nodes n "
+                "JOIN workflows w ON w.id = n.workflow_id AND n.graph_version = w.current_graph_version "
+                "WHERE n.node_type = 'agent' "
+                "AND workflow_node_refs(n.config, 'prompt_id') && ARRAY[lower(:prompt)]"
+            ),
+            {"prompt": prompt_id},
+        )
+        return int(result.scalar() or 0)
 
     def get_by_legacy_id(self, legacy_mongo_id: str) -> Optional[dict]:
         """Find a node by the original Mongo ObjectId string."""

@@ -40,6 +40,10 @@ import { useState } from 'react';
 import type { ArtifactCardItem } from './artifactCards';
 import { ChatCompanionContext } from './chatCompanion';
 import ConversationBubble from './ConversationBubble';
+import conversationReducer, {
+  setConversation,
+  setToolDecision,
+} from './conversationSlice';
 import { ToolCallsType } from './types';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -530,6 +534,16 @@ describe('ConversationBubble', () => {
     ) as HTMLButtonElement;
     expect(edit.dataset.size).toBe('icon-xs');
     expect(edit.dataset.shape).toBe('pill');
+    // Hidden by opacity, not visibility: Tab reaches it, focus and touch show it.
+    // The classes sit on its wrapper (IconButton owns its effects).
+    const reveal = edit.parentElement as HTMLElement;
+    expect(edit.classList.contains('invisible')).toBe(false);
+    expect(reveal.classList.contains('invisible')).toBe(false);
+    expect(reveal.classList.contains('opacity-0')).toBe(true);
+    expect(reveal.classList.contains('group-focus-within:opacity-100')).toBe(
+      true,
+    );
+    expect(reveal.classList.contains('pointer-coarse:opacity-100')).toBe(true);
     await act(async () => edit.click());
 
     const cancel = buttonByText(en.conversation.edit.cancel);
@@ -539,6 +553,36 @@ describe('ConversationBubble', () => {
     expect(update.dataset.variant).toBe('default');
     expect(update.dataset.shape).toBe('pill');
     expect(update.disabled).toBe(true);
+  });
+
+  it('closes an open editor once the question may no longer be edited', async () => {
+    const submit = vi.fn();
+    await render(
+      <ConversationBubble
+        type="QUESTION"
+        message="Hello"
+        handleUpdatedQuestionSubmission={submit}
+      />,
+    );
+    const edit = container.querySelector(
+      `button[aria-label="${tr('conversation.edit.label')}"]`,
+    ) as HTMLButtonElement;
+    await act(async () => edit.click());
+    const textarea = container.querySelector('textarea') as HTMLTextAreaElement;
+    expect(textarea).not.toBeNull();
+
+    // An answer starts: the question is locked while the editor is open.
+    await render(
+      <ConversationBubble
+        type="QUESTION"
+        message="Hello"
+        canEdit={false}
+        handleUpdatedQuestionSubmission={submit}
+      />,
+    );
+    expect(container.querySelector('textarea')).toBeNull();
+    expect(buttonByText(en.conversation.edit.update)).toBeUndefined();
+    expect(submit).not.toHaveBeenCalled();
   });
 
   it('renders the question on the secondary tint with a foreground chevron', async () => {
@@ -563,6 +607,100 @@ describe('ConversationBubble', () => {
     expect(toggle.querySelector('img')).toBeNull();
     expect(toggle.querySelector('svg')).not.toBeNull();
   });
+  describe('several approvals in one turn', () => {
+    const calls: ToolCallsType[] = [
+      { ...pendingCall, call_id: 'p1' },
+      { ...pendingCall, call_id: 'p2' },
+    ];
+    const chatStore = () => {
+      const store = configureStore({
+        reducer: {
+          conversation: conversationReducer,
+          preference: () => ({
+            chunks: '2',
+            selectedDocs: [],
+            token: null,
+            ttsAvailable: false,
+          }),
+        },
+      });
+      store.dispatch(setConversation([{ prompt: 'q', tool_calls: calls }]));
+      return store;
+    };
+    const renderTurn = async (store: ReturnType<typeof chatStore>) => {
+      await act(async () => {
+        root.render(
+          <Provider store={store}>
+            <ConversationBubble
+              type="ANSWER"
+              toolCalls={store.getState().conversation.queries[0].tool_calls}
+              onToolAction={() => {}}
+            />
+          </Provider>,
+        );
+      });
+    };
+
+    it('offers Approve all with the number of undecided calls', async () => {
+      await renderTurn(chatStore());
+      const approveAll = Array.from(
+        container.querySelectorAll('button'),
+      ).filter(
+        (b) =>
+          b.textContent?.trim() ===
+          tr('conversation.toolApproval.approveAll').replace(
+            '{{formatted}}',
+            '2',
+          ),
+      );
+      expect(approveAll).toHaveLength(2);
+    });
+
+    it('offers no Undo once the decisions are sent', async () => {
+      const store = chatStore();
+      store.dispatch(
+        setToolDecision({
+          callId: 'p1',
+          decision: { decision: 'approved', sent: true },
+        }),
+      );
+      await renderTurn(store);
+
+      expect(container.textContent).toContain(
+        tr('conversation.toolApproval.state.approved'),
+      );
+      expect(buttonByText(tr('conversation.toolApproval.undo'))).toBeFalsy();
+    });
+
+    it('shows a held decision with Undo, and Undo asks again', async () => {
+      const store = chatStore();
+      store.dispatch(
+        setToolDecision({ callId: 'p1', decision: { decision: 'approved' } }),
+      );
+      await renderTurn(store);
+
+      expect(container.textContent).toContain(
+        tr('conversation.toolApproval.state.approved'),
+      );
+      expect(container.textContent).toContain(
+        tr('conversation.toolApproval.waitingForOthers'),
+      );
+      // The other card has one undecided call left: no Approve all.
+      expect(
+        Array.from(container.querySelectorAll('button')).some((b) =>
+          b.textContent?.startsWith('Approve all'),
+        ),
+      ).toBe(false);
+
+      await act(async () => {
+        buttonByText(tr('conversation.toolApproval.undo')).click();
+      });
+      expect(
+        store.getState().conversation.queries[0].tool_calls?.[0].local_decision,
+      ).toBeUndefined();
+    });
+  });
+
   describe('approval card', () => {
     const githubCall: ToolCallsType = {
       tool_name: 'github',
@@ -987,7 +1125,12 @@ describe('ConversationBubble', () => {
     const openSources = vi.fn();
     await render(
       <ChatCompanionContext.Provider value={{ openSources }}>
-        <ConversationBubble type="ANSWER" message="Answer" sources={sources} />
+        <ConversationBubble
+          type="ANSWER"
+          message="Answer"
+          sources={sources}
+          answeredAt="2026-11-30T09:00:00"
+        />
       </ChatCompanionContext.Provider>,
     );
     const header = Array.from(
@@ -997,7 +1140,12 @@ describe('ConversationBubble', () => {
     ).find((b) => b.textContent?.includes(tr('conversation.sources.title')))!;
     expect(header.hasAttribute('aria-haspopup')).toBe(false);
     await act(async () => header.click());
-    expect(openSources).toHaveBeenLastCalledWith(sources, undefined);
+    // With when the answer was saved, for its reader.
+    expect(openSources).toHaveBeenLastCalledWith(
+      sources,
+      undefined,
+      '2026-11-30T09:00:00',
+    );
     expect(document.body.querySelector('[role="dialog"]')).toBeNull();
 
     // A card opens its own source's reader in the same slot.
@@ -1005,7 +1153,11 @@ describe('ConversationBubble', () => {
       '#source-2 > div > button',
     )!;
     await act(async () => card.click());
-    expect(openSources).toHaveBeenLastCalledWith(sources, 2);
+    expect(openSources).toHaveBeenLastCalledWith(
+      sources,
+      2,
+      '2026-11-30T09:00:00',
+    );
   });
 
   // S1: every panel under an answer shares the answer surface.

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   describeBudget,
+  fmtUsd,
   formToPolicy,
   isEmptyForm,
   policyToForm,
@@ -36,6 +37,22 @@ describe('policyToForm', () => {
     expect(form.tokenLimit).toBe('0');
     expect(form.costMode).toBe('unlimited');
   });
+
+  // String(1e-8) is "1e-8"; the field shows the amount as it would be typed.
+  it.each([
+    [0.00005, '0.00005'],
+    [0.00003, '0.00003'],
+    [0.00000001, '0.00000001'],
+    [0.0000003, '0.0000003'],
+    [1234567.12345678, '1234567.12345678'],
+    [2.5, '2.5'],
+    [25, '25'],
+    [0, '0'],
+  ])('writes a cost limit of %f in full', (limit, shown) => {
+    expect(policyToForm(policy({ cost_limit_usd: limit })).costLimit).toBe(
+      shown,
+    );
+  });
 });
 
 describe('formToPolicy', () => {
@@ -62,6 +79,16 @@ describe('formToPolicy', () => {
         note: 'trial',
       },
     });
+  });
+
+  it.each([
+    ['0.00005', 0.00005],
+    ['0.00003', 0.00003],
+    ['0.00000001', 0.00000001],
+    ['1e-8', 0.00000001],
+  ])('sends a cost limit of %s as typed', (costLimit, sent) => {
+    const result = formToPolicy({ ...base, costMode: 'limit', costLimit });
+    expect(result.ok && result.policy.cost_limit_usd).toBe(sent);
   });
 
   it('keeps a disabled policy disabled', () => {
@@ -114,6 +141,24 @@ describe('labels', () => {
     expect(describeBudget(null, true, 'tokens')).toBe('Unlimited');
     expect(describeBudget(null, false, 'cost')).toBe('—');
     expect(describeBudget(1000, false, 'tokens')).toContain('tokens');
+  });
+
+  it.each([
+    [0.00005, '$0.00005'],
+    [0.00003, '$0.00003'],
+    [0.00000001, '$0.00000001'],
+    [0.00012345, '$0.00012345'],
+    [0.0123, '$0.0123'],
+    [0.5, '$0.50'],
+    [25, '$25.00'],
+    [0, '$0.00'],
+    [null, '$0.00'],
+  ])('shows a cost of %s without rounding it to nothing', (value, shown) => {
+    expect(fmtUsd(value)).toBe(shown);
+  });
+
+  it('describes a limit under a cent in full', () => {
+    expect(describeBudget(0.00005, false, 'cost')).toBe('$0.00005');
   });
 
   it('names the layer a limit came from', () => {

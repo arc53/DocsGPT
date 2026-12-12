@@ -44,6 +44,20 @@ class TestSyncWrite:
         # Chunked with the stored config, but never written back from the snapshot.
         assert "config" not in sent
         assert json.loads(sent["directory_structure"])["guide.md"]["token_count"] >= 1
+        # The index's totals go with it: one chunk of "page body".
+        assert (sent["chunk_count"], sent["byte_size"]) == (1, len("page body"))
+
+    def test_a_sync_queued_without_a_retriever_runs(
+        self, pg_conn, patch_worker_db, task_self, tmp_path, remote_pipeline,
+    ):
+        # A source has no retriever of its own to send; one queued before the upgrade still passes it.
+        src = SourcesRepository(pg_conn).create("Docs", user_id=USER, type="website", remote_data=SITE)
+        result = worker.sync(
+            task_self, {}, "Docs", USER, "website", "never", doc_id=str(src["id"]), directory=str(tmp_path),
+        )
+
+        assert result == {"status": "success"}
+        assert remote_pipeline.uploads[-1]["operation"] == "sync"
 
     def test_a_syncs_events_carry_its_task_id(
         self, pg_conn, patch_worker_db, task_self, tmp_path, remote_pipeline, published,
@@ -126,6 +140,24 @@ class TestUploadIndexForASync:
             **extra,
         }
 
+    def test_stores_the_index_totals_it_counted(self, pg_conn):
+        src = self._seed(pg_conn)
+        _post(pg_conn, self._form(src, chunk_count="4", byte_size="2048"))
+        row = SourcesRepository(pg_conn).get(str(src["id"]), USER)
+        assert (row["tokens"], row["chunk_count"], row["byte_size"]) == (50, 4, 2048)
+
+    def test_a_staged_sync_leaves_the_model_and_totals_to_the_swap(self, pg_conn):
+        src = self._seed(pg_conn, model="old-model", chunk_count=1, byte_size=10)
+
+        response = _post(pg_conn, self._form(src, chunk_count="4", byte_size="2048", staged="1"))
+
+        assert response.json == {"status": "ok"}
+        row = SourcesRepository(pg_conn).get(str(src["id"]), USER)
+        # The rebuilt index is not live yet: the row still describes the one that is.
+        assert row["model"] == "old-model"
+        assert (row["tokens"], row["chunk_count"], row["byte_size"]) == (1, 1, 10)
+        assert row["directory_structure"] == {"old.md": {"token_count": 1}}
+
     def test_keeps_the_rows_current_settings(self, pg_conn):
         src = self._seed(pg_conn)
         response = _post(pg_conn, self._form(src))
@@ -133,7 +165,9 @@ class TestUploadIndexForASync:
         assert response.json == {"status": "ok"}
         row = SourcesRepository(pg_conn).get(str(src["id"]), USER)
         assert row["directory_structure"] == {"guide.md": {"token_count": 50}}
-        assert row["tokens"] == "50"
+        assert row["tokens"] == 50
+        # A form without the other totals (an older worker) leaves them as they were.
+        assert (row["chunk_count"], row["byte_size"]) == (None, None)
         assert row["name"] == "Renamed meanwhile"
         assert row["type"] == "website"
         assert row["sync_frequency"] == "monthly"
@@ -603,3 +637,113 @@ class TestASyncOfASourceMovedMeanwhile:
 
         assert result == {"status": "success"}
         assert dropped == []
+
+
+@pytest.fixture
+def lock_redis(monkeypatch):
+    """An in-memory Redis behind the index lock and the finished-job record."""
+    from tests.vectorstore.test_index_lock import LockRedis
+
+    redis = LockRedis()
+    monkeypatch.setattr("docsgpt.vectorstore.index_lock.get_redis_instance", lambda: redis)
+    return redis
+
+
+@pytest.mark.unit
+class TestARedeliveredSyncDoesNotRunTwice:
+    """Celery redelivers a sync that outlives the visibility timeout, under the same task id."""
+
+    def _sync(self, task_self, src, tmp_path, **kwargs):
+        return worker.sync(task_self, {}, "Docs", USER, "website", "daily", "classic", str(src["id"]),
+                           directory=str(tmp_path), **kwargs)
+
+    def test_a_finished_sync_is_remembered_by_its_task_id(
+        self, pg_conn, patch_worker_db, task_self, tmp_path, remote_pipeline, lock_redis,
+    ):
+        from docsgpt.vectorstore.index_lock import job_finished
+
+        src = SourcesRepository(pg_conn).create("Docs", user_id=USER, type="website", remote_data=SITE)
+        task_self.request.id = "sync-1"
+
+        assert self._sync(task_self, src, tmp_path) == {"status": "success"}
+        assert job_finished("sync-1") is True
+
+    def test_a_copy_of_a_finished_sync_is_ignored(
+        self, pg_conn, patch_worker_db, task_self, tmp_path, remote_pipeline, lock_redis, published,
+    ):
+        from celery.exceptions import Ignore
+
+        from docsgpt.vectorstore.index_lock import record_job_finished
+
+        src = SourcesRepository(pg_conn).create("Docs", user_id=USER, type="website", remote_data=SITE)
+        task_self.request.id = "sync-1"
+        record_job_finished("sync-1")
+
+        with pytest.raises(Ignore):
+            self._sync(task_self, src, tmp_path)
+
+        assert remote_pipeline.uploads == [] and published == []
+
+    def test_a_copy_whose_first_delivery_finished_while_it_waited_is_ignored(
+        self, pg_conn, patch_worker_db, task_self, tmp_path, remote_pipeline, held_lock, published, monkeypatch,
+    ):
+        from celery.exceptions import Ignore
+
+        finished = set()
+        monkeypatch.setattr(worker, "job_finished", lambda job_id: job_id in finished)
+        src = SourcesRepository(pg_conn).create("Docs", user_id=USER, type="website", remote_data=SITE)
+        task_self.request.id = "sync-1"
+        held_lock.while_waiting.append(lambda: finished.add("sync-1"))
+
+        with pytest.raises(Ignore):
+            self._sync(task_self, src, tmp_path)
+
+        assert remote_pipeline.uploads == [] and published == []
+        assert held_lock[0] == str(src["id"])
+
+    def test_a_copy_of_a_running_sync_is_ignored_without_a_notice(
+        self, pg_conn, patch_worker_db, task_self, tmp_path, remote_pipeline, published, monkeypatch,
+    ):
+        from celery.exceptions import Ignore
+
+        from docsgpt.vectorstore.index_lock import SameJobRunning
+
+        holders = []
+
+        @contextmanager
+        def _running(source_id, wait_seconds=None, holder=None, **kwargs):
+            holders.append(holder)
+            raise SameJobRunning("busy")
+            yield  # pragma: no cover
+
+        monkeypatch.setattr(worker, "source_index_lock", _running)
+        src = SourcesRepository(pg_conn).create("Docs", user_id=USER, type="website", remote_data=SITE)
+        task_self.request.id = "sync-1"
+
+        with pytest.raises(Ignore):
+            self._sync(task_self, src, tmp_path)
+
+        assert holders == ["sync-1"]
+        assert remote_pipeline.uploads == [] and published == []
+
+    def test_a_sync_that_failed_is_not_remembered(
+        self, pg_conn, patch_worker_db, task_self, tmp_path, remote_pipeline, lock_redis, monkeypatch,
+    ):
+        # Celery's own retry of a failed attempt keeps the task id: it must run.
+        from docsgpt.vectorstore.index_lock import job_finished
+
+        src = SourcesRepository(pg_conn).create("Docs", user_id=USER, type="website", remote_data=SITE)
+        task_self.request.id = "sync-1"
+        monkeypatch.setattr(worker, "remote_worker", MagicMock(side_effect=RuntimeError("crawler down")))
+
+        assert self._sync(task_self, src, tmp_path)["status"] == "error"
+        assert job_finished("sync-1") is False
+
+    def test_a_task_without_an_id_is_never_taken_for_a_copy(
+        self, pg_conn, patch_worker_db, task_self, tmp_path, remote_pipeline, lock_redis,
+    ):
+        src = SourcesRepository(pg_conn).create("Docs", user_id=USER, type="website", remote_data=SITE)
+        # ``task_self.request.id`` is a MagicMock: no task id to go by.
+        assert self._sync(task_self, src, tmp_path) == {"status": "success"}
+        assert self._sync(task_self, src, tmp_path) == {"status": "success"}
+        assert remote_pipeline.loader.load_data.call_count == 2

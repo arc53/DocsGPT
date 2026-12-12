@@ -68,6 +68,8 @@ dependencies = [
   # Fetches pinned model files: local embeddings and the decision model.
   "huggingface-hub>=1.16.1,<2",
   "jinja2>=3.1.6,<4",
+  # query_tool_result reads stored tool results with JMESPath expressions.
+  "jmespath>=1.1.0,<2",
   "kombu>=5.6.2,<6",
   "markdownify>=1.2.3,<2",
   "msal>=1.37.0,<2",
@@ -76,7 +78,6 @@ dependencies = [
   # fastembed's runtime: local embeddings execute on it.
   "onnxruntime>=1.28.0,<2",
   "openai>=3.26.0,<4",
-  "openapi3-parser>=2.0.0,<3",
   # pandas reads .xlsx through openpyxl but does not depend on it.
   "openpyxl>=3.1.5,<4",
   # Imported directly by docsgpt.tracing to replay traces as GenAI spans.
@@ -98,6 +99,8 @@ dependencies = [
   "praw>=8.0.2,<9",
   "psycopg[binary,pool]>=3.1,<4",
   "pydantic>=2.13.5,<3",
+  # run_tool_script runs model-written Python in Monty's sandboxed interpreter.
+  "pydantic-monty>=1.7.0,<2",
   "pydantic-settings>=2.15.0,<3",
   "PyJWT>=2.15.1,<3",
   "pypdf>=7.0.0,<8",
@@ -162,6 +165,17 @@ decisions-torch = [
 milvus = [
   "pymilvus>=3.0.2,<4",
   "milvus-lite>=3.2.0,<4; sys_platform != 'win32'",
+]
+# VECTOR_STORE=elasticsearch. Held on the 8.x client: a 9.x client only talks to
+# an Elasticsearch 9 server, while 8.x talks to 8.x servers and (through REST
+# compatibility) to 9.x ones.
+elasticsearch = [
+  "elasticsearch>=8.19.3,<9",
+]
+# VECTOR_STORE=mongodb (Atlas $vectorSearch), and scripts/db/backfill.py, which
+# copies user data out of a legacy MongoDB install.
+mongodb = [
+  "pymongo>=4.6,<5",
 ]
 
 [project.scripts]

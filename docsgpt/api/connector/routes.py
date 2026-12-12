@@ -26,6 +26,7 @@ from docsgpt.api.user.sources.routes import (
     connector_selection,
     connector_sync_kwargs,
     owner_connector_sync,
+    resume_paused_sync,
 )
 from docsgpt.api.user.tasks import (
     ingest_connector_task,
@@ -830,10 +831,12 @@ class ConnectorSync(Resource):
                 if isinstance(task_kwargs, Response):
                     return task_kwargs
 
+            # A person asked: a pause after failed syncs is lifted, and the
+            # sync pauses the source again if it fails the same way.
+            resume_paused_sync(str(source["id"]), owner_id)
             # The sync runs as the owner; its events also reach the caller
-            # (a team editor isn't the owner). The retriever goes as stored:
-            # the worker keeps a NULL one rather than defaulting it.
-            task = ingest_connector_task.delay(**{**task_kwargs, "retriever": source.get('retriever', 'classic')})
+            # (a team editor isn't the owner).
+            task = ingest_connector_task.delay(**task_kwargs)
 
             return make_response(
                 jsonify({

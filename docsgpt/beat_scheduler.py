@@ -21,9 +21,9 @@ sleep is cut to the due time of the next entry the tick did not read, read back 
 
 import logging
 import time
-from typing import Callable
+from typing import Any, Callable
 
-from celery.signals import beat_init
+from celery.signals import beat_embedded_init, beat_init
 from redbeat.schedulers import LUA_EXTEND_TO_SCRIPT, RedBeatScheduler, acquire_distributed_beat_lock, get_redis
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import LockError, MasterDownError, ReadOnlyError
@@ -33,6 +33,28 @@ logger = logging.getLogger("celery.beat")
 
 # The lock is taken on the first tick instead, without blocking the beat loop.
 beat_init.disconnect(acquire_distributed_beat_lock)
+
+
+@beat_embedded_init.connect
+def _set_up_logging_in_a_spawned_beat(**kwargs: Any) -> None:
+    """Give the beat embedded in a worker (``-B``) logging when it started as a new interpreter.
+
+    A forked beat inherits the worker's logging. A spawned one (macOS) inherits nothing, and Celery sets
+    logging up only in the worker and in a standalone beat, so its INFO lines, the lock it took and every
+    task it sent, went nowhere. A process whose root logger already has a handler is left as it is.
+
+    The signal is sent in the embedded beat process only, once its scheduler exists, and making the
+    scheduler is what imports this module there.
+
+    Args:
+        **kwargs: What the signal sends; unused.
+    """
+    if logging.getLogger().handlers:
+        return
+    from docsgpt.core.logging_config import setup_logging
+
+    setup_logging()
+
 
 # Redis down, slow, still loading its data (BusyLoadingError is a ConnectionError), a replica
 # answering READONLY during a failover, or one that lost its primary (MASTERDOWN): all pass, so beat

@@ -1,3 +1,4 @@
+import { Undo2 } from 'lucide-react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -65,12 +66,21 @@ describe('ConfirmationModal async submit', () => {
     return { promise, resolve, reject };
   };
 
+  const dontSave = {
+    kind: 'action',
+    label: "Don't save",
+    icon: Undo2,
+    onClick: () => undefined,
+    destructive: true,
+  } as const;
+
   const renderModal = async (
     handleSubmit: () => void | Promise<unknown>,
     setModalState = vi.fn(),
     extra: {
       error?: string | ((reason: unknown) => string);
       children?: React.ReactNode;
+      extra?: React.ComponentProps<typeof ConfirmationModal>['extra'];
     } = {},
   ) => {
     await act(async () =>
@@ -82,6 +92,7 @@ describe('ConfirmationModal async submit', () => {
           submitLabel="Delete"
           handleSubmit={handleSubmit}
           error={extra.error}
+          extra={extra.extra}
         >
           {extra.children}
         </ConfirmationModal>,
@@ -146,16 +157,89 @@ describe('ConfirmationModal async submit', () => {
     ).toContain('Failed: Last admin');
   });
 
-  // Closed mid-request, then opened again (for another item): the first
-  // request settling late must not touch the new dialog.
+  // The request runs to its end: the dialog can't be left while it is
+  // pending, so what the caller does after it never follows a choice to
+  // stay.
+  it('holds the dialog while the submit is pending', async () => {
+    const request = deferred();
+    const setModalState = await renderModal(() => request.promise, vi.fn(), {
+      extra: dontSave,
+    });
+    const button = (label: string) =>
+      Array.from(document.querySelectorAll('button')).find(
+        (b) => b.textContent === label,
+      )!;
+    expect(button('cancel').disabled).toBe(false);
+    expect(button("Don't save").disabled).toBe(false);
+    const closeButton = () =>
+      document.querySelector('button[aria-label="close"]');
+    expect(closeButton()).not.toBeNull();
+    await act(async () => submitButton().click());
+    expect(button('cancel').disabled).toBe(true);
+    expect(button("Don't save").disabled).toBe(true);
+    // No close button, and Escape is ignored.
+    expect(closeButton()).toBeNull();
+    await act(async () => {
+      document.body.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    });
+    expect(setModalState).not.toHaveBeenCalled();
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    await act(async () => request.resolve());
+    expect(setModalState).toHaveBeenCalledWith('INACTIVE');
+  });
+
+  it('draws the extra and turns it off while the submit is pending', async () => {
+    const request = deferred();
+    const onClick = vi.fn();
+    await renderModal(() => request.promise, vi.fn(), {
+      extra: {
+        kind: 'action',
+        label: "Don't save",
+        icon: Undo2,
+        onClick,
+        destructive: true,
+      },
+    });
+    const dontSave = () =>
+      Array.from(document.querySelectorAll('button')).find(
+        (b) => b.textContent === "Don't save",
+      )!;
+    expect(dontSave().dataset.variant).toBe('ghost-destructive');
+    expect(dontSave().disabled).toBe(false);
+    await act(async () => submitButton().click());
+    expect(dontSave().disabled).toBe(true);
+    await act(async () => request.reject(new Error('boom')));
+    expect(dontSave().disabled).toBe(false);
+    await act(async () => dontSave().click());
+    expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives back the choices after a failed submit', async () => {
+    const request = deferred();
+    await renderModal(() => request.promise, vi.fn(), {
+      extra: dontSave,
+    });
+    await act(async () => submitButton().click());
+    await act(async () => request.reject(new Error('boom')));
+    const cancel = Array.from(document.querySelectorAll('button')).find(
+      (b) => b.textContent === 'cancel',
+    )!;
+    expect(cancel.disabled).toBe(false);
+    expect(
+      Array.from(document.querySelectorAll('button')).find(
+        (b) => b.textContent === "Don't save",
+      )!.disabled,
+    ).toBe(false);
+  });
+
+  // Closed by the caller mid-request, then opened again (for another item):
+  // the first request settling late must not touch the new dialog.
   const closeAndReopen = async (
     handleSubmit: () => Promise<unknown>,
     setModalState: ReturnType<typeof vi.fn>,
   ) => {
-    const cancel = Array.from(document.querySelectorAll('button')).find(
-      (b) => b.textContent === 'cancel',
-    )!;
-    await act(async () => cancel.click());
     const rerender = (state: 'ACTIVE' | 'INACTIVE') =>
       act(async () =>
         root.render(

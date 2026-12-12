@@ -382,6 +382,7 @@ vi.mock('../components/SourcesPopoverFooter', () => ({ default: () => null }));
 vi.mock('../components/ToolIcon', () => ({ default: () => null }));
 
 import NewAgent from './NewAgent';
+import { agentsListPath } from './paths';
 
 // The router's navigate and the location's state, for browser Back.
 const probe = {
@@ -1023,6 +1024,50 @@ describe('NewAgent form', () => {
     expect(asked()).toBe(true);
   });
 
+  it('asks before the header Cancel leaves unsaved changes', async () => {
+    const where = { pathname: '' };
+    function PathProbe() {
+      where.pathname = useLocation().pathname;
+      return null;
+    }
+    await mountForm(root, 'new', { after: <PathProbe /> });
+    await typeName('Support bot');
+    await click(buttonByText('agents.form.buttons.cancel'));
+    expect(asked()).toBe(true);
+    expect(where.pathname).toBe('/');
+    await click(
+      container.querySelector<HTMLElement>('[data-testid="confirm-delete"]')!,
+    );
+    expect(where.pathname).toBe(agentsListPath());
+  });
+
+  // Asked mid-save, the prompt would still say the changes are lost once the
+  // save has kept them.
+  it('holds the header Cancel while a save is out', async () => {
+    let answer: (value: {
+      ok: boolean;
+      json: () => Promise<unknown>;
+    }) => void = () => undefined;
+    mocks.createAgent.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    );
+    await render();
+    await typeName('Support bot');
+    expect(buttonByText('agents.form.buttons.cancel').disabled).toBe(false);
+    await pickMenuItem(container, 'agents.form.buttons.saveDraft');
+    expect(buttonByText('agents.form.buttons.cancel').disabled).toBe(true);
+    await click(buttonByText('agents.form.buttons.cancel'));
+    expect(asked()).toBe(false);
+    await act(async () =>
+      answer({ ok: true, json: () => Promise.resolve({ id: 'agent-9' }) }),
+    );
+    expect(buttonByText('agents.form.buttons.cancel')).toBeUndefined();
+    expect(asked()).toBe(false);
+  });
+
   it("takes the instance's default model with no uncontrolled Select warning", async () => {
     const error = vi
       .spyOn(console, 'error')
@@ -1133,6 +1178,39 @@ describe('NewAgent form', () => {
     await click(goToTools());
     expect(asked()).toBe(false);
   });
+
+  // The server refuses Specific people naming nobody, so the form does too,
+  // but only while it shows the setting: a type it doesn't apply to saves.
+  it.each([
+    ['classic', true],
+    ['research', false],
+  ])(
+    'unattended approvals naming nobody on a %s agent keeps Publish off: %s',
+    async (agentType, blocked) => {
+      mocks.getAgent.mockImplementationOnce(() =>
+        jsonResponse({
+          id: 'agent-1',
+          name: 'Team bot',
+          description: 'd',
+          status: 'draft',
+          agent_type: agentType,
+          prompt_id: 'default',
+          workspace: { kind: 'team', team_id: 'team-1' },
+          config: {
+            unattended_approvals: {
+              mode: 'ask',
+              ask: { mode: 'people', people: [] },
+              wait: '3d',
+            },
+          },
+        }),
+      );
+      await mountForm(root, 'draft');
+      expect(buttonByText('agents.form.buttons.publish').disabled).toBe(
+        blocked,
+      );
+    },
+  );
 
   // Add tool's ways out (Browse all, the API tool editor, Try it in chat)
   // come back through the builder.
@@ -1678,6 +1756,54 @@ describe('NewAgent form', () => {
     ];
     return { models: ['m1'], default_model_id: 'm1' };
   };
+
+  // An agent imported or moved from a team may still ask its Admins, which
+  // Personal hides and the server refuses there: the save asks its owner.
+  it('saves a Personal agent’s tool approvals as asking its owner', async () => {
+    await renderEdit({
+      allowed_actions: ['edit', 'view', 'edit_policy'],
+      workspace: { kind: 'personal' },
+      config: {
+        unattended_approvals: {
+          mode: 'ask',
+          ask: { mode: 'roles', role: 'admin', people: [] },
+          wait: '1d',
+        },
+      },
+    });
+    await typeName('Renamed');
+    await click(buttonByText('agents.form.buttons.save'));
+    expect(sentConfig().unattended_approvals).toEqual({
+      mode: 'ask',
+      ask: { mode: 'starter', role: 'admin', people: [] },
+      wait: '1d',
+    });
+  });
+
+  it('hands the allowlist the tool approvals the save stored, not the ones it was opened with', async () => {
+    await renderEdit({
+      allowed_actions: ['edit', 'view', 'edit_policy'],
+      workspace: { kind: 'personal' },
+      config: {
+        unattended_approvals: {
+          mode: 'ask',
+          ask: { mode: 'roles', role: 'admin', people: [] },
+          wait: '1d',
+        },
+      },
+    });
+    await typeName('Renamed');
+    await click(buttonByText('agents.form.buttons.save'));
+    const details = mocks.detailsProps.mock.calls.at(-1)![0] as {
+      getSavedConfig: () => Record<string, unknown> | undefined;
+    };
+    expect(details.getSavedConfig()).toEqual(sentConfig());
+    expect(details.getSavedConfig()?.unattended_approvals).toEqual({
+      mode: 'ask',
+      ask: { mode: 'starter', role: 'admin', people: [] },
+      wait: '1d',
+    });
+  });
 
   it("switches the context limit on and saves it in the agent's config", async () => {
     await renderEdit({

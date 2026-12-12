@@ -55,6 +55,18 @@ class OCRSettings(SettingsGroup):
             "a warning instead of failing the parse."
         ),
     )
+    OCR_MODEL: Optional[str] = Field(
+        default=None,
+        description=(
+            "Id of the model-catalog entry (kind: ocr) that prices OCR requests: its per-page or per-token rates "
+            "are what each request is recorded as costing. Unset, the entry follows from OCR_ENGINE: for "
+            "deepseek it is <OCR_DEEPSEEK_PROVIDER>/<model>, such as novita/deepseek/deepseek-ocr-2, and a local "
+            "engine (tesseract, ocrmac, rapidocr) has none and costs nothing. Set it to price a custom endpoint, "
+            "or to share one entry between providers; add entries in a MODELS_CONFIG_DIR YAML with provider: "
+            "ocr. A hosted or custom endpoint whose entry is missing, or has no rate, is recorded at cost 0 and "
+            "logged as a warning at startup."
+        ),
+    )
     OCR_LANGS: str = Field(
         default="eng",
         description=(
@@ -183,6 +195,18 @@ class OCRSettings(SettingsGroup):
             "settings, and reuse it when the same user ingests the same bytes again: the same file in another "
             "source, a retried or fully re-run sync, a moved file, or a chunking change. Only complete parses are "
             "kept, and never across users. Cheap text formats (Markdown, JSON, CSV, HTML...) are not cached."
+        ),
+    )
+    PARSE_CACHE_LOCK_WAIT: float = Field(
+        default=900,
+        ge=0,
+        description=(
+            "Seconds one parse of a file waits for another parse of the same bytes, by the same user, that is "
+            "already running (two sources that share files, a sync running into a reingest), so the file is "
+            "OCR'd once and the second reads the stored result. A reader that finds a file being parsed reads its "
+            "other files first, and waits only for what is left. After the wait, or if the first parse stores "
+            "nothing, it parses the file itself. Needs Redis and PARSE_CACHE_ENABLED; 0 turns the waiting off, and "
+            "both parse."
         ),
     )
     PARSE_CACHE_TTL_DAYS: int = Field(

@@ -2,6 +2,7 @@ import {
   BookOpen,
   Eye,
   FolderInput,
+  Info,
   Network,
   RefreshCw,
   Search,
@@ -38,6 +39,7 @@ import useRetrievalAvailability from './components/useRetrievalAvailability';
 import ConvertToWikiModal from './ConvertToWikiModal';
 import EnableGraphRAGModal from './EnableGraphRAGModal';
 import SourceConfigModal from './SourceConfigModal';
+import SourceDetailsPanel from './SourceDetailsPanel';
 import {
   canSyncSource,
   isGraphSource,
@@ -45,7 +47,9 @@ import {
   syncNowIsPrimary,
 } from './sourceKinds';
 import TestRetrievalModal from './TestRetrievalModal';
+import { usedBySentence } from './UsedByAgents';
 import WikiSettingsModal from './WikiSettingsModal';
+import { canCopyToWiki } from './wikiConvertUtils';
 
 /** Where a source's menu shows: its card in the grid, or its opened view. */
 export type SourceMenuPlace = 'card' | 'view';
@@ -120,9 +124,18 @@ export function useSourceActions({
   const [wikiSettingsOf, setWikiSettingsOf] = useState<Doc | null>(null);
   const [toDelete, setToDelete] = useState<Doc | null>(null);
   const [toMove, setToMove] = useState<Doc | null>(null);
+  // The source whose Details panel shows; kept while it closes.
+  const [detailsOf, setDetailsOf] = useState<Doc | null>(null);
+  const [detailsOpen, setDetailsOpen] = useState(false);
 
-  const { graphRAGAvailable, hybridAvailable, availableModels, decision } =
-    useRetrievalAvailability(token);
+  const {
+    graphRAGAvailable,
+    hybridAvailable,
+    storeCapabilities,
+    availableModels,
+    decision,
+    sourceOcr,
+  } = useRetrievalAvailability(token);
 
   /** A failed action as a destructive toast: the forbidden message on a 403. */
   const showActionError = (message: string, status?: number) =>
@@ -170,7 +183,11 @@ export function useSourceActions({
     }
   };
 
-  const reingest = async (doc: Doc) => {
+  /** Re-ingests a source; `removeManual` also deletes its chunks added by hand (D23). */
+  const reingest = async (
+    doc: Doc,
+    { removeManual = false }: { removeManual?: boolean } = {},
+  ) => {
     if (!doc.id) return;
     const sourceId = doc.id;
     // Drop stale toast rows for this source (a finished/dismissed task
@@ -197,10 +214,32 @@ export function useSourceActions({
       );
     try {
       const response = await userService.reingestSource(
-        { source_id: sourceId },
+        {
+          source_id: sourceId,
+          ...(removeManual ? { remove_manual: true } : {}),
+        },
         token,
       );
       const data = await response.json().catch(() => ({}));
+      // Some chunks added by hand could not be removed (the store deleted
+      // fewer, or the index could not be read): said whether the reingest was
+      // queued or not, in the app's words rather than the server's.
+      const warnManualLeft = () => {
+        if (!data?.manual_chunks_error) return;
+        const removed = data.manual_chunks_removed;
+        dispatch(
+          showActionToast({
+            variant: 'warning',
+            message:
+              typeof removed === 'number' && removed > 0
+                ? t('settings.sources.manualChunksSomeRemoved', {
+                    count: removed,
+                    formatted: formatCount(removed),
+                  })
+                : t('settings.sources.manualChunksNotAllRemoved'),
+          }),
+        );
+      };
       if (!response.ok || !data?.success) {
         // A remote source's reingest is a sync: its refusals share the codes.
         const refusal = syncRefusal(t, data, {
@@ -209,8 +248,12 @@ export function useSourceActions({
         });
         fail(refusal);
         showActionError(refusal, response.status);
+        // The upload row says the reingest failed; the toast, which shows one
+        // result at a time, is left to the chunks that were not removed.
+        warnManualLeft();
         return;
       }
+      warnManualLeft();
       onChanged();
     } catch {
       showActionError(t('settings.sources.errors.reingest'));
@@ -221,7 +264,18 @@ export function useSourceActions({
   const openTestRetrieval = (doc: Doc) => setToTest(doc);
 
   /**
-   * The source's actions. On the card: View, Reingest (failed), Sync now,
+   * Where a source's Details pencil goes: Wiki settings for a wiki (its
+   * owner's), else Source settings for an editor; null for anyone else.
+   */
+  const settingsOpener = (doc: Doc): (() => void) | null => {
+    if (!doc.id) return null;
+    if (isWikiSource(doc))
+      return can(doc, 'manage_settings') ? () => setWikiSettingsOf(doc) : null;
+    return can(doc, 'edit') ? () => setToConfigure(doc) : null;
+  };
+
+  /**
+   * The source's actions, Details first. On the card: View, Reingest (failed), Sync now,
    * Settings, Test retrieval, Convert to wiki, Share, Move to folder (anyone
    * who can see it files it in their own folders, but a team's source only in
    * the team's), Move to team… or Move to Personal…, then Delete set apart. In the opened view the same, less View and Test retrieval
@@ -233,7 +287,16 @@ export function useSourceActions({
     // The server's allowed_actions decide every write (utils/accessUtils).
     const canEdit = can(doc, 'edit');
     const card = place === 'card';
-    const options: MenuOption[] = [];
+    const options: MenuOption[] = [
+      {
+        icon: Info,
+        label: t('settings.sources.details.action'),
+        onClick: () => {
+          setDetailsOf(doc);
+          setDetailsOpen(true);
+        },
+      },
+    ];
 
     if (card) {
       options.push({
@@ -300,6 +363,8 @@ export function useSourceActions({
       doc.id &&
       !wiki &&
       canEdit &&
+      // A blank source becomes a wiki in place; any other is copied.
+      (canCopyToWiki(doc) || doc.blank) &&
       doc.ingestStatus !== 'processing' &&
       doc.ingestStatus !== 'failed'
     ) {
@@ -344,7 +409,6 @@ export function useSourceActions({
           : t('settings.sources.deleteSource'),
         onClick: () => setToDelete(doc),
         variant: 'destructive',
-        separatorBefore: true,
       });
     }
 
@@ -361,8 +425,30 @@ export function useSourceActions({
     onDeleted(doc);
   };
 
+  const openSettings = detailsOf ? settingsOpener(detailsOf) : null;
+  // The panel closes as the settings open over it.
+  const fromDetails = (open: (() => void) | null) =>
+    open
+      ? () => {
+          setDetailsOpen(false);
+          open();
+        }
+      : undefined;
+
   const modals: ReactNode = (
     <>
+      {detailsOf ? (
+        <SourceDetailsPanel
+          doc={detailsOf}
+          open={detailsOpen}
+          onOpenChange={setDetailsOpen}
+          onEdit={fromDetails(openSettings)}
+          // The description is edited in Source settings; a wiki has none there.
+          onAddDescription={
+            isWikiSource(detailsOf) ? undefined : fromDetails(openSettings)
+          }
+        />
+      ) : null}
       {toDelete && (
         <ConfirmationModal
           message={t('settings.sources.deleteWarning', {
@@ -372,8 +458,8 @@ export function useSourceActions({
           description={
             agentUseCount(toDelete.used_by) > 0
               ? t('settings.sources.deleteUsedBy', {
-                  count: agentUseCount(toDelete.used_by),
-                  formatted: formatCount(agentUseCount(toDelete.used_by)),
+                  ...usedBySentence(t, toDelete.used_by),
+                  interpolation: { escapeValue: false },
                 })
               : t('settings.sources.deleteConsequence')
           }
@@ -422,13 +508,17 @@ export function useSourceActions({
         modalState={toConfigure ? 'ACTIVE' : 'INACTIVE'}
         setModalState={(state) => state === 'INACTIVE' && setToConfigure(null)}
         document={toConfigure}
-        onReingest={(doc) => void reingest(doc)}
+        onReingest={(doc, options) => void reingest(doc, options)}
         hybridAvailable={hybridAvailable}
         graphRAGAvailable={graphRAGAvailable}
+        storeCapabilities={storeCapabilities}
         availableModels={availableModels}
         decision={decision}
+        sourceOcr={sourceOcr}
         onEnableGraphRAG={setToGraph}
-        onSaved={(patch) => toConfigure?.id && onPatched(toConfigure.id, patch)}
+        // The source saved is passed back: another may be open by the time
+        // the save lands.
+        onSaved={(patch, saved) => saved.id && onPatched(saved.id, patch)}
         onSyncNow={() => toConfigure && void syncNow(toConfigure)}
         syncing={!!toConfigure?.id && toConfigure.id === syncingId}
       />
@@ -439,12 +529,14 @@ export function useSourceActions({
         document={toTest}
         hybridAvailable={hybridAvailable}
         graphRAGAvailable={graphRAGAvailable}
+        storeCapabilities={storeCapabilities}
         availableModels={availableModels}
         decision={decision}
-        // The open source and the list both show the saved config.
-        onSaved={(retrieval) =>
-          toTest?.id &&
-          onPatched(toTest.id, { config: { ...toTest.config, retrieval } })
+        // The open source and the list both show the saved config. The
+        // source saved is passed back: another may be open by the time it lands.
+        onSaved={(retrieval, saved) =>
+          saved.id &&
+          onPatched(saved.id, { config: { ...saved.config, retrieval } })
         }
       />
 

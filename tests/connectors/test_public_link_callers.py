@@ -275,6 +275,11 @@ def _api_tool(method: str, header: dict | None = None, **config) -> dict:
 class TestOwnerHeldCredentialsWithoutAConnection:
     """Writes with the owner's stored credentials are gated like connected ones."""
 
+    @pytest.fixture(autouse=True)
+    def _no_exposed_secrets(self, monkeypatch):
+        # No database here: the user showed the assistant no secrets (a failed lookup would refuse the call).
+        monkeypatch.setattr("docsgpt.monitors.secret_refs.exposed_values_strict", lambda user: {})
+
     def _caller(self, **flags):
         from docsgpt.agents.tool_executor import ToolExecutor
 

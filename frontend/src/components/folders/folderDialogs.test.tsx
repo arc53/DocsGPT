@@ -253,7 +253,11 @@ describe('FolderNameModal saving when the reload fails', () => {
 });
 
 describe('MoveToFolderModal', () => {
-  const renderMove = (subject: MoveSubject, onMoved = vi.fn()) =>
+  const renderMove = (
+    subject: MoveSubject,
+    onMoved = vi.fn(),
+    role?: WorkspaceRole,
+  ) =>
     mount(
       <MoveToFolderModal
         open
@@ -262,6 +266,7 @@ describe('MoveToFolderModal', () => {
         subject={subject}
         onMoved={onMoved}
       />,
+      role,
     );
   const row = (text: string) =>
     Array.from(
@@ -284,6 +289,36 @@ describe('MoveToFolderModal', () => {
     expect(row('Customs')?.getAttribute('data-disabled')).toBe('true');
     // Nothing is chosen yet, so Move waits.
     expect(button('folders.move')?.disabled).toBe(true);
+  });
+
+  it("draws New folder as the footer's Quiet extra", async () => {
+    await renderMove({
+      kind: 'items',
+      ids: ['a1'],
+      name: 'Support',
+      folderId: null,
+    });
+    const newFolder = button('folders.newFolder')!;
+    expect(
+      newFolder.closest('[data-slot="modal-footer-start"]'),
+    ).not.toBeNull();
+    expect(newFolder.dataset.variant).toBe('ghost');
+    expect(newFolder.querySelector('svg.lucide-folder-plus')).not.toBeNull();
+    await click(newFolder);
+    // The name dialog opens over the Move dialog.
+    expect(document.body.querySelectorAll('[role="dialog"]')).toHaveLength(2);
+  });
+
+  it('leaves New folder out for a Viewer in a team', async () => {
+    await renderMove(
+      { kind: 'items', ids: ['a1'], name: 'Support', folderId: null },
+      vi.fn(),
+      'viewer',
+    );
+    expect(button('folders.newFolder')).toBeUndefined();
+    expect(
+      document.querySelector('[data-slot="modal-footer-start"]'),
+    ).toBeNull();
   });
 
   it('files the item into the chosen folder', async () => {

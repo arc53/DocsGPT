@@ -13,7 +13,14 @@ export interface AgentNodeConfig {
   agent_type: 'classic' | 'research';
   llm_name?: string;
   model_id?: string;
+  /** The step's own prompt text, run while `prompt_id` is unset. */
   system_prompt: string;
+  /**
+   * A saved prompt the step runs instead of `system_prompt`: a preset name
+   * or a prompt's id; null runs the step's own text.
+   */
+  prompt_id?: string | null;
+  /** The message the step sends (empty sends the user's message). */
   prompt_template: string;
   output_variable?: string;
   stream_to_user: boolean;
@@ -43,6 +50,8 @@ export interface UserTool {
   ownership?: AccessFields['ownership'];
   /** A paired device's tool names its device here. */
   config?: { device_id?: string } & Record<string, unknown>;
+  /** Each action's switch and whether it asks for approval first. */
+  actions?: { name?: string; active?: boolean; require_approval?: boolean }[];
   /** Where the tool lives, and its folder in that workspace's tree. */
   workspace?: AccessFields['workspace'];
   folder_id?: string | null;
@@ -289,4 +298,51 @@ export function aiDecisionErrors(
     );
   }
   return errors;
+}
+
+/** A React Flow viewport: the canvas's pan in screen pixels and its zoom. */
+export interface CanvasViewport {
+  x: number;
+  y: number;
+  zoom: number;
+}
+
+/**
+ * The pan that brings a node back into view, or null while it is in view.
+ *
+ * Used when the docked panel narrows or covers the canvas: a node wholly in
+ * what is left visible stays put, otherwise the canvas pans (never zooms) to
+ * centre it there, only along the axis it is out of view on.
+ *
+ * Args:
+ *   viewport: The canvas's current pan and zoom.
+ *   node: The node's box in flow coordinates (absolute, not loop-relative).
+ *   visible: The canvas area left visible, in screen pixels from the
+ *     canvas's top-left corner.
+ *
+ * Returns:
+ *   The viewport to pan to, or null when the node is already in view or
+ *   nothing of the canvas is visible.
+ */
+export function panToReveal(
+  viewport: CanvasViewport,
+  node: { x: number; y: number; width: number; height: number },
+  visible: { width: number; height: number },
+): CanvasViewport | null {
+  if (visible.width <= 0 || visible.height <= 0) return null;
+  const { zoom } = viewport;
+  const left = node.x * zoom + viewport.x;
+  const top = node.y * zoom + viewport.y;
+  const inViewX = left >= 0 && left + node.width * zoom <= visible.width;
+  const inViewY = top >= 0 && top + node.height * zoom <= visible.height;
+  if (inViewX && inViewY) return null;
+  return {
+    x: inViewX
+      ? viewport.x
+      : visible.width / 2 - (node.x + node.width / 2) * zoom,
+    y: inViewY
+      ? viewport.y
+      : visible.height / 2 - (node.y + node.height / 2) * zoom,
+    zoom,
+  };
 }
