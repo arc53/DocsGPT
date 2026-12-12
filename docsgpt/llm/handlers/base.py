@@ -580,6 +580,48 @@ def _call_record(executor: Any, call_id: Optional[str]) -> Optional[Dict]:
     return None
 
 
+def _positive_int(value: Any) -> Optional[int]:
+    """``value`` as a positive token count, or ``None`` when it is not one.
+
+    Only a real positive integer counts; ``bool``, floats, and numeric strings are
+    rejected rather than coerced, so an invalid action value falls back to the
+    global cap instead of silently becoming a different budget.
+    """
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if value > 0 else None
+
+
+def _action_result_max_tokens(tools_dict: Optional[Dict], executor: Any, llm_name: str) -> Optional[int]:
+    """An API action's configured result budget, from ``config["actions"][name]["max_result_tokens"]``.
+
+    The executor maps the LLM-visible name the model called to the tool row and
+    its action name; only ``api_tool`` actions carry this setting, since their
+    config is user-authored data rather than refreshed tool metadata.
+
+    Args:
+        tools_dict: The turn's tools, keyed by tool id.
+        executor: The turn's executor, whose ``_name_to_tool`` map resolves the call.
+        llm_name: The tool name the model called.
+
+    Returns:
+        The action's limit in tokens, or ``None`` for the global cap.
+    """
+    if not isinstance(tools_dict, dict) or not llm_name:
+        return None
+    mapping = getattr(executor, "_name_to_tool", None)
+    target = mapping.get(llm_name) if isinstance(mapping, dict) else None
+    if not isinstance(target, tuple) or len(target) != 2:
+        return None
+    tool_id, action_name = target
+    tool = tools_dict.get(tool_id)
+    if not isinstance(tool, dict) or tool.get("name") != "api_tool":
+        return None
+    actions = (tool.get("config") or {}).get("actions")
+    action = actions.get(action_name) if isinstance(actions, dict) else None
+    return _positive_int(action.get("max_result_tokens")) if isinstance(action, dict) else None
+
+
 def bound_tool_result_for_llm(
     agent: Any,
     tools_dict: Optional[Dict],
@@ -591,13 +633,17 @@ def bound_tool_result_for_llm(
     record: Optional[Dict] = None,
     final: bool = False,
 ) -> Any:
-    """Cap a tool result for the model, storing one over the cap whole behind a ref when it can still be queried."""
+    """Cap a tool result for the model, storing one over the cap whole behind a ref when it can still be queried.
+
+    An API action's ``max_result_tokens`` replaces the global cap for that call;
+    without one the global cap applies, as before.
+    """
     from docsgpt.core.settings import settings
 
-    max_tokens = int(settings.TOOL_RESULT_MAX_TOKENS or 0)
+    executor = executor if executor is not None else getattr(agent, "tool_executor", None)
+    max_tokens = _action_result_max_tokens(tools_dict, executor, tool) or int(settings.TOOL_RESULT_MAX_TOKENS or 0)
     if max_tokens <= 0:
         return tool_response
-    executor = executor if executor is not None else getattr(agent, "tool_executor", None)
     _offer_query_for_job_ref(agent, tools_dict, executor, call_id, tool_response, record)
     text, tokens = _measure_tool_response(tool_response)
     if tokens <= max_tokens:
@@ -622,6 +668,7 @@ def bound_tool_result_for_llm(
                 tool=tool or str((entry or {}).get("action_name") or ""),
                 tokens=tokens,
                 text=text,
+                max_tokens=max_tokens,
                 structured=(lambda: held(call_id)) if callable(held) else None,
             )
         except Exception as exc:

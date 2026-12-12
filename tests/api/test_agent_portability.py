@@ -1072,6 +1072,18 @@ def _stored_api_tool_config():
     }
 
 
+def test_api_tool_action_budget_travels_in_the_export():
+    """A per-action result budget is non-secret shape, so an exported tool keeps it."""
+    from docsgpt.api.user.agents.portability import _export_api_tool_actions
+
+    config = _stored_api_tool_config()
+    config["actions"]["get_pet"]["max_result_tokens"] = 500
+
+    exported = _export_api_tool_actions(config)
+
+    assert exported["get_pet"]["max_result_tokens"] == 500
+
+
 def test_api_tool_actions_round_trip_redacted(pg_conn, monkeypatch):
     """api_tool actions live in config, not the actions column — they must
     travel (redacted) or the imported tool is dead (executor resolves calls

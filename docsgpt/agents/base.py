@@ -1221,7 +1221,7 @@ class BaseAgent(ABC):
         # schema, which some providers refuse.
         executor = self.tool_executor
         if (
-            tool_result_refs.enabled()
+            tool_result_refs.reader_enabled()
             and getattr(executor, "conversation_id", None)
             and getattr(executor, "allowed_tool_ids", None) is None
             and (not getattr(self, "json_schema", None) or bool(tools_dict))
