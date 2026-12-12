@@ -20,6 +20,7 @@ import {
   MessageScrollerItem,
   MessageScrollerProvider,
   MessageScrollerViewport,
+  useMessageScroller,
 } from '../components/ui/message-scroller';
 import Hero from '../Hero';
 import AgentStarters from '../hero/AgentStarters';
@@ -85,6 +86,11 @@ type ConversationMessagesProps = {
   /** A failed turn's files were accepted as Knowledge; ``index`` is the turn. */
   onKnowledgeAdded?: (index: number) => void;
   /**
+   * Receives a function that scrolls the scroller to a prompt, and null when
+   * it unmounts. The jump must run in the scroller to end its pin.
+   */
+  registerPromptJump?: (jump: PromptJump | null) => void;
+  /**
    * How a request a workflow run stopped at shows: `chat` (the default), its
    * card, answered here; `outside`, only that the run waits (a shared chat,
    * the agent preview), where nothing would pick the rest up.
@@ -92,12 +98,17 @@ type ConversationMessagesProps = {
   personRequestMode?: 'chat' | 'outside';
 };
 
+export type PromptJump = (index: number) => void;
+
 // The backend's code for a turn that did not fit the model's window.
 const CONTEXT_LENGTH_EXCEEDED = 'context_length_exceeded';
 
 const MS_VIEWPORT_SELECTOR = '[data-slot="message-scroller-viewport"]';
 const MS_SPACER_SELECTOR = '[data-message-scroller-spacer]';
 const STICK_THRESHOLD_PX = 48;
+// Within this distance of the content's end the reader has the end in view,
+// so a jump's target need not be held through the next resize.
+const END_RELEASE_THRESHOLD_PX = 24;
 // The keys the message-scroller primitive treats as a user scroll.
 const SCROLL_KEYS = new Set([
   'ArrowDown',
@@ -126,6 +137,83 @@ function contentEndDistance(
   return vp.scrollHeight - spacer - vp.scrollTop - vp.clientHeight;
 }
 
+function PromptJumpBridge({
+  register,
+  turnCount,
+}: {
+  register?: (jump: PromptJump | null) => void;
+  /** The chat's turn count: a new turn ends the previous jump's hold. */
+  turnCount: number;
+}) {
+  const { scrollToMessage } = useMessageScroller();
+  // The prompt the last jump landed on. A resize re-measures it, so a panel
+  // narrowing or a window change does not leave the target above the fold.
+  const jumpedRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!register) return;
+    register((index) => {
+      jumpedRef.current = index;
+      const reduced =
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      scrollToMessage(`q-${index}`, {
+        align: 'start',
+        behavior: reduced ? 'auto' : 'smooth',
+      });
+    });
+    return () => register(null);
+  }, [register, scrollToMessage]);
+
+  // A new turn starts a new follow of its own (and the question just sent
+  // pins itself); holding the old target would pull the view back on the
+  // next resize, e.g. when the artifact panel shrinks after sending.
+  useEffect(() => {
+    jumpedRef.current = null;
+  }, [turnCount]);
+
+  useEffect(() => {
+    const viewport = document.querySelector<HTMLElement>(MS_VIEWPORT_SELECTOR);
+    if (!viewport || typeof ResizeObserver === 'undefined') return;
+    const keepInView = () => {
+      const index = jumpedRef.current;
+      if (index === null) return;
+      // The message may have left with its chat; nothing left to hold.
+      if (!scrollToMessage(`q-${index}`, { align: 'start', behavior: 'auto' }))
+        jumpedRef.current = null;
+    };
+    const observer = new ResizeObserver(keepInView);
+    observer.observe(viewport);
+    // A scroll gesture, or a drag of the native scrollbar (a pointer down on
+    // it), means the reader has taken over. An explicit jump sets it again.
+    const release = () => {
+      jumpedRef.current = null;
+    };
+    // The scroll-to-end button lands on the content's end: the reader chose
+    // the latest turn, so there is no earlier prompt to hold.
+    const onScroll = () => {
+      if (jumpedRef.current === null) return;
+      if (contentEndDistance(viewport, 0) <= END_RELEASE_THRESHOLD_PX)
+        jumpedRef.current = null;
+    };
+    viewport.addEventListener('pointerdown', release, { passive: true });
+    viewport.addEventListener('wheel', release, { passive: true });
+    viewport.addEventListener('touchmove', release, { passive: true });
+    viewport.addEventListener('keydown', release);
+    viewport.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      observer.disconnect();
+      viewport.removeEventListener('pointerdown', release);
+      viewport.removeEventListener('wheel', release);
+      viewport.removeEventListener('touchmove', release);
+      viewport.removeEventListener('keydown', release);
+      viewport.removeEventListener('scroll', onScroll);
+    };
+  }, [scrollToMessage]);
+
+  return null;
+}
+
 const DEFAULT_BUBBLE_MARGIN = 'mb-7';
 const FIRST_QUESTION_BUBBLE_MARGIN_TOP = 'mt-5';
 // Below DEFAULT_BUBBLE_MARGIN so a question groups with its own answer.
@@ -148,6 +236,7 @@ export default function ConversationMessages({
   agentId,
   canAddToKnowledge = false,
   onKnowledgeAdded,
+  registerPromptJump,
   personRequestMode = 'chat',
 }: ConversationMessagesProps) {
   const { t } = useTranslation();
@@ -623,6 +712,10 @@ export default function ConversationMessages({
 
   return (
     <MessageScrollerProvider autoScroll={!pinHeld}>
+      <PromptJumpBridge
+        register={registerPromptJump}
+        turnCount={queries.length}
+      />
       <MessageScroller>
         <MessageScrollerViewport className="sm:pt-6 lg:pt-12">
           <MessageScrollerContent

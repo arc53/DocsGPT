@@ -1607,6 +1607,7 @@
       "preview": "Artifact preview",
       "restore": "Restore",
       "restoreFailed": "Restore failed",
+      "scrollToPrompt": "Scroll to prompt",
       "todo": {
         "done": "{{count}} done",
         "empty": "No todos yet",

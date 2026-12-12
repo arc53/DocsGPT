@@ -262,4 +262,244 @@ describe('ArtifactPanel', () => {
     expect(card.getAttribute('data-variant')).toBe('filled');
     expect(card.getAttribute('data-padding')).toBe('sm');
   });
+
+  it('scrolls to the prompt that produced the version it shows', async () => {
+    documentMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        success: true,
+        artifact: {
+          id: 'a1',
+          kind: 'document',
+          title: 'QBR',
+          current_version: 2,
+          versions: [
+            { version: 1, filename: 'qbr.pdf', mime_type: 'application/pdf' },
+            { version: 2, filename: 'qbr.pdf', mime_type: 'application/pdf' },
+          ],
+        },
+      }),
+    });
+    const promptIndexForVersion = vi.fn().mockReturnValue(3);
+    const onScrollToPrompt = vi.fn();
+
+    await act(async () => {
+      root.render(
+        <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+          <ArtifactPanel
+            artifactId="a1"
+            version={2}
+            conversationId="c1"
+            promptIndexForVersion={promptIndexForVersion}
+            onScrollToPrompt={onScrollToPrompt}
+          />
+        </SidePanel>,
+      );
+    });
+
+    expect(promptIndexForVersion).toHaveBeenCalledWith('a1', 2);
+    const scroll = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent === 'components.artifact.scrollToPrompt',
+    );
+    expect(scroll).toBeDefined();
+    await act(async () => scroll!.click());
+    expect(onScrollToPrompt).toHaveBeenCalledWith(3);
+  });
+
+  it('steps a full-width panel back before scrolling to the prompt', async () => {
+    localStorage.setItem('docsgpt-side-panel:artifact', 'full');
+    documentMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        success: true,
+        artifact: {
+          id: 'a1',
+          kind: 'document',
+          title: 'QBR',
+          current_version: 1,
+          versions: [
+            { version: 1, filename: 'qbr.pdf', mime_type: 'application/pdf' },
+          ],
+        },
+      }),
+    });
+    const onScrollToPrompt = vi.fn();
+
+    await act(async () => {
+      root.render(
+        <SidePanel
+          variant="docked"
+          expandable="artifact"
+          open
+          onOpenChange={vi.fn()}
+        >
+          <ArtifactPanel
+            artifactId="a1"
+            version={1}
+            conversationId="c1"
+            promptIndexForVersion={() => 2}
+            onScrollToPrompt={onScrollToPrompt}
+          />
+        </SidePanel>,
+      );
+    });
+
+    const aside = container.querySelector<HTMLElement>(
+      '[data-slot="side-panel"]',
+    )!;
+    expect(aside.dataset.width).toBe('full');
+    const scroll = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent === 'components.artifact.scrollToPrompt',
+    );
+    vi.useFakeTimers();
+    try {
+      await act(async () => scroll!.click());
+      expect(aside.dataset.width).toBe('half');
+      // The jump waits for the page beside the panel to have its new width,
+      // so the prompt is measured in the layout it lands in.
+      expect(onScrollToPrompt).not.toHaveBeenCalled();
+      await act(async () => vi.advanceTimersByTime(300));
+      expect(onScrollToPrompt).toHaveBeenCalledWith(2);
+    } finally {
+      vi.useRealTimers();
+    }
+    localStorage.removeItem('docsgpt-side-panel:artifact');
+  });
+
+  const docResponse = (id: string) => ({
+    ok: true,
+    json: async () => ({
+      success: true,
+      artifact: {
+        id,
+        kind: 'document',
+        title: 'QBR',
+        current_version: 1,
+        versions: [
+          { version: 1, filename: 'qbr.pdf', mime_type: 'application/pdf' },
+        ],
+      },
+    }),
+  });
+
+  const scrollAction = () =>
+    Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent === 'components.artifact.scrollToPrompt',
+    );
+
+  it('closing the panel before the settle delay does not jump', async () => {
+    localStorage.setItem('docsgpt-side-panel:artifact', 'full');
+    documentMock.mockResolvedValue(docResponse('a1'));
+    const onScrollToPrompt = vi.fn();
+    const renderPanel = (open: boolean) =>
+      root.render(
+        <SidePanel
+          variant="docked"
+          expandable="artifact"
+          open={open}
+          onOpenChange={vi.fn()}
+        >
+          <ArtifactPanel
+            artifactId="a1"
+            version={1}
+            conversationId="c1"
+            promptIndexForVersion={() => 2}
+            onScrollToPrompt={onScrollToPrompt}
+          />
+        </SidePanel>,
+      );
+
+    try {
+      await act(async () => {
+        renderPanel(true);
+      });
+      vi.useFakeTimers();
+      await act(async () => scrollAction()!.click());
+      expect(onScrollToPrompt).not.toHaveBeenCalled();
+
+      // No one is left to see the jumped-to prompt once the panel closes.
+      await act(async () => {
+        renderPanel(false);
+      });
+      await act(async () => vi.advanceTimersByTime(300));
+      expect(onScrollToPrompt).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      localStorage.removeItem('docsgpt-side-panel:artifact');
+    }
+  });
+
+  it('switching artifacts before the delay does not jump the old prompt', async () => {
+    localStorage.setItem('docsgpt-side-panel:artifact', 'full');
+    documentMock
+      .mockResolvedValueOnce(docResponse('a1'))
+      .mockResolvedValueOnce(docResponse('a2'));
+    const onScrollToPrompt = vi.fn();
+    const renderPanel = (artifactId: string) =>
+      root.render(
+        <SidePanel
+          variant="docked"
+          expandable="artifact"
+          open
+          onOpenChange={vi.fn()}
+        >
+          <ArtifactPanel
+            artifactId={artifactId}
+            version={1}
+            conversationId="c1"
+            promptIndexForVersion={() => 2}
+            onScrollToPrompt={onScrollToPrompt}
+          />
+        </SidePanel>,
+      );
+
+    try {
+      await act(async () => {
+        renderPanel('a1');
+      });
+      vi.useFakeTimers();
+      await act(async () => scrollAction()!.click());
+      expect(onScrollToPrompt).not.toHaveBeenCalled();
+
+      // The panel now shows another artifact: its turn is not this one's.
+      await act(async () => {
+        renderPanel('a2');
+      });
+      await act(async () => vi.advanceTimersByTime(300));
+      expect(onScrollToPrompt).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      localStorage.removeItem('docsgpt-side-panel:artifact');
+    }
+  });
+
+  it('button hidden while the panel reloads', async () => {
+    documentMock.mockResolvedValueOnce(docResponse('a1'));
+    const onScrollToPrompt = vi.fn();
+    const renderPanel = (artifactId: string) =>
+      root.render(
+        <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+          <ArtifactPanel
+            artifactId={artifactId}
+            version={1}
+            conversationId="c1"
+            promptIndexForVersion={() => 2}
+            onScrollToPrompt={onScrollToPrompt}
+          />
+        </SidePanel>,
+      );
+
+    await act(async () => {
+      renderPanel('a1');
+    });
+    expect(scrollAction()).toBeDefined();
+
+    // A restore opens the next version while the old one is still in state;
+    // the action would jump to a prompt for content that is being replaced.
+    documentMock.mockReturnValueOnce(new Promise(() => undefined));
+    await act(async () => {
+      renderPanel('a2');
+    });
+    expect(scrollAction()).toBeUndefined();
+  });
 });

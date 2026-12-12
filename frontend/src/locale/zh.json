@@ -1577,6 +1577,7 @@
       "preview": "工件预览",
       "restore": "恢复",
       "restoreFailed": "恢复失败",
+      "scrollToPrompt": "滚动到提示词",
       "todo": {
         "done": "已完成 {{count}}",
         "empty": "暂无待办事项",

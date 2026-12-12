@@ -86,7 +86,19 @@ type SidePanelContextValue = {
   inDialog: boolean;
   close: () => void;
   titleId: string;
-  expand: { width: SidePanelWidth; next: () => void } | null;
+  expand: {
+    width: SidePanelWidth;
+    next: () => void;
+    /**
+     * Steps a full-width panel back to half, leaving narrower ones alone,
+     * and runs `onSettled` once it has stopped moving (straight away when
+     * there is no width change): a caller that measures the page beside it
+     * must do so in its final layout.
+     */
+    shrink: (onSettled?: () => void) => void;
+    /** Drops a pending `shrink` callback, e.g. when its content changes. */
+    cancelShrink: () => void;
+  } | null;
 };
 
 const SidePanelContext = React.createContext<SidePanelContextValue | null>(
@@ -99,6 +111,11 @@ function useSidePanel() {
     throw new Error('PanelHeader must be used inside a SidePanel');
   }
   return context;
+}
+
+/** The enclosing panel's context, or null where a panel does not host it. */
+function useOptionalSidePanel() {
+  return React.useContext(SidePanelContext);
 }
 
 type SidePanelBaseProps = {
@@ -219,6 +236,47 @@ function SidePanel({
       return { ...current, width: nextWidth };
     });
   }, [atLeast]);
+  // One settle timer per shrink: calling shrink again, closing the panel or
+  // swapping what it shows must not let an older callback land afterwards.
+  // The token guards a timer that already fired its callback start.
+  const shrinkTimer = React.useRef<number | null>(null);
+  const shrinkToken = React.useRef(0);
+  const cancelShrink = React.useCallback(() => {
+    shrinkToken.current += 1;
+    if (shrinkTimer.current === null) return;
+    window.clearTimeout(shrinkTimer.current);
+    shrinkTimer.current = null;
+  }, []);
+  const shrink = React.useCallback(
+    (onSettled?: () => void) => {
+      cancelShrink();
+      if (width !== 'full' || !expandable) {
+        onSettled?.();
+        return;
+      }
+      writeWidth(expandable, 'half');
+      setState((current) =>
+        current.width === 'full' ? { ...current, width: 'half' } : current,
+      );
+      if (!onSettled) return;
+      const token = shrinkToken.current;
+      shrinkTimer.current = window.setTimeout(
+        () => {
+          shrinkTimer.current = null;
+          if (shrinkToken.current !== token) return;
+          onSettled();
+        },
+        prefersReducedMotion() ? 0 : DOCKED_MS,
+      );
+    },
+    [width, expandable, cancelShrink],
+  );
+  // A closed panel has nothing left to measure: cancel before the shrink-out
+  // finishes, and once the panel unmounts.
+  React.useEffect(() => {
+    if (!open) cancelShrink();
+  }, [open, cancelShrink]);
+  React.useEffect(() => cancelShrink, [cancelShrink]);
 
   // A docked panel stays mounted while it shrinks out, showing what it held
   // when it closed (callers often drop the content with the open flag).
@@ -292,9 +350,10 @@ function SidePanel({
       inDialog: dialog,
       close,
       titleId,
-      expand: !dialog && expandable ? { width, next } : null,
+      expand:
+        !dialog && expandable ? { width, next, shrink, cancelShrink } : null,
     }),
-    [dialog, close, titleId, expandable, width, next],
+    [dialog, close, titleId, expandable, width, next, shrink, cancelShrink],
   );
 
   if (dialog) {
@@ -510,5 +569,5 @@ function PanelFooter({ className, ...props }: React.ComponentProps<'div'>) {
   );
 }
 
-export { SidePanel, PanelHeader, PanelBody, PanelFooter };
+export { SidePanel, PanelHeader, PanelBody, PanelFooter, useOptionalSidePanel };
 export type { SidePanelProps, SidePanelSize, SidePanelWidth };
