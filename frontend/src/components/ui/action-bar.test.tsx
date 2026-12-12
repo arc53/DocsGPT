@@ -824,7 +824,12 @@ describe('ActionBar', () => {
     await render(busyBar());
     expect(live().getAttribute('data-step')).toBe('2');
     expect(mainTrigger().getAttribute('tabindex')).toBe('-1');
-    await act(async () => button('Publish')!.focus());
+    // The stop is the button itself: enabled and in the tab order.
+    const publish = button('Publish')!;
+    expect(publish.disabled).toBe(false);
+    expect(publish.tabIndex).toBe(0);
+    await act(async () => publish.focus());
+    expect(document.activeElement).toBe(publish);
     expect(
       document.querySelector('[data-slot="tooltip-content"]')?.textContent,
     ).toContain('Unsaved changes');
