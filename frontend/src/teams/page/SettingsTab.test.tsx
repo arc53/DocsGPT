@@ -726,6 +726,43 @@ describe('SettingsTab', () => {
     expect(name.value).toBe('Operations');
   });
 
+  // The server stores what an API client sends, padding included.
+  it('opens clean on a padded name and description', async () => {
+    const onDirtyChange = vi.fn();
+    act(() =>
+      root.render(
+        settingsPage(
+          { ...TEAM, name: '  Operations  ', description: 'Freight desk\n' },
+          { onDirtyChange },
+        ),
+      ),
+    );
+    await flush();
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+    expect(button('settings.teams.save')!.disabled).toBe(true);
+  });
+
+  it('takes a change made elsewhere into a field left alone on a padded value', async () => {
+    const padded = {
+      ...TEAM,
+      name: '  Operations  ',
+      description: 'Freight desk\n',
+    };
+    act(() => root.render(settingsPage(padded)));
+    await flush();
+    const name = nameField();
+    const description = body().querySelector('textarea')!;
+
+    act(() =>
+      root.render(
+        settingsPage({ ...padded, name: 'Sales', description: 'Billing' }),
+      ),
+    );
+    await flush();
+    expect(name.value).toBe('Sales');
+    expect(description.value).toBe('Billing');
+  });
+
   it('is clean after a save the refresh brings back trimmed', async () => {
     const onDirtyChange = vi.fn();
     const page = (team: Team) => settingsPage(team, { onDirtyChange });

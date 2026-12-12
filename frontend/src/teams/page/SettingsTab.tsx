@@ -86,9 +86,12 @@ const TRANSFER_PAGE_SIZE = 100;
 const isTransferCandidate = (m: TeamMember, me?: string): boolean =>
   memberTeamRole(m) !== 'owner' && m.user_id !== me;
 
-/** Whether a field still says what the team says (saves send it trimmed). */
+/**
+ * Whether a field still says what the team says. Saves here send it
+ * trimmed; an API client may have stored it padded.
+ */
 const matches = (value: string, saved: string): boolean =>
-  value.trim() === saved;
+  value.trim() === saved.trim();
 
 type SettingsTabProps = {
   team: Team;
