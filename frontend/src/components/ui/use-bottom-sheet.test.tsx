@@ -2,6 +2,7 @@ import { act, StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { Collapsible } from './collapsible';
 import { useBottomSheet } from './use-bottom-sheet';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -12,9 +13,11 @@ let contentHeight: number;
 let viewport: EventTarget & { height: number; offsetTop: number };
 const onDismiss = vi.fn();
 
-type Props = Partial<Parameters<typeof useBottomSheet>[0]>;
+type Props = Partial<Parameters<typeof useBottomSheet>[0]> & {
+  toolsOpen?: boolean;
+};
 
-function Example(props: Props) {
+function Example({ toolsOpen, ...props }: Props) {
   const { ref, keyboardOpen, expanded, canExpand, toggle } = useBottomSheet({
     enabled: true,
     onDismiss,
@@ -32,6 +35,9 @@ function Example(props: Props) {
       </header>
       <section data-sheet-scroll>
         <input />
+        {toolsOpen !== undefined && (
+          <Collapsible open={toolsOpen}>Tools</Collapsible>
+        )}
       </section>
     </div>
   );
@@ -197,6 +203,75 @@ describe('bottom sheet stops', () => {
     });
     expect(sheet().style.height).toBe('');
     expect(sheet().style.maxHeight).toBe('');
+  });
+
+  it('updates both stops when a disclosure finishes opening or closing', async () => {
+    contentHeight = 280;
+    await render({ toolsOpen: false });
+    const tools = body().querySelector('[data-slot="collapsible"]')!;
+    const finish = (height: number) => {
+      contentHeight = height;
+      act(() => {
+        tools.dispatchEvent(
+          Object.assign(new Event('transitionend', { bubbles: true }), {
+            propertyName: 'grid-template-rows',
+          }),
+        );
+      });
+    };
+
+    await render({ toolsOpen: true });
+    finish(1000);
+    expect(sheet().style.height).toBe('557px');
+    act(() => handle().click());
+    expect(sheet().style.height).toBe('796px');
+    await render({ toolsOpen: false });
+    finish(280);
+    expect(sheet().style.height).toBe('280px');
+    expect(handle().hasAttribute('aria-expanded')).toBe(false);
+  });
+
+  it('fits a disclosure with reduced motion and no transition event', async () => {
+    contentHeight = 280;
+    await render({ toolsOpen: false });
+    contentHeight = 430;
+    await render({ toolsOpen: true });
+    expect(sheet().style.height).toBe('430px');
+    contentHeight = 280;
+    await render({ toolsOpen: false });
+    expect(sheet().style.height).toBe('280px');
+  });
+
+  it('catches up on a disclosure change when the keyboard closes', async () => {
+    contentHeight = 280;
+    await render({ toolsOpen: false });
+    const input = body().querySelector('input')!;
+    act(() => {
+      input.focus();
+      viewport.height = 500;
+      viewport.dispatchEvent(new Event('resize'));
+    });
+    contentHeight = 740;
+    await render({ toolsOpen: true });
+    act(() => {
+      input.blur();
+      viewport.height = 844;
+      viewport.dispatchEvent(new Event('resize'));
+    });
+    expect(sheet().style.height).toBe('740px');
+  });
+
+  it('waits for the drag to finish before applying a disclosure resize', async () => {
+    contentHeight = 280;
+    await render({ toolsOpen: false });
+    const move = drag(handle());
+    move('down', 100, 0);
+    move('move', 120, 100);
+    contentHeight = 430;
+    await render({ toolsOpen: true });
+    expect(sheet().style.transform).toBe('translateY(20px)');
+    move('up', 120, 200);
+    expect(sheet().style.height).toBe('430px');
   });
 });
 

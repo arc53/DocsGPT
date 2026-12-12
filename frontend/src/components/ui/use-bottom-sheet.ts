@@ -117,6 +117,7 @@ export function useBottomSheet({
     let expanded = longForm;
     let keyboardOpen = false;
     let natural = longForm ? Infinity : measureContent(sheet);
+    let needsMeasure = false;
     let width = window.innerWidth;
 
     const settle = (full: boolean) => {
@@ -148,6 +149,13 @@ export function useBottomSheet({
         !!(editing || keyboardOpen) &&
         inset > 80 &&
         (viewport?.scale ?? 1) === 1;
+      // A drag or the keyboard can outlast a disclosure's transition.
+      // Measure once when the sheet can use its natural height again.
+      if (needsMeasure && !keyboardOpen) {
+        needsMeasure = false;
+        const measured = measureContent(sheet);
+        natural = picker ? Math.max(natural, measured) : measured;
+      }
       const keyboard =
         keyboardOpen && viewport
           ? Math.max(0, Math.round(inset - viewport.offsetTop))
@@ -164,41 +172,40 @@ export function useBottomSheet({
       if (editing) revealField();
     };
 
-    const measure = () => {
-      if (
-        !longForm &&
-        !keyboardOpen &&
-        !sheet.hasAttribute('data-sheet-dragging')
-      ) {
-        const measured = measureContent(sheet);
-        natural = picker ? Math.max(natural, measured) : measured;
-      }
-      layout();
-    };
     const resize = () => {
       if (window.innerWidth !== width) {
         width = window.innerWidth;
-        measure();
-      } else {
-        layout();
+        needsMeasure = !longForm;
       }
+      layout();
     };
-    const observer = new MutationObserver(() => {
+    const contentChanged = () => {
       if (
         longForm ||
-        keyboardOpen ||
         sheet.dataset.state === 'closed' ||
         (picker &&
           (natural >= window.innerHeight ||
             sheet.querySelector('input')?.value))
       )
         return;
-      measure();
+      needsMeasure = true;
+      if (!keyboardOpen) layout();
+    };
+    // Collapsible keeps its children mounted. Its state change is enough
+    // with reduced motion, and the final grid size arrives at transitionend.
+    const isDisclosure = (target: EventTarget | null) =>
+      target instanceof HTMLElement && target.dataset.slot === 'collapsible';
+    const observer = new MutationObserver((records) => {
+      if (
+        records.some((r) => r.type !== 'attributes' || isDisclosure(r.target))
+      )
+        contentChanged();
     });
     observer.observe(sheet, {
       childList: true,
       subtree: true,
       characterData: true,
+      attributeFilter: ['data-state'],
     });
 
     layout();
@@ -207,6 +214,13 @@ export function useBottomSheet({
     };
     sheet.addEventListener('focusin', layout, { signal });
     const transitionEnd = (event: TransitionEvent) => {
+      if (
+        event.propertyName === 'grid-template-rows' &&
+        isDisclosure(event.target)
+      ) {
+        contentChanged();
+        return;
+      }
       if (event.target !== sheet) return;
       if (event.propertyName === 'max-height') layout();
       else revealField();
@@ -215,7 +229,11 @@ export function useBottomSheet({
     window.addEventListener('resize', resize, { signal });
     viewport?.addEventListener('resize', resize, { signal });
     viewport?.addEventListener('scroll', resize, { signal });
-    attachDrag(sheet, stops, () => latest.current, settle, signal);
+    const settleDrag = (full: boolean) => {
+      settle(full);
+      if (needsMeasure) layout();
+    };
+    attachDrag(sheet, stops, () => latest.current, settleDrag, signal);
 
     return () => {
       observer.disconnect();
