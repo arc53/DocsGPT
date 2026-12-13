@@ -1211,6 +1211,47 @@ describe('AddToolModal', () => {
       },
     );
 
+    it('reloads with the renewed token when a receipt arrives after an edit', async () => {
+      const reload = vi.fn();
+      const onToolsCreated = vi.fn();
+      const renderWithToken = (token: string) =>
+        render(
+          { getUserTools: () => reload(token), onToolsCreated },
+          undefined,
+          token,
+        );
+      const receipt = Promise.withResolvers<unknown>();
+      api.createTool.mockRejectedValueOnce(new Error('lost reply'));
+      api.getUserTools
+        .mockRejectedValueOnce(new Error('offline'))
+        .mockReturnValueOnce(receipt.promise);
+      await renderWithToken(tokenFor('a'));
+      await act(async () => tile('Brave').click());
+      const secret = () =>
+        document.body.querySelector<HTMLInputElement>('input[type=password]')!;
+      const add = () =>
+        Array.from(document.body.querySelectorAll('button')).find(
+          (b) => b.textContent === 'modals.configTool.addButton',
+        )!;
+      await act(async () => typeInto(secret(), 'original'));
+      await act(async () => add().click());
+      await act(async () => typeInto(secret(), 'replacement'));
+      await retryCreate(add());
+      expect(api.getUserTools).toHaveBeenCalledTimes(2);
+
+      const renewed = tokenFor('a', 2);
+      await renderWithToken(renewed);
+      await act(async () =>
+        receipt.resolve(
+          ok({ tools: [{ id: 'earlier' }], created_tool_id: 'earlier' }),
+        ),
+      );
+      expect(reload).toHaveBeenCalledExactlyOnceWith(renewed);
+      expect(onToolsCreated).not.toHaveBeenCalled();
+      expect(api.createTool).toHaveBeenCalledTimes(1);
+      expect(secret().value).toBe('replacement');
+    });
+
     it.each(['earlier', null])(
       'keeps a new destination separate when the first folder has receipt %s',
       async (receipt) => {

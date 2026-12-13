@@ -104,6 +104,12 @@ export default function useCreateTool({
   const unconfirmed = useRef(new Map<string, Attempt>());
   const foreground = useRef<string | null>(null);
   const mounted = useRef(false);
+  const latestOnRecovered = useRef(onRecovered);
+
+  // A receipt lookup can outlive the token captured by the opener's reload.
+  useLayoutEffect(() => {
+    latestOnRecovered.current = onRecovered;
+  }, [onRecovered]);
 
   useLayoutEffect(() => {
     mounted.current = true;
@@ -218,7 +224,7 @@ export default function useCreateTool({
       if (attempt.filed) void dispatch(loadFolders({ token, force: true }));
       if (!mounted.current) dispatch(toolListInvalidated(workspace.id));
       if (result.earlier) {
-        if (mounted.current) onRecovered();
+        if (mounted.current) latestOnRecovered.current();
         notify({ variant: 'warning', message: t('settings.tools.addEarlier') });
         return;
       }
