@@ -556,6 +556,41 @@ describe('RemoteDeviceConfig', () => {
     },
   );
 
+  it.each([
+    ['\uFEFFDesk', '\uFEFFDesk'],
+    [' \u0085Desk\u001f ', 'Desk'],
+  ])(
+    'accepts the API normalization of %j for both text fields',
+    async (draft, saved) => {
+      await render(device({}));
+      await rename(draft);
+      await typeInto(container.querySelectorAll('input')[1], draft);
+      updateDevice.mockResolvedValueOnce(
+        device({ name: saved, description: saved }),
+      );
+      await clickCrumb();
+      await act(async () =>
+        dialogButton(saveDialog()!, 'components.unsavedChanges.save').click(),
+      );
+      expect(updateDevice).toHaveBeenCalledWith(
+        'dev-1',
+        { name: draft, description: draft },
+        'token',
+      );
+      expect(goBack).toHaveBeenCalledOnce();
+      expect(status()).toBeUndefined();
+    },
+  );
+
+  it('treats a name stripped to nothing by the API as blank', async () => {
+    await render(device({}));
+    await rename('\u0085\u001f');
+    expect(saveButton().disabled).toBe(true);
+    await clickCrumb();
+    expect(saveDialog()).toBeUndefined();
+    expect(leaveDialog()).toBeDefined();
+  });
+
   it('keeps a queued mode change and saves it with the renewed token', async () => {
     auth.token = sessionToken('alice', 1);
     const pending = await queueAskWhileSavingFull();

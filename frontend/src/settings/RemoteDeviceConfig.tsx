@@ -37,6 +37,7 @@ import {
   formatTimestamp,
 } from '../utils/dateTimeUtils';
 import { isDeviceOnline } from '../utils/deviceUtils';
+import { pythonStrip } from '../utils/pythonStrip';
 import DeviceApprovalField from './DeviceApprovalField';
 import DeviceAuditList from './DeviceAuditList';
 import RevokeDeviceModal from './RevokeDeviceModal';
@@ -176,7 +177,7 @@ function DeviceEditor({
       (device.description || '') !== description ||
       device.approval_mode !== approvalMode);
   // A blank name can't be saved; leaving still asks about the edit.
-  const canSave = hasUnsavedChanges && !!name.trim();
+  const canSave = hasUnsavedChanges && !!pythonStrip(name);
 
   // A same-user renewal supplies a fresh token for the next save. Do not
   // race a PATCH with a GET of the old settings or replace a newer draft.
@@ -212,7 +213,7 @@ function DeviceEditor({
       !stored ||
       loading ||
       loadFailed ||
-      !name.trim()
+      !pythonStrip(name)
     )
       return;
     const requestId = loadRequestId.current;
@@ -237,9 +238,9 @@ function DeviceEditor({
         next?.id !== deviceId ||
         typeof next.name !== 'string' ||
         (next.approval_mode !== 'ask' && next.approval_mode !== 'full') ||
-        (payload.name !== undefined && next.name !== name.trim()) ||
+        (payload.name !== undefined && next.name !== pythonStrip(name)) ||
         (payload.description !== undefined &&
-          (next.description ?? '') !== description.trim()) ||
+          (next.description ?? '') !== pythonStrip(description)) ||
         (payload.approval_mode && next.approval_mode !== payload.approval_mode)
       )
         throw new Error('Unconfirmed device update');
