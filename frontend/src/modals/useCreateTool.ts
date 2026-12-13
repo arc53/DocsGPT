@@ -25,6 +25,7 @@ type Attempt = {
   key: string;
   fingerprint: Promise<string>;
   filed: boolean;
+  startedAt: number;
 };
 type Result =
   { id: string; earlier?: boolean } | 'refused' | 'unconfirmed' | 'review';
@@ -33,6 +34,9 @@ type Notice = {
   variant: 'warning' | 'destructive';
   reviewTool?: string;
 };
+
+// Leave an hour of margin before the server can recycle a 24-hour receipt.
+const RETRY_WINDOW_MS = 23 * 60 * 60 * 1000;
 
 // Bound both the response and reading its body. A timeout cannot tell us
 // whether the server committed, so it follows the same path as a lost reply.
@@ -139,6 +143,7 @@ export default function useCreateTool({
       key: idempotencyKey,
       fingerprint,
       filed: !!folderId,
+      startedAt: Date.now(),
     };
     inFlight.current.add(name);
     foreground.current = name;
@@ -155,9 +160,10 @@ export default function useCreateTool({
         const previous = await check();
         const changed = (await prior.fingerprint) !== (await fingerprint);
         if (previous) return { ...previous, earlier: changed };
-        // A missing receipt can also mean that the first POST is still
-        // committing. Never replay its key with a different request body.
-        if (changed) return 'review';
+        // A null receipt can mean the first POST is still committing or its
+        // receipt expired. Check age after the lookup in case the tab slept.
+        const age = Date.now() - prior.startedAt;
+        if (changed || age < 0 || age >= RETRY_WINDOW_MS) return 'review';
         if (previous !== null) return 'unconfirmed';
       }
       const token = currentToken();

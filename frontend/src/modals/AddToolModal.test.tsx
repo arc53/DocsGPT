@@ -685,6 +685,19 @@ describe('AddToolModal', () => {
         document.body.querySelectorAll<HTMLElement>('[data-slot="card"]'),
       ).find((card) => card.textContent?.includes(title))!;
 
+    // Web Crypto can finish on another tick, outside React's act queue.
+    const retryCreate = async (button: HTMLElement) => {
+      const digest = vi.spyOn(globalThis.crypto.subtle, 'digest');
+      try {
+        await act(async () => {
+          button.click();
+          await Promise.all(digest.mock.results.map((result) => result.value));
+        });
+      } finally {
+        digest.mockRestore();
+      }
+    };
+
     beforeEach(() => {
       api.createTool.mockReset().mockResolvedValue(ok({ id: 'tool-new' }));
       api.getUserTools.mockReset().mockResolvedValue(
@@ -1103,7 +1116,7 @@ describe('AddToolModal', () => {
           );
           if (configured) expect(title().value).toBe('My search');
           else expect(search().value).toBe('memory');
-          await act(async () => submit().click());
+          await retryCreate(submit());
           expect(api.createTool).toHaveBeenCalledTimes(2);
           if (failure !== 'refused') {
             expect(api.createTool.mock.calls[1][2].idempotencyKey).toBe(
@@ -1156,7 +1169,7 @@ describe('AddToolModal', () => {
           if (change === 'name') typeInto(title(), 'Second');
           if (change === 'credential') typeInto(secret(), 'replacement');
         });
-        await act(async () => add().click());
+        await retryCreate(add());
         expect(api.createTool).toHaveBeenCalledTimes(1);
         if (change === 'unchanged') {
           expect(onToolsCreated).toHaveBeenCalledExactlyOnceWith(['earlier']);
@@ -1195,7 +1208,7 @@ describe('AddToolModal', () => {
         await act(async () => tile('Memory').click());
         await render({ modalState: 'INACTIVE', folderId: 'original' });
         const close = await render({ folderId: null, onBuiltInCreated });
-        await act(async () => tile('Memory').click());
+        await retryCreate(tile('Memory'));
         expect(close).not.toHaveBeenCalled();
         expect(onBuiltInCreated).not.toHaveBeenCalled();
         expect(api.createTool).toHaveBeenCalledTimes(1);
@@ -1221,6 +1234,50 @@ describe('AddToolModal', () => {
         );
       },
     );
+
+    it('stops retrying after the original receipt window even if a later retry failed', async () => {
+      const onToolsCreated = vi.fn();
+      await render({ onToolsCreated });
+      api.createTool
+        .mockRejectedValueOnce(new Error('offline'))
+        .mockRejectedValueOnce(new Error('lost reply'));
+      api.getUserTools
+        .mockRejectedValueOnce(new Error('offline'))
+        .mockResolvedValueOnce(ok({ tools: [], created_tool_id: null }))
+        .mockRejectedValueOnce(new Error('offline'))
+        .mockResolvedValueOnce(
+          ok({
+            tools: [{ id: 'earlier', name: 'memory' }],
+            created_tool_id: null,
+          }),
+        );
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        const start = Date.now();
+        const hour = 60 * 60 * 1000;
+        const submit = () => retryCreate(tile('Memory'));
+        await submit();
+        vi.setSystemTime(start + 4 * hour);
+        await submit();
+        expect(api.createTool).toHaveBeenCalledTimes(2);
+        const key = api.createTool.mock.calls[0][2].idempotencyKey;
+        expect(api.createTool.mock.calls[1][2].idempotencyKey).toBe(key);
+        vi.setSystemTime(start + 25 * hour);
+        await submit();
+        expect(api.createTool).toHaveBeenCalledTimes(2);
+        expect(onToolsCreated).not.toHaveBeenCalled();
+        expect(document.body.textContent).toContain(
+          'settings.tools.addChecked',
+        );
+        await act(async () => retry().click());
+        expect(api.createTool).toHaveBeenCalledTimes(2);
+        await submit();
+        expect(api.createTool.mock.calls[2][2].idempotencyKey).not.toBe(key);
+        expect(onToolsCreated).toHaveBeenCalledExactlyOnceWith(['tool-new']);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
 
     it('does not deliver a late id to another workspace', async () => {
       const onToolsCreated = vi.fn();
