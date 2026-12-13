@@ -9,7 +9,7 @@ import json
 import logging
 import re
 from itertools import islice
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import yaml
 
@@ -21,6 +21,9 @@ logger = logging.getLogger(__name__)
 SPEC_SCHEMA_NODES = 250_000
 # Response codes and media types looked at per operation.
 MAX_RESPONSE_CODES = 50
+
+# Content types a Swagger 2.0 ``formData`` field can be sent as, the default first.
+FORM_CONTENT_TYPES = ("application/x-www-form-urlencoded", "multipart/form-data")
 
 SUPPORTED_METHODS = frozenset(
     {"get", "post", "put", "delete", "patch", "head", "options"}
@@ -71,8 +74,9 @@ def _validate_spec(spec: Dict[str, Any]) -> None:
     """Validate spec version and required fields."""
     if not isinstance(spec, dict):
         raise ValueError("Specification must be a valid object")
-    openapi_version = spec.get("openapi", "")
-    swagger_version = spec.get("swagger", "")
+    # An unquoted YAML version (``openapi: 3.0``) loads as a number.
+    openapi_version = str(spec.get("openapi", ""))
+    swagger_version = str(spec.get("swagger", ""))
 
     if not (openapi_version.startswith("3.") or swagger_version == "2.0"):
         raise ValueError(
@@ -96,7 +100,10 @@ def _extract_metadata(spec: Dict[str, Any], is_swagger: bool) -> Dict[str, Any]:
 
 
 def _get_base_url(spec: Dict[str, Any], is_swagger: bool) -> str:
-    """Extract base URL from spec (handles both OpenAPI 3.x and Swagger 2.0)."""
+    """Extract base URL from spec (handles both OpenAPI 3.x and Swagger 2.0).
+
+    An OpenAPI server's ``{variables}`` are filled with their defaults; one without a default is left in place.
+    """
     if is_swagger:
         schemes = spec.get("schemes", ["https"])
         host = spec.get("host", "")
@@ -107,7 +114,11 @@ def _get_base_url(spec: Dict[str, Any], is_swagger: bool) -> str:
         return ""
     servers = spec.get("servers", [])
     if servers and isinstance(servers, list) and servers[0].get("url"):
-        return servers[0]["url"].rstrip("/")
+        url = servers[0]["url"]
+        for name, variable in (servers[0].get("variables") or {}).items():
+            if isinstance(variable, dict) and "default" in variable:
+                url = url.replace(f"{{{name}}}", str(variable["default"]))
+        return url.rstrip("/")
     return ""
 
 
@@ -124,7 +135,7 @@ def _extract_actions(spec: Dict[str, Any], is_swagger: bool) -> List[Dict[str, A
     for path, path_item in paths.items():
         if not isinstance(path_item, dict):
             continue
-        path_params = path_item.get("parameters", [])
+        path_params = path_item.get("parameters") or []
 
         for method in SUPPORTED_METHODS:
             operation = path_item.get(method)
@@ -135,7 +146,8 @@ def _extract_actions(spec: Dict[str, Any], is_swagger: bool) -> List[Dict[str, A
                     path=path,
                     method=method,
                     operation=operation,
-                    path_params=path_params,
+                    parameters=_merge_parameters(path_params, operation.get("parameters") or [], spec),
+                    consumes=operation.get("consumes", spec.get("consumes")) or [],
                     base_url=base_url,
                     components=components,
                     definitions=definitions,
@@ -153,26 +165,65 @@ def _extract_actions(spec: Dict[str, Any], is_swagger: bool) -> List[Dict[str, A
     return actions
 
 
+def _merge_parameters(path_params: List[Any], operation_params: List[Any], spec: Dict[str, Any]) -> List[Dict]:
+    """The parameters that apply to an operation, with references resolved against the whole spec.
+
+    Args:
+        path_params: Parameters declared on the path, shared by its operations.
+        operation_params: The operation's own parameters; one with the same name and location as a path
+            parameter replaces it, and so does a Swagger 2.0 body, which is unique whatever its name.
+        spec: The specification, for references such as Swagger 2.0's ``#/parameters/Limit``.
+
+    Returns:
+        The parameter objects; one that does not resolve is left out.
+    """
+    merged: Dict[Tuple[Any, Any], Dict] = {}
+    for param in [*path_params, *operation_params]:
+        if isinstance(param, dict) and "$ref" in param:
+            param = resolve_pointer(spec, param["$ref"])
+        if not isinstance(param, dict):
+            continue
+        location = param.get("in")
+        merged[(location, None if location == "body" else param.get("name"))] = param
+    return list(merged.values())
+
+
 def _build_action(
     path: str,
     method: str,
     operation: Dict[str, Any],
-    path_params: List[Dict],
+    parameters: List[Dict],
+    consumes: List[str],
     base_url: str,
     components: Dict[str, Any],
     definitions: Dict[str, Any],
     is_swagger: bool,
 ) -> Dict[str, Any]:
-    """Build a single action from an API operation."""
+    """Build a single action from an API operation.
+
+    Args:
+        path: The operation's path, appended to ``base_url``.
+        method: The HTTP method, in any case.
+        operation: The operation object.
+        parameters: The resolved parameters that apply to it (see :func:`_merge_parameters`).
+        consumes: The Swagger 2.0 request content types that apply to it.
+        base_url: The API's base URL, or an empty string.
+        components: The OpenAPI 3.x ``components`` section.
+        definitions: The Swagger 2.0 ``definitions`` section.
+        is_swagger: Whether the spec is Swagger 2.0.
+
+    Returns:
+        The action definition.
+    """
     action_name = _generate_action_name(operation, method, path)
     full_url = f"{base_url}{path}" if base_url else path
 
-    all_params = path_params + operation.get("parameters", [])
-    query_params, headers = _categorize_parameters(all_params, components, definitions)
+    query_params, headers = _categorize_parameters(parameters, components, definitions)
 
-    body, body_content_type = _extract_request_body(
-        operation, components, definitions, is_swagger
-    )
+    if is_swagger:
+        body, body_content_type = _extract_swagger_body(parameters, consumes, components, definitions)
+    else:
+        body, body_content_type = _extract_request_body(operation, components, definitions)
 
     description = operation.get("summary", "") or operation.get("description", "")
 
@@ -297,13 +348,47 @@ def _param_to_property(param: Dict) -> Dict[str, Any]:
     }
 
 
+def _extract_swagger_body(
+    parameters: List[Dict],
+    consumes: List[str],
+    components: Dict[str, Any],
+    definitions: Dict[str, Any],
+) -> Tuple[Dict, str]:
+    """Extract a Swagger 2.0 request body, declared as one ``body`` parameter or as ``formData`` fields.
+
+    Args:
+        parameters: The operation's resolved parameters.
+        consumes: The request content types that apply to it, in the spec's order.
+        components: Passed on to resolve references.
+        definitions: The spec's schemas.
+
+    Returns:
+        Tuple of (body properties, content type). A JSON body is preferred when the operation takes one, as it
+        is for OpenAPI 3.x; form fields are always sent as a form, multipart when one of them is a file.
+    """
+    body_param = next((p for p in parameters if p.get("in") == "body"), None)
+    if body_param:
+        selected_type = "application/json"
+        if consumes and selected_type not in consumes:
+            selected_type = consumes[0]
+        return _schema_to_properties(body_param.get("schema", {}), components, definitions), selected_type
+
+    fields = {p["name"]: p for p in parameters if p.get("in") == "formData" and "name" in p}
+    if not fields:
+        return {}, "application/json"
+    if any(field.get("type") == "file" for field in fields.values()):
+        selected_type = "multipart/form-data"
+    else:
+        selected_type = next((ct for ct in consumes if ct in FORM_CONTENT_TYPES), FORM_CONTENT_TYPES[0])
+    return {name: _param_to_property(field) for name, field in fields.items()}, selected_type
+
+
 def _extract_request_body(
     operation: Dict[str, Any],
     components: Dict[str, Any],
     definitions: Dict[str, Any],
-    is_swagger: bool,
 ) -> Tuple[Dict, str]:
-    """Extract request body schema and content type."""
+    """Extract an OpenAPI 3.x request body's properties and content type."""
     content_types = [
         "application/json",
         "application/x-www-form-urlencoded",
@@ -312,34 +397,24 @@ def _extract_request_body(
         "application/xml",
     ]
 
-    if is_swagger:
-        consumes = operation.get("consumes", [])
-        body_param = next(
-            (p for p in operation.get("parameters", []) if p.get("in") == "body"), None
-        )
-        if not body_param:
-            return {}, "application/json"
-        selected_type = consumes[0] if consumes else "application/json"
-        schema = body_param.get("schema", {})
-    else:
-        request_body = operation.get("requestBody", {})
-        if not request_body:
-            return {}, "application/json"
-        request_body = _resolve_ref(request_body, components, definitions)
-        content = request_body.get("content", {})
+    request_body = operation.get("requestBody", {})
+    if not request_body:
+        return {}, "application/json"
+    request_body = _resolve_ref(request_body, components, definitions)
+    content = request_body.get("content", {})
 
-        selected_type = "application/json"
-        schema = {}
+    selected_type = "application/json"
+    schema = {}
 
-        for ct in content_types:
-            if ct in content:
-                selected_type = ct
-                schema = content[ct].get("schema", {})
-                break
-        if not schema and content:
-            first_type = next(iter(content))
-            selected_type = first_type
-            schema = content[first_type].get("schema", {})
+    for ct in content_types:
+        if ct in content:
+            selected_type = ct
+            schema = content[ct].get("schema", {})
+            break
+    if not schema and content:
+        first_type = next(iter(content))
+        selected_type = first_type
+        schema = content[first_type].get("schema", {})
     properties = _schema_to_properties(schema, components, definitions)
     return properties, selected_type
 
@@ -348,34 +423,52 @@ def _schema_to_properties(
     schema: Dict,
     components: Dict[str, Any],
     definitions: Dict[str, Any],
-    depth: int = 0,
 ) -> Dict[str, Any]:
-    """Convert schema to action body properties (limited depth to prevent recursion)."""
-    if depth > 3:
-        return {}
-    schema = _resolve_ref(schema, components, definitions)
-    if not schema or not isinstance(schema, dict):
-        return {}
+    """Convert an object schema, with the parts its ``allOf`` combines, to action body properties."""
+    fields: Dict[str, Any] = {}
+    required: Set[str] = set()
+    _collect_fields(schema, components, definitions, fields, required, set())
+
     properties = {}
-    schema_type = schema.get("type", "object")
+    for prop_name, prop_schema in fields.items():
+        resolved = _resolve_ref(prop_schema, components, definitions)
+        if not isinstance(resolved, dict):
+            continue
+        prop_type = resolved.get("type", "string")
+        mapped_type = "integer" if prop_type in ("integer", "number") else "string"
 
-    if schema_type == "object":
-        required_fields = set(schema.get("required", []))
-        for prop_name, prop_schema in schema.get("properties", {}).items():
-            resolved = _resolve_ref(prop_schema, components, definitions)
-            if not isinstance(resolved, dict):
-                continue
-            prop_type = resolved.get("type", "string")
-            mapped_type = "integer" if prop_type in ("integer", "number") else "string"
-
-            properties[prop_name] = {
-                "type": mapped_type,
-                "description": (resolved.get("description", "") or "")[:200],
-                "value": "",
-                "filled_by_llm": prop_name in required_fields,
-                "required": prop_name in required_fields,
-            }
+        properties[prop_name] = {
+            "type": mapped_type,
+            "description": (resolved.get("description", "") or "")[:200],
+            "value": "",
+            "filled_by_llm": prop_name in required,
+            "required": prop_name in required,
+        }
     return properties
+
+
+def _collect_fields(
+    schema: Any,
+    components: Dict[str, Any],
+    definitions: Dict[str, Any],
+    fields: Dict[str, Any],
+    required: Set[str],
+    seen: Set[int],
+) -> None:
+    """Add an object schema's property schemas and required names to ``fields`` and ``required``.
+
+    ``allOf`` parts are read first, so the schema's own properties win over the ones it extends. ``seen`` holds
+    the ids of the schemas already read: each is read once, which also ends a schema that includes itself.
+    """
+    schema = _resolve_ref(schema, components, definitions)
+    if not schema or id(schema) in seen:
+        return
+    seen.add(id(schema))
+    for part in schema.get("allOf") or []:
+        _collect_fields(part, components, definitions, fields, required, seen)
+    if schema.get("type", "object") == "object":
+        fields.update(schema.get("properties") or {})
+        required.update(schema.get("required") or [])
 
 
 def _resolve_ref(

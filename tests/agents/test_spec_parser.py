@@ -918,3 +918,147 @@ paths:
 
         assert is_read_only("api_tool", by_name["listPets"]) is True
         assert is_read_only("api_tool", by_name["addPet"]) is False
+
+
+def _swagger(path_item, **top_level):
+    """A Swagger 2.0 spec with one path, ``/items``, and any extra top-level sections."""
+    return json.dumps({"swagger": "2.0", "host": "api.test", "paths": {"/items": path_item}, **top_level})
+
+
+def _openapi_body(schema, schemas=None):
+    """An OpenAPI 3 spec whose one operation takes ``schema`` as its JSON body."""
+    return json.dumps(
+        {
+            "openapi": "3.0.0",
+            "paths": {"/items": {"post": {"requestBody": {"content": {"application/json": {"schema": schema}}}}}},
+            "components": {"schemas": schemas or {}},
+        }
+    )
+
+
+def _only_action(spec):
+    """The single action ``spec`` parses to."""
+    _, actions = parse_spec(spec)
+    assert len(actions) == 1
+    return actions[0]
+
+
+BODY_PARAM = {"name": "b", "in": "body", "schema": {"type": "object", "properties": {"title": {"type": "string"}}}}
+
+
+@pytest.mark.unit
+class TestSwaggerParameters:
+    def test_form_data_becomes_the_request_body(self):
+        action = _only_action(_swagger({"post": {
+            "consumes": ["application/x-www-form-urlencoded"],
+            "parameters": [
+                {"name": "user", "in": "formData", "type": "string", "required": True},
+                {"name": "age", "in": "formData", "type": "integer"},
+            ],
+        }}))
+        fields = action["body"]["properties"]
+        assert set(fields) == {"user", "age"}
+        assert fields["user"]["required"] is True and fields["user"]["filled_by_llm"] is True
+        assert fields["age"]["type"] == "integer" and fields["age"]["required"] is False
+        assert action["body_content_type"] == "application/x-www-form-urlencoded"
+
+    @pytest.mark.parametrize(
+        "consumes, field_type, expected",
+        [
+            (["multipart/form-data"], "string", "multipart/form-data"),
+            (["application/json"], "string", "application/x-www-form-urlencoded"),
+            ([], "string", "application/x-www-form-urlencoded"),
+            ([], "file", "multipart/form-data"),
+        ],
+    )
+    def test_form_data_is_sent_as_a_form(self, consumes, field_type, expected):
+        action = _only_action(_swagger({"post": {
+            "consumes": consumes, "parameters": [{"name": "f", "in": "formData", "type": field_type}],
+        }}))
+        assert action["body_content_type"] == expected
+
+    def test_shared_query_parameter_is_resolved(self):
+        action = _only_action(_swagger(
+            {"get": {"parameters": [{"$ref": "#/parameters/Limit"}]}},
+            parameters={"Limit": {"name": "limit", "in": "query", "type": "integer", "required": True}},
+        ))
+        assert action["query_params"]["properties"]["limit"]["required"] is True
+
+    def test_shared_body_parameter_is_resolved(self):
+        action = _only_action(_swagger(
+            {"post": {"parameters": [{"$ref": "#/parameters/Item"}]}}, parameters={"Item": BODY_PARAM},
+        ))
+        assert set(action["body"]["properties"]) == {"title"}
+
+    def test_path_level_body_parameter_is_used(self):
+        action = _only_action(_swagger({"parameters": [BODY_PARAM], "post": {}}))
+        assert set(action["body"]["properties"]) == {"title"}
+
+    def test_operation_body_replaces_the_path_level_one(self):
+        own = {"name": "b", "in": "body", "schema": {"type": "object", "properties": {"own": {"type": "string"}}}}
+        action = _only_action(_swagger({"parameters": [BODY_PARAM], "post": {"parameters": [own]}}))
+        assert set(action["body"]["properties"]) == {"own"}
+
+    def test_spec_wide_consumes_is_inherited(self):
+        action = _only_action(_swagger({"post": {"parameters": [BODY_PARAM]}}, consumes=["application/xml"]))
+        assert action["body_content_type"] == "application/xml"
+
+    def test_operation_consumes_overrides_the_spec_wide_one(self):
+        action = _only_action(_swagger(
+            {"post": {"consumes": ["text/plain"], "parameters": [BODY_PARAM]}}, consumes=["application/xml"],
+        ))
+        assert action["body_content_type"] == "text/plain"
+
+    def test_json_is_preferred_among_the_spec_wide_consumes(self):
+        action = _only_action(_swagger(
+            {"post": {"parameters": [BODY_PARAM]}}, consumes=["application/xml", "application/json"],
+        ))
+        assert action["body_content_type"] == "application/json"
+
+
+@pytest.mark.unit
+class TestAllOfBody:
+    BASE = {"type": "object", "required": ["id"], "properties": {"id": {"type": "integer"}}}
+
+    def test_fields_of_every_part_are_merged(self):
+        own = {"type": "object", "required": ["name"], "properties": {"name": {"type": "string"}}}
+        action = _only_action(_openapi_body(
+            {"allOf": [{"$ref": "#/components/schemas/Base"}, own]}, {"Base": self.BASE},
+        ))
+        fields = action["body"]["properties"]
+        assert {name: field["required"] for name, field in fields.items()} == {"id": True, "name": True}
+
+    def test_own_properties_are_kept_beside_all_of(self):
+        action = _only_action(_openapi_body({"allOf": [self.BASE], "properties": {"note": {"type": "string"}}}))
+        assert set(action["body"]["properties"]) == {"id", "note"}
+
+    def test_required_can_name_a_field_of_another_part(self):
+        base = {"type": "object", "properties": {"id": {"type": "integer"}}}
+        action = _only_action(_openapi_body({"allOf": [base, {"required": ["id"]}]}))
+        assert action["body"]["properties"]["id"]["required"] is True
+
+    def test_schema_that_includes_itself_ends(self):
+        node = {"allOf": [{"$ref": "#/components/schemas/Node"}], "properties": {"id": {"type": "integer"}}}
+        action = _only_action(_openapi_body({"$ref": "#/components/schemas/Node"}, {"Node": node}))
+        assert set(action["body"]["properties"]) == {"id"}
+
+
+@pytest.mark.unit
+class TestServerVariables:
+    def test_defaults_fill_the_server_url(self):
+        server = {
+            "url": "https://{region}.api.test/{version}",
+            "variables": {"region": {"default": "eu"}, "version": {"default": "v1"}},
+        }
+        assert _get_base_url({"openapi": "3.0.0", "servers": [server]}, False) == "https://eu.api.test/v1"
+
+    def test_variable_without_a_default_is_left_in_place(self):
+        server = {"url": "https://{region}.api.test", "variables": {"region": {}}}
+        assert _get_base_url({"openapi": "3.0.0", "servers": [server]}, False) == "https://{region}.api.test"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("version", ["openapi: 3.0", "openapi: 3.1", "swagger: 2.0"])
+def test_unquoted_yaml_version_is_accepted(version):
+    _, actions = parse_spec(f"{version}\npaths:\n  /items:\n    get: {{}}\n")
+    assert len(actions) == 1
