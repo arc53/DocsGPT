@@ -3,6 +3,7 @@ import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 
+import { ApiError } from '../api/services/apiError';
 import en from '../locale/en.json';
 
 const i18n = createInstance();
@@ -11,6 +12,7 @@ const sessionToken = (sub: string, generation: number) =>
   `header.${btoa(JSON.stringify({ sub, generation }))}.signature`;
 vi.mock('react-redux', () => ({
   useSelector: () => auth.token,
+  useStore: () => ({ getState: () => ({ preference: auth }) }),
 }));
 
 vi.mock('react-i18next', () => ({
@@ -99,10 +101,10 @@ const device = (overrides: Partial<Device>): Device => ({
   ...overrides,
 });
 
-const deferredDevice = () => {
-  let resolve!: (value: Device) => void;
+const deferredDevice = <T = Device,>() => {
+  let resolve!: (value: T) => void;
   let reject!: (reason: unknown) => void;
-  const promise = new Promise<Device>((resolvePromise, rejectPromise) => {
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
     resolve = resolvePromise;
     reject = rejectPromise;
   });
@@ -411,13 +413,14 @@ describe('RemoteDeviceConfig', () => {
     expect(status()).toBeUndefined();
   });
 
-  const queueAskWhileSavingFull = async () => {
+  const queueAskWhileSavingFull = async (editedName?: string) => {
     const pending = deferredDevice();
     updateDevice.mockReturnValueOnce(pending.promise);
     await render(device({}));
     await selectMode('full');
     await clickSave();
     await selectMode('ask');
+    if (editedName) await rename(editedName);
     await clickCrumb();
     await act(async () =>
       dialogButton(saveDialog()!, 'components.unsavedChanges.save').click(),
@@ -425,6 +428,133 @@ describe('RemoteDeviceConfig', () => {
     expect(updateDevice).toHaveBeenCalledOnce();
     return pending;
   };
+
+  it.each([undefined, 'Desk machine'])(
+    'saves the queued reversal after Back with a name edit of %s',
+    async (editedName) => {
+      const pending = await queueAskWhileSavingFull(editedName);
+      let stored = device({ approval_mode: 'full' });
+      updateDevice.mockImplementationOnce(async (_, patch) => {
+        stored = { ...stored, ...patch };
+        return stored;
+      });
+      await act(async () => root.render(null));
+      await act(async () => pending.resolve(stored));
+
+      expect(updateDevice.mock.calls).toEqual([
+        ['dev-1', { approval_mode: 'full' }, 'token'],
+        [
+          'dev-1',
+          { approval_mode: 'ask', ...(editedName && { name: editedName }) },
+          'token',
+        ],
+      ]);
+      expect(stored.approval_mode).toBe('ask');
+      expect(stored.name).toBe(editedName ?? 'Laptop');
+      expect(goBack).not.toHaveBeenCalled();
+    },
+  );
+
+  it('drops the queued save if the account changes after navigation', async () => {
+    const pending = await queueAskWhileSavingFull('Desk machine');
+    await act(async () => root.render(null));
+    auth.token = sessionToken('bob', 1);
+    await act(async () => pending.resolve(device({ approval_mode: 'full' })));
+    expect(updateDevice).toHaveBeenCalledOnce();
+    expect(goBack).not.toHaveBeenCalled();
+  });
+
+  it('confirms Ask even when the response to a committed Full change is lost', async () => {
+    const pending = await queueAskWhileSavingFull();
+    const dialog = saveDialog()!;
+    let stored = device({ approval_mode: 'full' });
+    const queued = deferredDevice();
+    updateDevice.mockReturnValueOnce(queued.promise);
+    await act(async () => pending.reject(new TypeError('Connection lost')));
+    expect(updateDevice.mock.calls).toEqual([
+      ['dev-1', { approval_mode: 'full' }, 'token'],
+      ['dev-1', { approval_mode: 'ask' }, 'token'],
+    ]);
+    expect(saveDialog()).toBe(dialog);
+    expect(goBack).not.toHaveBeenCalled();
+
+    await act(async () => queued.reject(new ApiError(403, 'Denied')));
+    expect(saveDialog()).toBe(dialog);
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toContain(
+      'common.actionFailed',
+    );
+    expect(goBack).not.toHaveBeenCalled();
+    expect(stored.approval_mode).toBe('full');
+    checkModes('ask', 'ask');
+
+    updateDevice.mockImplementationOnce(async (_, patch) => {
+      stored = { ...stored, ...patch };
+      return stored;
+    });
+    await act(async () =>
+      dialogButton(dialog, 'components.unsavedChanges.save').click(),
+    );
+    expect(stored.approval_mode).toBe('ask');
+    expect(saveDialog()).toBeUndefined();
+    expect(goBack).toHaveBeenCalledOnce();
+  });
+
+  it('keeps reversed edits savable after an uncertain result without a queued save', async () => {
+    const pending = deferredDevice();
+    updateDevice.mockReturnValueOnce(pending.promise);
+    await render(device({}));
+    await selectMode('full');
+    await rename('Desk machine');
+    await clickSave();
+    await selectMode('ask');
+    await typeInto(nameInput(), 'Laptop');
+    await act(async () => pending.reject(new ApiError(502, 'Bad gateway')));
+    expect(status()).toBe('settings.tools.unsavedChanges');
+    expect(saveButton().disabled).toBe(false);
+    updateDevice.mockResolvedValueOnce(device({}));
+    await clickSave();
+    expect(updateDevice).toHaveBeenLastCalledWith(
+      'dev-1',
+      { approval_mode: 'ask', name: 'Laptop' },
+      'token',
+    );
+    expect(status()).toBeUndefined();
+  });
+
+  it('only sends the changed name after Full was definitively refused', async () => {
+    const pending = await queueAskWhileSavingFull('Desk machine');
+    updateDevice.mockResolvedValueOnce(device({ name: 'Desk machine' }));
+    await act(async () => pending.reject(new ApiError(400, 'Refused')));
+    expect(updateDevice).toHaveBeenLastCalledWith(
+      'dev-1',
+      { name: 'Desk machine' },
+      'token',
+    );
+    checkModes('ask', 'ask');
+    expect(goBack).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['the wrong device', device({ id: 'dev-2', name: 'Desk machine' })],
+    [
+      'the previous mode',
+      device({ approval_mode: 'full', name: 'Desk machine' }),
+    ],
+    ['a missing rename', device({})],
+  ] as const)(
+    'keeps the draft and leave dialog if the response contains %s',
+    async (_, response) => {
+      const pending = await queueAskWhileSavingFull('Desk machine');
+      updateDevice.mockResolvedValueOnce(response);
+      await act(async () => pending.resolve(device({ approval_mode: 'full' })));
+      expect(goBack).not.toHaveBeenCalled();
+      expect(
+        saveDialog()?.querySelector('[role="alert"]')?.textContent,
+      ).toContain('common.actionFailed');
+      expect(nameInput().value).toBe('Desk machine');
+      checkModes('full', 'ask');
+    },
+  );
 
   it('keeps a queued mode change and saves it with the renewed token', async () => {
     auth.token = sessionToken('alice', 1);
@@ -615,11 +745,7 @@ describe('RemoteDeviceConfig', () => {
     expect(goBack).toHaveBeenCalledTimes(1);
   });
 
-  it('a failed revoke keeps the real confirmation dialog open with an error', async () => {
-    revokeDevice
-      .mockResolvedValueOnce({ success: false })
-      .mockResolvedValueOnce({ success: true });
-    await render(device({}));
+  const openRevoke = async () => {
     const menu = actions().querySelector<HTMLButtonElement>(
       'button[aria-label="settings.tools.toolActions"]',
     )!;
@@ -635,9 +761,63 @@ describe('RemoteDeviceConfig', () => {
 
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
     expect(dialog).not.toBeNull();
-    const submit = Array.from(dialog.querySelectorAll('button')).find(
-      (button) => button.textContent === 'settings.devices.revoke',
-    )!;
+    return { dialog, submit: dialogButton(dialog, 'settings.devices.revoke') };
+  };
+
+  it.each(['idle', 'pending'])(
+    'keeps the %s Revoke confirmation through token renewal and displays a failure',
+    async (state) => {
+      auth.token = sessionToken('alice', 1);
+      const pending = deferredDevice<{ success: boolean }>();
+      revokeDevice.mockReturnValueOnce(pending.promise);
+      await render(device({}));
+      const { dialog, submit } = await openRevoke();
+      if (state === 'pending') await act(async () => submit.click());
+
+      auth.token = sessionToken('alice', 2);
+      await renderTool();
+      expect(getDevice).toHaveBeenCalledOnce();
+      expect(document.querySelector('[role="dialog"]')).toBe(dialog);
+      if (state === 'idle') await act(async () => submit.click());
+      expect(submit.disabled).toBe(true);
+      expect(revokeDevice).toHaveBeenCalledWith(
+        'dev-1',
+        sessionToken('alice', state === 'idle' ? 2 : 1),
+      );
+      await act(async () => pending.reject(new Error('Refused')));
+      expect(dialog.querySelector('[role="alert"]')?.textContent).toContain(
+        'common.actionFailed',
+      );
+      expect(goBack).not.toHaveBeenCalled();
+      revokeDevice.mockResolvedValueOnce({ success: true });
+      await act(async () => submit.click());
+      expect(revokeDevice).toHaveBeenLastCalledWith('dev-1', auth.token);
+      expect(goBack).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each(['account', 'device'])(
+    'discards a pending Revoke after a change of %s',
+    async (change) => {
+      const pending = deferredDevice<{ success: boolean }>();
+      revokeDevice.mockReturnValueOnce(pending.promise);
+      await render(device({}));
+      const { submit } = await openRevoke();
+      await act(async () => submit.click());
+      if (change === 'account') auth.token = sessionToken('bob', 1);
+      await renderTool(change === 'device' ? nextTool : tool);
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      await act(async () => pending.resolve({ success: true }));
+      expect(goBack).not.toHaveBeenCalled();
+    },
+  );
+
+  it('a failed revoke keeps the real confirmation dialog open with an error', async () => {
+    revokeDevice
+      .mockResolvedValueOnce({ success: false })
+      .mockResolvedValueOnce({ success: true });
+    await render(device({}));
+    const { dialog, submit } = await openRevoke();
     await act(async () => submit.click());
 
     expect(revokeDevice).toHaveBeenCalledWith('dev-1', 'token');

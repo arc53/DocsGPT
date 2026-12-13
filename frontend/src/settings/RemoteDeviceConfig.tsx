@@ -1,8 +1,9 @@
 import { Trash2 } from 'lucide-react';
 import React from 'react';
 import { Trans, useTranslation } from 'react-i18next';
-import { useSelector } from 'react-redux';
+import { useSelector, useStore } from 'react-redux';
 
+import { ApiError } from '../api/services/apiError';
 import devicesService, {
   ApprovalMode,
   Device,
@@ -30,6 +31,7 @@ import { useLeaveGuard } from '../hooks/useLeaveGuard';
 import { useQueuedSave } from '../hooks/useQueuedSave';
 import { ActiveState } from '../models/misc';
 import { selectToken } from '../preferences/preferenceSlice';
+import type { RootState } from '../store';
 import { can } from '../utils/accessUtils';
 import {
   EMPTY_VALUE,
@@ -48,25 +50,48 @@ interface Props {
   handleGoBack: () => void;
 }
 
+type DeviceChanges = Partial<
+  Pick<Device, 'name' | 'description' | 'approval_mode'>
+>;
+
+const principalOf = (token: string | null) => {
+  const readerId = readerIdFromToken(token);
+  return readerId ? `user:${readerId}` : token && `token:${token}`;
+};
+
 export default function RemoteDeviceConfig(props: Props) {
   // A queued save reads the latest draft. Never share that queue between
   // devices or users, even if a different user opens the same device.
   const deviceId = (props.tool.config?.device_id as string | undefined) || '';
   const token = useSelector(selectToken);
-  const readerId = readerIdFromToken(token);
+  const store = useStore<RootState>();
   // A token without a subject only identifies that session. Use a generation
   // as the React key so it never contains the token itself.
-  const principal = readerId ? `user:${readerId}` : token && `token:${token}`;
+  const principal = principalOf(token);
   const [scope, setScope] = React.useState({ principal, deviceId, version: 0 });
   if (scope.principal !== principal || scope.deviceId !== deviceId) {
     setScope({ principal, deviceId, version: scope.version + 1 });
   }
+
+  // Back can unmount the whole page while a requested save waits. Only a
+  // replacement editor invalidates that queue. Check the live account too,
+  // since after unmount we no longer receive token changes from useSelector.
+  const currentScope = React.useRef(scope);
+  React.useLayoutEffect(() => {
+    currentScope.current = scope;
+  }, [scope]);
+  const getSaveToken = () => {
+    const latest = selectToken(store.getState());
+    if (currentScope.current === scope && principalOf(latest) === principal)
+      return latest;
+  };
   return (
     <DeviceEditor
       key={scope.version}
       {...props}
       deviceId={deviceId}
       token={token}
+      getSaveToken={getSaveToken}
     />
   );
 }
@@ -76,13 +101,22 @@ function DeviceEditor({
   handleGoBack,
   deviceId,
   token,
-}: Props & { deviceId: string; token: string | null }) {
+  getSaveToken,
+}: Props & {
+  deviceId: string;
+  token: string | null;
+  getSaveToken: () => string | null | undefined;
+}) {
   const { t } = useTranslation();
 
   const canEdit = can(tool, 'edit');
   const canRevoke = !!deviceId && can(tool, 'delete');
 
-  const [device, setDevice] = React.useState<Device | null>(null);
+  const [saved, setSaved] = React.useState<{
+    device: Device;
+    unconfirmed?: DeviceChanges;
+  } | null>(null);
+  const device = saved?.device;
   const [loading, setLoading] = React.useState(false);
   const [name, setName] = React.useState<string>('');
   const [description, setDescription] = React.useState<string>('');
@@ -98,17 +132,26 @@ function DeviceEditor({
   const [auditOpen, setAuditOpen] = React.useState<boolean | null>(null);
   const auditId = React.useId();
 
-  // The device as the server last stored it, set before the page renders
-  // it: a save queued behind another compares with what that one stored.
-  const storedDevice = React.useRef<Device | null>(null);
+  // A queued save can start before React renders the acknowledgement or
+  // after Back unmounted the page. Keep the queue's baseline up to date.
+  const storedDevice = React.useRef<typeof saved>(null);
+  const remember = React.useCallback(
+    (device: Device, unconfirmed?: DeviceChanges) => {
+      storedDevice.current = { device, unconfirmed };
+      setSaved(storedDevice.current);
+    },
+    [],
+  );
 
-  const applyDevice = React.useCallback((d: Device) => {
-    storedDevice.current = d;
-    setDevice(d);
-    setName(d.name || '');
-    setDescription(d.description || '');
-    setApprovalMode(d.approval_mode);
-  }, []);
+  const applyDevice = React.useCallback(
+    (d: Device) => {
+      remember(d);
+      setName(d.name || '');
+      setDescription(d.description || '');
+      setApprovalMode(d.approval_mode);
+    },
+    [remember],
+  );
 
   const loadDevice = React.useCallback(() => {
     if (!deviceId) return;
@@ -134,10 +177,18 @@ function DeviceEditor({
       });
   }, [deviceId, token, applyDevice]);
 
+  // Late saves and revokes must never navigate away from another page.
+  const goBack = React.useRef<(() => void) | null>(null);
+  React.useLayoutEffect(() => {
+    goBack.current = handleGoBack;
+    return () => {
+      goBack.current = null;
+    };
+  }, [handleGoBack]);
+
   React.useLayoutEffect(() => {
     return () => {
       loadRequestId.current += 1;
-      storedDevice.current = null;
     };
   }, []);
 
@@ -149,6 +200,7 @@ function DeviceEditor({
     !!device &&
     !loadFailed &&
     (saving ||
+      !!saved.unconfirmed ||
       (device.name || '') !== name ||
       (device.description || '') !== description ||
       device.approval_mode !== approvalMode);
@@ -158,7 +210,9 @@ function DeviceEditor({
   // A same-user renewal supplies a fresh token for the next save. Do not
   // race a PATCH with a GET of the old settings or replace a newer draft.
   // Read the draft only on renewal, never reload as a side effect of editing.
-  const keepDraft = React.useEffectEvent(() => hasUnsavedChanges);
+  const keepDraft = React.useEffectEvent(
+    () => hasUnsavedChanges || revokeState === 'ACTIVE',
+  );
   React.useEffect(() => {
     if (!keepDraft()) loadDevice();
   }, [loadDevice]);
@@ -179,8 +233,10 @@ function DeviceEditor({
   // while another runs waits, then sends the edit as it stands.
   const saveDevice = useQueuedSave(async (queued) => {
     const stored = storedDevice.current;
+    const saveToken = getSaveToken();
     if (
       !canEdit ||
+      saveToken === undefined ||
       !deviceId ||
       !stored ||
       loading ||
@@ -189,23 +245,35 @@ function DeviceEditor({
     )
       return;
     const requestId = loadRequestId.current;
-    const payload: Partial<
-      Pick<Device, 'name' | 'description' | 'approval_mode'>
-    > = {};
-    if ((stored.name || '') !== name) payload.name = name;
-    if ((stored.description || '') !== description)
+    const { device, unconfirmed } = stored;
+    const payload: DeviceChanges = {};
+    if (unconfirmed?.name !== undefined || (device.name || '') !== name)
+      payload.name = name;
+    if (
+      unconfirmed?.description !== undefined ||
+      (device.description || '') !== description
+    )
       payload.description = description;
-    if (stored.approval_mode !== approvalMode)
+    if (unconfirmed?.approval_mode || device.approval_mode !== approvalMode)
       payload.approval_mode = approvalMode;
     if (Object.keys(payload).length === 0) return;
 
     setSaving(true);
     setSaveFailed(false);
     try {
-      const next = await devicesService.update(deviceId, payload, token);
+      const next = await devicesService.update(deviceId, payload, saveToken);
+      if (
+        next?.id !== deviceId ||
+        typeof next.name !== 'string' ||
+        (next.approval_mode !== 'ask' && next.approval_mode !== 'full') ||
+        (payload.name !== undefined && next.name !== name.trim()) ||
+        (payload.description !== undefined &&
+          (next.description ?? '') !== description.trim()) ||
+        (payload.approval_mode && next.approval_mode !== payload.approval_mode)
+      )
+        throw new Error('Unconfirmed device update');
+      remember(next);
       if (requestId !== loadRequestId.current) return;
-      storedDevice.current = next;
-      setDevice(next);
       // Acknowledgements update saved facts immediately. Keep any later
       // edits, even when the user has not queued another save yet.
       if (!queued()) {
@@ -217,6 +285,17 @@ function DeviceEditor({
           current === approvalMode ? next.approval_mode : current,
         );
       }
+    } catch (error) {
+      // A lost response can hide a committed change. Explicitly resend every
+      // affected field on the next save, even a reversal to the previous
+      // value. A refusal doesn't undo uncertainty from an earlier request.
+      const refused =
+        error instanceof ApiError &&
+        error.status >= 400 &&
+        error.status < 500 &&
+        error.status !== 408;
+      if (!refused) remember(device, payload);
+      throw error;
     } finally {
       if (requestId === loadRequestId.current) setSaving(false);
     }
@@ -451,7 +530,7 @@ function DeviceEditor({
           usage={tool.used_by}
           modalState={revokeState}
           setModalState={setRevokeState}
-          onRevoked={handleGoBack}
+          onRevoked={() => goBack.current?.()}
         />
       )}
       {showLeaveModal && (
@@ -465,7 +544,7 @@ function DeviceEditor({
                   await saveDevice();
                   if (requestId !== loadRequestId.current) return;
                   setShowLeaveModal(false);
-                  handleGoBack();
+                  goBack.current?.();
                 }
               : undefined
           }
