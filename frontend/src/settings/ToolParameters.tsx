@@ -291,7 +291,6 @@ export function ApiParameters({
   const layout = headers ? 'headers' : 'properties';
   const properties = action[section].properties;
   const fields = Object.entries(properties);
-  const canChangeKeys = canEdit && (!headers || canEditCredentials);
   const name = edit?.name.trim() ?? '';
   const duplicate =
     name && name !== edit?.original && Object.hasOwn(properties, name);
@@ -386,7 +385,7 @@ export function ApiParameters({
         size="xs"
         title={title}
         actions={
-          canChangeKeys &&
+          canEdit &&
           !edit && (
             <Button
               variant="outline"
@@ -408,7 +407,7 @@ export function ApiParameters({
             const label = (field: string) =>
               t('settings.tools.parameterField', { ...details, field });
             const editableKey =
-              canChangeKeys &&
+              canEdit &&
               (canFixValues ||
                 (!param.has_value &&
                   (param.value === '' || param.value == null)));

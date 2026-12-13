@@ -1417,6 +1417,114 @@ describe('ToolConfig', () => {
     const properties = () =>
       (current as APIToolType).config.actions.list.headers.properties;
 
+    const withFixedValues = () => {
+      const tool = structuredClone(apiTool);
+      const { headers, query_params, body } = tool.config.actions.list;
+      const masked = { ...headers.properties.Accept, has_value: true };
+      headers.properties.Authorization = masked;
+      query_params.properties.key = { ...masked };
+      body.properties.limit = { ...headers.properties.Accept, value: 0 };
+      return tool;
+    };
+    const parameterButtons = (action: 'rename' | 'remove' | 'add') =>
+      container.querySelectorAll<HTMLButtonElement>(
+        `button[aria-label="settings.tools.${action}Parameter"]`,
+      );
+
+    it.each([
+      ['team Owner', { access: 'admin', origin: 'team', team_role: 'owner' }],
+      [
+        'team Admin',
+        { access: 'admin', workspace: { kind: 'team' }, team_role: 'admin' },
+      ],
+      ['team Editor', { access: 'editor', origin: 'team' }],
+      ['personal owner', { access: 'owner', origin: 'own' }],
+    ] as const)(
+      'lets the %s set and rotate headers and manage populated keys',
+      async (_, rights) => {
+        await renderOpen({
+          ...withFixedValues(),
+          ...rights,
+          allowed_actions: ['edit', 'edit_credentials'],
+        });
+        expect(parameterButtons('rename')).toHaveLength(4);
+        expect(parameterButtons('remove')).toHaveLength(4);
+        expect(headerValue().disabled).toBe(false);
+        const saved = container.querySelectorAll<HTMLInputElement>(
+          'table input[type="password"]',
+        );
+        expect(saved).toHaveLength(2);
+        saved.forEach((input) => {
+          expect(input.value).toBe('');
+          expect(input.disabled).toBe(false);
+        });
+        await act(async () => setValue(headerValue(), 'json'));
+        await act(async () => setValue(saved[0], 'rotated'));
+        updateTool.mockResolvedValue({ ok: true });
+        await act(async () => buttonByText('settings.tools.save')!.click());
+        expect(
+          updateTool.mock.calls[0][0].config.actions.list.headers.properties,
+        ).toMatchObject({
+          Accept: { value: 'json' },
+          Authorization: { value: 'rotated' },
+        });
+      },
+    );
+
+    it.each([true, false])(
+      'allows only empty header schema edits on personal shares (credential access %s)',
+      async (credentials) => {
+        const shared = {
+          ...withFixedValues(),
+          ownership: 'team',
+          origin: 'shared',
+          workspace: { kind: 'personal' },
+          access: 'editor',
+          allowed_actions: credentials
+            ? ['edit', 'edit_credentials']
+            : ['edit'],
+        } as const;
+        await renderOpen(shared);
+        expect(headerValue().disabled).toBe(true);
+        container
+          .querySelectorAll<HTMLInputElement>(
+            'table input[type="password"], table input[value="0"]',
+          )
+          .forEach((input) => expect(input.disabled).toBe(true));
+        expect(parameterButtons('rename')).toHaveLength(1);
+        expect(parameterButtons('remove')).toHaveLength(1);
+        expect(parameterButtons('add')).toHaveLength(3);
+        await act(async () => parameterButtons('rename')[0].click());
+        const input = container.querySelector<HTMLInputElement>(
+          'input[value="Accept"]',
+        )!;
+        await act(async () => setValue(input, 'X-Empty'));
+        await pressEnter(input);
+        expect(properties()).toHaveProperty('X-Empty');
+        await act(async () => parameterButtons('remove')[0].click());
+        await act(async () => parameterButtons('add')[0].click());
+        await act(async () => setValue(newKey(), 'X-New'));
+        await pressEnter(newKey());
+        expect(Object.keys(properties())).toEqual(['Authorization', 'X-New']);
+        expect(headerValue().disabled).toBe(true);
+      },
+    );
+
+    it('keeps API parameter schema and values read-only for a team Viewer', async () => {
+      const viewer = {
+        ...withFixedValues(),
+        origin: 'team',
+        access: 'viewer' as const,
+        allowed_actions: ['use'],
+      };
+      await renderOpen(viewer);
+      expect(parameterButtons('add')).toHaveLength(0);
+      expect(parameterButtons('rename')).toHaveLength(0);
+      expect(parameterButtons('remove')).toHaveLength(0);
+      expect(container.querySelector('table input:enabled')).toBeNull();
+      expect(buttonByText('settings.tools.save')).toBeUndefined();
+    });
+
     it('keeps the pending parameter when deleting the other action in a group', async () => {
       const list = apiTool.config.actions.list;
       const other = { ...list, name: 'other' };

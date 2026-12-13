@@ -33,7 +33,7 @@ import ImportSpecModal from '../modals/ImportSpecModal';
 import { ActiveState } from '../models/misc';
 import { selectToken } from '../preferences/preferenceSlice';
 import { can, isOwner } from '../utils/accessUtils';
-import { isSharedOAuthMcp } from '../utils/toolUtils';
+import { canFixToolValues, isSharedOAuthMcp } from '../utils/toolUtils';
 import { areObjectsEqual } from '../utils/objectUtils';
 import { APIActionType, APIToolType, UserToolType } from './types';
 
@@ -50,8 +50,7 @@ const BODY_TYPE_HINT_KEYS: Record<string, string> = {
  * What the caller may change on the open tool (`utils/accessUtils` `can`):
  * `canEdit` covers the name and the actions, `canEditCredentials` the
  * secrets, URLs and header / query values, and `canFixValues` whether a
- * parameter is filled by the AI or fixed, and its fixed value (the owner's
- * alone: the server refuses anyone else).
+ * parameter is filled by the AI or fixed, and its fixed value.
  */
 const ToolAccessContext = React.createContext({
   canEdit: true,
@@ -140,7 +139,7 @@ export default function ToolConfig({
     can(tool, 'edit_credentials') && !sharedOAuth && !ownerOnlyConnection;
   // Neither: the tool opens as a read-only view with no Save.
   const readOnly = !canEdit && !canEditCredentials;
-  const canFixValues = isOwner(tool);
+  const canFixValues = canFixToolValues(tool);
   const access = React.useMemo(
     () => ({ canEdit, canEditCredentials, canFixValues }),
     [canEdit, canEditCredentials, canFixValues],
