@@ -1,5 +1,6 @@
 import apiClient from '../client';
 import endpoints from '../endpoints';
+import { withDeadline } from '../withDeadline';
 import { ApiError, readRefusal, requestFailed } from './apiError';
 
 export type ApprovalMode = 'ask' | 'full';
@@ -83,12 +84,18 @@ const devicesService = {
     return (await json(r)) as { devices: Device[] };
   },
 
-  get: async (id: string, token: string | null): Promise<Device> => {
-    const r = await apiClient.get(endpoints.USER.DEVICE(id), token);
-    return (await json(r)) as Device;
-  },
+  get: (id: string, token: string | null): Promise<Device> =>
+    withDeadline(async (signal) => {
+      const r = await apiClient.get(
+        endpoints.USER.DEVICE(id),
+        token,
+        {},
+        signal,
+      );
+      return (await json(r)) as Device;
+    }),
 
-  update: async (
+  update: (
     id: string,
     payload: Partial<
       Pick<
@@ -97,10 +104,17 @@ const devicesService = {
       >
     >,
     token: string | null,
-  ): Promise<Device> => {
-    const r = await apiClient.patch(endpoints.USER.DEVICE(id), payload, token);
-    return (await json(r)) as Device;
-  },
+  ): Promise<Device> =>
+    withDeadline(async (signal) => {
+      const r = await apiClient.patch(
+        endpoints.USER.DEVICE(id),
+        payload,
+        token,
+        {},
+        signal,
+      );
+      return (await json(r)) as Device;
+    }),
 
   revoke: async (
     id: string,

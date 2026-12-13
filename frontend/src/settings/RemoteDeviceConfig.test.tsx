@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { Provider } from 'react-redux';
 import { MemoryRouter } from 'react-router-dom';
 
+import apiClient from '../api/client';
 import { ApiError } from '../api/services/apiError';
 import en from '../locale/en.json';
 import DeviceSaveToast from '../notifications/DeviceSaveToast';
@@ -651,6 +652,77 @@ describe('RemoteDeviceConfig', () => {
 
   const conflict = () =>
     new ApiError(409, 'Conflict', 'device_revision_conflict');
+
+  it('releases a stalled PATCH and keeps the reversal of an unconfirmed edit savable', async () => {
+    const { default: service } = await vi.importActual<
+      typeof import('../api/services/devicesService')
+    >('../api/services/devicesService');
+    const patch = vi
+      .spyOn(apiClient, 'patch')
+      .mockReturnValueOnce(new Promise(() => {}));
+    updateDevice.mockImplementationOnce(service.update);
+    await render(device({}));
+    await selectMode('full');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await clickSave();
+      await selectMode('ask');
+      const signal = patch.mock.calls[0][4];
+      expect(signal?.aborted).toBe(false);
+      await act(async () => vi.advanceTimersByTimeAsync(30_000));
+      expect(signal?.aborted).toBe(true);
+      expect(store.getState().deviceSaves.byDevice).toEqual({});
+      expect(saveButton().disabled).toBe(false);
+      updateDevice.mockResolvedValueOnce(device({}));
+      await clickSave();
+      expect(updateDevice).toHaveBeenLastCalledWith(
+        'dev-1',
+        { approval_mode: 'ask' },
+        'token',
+      );
+    } finally {
+      vi.useRealTimers();
+      patch.mockRestore();
+    }
+  });
+
+  it('unlocks a failed save toast when reading the conflict response stalls', async () => {
+    await failAfterBack();
+    const { default: service } = await vi.importActual<
+      typeof import('../api/services/devicesService')
+    >('../api/services/devicesService');
+    const get = vi.spyOn(apiClient, 'get').mockResolvedValueOnce({
+      ok: true,
+      json: () => new Promise(() => {}),
+    });
+    getDevice.mockImplementationOnce(service.get);
+    updateDevice.mockRejectedValueOnce(conflict());
+    const dismiss = () =>
+      saveToast()!.querySelector<HTMLButtonElement>(
+        '[aria-label="notifications.dismiss"]',
+      )!;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await act(async () =>
+        saveToast()!
+          .querySelector<HTMLButtonElement>(
+            '[data-slot="toast-footer"] button',
+          )!
+          .click(),
+      );
+      expect(dismiss().disabled).toBe(true);
+      const signal = get.mock.calls[0][3];
+      expect(signal?.aborted).toBe(false);
+      await act(async () => vi.advanceTimersByTimeAsync(30_000));
+      expect(signal?.aborted).toBe(true);
+      expect(dismiss().disabled).toBe(false);
+      await act(async () => dismiss().click());
+      expect(store.getState().deviceSaves.byDevice).toEqual({});
+    } finally {
+      vi.useRealTimers();
+      get.mockRestore();
+    }
+  });
 
   it.each(['lost response', 'revision conflict'])(
     'waits for confirmation before replacing a conflicting Full after a %s',

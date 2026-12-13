@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { useDispatch } from 'react-redux';
 
 import userService from '../api/services/userService';
+import { withDeadline } from '../api/withDeadline';
 import { loadFolders } from '../components/folders/foldersSlice';
 import { showActionToast } from '../notifications/actionToastSlice';
 import type { AppDispatch } from '../store';
@@ -44,25 +45,6 @@ type Notice = {
 // Leave an hour of margin before the server can recycle a 24-hour receipt.
 const RETRY_WINDOW_MS = 23 * 60 * 60 * 1000;
 
-// Bound both the response and reading its body. A timeout cannot tell us
-// whether the server committed, so it follows the same path as a lost reply.
-async function withDeadline<T>(run: (signal: AbortSignal) => Promise<T>) {
-  const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), 30_000);
-  try {
-    return await Promise.race([
-      run(controller.signal),
-      new Promise<undefined>((resolve) =>
-        controller.signal.addEventListener('abort', () => resolve(undefined)),
-      ),
-    ]);
-  } catch {
-    return undefined;
-  } finally {
-    window.clearTimeout(timeout);
-  }
-}
-
 /** Only an explicit null receipt permits another POST under the same key.
  * An older backend may list several tools with the very same name.
  */
@@ -83,7 +65,7 @@ async function reconcile(token: string | null, idempotencyKey: string) {
     ) {
       return { id };
     }
-  });
+  }).catch(() => undefined);
 }
 
 /** Quick add and the form share a per-tool guard. Dismissing a dialog
@@ -197,7 +179,7 @@ export default function useCreateTool({
           return 'refused';
         }
         return 'unconfirmed';
-      });
+      }).catch(() => undefined);
       if (result && result !== 'unconfirmed') return result;
       return (await check()) ?? 'unconfirmed';
     };
