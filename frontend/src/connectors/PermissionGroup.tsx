@@ -125,6 +125,7 @@ export default function PermissionGroup({
   options = PERMISSIONS,
   onChoose,
   groupLabel,
+  individualOnly = false,
   disabled = false,
   headingAs = 'h4',
   children,
@@ -142,6 +143,8 @@ export default function PermissionGroup({
   onChoose: (permission: ActionPermission) => void;
   /** The group choice's accessible name. */
   groupLabel: string;
+  /** Show row controls without the group toggle or tally, keeping the rows mounted. */
+  individualOnly?: boolean;
   disabled?: boolean;
   children: (customizing: boolean) => ReactNode;
   [data: `data-${string}`]: string | undefined;
@@ -162,40 +165,42 @@ export default function PermissionGroup({
         as={headingAs}
         size="xs"
         title={title}
-        count={count}
+        count={individualOnly ? undefined : count}
         actions={
-          <ToggleGroup
-            type="single"
-            size="xs"
-            value={value}
-            disabled={disabled}
-            aria-label={groupLabel}
-            onValueChange={(next) => {
-              if (next === CUSTOMIZE) setCustomizing(true);
-              // Clicking Customize again folds actions that agree.
-              else if (!next) {
-                if (!mixed) setCustomizing(false);
-              } else {
-                setCustomizing(false);
-                // Folding actions that already agree on it saves nothing.
-                if (mixed || next !== values[0])
-                  onChoose(next as ActionPermission);
-              }
-            }}
-          >
-            {[...options, CUSTOMIZE].map((permission) => (
-              <ToggleGroupItem
-                key={permission}
-                value={permission}
-                data-permission={permission}
-              >
-                {t(`settings.connectors.permission.${permission}`)}
-              </ToggleGroupItem>
-            ))}
-          </ToggleGroup>
+          !individualOnly && (
+            <ToggleGroup
+              type="single"
+              size="xs"
+              value={value}
+              disabled={disabled}
+              aria-label={groupLabel}
+              onValueChange={(next) => {
+                if (next === CUSTOMIZE) setCustomizing(true);
+                // Clicking Customize again folds actions that agree.
+                else if (!next) {
+                  if (!mixed) setCustomizing(false);
+                } else {
+                  setCustomizing(false);
+                  // Folding actions that already agree on it saves nothing.
+                  if (mixed || next !== values[0])
+                    onChoose(next as ActionPermission);
+                }
+              }}
+            >
+              {[...options, CUSTOMIZE].map((permission) => (
+                <ToggleGroupItem
+                  key={permission}
+                  value={permission}
+                  data-permission={permission}
+                >
+                  {t(`settings.connectors.permission.${permission}`)}
+                </ToggleGroupItem>
+              ))}
+            </ToggleGroup>
+          )
         }
       />
-      {children(open)}
+      {children(individualOnly || open)}
     </div>
   );
 }

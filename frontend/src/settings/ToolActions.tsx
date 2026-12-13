@@ -7,7 +7,6 @@ import { Badge } from '../components/ui/badge';
 import { Collapsible } from '../components/ui/collapsible';
 import { EmptyState } from '../components/ui/empty-state';
 import { IconButton } from '../components/ui/icon-button';
-import { SectionHeader } from '../components/ui/section-header';
 import PermissionGroup, {
   PermissionSelect,
 } from '../connectors/PermissionGroup';
@@ -247,22 +246,14 @@ export default function ToolActions<
             })}
           </div>
         );
-        return all.length === 1 ? (
-          <div
-            key={access}
-            data-access={access}
-            className="flex flex-col gap-3"
-          >
-            <SectionHeader as="h3" size="xs" title={title} />
-            {rows(true)}
-          </div>
-        ) : (
+        return (
           <PermissionGroup
             key={access}
             data-access={access}
             headingAs="h3"
             title={title}
             count={all.length}
+            individualOnly={all.length === 1}
             groupLabel={t('settings.connectors.permission.groupLabel', {
               group: title,
             })}

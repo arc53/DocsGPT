@@ -1385,9 +1385,9 @@ describe('ToolConfig', () => {
       )?.set?.call(input, value);
       input.dispatchEvent(new Event('input', { bubbles: true }));
     };
-    const renderOpen = async () => {
+    const renderOpen = async (initial = apiTool) => {
       await act(async () => {
-        root.render(<Live initial={apiTool} />);
+        root.render(<Live initial={initial} />);
       });
       await act(async () => {
         (
@@ -1410,6 +1410,29 @@ describe('ToolConfig', () => {
       )!;
     const properties = () =>
       (current as APIToolType).config.actions.list.headers.properties;
+
+    it('keeps the pending parameter when deleting the other action in a group', async () => {
+      const list = apiTool.config.actions.list;
+      const other = { ...list, name: 'other' };
+      await renderOpen({ ...apiTool, config: { actions: { list, other } } });
+      await act(async () => buttonByText('settings.tools.add')!.click());
+      const input = newKey();
+      await act(async () => setValue(input, 'Pending'));
+      const remove = container.querySelectorAll<HTMLButtonElement>(
+        '[aria-label="settings.tools.deleteAction"]',
+      );
+      await act(async () => remove[1].click());
+      await act(async () => {
+        await confirm.props!.handleSubmit();
+      });
+      expect(Object.keys((current as APIToolType).config.actions)).toEqual([
+        'list',
+      ]);
+      expect(newKey()).toBe(input);
+      expect(input.value).toBe('Pending');
+      await pressEnter(input);
+      expect(properties()).toHaveProperty('Pending');
+    });
 
     it('refuses trimmed duplicates on add and rename without losing either value', async () => {
       await renderOpen();
