@@ -5972,6 +5972,7 @@
       "addProperty": "Add property",
       "addTool": "Add tool",
       "authentication": "Authentication",
+      "availableLoadFailed": "Could not load built-in tools.",
       "body": "Body",
       "bodyContentType": "Body Content Type",
       "bodyTypeHint": {

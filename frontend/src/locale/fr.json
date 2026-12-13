@@ -6193,6 +6193,7 @@
       "addProperty": "Ajouter une propriété",
       "addTool": "Ajouter un outil",
       "authentication": "Authentification",
+      "availableLoadFailed": "Impossible de charger les outils intégrés.",
       "body": "Corps",
       "bodyContentType": "Type de contenu du corps",
       "bodyTypeHint": {

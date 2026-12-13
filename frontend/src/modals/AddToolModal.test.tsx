@@ -9,6 +9,9 @@ vi.mock('react-i18next', () => ({
 }));
 
 const api = vi.hoisted(() => ({
+  getAvailableTools: vi.fn(),
+  getCatalog: vi.fn(),
+  listConnections: vi.fn(),
   createTool: vi.fn(),
   getUserTools: vi.fn(),
   createMemberTool: vi.fn(),
@@ -35,9 +38,7 @@ const BUILT_INS = vi.hoisted(() => [
 ]);
 vi.mock('../api/services/userService', () => ({
   default: {
-    getAvailableTools: vi.fn(async () => ({
-      json: async () => ({ data: [...BUILT_INS, ...server.tools] }),
-    })),
+    getAvailableTools: api.getAvailableTools,
     createTool: (...a: unknown[]) => api.createTool(...a),
     getUserTools: (...a: unknown[]) => api.getUserTools(...a),
   },
@@ -45,14 +46,8 @@ vi.mock('../api/services/userService', () => ({
 
 vi.mock('../api/services/connectorsService', () => ({
   default: {
-    getCatalog: vi.fn(async () => ({
-      success: true,
-      connectors: server.catalog,
-    })),
-    listConnections: vi.fn(async () => ({
-      success: true,
-      connections: server.connections,
-    })),
+    getCatalog: api.getCatalog,
+    listConnections: api.listConnections,
     createMemberTool: (...a: unknown[]) => api.createMemberTool(...a),
   },
 }));
@@ -97,6 +92,7 @@ vi.mock('../connectors/ConnectionDrawer', () => ({
 }));
 
 import connectorsReducer from '../connectors/connectorsSlice';
+import { setRequestWorkspace } from '../workspace/requestWorkspace';
 import AddToolModal from './AddToolModal';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -116,7 +112,9 @@ const entry = (overrides: Record<string, unknown>) => ({
 const lastStore = vi.hoisted(() => ({
   current: null as null | { getState: () => unknown },
 }));
+type Team = { role: string; catalog: unknown[]; connections?: unknown[] };
 const server = vi.hoisted(() => ({
+  team: undefined as Team | undefined,
   catalog: [] as unknown[],
   connections: [] as unknown[],
   // Service tools `/api/available_tools` lists (a team's, with `member_only`).
@@ -129,6 +127,30 @@ describe('AddToolModal', () => {
 
   beforeEach(() => {
     launch.mockClear();
+    api.getAvailableTools.mockReset().mockImplementation(async () => ({
+      ok: true,
+      json: async () => ({ data: [...BUILT_INS, ...server.tools] }),
+    }));
+    api.getCatalog
+      .mockReset()
+      .mockImplementation(
+        async (_token: unknown, options?: { owner?: string }) => ({
+          success: true,
+          connectors:
+            options?.owner === 'team' ? server.team?.catalog : server.catalog,
+        }),
+      );
+    api.listConnections
+      .mockReset()
+      .mockImplementation(
+        async (_token: unknown, options?: { owner?: string }) => ({
+          success: true,
+          connections:
+            options?.owner === 'team'
+              ? (server.team?.connections ?? [])
+              : server.connections,
+        }),
+      );
     server.tools = [];
     server.connections = [];
     api.createMemberTool.mockReset();
@@ -177,13 +199,15 @@ describe('AddToolModal', () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     container.remove();
+    setRequestWorkspace('personal', 0);
   });
 
   const render = async (
     props: Partial<React.ComponentProps<typeof AddToolModal>> = {},
-    team?: { role: string; catalog: unknown[]; connections?: unknown[] },
+    team?: Team,
   ) => {
-    const connectors = connectorsReducer(undefined, { type: 'init' });
+    server.team = team;
+    setRequestWorkspace(team ? 't1' : 'personal', 0);
     const store = configureStore({
       reducer: {
         connectors: connectorsReducer,
@@ -205,22 +229,6 @@ describe('AddToolModal', () => {
               : state,
         }),
       },
-      preloadedState: team
-        ? {
-            connectors: {
-              ...connectors,
-              teams: {
-                t1: {
-                  catalog: team.catalog,
-                  connections: team.connections ?? [],
-                  loaded: true,
-                  failed: false,
-                  latestRequestId: null,
-                },
-              },
-            },
-          }
-        : undefined,
     } as Parameters<typeof configureStore>[0]);
     lastStore.current = store;
     const setModalState = vi.fn();
@@ -248,10 +256,6 @@ describe('AddToolModal', () => {
         </Provider>,
       );
     });
-    // The loader holds its skeleton for 250 ms after the tools arrive.
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 300));
-    });
     return setModalState;
   };
 
@@ -259,6 +263,96 @@ describe('AddToolModal', () => {
     document.body.querySelector<HTMLButtonElement>(
       `[data-testid="add-tool-service-${key}"]`,
     );
+
+  const retry = () =>
+    document.body.querySelector<HTMLButtonElement>('[role="alert"] button')!;
+
+  it.each(['http', 'missing', 'malformed', 'rejected'])(
+    'lets the built-in list recover from a %s response while services remain usable',
+    async (failure) => {
+      if (failure === 'rejected')
+        api.getAvailableTools.mockRejectedValueOnce(new Error('offline'));
+      else
+        api.getAvailableTools.mockResolvedValueOnce({
+          ok: failure !== 'http',
+          json: async () => ({
+            data:
+              failure === 'missing'
+                ? undefined
+                : failure === 'malformed'
+                  ? [null]
+                  : BUILT_INS,
+          }),
+        });
+      await render();
+      expect(service('telegram')).not.toBeNull();
+      expect(document.body.textContent).not.toContain('Memory');
+      expect(document.body.textContent).toContain(
+        'settings.tools.availableLoadFailed',
+      );
+      await act(async () => retry().click());
+      expect(document.body.textContent).toContain('Memory');
+      expect(document.body.querySelector('[role="alert"]')).toBeNull();
+      expect(api.getCatalog).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('accepts a successful empty built-in list', async () => {
+    api.getAvailableTools.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ data: [] }),
+    });
+    await render();
+    expect(service('telegram')).not.toBeNull();
+    expect(document.body.textContent).not.toContain(
+      'settings.tools.groupBuiltIn',
+    );
+    expect(document.body.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it.each(['refused', 'malformed'])(
+    'retries a %s connector list without reloading available tools',
+    async (failure) => {
+      api.listConnections.mockResolvedValueOnce(
+        failure === 'refused'
+          ? { success: false }
+          : { success: true, connections: 'unexpected' },
+      );
+      await render();
+      expect(document.body.textContent).toContain('Memory');
+      expect(document.body.textContent).toContain(
+        'settings.connectors.loadFailed',
+      );
+      expect(service('telegram')).toBeNull();
+      await act(async () => retry().click());
+      expect(service('telegram')).not.toBeNull();
+      expect(api.getAvailableTools).toHaveBeenCalledTimes(1);
+      expect(document.body.querySelector('[role="alert"]')).toBeNull();
+    },
+  );
+
+  it.each(['close', 'switch'])(
+    'ignores a late built-in list after %s',
+    async (change) => {
+      let finish!: (value: unknown) => void;
+      api.getAvailableTools.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+      );
+      await render();
+      if (change === 'close') await render({ modalState: 'INACTIVE' });
+      await render(
+        {},
+        change === 'switch' ? { role: 'editor', catalog: [] } : undefined,
+      );
+      expect(document.body.textContent).toContain('Memory');
+      await act(async () =>
+        finish({ ok: true, json: async () => ({ data: [] }) }),
+      );
+      expect(document.body.textContent).toContain('Memory');
+    },
+  );
 
   it('lists services, presets included, before built-in tools', async () => {
     await render();
@@ -409,6 +503,103 @@ describe('AddToolModal', () => {
       ).find((b) => b.textContent === 'modals.configTool.addButton')!;
       await act(async () => add.click());
       expect(onToolsCreated).toHaveBeenCalledWith(['tool-new']);
+    });
+
+    const typeInto = (input: HTMLInputElement, text: string) => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(input, text);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+
+    describe.each(['Memory', 'Brave'])('creation of %s', (name) => {
+      it.each(['http', 'missing id', 'blank id', 'rejected'])(
+        'retains the input after %s and reports one id on retry',
+        async (failure) => {
+          const onToolsCreated = vi.fn();
+          const getUserTools = vi.fn();
+          const setModalState = await render({ onToolsCreated, getUserTools });
+          const configured = name === 'Brave';
+          const title = () =>
+            document.body.querySelector<HTMLInputElement>(
+              '[placeholder="Brave"]',
+            )!;
+          if (configured) {
+            await act(async () => tile(name).click());
+            await act(async () => {
+              typeInto(title(), 'My search');
+              typeInto(
+                document.body.querySelector<HTMLInputElement>(
+                  'input[placeholder=""]',
+                )!,
+                'credential',
+              );
+            });
+          }
+          const submit = () =>
+            configured
+              ? Array.from(document.body.querySelectorAll('button')).find(
+                  (b) => b.textContent === 'modals.configTool.addButton',
+                )!
+              : tile(name);
+          setModalState.mockClear();
+          let reply!: (result: unknown) => void;
+          let reject!: (error: Error) => void;
+          api.createTool.mockReturnValueOnce(
+            new Promise((resolve, fail) => {
+              reply = resolve;
+              reject = fail;
+            }),
+          );
+          const first = submit();
+          await act(async () => {
+            first.click();
+            first.click();
+          });
+          expect(api.createTool).toHaveBeenCalledTimes(1);
+          await act(async () => {
+            if (failure === 'rejected') reject(new Error('offline'));
+            else if (failure === 'http')
+              reply({ ...ok({ id: 'invalid' }), ok: false, status: 500 });
+            else reply(ok(failure === 'missing id' ? {} : { id: '  ' }));
+          });
+          expect(onToolsCreated).not.toHaveBeenCalled();
+          expect(getUserTools).not.toHaveBeenCalled();
+          expect(setModalState).not.toHaveBeenCalled();
+          expect(
+            document.body.querySelector('[role="alert"]')?.textContent,
+          ).toContain('settings.tools.team.addFailed');
+          if (configured) expect(title().value).toBe('My search');
+          await act(async () => submit().click());
+          expect(api.createTool).toHaveBeenCalledTimes(2);
+          if (configured) {
+            expect(api.createTool.mock.calls[1][0]).toMatchObject({
+              customName: 'My search',
+              config: { token: 'credential' },
+            });
+            expect(title()).toBeNull();
+          } else expect(setModalState).toHaveBeenCalledWith('INACTIVE');
+          expect(onToolsCreated).toHaveBeenCalledExactlyOnceWith(['tool-new']);
+        },
+      );
+    });
+
+    it('does not deliver a late id to another workspace', async () => {
+      const onToolsCreated = vi.fn();
+      let reply!: (result: unknown) => void;
+      api.createTool.mockReturnValueOnce(
+        new Promise((resolve) => {
+          reply = resolve;
+        }),
+      );
+      await render({ onToolsCreated });
+      await act(async () => tile('Memory').click());
+      await render({ onToolsCreated }, { role: 'editor', catalog: [] });
+      await act(async () => reply(ok({ id: 'stale' })));
+      expect(onToolsCreated).not.toHaveBeenCalled();
+      await act(async () => tile('Memory').click());
+      expect(onToolsCreated).toHaveBeenCalledExactlyOnceWith(['tool-new']);
     });
 
     it('reports the tools a connect set up', async () => {
@@ -620,6 +811,27 @@ describe('AddToolModal', () => {
       expect(option('team-account')!.textContent).toContain(
         'settings.tools.team.teamAccount',
       );
+    });
+
+    it('can retry only the team catalog, keeping custom and built-in choices', async () => {
+      api.getCatalog
+        .mockResolvedValueOnce({ success: true, connectors: server.catalog })
+        .mockRejectedValueOnce(new Error('offline'));
+      await render({}, { role: 'admin', catalog: teamCatalog() });
+      expect(service('github')).toBeNull();
+      expect(document.body.textContent).toContain(
+        'settings.connectors.loadFailed',
+      );
+      expect(document.body.textContent).toContain('Memory');
+      expect(
+        document.body.querySelector(
+          '[data-testid="add-tool-custom-custom_mcp"]',
+        ),
+      ).not.toBeNull();
+      await act(async () => retry().click());
+      expect(service('github')).not.toBeNull();
+      expect(api.getCatalog).toHaveBeenCalledTimes(3);
+      expect(api.getAvailableTools).toHaveBeenCalledTimes(1);
     });
 
     it("lists the team's services to an Editor and adds one on each person's own account", async () => {

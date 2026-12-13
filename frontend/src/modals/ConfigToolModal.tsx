@@ -1,15 +1,16 @@
 import React, { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useSelector } from 'react-redux';
 
-import userService from '../api/services/userService';
 import ConfigFields from '../components/ConfigFields';
+import { Alert, AlertDescription } from '../components/ui/alert';
 import { FormField } from '../components/ui/form-field';
 import { Input } from '../components/ui/input';
 import { Modal, ModalActions } from '../components/ui/modal';
 import { ActiveState } from '../models/misc';
-import { selectToken } from '../preferences/preferenceSlice';
-import { AvailableToolType } from './types';
+import type { AvailableToolType } from './types';
+import useCreateTool from './useCreateTool';
+
+type FieldValue = string | number | boolean;
 
 interface ConfigToolModalProps {
   modalState: ActiveState;
@@ -31,11 +32,11 @@ export default function ConfigToolModal({
   onCreated,
 }: ConfigToolModalProps) {
   const { t } = useTranslation();
-  const token = useSelector(selectToken);
-  const [configValues, setConfigValues] = useState<{ [key: string]: any }>({});
+  const [configValues, setConfigValues] = useState<Record<string, FieldValue>>(
+    {},
+  );
   const [customName, setCustomName] = useState('');
   const [errors, setErrors] = useState<{ [key: string]: string }>({});
-  const [saving, setSaving] = useState(false);
 
   const configRequirements = useMemo(
     () => tool?.configRequirements ?? {},
@@ -44,7 +45,7 @@ export default function ConfigToolModal({
 
   const hasConfig = Object.keys(configRequirements).length > 0;
 
-  const handleFieldChange = (key: string, value: any) => {
+  const handleFieldChange = (key: string, value: FieldValue) => {
     setConfigValues((prev) => ({ ...prev, [key]: value }));
     if (errors[key]) setErrors((prev) => ({ ...prev, [key]: '' }));
   };
@@ -84,10 +85,19 @@ export default function ConfigToolModal({
     setErrors({});
   };
 
+  const { create, saving, failed } = useCreateTool(
+    modalState === 'ACTIVE',
+    (id) => {
+      handleClose();
+      if (onCreated) onCreated(id);
+      else getUserTools();
+    },
+  );
+
   const handleAddTool = () => {
     if (!tool || !validate()) return;
 
-    const config: { [key: string]: any } = {};
+    const config: Record<string, FieldValue> = {};
     Object.entries(configRequirements).forEach(([key, spec]) => {
       const val = configValues[key];
       if (val !== undefined && val !== '') {
@@ -97,29 +107,7 @@ export default function ConfigToolModal({
       }
     });
 
-    setSaving(true);
-    userService
-      .createTool(
-        {
-          name: tool.name,
-          displayName: tool.displayName,
-          description: tool.description,
-          config,
-          customName,
-          actions: tool.actions,
-          status: true,
-        },
-        token,
-      )
-      .then(async (response) => {
-        const data = response.ok
-          ? await response.json().catch(() => null)
-          : null;
-        handleClose();
-        if (onCreated && typeof data?.id === 'string') onCreated(data.id);
-        else getUserTools();
-      })
-      .finally(() => setSaving(false));
+    void create(tool, config, customName);
   };
 
   if (!tool) return null;
@@ -130,10 +118,12 @@ export default function ConfigToolModal({
       onOpenChange={(o) => !o && handleClose()}
       title={t('modals.configTool.title')}
       size="lg"
+      isPerformingTask={saving}
       footer={
         <ModalActions
           cancelLabel={t('modals.configTool.closeButton')}
           onCancel={handleClose}
+          cancelProps={{ disabled: saving }}
           submitLabel={t('modals.configTool.addButton')}
           onSubmit={handleAddTool}
           pending={saving}
@@ -148,7 +138,10 @@ export default function ConfigToolModal({
           </span>
         </p>
 
-        <div className="mt-6 flex flex-col gap-5">
+        <fieldset
+          className="mt-6 flex min-w-0 flex-col gap-5"
+          disabled={saving}
+        >
           <FormField label={t('modals.configTool.customNamePlaceholder')}>
             <Input
               type="text"
@@ -166,7 +159,14 @@ export default function ConfigToolModal({
               errors={errors}
             />
           )}
-        </div>
+          {failed && (
+            <Alert variant="destructive">
+              <AlertDescription>
+                {t('settings.tools.team.addFailed')}
+              </AlertDescription>
+            </Alert>
+          )}
+        </fieldset>
       </div>
     </Modal>
   );

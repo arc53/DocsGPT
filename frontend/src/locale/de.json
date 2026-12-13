@@ -5951,6 +5951,7 @@
       "addProperty": "Eigenschaft hinzufügen",
       "addTool": "Werkzeug hinzufügen",
       "authentication": "Authentifizierung",
+      "availableLoadFailed": "Integrierte Tools konnten nicht geladen werden.",
       "body": "Body",
       "bodyContentType": "Body-Inhaltstyp",
       "bodyTypeHint": {

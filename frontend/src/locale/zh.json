@@ -5902,6 +5902,7 @@
       "addProperty": "添加属性",
       "addTool": "添加工具",
       "authentication": "认证",
+      "availableLoadFailed": "无法加载内置工具。",
       "body": "请求体",
       "bodyContentType": "请求体内容类型",
       "bodyTypeHint": {

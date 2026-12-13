@@ -6435,6 +6435,7 @@
       "addProperty": "Добавить свойство",
       "addTool": "Добавить инструмент",
       "authentication": "Аутентификация",
+      "availableLoadFailed": "Не удалось загрузить встроенные инструменты.",
       "body": "Тело запроса",
       "bodyContentType": "Тип содержимого тела",
       "bodyTypeHint": {

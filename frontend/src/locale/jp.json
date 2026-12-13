@@ -5905,6 +5905,7 @@
       "addProperty": "プロパティを追加",
       "addTool": "ツールを追加",
       "authentication": "認証",
+      "availableLoadFailed": "組み込みツールを読み込めませんでした。",
       "body": "ボディ",
       "bodyContentType": "ボディのコンテンツタイプ",
       "bodyTypeHint": {

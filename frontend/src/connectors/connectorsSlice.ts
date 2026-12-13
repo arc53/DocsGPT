@@ -5,7 +5,9 @@ import {
   type PayloadAction,
 } from '@reduxjs/toolkit';
 
-import connectorsService from '../api/services/connectorsService';
+import connectorsService, {
+  type ConnectionListOptions,
+} from '../api/services/connectorsService';
 import {
   PERSONAL_WORKSPACE,
   requestWorkspace,
@@ -91,6 +93,29 @@ const EMPTY_TEAM: TeamConnectorsEntry = Object.freeze({
   latestRequestId: null,
 }) as TeamConnectorsEntry;
 
+/** Never publish a partial or malformed list to the catalog and pickers. */
+async function fetchConnectorLists(
+  token: string | null,
+  options?: ConnectionListOptions,
+) {
+  const [catalog, connections] = await Promise.all([
+    connectorsService.getCatalog(token, options),
+    connectorsService.listConnections(token, options),
+  ]);
+  if (
+    !catalog?.success ||
+    !Array.isArray(catalog.connectors) ||
+    !connections?.success ||
+    !Array.isArray(connections.connections)
+  ) {
+    throw new Error('Failed to load connectors');
+  }
+  return {
+    catalog: catalog.connectors,
+    connections: connections.connections,
+  };
+}
+
 /**
  * Load the catalog and the caller's connections together. Every screen that
  * shows a connector's state (the Connectors page, Add Source, Add Tool, the
@@ -99,19 +124,7 @@ const EMPTY_TEAM: TeamConnectorsEntry = Object.freeze({
 export const loadConnectors = createAsyncThunk<
   { catalog: ConnectorDefinition[]; connections: Connection[] },
   { token: string | null }
->('connectors/load', async ({ token }) => {
-  const [catalog, connections] = await Promise.all([
-    connectorsService.getCatalog(token),
-    connectorsService.listConnections(token),
-  ]);
-  if (!catalog?.success || !connections?.success) {
-    throw new Error('Failed to load connectors');
-  }
-  return {
-    catalog: catalog.connectors ?? [],
-    connections: connections.connections ?? [],
-  };
-});
+>('connectors/load', ({ token }) => fetchConnectorLists(token));
 
 /**
  * Load a team's connections and the catalog's states for them. The request
@@ -121,20 +134,9 @@ export const loadConnectors = createAsyncThunk<
 export const loadTeamConnectors = createAsyncThunk<
   { catalog: ConnectorDefinition[]; connections: Connection[] },
   { token: string | null; teamId: string }
->('connectors/loadTeam', async ({ token, teamId }) => {
-  const options = { owner: 'team', workspace: teamId } as const;
-  const [catalog, connections] = await Promise.all([
-    connectorsService.getCatalog(token, options),
-    connectorsService.listConnections(token, options),
-  ]);
-  if (!catalog?.success || !connections?.success) {
-    throw new Error('Failed to load team connectors');
-  }
-  return {
-    catalog: catalog.connectors ?? [],
-    connections: connections.connections ?? [],
-  };
-});
+>('connectors/loadTeam', ({ token, teamId }) =>
+  fetchConnectorLists(token, { owner: 'team', workspace: teamId }),
+);
 
 /**
  * Load the caller's own connections again and, in a team, the team's. What
