@@ -5912,6 +5912,8 @@
       "actions": "アクション",
       "add": "追加",
       "addAction": "アクションを追加",
+      "addChecked": "ツール一覧を確認しました",
+      "addEarlier": "以前の設定でツールが追加されました。別のツールを作成するには、もう一度送信してください。",
       "addNew": "新規追加",
       "addParameter": "{{section}}にパラメーターを追加",
       "addProperty": "プロパティを追加",

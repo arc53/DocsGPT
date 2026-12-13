@@ -5912,6 +5912,8 @@
       "actions": "操作",
       "add": "新增",
       "addAction": "新增操作",
+      "addChecked": "我已查看工具清單",
+      "addEarlier": "工具已依先前的設定新增。如要建立另一個工具，請再次送出。",
       "addNew": "新增",
       "addParameter": "在{{section}}新增參數",
       "addProperty": "新增屬性",

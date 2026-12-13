@@ -5908,6 +5908,8 @@
       "actions": "操作",
       "add": "添加",
       "addAction": "添加操作",
+      "addChecked": "我已查看工具列表",
+      "addEarlier": "工具已按之前的设置添加。如需创建另一个工具，请再次提交。",
       "addNew": "添加新的",
       "addParameter": "向{{section}}添加参数",
       "addProperty": "添加属性",

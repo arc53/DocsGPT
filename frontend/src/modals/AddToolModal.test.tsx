@@ -1122,6 +1122,106 @@ describe('AddToolModal', () => {
       );
     });
 
+    it.each(['unchanged', 'name', 'credential'])(
+      'reconciles a configured tool after a lost response and %s input',
+      async (change) => {
+        const onToolsCreated = vi.fn();
+        const getUserTools = vi.fn();
+        await render({ onToolsCreated, getUserTools });
+        api.createTool.mockRejectedValueOnce(new Error('lost reply'));
+        api.getUserTools
+          .mockRejectedValueOnce(new Error('offline'))
+          .mockResolvedValueOnce(
+            ok({ tools: [{ id: 'earlier' }], created_tool_id: 'earlier' }),
+          );
+        await act(async () => tile('Brave').click());
+        const title = () =>
+          document.body.querySelector<HTMLInputElement>(
+            '[placeholder="Brave"]',
+          )!;
+        const secret = () =>
+          document.body.querySelector<HTMLInputElement>(
+            'input[type=password]',
+          )!;
+        const add = () =>
+          Array.from(document.body.querySelectorAll('button')).find(
+            (b) => b.textContent === 'modals.configTool.addButton',
+          )!;
+        await act(async () => {
+          typeInto(title(), 'First');
+          typeInto(secret(), 'original');
+        });
+        await act(async () => add().click());
+        await act(async () => {
+          if (change === 'name') typeInto(title(), 'Second');
+          if (change === 'credential') typeInto(secret(), 'replacement');
+        });
+        await act(async () => add().click());
+        expect(api.createTool).toHaveBeenCalledTimes(1);
+        if (change === 'unchanged') {
+          expect(onToolsCreated).toHaveBeenCalledExactlyOnceWith(['earlier']);
+          expect(title()).toBeNull();
+          return;
+        }
+        expect(onToolsCreated).not.toHaveBeenCalled();
+        expect(getUserTools).toHaveBeenCalledTimes(1);
+        expect(document.body.textContent).toContain(
+          'settings.tools.addEarlier',
+        );
+        expect(title().value).toBe(change === 'name' ? 'Second' : 'First');
+        expect(secret().value).toBe(
+          change === 'credential' ? 'replacement' : 'original',
+        );
+        await act(async () => add().click());
+        expect(api.createTool.mock.calls[1][2].idempotencyKey).not.toBe(
+          api.createTool.mock.calls[0][2].idempotencyKey,
+        );
+        expect(onToolsCreated).toHaveBeenCalledExactlyOnceWith(['tool-new']);
+      },
+    );
+
+    it.each(['earlier', null])(
+      'keeps a new destination separate when the first folder has receipt %s',
+      async (receipt) => {
+        const onBuiltInCreated = vi.fn();
+        api.getFolders.mockReset().mockResolvedValue(ok({ folders: [] }));
+        await render({ folderId: 'original', onBuiltInCreated });
+        api.createTool.mockRejectedValueOnce(new Error('lost reply'));
+        api.getUserTools
+          .mockRejectedValueOnce(new Error('offline'))
+          .mockResolvedValueOnce(
+            ok({ tools: [{ id: 'earlier' }], created_tool_id: receipt }),
+          );
+        await act(async () => tile('Memory').click());
+        await render({ modalState: 'INACTIVE', folderId: 'original' });
+        const close = await render({ folderId: null, onBuiltInCreated });
+        await act(async () => tile('Memory').click());
+        expect(close).not.toHaveBeenCalled();
+        expect(onBuiltInCreated).not.toHaveBeenCalled();
+        expect(api.createTool).toHaveBeenCalledTimes(1);
+        if (receipt) {
+          expect(api.getFolders).toHaveBeenCalledTimes(1);
+          expect(document.body.textContent).toContain(
+            'settings.tools.addEarlier',
+          );
+        } else {
+          expect(document.body.textContent).toContain(
+            'settings.tools.addChecked',
+          );
+          await act(async () => retry().click());
+        }
+        await act(async () => tile('Memory').click());
+        expect(api.createTool.mock.calls[1][0]).not.toHaveProperty('folder_id');
+        expect(api.createTool.mock.calls[1][2].idempotencyKey).not.toBe(
+          api.createTool.mock.calls[0][2].idempotencyKey,
+        );
+        expect(onBuiltInCreated).toHaveBeenCalledExactlyOnceWith(
+          'tool-new',
+          false,
+        );
+      },
+    );
+
     it('does not deliver a late id to another workspace', async () => {
       const onToolsCreated = vi.fn();
       let reply!: (result: unknown) => void;

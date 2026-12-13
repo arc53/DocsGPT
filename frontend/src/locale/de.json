@@ -5958,6 +5958,8 @@
       "actions": "Aktionen",
       "add": "Hinzufügen",
       "addAction": "Aktion hinzufügen",
+      "addChecked": "Ich habe die Tool-Liste geprüft",
+      "addEarlier": "Das Tool wurde mit deinen vorherigen Einstellungen hinzugefügt. Sende die Anfrage erneut, um ein weiteres Tool zu erstellen.",
       "addNew": "Neu hinzufügen",
       "addParameter": "Parameter zu „{{section}}“ hinzufügen",
       "addProperty": "Eigenschaft hinzufügen",

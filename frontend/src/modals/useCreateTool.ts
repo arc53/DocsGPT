@@ -6,7 +6,10 @@ import userService from '../api/services/userService';
 import { loadFolders } from '../components/folders/foldersSlice';
 import { showActionToast } from '../notifications/actionToastSlice';
 import type { AppDispatch } from '../store';
-import { newIdempotencyKey } from '../utils/idempotency';
+import {
+  idempotencyFingerprint,
+  newIdempotencyKey,
+} from '../utils/idempotency';
 import { captureWorkspace } from '../workspace/requestWorkspace';
 import type { AvailableToolType } from './types';
 
@@ -15,9 +18,21 @@ type Options = {
   getToken: () => string | null | undefined;
   folderId?: string | null;
   onCreated: (id: string, dismissed: boolean) => void;
+  onRecovered: () => void;
 };
 
-type Result = { id: string } | 'refused' | 'unconfirmed';
+type Attempt = {
+  key: string;
+  fingerprint: Promise<string>;
+  filed: boolean;
+};
+type Result =
+  { id: string; earlier?: boolean } | 'refused' | 'unconfirmed' | 'review';
+type Notice = {
+  message: string;
+  variant: 'warning' | 'destructive';
+  reviewTool?: string;
+};
 
 // Bound both the response and reading its body. A timeout cannot tell us
 // whether the server committed, so it follows the same path as a lost reply.
@@ -69,13 +84,14 @@ export default function useCreateTool({
   getToken,
   folderId,
   onCreated,
+  onRecovered,
 }: Options) {
   const { t } = useTranslation();
   const dispatch = useDispatch<AppDispatch>();
   const [pending, setPending] = useState<string[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
   const inFlight = useRef(new Set<string>());
-  const unconfirmed = useRef(new Map<string, string>());
+  const unconfirmed = useRef(new Map<string, Attempt>());
   const foreground = useRef<string | null>(null);
   const mounted = useRef(false);
 
@@ -88,7 +104,7 @@ export default function useCreateTool({
 
   useLayoutEffect(() => {
     foreground.current = null;
-    setError(null);
+    setNotice(null);
   }, [dialog]);
 
   const create = async (
@@ -103,11 +119,31 @@ export default function useCreateTool({
     const workspace = captureWorkspace();
     const currentToken = () => (workspace.isCurrent() ? getToken() : undefined);
     const prior = unconfirmed.current.get(name);
-    const idempotencyKey = prior ?? newIdempotencyKey();
+    const idempotencyKey = prior?.key ?? newIdempotencyKey();
+    const body = {
+      name,
+      displayName: tool.displayName,
+      description: tool.description,
+      config,
+      customName,
+      actions: tool.actions,
+      status: true,
+      ...(folderId && { folder_id: folderId }),
+    };
+    // Keep only a digest of the submission, including its destination. A
+    // dismissed form may contain credentials that should die with the form.
+    const fingerprint = idempotencyFingerprint(
+      JSON.stringify([idempotencyKey, body]),
+    );
+    const attempt = prior ?? {
+      key: idempotencyKey,
+      fingerprint,
+      filed: !!folderId,
+    };
     inFlight.current.add(name);
     foreground.current = name;
     setPending([...inFlight.current]);
-    setError(null);
+    setNotice(null);
 
     const check = () => {
       const token = currentToken();
@@ -117,25 +153,20 @@ export default function useCreateTool({
     const submit = async (): Promise<Result> => {
       if (prior) {
         const previous = await check();
-        if (previous !== null) return previous ?? 'unconfirmed';
+        const changed = (await prior.fingerprint) !== (await fingerprint);
+        if (previous) return { ...previous, earlier: changed };
+        // A missing receipt can also mean that the first POST is still
+        // committing. Never replay its key with a different request body.
+        if (changed) return 'review';
+        if (previous !== null) return 'unconfirmed';
       }
       const token = currentToken();
       if (token === undefined) return 'unconfirmed';
       const result = await withDeadline<Result>(async (signal) => {
-        const response = await userService.createTool(
-          {
-            name,
-            displayName: tool.displayName,
-            description: tool.description,
-            config,
-            customName,
-            actions: tool.actions,
-            status: true,
-            ...(folderId && { folder_id: folderId }),
-          },
-          token,
-          { idempotencyKey, signal },
-        );
+        const response = await userService.createTool(body, token, {
+          idempotencyKey,
+          signal,
+        });
         if (response.ok) {
           const id = (await response.json())?.id;
           if (typeof id === 'string' && id.trim()) return { id };
@@ -158,25 +189,44 @@ export default function useCreateTool({
     if (mounted.current) setPending([...inFlight.current]);
     const token = currentToken();
     if (token === undefined) return;
-    if (result === 'unconfirmed') unconfirmed.current.set(name, idempotencyKey);
+    if (result === 'unconfirmed' || result === 'review')
+      unconfirmed.current.set(name, attempt);
     else unconfirmed.current.delete(name);
 
     const dismissed = !mounted.current || foreground.current !== name;
+    const notify = (notice: Notice) => {
+      if (dismissed)
+        dispatch(
+          showActionToast({ variant: notice.variant, message: notice.message }),
+        );
+      else setNotice(notice);
+    };
     if (typeof result === 'object') {
       // The tree is shared across pages and caches counts until a filing.
-      if (folderId) void dispatch(loadFolders({ token, force: true }));
+      if (attempt.filed) void dispatch(loadFolders({ token, force: true }));
+      if (result.earlier) {
+        if (mounted.current) onRecovered();
+        notify({ variant: 'warning', message: t('settings.tools.addEarlier') });
+        return;
+      }
       if (!dismissed) close();
       if (mounted.current) onCreated(result.id, dismissed);
       return;
     }
-    const message =
-      result === 'refused'
-        ? t('settings.tools.team.addFailed')
-        : t('settings.tools.addUnconfirmed');
-    if (dismissed)
-      dispatch(showActionToast({ variant: 'destructive', message }));
-    else setError(message);
+    notify({
+      variant: result === 'review' ? 'warning' : 'destructive',
+      message:
+        result === 'refused'
+          ? t('settings.tools.team.addFailed')
+          : t('settings.tools.addUnconfirmed'),
+      reviewTool: result === 'review' ? name : undefined,
+    });
   };
 
-  return { create, pending, error };
+  const confirmChecked = () => {
+    if (notice?.reviewTool) unconfirmed.current.delete(notice.reviewTool);
+    setNotice(null);
+  };
+
+  return { create, pending, notice, confirmChecked };
 }

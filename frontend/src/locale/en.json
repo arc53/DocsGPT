@@ -5979,6 +5979,8 @@
       "actions": "Actions",
       "add": "Add",
       "addAction": "Add action",
+      "addChecked": "I’ve checked Tools",
+      "addEarlier": "The tool was added with your earlier settings. Submit again to create a separate tool.",
       "addNew": "Add New",
       "addParameter": "Add a parameter to {{section}}",
       "addProperty": "Add property",

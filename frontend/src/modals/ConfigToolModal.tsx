@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import ConfigFields from '../components/ConfigFields';
-import { Alert, AlertDescription } from '../components/ui/alert';
+import { Alert, AlertAction, AlertDescription } from '../components/ui/alert';
 import { FormField } from '../components/ui/form-field';
 import { Input } from '../components/ui/input';
 import { Modal, ModalActions } from '../components/ui/modal';
@@ -19,12 +19,32 @@ interface ConfigToolModalProps {
   creation: ReturnType<typeof useCreateTool>;
 }
 
+export function ToolCreationAlert({
+  creation: { notice, confirmChecked },
+}: Pick<ConfigToolModalProps, 'creation'>) {
+  const { t } = useTranslation();
+  if (!notice) return null;
+  return (
+    <Alert variant={notice.variant}>
+      <AlertDescription>
+        {notice.message}{' '}
+        {notice.reviewTool && (
+          <AlertAction onClick={confirmChecked}>
+            {t('settings.tools.addChecked')}
+          </AlertAction>
+        )}
+      </AlertDescription>
+    </Alert>
+  );
+}
+
 export default function ConfigToolModal({
   modalState,
   setModalState,
   tool,
-  creation: { create, pending, error },
+  creation,
 }: ConfigToolModalProps) {
+  const { create, pending } = creation;
   const { t } = useTranslation();
   const [configValues, setConfigValues] = useState<Record<string, FieldValue>>(
     {},
@@ -143,11 +163,7 @@ export default function ConfigToolModal({
               errors={errors}
             />
           )}
-          {error && (
-            <Alert variant="destructive">
-              <AlertDescription>{error}</AlertDescription>
-            </Alert>
-          )}
+          <ToolCreationAlert creation={creation} />
         </fieldset>
       </div>
     </Modal>

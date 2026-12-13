@@ -42,7 +42,7 @@ import {
   roleAtLeast,
   selectWorkspaceRoleOrNull,
 } from '../workspace/workspaceSlice';
-import ConfigToolModal from './ConfigToolModal';
+import ConfigToolModal, { ToolCreationAlert } from './ConfigToolModal';
 import TeamServiceToolDialog from './TeamServiceToolDialog';
 import type { AvailableToolType } from './types';
 import useAvailableTools from './useAvailableTools';
@@ -249,8 +249,9 @@ function WorkspacePicker({
     getToken: scope.getToken,
     folderId,
     onCreated: onBuiltInCreated ?? ((id) => onToolsCreated([id])),
+    onRecovered: getUserTools,
   });
-  const { create, pending, error } = creation;
+  const { create, pending } = creation;
 
   const handleAddTool = (tool: AvailableToolType) => {
     // ``remote_device`` is created server-side via the pairing redeem
@@ -381,11 +382,7 @@ function WorkspacePicker({
               </AlertDescription>
             </Alert>
           )}
-          {error && (
-            <Alert variant="destructive">
-              <AlertDescription>{error}</AlertDescription>
-            </Alert>
-          )}
+          <ToolCreationAlert creation={creation} />
           {builtIn.length > 0 && (
             <section className="flex flex-col gap-3">
               <SectionHeader

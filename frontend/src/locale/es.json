@@ -6201,6 +6201,8 @@
       "actions": "Acciones",
       "add": "Añadir",
       "addAction": "Agregar acción",
+      "addChecked": "Ya revisé Herramientas",
+      "addEarlier": "La herramienta se añadió con la configuración anterior. Vuelve a enviar la solicitud para crear otra herramienta.",
       "addNew": "Añadir Nuevo",
       "addParameter": "Añadir un parámetro a {{section}}",
       "addProperty": "Agregar propiedad",

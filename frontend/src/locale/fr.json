@@ -6201,6 +6201,8 @@
       "actions": "Actions",
       "add": "Ajouter",
       "addAction": "Ajouter une action",
+      "addChecked": "J’ai vérifié la liste des outils",
+      "addEarlier": "L’outil a été ajouté avec vos paramètres précédents. Envoyez à nouveau la demande pour créer un autre outil.",
       "addNew": "Ajouter",
       "addParameter": "Ajouter un paramètre dans {{section}}",
       "addProperty": "Ajouter une propriété",
