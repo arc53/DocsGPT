@@ -36,24 +36,33 @@ export default function useAvailableTools(open: boolean) {
   useEffect(() => {
     setResult('loading');
     if (!open) return;
-    let active = true;
+    const controller = new AbortController();
+    const { signal } = controller;
+    // The headers may arrive while the template body is still stalled.
+    const timeout = window.setTimeout(() => {
+      controller.abort();
+      setResult('failed');
+    }, 30_000);
     const load = async () => {
       try {
-        const response = await userService.getAvailableTools(token);
+        const response = await userService.getAvailableTools(token, signal);
         const body = response.ok ? await response.json() : null;
         if (!Array.isArray(body?.data) || body.success === false)
           throw new Error('Invalid available tools response');
         const valid = body.data.filter(isAvailableTool);
         if (body.data.length && !valid.length)
           throw new Error('No usable tool metadata');
-        if (active) setResult(valid);
+        if (!signal.aborted) setResult(valid);
       } catch {
-        if (active) setResult('failed');
+        if (!signal.aborted) setResult('failed');
+      } finally {
+        window.clearTimeout(timeout);
       }
     };
     void load();
     return () => {
-      active = false;
+      window.clearTimeout(timeout);
+      controller.abort();
     };
   }, [attempt, open, token]);
 

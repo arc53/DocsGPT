@@ -61,6 +61,12 @@ describe('userService folders', () => {
     });
   });
 
+  it('passes template cancellation through to fetch', async () => {
+    const { signal } = new AbortController();
+    await userService.getAvailableTools('tok', signal);
+    expect(calls[0].init.signal).toBe(signal);
+  });
+
   it('sends a built-in creation and reconciliation for the same workspace and key', async () => {
     const options = {
       idempotencyKey: 'attempt',

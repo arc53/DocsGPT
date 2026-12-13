@@ -927,17 +927,21 @@ export default function Tools() {
   );
 
   if (newApiTool) {
+    const cancel = (
+      <Button variant="ghost" size="sm" shape="pill" onClick={clearLaunch}>
+        {t('settings.tools.cancel')}
+      </Button>
+    );
     return apiTemplates.loading || apiTemplate ? (
-      <LoadingState fill="block" />
+      <div className="flex flex-col items-center">
+        <LoadingState fill="block" />
+        {cancel}
+      </div>
     ) : (
       <EmptyState
         tone="destructive"
         title={t('settings.tools.openApiLoadFailed')}
-        action={
-          <Button variant="ghost" size="sm" shape="pill" onClick={clearLaunch}>
-            {t('settings.tools.cancel')}
-          </Button>
-        }
+        action={cancel}
         onRetry={apiTemplates.retry}
       />
     );

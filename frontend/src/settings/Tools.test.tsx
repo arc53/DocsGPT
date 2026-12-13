@@ -261,6 +261,66 @@ describe('Tools', () => {
     reload.mockRestore();
   });
 
+  it('cancels a loading OpenAPI launch and ignores its late template', async () => {
+    getUserTools.mockImplementation(() => jsonResponse({ tools: [] }));
+    let finish!: (body: unknown) => void;
+    getAvailableTools.mockResolvedValueOnce({
+      ok: true,
+      json: () => new Promise((resolve) => (finish = resolve)),
+    });
+    await renderTools(root, { newApiTool: true });
+    const cancel = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === 'settings.tools.cancel',
+    )!;
+    await act(async () => cancel.click());
+    expect(getAvailableTools.mock.calls[0][1].aborted).toBe(true);
+    await act(async () => finish({ data: [template] }));
+    expect(container.textContent).toContain('settings.tools.noToolsYet');
+    expect(toolConfigProps).not.toHaveBeenCalled();
+  });
+
+  const template = {
+    name: 'api_tool',
+    displayName: 'API',
+    description: 'Custom API',
+    configRequirements: {},
+    actions: [],
+    group: 'custom',
+  };
+
+  it.each(['fetch', 'body'])(
+    'retries a stalled OpenAPI %s and opens one draft',
+    async (stage) => {
+      vi.useFakeTimers();
+      try {
+        getUserTools.mockImplementation(() => jsonResponse({ tools: [] }));
+        const stall = () => new Promise(() => {});
+        getAvailableTools.mockImplementationOnce(() =>
+          stage === 'fetch'
+            ? stall()
+            : Promise.resolve({ ok: true, json: stall }),
+        );
+        getAvailableTools.mockImplementation(() =>
+          jsonResponse({ data: [template] }),
+        );
+        toolConfigMounts.count = 0;
+        await renderTools(root, { newApiTool: true });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(30_000);
+        });
+        expect(getAvailableTools.mock.calls[0][1].aborted).toBe(true);
+        const retry = Array.from(container.querySelectorAll('button')).find(
+          (button) => button.textContent === 'retry',
+        )!;
+        await act(async () => retry.click());
+        expect(getAvailableTools).toHaveBeenCalledTimes(2);
+        expect(toolConfigMounts.count).toBe(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it('lets the user cancel a failed OpenAPI launch and return to Tools', async () => {
     getUserTools.mockImplementation(() => jsonResponse({ tools: [] }));
     getAvailableTools.mockRejectedValueOnce(new Error('offline'));
@@ -277,14 +337,6 @@ describe('Tools', () => {
   it.each(['offline', 'missing', 'malformed', 'http'])(
     'keeps the OpenAPI launch available for retry on %s and opens one draft',
     async (failure) => {
-      const template = {
-        name: 'api_tool',
-        displayName: 'API',
-        description: 'Custom API',
-        configRequirements: {},
-        actions: [],
-        group: 'custom',
-      };
       getUserTools.mockImplementation(() => jsonResponse({ tools: [] }));
       if (failure === 'offline')
         getAvailableTools.mockRejectedValueOnce(new Error('offline'));

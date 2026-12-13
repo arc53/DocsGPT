@@ -365,8 +365,11 @@ const userService = {
     token: string | null,
   ): Promise<Response> =>
     apiClient.put(endpoints.USER.WIKI_SETTINGS(sourceId), data, token),
-  getAvailableTools: (token: string | null): Promise<any> =>
-    apiClient.get(endpoints.USER.GET_AVAILABLE_TOOLS, token),
+  getAvailableTools: (
+    token: string | null,
+    signal?: AbortSignal,
+  ): Promise<Response> =>
+    apiClient.get(endpoints.USER.GET_AVAILABLE_TOOLS, token, {}, signal),
   getUserTools: (
     token: string | null,
     options?: ToolCreateOptions,
