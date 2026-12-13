@@ -5915,6 +5915,7 @@
       "addParameter": "在{{section}}新增參數",
       "addProperty": "新增屬性",
       "addTool": "新增工具",
+      "adding": "正在新增工具…",
       "authentication": "認證",
       "availableLoadFailed": "無法載入內建工具。",
       "body": "主體",

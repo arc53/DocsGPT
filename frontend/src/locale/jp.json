@@ -5915,6 +5915,7 @@
       "addParameter": "{{section}}にパラメーターを追加",
       "addProperty": "プロパティを追加",
       "addTool": "ツールを追加",
+      "adding": "ツールを追加中…",
       "authentication": "認証",
       "availableLoadFailed": "組み込みツールを読み込めませんでした。",
       "body": "ボディ",

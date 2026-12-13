@@ -6204,6 +6204,7 @@
       "addParameter": "Ajouter un paramètre dans {{section}}",
       "addProperty": "Ajouter une propriété",
       "addTool": "Ajouter un outil",
+      "adding": "Ajout de l’outil…",
       "authentication": "Authentification",
       "availableLoadFailed": "Impossible de charger les outils intégrés.",
       "body": "Corps",

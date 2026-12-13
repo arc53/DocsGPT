@@ -5961,6 +5961,7 @@
       "addParameter": "Parameter zu „{{section}}“ hinzufügen",
       "addProperty": "Eigenschaft hinzufügen",
       "addTool": "Werkzeug hinzufügen",
+      "adding": "Tool wird hinzugefügt…",
       "authentication": "Authentifizierung",
       "availableLoadFailed": "Integrierte Tools konnten nicht geladen werden.",
       "body": "Body",

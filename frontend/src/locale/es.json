@@ -6204,6 +6204,7 @@
       "addParameter": "Añadir un parámetro a {{section}}",
       "addProperty": "Agregar propiedad",
       "addTool": "Añadir herramienta",
+      "adding": "Añadiendo herramienta…",
       "authentication": "Autenticación",
       "availableLoadFailed": "No se pudieron cargar las herramientas integradas.",
       "body": "Cuerpo",

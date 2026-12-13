@@ -5982,6 +5982,7 @@
       "addParameter": "Add a parameter to {{section}}",
       "addProperty": "Add property",
       "addTool": "Add tool",
+      "adding": "Adding tool…",
       "authentication": "Authentication",
       "availableLoadFailed": "Could not load built-in tools.",
       "body": "Body",
