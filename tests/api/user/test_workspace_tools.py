@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import uuid
 from contextlib import contextmanager
-from unittest.mock import MagicMock, patch
+from unittest.mock import DEFAULT, MagicMock, patch
 
 import pytest
 from flask import Flask, Response
@@ -211,7 +211,7 @@ def _body(name="read_webpage", config=None, status=True):
 class TestTeamCreate:
     def test_builtin_retry_and_list_reconcile_one_filed_tool(self, app: Flask, pg_conn: Connection) -> None:
         """A lost create response is recoverable even with identically named tools."""
-        from docsgpt.api.user.tools.routes import CreateTool, GetTools
+        from docsgpt.api.user.tools.routes import CreateTool, GetTools, _created_tool
         from docsgpt.storage.db.repositories.folders import FoldersRepository
 
         team, principal = _team(pg_conn)
@@ -226,6 +226,9 @@ class TestTeamCreate:
         first = create(body)
         assert first.status_code == 200
         assert create(body).json == first.json
+        # A concurrent winner may commit after the initial read but before the claim.
+        with patch("docsgpt.api.user.tools.routes._created_tool", wraps=_created_tool, side_effect=[{}, DEFAULT]):
+            assert create(body).json == first.json
         assert create({**body, "customName": "Another"}).status_code == 409
         result = _call(app, pg_conn, GetTools, "eddie", team=team, method="get", key="attempt")
         assert result.json["created_tool_id"] == first.json["id"]
@@ -236,6 +239,37 @@ class TestTeamCreate:
         with patch("docsgpt.api.user.tools.routes.filter_listing", return_value=[]):
             filtered = _call(app, pg_conn, GetTools, "eddie", team=team, method="get", key="attempt")
         assert filtered.json["created_tool_id"] is None
+
+    def test_builtin_retry_after_deleting_original_folder(self, app: Flask, pg_conn: Connection) -> None:
+        """A receipt survives folder deletion but never bypasses current workspace permissions."""
+        from docsgpt.api.user.folders.service import delete_folder
+        from docsgpt.api.user.tools.routes import CreateTool
+        from docsgpt.storage.db.repositories.folders import FoldersRepository
+
+        team, principal = _team(pg_conn)
+        folder = FoldersRepository(pg_conn).create(principal, "Tools")
+        body = {**_body(), "folder_id": str(folder["id"])}
+
+        def create(key: str, **changes: str) -> Response:
+            """Submit a built-in tool to the original folder."""
+            return _call(app, pg_conn, CreateTool, "eddie", team=team, json={**body, **changes}, key=key)
+
+        first = create("attempt")
+        assert first.status_code == 200
+        delete_folder(pg_conn, folder)
+        assert create("attempt").json == first.json
+        assert create("attempt", customName="Changed").status_code == 409
+        assert create("new").status_code == 404
+        assert len(UserToolsRepository(pg_conn).list_for_user(principal)) == 1
+        TeamMembersRepository(pg_conn).set_manual_role(team, "eddie", "team_viewer")
+        assert create("attempt").status_code == 403
+
+    def test_builtin_key_rejects_invalid_tool_name(self, app: Flask, pg_conn: Connection) -> None:
+        """Check the name before looking up its template or receipt."""
+        from docsgpt.api.user.tools.routes import CreateTool
+
+        invalid = {**_body(), "name": ["read_webpage"]}
+        assert _call(app, pg_conn, CreateTool, "eddie", json=invalid, key="attempt").status_code == 400
 
     @pytest.mark.parametrize("legacy", [False, True])
     def test_builtin_receipt_survives_encryption_key_rotation(

@@ -1345,18 +1345,22 @@ class CreateTool(Resource):
         try:
             with db_readonly() as conn:
                 workspace = create_workspace(conn)
-        except WorkspaceError as err:
-            return err.response()
-        if workspace.is_team:
-            refusal = team_tool_refusal(data["name"], data.get("config"))
-            if refusal is not None:
-                return personal_only_response(refusal)
-        owner_id, created_by = workspace.owner_for_create(user)
-        try:
-            with db_readonly() as conn:
+                if not isinstance(data["name"], str):
+                    return make_response(jsonify({"success": False}), 400)
+                if workspace.is_team:
+                    refusal = team_tool_refusal(data["name"], data.get("config"))
+                    if refusal is not None:
+                        return personal_only_response(refusal)
+                owner_id, created_by = workspace.owner_for_create(user)
+                definition = definition_for_tool(data["name"])
+                built_in = definition is None and data["name"] not in _CUSTOM_CONNECTOR_TOOLS
+                key = _tool_create_key(user, workspace) if built_in else None
+                # A completed create no longer needs its original folder or template.
+                if key and (receipt := _created_tool(conn, key)):
+                    return _replay_tool_create(receipt, key, data)
                 # A folder of the tree the new tool lands in: the caller's own, or the team's.
                 folder_pg = filing_folder(conn, owner_id, data.get("folder_id"))
-        except FolderError as err:
+        except (WorkspaceError, FolderError) as err:
             return err.response()
         try:
             if data["name"] == "mcp_tool":
@@ -1384,7 +1388,6 @@ class CreateTool(Resource):
                 f"Error getting tool actions: {err}", exc_info=True
             )
             return make_response(jsonify({"success": False}), 400)
-        definition = definition_for_tool(data["name"])
         if definition is not None:
             connected = _create_connected_tool(user, data, definition, tool_instance, folder_id=folder_pg)
             if connected is not None:
@@ -1415,8 +1418,6 @@ class CreateTool(Resource):
                     data["config"], config_requirements, owner_id
                 )
             in_chat = bool(data.get("status", True))
-            built_in = definition is None and data["name"] not in _CUSTOM_CONNECTOR_TOOLS
-            key = _tool_create_key(user, workspace) if built_in else None
             with db_session() as conn:
                 if key:
                     # The claim, insertion, filing and receipt commit together. A concurrent
