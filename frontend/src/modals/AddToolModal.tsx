@@ -74,6 +74,8 @@ const isToolService = (connector: ConnectorDefinition) =>
  *     connected service or MCP server, a paired device), possibly none. It
  *     stands in for `getUserTools` after those: the opener reloads its list
  *     (and puts them on an agent, or opens the one it made).
+ *   onBackgroundCreated: As above for a create completed after Escape.
+ *     Settings files and refreshes the tool without opening its editor.
  *   onNavigate: Leaves for a page (Browse all, the API tool editor, Try it in
  *     chat, a source in Knowledge); a builder asks first while it has unsaved
  *     work. The router's navigate otherwise.
@@ -90,6 +92,7 @@ type AddToolModalProps = {
   setModalState: (state: ActiveState) => void;
   getUserTools: () => void;
   onToolsCreated: (toolIds: string[]) => void;
+  onBackgroundCreated?: (toolIds: string[]) => void;
   onNavigate?: LeaveTo;
 };
 
@@ -99,6 +102,7 @@ function WorkspacePicker({
   setModalState,
   getUserTools,
   onToolsCreated,
+  onBackgroundCreated = onToolsCreated,
   onNavigate,
 }: AddToolModalProps & { workspace?: string }) {
   const { t } = useTranslation();
@@ -223,13 +227,19 @@ function WorkspacePicker({
 
   const close = () => setModalState('INACTIVE');
 
-  const { create, saving, failed } = useCreateTool(
-    modalState === 'ACTIVE',
-    (id) => {
-      close();
-      onToolsCreated([id]);
+  // The picker and its form share a request guard, even after Escape.
+  const creation = useCreateTool(
+    configModalState === 'ACTIVE'
+      ? 'configuration'
+      : modalState === 'ACTIVE'
+        ? 'picker'
+        : null,
+    (id, dismissed) => {
+      if (dismissed) onBackgroundCreated([id]);
+      else onToolsCreated([id]);
     },
   );
+  const { create, saving, failed } = creation;
 
   const handleAddTool = (tool: AvailableToolType) => {
     // ``remote_device`` is created server-side via the pairing redeem
@@ -249,7 +259,7 @@ function WorkspacePicker({
       return;
     }
     if (Object.keys(tool.configRequirements).length === 0) {
-      void create(tool);
+      void create(tool, close);
     } else {
       setModalState('INACTIVE');
       setConfigModalState('ACTIVE');
@@ -520,8 +530,7 @@ function WorkspacePicker({
         modalState={configModalState}
         setModalState={setConfigModalState}
         tool={selectedTool}
-        getUserTools={getUserTools}
-        onCreated={(toolId) => onToolsCreated([toolId])}
+        creation={creation}
       />
       {connectModals}
       <TeamServiceToolDialog

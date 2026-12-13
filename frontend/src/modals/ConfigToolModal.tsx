@@ -8,7 +8,7 @@ import { Input } from '../components/ui/input';
 import { Modal, ModalActions } from '../components/ui/modal';
 import { ActiveState } from '../models/misc';
 import type { AvailableToolType } from './types';
-import useCreateTool from './useCreateTool';
+import type useCreateTool from './useCreateTool';
 
 type FieldValue = string | number | boolean;
 
@@ -16,20 +16,14 @@ interface ConfigToolModalProps {
   modalState: ActiveState;
   setModalState: (state: ActiveState) => void;
   tool: AvailableToolType | null;
-  getUserTools: () => void;
-  /**
-   * The new tool's id, once it is created; given, it stands in for
-   * `getUserTools` (the opener reloads its list to put the tool on).
-   */
-  onCreated?: (toolId: string) => void;
+  creation: ReturnType<typeof useCreateTool>;
 }
 
 export default function ConfigToolModal({
   modalState,
   setModalState,
   tool,
-  getUserTools,
-  onCreated,
+  creation: { create, saving, failed },
 }: ConfigToolModalProps) {
   const { t } = useTranslation();
   const [configValues, setConfigValues] = useState<Record<string, FieldValue>>(
@@ -85,15 +79,6 @@ export default function ConfigToolModal({
     setErrors({});
   };
 
-  const { create, saving, failed } = useCreateTool(
-    modalState === 'ACTIVE',
-    (id) => {
-      handleClose();
-      if (onCreated) onCreated(id);
-      else getUserTools();
-    },
-  );
-
   const handleAddTool = () => {
     if (!tool || !validate()) return;
 
@@ -107,7 +92,7 @@ export default function ConfigToolModal({
       }
     });
 
-    void create(tool, config, customName);
+    void create(tool, handleClose, config, customName);
   };
 
   if (!tool) return null;

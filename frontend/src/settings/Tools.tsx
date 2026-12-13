@@ -550,20 +550,32 @@ export default function Tools() {
       .catch((error) => console.error('Error fetching tools:', error));
   };
 
+  // The original opener supplies the destination folder. Use the latest
+  // credentials for follow-up requests if the session renewed in between.
+  const afterCreate = React.useRef({
+    folderActions,
+    getUserTools,
+    handleToolAdded,
+  });
+  React.useLayoutEffect(() => {
+    afterCreate.current = { folderActions, getUserTools, handleToolAdded };
+  });
+
   // New tools from Add tool, whatever made them: the list reloads, and a
   // lone new tool opens so its actions can be set up. Inside a folder they
   // are filed there first, however they were made (a built-in, a form, a
   // connection, a paired device).
-  const handleToolsCreated = (toolIds: string[]) => {
+  const handleToolsCreated = (toolIds: string[], openEditor = true) => {
     const show = () => {
-      getUserTools();
-      if (toolIds.length === 1) handleToolAdded(toolIds[0]);
+      afterCreate.current.getUserTools();
+      if (openEditor && toolIds.length === 1)
+        afterCreate.current.handleToolAdded(toolIds[0]);
     };
     if (!folderId || toolIds.length === 0) {
       show();
       return;
     }
-    folderActions
+    afterCreate.current.folderActions
       .fileItems(toolIds, folderId)
       .catch(() =>
         dispatch(
@@ -1149,15 +1161,17 @@ export default function Tools() {
               </>
             )}
           </div>
-          <AddToolModal
-            message={t('settings.tools.selectToolSetup')}
-            modalState={addToolModalState}
-            setModalState={setAddToolModalState}
-            getUserTools={() => getUserTools()}
-            onToolsCreated={handleToolsCreated}
-          />
         </div>
       )}
+      {/* A dismissed create can finish while another tool is open. */}
+      <AddToolModal
+        message={t('settings.tools.selectToolSetup')}
+        modalState={addToolModalState}
+        setModalState={setAddToolModalState}
+        getUserTools={() => getUserTools()}
+        onToolsCreated={handleToolsCreated}
+        onBackgroundCreated={(ids) => handleToolsCreated(ids, false)}
+      />
       {page.dialogs}
       {/* The tool's dialogs serve its tile and its open page alike. */}
       {deviceToRevoke && toolToDelete ? (

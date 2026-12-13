@@ -93,11 +93,15 @@ vi.mock('../components/ui/select', () => ({
 
 vi.mock('./ToolConfig', () => ({ default: () => null }));
 vi.mock('./RemoteDeviceConfig', () => ({ default: () => null }));
+type AddToolCallbacks = Pick<
+  React.ComponentProps<typeof import('../modals/AddToolModal').default>,
+  'onToolsCreated' | 'onBackgroundCreated'
+>;
 const addTool = vi.hoisted(() => ({
-  props: null as null | { onToolsCreated: (ids: string[]) => void },
+  props: null as null | AddToolCallbacks,
 }));
 vi.mock('../modals/AddToolModal', () => ({
-  default: (props: { onToolsCreated: (ids: string[]) => void }) => {
+  default: (props: AddToolCallbacks) => {
     addTool.props = props;
     return null;
   },
@@ -272,6 +276,7 @@ describe('Tools page in a workspace', () => {
     api.fileFolderItems.mockImplementation(() =>
       jsonResponse({ moved: ['t9'], skipped: [] }),
     );
+    reduxState.preference.token = 'token';
     reduxState.folders.tree.items = folders;
     reduxState.connectors.teams = {};
     moveToWorkspace.kinds = [];
@@ -396,6 +401,21 @@ describe('Tools page in a workspace', () => {
       { type: 'tool', folder_id: 'f-customs', ids: ['t9'] },
       'token',
     );
+  });
+
+  it('files a dismissed create using the renewed token without opening its editor', async () => {
+    await render([filedTool], '/settings/tools?folder=f-customs');
+    const onBackgroundCreated = addTool.props!.onBackgroundCreated!;
+    reduxState.preference.token = 'renewed';
+    await render([filedTool], '/settings/tools?folder=f-customs');
+    api.getUserTools.mockClear();
+    await act(async () => onBackgroundCreated([filedTool.id]));
+    expect(api.fileFolderItems).toHaveBeenCalledExactlyOnceWith(
+      { type: 'tool', folder_id: 'f-customs', ids: [filedTool.id] },
+      'renewed',
+    );
+    expect(api.getUserTools).toHaveBeenCalledExactlyOnceWith('renewed');
+    expect(tileTitles()).toEqual(['Customs codes']);
   });
 
   it('a tool added at the root is filed nowhere', async () => {

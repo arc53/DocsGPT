@@ -217,13 +217,14 @@ describe('AddToolModal', () => {
   const render = async (
     props: Partial<React.ComponentProps<typeof AddToolModal>> = {},
     team?: Team,
+    token: string | null = null,
   ) => {
     server.team = team;
     setRequestWorkspace(team ? 't1' : 'personal', 0);
     const store = configureStore({
       reducer: {
         connectors: connectorsReducer,
-        preference: (state = { token: null }) => state,
+        preference: (state = { token }) => state,
         // A team workspace for the team cases; a switch is recorded.
         ...(team && {
           workspace: (
@@ -666,7 +667,125 @@ describe('AddToolModal', () => {
       expect(onToolsCreated).toHaveBeenCalledWith(['tool-new']);
     });
 
+    const deferCreate = () => {
+      let resolve!: (response: unknown) => void;
+      api.createTool.mockReturnValueOnce(
+        new Promise((finish) => {
+          resolve = finish;
+        }),
+      );
+      return (body: unknown) => act(async () => resolve(ok(body)));
+    };
+
+    const tokenFor = (sub: string, version = 1) =>
+      `header.${btoa(JSON.stringify({ sub, version }))}.signature`;
+
     describe.each(['Memory', 'Brave'])('creation of %s', (name) => {
+      const configured = name === 'Brave';
+      const submit = () =>
+        configured
+          ? Array.from(document.body.querySelectorAll('button')).find(
+              (b) => b.textContent === 'modals.configTool.addButton',
+            )!
+          : tile(name);
+      const openForm = async () => {
+        if (!configured) return;
+        await act(async () => tile(name).click());
+        await act(async () =>
+          typeInto(
+            document.body.querySelector<HTMLInputElement>(
+              'input[placeholder=""]',
+            )!,
+            'credential',
+          ),
+        );
+      };
+
+      const dismiss = async () => {
+        await act(async () => {
+          document.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+          );
+        });
+        await render({ modalState: 'INACTIVE' });
+      };
+
+      it('keeps the original request through a same-user token refresh', async () => {
+        const finish = deferCreate();
+        const onToolsCreated = vi.fn();
+        await render({ onToolsCreated }, undefined, tokenFor('reader'));
+        await openForm();
+        await act(async () => submit().click());
+        await render({ onToolsCreated }, undefined, tokenFor('reader', 2));
+        await act(async () => submit().click());
+        expect(api.createTool).toHaveBeenCalledTimes(1);
+        await finish({ id: 'renewed' });
+        expect(onToolsCreated).toHaveBeenCalledExactlyOnceWith(['renewed']);
+      });
+
+      it('delivers once to the original opener without closing a reopened dialog', async () => {
+        const finish = deferCreate();
+        const onToolsCreated = vi.fn();
+        const setModalState = await render({ onToolsCreated });
+        await openForm();
+        await act(async () => submit().click());
+        setModalState.mockClear();
+        await dismiss();
+        if (!configured) expect(setModalState).toHaveBeenCalledWith('INACTIVE');
+        setModalState.mockClear();
+        const nextCreated = vi.fn();
+        const closeNext = await render({ onToolsCreated: nextCreated });
+        await act(async () => tile('Memory').click());
+        expect(api.createTool).toHaveBeenCalledTimes(1);
+        await finish({ id: 'original' });
+        expect(onToolsCreated).toHaveBeenCalledExactlyOnceWith(['original']);
+        expect(setModalState).not.toHaveBeenCalled();
+        expect(closeNext).not.toHaveBeenCalled();
+        expect(nextCreated).not.toHaveBeenCalled();
+        await openForm();
+        await act(async () => submit().click());
+        expect(nextCreated).toHaveBeenCalledExactlyOnceWith(['tool-new']);
+      });
+
+      it.each(['success', 'failure'])(
+        'handles a late %s after Escape without changing the new picker',
+        async (outcome) => {
+          const onToolsCreated = vi.fn();
+          const onBackgroundCreated = vi.fn();
+          const finish = deferCreate();
+          await render({ onToolsCreated, onBackgroundCreated });
+          await openForm();
+          await act(async () => submit().click());
+          await dismiss();
+          await render({ onToolsCreated, onBackgroundCreated });
+          await finish(outcome === 'success' ? { id: 'background' } : {});
+          if (outcome === 'success') {
+            expect(onBackgroundCreated).toHaveBeenCalledExactlyOnceWith([
+              'background',
+            ]);
+          } else expect(onBackgroundCreated).not.toHaveBeenCalled();
+          expect(onToolsCreated).not.toHaveBeenCalled();
+          expect(document.body.querySelector('[role=alert]')).toBeNull();
+        },
+      );
+
+      it.each([
+        ['switching users', tokenFor('reader'), tokenFor('other')],
+        ['signing out', tokenFor('reader'), null],
+        ['changing opaque tokens', 'first', 'second'],
+        ['changing empty subjects', tokenFor(''), tokenFor('', 2)],
+        ['changing token kind', tokenFor('reader'), 'reader'],
+      ])('ignores a response after %s', async (_change, from, to) => {
+        const finish = deferCreate();
+        const onToolsCreated = vi.fn();
+        await render({ onToolsCreated }, undefined, from);
+        await openForm();
+        await act(async () => submit().click());
+        await render({ onToolsCreated }, undefined, to);
+        await finish({ id: 'stale' });
+        expect(onToolsCreated).not.toHaveBeenCalled();
+      });
+
       it.each(['http', 'missing id', 'blank id', 'rejected'])(
         'retains the input after %s and reports one id on retry',
         async (failure) => {
@@ -674,7 +793,6 @@ describe('AddToolModal', () => {
           const getUserTools = vi.fn();
           const setModalState = await render({ onToolsCreated, getUserTools });
           await filter(name.toLowerCase());
-          const configured = name === 'Brave';
           const title = () =>
             document.body.querySelector<HTMLInputElement>(
               '[placeholder="Brave"]',
@@ -691,12 +809,6 @@ describe('AddToolModal', () => {
               );
             });
           }
-          const submit = () =>
-            configured
-              ? Array.from(document.body.querySelectorAll('button')).find(
-                  (b) => b.textContent === 'modals.configTool.addButton',
-                )!
-              : tile(name);
           setModalState.mockClear();
           let reply!: (result: unknown) => void;
           let reject!: (error: Error) => void;

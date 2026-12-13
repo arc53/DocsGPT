@@ -2033,7 +2033,12 @@ export default function MessageInput({
           modalState={addToolModalState}
           setModalState={setAddToolModalState}
           getUserTools={fetchUserTools}
-          onToolsCreated={() => fetchUserTools()}
+          onToolsCreated={() => {
+            // A create can outlive the access token it started with.
+            (dispatch as AppDispatch)(
+              loadChatTools({ token: selectToken(store.getState()) }),
+            );
+          }}
         />
       )}
 

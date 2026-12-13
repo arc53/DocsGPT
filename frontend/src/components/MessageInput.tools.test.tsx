@@ -44,12 +44,14 @@ vi.mock('../api/services/devicesService', () => ({
 
 vi.mock('../api/services/userService', () => ({
   default: {
-    getUserTools: () =>
-      mocks.queued.shift() ??
-      Promise.resolve({
-        ok: true,
-        json: () => Promise.resolve({ success: true, tools: mocks.tools }),
-      }),
+    getUserTools: vi.fn(
+      () =>
+        mocks.queued.shift() ??
+        Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ success: true, tools: mocks.tools }),
+        }),
+    ),
     updateToolStatus: () => mocks.updateStatus(),
   },
 }));
@@ -105,6 +107,7 @@ vi.mock('./message-input', async (importOriginal) => ({
   ),
 }));
 
+import userService from '../api/services/userService';
 import connectorsReducer from '../connectors/connectorsSlice';
 import chatToolsReducer, {
   loadChatTools,
@@ -144,11 +147,11 @@ describe('MessageInput tools picker', () => {
     container.remove();
   });
 
-  const openPicker = async () => {
+  const openPicker = async (store = makeStore()) => {
     await act(async () => {
       root.render(
         <MemoryRouter>
-          <Provider store={makeStore()}>
+          <Provider store={store}>
             <MessageInput
               onSubmit={() => undefined}
               loading={false}
@@ -204,6 +207,21 @@ describe('MessageInput tools picker', () => {
     }
     expect(Object.keys(groups())).toEqual(['Fresh']);
     mocks.tools = [];
+  });
+
+  it('uses the renewed session for the original Add tool callback', async () => {
+    const store = makeStore();
+    const token = (version: number) =>
+      `header.${btoa(JSON.stringify({ sub: 'reader', version }))}.signature`;
+    store.dispatch(prefSlice.actions.setToken(token(1)));
+    await openPicker(store);
+    const created = addTool.props!.onToolsCreated;
+    await act(async () => {
+      store.dispatch(prefSlice.actions.setToken(token(2)));
+    });
+    vi.mocked(userService.getUserTools).mockClear();
+    await act(async () => created(['fresh']));
+    expect(userService.getUserTools).toHaveBeenCalledExactlyOnceWith(token(2));
   });
 
   // The list loads on mount and again when the picker opens; an older answer
