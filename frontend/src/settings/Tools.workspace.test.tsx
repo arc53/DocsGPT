@@ -93,11 +93,15 @@ vi.mock('../components/ui/select', () => ({
 
 vi.mock('./ToolConfig', () => ({ default: () => null }));
 vi.mock('./RemoteDeviceConfig', () => ({ default: () => null }));
+type AddToolCallbacks = Pick<
+  React.ComponentProps<typeof import('../modals/AddToolModal').default>,
+  'onToolsCreated' | 'onBuiltInCreated' | 'folderId'
+>;
 const addTool = vi.hoisted(() => ({
-  props: null as null | { onToolsCreated: (ids: string[]) => void },
+  props: null as null | AddToolCallbacks,
 }));
 vi.mock('../modals/AddToolModal', () => ({
-  default: (props: { onToolsCreated: (ids: string[]) => void }) => {
+  default: (props: AddToolCallbacks) => {
     addTool.props = props;
     return null;
   },
@@ -272,6 +276,7 @@ describe('Tools page in a workspace', () => {
     api.fileFolderItems.mockImplementation(() =>
       jsonResponse({ moved: ['t9'], skipped: [] }),
     );
+    reduxState.preference.token = 'token';
     reduxState.folders.tree.items = folders;
     reduxState.connectors.teams = {};
     moveToWorkspace.kinds = [];
@@ -387,7 +392,7 @@ describe('Tools page in a workspace', () => {
     ).toContain('Customs & compliance');
   });
 
-  it('a tool added inside a folder is filed in it', async () => {
+  it('still files tools from connections and pairing after creation', async () => {
     await render([ownTool, filedTool], '/settings/tools?folder=f-customs');
     await act(async () => {
       addTool.props!.onToolsCreated(['t9']);
@@ -396,6 +401,19 @@ describe('Tools page in a workspace', () => {
       { type: 'tool', folder_id: 'f-customs', ids: ['t9'] },
       'token',
     );
+  });
+
+  it('passes the destination to the picker and refreshes a dismissed built-in with the renewed token', async () => {
+    await render([filedTool], '/settings/tools?folder=f-customs');
+    expect(addTool.props!.folderId).toBe('f-customs');
+    const onBuiltInCreated = addTool.props!.onBuiltInCreated!;
+    reduxState.preference.token = 'renewed';
+    await render([filedTool], '/settings/tools?folder=f-customs');
+    api.getUserTools.mockClear();
+    await act(async () => onBuiltInCreated(filedTool.id, true));
+    expect(api.fileFolderItems).not.toHaveBeenCalled();
+    expect(api.getUserTools).toHaveBeenCalledExactlyOnceWith('renewed');
+    expect(tileTitles()).toEqual(['Customs codes']);
   });
 
   it('a tool added at the root is filed nowhere', async () => {
@@ -557,11 +575,20 @@ describe('Tools page in a workspace', () => {
         },
       ]);
       await render([githubTool]);
-      const badge = tile('GitHub').querySelector('[data-slot="badge"]');
+      const badge = tile('GitHub').querySelector<HTMLElement>(
+        '[data-status-level="warning"]',
+      )!;
       expect(badge?.textContent).toBe('settings.connectors.status.paused');
-      expect(badge?.getAttribute('title')).toContain(
-        'settings.connectors.team.paused',
+      expect(badge.tabIndex).toBe(0);
+      // happy-dom does not implement keyboard focus detection.
+      const matches = badge.matches.bind(badge);
+      vi.spyOn(badge, 'matches').mockImplementation(
+        (selector) => selector === ':focus-visible' || matches(selector),
       );
+      await act(async () => badge.focus());
+      expect(
+        document.querySelector('[data-slot="tooltip-content"]')?.textContent,
+      ).toContain('settings.connectors.team.paused');
       expect(menuLabels('GitHub')).not.toContain(
         'settings.connectors.status.reconnect',
       );

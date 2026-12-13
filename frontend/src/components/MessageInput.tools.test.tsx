@@ -44,12 +44,14 @@ vi.mock('../api/services/devicesService', () => ({
 
 vi.mock('../api/services/userService', () => ({
   default: {
-    getUserTools: () =>
-      mocks.queued.shift() ??
-      Promise.resolve({
-        ok: true,
-        json: () => Promise.resolve({ success: true, tools: mocks.tools }),
-      }),
+    getUserTools: vi.fn(
+      () =>
+        mocks.queued.shift() ??
+        Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ success: true, tools: mocks.tools }),
+        }),
+    ),
     updateToolStatus: () => mocks.updateStatus(),
   },
 }));
@@ -105,14 +107,17 @@ vi.mock('./message-input', async (importOriginal) => ({
   ),
 }));
 
+import userService from '../api/services/userService';
 import connectorsReducer from '../connectors/connectorsSlice';
 import chatToolsReducer, {
   loadChatTools,
   setChatToolInChat,
 } from '../conversation/chatToolsSlice';
+import { toolListInvalidated } from '../modals/useCreateTool';
 import notificationsReducer from '../notifications/notificationsSlice';
 import { prefSlice } from '../preferences/preferenceSlice';
 import uploadReducer from '../upload/uploadSlice';
+import { workspaceListenerMiddleware } from '../workspace/workspaceListener';
 import MessageInput from './MessageInput';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -126,6 +131,8 @@ const makeStore = () =>
       connectors: connectorsReducer,
       chatTools: chatToolsReducer,
     },
+    middleware: (defaults) =>
+      defaults().prepend(workspaceListenerMiddleware.middleware),
   });
 
 describe('MessageInput tools picker', () => {
@@ -144,22 +151,30 @@ describe('MessageInput tools picker', () => {
     container.remove();
   });
 
-  const openPicker = async () => {
-    await act(async () => {
+  const renderComposer = (
+    store: ReturnType<typeof makeStore>,
+    key: string,
+    showToolButton = true,
+  ) =>
+    act(async () => {
       root.render(
         <MemoryRouter>
-          <Provider store={makeStore()}>
+          <Provider store={store}>
             <MessageInput
+              key={key}
               onSubmit={() => undefined}
               loading={false}
               showSourceButton={false}
-              showToolButton
+              showToolButton={showToolButton}
               autoFocus={false}
             />
           </Provider>
         </MemoryRouter>,
       );
     });
+
+  const openPicker = async (store = makeStore()) => {
+    await renderComposer(store, 'chat');
     await act(async () => {
       container
         .querySelector<HTMLButtonElement>('[data-testid="open-tools"]')!
@@ -179,6 +194,17 @@ describe('MessageInput tools picker', () => {
       ).map((item) => [item.firstChild?.textContent, item.dataset.group]),
     );
 
+  const freshTool = {
+    id: 'fresh',
+    name: 'memory',
+    displayName: 'Fresh',
+    default: true,
+    status: true,
+    config: {},
+  };
+  const token = (version: number) =>
+    `header.${btoa(JSON.stringify({ sub: 'reader', version }))}.signature`;
+
   // A new tool is created on, so it is in the chat once the list refreshes.
   it('reloads its tools after Add tool made some', async () => {
     mocks.tools = [];
@@ -186,16 +212,7 @@ describe('MessageInput tools picker', () => {
     expect(
       container.querySelectorAll('[data-testid="tool-item"]'),
     ).toHaveLength(0);
-    mocks.tools = [
-      {
-        id: 'fresh',
-        name: 'memory',
-        displayName: 'Fresh',
-        default: true,
-        status: true,
-        config: {},
-      },
-    ];
+    mocks.tools = [freshTool];
     await act(async () => addTool.props!.onToolsCreated(['fresh']));
     for (let i = 0; i < 4; i += 1) {
       await act(async () => {
@@ -204,6 +221,48 @@ describe('MessageInput tools picker', () => {
     }
     expect(Object.keys(groups())).toEqual(['Fresh']);
     mocks.tools = [];
+  });
+
+  it('uses the renewed session for the original Add tool callback', async () => {
+    const store = makeStore();
+    store.dispatch(prefSlice.actions.setToken(token(1)));
+    await openPicker(store);
+    const created = addTool.props!.onToolsCreated;
+    await act(async () => {
+      store.dispatch(prefSlice.actions.setToken(token(2)));
+    });
+    vi.mocked(userService.getUserTools).mockClear();
+    await act(async () => created(['fresh']));
+    expect(userService.getUserTools).toHaveBeenCalledExactlyOnceWith(token(2));
+  });
+
+  it('refreshes the new chat once for a late create in its workspace', async () => {
+    const store = makeStore();
+    store.dispatch(prefSlice.actions.setToken(token(1)));
+    await renderComposer(store, 'chat-a');
+    await renderComposer(store, 'chat-b');
+    await act(async () => {
+      store.dispatch(prefSlice.actions.setToken(token(2)));
+    });
+    vi.mocked(userService.getUserTools).mockClear();
+    await act(async () => {
+      store.dispatch(toolListInvalidated('other'));
+    });
+    expect(userService.getUserTools).not.toHaveBeenCalled();
+
+    mocks.tools = [freshTool];
+    await act(async () => {
+      store.dispatch(toolListInvalidated('personal'));
+    });
+    expect(userService.getUserTools).toHaveBeenCalledExactlyOnceWith(token(2));
+    expect(Object.keys(groups())).toEqual(['Fresh']);
+    mocks.tools = [];
+
+    await renderComposer(store, 'chat-b', false);
+    await act(async () => {
+      store.dispatch(toolListInvalidated('personal'));
+    });
+    expect(userService.getUserTools).toHaveBeenCalledTimes(1);
   });
 
   // The list loads on mount and again when the picker opens; an older answer
@@ -273,25 +332,11 @@ describe('MessageInput tools picker', () => {
       }
     };
     const store = makeStore();
-    const composer = (key: string) => (
-      <MemoryRouter>
-        <Provider store={store}>
-          <MessageInput
-            key={key}
-            onSubmit={() => undefined}
-            loading={false}
-            showSourceButton={false}
-            showToolButton
-            autoFocus={false}
-          />
-        </Provider>
-      </MemoryRouter>
-    );
     const fromA = deferred();
     const fromB = deferred();
     mocks.queued = [fromA.promise, fromB.promise];
-    await act(async () => root.render(composer('chat-a')));
-    await act(async () => root.render(composer('chat-b')));
+    await renderComposer(store, 'chat-a');
+    await renderComposer(store, 'chat-b');
     await act(async () => fromB.resolve([tool('notes', false)]));
     await flush();
     await act(async () => {

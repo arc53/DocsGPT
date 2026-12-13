@@ -1,4 +1,4 @@
-import type { ConnectorDefinition } from './types';
+import type { Connection, ConnectorDefinition } from './types';
 
 /**
  * Connected and needing attention first, then what can be connected, then
@@ -58,6 +58,25 @@ export const mergeParts = (
     state,
   };
 };
+
+/** Keep the total and the working count from one snapshot. A shorter
+ * detail list may still be loading, especially on a merged service card.
+ */
+export function accountCounts(
+  { connection_count: total, connected_count: working }: ConnectorDefinition,
+  accounts: Connection[],
+) {
+  const known = Number.isInteger(working) && working >= 0 && working <= total;
+  if (accounts.length > total || (!known && accounts.length === total)) {
+    return {
+      total: accounts.length,
+      working: accounts.every((account) => account.status)
+        ? accounts.filter((account) => account.status === 'connected').length
+        : null,
+    };
+  }
+  return { total, working: known ? working : null };
+}
 
 /** The catalog as the Connectors page lists it: one card per service. */
 export const catalogCards = (catalog: ConnectorDefinition[]) =>

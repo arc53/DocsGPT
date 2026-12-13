@@ -2638,9 +2638,7 @@
     "addAction": {
       "actionNamePlaceholder": "Aktionsname",
       "addButton": "Hinzufügen",
-      "formatHelp": "Verwende nur Buchstaben, Zahlen, Unterstriche und Bindestriche (z.B. `get_data`, `send_report`, etc.)",
-      "invalidFormat": "Ungültiges Funktionsnamenformat. Verwende nur Buchstaben, Zahlen, Unterstriche und Bindestriche.",
-      "title": "Neue Aktion"
+      "formatHelp": "Verwende Buchstaben, Zahlen, Unterstriche oder Bindestriche."
     },
     "agentDetails": {
       "actionFailed": "Das hat nicht funktioniert. Bitte versuche es erneut.",
@@ -3938,7 +3936,9 @@
       "injection": {
         "flagged": "Mögliche Prompt-Injection",
         "notice_one": "Die Beschreibung von {{formatted}} Aktion liest sich wie für die KI eingeschleuste Anweisungen, also eine mögliche Prompt-Injection. Prüfe sie unter Anpassen, bevor du sie erlaubst.",
-        "notice_other": "Die Beschreibungen von {{formatted}} Aktionen lesen sich wie für die KI eingeschleuste Anweisungen, also eine mögliche Prompt-Injection. Prüfe sie unter Anpassen, bevor du sie erlaubst."
+        "notice_other": "Die Beschreibungen von {{formatted}} Aktionen lesen sich wie für die KI eingeschleuste Anweisungen, also eine mögliche Prompt-Injection. Prüfe sie unter Anpassen, bevor du sie erlaubst.",
+        "readOnlyNotice_one": "Die Beschreibung von {{formatted}} Aktion liest sich wie für die KI eingeschleuste Anweisungen, also eine mögliche Prompt-Injection.",
+        "readOnlyNotice_other": "Die Beschreibungen von {{formatted}} Aktionen lesen sich wie für die KI eingeschleuste Anweisungen, also eine mögliche Prompt-Injection."
       },
       "label": "Konnektoren",
       "linear": {
@@ -3979,7 +3979,14 @@
         "groupLabel": "Berechtigung für alles unter {{group}}",
         "label": "Berechtigung für {{action}}",
         "off": "Aus",
-        "saveFailed": "Die Berechtigung konnte nicht gespeichert werden. Versuche es erneut."
+        "saveFailed": "Die Berechtigung konnte nicht gespeichert werden. Versuche es erneut.",
+        "summary": {
+          "always": "Alle erlaubt",
+          "ask": "Immer vorher fragen",
+          "off": "Alle aus"
+        },
+        "viewActions": "Aktionen anzeigen",
+        "viewActionsFor": "Aktionen anzeigen für {{tool}} ({{group}})"
       },
       "publisher": {
         "built_in": "Integriert",
@@ -4034,12 +4041,16 @@
         "ownerShortShared": "Konto des Eigentümers"
       },
       "status": {
+        "accountCount_one": "{{formatted}} Konto",
+        "accountCount_other": "{{formatted}} Konten",
         "connect": "Verbinden",
         "connected": "Verbunden",
         "connectedCount": "{{formatted}} verbunden",
+        "connectedOfTotal": "{{connected}} von {{formatted}} verbunden",
         "custom": "Eigener",
         "disabledByAdmin": "Vom Admin deaktiviert",
         "needsAdminSetup": "Admin-Einrichtung nötig",
+        "needsReconnecting": "Muss neu verbunden werden",
         "paused": "Pausiert",
         "reconnect": "Neu verbinden"
       },
@@ -4119,6 +4130,7 @@
         "methodOauth": "Mit {{name}} anmelden",
         "methodToken": "Zugriffstoken verwenden",
         "openSignIn": "Anmeldung bei {{name}} öffnen",
+        "permissionChanges": "Änderungen an Berechtigungen werden sofort gespeichert.",
         "rateLimited": "{{name}} begrenzt die Anfragen dieses Kontos bis {{time}}. Versuche es danach erneut.",
         "reconnectTitle": "{{name}} neu verbinden",
         "retrievalSettings": "Erweiterte Abrufeinstellungen",
@@ -4275,25 +4287,28 @@
       "approvalAsk": "Nachfragen",
       "approvalAskDescription": "Jeden Befehl vor der Ausführung genehmigen.",
       "approvalFull": "Vollzugriff",
-      "approvalFullDescription": "Führt jeden Befehl ohne Nachfrage aus, mit Ausnahme der Sicherheits-Sperrliste.",
       "approvalMode": "Genehmigungsmodus",
-      "auditDecision": "Entscheidung",
+      "auditCommands": "Letzte Befehle",
       "auditDuration": "Dauer",
       "auditDurationValue": "{{value}} ms",
       "auditEmpty": "Noch keine Aktivität.",
-      "auditExit": "Exit",
+      "auditError": "Die letzten Befehle konnten nicht geladen werden.",
+      "auditExit": "Exit {{value}}",
       "auditHide": "Letzte Befehle ausblenden",
       "auditLoading": "Laden…",
       "auditShow": "Letzte Befehle anzeigen",
       "auditTitle": "Letzte Aktivität",
+      "cliVersion": "CLI {{version}}",
+      "confirmAsk": "Für dieses Gerät gilt jetzt „Vollzugriff“. Speichere erneut, um zu „Nachfragen“ zu wechseln.",
       "connection": "Verbindung",
-      "descriptionLabel": "Beschreibung (für den Agenten sichtbar)",
+      "descriptionHint": "Für den Agenten sichtbar",
+      "descriptionLabel": "Beschreibung",
       "descriptionPlaceholder": "Wofür ist dieser Rechner?",
       "deviceIdLabel": "Geräte-ID",
       "edit": "Bearbeiten",
       "empty": "Keine gekoppelten Geräte.",
       "fallbackName": "Gerät",
-      "fullAccessWarning": "Vollzugriff: Agenten können auf diesem Rechner jeden Befehl ohne Nachfrage ausführen. Die Sicherheits-Sperrliste gilt weiterhin.",
+      "fullAccessWarning": "Agenten können auf diesem Rechner jeden Befehl ohne Nachfrage ausführen. Die Sicherheits-Sperrliste gilt weiterhin.",
       "hostLabel": "Host",
       "identity": "Identität",
       "label": "Geräte",
@@ -4302,7 +4317,7 @@
       "loadError": "Das Gerät konnte nicht geladen werden.",
       "nameLabel": "Gerätename",
       "offline": "Offline",
-      "offlineHint": "Nicht verbunden. Führe `docsgpt-cli host` auf dem Rechner aus, um es online zu bringen.",
+      "offlineHint": "Nicht verbunden. Führe <code>{{command}}</code> auf dem Rechner aus, um es online zu bringen.",
       "online": "Online",
       "pair": "Gerät koppeln",
       "pairing": {
@@ -4311,7 +4326,6 @@
         "descriptionPlaceholder": "Für den Agenten sichtbar, damit er das richtige Gerät wählen kann.",
         "expired": "Dieser Code ist abgelaufen. Generiere einen neuen, um das Gerät zu koppeln.",
         "formSubtitle": "Lege Name, Beschreibung und Genehmigungsmodus für das neue Gerät fest.",
-        "fullAccessWarning": "Vollzugriff: Agenten können auf diesem Rechner jeden Befehl ohne Nachfrage ausführen. Die Sicherheits-Sperrliste gilt weiterhin.",
         "installLink": "Du hast docsgpt-cli noch nicht? Installiere es",
         "nameLabel": "Gerätename (optional)",
         "namePlaceholder": "z. B. edge-server",
@@ -4322,11 +4336,14 @@
         "title": "Entfernten Rechner koppeln",
         "waitingForCli": "Warte, bis die CLI den Code einlöst…"
       },
+      "refreshConflict": "Die Einstellungen haben sich geändert. Versuche erneut, die aktuellen Einstellungen vor dem Speichern zu laden.",
       "revoke": "Widerrufen",
       "revokeConsequence": "Die CLI auf diesem Gerät wird getrennt und die Kopplung entfernt. Koppel es erneut, um es wieder zu verbinden.",
       "revokeWarning": "\"{{name}}\" widerrufen?",
-      "seen": "zuletzt gesehen {{time}}",
-      "subtitle": "Kopple entfernte Rechner, die Agenten über Shell-Befehle steuern können."
+      "saveError": "Änderungen an „{{name}}“ konnten nicht gespeichert werden.",
+      "seen": "{{status}} · zuletzt gesehen {{time}}",
+      "subtitle": "Kopple entfernte Rechner, die Agenten über Shell-Befehle steuern können.",
+      "switchToAsk": "Zu „Nachfragen“ wechseln"
     },
     "general": {
       "dark": "Dunkel",
@@ -5944,10 +5961,16 @@
       "actions": "Aktionen",
       "add": "Hinzufügen",
       "addAction": "Aktion hinzufügen",
+      "addChecked": "Ich habe die Tool-Liste geprüft",
+      "addEarlier": "Das Tool wurde mit deinen vorherigen Einstellungen hinzugefügt. Sende die Anfrage erneut, um ein weiteres Tool zu erstellen.",
       "addNew": "Neu hinzufügen",
+      "addParameter": "Parameter zu „{{section}}“ hinzufügen",
       "addProperty": "Eigenschaft hinzufügen",
       "addTool": "Werkzeug hinzufügen",
+      "addUnconfirmed": "Es konnte nicht bestätigt werden, ob das Tool hinzugefügt wurde. Prüfe vor einem erneuten Versuch die Tool-Liste.",
+      "adding": "Tool wird hinzugefügt…",
       "authentication": "Authentifizierung",
+      "availableLoadFailed": "Integrierte Tools konnten nicht geladen werden.",
       "body": "Body",
       "bodyContentType": "Body-Inhaltstyp",
       "bodyTypeHint": {
@@ -5967,8 +5990,10 @@
       "configureToolAria": "{{toolName}} konfigurieren",
       "connectService": "Dienst verbinden",
       "customName": "Benutzerdefinierter Name",
+      "customNameHint": "Leer lassen, um „{{name}}“ zu verwenden.",
       "customNamePlaceholder": "Gib einen benutzerdefinierten Namen ein (optional)",
       "delete": "Löschen",
+      "deleteAction": "Aktion „{{name}}“ löschen",
       "deleteActionConsequence": "Sie wird entfernt, wenn du das Tool speicherst.",
       "deleteActionWarning": "\"{{name}}\" löschen?",
       "deleteConsequence": "Seine Einstellungen und Aktionen werden ebenfalls gelöscht. Dies kann nicht rückgängig gemacht werden.",
@@ -5984,6 +6009,7 @@
       "fieldType": "Feldtyp",
       "fileFailed": "Das Werkzeug wurde hinzugefügt, konnte aber nicht in diesen Ordner gelegt werden.",
       "filledBy": "Ausgefüllt von",
+      "filteredGroup": "{{shown}} von {{total}} angezeigt. Änderungen an der Gruppe gelten für alle {{total}}.",
       "filters": {
         "all": "Alle"
       },
@@ -6081,11 +6107,21 @@
       "noToolsFound": "Keine Werkzeuge gefunden",
       "noToolsYet": "Noch keine Werkzeuge",
       "off": "Aus",
+      "openApiLoadFailed": "Der OpenAPI-Tool-Editor konnte nicht geladen werden.",
       "pageRange_one": "{{from}}–{{to}} von {{formatted}} Werkzeug",
       "pageRange_other": "{{from}}–{{to}} von {{formatted}} Werkzeugen",
+      "parameterAlreadyExists": "In diesem Abschnitt gibt es bereits einen Parameter mit diesem Namen.",
+      "parameterField": "{{section}}, {{field}} für {{name}}",
+      "parameterTypes": {
+        "integer": "Ganzzahl",
+        "string": "Zeichenfolge"
+      },
+      "parameters": "Parameter",
       "propertyName": "Neuer Eigenschaftsschlüssel",
       "queryParameters": "Abfrageparameter",
       "reconnect": "Erneut verbinden",
+      "removeParameter": "{{name}} aus „{{section}}“ entfernen",
+      "renameParameter": "{{name}} in „{{section}}“ umbenennen",
       "save": "Speichern",
       "saveFailed": "Werkzeug-Konfiguration konnte nicht gespeichert werden",
       "savedSecretPlaceholder": "Gespeichert · neuen Wert eingeben zum Ersetzen",
@@ -6118,6 +6154,7 @@
       "triggerLabel_one": "Werkzeuge, {{formatted}} ausgewählt",
       "triggerLabel_other": "Werkzeuge, {{formatted}} ausgewählt",
       "type": "Typ",
+      "unsavedChanges": "Nicht gespeicherte Änderungen",
       "url": "URL",
       "urlPlaceholder": "URL eingeben",
       "useInMyChatsAria": "{{toolName}} in meinen Chats verwenden",

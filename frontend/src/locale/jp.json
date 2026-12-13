@@ -2606,9 +2606,7 @@
     "addAction": {
       "actionNamePlaceholder": "アクション名",
       "addButton": "追加",
-      "formatHelp": "英字、数字、アンダースコア、ハイフンのみを使用してください（例: `get_data`、`send_report` など）",
-      "invalidFormat": "関数名の形式が無効です。英字、数字、アンダースコア、ハイフンのみを使用してください。",
-      "title": "新しいアクション"
+      "formatHelp": "英字、数字、アンダースコア、ハイフンを使用してください。"
     },
     "agentDetails": {
       "actionFailed": "うまくいきませんでした。もう一度お試しください。",
@@ -3900,7 +3898,9 @@
       "injection": {
         "flagged": "プロンプトインジェクションの疑い",
         "notice_one": "{{formatted}} 件のアクションの説明に、AI 向けに仕込まれた指示のような記述があります（プロンプトインジェクションの疑い）。許可する前に「カスタマイズ」で確認してください。",
-        "notice_other": "{{formatted}} 件のアクションの説明に、AI 向けに仕込まれた指示のような記述があります（プロンプトインジェクションの疑い）。許可する前に「カスタマイズ」で確認してください。"
+        "notice_other": "{{formatted}} 件のアクションの説明に、AI 向けに仕込まれた指示のような記述があります（プロンプトインジェクションの疑い）。許可する前に「カスタマイズ」で確認してください。",
+        "readOnlyNotice_one": "{{formatted}} 件のアクションの説明に、AI 向けに仕込まれた指示のような記述があります（プロンプトインジェクションの疑い）。",
+        "readOnlyNotice_other": "{{formatted}} 件のアクションの説明に、AI 向けに仕込まれた指示のような記述があります（プロンプトインジェクションの疑い）。"
       },
       "label": "コネクタ",
       "linear": {
@@ -3940,7 +3940,14 @@
         "groupLabel": "{{group}} すべての権限",
         "label": "{{action}} の権限",
         "off": "オフ",
-        "saveFailed": "権限を保存できませんでした。もう一度お試しください。"
+        "saveFailed": "権限を保存できませんでした。もう一度お試しください。",
+        "summary": {
+          "always": "すべて許可",
+          "ask": "すべて事前に確認",
+          "off": "すべてオフ"
+        },
+        "viewActions": "アクションを表示",
+        "viewActionsFor": "{{tool}}（{{group}}）のアクションを表示"
       },
       "publisher": {
         "built_in": "組み込み",
@@ -3993,12 +4000,15 @@
         "ownerShortShared": "オーナーのアカウント"
       },
       "status": {
+        "accountCount_other": "{{formatted}} アカウント",
         "connect": "接続",
         "connected": "接続済み",
         "connectedCount": "{{formatted}} 件接続済み",
+        "connectedOfTotal": "{{formatted}} 件中 {{connected}} 件接続済み",
         "custom": "カスタム",
         "disabledByAdmin": "管理者により無効",
         "needsAdminSetup": "管理者の設定が必要",
+        "needsReconnecting": "再接続が必要",
         "paused": "一時停止中",
         "reconnect": "再接続"
       },
@@ -4077,6 +4087,7 @@
         "methodOauth": "{{name}} でサインイン",
         "methodToken": "アクセストークンを使用",
         "openSignIn": "{{name}} のサインインを開く",
+        "permissionChanges": "権限の変更はすぐに保存されます。",
         "rateLimited": "{{name}} はこのアカウントからのリクエストを {{time}} まで制限しています。その後でもう一度お試しください。",
         "reconnectTitle": "{{name}} に再接続",
         "retrievalSettings": "検索の詳細設定",
@@ -4233,25 +4244,28 @@
       "approvalAsk": "毎回確認",
       "approvalAskDescription": "実行前にすべてのコマンドを承認します。",
       "approvalFull": "フルアクセス",
-      "approvalFullDescription": "安全のための拒否リストを除き、すべてのコマンドを確認なしで実行します。",
       "approvalMode": "承認モード",
-      "auditDecision": "判定",
+      "auditCommands": "最近のコマンド",
       "auditDuration": "所要時間",
       "auditDurationValue": "{{value}} ミリ秒",
       "auditEmpty": "アクティビティはまだありません。",
-      "auditExit": "終了コード",
+      "auditError": "最近のコマンドを読み込めませんでした。",
+      "auditExit": "終了コード {{value}}",
       "auditHide": "最近のコマンドを非表示",
       "auditLoading": "読み込み中…",
       "auditShow": "最近のコマンドを表示",
       "auditTitle": "最近のアクティビティ",
+      "cliVersion": "CLI {{version}}",
+      "confirmAsk": "このデバイスは現在「フルアクセス」に設定されています。「毎回確認」に切り替えるには、もう一度保存してください。",
       "connection": "接続",
-      "descriptionLabel": "説明（エージェントに表示されます）",
+      "descriptionHint": "エージェントに表示されます",
+      "descriptionLabel": "説明",
       "descriptionPlaceholder": "このマシンの用途は？",
       "deviceIdLabel": "デバイスID",
       "edit": "編集",
       "empty": "ペアリング済みのデバイスはありません。",
       "fallbackName": "デバイス",
-      "fullAccessWarning": "フルアクセス: エージェントは確認なしでこのマシン上の任意のコマンドを実行できます。安全のための拒否リストは引き続き適用されます。",
+      "fullAccessWarning": "エージェントは確認なしでこのマシン上の任意のコマンドを実行できます。安全のための拒否リストは引き続き適用されます。",
       "hostLabel": "ホスト",
       "identity": "識別情報",
       "label": "デバイス",
@@ -4260,7 +4274,7 @@
       "loadError": "このデバイスを読み込めませんでした。",
       "nameLabel": "デバイス名",
       "offline": "オフライン",
-      "offlineHint": "接続されていません。マシン上で `docsgpt-cli host` を実行してオンラインにしてください。",
+      "offlineHint": "接続されていません。マシン上で <code>{{command}}</code> を実行してオンラインにしてください。",
       "online": "オンライン",
       "pair": "デバイスをペアリング",
       "pairing": {
@@ -4269,7 +4283,6 @@
         "descriptionPlaceholder": "エージェントが適切なデバイスを選べるように表示されます。",
         "expired": "このコードは期限切れです。新しいコードを生成してデバイスをペアリングしてください。",
         "formSubtitle": "新しいデバイスの名前、説明、承認モードを設定します。",
-        "fullAccessWarning": "フルアクセス: エージェントは確認なしでこのマシン上の任意のコマンドを実行できます。安全のための拒否リストは引き続き適用されます。",
         "installLink": "docsgpt-cliがない場合はインストール",
         "nameLabel": "デバイス名（任意）",
         "namePlaceholder": "例: edge-server",
@@ -4280,11 +4293,14 @@
         "title": "リモートマシンをペアリング",
         "waitingForCli": "CLIがコードを使用するのを待機中…"
       },
+      "refreshConflict": "設定が変更されました。保存する前に、もう一度最新の設定を読み込んでください。",
       "revoke": "取り消し",
       "revokeConsequence": "このデバイスの CLI は切断され、ペアリングが解除されます。再接続するには、もう一度ペアリングしてください。",
       "revokeWarning": "「{{name}}」を取り消しますか？",
-      "seen": "{{time}}に確認",
-      "subtitle": "エージェントがシェルコマンドで操作できるリモートマシンをペアリングします。"
+      "saveError": "「{{name}}」の変更を保存できませんでした。",
+      "seen": "{{status}} · {{time}}に確認",
+      "subtitle": "エージェントがシェルコマンドで操作できるリモートマシンをペアリングします。",
+      "switchToAsk": "「毎回確認」に切り替える"
     },
     "general": {
       "dark": "ダーク",
@@ -5899,10 +5915,16 @@
       "actions": "アクション",
       "add": "追加",
       "addAction": "アクションを追加",
+      "addChecked": "ツール一覧を確認しました",
+      "addEarlier": "以前の設定でツールが追加されました。別のツールを作成するには、もう一度送信してください。",
       "addNew": "新規追加",
+      "addParameter": "{{section}}にパラメーターを追加",
       "addProperty": "プロパティを追加",
       "addTool": "ツールを追加",
+      "addUnconfirmed": "ツールが追加されたか確認できませんでした。再試行する前にツール一覧を確認してください。",
+      "adding": "ツールを追加中…",
       "authentication": "認証",
+      "availableLoadFailed": "組み込みツールを読み込めませんでした。",
       "body": "ボディ",
       "bodyContentType": "ボディのコンテンツタイプ",
       "bodyTypeHint": {
@@ -5922,8 +5944,10 @@
       "configureToolAria": "{{toolName}}を設定",
       "connectService": "サービスを接続",
       "customName": "カスタム名",
+      "customNameHint": "空欄の場合は「{{name}}」を使用します。",
       "customNamePlaceholder": "カスタム名を入力（任意）",
       "delete": "削除",
+      "deleteAction": "アクション「{{name}}」を削除",
       "deleteActionConsequence": "ツールを保存すると削除されます。",
       "deleteActionWarning": "「{{name}}」を削除しますか？",
       "deleteConsequence": "設定とアクションも削除されます。この操作は元に戻せません。",
@@ -5939,6 +5963,7 @@
       "fieldType": "フィールドタイプ",
       "fileFailed": "ツールは追加されましたが、このフォルダーには入れられませんでした。",
       "filledBy": "入力元",
+      "filteredGroup": "{{total}} 件中 {{shown}} 件を表示しています。グループの変更は全 {{total}} 件に適用されます。",
       "filters": {
         "all": "すべて"
       },
@@ -6036,11 +6061,21 @@
       "noToolsFound": "ツールが見つかりません",
       "noToolsYet": "ツールはまだありません",
       "off": "オフ",
+      "openApiLoadFailed": "OpenAPI ツールエディターを読み込めませんでした。",
       "pageRange_one": "ツール {{formatted}}件中 {{from}}–{{to}}件",
       "pageRange_other": "ツール {{formatted}}件中 {{from}}–{{to}}件",
+      "parameterAlreadyExists": "このセクションには同じ名前のパラメーターが既にあります。",
+      "parameterField": "{{section}}、{{name}} の{{field}}",
+      "parameterTypes": {
+        "integer": "整数",
+        "string": "文字列"
+      },
+      "parameters": "パラメーター",
       "propertyName": "新しいプロパティキー",
       "queryParameters": "クエリパラメータ",
       "reconnect": "再接続",
+      "removeParameter": "{{section}}から {{name}} を削除",
+      "renameParameter": "{{section}}の {{name}} の名前を変更",
       "save": "保存",
       "saveFailed": "ツール設定の保存に失敗しました",
       "savedSecretPlaceholder": "保存済み · 置き換えるには新しい値を入力",
@@ -6073,6 +6108,7 @@
       "triggerLabel_one": "ツール、{{formatted}} 件選択中",
       "triggerLabel_other": "ツール、{{formatted}} 件選択中",
       "type": "タイプ",
+      "unsavedChanges": "未保存の変更",
       "url": "URL",
       "urlPlaceholder": "URLを入力",
       "useInMyChatsAria": "{{toolName}} を自分のチャットで使用",

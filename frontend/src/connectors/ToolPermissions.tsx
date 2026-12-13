@@ -1,12 +1,14 @@
-import { useEffect, useId, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
 
 import connectorsService from '../api/services/connectorsService';
 import { Alert, AlertDescription } from '../components/ui/alert';
-import { Collapsible } from '../components/ui/collapsible';
+import { Collapsible, CollapsibleTrigger } from '../components/ui/collapsible';
 import { Badge } from '../components/ui/badge';
 import { Card } from '../components/ui/card';
+import { SectionHeader } from '../components/ui/section-header';
+import { StatusTag } from '../components/ui/status-mark';
 import { showActionToast } from '../notifications/actionToastSlice';
 import { selectToken } from '../preferences/preferenceSlice';
 import { formatCount } from '../utils/dateTimeUtils';
@@ -36,12 +38,10 @@ import type {
  */
 function ActionRow({
   action,
-  readOnly,
   onPermission,
   onParameters,
 }: {
   action: ConnectionToolAction;
-  readOnly: boolean;
   onPermission: (permission: ActionPermission) => void;
   onParameters: (changes: Record<string, ParameterValue>) => Promise<boolean>;
 }) {
@@ -72,7 +72,6 @@ function ActionRow({
       control={
         <PermissionSelect
           value={action.permission}
-          disabled={readOnly}
           onChange={onPermission}
           label={t('settings.connectors.permission.label', { action: title })}
         />
@@ -87,11 +86,7 @@ function ActionRow({
             className="-mt-3"
           >
             <div className="pt-3">
-              <ActionParameters
-                parameters={parameters}
-                readOnly={readOnly}
-                onSave={onParameters}
-              />
+              <ActionParameters parameters={parameters} onSave={onParameters} />
             </div>
           </Collapsible>
         )
@@ -109,13 +104,108 @@ function ActionRow({
   );
 }
 
+type GroupHeading = 'h4' | 'h5' | 'h6';
+type PermissionChanges = Record<string, ActionPermission>;
+
+/** Inspect a non-empty permission group without mounting editable controls or parameters. */
+function ReadOnlyGroup({
+  title,
+  toolName,
+  headingAs,
+  actions,
+}: {
+  title: string;
+  toolName: string;
+  headingAs: GroupHeading;
+  actions: Pick<
+    ConnectionToolAction,
+    'name' | 'access' | 'description' | 'injection' | 'permission'
+  >[];
+}) {
+  const { t } = useTranslation();
+  const id = useId();
+  const first = actions[0];
+  const mixed = actions.some(
+    (action) => action.permission !== first.permission,
+  );
+  const [open, setOpen] = useState(mixed);
+  useEffect(() => {
+    if (mixed) setOpen(true);
+  }, [mixed]);
+
+  return (
+    <div data-access={first.access} className="flex flex-col gap-3">
+      <SectionHeader
+        as={headingAs}
+        size="xs"
+        title={title}
+        count={actions.length}
+        actions={
+          !mixed && (
+            <span className="text-muted-foreground text-xs">
+              {t(`settings.connectors.permission.summary.${first.permission}`)}
+            </span>
+          )
+        }
+      />
+      <div>
+        <CollapsibleTrigger
+          open={open}
+          onOpenChange={setOpen}
+          controls={id}
+          aria-label={t('settings.connectors.permission.viewActionsFor', {
+            group: title,
+            tool: toolName,
+            interpolation: { escapeValue: false },
+          })}
+        >
+          {t('settings.connectors.permission.viewActions')}
+        </CollapsibleTrigger>
+        <Collapsible open={open} id={id}>
+          <ul className="flex flex-col gap-3 pt-3">
+            {actions.map((action) => (
+              <li
+                key={action.name}
+                className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3"
+              >
+                <p
+                  title={action.name}
+                  className="text-foreground text-sm wrap-anywhere"
+                >
+                  {actionTitle(action.name)}
+                </p>
+                {mixed && (
+                  <span className="text-muted-foreground text-xs">
+                    {t(`settings.connectors.permission.${action.permission}`)}
+                  </span>
+                )}
+                {injectionFlagged(action) && (
+                  <StatusTag
+                    className="col-span-full"
+                    level="warning"
+                    label={t('settings.connectors.injection.flagged')}
+                  />
+                )}
+                {action.description && (
+                  <p className="text-muted-foreground col-span-full text-xs wrap-anywhere">
+                    {action.description}
+                  </p>
+                )}
+              </li>
+            ))}
+          </ul>
+        </Collapsible>
+      </div>
+    </div>
+  );
+}
+
 /**
  * One tool's actions in two groups, what it looks up and what it does, each
  * set at once to Allow / Ask first / Off, or to Customize, which lists the
  * actions with their own choice and opens their parameters to fix values the
- * AI must always use. Changes save immediately; a failed save puts the
- * previous choices back and says so. `children` sits in the same card above
- * the groups (a tool-wide switch).
+ * AI must always use. Permission changes save immediately and roll back on
+ * failure. Only editors see parameters and `children` (a tool-wide switch).
  */
 export default function ToolPermissions({
   connectionId,
@@ -133,79 +223,85 @@ export default function ToolPermissions({
   /** The panel surface: `outline` in a modal, `subtle` in the drawer. */
   variant?: 'outline' | 'subtle';
   /** The groups' heading level, one below the surface's own headings. */
-  groupHeadingAs?: 'h4' | 'h5' | 'h6';
+  groupHeadingAs?: GroupHeading;
   children?: ReactNode;
 }) {
   const { t } = useTranslation();
   const dispatch = useDispatch();
   const token = useSelector(selectToken);
-  const [actions, setActions] = useState<ConnectionToolAction[]>(tool.actions);
-  // A refusal about a team's account (only its Admins change its tools, and
-  // not while it is paused) says so; anything else is the generic line.
-  const refusalText = (data: unknown, fallback: string) =>
-    connectionErrorCode(data) ? connectionErrorMessage(t, data) : t(fallback);
-  // A refreshed tool brings its new list of actions.
-  useEffect(() => setActions(tool.actions), [tool.actions]);
+  const [confirmed, setConfirmed] = useState(tool.actions);
+  const [pending, setPending] = useState<PermissionChanges[]>([]);
+  const running = useRef<Promise<unknown>>(Promise.resolve());
+  useEffect(() => setConfirmed(tool.actions), [tool.actions]);
 
-  const setPermissions = (changes: Record<string, ActionPermission>) => {
-    const previous = actions;
-    setActions(
-      actions.map((action) =>
-        changes[action.name]
-          ? { ...action, permission: changes[action.name] }
-          : action,
-      ),
-    );
-    const refuse = (data: unknown) => {
-      setActions(previous);
-      dispatch(
-        showActionToast({
-          variant: 'destructive',
-          message: refusalText(
-            data,
-            'settings.connectors.permission.saveFailed',
-          ),
-        }),
-      );
-    };
-    connectorsService
-      .setToolPermissions(connectionId, tool.id, changes, token)
+  // Only pending choices override the last server snapshot. Removing a
+  // refused change leaves both earlier confirmations and later edits intact.
+  const permissions = new Map(pending.flatMap((edit) => Object.entries(edit)));
+  const actions = readOnly
+    ? tool.actions
+    : confirmed.map((action) => {
+        const permission = permissions.get(action.name);
+        return permission ? { ...action, permission } : action;
+      });
+
+  // Both endpoints write the whole actions array. Serialize them per tool,
+  // sending each edit as requested even if another save fails first.
+  const save = (
+    request: () => Promise<{ success: boolean; tool?: ConnectionTool }>,
+    changes?: PermissionChanges,
+  ) => {
+    if (changes) setPending((queue) => [...queue, changes]);
+    const result = running.current
+      .then(request)
+      .catch(() => null)
       .then((data) => {
-        if (!data?.success) refuse(data);
-        else onChange?.(data.tool);
-      })
-      .catch(() => refuse(null));
+        if (changes) setPending((queue) => queue.slice(1));
+        if (data?.success && data.tool) {
+          setConfirmed(data.tool.actions);
+          onChange?.(data.tool);
+          return true;
+        }
+        dispatch(
+          showActionToast({
+            variant: 'destructive',
+            message: connectionErrorCode(data)
+              ? connectionErrorMessage(t, data)
+              : changes
+                ? t('settings.connectors.permission.saveFailed')
+                : t('settings.connectors.parameters.saveFailed'),
+          }),
+        );
+        return false;
+      });
+    running.current = result;
+    return result;
   };
 
-  const setParameters = async (
+  const setPermissions = (changes: PermissionChanges) =>
+    save(
+      () =>
+        connectorsService.setToolPermissions(
+          connectionId,
+          tool.id,
+          changes,
+          token,
+        ),
+      changes,
+    );
+
+  const setParameters = (
     actionName: string,
     changes: Record<string, ParameterValue>,
-  ) => {
-    let data: { success?: boolean; tool?: ConnectionTool } | null;
-    try {
-      data = await connectorsService.setToolParameters(
+  ) =>
+    save(() =>
+      connectorsService.setToolParameters(
         connectionId,
         tool.id,
         actionName,
         changes,
         token,
-      );
-    } catch {
-      data = null;
-    }
-    if (data?.success && data.tool) {
-      setActions(data.tool.actions);
-      onChange?.(data.tool);
-      return true;
-    }
-    dispatch(
-      showActionToast({
-        variant: 'destructive',
-        message: refusalText(data, 'settings.connectors.parameters.saveFailed'),
-      }),
+      ),
     );
-    return false;
-  };
 
   const groups = (['read', 'write'] as const)
     .map((access) => ({
@@ -213,25 +309,40 @@ export default function ToolPermissions({
       actions: actions.filter((action) => action.access === access),
     }))
     .filter((group) => group.actions.length > 0);
-  // Warn only: a flagged action keeps its permission, and the rows that say
-  // which ones show under Customize.
+  // A warning names how many descriptions were flagged without changing permissions.
   const flagged = actions.filter(injectionFlagged).length;
 
   return (
     <Card variant={variant} padding="sm" className="gap-4">
-      {children}
+      {!readOnly && children}
       {flagged > 0 && (
         <Alert variant="warning" data-testid="tool-injection-warning">
           <AlertDescription>
-            {t('settings.connectors.injection.notice', {
-              count: flagged,
-              formatted: formatCount(flagged),
-            })}
+            {t(
+              readOnly
+                ? 'settings.connectors.injection.readOnlyNotice'
+                : 'settings.connectors.injection.notice',
+              {
+                count: flagged,
+                formatted: formatCount(flagged),
+              },
+            )}
           </AlertDescription>
         </Alert>
       )}
       {groups.map((group) => {
         const name = t(`settings.connectors.capabilityPlain.${group.access}`);
+        if (readOnly) {
+          return (
+            <ReadOnlyGroup
+              key={group.access}
+              headingAs={groupHeadingAs}
+              title={name}
+              toolName={tool.display_name}
+              actions={group.actions}
+            />
+          );
+        }
         return (
           <PermissionGroup
             key={group.access}
@@ -240,7 +351,6 @@ export default function ToolPermissions({
             title={name}
             count={group.actions.length}
             values={group.actions.map((action) => action.permission)}
-            disabled={readOnly}
             groupLabel={t('settings.connectors.permission.groupLabel', {
               group: name,
             })}
@@ -259,7 +369,6 @@ export default function ToolPermissions({
                     <ActionRow
                       key={action.name}
                       action={action}
-                      readOnly={readOnly}
                       onPermission={(permission) =>
                         setPermissions({ [action.name]: permission })
                       }

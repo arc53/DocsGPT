@@ -429,7 +429,8 @@ class TestParameters:
 
     def test_serialized_actions_list_their_parameters(self, pg_conn):
         cid, _ = self._tool(pg_conn)
-        detail = service.connection_detail(pg_conn, service.ConnectorSessionsRepository(pg_conn).get(cid))
+        row = service.ConnectorSessionsRepository(pg_conn).get(cid)
+        detail = service.connection_detail(pg_conn, row, viewer="alice")
         action = next(a for a in detail["tools"][0]["actions"] if a["name"] == "telegram_send_message")
         names = [p["name"] for p in action["parameters"]]
         assert names == ["text", "chat_id"]
@@ -471,7 +472,7 @@ class TestParameters:
         cid = _connection(pg_conn, secrets={"credentials": {"token": "t", "chat_id": "-1001"}})
         row = service.ConnectorSessionsRepository(pg_conn).get(cid)
         tool_id = str(service.ensure_connection_tools(pg_conn, "alice", row)[0]["id"])
-        detail = service.connection_detail(pg_conn, row)
+        detail = service.connection_detail(pg_conn, row, viewer="alice")
         action = next(a for a in detail["tools"][0]["actions"] if a["name"] == "telegram_send_message")
         chat_id = next(p for p in action["parameters"] if p["name"] == "chat_id")
         assert chat_id == {**chat_id, "fixed": True, "value": "-1001", "set_by": "account"}

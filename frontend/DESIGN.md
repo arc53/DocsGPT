@@ -165,7 +165,7 @@ Patterns:
   the `outline` look with no hue (see ToggleGroup).
 - Row states: an open or selected list row is `bg-secondary` (ListRow and
   TableRow `selected`, CommandItem `checked`, Logs' open row); hover is
-  `bg-accent`. Framed rows (Logs, ToolConfig's actions) have no fill at rest,
+  `bg-accent`. Framed rows (Logs, ToolActions) have no fill at rest,
   `hover:bg-accent` while closed and `bg-secondary` while open, with no hover
   fill under an open row; a trash on the header is
   `ghost-destructive-on-accent`. A chosen checkbox row (ImportSpec's endpoints) is
@@ -793,9 +793,8 @@ by the component; never `showText` there.
 
 `<SectionHeader as title count description actions size tone>`. `size`:
 `title` (20px `text-xl leading-tight font-semibold`, the Title role for a
-detail page or panel whose header isn't a Modal or PanelHeader: a remote
-device's config), `default` (18px `text-lg font-semibold`, a section title
-on a page or panel), `sm` (the eyebrow, `text-muted-foreground text-xs
+detail page or panel with a standalone heading), `default` (18px
+`text-lg font-semibold`, a section title on a page or panel), `sm` (the eyebrow, `text-muted-foreground text-xs
 font-semibold uppercase tracking-wider`, a label set in caps above a group or
 a table head), `xs` (14px `text-sm font-semibold`, a sub-heading inside a
 panel, drawer or modal). A title that truncates with its full value in a
@@ -1358,9 +1357,9 @@ filter, counts)` hides an item whose count is 0 unless it is the selected
   whose default reads "Any use" or "Any status" without a count (so it never
   echoes the track's All), each option with its count, and with the same
   `shownFilters` rules. Never a second ToggleGroup. Each filter counts with
-  the other applied, both live in the address (`?kind=`, `?usage=`), and the
-  page's sections (`SectionHeader size="sm"`) carry their whole count, not the
-  part on the current page.
+  the other applied. Both live in the address (`?kind=` and `?usage=`, or
+  `?capability=` and `?status=` on Connectors). The
+  page's sections (`SectionHeader size="sm"`) carry their whole count across pages.
 - **Shared with you is a section.** In Personal, every Workspace list page
   (Agents, Knowledge, Tools, Prompts) ends with a "Shared with you" section
   (`workspace.page.sharedWithYou`): the rows whose `origin` is `shared`
@@ -1447,9 +1446,9 @@ Where a message lives › Load errors) is
 `EmptyState tone="destructive" illustration="none" onRetry`: a red
 `CircleAlert`, a red title, `role="alert"`, and `onRetry` draws the Retry
 (`t('retry')`, an `outline sm pill` Button at every size, after `action` when
-both are set). Hand-set that Button only for a Retry outside an EmptyState
-(DeviceAuditList's inline one). Admin's `LoadError` is the same EmptyState, so
-its Retry follows the locale too. Never a bare `text-destructive` paragraph.
+both are set). A failed first load inside a device's activity disclosure
+uses a destructive `Alert` with a Try again `AlertAction`. Admin's `LoadError`
+is the same EmptyState, so its Retry follows the locale too. Never a bare `text-destructive` paragraph.
 
 ### Progress (`ui/progress.tsx`)
 
@@ -2215,7 +2214,7 @@ open; pass layout only. Never hand-roll the Button.
   would leave space under a closed toggle. Wrap the trigger and the
   Collapsible in a plain `<div>` and give the body the gap as top padding
   (`pt-3`, `pt-5` in a `gap-5` panel).
-- Framed rows (ToolConfig's actions, Logs' rows) keep their own header: a
+- Framed rows (ToolActions, Logs' rows) keep their own header: a
   real `<button type="button" aria-expanded aria-controls>` holding the
   chevron and the title, with any control (a `PermissionSelect`) as its
   sibling, never inside it, and never a `div role="button"` with hand-written

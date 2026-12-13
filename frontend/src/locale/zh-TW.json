@@ -2606,9 +2606,7 @@
     "addAction": {
       "actionNamePlaceholder": "操作名稱",
       "addButton": "新增",
-      "formatHelp": "只能使用字母、數字、底線和連字號（例如 `get_data`、`send_report` 等）",
-      "invalidFormat": "函式名稱格式無效。只能使用字母、數字、底線和連字號。",
-      "title": "新增操作"
+      "formatHelp": "請使用英文字母、數字、底線或連字號。"
     },
     "agentDetails": {
       "actionFailed": "操作未成功，請再試一次。",
@@ -3900,7 +3898,9 @@
       "injection": {
         "flagged": "疑似提示詞注入",
         "notice_one": "有 {{formatted}} 個動作的描述看起來像是為 AI 植入的指令，可能是提示詞注入。允許之前，請在「自訂」中檢查。",
-        "notice_other": "有 {{formatted}} 個動作的描述看起來像是為 AI 植入的指令，可能是提示詞注入。允許之前，請在「自訂」中檢查。"
+        "notice_other": "有 {{formatted}} 個動作的描述看起來像是為 AI 植入的指令，可能是提示詞注入。允許之前，請在「自訂」中檢查。",
+        "readOnlyNotice_one": "有 {{formatted}} 個動作的描述看起來像是為 AI 植入的指令，可能是提示詞注入。",
+        "readOnlyNotice_other": "有 {{formatted}} 個動作的描述看起來像是為 AI 植入的指令，可能是提示詞注入。"
       },
       "label": "連接器",
       "linear": {
@@ -3940,7 +3940,14 @@
         "groupLabel": "{{group}} 的全部權限",
         "label": "{{action}} 的權限",
         "off": "關閉",
-        "saveFailed": "無法儲存權限。請再試一次。"
+        "saveFailed": "無法儲存權限。請再試一次。",
+        "summary": {
+          "always": "全部允許",
+          "ask": "全部先詢問",
+          "off": "全部關閉"
+        },
+        "viewActions": "查看動作",
+        "viewActionsFor": "查看 {{tool}} 的動作（{{group}}）"
       },
       "publisher": {
         "built_in": "內建",
@@ -3993,12 +4000,15 @@
         "ownerShortShared": "擁有者的帳號"
       },
       "status": {
+        "accountCount_other": "{{formatted}} 個帳號",
         "connect": "連線",
         "connected": "已連線",
         "connectedCount": "已連線 {{formatted}} 個",
+        "connectedOfTotal": "{{formatted}} 個中有 {{connected}} 個已連線",
         "custom": "自訂",
         "disabledByAdmin": "已被管理員停用",
         "needsAdminSetup": "需要管理員設定",
+        "needsReconnecting": "需要重新連線",
         "paused": "已暫停",
         "reconnect": "重新連線"
       },
@@ -4077,6 +4087,7 @@
         "methodOauth": "使用 {{name}} 登入",
         "methodToken": "使用存取權杖",
         "openSignIn": "開啟 {{name}} 登入",
+        "permissionChanges": "權限變更會立即儲存。",
         "rateLimited": "{{name}} 在 {{time}} 之前限制此帳戶的請求。請在此之後再試一次。",
         "reconnectTitle": "重新連線 {{name}}",
         "retrievalSettings": "進階檢索設定",
@@ -4233,25 +4244,28 @@
       "approvalAsk": "詢問",
       "approvalAskDescription": "每個指令執行前都需核准。",
       "approvalFull": "完整存取",
-      "approvalFullDescription": "執行所有指令而不詢問，安全拒絕清單除外。",
       "approvalMode": "核准模式",
-      "auditDecision": "決策",
+      "auditCommands": "最近的指令",
       "auditDuration": "持續時間",
       "auditDurationValue": "{{value}} 毫秒",
       "auditEmpty": "尚無活動。",
-      "auditExit": "結束代碼",
+      "auditError": "無法載入最近的指令。",
+      "auditExit": "結束代碼 {{value}}",
       "auditHide": "隱藏最近的指令",
       "auditLoading": "載入中…",
       "auditShow": "顯示最近的指令",
       "auditTitle": "近期活動",
+      "cliVersion": "CLI {{version}}",
+      "confirmAsk": "此裝置目前為「完整存取」模式。請再次儲存以切換到「詢問」模式。",
       "connection": "連線",
-      "descriptionLabel": "描述（代理可見）",
+      "descriptionHint": "代理可見",
+      "descriptionLabel": "描述",
       "descriptionPlaceholder": "這台機器的用途是什麼？",
       "deviceIdLabel": "裝置 ID",
       "edit": "編輯",
       "empty": "沒有已配對的裝置。",
       "fallbackName": "裝置",
-      "fullAccessWarning": "完整存取：代理可在此機器上執行任何指令而不需詢問。安全拒絕清單仍然適用。",
+      "fullAccessWarning": "代理可在此機器上執行任何指令而不需詢問。安全拒絕清單仍然適用。",
       "hostLabel": "主機",
       "identity": "識別資訊",
       "label": "裝置",
@@ -4260,7 +4274,7 @@
       "loadError": "無法載入此裝置。",
       "nameLabel": "裝置名稱",
       "offline": "離線",
-      "offlineHint": "未連線。請在該機器上執行 `docsgpt-cli host` 使其上線。",
+      "offlineHint": "未連線。請在該機器上執行 <code>{{command}}</code> 使其上線。",
       "online": "線上",
       "pair": "配對裝置",
       "pairing": {
@@ -4269,7 +4283,6 @@
         "descriptionPlaceholder": "代理可見，以便選擇正確的裝置。",
         "expired": "此配對碼已過期。請產生新的配對碼以配對裝置。",
         "formSubtitle": "為新裝置設定名稱、描述與核准模式。",
-        "fullAccessWarning": "完整存取：代理可在此機器上執行任何指令而不需詢問。安全拒絕清單仍然適用。",
         "installLink": "還沒有 docsgpt-cli？安裝它",
         "nameLabel": "裝置名稱（選填）",
         "namePlaceholder": "例如 edge-server",
@@ -4280,11 +4293,14 @@
         "title": "配對遠端機器",
         "waitingForCli": "等待 CLI 兌換配對碼…"
       },
+      "refreshConflict": "設定已變更。請重試以載入最新設定，再進行儲存。",
       "revoke": "撤銷",
       "revokeConsequence": "此裝置上的 CLI 會中斷連線，配對也會被移除。重新配對即可再次連線。",
       "revokeWarning": "要撤銷「{{name}}」嗎？",
-      "seen": "{{time}}上線",
-      "subtitle": "配對遠端機器，讓代理能透過 shell 指令操作。"
+      "saveError": "無法儲存對「{{name}}」的變更。",
+      "seen": "{{status}} · {{time}}上線",
+      "subtitle": "配對遠端機器，讓代理能透過 shell 指令操作。",
+      "switchToAsk": "切換到「詢問」"
     },
     "general": {
       "dark": "深色",
@@ -5899,10 +5915,16 @@
       "actions": "操作",
       "add": "新增",
       "addAction": "新增操作",
+      "addChecked": "我已查看工具清單",
+      "addEarlier": "工具已依先前的設定新增。如要建立另一個工具，請再次送出。",
       "addNew": "新增",
+      "addParameter": "在{{section}}新增參數",
       "addProperty": "新增屬性",
       "addTool": "新增工具",
+      "addUnconfirmed": "無法確認是否已新增工具。請先查看工具清單，再重試。",
+      "adding": "正在新增工具…",
       "authentication": "認證",
+      "availableLoadFailed": "無法載入內建工具。",
       "body": "主體",
       "bodyContentType": "主體內容類型",
       "bodyTypeHint": {
@@ -5922,8 +5944,10 @@
       "configureToolAria": "設定 {{toolName}}",
       "connectService": "連接服務",
       "customName": "自訂名稱",
+      "customNameHint": "留空以使用「{{name}}」。",
       "customNamePlaceholder": "輸入自訂名稱（選填）",
       "delete": "刪除",
+      "deleteAction": "刪除動作「{{name}}」",
       "deleteActionConsequence": "儲存工具後即會移除。",
       "deleteActionWarning": "要刪除「{{name}}」嗎？",
       "deleteConsequence": "其設定與動作也會一併刪除。此操作無法復原。",
@@ -5939,6 +5963,7 @@
       "fieldType": "欄位類型",
       "fileFailed": "工具已新增，但無法放入此資料夾。",
       "filledBy": "填寫方式",
+      "filteredGroup": "顯示 {{shown}} 項，共 {{total}} 項。群組變更會套用至全部 {{total}} 項。",
       "filters": {
         "all": "全部"
       },
@@ -6036,11 +6061,21 @@
       "noToolsFound": "找不到工具",
       "noToolsYet": "還沒有工具",
       "off": "已關閉",
+      "openApiLoadFailed": "無法載入 OpenAPI 工具編輯器。",
       "pageRange_one": "第 {{from}}–{{to}} 個，共 {{formatted}} 個工具",
       "pageRange_other": "第 {{from}}–{{to}} 個，共 {{formatted}} 個工具",
+      "parameterAlreadyExists": "此區段已有同名參數。",
+      "parameterField": "{{section}}，{{name}} 的{{field}}",
+      "parameterTypes": {
+        "integer": "整數",
+        "string": "字串"
+      },
+      "parameters": "參數",
       "propertyName": "新屬性鍵",
       "queryParameters": "查詢參數",
       "reconnect": "重新連線",
+      "removeParameter": "從{{section}}移除 {{name}}",
+      "renameParameter": "重新命名{{section}}中的 {{name}}",
       "save": "儲存",
       "saveFailed": "儲存工具設定失敗",
       "savedSecretPlaceholder": "已儲存 · 輸入新值以取代",
@@ -6073,6 +6108,7 @@
       "triggerLabel_one": "工具，已選 {{formatted}} 個",
       "triggerLabel_other": "工具，已選 {{formatted}} 個",
       "type": "類型",
+      "unsavedChanges": "未儲存的變更",
       "url": "URL",
       "urlPlaceholder": "輸入url",
       "useInMyChatsAria": "在我的聊天中使用 {{toolName}}",

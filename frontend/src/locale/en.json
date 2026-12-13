@@ -2657,11 +2657,9 @@
   },
   "modals": {
     "addAction": {
-      "actionNamePlaceholder": "Action Name",
+      "actionNamePlaceholder": "Action name",
       "addButton": "Add",
-      "formatHelp": "Use only letters, numbers, underscores, and hyphens (e.g., `get_data`, `send_report`, etc.)",
-      "invalidFormat": "Invalid function name format. Use only letters, numbers, underscores, and hyphens.",
-      "title": "New Action"
+      "formatHelp": "Use letters, numbers, underscores or hyphens."
     },
     "agentDetails": {
       "actionFailed": "That didn't work. Please try again.",
@@ -3959,7 +3957,9 @@
       "injection": {
         "flagged": "Possible prompt injection",
         "notice_one": "The description of {{formatted}} action reads like instructions planted for the AI, a possible prompt injection. Check it under Customize before you allow it.",
-        "notice_other": "The descriptions of {{formatted}} actions read like instructions planted for the AI, a possible prompt injection. Check them under Customize before you allow them."
+        "notice_other": "The descriptions of {{formatted}} actions read like instructions planted for the AI, a possible prompt injection. Check them under Customize before you allow them.",
+        "readOnlyNotice_one": "The description of {{formatted}} action reads like instructions planted for the AI, a possible prompt injection.",
+        "readOnlyNotice_other": "The descriptions of {{formatted}} actions read like instructions planted for the AI, a possible prompt injection."
       },
       "label": "Connectors",
       "linear": {
@@ -4000,7 +4000,14 @@
         "groupLabel": "Permission for all of {{group}}",
         "label": "Permission for {{action}}",
         "off": "Off",
-        "saveFailed": "Could not save the permission. Try again."
+        "saveFailed": "Could not save the permission. Try again.",
+        "summary": {
+          "always": "All allowed",
+          "ask": "Ask first for all",
+          "off": "All off"
+        },
+        "viewActions": "View actions",
+        "viewActionsFor": "View actions for {{tool}} ({{group}})"
       },
       "publisher": {
         "built_in": "Built in",
@@ -4055,12 +4062,16 @@
         "ownerShortShared": "The owner's account"
       },
       "status": {
+        "accountCount_one": "{{formatted}} account",
+        "accountCount_other": "{{formatted}} accounts",
         "connect": "Connect",
         "connected": "Connected",
         "connectedCount": "{{formatted}} connected",
+        "connectedOfTotal": "{{connected}} of {{formatted}} connected",
         "custom": "Custom",
         "disabledByAdmin": "Disabled by admin",
         "needsAdminSetup": "Needs admin setup",
+        "needsReconnecting": "Needs reconnecting",
         "paused": "Paused",
         "reconnect": "Reconnect"
       },
@@ -4140,6 +4151,7 @@
         "methodOauth": "Sign in with {{name}}",
         "methodToken": "Use an access token",
         "openSignIn": "Open the {{name}} sign-in",
+        "permissionChanges": "Permission changes save immediately.",
         "rateLimited": "{{name}} is limiting requests from this account until {{time}}. Try again after that.",
         "reconnectTitle": "Reconnect {{name}}",
         "retrievalSettings": "Advanced retrieval settings",
@@ -4296,25 +4308,28 @@
       "approvalAsk": "Ask",
       "approvalAskDescription": "Approve every command before it runs.",
       "approvalFull": "Full access",
-      "approvalFullDescription": "Runs every command without asking, except the safety denylist.",
       "approvalMode": "Approval mode",
-      "auditDecision": "Decision",
+      "auditCommands": "Recent commands",
       "auditDuration": "Duration",
       "auditDurationValue": "{{value}} ms",
       "auditEmpty": "No activity yet.",
-      "auditExit": "Exit",
+      "auditError": "Couldn't load recent commands.",
+      "auditExit": "Exit {{value}}",
       "auditHide": "Hide recent commands",
       "auditLoading": "Loading…",
       "auditShow": "Show recent commands",
       "auditTitle": "Recent activity",
+      "cliVersion": "CLI {{version}}",
+      "confirmAsk": "This device now has Full access. Save again to switch to Ask.",
       "connection": "Connection",
-      "descriptionLabel": "Description (visible to the agent)",
+      "descriptionHint": "Visible to the agent",
+      "descriptionLabel": "Description",
       "descriptionPlaceholder": "What is this machine for?",
       "deviceIdLabel": "Device ID",
       "edit": "Edit",
       "empty": "No paired devices.",
       "fallbackName": "device",
-      "fullAccessWarning": "Full access: agents can run any command on this machine without asking. The safety denylist still applies.",
+      "fullAccessWarning": "Agents can run any command on this machine without asking. The safety denylist still applies.",
       "hostLabel": "Host",
       "identity": "Identity",
       "label": "Devices",
@@ -4323,7 +4338,7 @@
       "loadError": "Couldn't load this device.",
       "nameLabel": "Device name",
       "offline": "Offline",
-      "offlineHint": "Not connected. Run `docsgpt-cli host` on the machine to bring it online.",
+      "offlineHint": "Not connected. Run <code>{{command}}</code> on the machine to bring it online.",
       "online": "Online",
       "pair": "Pair a device",
       "pairing": {
@@ -4332,7 +4347,6 @@
         "descriptionPlaceholder": "Visible to the agent so it can pick the right device.",
         "expired": "This code expired. Generate a new one to pair the device.",
         "formSubtitle": "Set a name, description, and approval mode for the new device.",
-        "fullAccessWarning": "Full access: agents can run any command on this machine without asking. The safety denylist still applies.",
         "installLink": "Don't have docsgpt-cli? Install it",
         "nameLabel": "Device name (optional)",
         "namePlaceholder": "e.g. edge-server",
@@ -4343,11 +4357,14 @@
         "title": "Pair a remote machine",
         "waitingForCli": "Waiting for the CLI to redeem the code…"
       },
+      "refreshConflict": "Settings changed. Retry to load the latest settings before saving.",
       "revoke": "Revoke",
       "revokeConsequence": "The CLI on this device is disconnected and the pairing removed. Pair it again to reconnect.",
       "revokeWarning": "Revoke \"{{name}}\"?",
-      "seen": "seen {{time}}",
-      "subtitle": "Pair remote machines that agents can drive via shell commands."
+      "saveError": "Couldn’t save changes to “{{name}}”.",
+      "seen": "{{status}} · seen {{time}}",
+      "subtitle": "Pair remote machines that agents can drive via shell commands.",
+      "switchToAsk": "Switch to Ask"
     },
     "general": {
       "dark": "Dark",
@@ -5965,10 +5982,16 @@
       "actions": "Actions",
       "add": "Add",
       "addAction": "Add action",
+      "addChecked": "I’ve checked Tools",
+      "addEarlier": "The tool was added with your earlier settings. Submit again to create a separate tool.",
       "addNew": "Add New",
+      "addParameter": "Add a parameter to {{section}}",
       "addProperty": "Add property",
       "addTool": "Add tool",
+      "addUnconfirmed": "Couldn’t confirm whether the tool was added. Check Tools before trying again.",
+      "adding": "Adding tool…",
       "authentication": "Authentication",
+      "availableLoadFailed": "Could not load built-in tools.",
       "body": "Body",
       "bodyContentType": "Body Content Type",
       "bodyTypeHint": {
@@ -5987,9 +6010,11 @@
       },
       "configureToolAria": "Configure {{toolName}}",
       "connectService": "Connect a service",
-      "customName": "Custom Name",
+      "customName": "Custom name",
+      "customNameHint": "Leave blank to use “{{name}}”.",
       "customNamePlaceholder": "Enter a custom name (optional)",
       "delete": "Delete",
+      "deleteAction": "Delete action “{{name}}”",
       "deleteActionConsequence": "It's removed when you save the tool.",
       "deleteActionWarning": "Delete \"{{name}}\"?",
       "deleteConsequence": "Its settings and actions are deleted too. This can't be undone.",
@@ -6005,6 +6030,7 @@
       "fieldType": "Field Type",
       "fileFailed": "The tool was added, but it couldn't go in this folder.",
       "filledBy": "Filled in by",
+      "filteredGroup": "Showing {{shown}} of {{total}}. Group changes apply to all {{total}}.",
       "filters": {
         "all": "All"
       },
@@ -6102,11 +6128,21 @@
       "noToolsFound": "No tools found",
       "noToolsYet": "No tools yet",
       "off": "Off",
+      "openApiLoadFailed": "Could not load the OpenAPI tool editor.",
       "pageRange_one": "{{from}}–{{to}} of {{formatted}} tool",
       "pageRange_other": "{{from}}–{{to}} of {{formatted}} tools",
+      "parameterAlreadyExists": "A parameter with this name already exists in this section.",
+      "parameterField": "{{section}}, {{field}} for {{name}}",
+      "parameterTypes": {
+        "integer": "Integer",
+        "string": "String"
+      },
+      "parameters": "Parameters",
       "propertyName": "New property key",
       "queryParameters": "Query Parameters",
       "reconnect": "Reconnect",
+      "removeParameter": "Remove {{name}} from {{section}}",
+      "renameParameter": "Rename {{name}} in {{section}}",
       "save": "Save",
       "saveFailed": "Failed to save tool configuration",
       "savedSecretPlaceholder": "Saved · enter a new value to replace",
@@ -6139,6 +6175,7 @@
       "triggerLabel_one": "Tools, {{formatted}} selected",
       "triggerLabel_other": "Tools, {{formatted}} selected",
       "type": "Type",
+      "unsavedChanges": "Unsaved changes",
       "url": "URL",
       "urlPlaceholder": "Enter URL",
       "useInMyChatsAria": "Use {{toolName}} in my chats",

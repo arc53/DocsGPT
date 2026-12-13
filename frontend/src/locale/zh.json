@@ -2606,9 +2606,7 @@
     "addAction": {
       "actionNamePlaceholder": "操作名称",
       "addButton": "添加",
-      "formatHelp": "只能使用字母、数字、下划线和连字符（例如 `get_data`、`send_report` 等）",
-      "invalidFormat": "函数名称格式无效。只能使用字母、数字、下划线和连字符。",
-      "title": "新建操作"
+      "formatHelp": "请使用英文字母、数字、下划线或连字符。"
     },
     "agentDetails": {
       "actionFailed": "操作未成功，请重试。",
@@ -3897,7 +3895,8 @@
       },
       "injection": {
         "flagged": "疑似提示词注入",
-        "notice_other": "有 {{formatted}} 个操作的描述看起来像是为 AI 植入的指令，可能是提示词注入。允许之前，请在“自定义”中检查。"
+        "notice_other": "有 {{formatted}} 个操作的描述看起来像是为 AI 植入的指令，可能是提示词注入。允许之前，请在“自定义”中检查。",
+        "readOnlyNotice_other": "有 {{formatted}} 个操作的描述看起来像是为 AI 植入的指令，可能是提示词注入。"
       },
       "label": "连接器",
       "linear": {
@@ -3937,7 +3936,14 @@
         "groupLabel": "{{group}} 的全部权限",
         "label": "{{action}} 的权限",
         "off": "关闭",
-        "saveFailed": "无法保存权限。请重试。"
+        "saveFailed": "无法保存权限。请重试。",
+        "summary": {
+          "always": "全部允许",
+          "ask": "全部先询问",
+          "off": "全部关闭"
+        },
+        "viewActions": "查看操作",
+        "viewActionsFor": "查看 {{tool}} 的操作（{{group}}）"
       },
       "publisher": {
         "built_in": "内置",
@@ -3990,12 +3996,15 @@
         "ownerShortShared": "所有者的账号"
       },
       "status": {
+        "accountCount_other": "{{formatted}} 个账号",
         "connect": "连接",
         "connected": "已连接",
         "connectedCount": "已连接 {{formatted}} 个",
+        "connectedOfTotal": "{{formatted}} 个中有 {{connected}} 个已连接",
         "custom": "自定义",
         "disabledByAdmin": "已被管理员停用",
         "needsAdminSetup": "需要管理员设置",
+        "needsReconnecting": "需要重新连接",
         "paused": "已暂停",
         "reconnect": "重新连接"
       },
@@ -4074,6 +4083,7 @@
         "methodOauth": "使用 {{name}} 登录",
         "methodToken": "使用访问令牌",
         "openSignIn": "打开 {{name}} 登录",
+        "permissionChanges": "权限更改会立即保存。",
         "rateLimited": "{{name}} 在 {{time}} 之前限制此账户的请求。请在此之后重试。",
         "reconnectTitle": "重新连接 {{name}}",
         "retrievalSettings": "高级检索设置",
@@ -4230,25 +4240,28 @@
       "approvalAsk": "询问",
       "approvalAskDescription": "每条命令运行前都需要批准。",
       "approvalFull": "完全访问",
-      "approvalFullDescription": "无需询问即可运行所有命令，安全拒绝列表除外。",
       "approvalMode": "审批模式",
-      "auditDecision": "决定",
+      "auditCommands": "最近的命令",
       "auditDuration": "耗时",
       "auditDurationValue": "{{value}} 毫秒",
       "auditEmpty": "暂无活动。",
-      "auditExit": "退出码",
+      "auditError": "无法加载最近的命令。",
+      "auditExit": "退出码 {{value}}",
       "auditHide": "隐藏最近的命令",
       "auditLoading": "加载中…",
       "auditShow": "显示最近的命令",
       "auditTitle": "近期活动",
+      "cliVersion": "CLI {{version}}",
+      "confirmAsk": "此设备当前为“完全访问”模式。请再次保存以切换到“询问”模式。",
       "connection": "连接",
-      "descriptionLabel": "描述（对智能体可见）",
+      "descriptionHint": "对智能体可见",
+      "descriptionLabel": "描述",
       "descriptionPlaceholder": "这台机器是做什么用的？",
       "deviceIdLabel": "设备 ID",
       "edit": "编辑",
       "empty": "暂无已配对的设备。",
       "fallbackName": "设备",
-      "fullAccessWarning": "完全访问：智能体无需询问即可在此机器上运行任何命令。安全拒绝列表仍然有效。",
+      "fullAccessWarning": "智能体无需询问即可在此机器上运行任何命令。安全拒绝列表仍然有效。",
       "hostLabel": "主机",
       "identity": "标识",
       "label": "设备",
@@ -4257,7 +4270,7 @@
       "loadError": "无法加载此设备。",
       "nameLabel": "设备名称",
       "offline": "离线",
-      "offlineHint": "未连接。在该机器上运行 `docsgpt-cli host` 使其上线。",
+      "offlineHint": "未连接。在该机器上运行 <code>{{command}}</code> 使其上线。",
       "online": "在线",
       "pair": "配对设备",
       "pairing": {
@@ -4266,7 +4279,6 @@
         "descriptionPlaceholder": "对智能体可见，以便其选择正确的设备。",
         "expired": "此代码已过期。请生成新代码以配对设备。",
         "formSubtitle": "为新设备设置名称、描述和审批模式。",
-        "fullAccessWarning": "完全访问：智能体无需询问即可在此机器上运行任何命令。安全拒绝列表仍然有效。",
         "installLink": "还没有 docsgpt-cli？安装它",
         "nameLabel": "设备名称（可选）",
         "namePlaceholder": "例如 edge-server",
@@ -4277,11 +4289,14 @@
         "title": "配对远程机器",
         "waitingForCli": "等待 CLI 兑换代码…"
       },
+      "refreshConflict": "设置已更改。请重试以加载最新设置，然后再保存。",
       "revoke": "撤销",
       "revokeConsequence": "此设备上的 CLI 会断开连接，配对也会被移除。重新配对即可再次连接。",
       "revokeWarning": "撤销“{{name}}”？",
-      "seen": "{{time}}在线",
-      "subtitle": "配对远程机器，让智能体可以通过 shell 命令操作它们。"
+      "saveError": "无法保存对“{{name}}”的更改。",
+      "seen": "{{status}} · {{time}}在线",
+      "subtitle": "配对远程机器，让智能体可以通过 shell 命令操作它们。",
+      "switchToAsk": "切换到“询问”"
     },
     "general": {
       "dark": "暗色",
@@ -5896,10 +5911,16 @@
       "actions": "操作",
       "add": "添加",
       "addAction": "添加操作",
+      "addChecked": "我已查看工具列表",
+      "addEarlier": "工具已按之前的设置添加。如需创建另一个工具，请再次提交。",
       "addNew": "添加新的",
+      "addParameter": "向{{section}}添加参数",
       "addProperty": "添加属性",
       "addTool": "添加工具",
+      "addUnconfirmed": "无法确认是否已添加工具。请先查看工具列表，再重试。",
+      "adding": "正在添加工具…",
       "authentication": "认证",
+      "availableLoadFailed": "无法加载内置工具。",
       "body": "请求体",
       "bodyContentType": "请求体内容类型",
       "bodyTypeHint": {
@@ -5919,8 +5940,10 @@
       "configureToolAria": "配置 {{toolName}}",
       "connectService": "连接服务",
       "customName": "自定义名称",
+      "customNameHint": "留空以使用“{{name}}”。",
       "customNamePlaceholder": "输入自定义名称（可选）",
       "delete": "删除",
+      "deleteAction": "删除操作“{{name}}”",
       "deleteActionConsequence": "保存工具后即会移除。",
       "deleteActionWarning": "删除“{{name}}”？",
       "deleteConsequence": "其设置和操作也会一并删除。此操作无法撤销。",
@@ -5936,6 +5959,7 @@
       "fieldType": "字段类型",
       "fileFailed": "工具已添加，但无法放入此文件夹。",
       "filledBy": "填写方式",
+      "filteredGroup": "显示 {{shown}} 项，共 {{total}} 项。组内更改将应用于全部 {{total}} 项。",
       "filters": {
         "all": "全部"
       },
@@ -6033,11 +6057,21 @@
       "noToolsFound": "未找到工具",
       "noToolsYet": "还没有工具",
       "off": "已关闭",
+      "openApiLoadFailed": "无法加载 OpenAPI 工具编辑器。",
       "pageRange_one": "第 {{from}}–{{to}} 个，共 {{formatted}} 个工具",
       "pageRange_other": "第 {{from}}–{{to}} 个，共 {{formatted}} 个工具",
+      "parameterAlreadyExists": "此部分已存在同名参数。",
+      "parameterField": "{{section}}，{{name}} 的{{field}}",
+      "parameterTypes": {
+        "integer": "整数",
+        "string": "字符串"
+      },
+      "parameters": "参数",
       "propertyName": "新属性键",
       "queryParameters": "查询参数",
       "reconnect": "重新连接",
+      "removeParameter": "从{{section}}移除 {{name}}",
+      "renameParameter": "重命名{{section}}中的 {{name}}",
       "save": "保存",
       "saveFailed": "保存工具配置失败",
       "savedSecretPlaceholder": "已保存 · 输入新值以替换",
@@ -6070,6 +6104,7 @@
       "triggerLabel_one": "工具，已选 {{formatted}} 个",
       "triggerLabel_other": "工具，已选 {{formatted}} 个",
       "type": "类型",
+      "unsavedChanges": "未保存的更改",
       "url": "URL",
       "urlPlaceholder": "输入url",
       "useInMyChatsAria": "在我的聊天中使用 {{toolName}}",

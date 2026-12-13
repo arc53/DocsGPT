@@ -279,7 +279,10 @@ class ConnectionsList(Resource):
 
 @connections_ns.route("/connections/<string:connection_id>")
 class ConnectionDetail(Resource):
-    @api.doc(description="One connection with the sources it syncs and the tools it provides")
+    @api.doc(description=(
+        "One connection with its sources, tools, actions and permissions. Only callers with manage access "
+        "receive tool parameters and account-set values. Other callers receive an empty parameters list."
+    ))
     def get(self, connection_id: str):
         user_id = _user_id()
         if not user_id:
