@@ -16,6 +16,7 @@ const isAvailableTool = (tool: AvailableToolType) =>
   Object.values(tool.configRequirements).every(
     (field) =>
       isObject(field) &&
+      (field.label == null || typeof field.label === 'string') &&
       (field.enum == null ||
         (Array.isArray(field.enum) &&
           field.enum.every(

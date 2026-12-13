@@ -447,10 +447,22 @@ describe('AddToolModal', () => {
       null,
       { ...BUILT_INS[0], name: 'bad-config', configRequirements: null },
       { ...BUILT_INS[0], name: 'bad-field', configRequirements: { key: null } },
+      {
+        ...BUILT_INS[0],
+        name: 'bad-label',
+        configRequirements: { key: { type: 'string', label: { text: 'Key' } } },
+      },
+      {
+        ...BUILT_INS[0],
+        name: 'no-label',
+        displayName: 'No label',
+        configRequirements: { key: { type: 'string' } },
+      },
       { ...BUILT_INS[0], name: 'bad-actions', actions: null },
     ];
     await render();
     expect(titles().filter((title) => title === 'Memory')).toHaveLength(1);
+    expect(titles()).toContain('No label');
     expect(titles()).toContain('Brave');
     expect(document.body.querySelector('[role="alert"]')).toBeNull();
     await filter('unknown');
