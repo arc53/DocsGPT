@@ -78,6 +78,24 @@ const json = async (response: Response | unknown) => {
   return r.json();
 };
 
+// A refusal is known as soon as headers arrive. The deadline can still
+// expire while reading its optional error code.
+const requestDevice = (
+  request: (signal: AbortSignal) => Promise<Response>,
+): Promise<Device> => {
+  let refusedStatus: number | undefined;
+  return withDeadline(async (signal) => {
+    const response = await request(signal);
+    if (!signal.aborted && response.ok === false)
+      refusedStatus = response.status;
+    return (await json(response)) as Device;
+  }).catch((error) => {
+    if (error?.name === 'AbortError' && refusedStatus !== undefined)
+      throw new DevicesApiError(refusedStatus);
+    throw error;
+  });
+};
+
 const devicesService = {
   list: async (token: string | null): Promise<{ devices: Device[] }> => {
     const r = await apiClient.get(endpoints.USER.DEVICES, token);
@@ -85,15 +103,9 @@ const devicesService = {
   },
 
   get: (id: string, token: string | null): Promise<Device> =>
-    withDeadline(async (signal) => {
-      const r = await apiClient.get(
-        endpoints.USER.DEVICE(id),
-        token,
-        {},
-        signal,
-      );
-      return (await json(r)) as Device;
-    }),
+    requestDevice((signal) =>
+      apiClient.get(endpoints.USER.DEVICE(id), token, {}, signal),
+    ),
 
   update: (
     id: string,
@@ -105,16 +117,9 @@ const devicesService = {
     >,
     token: string | null,
   ): Promise<Device> =>
-    withDeadline(async (signal) => {
-      const r = await apiClient.patch(
-        endpoints.USER.DEVICE(id),
-        payload,
-        token,
-        {},
-        signal,
-      );
-      return (await json(r)) as Device;
-    }),
+    requestDevice((signal) =>
+      apiClient.patch(endpoints.USER.DEVICE(id), payload, token, {}, signal),
+    ),
 
   revoke: async (
     id: string,
