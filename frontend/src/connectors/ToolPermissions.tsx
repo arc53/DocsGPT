@@ -171,7 +171,7 @@ function ReadOnlyGroup({
                   title={action.name}
                   className="text-foreground text-sm wrap-anywhere"
                 >
-                  {actionTitle(action.name) || action.name}
+                  {actionTitle(action.name)}
                 </p>
                 {mixed && (
                   <span className="text-muted-foreground text-xs">

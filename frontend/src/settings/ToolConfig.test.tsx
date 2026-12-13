@@ -1156,6 +1156,16 @@ describe('ToolConfig', () => {
         ).toBe('false');
       },
     );
+    it('keeps a valid separator-only action name visible on the disclosure', async () => {
+      const action = { ...apiTool.config.actions.list, name: '_-_' };
+      await renderLive({
+        ...apiTool,
+        config: { actions: { [action.name]: action } },
+      });
+      expect(
+        group('write').querySelector('button[aria-expanded]')?.textContent,
+      ).toContain(action.name);
+    });
     it('uses the entire group for mixed state and bulk edits, including hidden actions', async () => {
       await renderLive({
         ...memory,
