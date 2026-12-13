@@ -191,11 +191,14 @@ export default function Tools() {
   // ToolConfig seeds its form from the tool once; a bump remounts it on the
   // tool as saved (after a reconnect from its ⋯).
   const [toolConfigVersion, setToolConfigVersion] = React.useState(0);
-  // The open tool as a reload sees it when it lands, not as it was sent.
-  const selectedToolRef = React.useRef(selectedTool);
-  React.useEffect(() => {
-    selectedToolRef.current = selectedTool;
-  }, [selectedTool]);
+  // A newer list request can take over a reconnect refresh. Leaving the
+  // editor cancels it, even if the same tool is opened again.
+  const selectedToolId = React.useRef(selectedTool?.id);
+  const pendingReopenId = React.useRef<string | undefined>(undefined);
+  React.useLayoutEffect(() => {
+    selectedToolId.current = selectedTool?.id;
+    pendingReopenId.current = undefined;
+  }, [selectedTool?.id]);
   const [loading, setLoading] = React.useState(false);
   const listRequest = React.useRef(0);
   // The first load failed: an error with Retry, not the empty state.
@@ -447,9 +450,8 @@ export default function Tools() {
     onConnected: () => getUserTools(),
   });
 
-  // `reopenId`: the open tool changed outside its editor (a reconnect);
-  // the editor opens again on the tool as loaded.
-  const getUserTools = (reopenId?: string) => {
+  const getUserTools = (reconnectedId?: string) => {
+    if (reconnectedId) pendingReopenId.current = reconnectedId;
     // Dismissed creates may finish together. Only the latest reload owns
     // the list, the spinner and the error state.
     const request = ++listRequest.current;
@@ -473,9 +475,10 @@ export default function Tools() {
         );
         setUserTools(filtered);
         setHeldUsage({ key: '', inUse: {} });
-        const open = selectedToolRef.current;
+        const reopenId = pendingReopenId.current;
+        pendingReopenId.current = undefined;
         const reopened =
-          reopenId && open && 'id' in open && open.id === reopenId
+          reopenId && selectedToolId.current === reopenId
             ? filtered.find((tool: UserToolType) => tool.id === reopenId)
             : undefined;
         if (reopened) {

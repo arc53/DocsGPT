@@ -719,6 +719,40 @@ describe('Tools', () => {
     expect(toolConfigMounts.count).toBeGreaterThan(mounts);
   });
 
+  it('refreshes the reconnected editor once when a dismissed create overtakes the reload', async () => {
+    await render([ownTool]);
+    await openTool('own');
+    const mounts = toolConfigMounts.count;
+    await act(async () => {
+      detailMenu()[0].onClick(new Event('select'));
+    });
+    let finishReconnect!: (response: unknown) => void;
+    getUserTools.mockImplementationOnce(
+      () => new Promise((resolve) => (finishReconnect = resolve)),
+    );
+    await act(async () => mcpModalProps.mock.calls.at(-1)![0].onServerSaved());
+
+    const moved = {
+      ...ownTool,
+      config: { ...ownTool.config, server_url: 'https://new.example.com/sse' },
+    };
+    const added = { ...ownTool, id: 'added' };
+    getUserTools.mockImplementation(() =>
+      jsonResponse({ tools: [moved, added] }),
+    );
+    await act(async () => addTool.props!.onBuiltInCreated!('added', true));
+    expect(toolConfigProps.mock.calls.at(-1)![0].tool).toEqual(moved);
+    expect(toolConfigMounts.count).toBe(mounts + 1);
+
+    // Neither the late response nor a later list refresh can reset new edits.
+    await act(async () =>
+      finishReconnect(await jsonResponse({ tools: [ownTool] })),
+    );
+    await act(async () => addTool.props!.getUserTools());
+    expect(toolConfigProps.mock.calls.at(-1)![0].tool).toEqual(moved);
+    expect(toolConfigMounts.count).toBe(mounts + 1);
+  });
+
   // Another tool opened while the reload ran keeps its editor (and edits).
   it('leaves another open tool mounted when a reconnect reloads', async () => {
     await render([ownTool, editorTool]);
