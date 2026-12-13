@@ -4299,6 +4299,7 @@
       "auditShow": "Letzte Befehle anzeigen",
       "auditTitle": "Letzte Aktivität",
       "cliVersion": "CLI {{version}}",
+      "confirmAsk": "Für dieses Gerät gilt jetzt „Vollzugriff“. Speichere erneut, um zu „Nachfragen“ zu wechseln.",
       "connection": "Verbindung",
       "descriptionHint": "Für den Agenten sichtbar",
       "descriptionLabel": "Beschreibung",

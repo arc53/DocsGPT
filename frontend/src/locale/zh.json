@@ -4252,6 +4252,7 @@
       "auditShow": "显示最近的命令",
       "auditTitle": "近期活动",
       "cliVersion": "CLI {{version}}",
+      "confirmAsk": "此设备当前为“完全访问”模式。请再次保存以切换到“询问”模式。",
       "connection": "连接",
       "descriptionHint": "对智能体可见",
       "descriptionLabel": "描述",

@@ -652,26 +652,48 @@ describe('RemoteDeviceConfig', () => {
   const conflict = () =>
     new ApiError(409, 'Conflict', 'device_revision_conflict');
 
-  it('retries Ask with the next revision when Full committed but lost its response', async () => {
-    const pending = await queueAskWhileSavingFull(
-      undefined,
-      device({ settings_revision: 0 }),
-    );
-    getDevice.mockResolvedValueOnce(
-      device({ approval_mode: 'full', settings_revision: 1 }),
-    );
-    updateDevice
-      .mockRejectedValueOnce(conflict())
-      .mockResolvedValueOnce(device({ settings_revision: 2 }));
-    await act(async () => pending.reject(new TypeError('Connection lost')));
-    expect(updateDevice.mock.calls).toEqual([
-      ['dev-1', { approval_mode: 'full', settings_revision: 0 }, 'token'],
-      ['dev-1', { approval_mode: 'ask', settings_revision: 0 }, 'token'],
-      ['dev-1', { approval_mode: 'ask', settings_revision: 1 }, 'token'],
-    ]);
-    expect(goBack).toHaveBeenCalledOnce();
-    checkModes('ask', 'ask');
-  });
+  it.each(['lost response', 'revision conflict'])(
+    'waits for confirmation before replacing a conflicting Full after a %s',
+    async (failure) => {
+      const pending = await queueAskWhileSavingFull(
+        undefined,
+        device({ settings_revision: 0 }),
+      );
+      getDevice.mockResolvedValueOnce(
+        device({ approval_mode: 'full', settings_revision: 1 }),
+      );
+      const lost = failure === 'lost response';
+      if (lost) updateDevice.mockRejectedValueOnce(conflict());
+      await act(async () =>
+        pending.reject(lost ? new TypeError('Connection lost') : conflict()),
+      );
+      expect(updateDevice).toHaveBeenCalledTimes(lost ? 2 : 1);
+      if (lost)
+        expect(updateDevice).toHaveBeenLastCalledWith(
+          'dev-1',
+          { approval_mode: 'ask', settings_revision: 0 },
+          'token',
+        );
+      checkModes('full', 'ask');
+      expect(goBack).not.toHaveBeenCalled();
+      const dialog = saveDialog()!;
+      expect(dialog.querySelector('[role="alert"]')?.textContent).toContain(
+        'settings.devices.confirmAsk',
+      );
+
+      updateDevice.mockResolvedValueOnce(device({ settings_revision: 2 }));
+      await act(async () =>
+        dialogButton(dialog, 'components.unsavedChanges.save').click(),
+      );
+      expect(updateDevice).toHaveBeenLastCalledWith(
+        'dev-1',
+        { approval_mode: 'ask', settings_revision: 1 },
+        'token',
+      );
+      expect(goBack).toHaveBeenCalledOnce();
+      checkModes('ask', 'ask');
+    },
+  );
 
   it('keeps a conflicted Full draft for an explicit retry against the latest device', async () => {
     await render(device({ settings_revision: 2 }));

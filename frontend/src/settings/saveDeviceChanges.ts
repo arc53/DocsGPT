@@ -9,7 +9,6 @@ export type DeviceChanges = Partial<
 export type DeviceSave = {
   device: Device;
   changes: DeviceChanges;
-  reversingFull: boolean;
 };
 
 function validDevice(next: Device, id: string): boolean {
@@ -48,14 +47,13 @@ async function patchDevice(
 }
 
 /**
- * Refresh a stale baseline for explicit retry. Only a queued return to Ask
- * after an uncertain Full can retry automatically, once, and only if that
- * won't replace someone else's text edits.
+ * Refresh a stale baseline for explicit retry. Even the very next revision
+ * could be another editor's change after this tab lost a response.
  */
 export async function saveDeviceChanges(
-  { device, changes, reversingFull }: DeviceSave,
+  { device, changes }: DeviceSave,
   getToken: () => string | null | undefined,
-  onConflict: (current: Device) => void,
+  onConflict: (current: Device, error: ApiError) => void,
 ): Promise<Device> {
   const token = getToken();
   if (token === undefined) throw new Error('Stale device save');
@@ -71,25 +69,12 @@ export async function saveDeviceChanges(
     const readToken = getToken();
     if (readToken === undefined) throw error;
     const current = await devicesService.get(device.id, readToken);
-    const retryToken = getToken();
     if (
-      retryToken === undefined ||
-      !validDevice(current, device.id) ||
-      current.settings_revision === undefined
+      getToken() !== undefined &&
+      validDevice(current, device.id) &&
+      current.settings_revision !== undefined
     )
-      throw error;
-    onConflict(current);
-    if (
-      !reversingFull ||
-      changes.approval_mode !== 'ask' ||
-      current.approval_mode !== 'full' ||
-      device.settings_revision === undefined ||
-      current.settings_revision !== device.settings_revision + 1 ||
-      (changes.name !== undefined && current.name !== device.name) ||
-      (changes.description !== undefined &&
-        current.description !== device.description)
-    )
-      throw error;
-    return patchDevice(current, changes, retryToken);
+      onConflict(current, error);
+    throw error;
   }
 }

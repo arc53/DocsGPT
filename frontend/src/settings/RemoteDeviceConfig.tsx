@@ -123,6 +123,9 @@ function DeviceEditor({
   // A queued save can start before React renders the acknowledgement or
   // after Back unmounted the page. Keep the queue's baseline up to date.
   const storedDevice = React.useRef<typeof saved>(null);
+  // A Save already queued when a conflict arrives cannot confirm the
+  // newly loaded revision. Only a fresh click can do that.
+  const pendingConflict = React.useRef<ApiError | null>(null);
   const remember = React.useCallback(
     (device: Device, unconfirmed?: DeviceChanges) => {
       storedDevice.current = { device, unconfirmed };
@@ -264,14 +267,12 @@ function DeviceEditor({
     setSaveFailed(false);
     let baseline = device;
     try {
+      if (pendingConflict.current) throw pendingConflict.current;
       const next = await saveDeviceChanges(
-        {
-          device,
-          changes: payload,
-          reversingFull: unconfirmed?.approval_mode === 'full',
-        },
+        { device, changes: payload },
         queuedToken,
-        (current) => {
+        (current, error) => {
+          pendingConflict.current = error;
           baseline = current;
           remember(current, payload);
           // Keep local edits, but don't turn unrelated server changes
@@ -318,7 +319,7 @@ function DeviceEditor({
           keepFailedSave({
             deviceId,
             owner,
-            save: { device: baseline, changes: payload, reversingFull: false },
+            save: { device: baseline, changes: payload },
           }),
         );
       }
@@ -331,6 +332,7 @@ function DeviceEditor({
   const saveDevice = async () => {
     const current = getSaveToken();
     if (current === undefined) return;
+    pendingConflict.current = null;
     store.dispatch(
       queueSave({ deviceId, owner, principal: principalOf(current) }),
     );
@@ -588,7 +590,14 @@ function DeviceEditor({
                 }
               : undefined
           }
-          error={t('common.actionFailed')}
+          error={(error) =>
+            error instanceof ApiError &&
+            error.code === 'device_revision_conflict' &&
+            device?.approval_mode === 'full' &&
+            approvalMode === 'ask'
+              ? t('settings.devices.confirmAsk')
+              : t('common.actionFailed')
+          }
           onClose={() => setShowLeaveModal(false)}
           onLeave={handleGoBack}
         />

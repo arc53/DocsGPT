@@ -4256,6 +4256,7 @@
       "auditShow": "最近のコマンドを表示",
       "auditTitle": "最近のアクティビティ",
       "cliVersion": "CLI {{version}}",
+      "confirmAsk": "このデバイスは現在「フルアクセス」に設定されています。「毎回確認」に切り替えるには、もう一度保存してください。",
       "connection": "接続",
       "descriptionHint": "エージェントに表示されます",
       "descriptionLabel": "説明",

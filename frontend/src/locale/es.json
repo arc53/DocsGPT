@@ -4456,6 +4456,7 @@
       "auditShow": "Mostrar comandos recientes",
       "auditTitle": "Actividad reciente",
       "cliVersion": "CLI {{version}}",
+      "confirmAsk": "El dispositivo tiene ahora acceso completo. Vuelve a guardar para cambiar a «Preguntar».",
       "connection": "Conexión",
       "descriptionHint": "Visible para el agente",
       "descriptionLabel": "Descripción",

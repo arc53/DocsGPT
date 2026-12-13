@@ -4256,6 +4256,7 @@
       "auditShow": "顯示最近的指令",
       "auditTitle": "近期活動",
       "cliVersion": "CLI {{version}}",
+      "confirmAsk": "此裝置目前為「完整存取」模式。請再次儲存以切換到「詢問」模式。",
       "connection": "連線",
       "descriptionHint": "代理可見",
       "descriptionLabel": "描述",

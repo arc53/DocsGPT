@@ -4320,6 +4320,7 @@
       "auditShow": "Show recent commands",
       "auditTitle": "Recent activity",
       "cliVersion": "CLI {{version}}",
+      "confirmAsk": "This device now has Full access. Save again to switch to Ask.",
       "connection": "Connection",
       "descriptionHint": "Visible to the agent",
       "descriptionLabel": "Description",
