@@ -626,7 +626,7 @@ function DeviceEditor({
                 }
               : undefined
           }
-          error={saveError}
+          externalError={confirmAsk || needsRefresh ? saveError : undefined}
           onClose={() => setShowLeaveModal(false)}
           onLeave={handleGoBack}
         />

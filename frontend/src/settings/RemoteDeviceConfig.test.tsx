@@ -699,6 +699,35 @@ describe('RemoteDeviceConfig', () => {
     expect(container.textContent).not.toContain('settings.devices.confirmAsk');
   });
 
+  it('warns before the first dialog Save if an inline conflict arrives while the dialog is open', async () => {
+    await render(device({ approval_mode: 'full', settings_revision: 1 }));
+    const pending = deferredDevice();
+    updateDevice.mockReturnValueOnce(pending.promise);
+    await selectMode('ask');
+    await clickSave();
+    await clickCrumb();
+    const dialog = saveDialog()!;
+    expect(dialog.querySelector('[role="alert"]')).toBeNull();
+    getDevice.mockResolvedValueOnce(
+      device({ approval_mode: 'full', settings_revision: 2 }),
+    );
+    await act(async () => pending.reject(conflict()));
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toBe(
+      'settings.devices.confirmAsk',
+    );
+    expect(updateDevice).toHaveBeenCalledOnce();
+    updateDevice.mockResolvedValueOnce(device({ settings_revision: 3 }));
+    await act(async () =>
+      dialogButton(dialog, 'components.unsavedChanges.save').click(),
+    );
+    expect(updateDevice).toHaveBeenLastCalledWith(
+      'dev-1',
+      { approval_mode: 'ask', settings_revision: 2 },
+      'token',
+    );
+    expect(goBack).toHaveBeenCalledOnce();
+  });
+
   it('holds the queued reversal when the conflict read times out and retries only the read', async () => {
     const pending = await queueAskWhileSavingFull(
       'Desk',

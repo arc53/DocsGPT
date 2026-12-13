@@ -36,6 +36,7 @@ export default function ConfirmationModal({
   handleCancel,
   variant = 'default',
   error,
+  externalError,
   extra,
   children,
 }: {
@@ -55,6 +56,8 @@ export default function ConfirmationModal({
    * rejection for a message that says why (e.g. the server's).
    */
   error?: string | ((reason: unknown) => string);
+  /** An error from an operation outside the dialog, even before the first submit. */
+  externalError?: string;
   /**
    * A third choice at the footer's start (ModalActions' `extra`). An
    * action is off while the submit is pending, as Cancel is.
@@ -118,11 +121,13 @@ export default function ConfirmationModal({
     handleCancel?.();
   };
 
-  const failureText = !failure
-    ? null
-    : typeof error === 'function'
-      ? error(failure.reason)
-      : (error ?? t('common.actionFailed'));
+  const failureText =
+    externalError ??
+    (!failure
+      ? null
+      : typeof error === 'function'
+        ? error(failure.reason)
+        : (error ?? t('common.actionFailed')));
 
   const alert = failureText ? (
     <Alert variant="destructive">
