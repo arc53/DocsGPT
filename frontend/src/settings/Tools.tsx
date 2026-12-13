@@ -934,15 +934,7 @@ export default function Tools() {
             tool={selectedTool}
             setTool={setSelectedTool}
             handleGoBack={handleGoBack}
-            menu={
-              detailMenuOptions.length > 0 ? (
-                <ActionMenu
-                  size="toolbar"
-                  triggerLabel={t('settings.tools.toolActions')}
-                  options={detailMenuOptions}
-                />
-              ) : undefined
-            }
+            menuOptions={detailMenuOptions}
           />
         )
       ) : (

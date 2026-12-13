@@ -22,21 +22,7 @@ vi.mock('../hooks', () => ({
   useMediaQuery: () => ({ isMobile: false, isDesktop: true }),
 }));
 
-vi.mock('../components/ToolIcon', () => ({ default: () => null }));
 vi.mock('../components/CopyButton', () => ({ default: () => null }));
-vi.mock('../navigation/DetailBreadcrumb', () => ({
-  default: ({
-    parentLabel,
-    onParentClick,
-  }: {
-    parentLabel: string;
-    onParentClick: () => void;
-  }) => (
-    <button type="button" data-testid="crumb" onClick={onParentClick}>
-      {parentLabel}
-    </button>
-  ),
-}));
 // Keep the real modal while capturing its props for direct handler checks.
 const confirmProps: { current: Record<string, unknown> | null } = {
   current: null,
@@ -200,13 +186,13 @@ describe('RemoteDeviceConfig', () => {
   it("puts Revoke in the device's menu after Save", async () => {
     await render(device({}));
     expect(container.querySelector('[data-slot="card"][data-tone]')).toBeNull();
-    const menu = container.querySelector<HTMLButtonElement>(
+    const menu = actions().querySelector<HTMLButtonElement>(
       'button[aria-label="settings.tools.toolActions"]',
     )!;
     expect(menu.dataset.size).toBe('icon');
-    const save = menu.previousElementSibling as HTMLElement;
-    expect(save.textContent).toBe('settings.tools.save');
-    expect(save.dataset.size).toBe('field');
+    expect(actions().lastElementChild).toBe(menu);
+    expect(saveButton().dataset.size).toBe('field');
+    expect(saveButton().querySelector('svg')).toBeNull();
     await act(async () => {
       menu.dispatchEvent(
         new PointerEvent('pointerdown', { bubbles: true, button: 0 }),
@@ -283,7 +269,7 @@ describe('RemoteDeviceConfig', () => {
       .mockResolvedValueOnce({ success: false })
       .mockResolvedValueOnce({ success: true });
     await render(device({}));
-    const menu = container.querySelector<HTMLButtonElement>(
+    const menu = actions().querySelector<HTMLButtonElement>(
       'button[aria-label="settings.tools.toolActions"]',
     )!;
     await act(async () => {
@@ -334,21 +320,66 @@ describe('RemoteDeviceConfig', () => {
     return input;
   };
 
-  const clickSave = async () => {
-    const save = Array.from(container.querySelectorAll('button')).find(
+  // Use only visible parts of the bar. Its inert copies measure available space.
+  const toolbar = () =>
+    container.querySelector<HTMLElement>(
+      '[data-slot="action-bar"][data-place="chrome"]',
+    )!;
+  const actions = () =>
+    toolbar().querySelector<HTMLElement>('[data-slot="action-bar-items"]')!;
+  const start = () =>
+    toolbar().querySelector<HTMLElement>('[data-slot="action-bar-start"]')!;
+  const saveButton = () =>
+    Array.from(actions().querySelectorAll('button')).find(
       (el) => el.textContent === 'settings.tools.save',
     )!;
-    await act(async () => save.click());
+  const clickSave = async () => {
+    await act(async () => saveButton().click());
   };
-
-  const title = () => container.querySelector('h2, h1')?.textContent;
-
+  const title = () =>
+    start().querySelector('[data-slot="action-bar-title"]')?.textContent;
+  const status = () =>
+    actions().querySelector('[data-slot="action-bar-status"]')?.textContent;
   const clickCrumb = async () => {
-    const crumb = container.querySelector<HTMLButtonElement>(
-      '[data-testid="crumb"]',
-    )!;
+    const crumb = start().querySelector('button')!;
+    expect(crumb.textContent).toBe('settings.tools.label');
     await act(async () => crumb.click());
   };
+
+  it('keeps the saved name in the bar and marks the draft until a save succeeds', async () => {
+    await render(device({}));
+    expect(
+      start().querySelector(':scope > svg[aria-hidden="true"]'),
+    ).not.toBeNull();
+    expect(status()).toBeUndefined();
+    await rename('Desk machine');
+    expect(title()).toBe('Laptop');
+    expect(status()).toBe('settings.tools.unsavedChanges');
+    updateDevice
+      .mockRejectedValueOnce(new Error('down'))
+      .mockResolvedValueOnce(device({ name: 'Desk machine' }));
+    await clickSave();
+    expect(title()).toBe('Laptop');
+    expect(status()).toBe('settings.tools.unsavedChanges');
+    await clickSave();
+    expect(title()).toBe('Desk machine');
+    expect(status()).toBeUndefined();
+  });
+
+  it('lets a viewer inspect a device without Save or an empty menu', async () => {
+    getDevice.mockResolvedValue(device({}));
+    await renderTool({ ...tool, access: 'viewer', allowed_actions: ['use'] });
+    expect(actions().querySelector('button')).toBeNull();
+    expect(nameInput().disabled).toBe(true);
+    expect(
+      container.querySelector<HTMLButtonElement>('[role="combobox"]')?.disabled,
+    ).toBe(true);
+    expect(container.querySelector('[role="note"]')?.textContent).toBe(
+      'common.viewOnlyNotice',
+    );
+    await clickCrumb();
+    expect(goBack).toHaveBeenCalledOnce();
+  });
 
   const leaveDialog = () =>
     Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]')).find(
@@ -555,10 +586,7 @@ describe('RemoteDeviceConfig', () => {
     )!;
     await typeInto(description, 'On my desk');
     await rename('');
-    const save = Array.from(container.querySelectorAll('button')).find(
-      (el) => el.textContent === 'settings.tools.save',
-    )!;
-    expect(save.disabled).toBe(true);
+    expect(saveButton().disabled).toBe(true);
 
     const reload = new Event('beforeunload', { cancelable: true });
     window.dispatchEvent(reload);
@@ -706,6 +734,8 @@ describe('RemoteDeviceConfig', () => {
         '[data-slot="empty-state"][data-tone="destructive"]',
       );
     expect(loadError()?.textContent).toContain('settings.devices.loadError');
+    expect(title()).toBe('Remote device');
+    expect(actions().querySelector('button')).toBeNull();
     expect(container.querySelector('input')).toBeNull();
 
     const retry = Array.from(loadError()!.querySelectorAll('button')).find(

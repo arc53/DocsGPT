@@ -2,6 +2,8 @@ import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 
+import type { MenuOption } from '../components/ui/dropdown-menu';
+
 // The store's slices the page reads; each test sets the connections it needs.
 const reduxState = {
   preference: { token: 'token' },
@@ -67,12 +69,12 @@ const toolConfigMounts = vi.hoisted(() => ({ count: 0 }));
 vi.mock('./ToolConfig', async () => {
   const { useEffect } = await import('react');
   return {
-    default: (props: { menu?: React.ReactNode }) => {
+    default: (props: { menuOptions: MenuOption[] }) => {
       toolConfigProps(props);
       useEffect(() => {
         toolConfigMounts.count += 1;
       }, []);
-      return <div data-testid="tool-config">{props.menu}</div>;
+      return <div data-testid="tool-config" />;
     },
   };
 });
@@ -477,8 +479,8 @@ describe('Tools', () => {
       ).click();
     });
   };
-  const detailMenu = () =>
-    container.querySelector('[data-testid="tool-config"] [data-testid="menu"]');
+  const detailMenu = (): MenuOption[] =>
+    toolConfigProps.mock.calls.at(-1)![0].menuOptions;
 
   // A viewer has nothing to do from the open tool's ⋯: no empty menu.
   it("draws no ⋯ on an open tool the caller can't act on", async () => {
@@ -487,7 +489,7 @@ describe('Tools', () => {
     expect(container.querySelector('[data-testid="tool-config"]')).not.toBe(
       null,
     );
-    expect(detailMenu()).toBe(null);
+    expect(detailMenu()).toEqual([]);
   });
 
   // The editor seeds its form from the tool once: after a reconnect it
@@ -496,10 +498,13 @@ describe('Tools', () => {
     await render([ownTool]);
     await openTool('own');
     const mounts = toolConfigMounts.count;
+    expect(detailMenu().map(({ label }) => label)).toEqual([
+      'settings.tools.reconnect',
+      'settings.tools.shareWithTeam',
+      'settings.tools.delete',
+    ]);
     await act(async () => {
-      Array.from(detailMenu()!.querySelectorAll<HTMLButtonElement>('button'))
-        .find((b) => b.textContent === 'settings.tools.reconnect')!
-        .click();
+      detailMenu()[0].onClick(new Event('select'));
     });
     const moved = {
       ...ownTool,

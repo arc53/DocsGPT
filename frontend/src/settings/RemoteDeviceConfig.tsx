@@ -10,12 +10,9 @@ import devicesService, {
 import CopyButton from '../components/CopyButton';
 import ToolIcon from '../components/ToolIcon';
 import UnsavedChangesDialog from '../components/UnsavedChangesDialog';
-import DetailBreadcrumb from '../navigation/DetailBreadcrumb';
-import DeviceAuditList from './DeviceAuditList';
+import ViewOnlyNotice from '../components/ViewOnlyNotice';
+import { ActionBar, ActionBarTitle } from '../components/ui/action-bar';
 import { Alert, AlertDescription } from '../components/ui/alert';
-import { StatusTag } from '../components/ui/status-mark';
-import { Button } from '../components/ui/button';
-import { ActionMenu } from '../components/ui/dropdown-menu';
 import { Collapsible, CollapsibleTrigger } from '../components/ui/collapsible';
 import {
   DescriptionItem,
@@ -33,17 +30,20 @@ import {
   SelectTrigger,
   SelectValue,
 } from '../components/ui/select';
+import { StatusTag } from '../components/ui/status-mark';
 import { useLeaveGuard } from '../hooks/useLeaveGuard';
 import { useQueuedSave } from '../hooks/useQueuedSave';
-import RevokeDeviceModal from './RevokeDeviceModal';
 import { ActiveState } from '../models/misc';
 import { selectToken } from '../preferences/preferenceSlice';
+import { can } from '../utils/accessUtils';
 import {
   EMPTY_VALUE,
   formatRelative,
   formatTimestamp,
 } from '../utils/dateTimeUtils';
 import { isDeviceOnline } from '../utils/deviceUtils';
+import DeviceAuditList from './DeviceAuditList';
+import RevokeDeviceModal from './RevokeDeviceModal';
 import { UserToolType } from './types';
 
 interface Props {
@@ -58,6 +58,9 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
     () => (tool.config?.device_id as string | undefined) || '',
     [tool.config?.device_id],
   );
+
+  const canEdit = can(tool, 'edit');
+  const canRevoke = !!deviceId && can(tool, 'delete');
 
   const [device, setDevice] = React.useState<Device | null>(null);
   const [loading, setLoading] = React.useState(false);
@@ -118,6 +121,7 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
   // A failed reload shows only its error, and Retry replaces the form: no
   // edit is left to keep.
   const hasUnsavedChanges =
+    canEdit &&
     !!device &&
     !loadFailed &&
     ((device.name || '') !== name ||
@@ -142,7 +146,7 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
   // while another runs waits, then sends the edit as it stands.
   const saveDevice = useQueuedSave(async (queued) => {
     const stored = storedDevice.current;
-    if (!deviceId || !stored || loadFailed || !name.trim()) return;
+    if (!canEdit || !deviceId || !stored || loadFailed || !name.trim()) return;
     const payload: Partial<
       Pick<Device, 'name' | 'description' | 'approval_mode'>
     > = {};
@@ -191,16 +195,57 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
     return <LoadingState fill="block" size="lg" />;
   }
 
+  const savedName =
+    (!loadFailed && device?.name) ||
+    tool.customName ||
+    tool.displayName ||
+    tool.name;
+  const header = (
+    <ActionBar
+      place="chrome"
+      crumbs={[{ label: t('settings.tools.label'), onClick: handleBackClick }]}
+      start={
+        <>
+          <ToolIcon name={tool.name} className="shrink-0" />
+          <ActionBarTitle>{savedName}</ActionBarTitle>
+        </>
+      }
+      status={
+        hasUnsavedChanges ? t('settings.tools.unsavedChanges') : undefined
+      }
+      items={
+        canEdit && !loadFailed
+          ? [
+              {
+                look: 'main',
+                label: t('settings.tools.save'),
+                onClick: handleSaveChanges,
+                disabled: !canSave,
+                loading: saving,
+              },
+            ]
+          : []
+      }
+      menu={
+        canRevoke && !loadFailed
+          ? [
+              {
+                label: t('settings.devices.revoke'),
+                icon: Trash2,
+                variant: 'destructive',
+                onClick: () => setRevokeState('ACTIVE'),
+              },
+            ]
+          : []
+      }
+      menuLabel={t('settings.tools.toolActions')}
+    />
+  );
+
   if (loadFailed) {
     return (
       <div className="flex flex-col gap-6">
-        <div className="mb-4 flex min-h-9.5 items-center">
-          <DetailBreadcrumb
-            parentLabel={t('settings.tools.label')}
-            currentLabel={tool.customName || tool.displayName || tool.name}
-            onParentClick={handleBackClick}
-          />
-        </div>
+        {header}
         <EmptyState
           tone="destructive"
           illustration="none"
@@ -213,42 +258,8 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
 
   return (
     <div className="scrollbar-overlay flex flex-col gap-6">
-      <div className="mb-4 flex min-h-9.5 items-center justify-between gap-3">
-        <DetailBreadcrumb
-          parentLabel={t('settings.tools.label')}
-          currentLabel={
-            device?.name || tool.customName || tool.displayName || tool.name
-          }
-          onParentClick={handleBackClick}
-        />
-        <div className="flex shrink-0 items-center gap-2">
-          <Button
-            type="button"
-            size="field"
-            shape="pill"
-            onClick={handleSaveChanges}
-            disabled={!canSave || loading}
-            loading={saving}
-          >
-            {t('settings.tools.save')}
-          </Button>
-          {/* Revoke is the device's ⋯, as Delete is an open tool's. */}
-          {deviceId && (
-            <ActionMenu
-              size="toolbar"
-              triggerLabel={t('settings.tools.toolActions')}
-              options={[
-                {
-                  label: t('settings.devices.revoke'),
-                  icon: Trash2,
-                  variant: 'destructive',
-                  onClick: () => setRevokeState('ACTIVE'),
-                },
-              ]}
-            />
-          )}
-        </div>
-      </div>
+      {header}
+      {!canEdit && <ViewOnlyNotice />}
 
       {saveFailed && (
         <Alert variant="destructive">
@@ -257,20 +268,6 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
       )}
 
       <div className="flex flex-wrap items-center gap-3">
-        <ToolIcon
-          name={tool.name}
-          title={t('settings.tools.toolIconTitle', { name: tool.displayName })}
-          className="size-7"
-        />
-        <SectionHeader
-          size="title"
-          title={
-            device?.name ||
-            tool.customName ||
-            tool.displayName ||
-            t('settings.devices.fallbackName')
-          }
-        />
         <StatusTag level={online ? 'success' : 'neutral'} label={pillText} />
         {device?.approval_mode === 'full' && (
           <StatusTag
@@ -290,6 +287,7 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
         <FormField
           label={t('settings.devices.nameLabel')}
           labelSurface="background"
+          disabled={!canEdit}
           className="w-full max-w-[340px]"
         >
           <Input
@@ -301,6 +299,7 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
         <FormField
           label={t('settings.devices.descriptionLabel')}
           labelSurface="background"
+          disabled={!canEdit}
           className="w-full max-w-[340px]"
         >
           <Input
@@ -319,6 +318,7 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
           <FormField
             label={t('settings.devices.approvalMode')}
             labelSurface="background"
+            disabled={!canEdit}
             hint={
               approvalMode === 'full'
                 ? t('settings.devices.approvalFullDescription')
@@ -415,12 +415,10 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
         </Collapsible>
       </section>
 
-      {deviceId && (
+      {canRevoke && (
         <RevokeDeviceModal
           deviceId={deviceId}
-          name={
-            device?.name || tool.customName || tool.displayName || tool.name
-          }
+          name={savedName}
           usage={tool.used_by}
           modalState={revokeState}
           setModalState={setRevokeState}

@@ -11,7 +11,7 @@ import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
 
 import userService from '../api/services/userService';
-import ConfigFields from '../components/ConfigFields';
+import ConfigFields, { shouldShowField } from '../components/ConfigFields';
 import ViewOnlyNotice from '../components/ViewOnlyNotice';
 import SearchInput from '../components/SearchInput';
 import UnsavedChangesDialog from '../components/UnsavedChangesDialog';
@@ -52,7 +52,11 @@ import PermissionGroup, {
   PermissionSelect,
 } from '../connectors/PermissionGroup';
 import type { ActionPermission } from '../connectors/types';
-import DetailBreadcrumb from '../navigation/DetailBreadcrumb';
+import ToolIcon from '../components/ToolIcon';
+import { ActionBar, ActionBarTitle } from '../components/ui/action-bar';
+import type { MenuOption } from '../components/ui/dropdown-menu';
+import { Card } from '../components/ui/card';
+import { SettingRow } from '../components/ui/setting-row';
 import ImportSpecModal from '../modals/ImportSpecModal';
 import { ActiveState } from '../models/misc';
 import { selectToken } from '../preferences/preferenceSlice';
@@ -201,13 +205,13 @@ export default function ToolConfig({
   tool,
   setTool,
   handleGoBack,
-  menu,
+  menuOptions = [],
 }: {
   tool: UserToolType | APIToolType;
   setTool: (tool: UserToolType | APIToolType) => void;
   handleGoBack: () => void;
   /** The tool's ⋯ (its tile's menu less Edit / View), last in the crumb row. */
-  menu?: React.ReactNode;
+  menuOptions?: MenuOption[];
 }) {
   const token = useSelector(selectToken);
   const configRequirements = React.useMemo(
@@ -309,15 +313,10 @@ export default function ToolConfig({
   };
 
   const validateConfig = () => {
-    if (tool.name === 'api_tool') return true;
+    if (tool.name === 'api_tool' || !canEditCredentials) return true;
     const newErrors: { [key: string]: string } = {};
     Object.entries(configRequirements).forEach(([key, spec]) => {
-      if (spec.depends_on) {
-        const visible = Object.entries(spec.depends_on).every(
-          ([dk, dv]) => configValues[dk] === dv,
-        );
-        if (!visible) return;
-      }
+      if (!shouldShowField(spec, configValues)) return;
       if (spec.required && !configValues[key]?.toString().trim()) {
         const hasEncCreds = !!(tool as any).config?.has_encrypted_credentials;
         if (!(spec.secret && hasEncCreds)) {
@@ -537,31 +536,45 @@ export default function ToolConfig({
       },
     });
   };
+  const displayName = tool.displayName || tool.name;
+  const showAuth =
+    tool.name !== 'api_tool' &&
+    Object.values(configRequirements).some((spec) =>
+      shouldShowField(spec, configValues),
+    );
   return (
-    <div className="scrollbar-overlay flex flex-col gap-4">
-      <div className="mb-4 flex min-h-9.5 items-center justify-between gap-3">
-        <DetailBreadcrumb
-          parentLabel={t('settings.tools.label')}
-          currentLabel={tool.customName || tool.displayName || tool.name}
-          onParentClick={handleBackClick}
-        />
-        <div className="flex shrink-0 items-center gap-2">
-          {!readOnly && (
-            <Button
-              type="button"
-              size="field"
-              shape="pill"
-              onClick={handleSaveChanges}
-              // A draft (no id yet) is saved to create it.
-              disabled={!hasUnsavedChanges && !!tool.id}
-              loading={saving}
-            >
-              {t('settings.tools.save')}
-            </Button>
-          )}
-          {menu}
-        </div>
-      </div>
+    <div className="scrollbar-overlay flex min-w-0 flex-col gap-6">
+      <ActionBar
+        place="chrome"
+        className="mb-2"
+        crumbs={[
+          { label: t('settings.tools.label'), onClick: handleBackClick },
+        ]}
+        start={
+          <>
+            <ToolIcon name={tool.name} className="shrink-0" />
+            <ActionBarTitle>{tool.customName || displayName}</ActionBarTitle>
+          </>
+        }
+        status={
+          hasUnsavedChanges ? t('settings.tools.unsavedChanges') : undefined
+        }
+        items={
+          readOnly
+            ? []
+            : [
+                {
+                  look: 'main',
+                  label: t('settings.tools.save'),
+                  onClick: handleSaveChanges,
+                  disabled: !hasUnsavedChanges && !!tool.id,
+                  loading: saving,
+                },
+              ]
+        }
+        menu={menuOptions}
+        menuLabel={t('settings.tools.toolActions')}
+      />
       {readOnly && <ViewOnlyNotice />}
       {!readOnly && !canEditCredentials && (
         <ViewOnlyNotice
@@ -573,53 +586,63 @@ export default function ToolConfig({
         />
       )}
       {saveError && (
-        <Alert variant="destructive" className="mb-2">
+        <Alert variant="destructive">
           <AlertDescription>{saveError}</AlertDescription>
         </Alert>
       )}
-      <FormField
-        label={t('settings.tools.customName')}
-        labelSurface="background"
-        className="mt-4 w-full max-w-96"
+      <Card
+        variant="subtle"
+        padding="lg"
+        className="@container flex flex-col gap-6"
       >
-        <Input
-          type="text"
-          value={customName}
-          onChange={(e) => setCustomName(e.target.value)}
-          placeholder={t('settings.tools.customNamePlaceholder')}
-          disabled={!canEdit}
-        />
-      </FormField>
-      <div className="mt-1">
-        {tool.name !== 'api_tool' &&
-          Object.keys(configRequirements).length > 0 && (
-            <div className="flex flex-col gap-4">
-              <SectionHeader
-                as="h3"
-                size="xs"
-                title={t('settings.tools.authentication')}
+        <SettingRow
+          stack
+          label={t('settings.tools.customName')}
+          description={
+            <span className="wrap-anywhere">
+              {t('settings.tools.customNameHint', {
+                name: displayName,
+                interpolation: { escapeValue: false },
+              })}
+            </span>
+          }
+        >
+          <Input
+            type="text"
+            value={customName}
+            onChange={(e) => setCustomName(e.target.value)}
+            placeholder={displayName}
+            disabled={!canEdit}
+            className="sm:w-64 @2xl:w-96"
+          />
+        </SettingRow>
+        {showAuth && (
+          <div className="flex flex-col gap-5">
+            <SectionHeader
+              as="h2"
+              size="xs"
+              title={t('settings.tools.authentication')}
+            />
+            <fieldset disabled={!canEditCredentials} className="min-w-0">
+              <ConfigFields
+                paired
+                labelSurface="background"
+                configRequirements={configRequirements}
+                values={configValues}
+                onChange={handleFieldChange}
+                errors={configErrors}
+                isEditing
+                hasEncryptedCredentials={
+                  !!tool.config &&
+                  'has_encrypted_credentials' in tool.config &&
+                  !!tool.config.has_encrypted_credentials
+                }
               />
-              <fieldset
-                disabled={!canEditCredentials}
-                className="max-w-96 min-w-0"
-              >
-                <ConfigFields
-                  labelSurface="background"
-                  configRequirements={configRequirements}
-                  values={configValues}
-                  onChange={handleFieldChange}
-                  errors={configErrors}
-                  isEditing
-                  hasEncryptedCredentials={
-                    !!(tool as any).config?.has_encrypted_credentials
-                  }
-                />
-              </fieldset>
-            </div>
-          )}
-      </div>
+            </fieldset>
+          </div>
+        )}
+      </Card>
       <div className="flex flex-col gap-4">
-        <div className="bg-border mx-0 my-2 h-[0.8px] w-full rounded-full"></div>
         <SectionHeader
           title={t('settings.tools.actions')}
           actions={

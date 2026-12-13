@@ -13,13 +13,6 @@ vi.mock('react-i18next', () => ({
 }));
 
 vi.mock('../hooks', () => ({ useDarkTheme: () => [false, () => {}] }));
-vi.mock('../navigation/DetailBreadcrumb', () => ({
-  default: ({ onParentClick }: { onParentClick: () => void }) => (
-    <button type="button" onClick={onParentClick}>
-      back
-    </button>
-  ),
-}));
 type ConfirmProps = {
   message: string;
   description?: string;
@@ -150,7 +143,7 @@ describe('ToolConfig', () => {
 
   const render = async (
     tool: UserToolType | APIToolType,
-    menu?: React.ReactNode,
+    menuOptions?: React.ComponentProps<typeof ToolConfig>['menuOptions'],
   ) => {
     await act(async () => {
       root.render(
@@ -158,7 +151,7 @@ describe('ToolConfig', () => {
           tool={tool}
           setTool={() => {}}
           handleGoBack={() => {}}
-          menu={menu}
+          menuOptions={menuOptions}
         />,
       );
     });
@@ -166,13 +159,16 @@ describe('ToolConfig', () => {
 
   const buttonByText = (text: string) =>
     Array.from(container.querySelectorAll<HTMLElement>('button')).find(
-      (el) => el.textContent === text,
+      (el) => !el.closest('[inert]') && el.textContent === text,
     );
 
   // The field height every page header's buttons share.
   it('renders the header Save as a field pill with no class overrides', async () => {
     await render(userTool);
     const save = buttonByText('settings.tools.save');
+    expect(
+      save?.closest('[data-slot="action-bar"]')?.getAttribute('data-place'),
+    ).toBe('chrome');
     expect(save?.dataset.size).toBe('field');
     expect(save?.dataset.shape).toBe('pill');
     expect(save?.className).not.toMatch(/text-white|text-xs/);
@@ -180,9 +176,64 @@ describe('ToolConfig', () => {
 
   // The tool's ⋯ ends the crumb row, after Save.
   it('puts the menu after Save', async () => {
-    await render(userTool, <button type="button">menu</button>);
+    await render(userTool, [{ label: 'Rename', onClick: vi.fn() }]);
     const save = buttonByText('settings.tools.save')!;
-    expect(save.nextElementSibling?.textContent).toBe('menu');
+    const items = save.closest('[data-slot="action-bar-items"]');
+    expect(items?.lastElementChild?.getAttribute('aria-label')).toBe(
+      'settings.tools.toolActions',
+    );
+  });
+
+  it('names the field even without an icon and keeps the saved name in the bar until Save', async () => {
+    await render({ ...userTool, name: 'unknown_tool', customName: 'Saved' });
+    const row = container.querySelector('[data-slot="setting-row"]')!;
+    const input = row.querySelector('input')!;
+    expect(row.querySelector('label')?.htmlFor).toBe(input.id);
+    expect(
+      document.getElementById(input.getAttribute('aria-describedby')!)
+        ?.textContent,
+    ).toBe('settings.tools.customNameHint');
+    expect(input.placeholder).toBe('Brave');
+    expect(row.closest('[data-slot="card"]')).not.toBeNull();
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )?.set?.call(input, 'Edited');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const bar = container.querySelector('[data-slot="action-bar"]')!;
+    expect(
+      bar.querySelector(
+        '[data-slot="action-bar-lead"] [data-slot="action-bar-title"]',
+      )?.textContent,
+    ).toBe('Saved');
+    expect(
+      bar.querySelector(
+        '[data-slot="action-bar-items"] [data-slot="action-bar-status"]',
+      )?.textContent,
+    ).toBe('settings.tools.unsavedChanges');
+    expect(bar.querySelector('[aria-haspopup="menu"]')).toBeNull();
+    expect(container.textContent).not.toContain(
+      'settings.tools.authentication',
+    );
+  });
+
+  it('omits authentication when no field applies', async () => {
+    await render({
+      ...userTool,
+      configRequirements: {
+        key: {
+          type: 'string',
+          label: 'Key',
+          description: '',
+          depends_on: { mode: 'token' },
+        },
+      },
+    } as UserToolType);
+    expect(container.textContent).not.toContain(
+      'settings.tools.authentication',
+    );
   });
 
   it('renders the actions search as a labelled pill SearchInput with an inset icon', async () => {
@@ -223,7 +274,7 @@ describe('ToolConfig', () => {
     updateTool.mockRejectedValue(new Error('nope'));
     await render({ ...userTool, customName: '' });
     const name = container.querySelector<HTMLInputElement>(
-      'input[placeholder="settings.tools.customNamePlaceholder"]',
+      '[data-slot="setting-row"] input',
     );
     await act(async () => {
       const setter = Object.getOwnPropertyDescriptor(
@@ -256,7 +307,7 @@ describe('ToolConfig', () => {
       );
     });
     const name = container.querySelector<HTMLInputElement>(
-      'input[placeholder="settings.tools.customNamePlaceholder"]',
+      '[data-slot="setting-row"] input',
     );
     await act(async () => {
       const setter = Object.getOwnPropertyDescriptor(
@@ -267,7 +318,7 @@ describe('ToolConfig', () => {
       name?.dispatchEvent(new Event('input', { bubbles: true }));
     });
     confirm.props = null;
-    await act(async () => buttonByText('back')?.click());
+    await act(async () => buttonByText('settings.tools.label')?.click());
     expect(confirm.props).not.toBeNull();
     expect(confirm.props!.error).toBe('settings.tools.saveFailed');
     let result: void | Promise<unknown>;
@@ -292,7 +343,7 @@ describe('ToolConfig', () => {
     });
     const name = () =>
       container.querySelector<HTMLInputElement>(
-        'input[placeholder="settings.tools.customNamePlaceholder"]',
+        '[data-slot="setting-row"] input',
       );
     await act(async () => {
       const setter = Object.getOwnPropertyDescriptor(
@@ -303,7 +354,7 @@ describe('ToolConfig', () => {
       name()?.dispatchEvent(new Event('input', { bubbles: true }));
     });
     confirm.props = null;
-    await act(async () => buttonByText('back')?.click());
+    await act(async () => buttonByText('settings.tools.label')?.click());
     const dialog = confirm.props!;
     expect(dialog.message).toBe('components.unsavedChanges.saveTitle');
     expect(dialog.description).toBe(
@@ -329,7 +380,7 @@ describe('ToolConfig', () => {
     expect(name()?.value).toBe('Renamed');
 
     // Don't save goes back.
-    await act(async () => buttonByText('back')?.click());
+    await act(async () => buttonByText('settings.tools.label')?.click());
     await act(async () => confirm.props!.extra!.onClick!());
     expect(handleGoBack).toHaveBeenCalledTimes(1);
   });
@@ -338,7 +389,7 @@ describe('ToolConfig', () => {
     updateTool.mockResolvedValue({ ok: false, status: 400 });
     await render({ ...userTool, customName: '' });
     const name = container.querySelector<HTMLInputElement>(
-      'input[placeholder="settings.tools.customNamePlaceholder"]',
+      '[data-slot="setting-row"] input',
     );
     await act(async () => {
       const setter = Object.getOwnPropertyDescriptor(
@@ -400,7 +451,7 @@ describe('ToolConfig', () => {
 
     const rename = async () => {
       const name = container.querySelector<HTMLInputElement>(
-        'input[placeholder="settings.tools.customNamePlaceholder"]',
+        '[data-slot="setting-row"] input',
       );
       await act(async () => {
         const setter = Object.getOwnPropertyDescriptor(
@@ -789,7 +840,7 @@ describe('ToolConfig', () => {
       el.matches(':disabled') || el.closest('fieldset[disabled]') !== null;
     const nameInput = () =>
       container.querySelector<HTMLInputElement>(
-        'input[placeholder="settings.tools.customNamePlaceholder"]',
+        '[data-slot="setting-row"] input',
       )!;
     const expandFirstAction = async () => {
       await act(async () => {
@@ -990,7 +1041,7 @@ describe('ToolConfig', () => {
       );
     });
     const name = container.querySelector<HTMLInputElement>(
-      'input[placeholder="settings.tools.customNamePlaceholder"]',
+      '[data-slot="setting-row"] input',
     );
     await act(async () => {
       Object.getOwnPropertyDescriptor(
