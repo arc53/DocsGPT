@@ -49,7 +49,13 @@ import {
   queueSave,
 } from './deviceSavesSlice';
 import RevokeDeviceModal from './RevokeDeviceModal';
-import { type DeviceChanges, saveDeviceChanges } from './saveDeviceChanges';
+import {
+  type DeviceChanges,
+  DeviceConflict,
+  type DeviceSave,
+  isFreshRevision,
+  saveDeviceChanges,
+} from './saveDeviceChanges';
 import { UserToolType } from './types';
 
 interface Props {
@@ -103,8 +109,10 @@ function DeviceEditor({
   const [saved, setSaved] = React.useState<{
     device: Device;
     unconfirmed?: DeviceChanges;
+    conflict?: DeviceSave['conflict'];
   } | null>(null);
   const device = saved?.device;
+  const needsRefresh = saved?.conflict === 'refresh';
   const [loading, setLoading] = React.useState(false);
   const [name, setName] = React.useState<string>('');
   const [description, setDescription] = React.useState<string>('');
@@ -125,10 +133,14 @@ function DeviceEditor({
   const storedDevice = React.useRef<typeof saved>(null);
   // A Save already queued when a conflict arrives cannot confirm the
   // newly loaded revision. Only a fresh click can do that.
-  const pendingConflict = React.useRef<ApiError | null>(null);
+  const pendingConflict = React.useRef<DeviceConflict | null>(null);
   const remember = React.useCallback(
-    (device: Device, unconfirmed?: DeviceChanges) => {
-      storedDevice.current = { device, unconfirmed };
+    (
+      device: Device,
+      unconfirmed?: DeviceChanges,
+      conflict?: DeviceSave['conflict'],
+    ) => {
+      storedDevice.current = { device, unconfirmed, conflict };
       setSaved(storedDevice.current);
     },
     [],
@@ -161,11 +173,13 @@ function DeviceEditor({
         if (canEdit && queue?.failure && !queue.pending && d.id === deviceId) {
           // The editor takes over the retry. Show the server's current
           // settings alongside the unsaved draft, like a local failure.
-          const { changes } = queue.failure;
-          remember(d, changes);
-          setName(changes.name ?? d.name);
-          setDescription(changes.description ?? d.description ?? '');
-          setApprovalMode(changes.approval_mode ?? d.approval_mode);
+          const { changes, device: previous, conflict } = queue.failure;
+          const fresh = isFreshRevision(d, previous);
+          const current = conflict && !fresh ? previous : d;
+          remember(current, changes, conflict && fresh ? 'confirm' : conflict);
+          setName(changes.name ?? current.name);
+          setDescription(changes.description ?? current.description ?? '');
+          setApprovalMode(changes.approval_mode ?? current.approval_mode);
           setSaveFailed(true);
           store.dispatch(dismissFailedSave({ deviceId, owner: queue.owner }));
         } else {
@@ -268,29 +282,11 @@ function DeviceEditor({
 
     setSaving(true);
     setSaveFailed(false);
-    let baseline = device;
     try {
       if (pendingConflict.current) throw pendingConflict.current;
       const next = await saveDeviceChanges(
-        { device, changes: payload },
+        { device, changes: payload, conflict: stored.conflict },
         queuedToken,
-        (current, error) => {
-          pendingConflict.current = error;
-          baseline = current;
-          remember(current, payload);
-          // Keep local edits, but don't turn unrelated server changes
-          // into edits that the next Save would silently overwrite.
-          if (payload.name === undefined)
-            setName((draft) => (draft === name ? current.name : draft));
-          if (payload.description === undefined)
-            setDescription((draft) =>
-              draft === description ? (current.description ?? '') : draft,
-            );
-          if (payload.approval_mode === undefined)
-            setApprovalMode((draft) =>
-              draft === approvalMode ? current.approval_mode : draft,
-            );
-        },
       );
       remember(next);
       if (requestId !== loadRequestId.current) return;
@@ -306,6 +302,24 @@ function DeviceEditor({
         );
       }
     } catch (error) {
+      const conflict = error instanceof DeviceConflict ? error : undefined;
+      const baseline = conflict?.current ?? device;
+      if (conflict) {
+        pendingConflict.current = conflict;
+        remember(baseline, payload, conflict.stage);
+        // Keep local edits, but don't turn unrelated server changes
+        // into edits that the next Save would silently overwrite.
+        if (conflict.current && payload.name === undefined)
+          setName((draft) => (draft === name ? baseline.name : draft));
+        if (conflict.current && payload.description === undefined)
+          setDescription((draft) =>
+            draft === description ? (baseline.description ?? '') : draft,
+          );
+        if (conflict.current && payload.approval_mode === undefined)
+          setApprovalMode((draft) =>
+            draft === approvalMode ? baseline.approval_mode : draft,
+          );
+      }
       // A lost response can hide a committed change. Explicitly resend every
       // affected field on the next save, even a reversal to the previous
       // value. A refusal doesn't undo uncertainty from an earlier request.
@@ -314,7 +328,7 @@ function DeviceEditor({
         error.status >= 400 &&
         error.status < 500 &&
         error.status !== 408;
-      if (!refused) remember(baseline, payload);
+      if (!conflict && !refused) remember(baseline, payload);
       // The modal or inline alert owns failures while mounted. After Back,
       // retain only the final request, never an edit superseded in the queue.
       if (!queued() && !goBack.current && queuedToken() !== undefined) {
@@ -322,7 +336,11 @@ function DeviceEditor({
           keepFailedSave({
             deviceId,
             owner,
-            save: { device: baseline, changes: payload },
+            save: {
+              device: baseline,
+              changes: payload,
+              conflict: conflict?.stage,
+            },
           }),
         );
       }
@@ -393,7 +411,7 @@ function DeviceEditor({
           ? [
               {
                 look: 'main',
-                label: t('settings.tools.save'),
+                label: needsRefresh ? t('retry') : t('settings.tools.save'),
                 onClick: handleSaveChanges,
                 disabled: !canSave,
                 loading: saving,
@@ -438,7 +456,11 @@ function DeviceEditor({
 
       {saveFailed && (
         <Alert variant="destructive">
-          <AlertDescription>{t('common.actionFailed')}</AlertDescription>
+          <AlertDescription>
+            {needsRefresh
+              ? t('settings.devices.refreshConflict')
+              : t('common.actionFailed')}
+          </AlertDescription>
         </Alert>
       )}
 
@@ -581,6 +603,7 @@ function DeviceEditor({
       {showLeaveModal && (
         <UnsavedChangesDialog
           name={device?.name}
+          submitLabel={needsRefresh ? t('retry') : undefined}
           // Offered only while the edit can be saved; a blank name can't.
           onSave={
             canSave
@@ -593,14 +616,17 @@ function DeviceEditor({
                 }
               : undefined
           }
-          error={(error) =>
-            error instanceof ApiError &&
-            error.code === 'device_revision_conflict' &&
-            device?.approval_mode === 'full' &&
-            approvalMode === 'ask'
-              ? t('settings.devices.confirmAsk')
-              : t('common.actionFailed')
-          }
+          error={(error) => {
+            if (error instanceof DeviceConflict) {
+              if (!error.current) return t('settings.devices.refreshConflict');
+              if (
+                error.current.approval_mode === 'full' &&
+                approvalMode === 'ask'
+              )
+                return t('settings.devices.confirmAsk');
+            }
+            return t('common.actionFailed');
+          }}
           onClose={() => setShowLeaveModal(false)}
           onLeave={handleGoBack}
         />

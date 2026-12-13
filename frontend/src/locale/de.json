@@ -4336,6 +4336,7 @@
         "title": "Entfernten Rechner koppeln",
         "waitingForCli": "Warte, bis die CLI den Code einlöst…"
       },
+      "refreshConflict": "Die Einstellungen haben sich geändert. Versuche erneut, die aktuellen Einstellungen vor dem Speichern zu laden.",
       "revoke": "Widerrufen",
       "revokeConsequence": "Die CLI auf diesem Gerät wird getrennt und die Kopplung entfernt. Koppel es erneut, um es wieder zu verbinden.",
       "revokeWarning": "\"{{name}}\" widerrufen?",

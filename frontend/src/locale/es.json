@@ -4493,6 +4493,7 @@
         "title": "Emparejar una máquina remota",
         "waitingForCli": "Esperando a que la CLI canjee el código…"
       },
+      "refreshConflict": "La configuración ha cambiado. Vuelve a cargarla antes de guardar.",
       "revoke": "Revocar",
       "revokeConsequence": "La CLI de este dispositivo se desconecta y se elimina el emparejamiento. Vuelve a emparejarlo para reconectarlo.",
       "revokeWarning": "¿Revocar \"{{name}}\"?",

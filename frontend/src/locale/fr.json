@@ -4493,6 +4493,7 @@
         "title": "Associer une machine distante",
         "waitingForCli": "En attente de l’utilisation du code par la CLI…"
       },
+      "refreshConflict": "Les paramètres ont changé. Réessayez de charger les derniers paramètres avant d’enregistrer.",
       "revoke": "Révoquer",
       "revokeConsequence": "La CLI de cet appareil est déconnectée et l’association supprimée. Associez-le de nouveau pour le reconnecter.",
       "revokeWarning": "Révoquer « {{name}} » ?",

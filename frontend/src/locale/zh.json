@@ -4289,6 +4289,7 @@
         "title": "配对远程机器",
         "waitingForCli": "等待 CLI 兑换代码…"
       },
+      "refreshConflict": "设置已更改。请重试以加载最新设置，然后再保存。",
       "revoke": "撤销",
       "revokeConsequence": "此设备上的 CLI 会断开连接，配对也会被移除。重新配对即可再次连接。",
       "revokeWarning": "撤销“{{name}}”？",

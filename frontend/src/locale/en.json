@@ -4357,6 +4357,7 @@
         "title": "Pair a remote machine",
         "waitingForCli": "Waiting for the CLI to redeem the code…"
       },
+      "refreshConflict": "Settings changed. Retry to load the latest settings before saving.",
       "revoke": "Revoke",
       "revokeConsequence": "The CLI on this device is disconnected and the pairing removed. Pair it again to reconnect.",
       "revokeWarning": "Revoke \"{{name}}\"?",

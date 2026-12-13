@@ -10,6 +10,7 @@ import {
   ToastFooter,
   ToastHeader,
   ToastItem,
+  ToastMessage,
   ToastTitle,
 } from '../components/ui/toast';
 import { selectToken } from '../preferences/preferenceSlice';
@@ -19,7 +20,10 @@ import {
   keepFailedSave,
   queueSave,
 } from '../settings/deviceSavesSlice';
-import { saveDeviceChanges } from '../settings/saveDeviceChanges';
+import {
+  DeviceConflict,
+  saveDeviceChanges,
+} from '../settings/saveDeviceChanges';
 import type { RootState } from '../store';
 
 /** A save the user requested before leaving failed after the editor closed. */
@@ -40,15 +44,20 @@ export default function DeviceSaveToast() {
         return selectToken(state);
     };
     store.dispatch(queueSave({ ...editor, principal }));
-    let device = failure.device;
     try {
-      await saveDeviceChanges(failure, getToken, (current) => {
-        device = current;
-      });
+      await saveDeviceChanges(failure, getToken);
       store.dispatch(dismissFailedSave(editor));
-    } catch {
+    } catch (error) {
+      const conflict = error instanceof DeviceConflict ? error : undefined;
       store.dispatch(
-        keepFailedSave({ ...editor, save: { ...failure, device } }),
+        keepFailedSave({
+          ...editor,
+          save: {
+            device: conflict?.current ?? failure.device,
+            changes: failure.changes,
+            conflict: conflict?.stage,
+          },
+        }),
       );
     } finally {
       store.dispatch(finishSave(editor));
@@ -82,17 +91,25 @@ export default function DeviceSaveToast() {
               </Button>
             </ToastActions>
           </ToastHeader>
-          {mode && (
+          {failure.conflict === 'refresh' ? (
             <ToastContent>
-              <ToastItem
-                label={t('settings.devices.approvalMode')}
-                meta={
-                  mode === 'ask'
-                    ? t('settings.devices.approvalAsk')
-                    : t('settings.devices.approvalFull')
-                }
-              />
+              <ToastMessage size="sm">
+                {t('settings.devices.refreshConflict')}
+              </ToastMessage>
             </ToastContent>
+          ) : (
+            mode && (
+              <ToastContent>
+                <ToastItem
+                  label={t('settings.devices.approvalMode')}
+                  meta={
+                    mode === 'ask'
+                      ? t('settings.devices.approvalAsk')
+                      : t('settings.devices.approvalFull')
+                  }
+                />
+              </ToastContent>
+            )
           )}
           <ToastFooter>
             <Button

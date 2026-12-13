@@ -653,6 +653,129 @@ describe('RemoteDeviceConfig', () => {
   const conflict = () =>
     new ApiError(409, 'Conflict', 'device_revision_conflict');
 
+  it('holds the queued reversal when the conflict read times out and retries only the read', async () => {
+    const pending = await queueAskWhileSavingFull(
+      'Desk',
+      device({ settings_revision: 0 }),
+    );
+    const read = deferredDevice();
+    getDevice.mockReturnValueOnce(read.promise);
+    await act(async () => pending.reject(conflict()));
+    expect(getDevice).toHaveBeenCalledTimes(2);
+    await act(async () =>
+      read.reject(new DOMException('Timeout', 'AbortError')),
+    );
+    expect(updateDevice).toHaveBeenCalledOnce();
+    const dialog = saveDialog()!;
+    expect(dialog.textContent).toContain('settings.devices.refreshConflict');
+    expect(nameInput().value).toBe('Desk');
+    expect(goBack).not.toHaveBeenCalled();
+
+    getDevice.mockResolvedValueOnce(
+      device({ approval_mode: 'full', settings_revision: 2 }),
+    );
+    await act(async () => dialogButton(dialog, 'retry').click());
+    expect(getDevice).toHaveBeenCalledTimes(3);
+    expect(updateDevice).toHaveBeenCalledOnce();
+    expect(dialog.textContent).toContain('settings.devices.confirmAsk');
+    checkModes('full', 'ask');
+    expect(goBack).not.toHaveBeenCalled();
+
+    updateDevice.mockResolvedValueOnce(
+      device({ name: 'Desk', settings_revision: 3 }),
+    );
+    await act(async () =>
+      dialogButton(dialog, 'components.unsavedChanges.save').click(),
+    );
+    expect(updateDevice).toHaveBeenLastCalledWith(
+      'dev-1',
+      { name: 'Desk', approval_mode: 'ask', settings_revision: 2 },
+      'token',
+    );
+    expect(goBack).toHaveBeenCalledOnce();
+  });
+
+  it('keeps an inline draft through failed and incomplete conflict reads', async () => {
+    await render(device({ settings_revision: 0 }));
+    await rename('Desk');
+    updateDevice.mockRejectedValueOnce(conflict());
+    getDevice
+      .mockRejectedValueOnce(new TypeError('offline'))
+      .mockResolvedValueOnce(device({}))
+      .mockResolvedValueOnce(device({ settings_revision: 0 }))
+      .mockResolvedValueOnce(
+        device({ approval_mode: 'full', settings_revision: 1 }),
+      );
+    await clickSave();
+    for (let attempt = 0; attempt < 3; attempt++) {
+      expect(container.textContent).toContain(
+        'settings.devices.refreshConflict',
+      );
+      await act(async () => dialogButton(actions(), 'retry').click());
+      expect(updateDevice).toHaveBeenCalledOnce();
+      expect(nameInput().value).toBe('Desk');
+    }
+    checkModes('full', 'full');
+    expect(container.textContent).not.toContain(
+      'settings.devices.refreshConflict',
+    );
+    updateDevice.mockResolvedValueOnce(
+      device({ name: 'Desk', approval_mode: 'full', settings_revision: 2 }),
+    );
+    await clickSave();
+    expect(updateDevice).toHaveBeenLastCalledWith(
+      'dev-1',
+      { name: 'Desk', settings_revision: 1 },
+      'token',
+    );
+  });
+
+  it('retries a failed conflict read after navigation before sending the draft', async () => {
+    const pending = await queueAskWhileSavingFull(
+      undefined,
+      device({ settings_revision: 0 }),
+    );
+    await act(async () => root.render(page(null)));
+    getDevice.mockRejectedValueOnce(new TypeError('offline'));
+    // The 409 headers arrived, but its error body timed out.
+    await act(async () => pending.reject(new ApiError(409, 'Conflict')));
+    expect(updateDevice).toHaveBeenCalledOnce();
+    expect(saveToast()?.textContent).toContain(
+      'settings.devices.refreshConflict',
+    );
+    getDevice.mockResolvedValueOnce(
+      device({ approval_mode: 'full', settings_revision: 1 }),
+    );
+    await act(async () => dialogButton(saveToast()!, 'retry').click());
+    expect(getDevice).toHaveBeenCalledTimes(3);
+    expect(updateDevice).toHaveBeenCalledOnce();
+    expect(saveToast()?.textContent).not.toContain(
+      'settings.devices.refreshConflict',
+    );
+    expect(saveToast()?.textContent).toContain('settings.devices.approvalAsk');
+  });
+
+  it('keeps a failed conflict read pending when reopening without a revision', async () => {
+    const pending = await queueAskWhileSavingFull(
+      'Desk',
+      device({ settings_revision: 0 }),
+    );
+    await act(async () => root.render(page(null)));
+    getDevice.mockRejectedValueOnce(new TypeError('offline'));
+    await act(async () => pending.reject(conflict()));
+    await render(device({}));
+    expect(saveToast()).toBeNull();
+    expect(nameInput().value).toBe('Desk');
+    expect(container.textContent).toContain('settings.devices.refreshConflict');
+    getDevice.mockResolvedValueOnce(
+      device({ approval_mode: 'full', settings_revision: 1 }),
+    );
+    await act(async () => dialogButton(actions(), 'retry').click());
+    expect(updateDevice).toHaveBeenCalledOnce();
+    checkModes('full', 'ask');
+    expect(nameInput().value).toBe('Desk');
+  });
+
   it('retries a queued Ask after Back without undoing a concurrent rename', async () => {
     const pending = await queueAskWhileSavingFull(
       undefined,

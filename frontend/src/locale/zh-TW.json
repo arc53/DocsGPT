@@ -4293,6 +4293,7 @@
         "title": "配對遠端機器",
         "waitingForCli": "等待 CLI 兌換配對碼…"
       },
+      "refreshConflict": "設定已變更。請重試以載入最新設定，再進行儲存。",
       "revoke": "撤銷",
       "revokeConsequence": "此裝置上的 CLI 會中斷連線，配對也會被移除。重新配對即可再次連線。",
       "revokeWarning": "要撤銷「{{name}}」嗎？",
