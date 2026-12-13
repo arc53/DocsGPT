@@ -93,6 +93,22 @@ const EMPTY_TEAM: TeamConnectorsEntry = Object.freeze({
   latestRequestId: null,
 }) as TeamConnectorsEntry;
 
+/**
+ * Preset YAML can parse an unquoted name as a number or boolean. Keep
+ * searchable text and omit entries whose names cannot be displayed.
+ */
+function normalizeCatalogEntry(
+  entry: (Omit<ConnectorDefinition, 'name'> & { name: unknown }) | null,
+): ConnectorDefinition[] {
+  if (!entry) return [];
+  const { name } = entry;
+  if (typeof name === 'string') return [{ ...entry, name }];
+  if (typeof name === 'number' || typeof name === 'boolean') {
+    return [{ ...entry, name: String(name) }];
+  }
+  return [];
+}
+
 /** Never publish a partial or malformed list to the catalog and pickers. */
 async function fetchConnectorLists(
   token: string | null,
@@ -111,7 +127,7 @@ async function fetchConnectorLists(
     throw new Error('Failed to load connectors');
   }
   return {
-    catalog: catalog.connectors,
+    catalog: catalog.connectors.flatMap(normalizeCatalogEntry),
     connections: connections.connections,
   };
 }
