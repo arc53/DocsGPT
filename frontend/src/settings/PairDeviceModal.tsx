@@ -223,7 +223,7 @@ export default function PairDeviceModal({
           </SelectContent>
         </Select>
         {approvalMode === 'full' && (
-          <Alert variant="destructive">
+          <Alert variant="warning">
             <AlertDescription>
               {t('settings.devices.pairing.fullAccessWarning')}
             </AlertDescription>

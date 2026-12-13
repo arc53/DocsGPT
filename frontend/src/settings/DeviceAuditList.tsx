@@ -1,7 +1,7 @@
 import { useTranslation } from 'react-i18next';
 
 import devicesService, { AuditEntry } from '../api/services/devicesService';
-import { Button } from '../components/ui/button';
+import { Alert, AlertAction, AlertDescription } from '../components/ui/alert';
 import { LoadMoreStatus } from '../components/ui/load-more-status';
 import { useLoadMore } from '../hooks/useLoadMore';
 import { EMPTY_VALUE, formatTimestamp } from '../utils/dateTimeUtils';
@@ -54,14 +54,16 @@ export default function DeviceAuditList({
     }
     if (feed.error) {
       return (
-        <div className="flex items-center gap-3 py-2">
-          <p className="text-destructive text-sm">
-            {t('pagination.olderFailed')}
-          </p>
-          <Button variant="outline" size="sm" shape="pill" onClick={feed.retry}>
-            {t('retry')}
-          </Button>
-        </div>
+        <Alert variant="destructive">
+          <AlertDescription>
+            <p>
+              {t('settings.devices.auditError')}{' '}
+              <AlertAction onClick={feed.retry}>
+                {t('errorBoundary.tryAgain')}
+              </AlertAction>
+            </p>
+          </AlertDescription>
+        </Alert>
       );
     }
     return (

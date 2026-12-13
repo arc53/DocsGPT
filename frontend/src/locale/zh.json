@@ -3998,6 +3998,7 @@
         "custom": "自定义",
         "disabledByAdmin": "已被管理员停用",
         "needsAdminSetup": "需要管理员设置",
+        "needsReconnecting": "需要重新连接",
         "paused": "已暂停",
         "reconnect": "重新连接"
       },
@@ -4238,6 +4239,7 @@
       "auditDuration": "耗时",
       "auditDurationValue": "{{value}} 毫秒",
       "auditEmpty": "暂无活动。",
+      "auditError": "无法加载最近的命令。",
       "auditExit": "退出码",
       "auditHide": "隐藏最近的命令",
       "auditLoading": "加载中…",

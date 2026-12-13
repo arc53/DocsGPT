@@ -470,9 +470,29 @@ describe('Connectors page in a team', () => {
     });
     teamAnswers([paused], [definition({ state: 'paused' })]);
     await render('connectors', 'admin');
-    expect(card('google_drive')!.textContent).toContain(
-      'settings.connectors.status.paused',
+    const pausedTag = card('google_drive')!.querySelector<HTMLElement>(
+      '[data-status-level="warning"]',
     );
+    expect(pausedTag?.textContent).toBe('settings.connectors.status.paused');
+    // A hover hint inside the card button must not add another tab stop.
+    expect(pausedTag?.hasAttribute('tabindex')).toBe(false);
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        pausedTag!.dispatchEvent(
+          new PointerEvent('pointermove', {
+            bubbles: true,
+            pointerType: 'mouse',
+          }),
+        );
+        vi.advanceTimersByTime(500);
+      });
+      expect(
+        document.querySelector('[data-slot="tooltip-content"]')?.textContent,
+      ).toContain('settings.connectors.team.paused[');
+    } finally {
+      vi.useRealTimers();
+    }
     await openDrawer();
     expect(text()).toContain('settings.connectors.team.paused[');
     expect(text()).toContain('settings.connectors.team.pausedHintAdmin');

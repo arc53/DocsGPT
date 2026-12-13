@@ -210,9 +210,9 @@ describe('Connectors page', () => {
       'settings.connectors.status.connectedCount:2·settings.connectors.capabilityShort.sync',
     );
     expect(badges('confluence')[0].textContent).toBe(
-      'settings.connectors.status.reconnect',
+      'settings.connectors.status.needsReconnecting',
     );
-    expect(badges('confluence')[0].dataset.variant).toBe('warning');
+    expect(badges('confluence')[0].dataset.statusLevel).toBe('warning');
     // A custom entry makes a new tool on each click: no state pill.
     expect(badges('custom_mcp')).toHaveLength(0);
     expect(card('share_point')!.textContent).toContain(

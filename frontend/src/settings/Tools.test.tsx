@@ -626,16 +626,16 @@ describe('Tools', () => {
     };
     await render([ownTool, editorTool, viewerTool]);
     const state = (id: string) =>
-      card(id).querySelector<HTMLElement>('[data-slot="badge"]');
+      card(id).querySelector<HTMLElement>('[data-status-level]');
     expect(state('own')).toBeNull();
     expect(state('ed')?.textContent).toBe(
-      'settings.connectors.status.reconnect',
+      'settings.connectors.status.needsReconnecting',
     );
-    expect(state('ed')?.dataset.variant).toBe('warning');
+    expect(state('ed')?.dataset.statusLevel).toBe('warning');
     expect(state('vw')?.textContent).toBe(
       'settings.connectors.status.connected',
     );
-    expect(state('vw')?.dataset.variant).toBe('success');
+    expect(state('vw')?.dataset.statusLevel).toBe('success');
   });
 
   it('keeps names as typed and drops the fixed tile height', async () => {
@@ -1007,8 +1007,10 @@ describe('Tools page connections', () => {
     const badge = card('Linear').querySelector<HTMLElement>(
       '[data-slot="badge"]',
     )!;
-    expect(badge.textContent).toBe('settings.connectors.status.reconnect');
-    expect(badge.dataset.variant).toBe('warning');
+    expect(badge.textContent).toBe(
+      'settings.connectors.status.needsReconnecting',
+    );
+    expect(badge.dataset.statusLevel).toBe('warning');
     expect(card('Linear').textContent).not.toContain(
       'settings.connectors.health.signInAgain',
     );

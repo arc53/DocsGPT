@@ -78,6 +78,32 @@ describe('PairDeviceModal', () => {
       .map((el) => el.textContent)
       .join(' ');
 
+  it('warns about Full access when selected by keyboard', async () => {
+    await act(async () => {
+      root.render(
+        <PairDeviceModal modalState="ACTIVE" setModalState={setModalState} />,
+      );
+    });
+    const trigger = document.querySelector<HTMLElement>('[role="combobox"]')!;
+    expect(trigger.textContent).toContain('settings.devices.approvalAsk');
+    const enter = async (target: HTMLElement) => {
+      await act(async () => {
+        target.dispatchEvent(
+          new KeyboardEvent('keydown', { bubbles: true, key: 'Enter' }),
+        );
+      });
+    };
+    await enter(trigger);
+    const full = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="option"]'),
+    ).find((el) => el.textContent === 'settings.devices.approvalFull')!;
+    await enter(full);
+    expect(alertText()).toContain('fullAccessWarning');
+    expect(
+      document.querySelector('[role="alert"]')?.getAttribute('data-variant'),
+    ).toBe('warning');
+  });
+
   it('shows an error and stays on the form when the server cannot create a code', async () => {
     vi.spyOn(apiClient, 'post').mockResolvedValue(
       response({ success: false, error: 'redis_unavailable' }, 503),
@@ -94,6 +120,9 @@ describe('PairDeviceModal', () => {
     });
 
     expect(alertText()).toContain('common.actionFailed');
+    expect(
+      document.querySelector('[role="alert"]')?.getAttribute('data-variant'),
+    ).toBe('destructive');
     expect(document.body.textContent).not.toContain(
       'settings.devices.pairing.waitingForCli',
     );

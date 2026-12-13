@@ -4347,6 +4347,7 @@
         "custom": "Свой",
         "disabledByAdmin": "Отключено администратором",
         "needsAdminSetup": "Нужна настройка администратором",
+        "needsReconnecting": "Нужно переподключить",
         "paused": "На паузе",
         "reconnect": "Переподключить"
       },
@@ -4596,6 +4597,7 @@
       "auditDuration": "Длительность",
       "auditDurationValue": "{{value}} мс",
       "auditEmpty": "Активности пока нет.",
+      "auditError": "Не удалось загрузить последние команды.",
       "auditExit": "Код выхода",
       "auditHide": "Скрыть последние команды",
       "auditLoading": "Загрузка…",

@@ -143,21 +143,21 @@ describe('RemoteDeviceConfig', () => {
     await renderTool();
   };
 
-  const badges = () =>
-    Array.from(container.querySelectorAll<HTMLElement>('[data-slot="badge"]'));
+  const statusTags = () =>
+    Array.from(container.querySelectorAll<HTMLElement>('[data-status-level]'));
 
-  it('shows an online device as a success badge', async () => {
+  it('shows an online device as a success tag', async () => {
     await render(device({ last_seen_at: new Date().toISOString() }));
-    const pill = badges().find((el) =>
+    const pill = statusTags().find((el) =>
       el.textContent?.includes('settings.devices.online'),
     );
-    expect(pill?.dataset.variant).toBe('success');
+    expect(pill?.dataset.statusLevel).toBe('success');
   });
 
   it('says when an offline device was last seen with the shared relative time', async () => {
     const fiveMinutesAgo = new Date(Date.now() - 5 * 60_000).toISOString();
     await render(device({ last_seen_at: fiveMinutesAgo }));
-    const pill = badges().find((el) =>
+    const pill = statusTags().find((el) =>
       el.textContent?.includes('settings.devices.offline'),
     )!;
     expect(pill.textContent).toContain('settings.devices.seen(5 minutes ago)');
@@ -171,27 +171,27 @@ describe('RemoteDeviceConfig', () => {
     expect(lastSeen.nextElementSibling?.textContent).toBe('—');
   });
 
-  it('shows an offline device as a neutral badge', async () => {
+  it('shows an offline device as a neutral tag', async () => {
     await render(device({}));
-    const pill = badges().find((el) =>
+    const pill = statusTags().find((el) =>
       el.textContent?.includes('settings.devices.offline'),
     );
-    expect(pill?.dataset.variant).toBe('neutral');
+    expect(pill?.dataset.statusLevel).toBe('neutral');
   });
 
-  it('marks full approval with a destructive badge and alert', async () => {
+  it('marks full approval with a warning tag and alert', async () => {
     await render(device({ approval_mode: 'full' }));
-    const pill = badges().find((el) =>
+    const pill = statusTags().find((el) =>
       el.textContent?.includes('settings.devices.approvalFull'),
     );
-    expect(pill?.dataset.variant).toBe('destructive');
+    expect(pill?.dataset.statusLevel).toBe('warning');
 
     const warning = Array.from(
       container.querySelectorAll<HTMLElement>('[role="alert"]'),
     ).find((el) =>
       el.textContent?.includes('settings.devices.fullAccessWarning'),
     );
-    expect(warning?.className).toContain('text-destructive');
+    expect(warning?.dataset.variant).toBe('warning');
     expect(warning?.querySelector('svg')).not.toBeNull();
   });
 

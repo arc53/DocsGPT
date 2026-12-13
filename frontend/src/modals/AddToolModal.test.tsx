@@ -392,6 +392,7 @@ describe('AddToolModal', () => {
       connected.querySelectorAll<HTMLElement>('[data-slot="badge"]'),
     );
     expect(badges[0].textContent).toBe('settings.connectors.status.connected');
+    expect(badges[0].dataset.statusLevel).toBe('success');
     expect(connected.dataset.variant).toBe('outline');
     expect(connected.className).not.toMatch(/\bh-44\b/);
     const available = service('mcp:notion')!;

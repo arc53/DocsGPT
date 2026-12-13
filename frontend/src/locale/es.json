@@ -4195,6 +4195,7 @@
         "custom": "Personalizado",
         "disabledByAdmin": "Desactivado por el administrador",
         "needsAdminSetup": "Requiere configuración del administrador",
+        "needsReconnecting": "Necesita reconectarse",
         "paused": "En pausa",
         "reconnect": "Reconectar"
       },
@@ -4440,6 +4441,7 @@
       "auditDuration": "Duración",
       "auditDurationValue": "{{value}} ms",
       "auditEmpty": "Aún no hay actividad.",
+      "auditError": "No se pudieron cargar los comandos recientes.",
       "auditExit": "Salida",
       "auditHide": "Ocultar comandos recientes",
       "auditLoading": "Cargando…",

@@ -67,15 +67,18 @@ describe('DeviceAuditList', () => {
     expect(container.textContent).toContain('settings.devices.auditEmpty');
   });
 
-  it('a failed load offers Retry instead of "no activity"', async () => {
+  it('a failed first load offers Try again instead of "no activity"', async () => {
     listAudit.mockRejectedValueOnce(new Error('down'));
     listAudit.mockResolvedValue({ entries: [entry(1)] });
     await render();
     expect(container.textContent).not.toContain('settings.devices.auditEmpty');
-    const retry = Array.from(container.querySelectorAll('button')).find(
-      (b) => b.textContent === 'retry',
-    )!;
-    expect(retry.className).toContain('rounded-full');
+    const error = container.querySelector(
+      '[role="alert"][data-variant="destructive"]',
+    );
+    expect(error?.textContent).toContain('settings.devices.auditError');
+    const retry = error!.querySelector('button')!;
+    expect(retry.textContent).toBe('errorBoundary.tryAgain');
+    expect(retry.dataset.variant).toBe('link');
     await act(async () => retry.click());
     for (let i = 0; i < 4; i += 1) await act(async () => Promise.resolve());
     expect(container.querySelectorAll('li')).toHaveLength(1);

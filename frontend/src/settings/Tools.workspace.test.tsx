@@ -557,11 +557,20 @@ describe('Tools page in a workspace', () => {
         },
       ]);
       await render([githubTool]);
-      const badge = tile('GitHub').querySelector('[data-slot="badge"]');
+      const badge = tile('GitHub').querySelector<HTMLElement>(
+        '[data-status-level="warning"]',
+      )!;
       expect(badge?.textContent).toBe('settings.connectors.status.paused');
-      expect(badge?.getAttribute('title')).toContain(
-        'settings.connectors.team.paused',
+      expect(badge.tabIndex).toBe(0);
+      // happy-dom does not implement keyboard focus detection.
+      const matches = badge.matches.bind(badge);
+      vi.spyOn(badge, 'matches').mockImplementation(
+        (selector) => selector === ':focus-visible' || matches(selector),
       );
+      await act(async () => badge.focus());
+      expect(
+        document.querySelector('[data-slot="tooltip-content"]')?.textContent,
+      ).toContain('settings.connectors.team.paused');
       expect(menuLabels('GitHub')).not.toContain(
         'settings.connectors.status.reconnect',
       );

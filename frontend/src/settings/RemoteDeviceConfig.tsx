@@ -13,7 +13,7 @@ import UnsavedChangesDialog from '../components/UnsavedChangesDialog';
 import DetailBreadcrumb from '../navigation/DetailBreadcrumb';
 import DeviceAuditList from './DeviceAuditList';
 import { Alert, AlertDescription } from '../components/ui/alert';
-import { Badge } from '../components/ui/badge';
+import { StatusTag } from '../components/ui/status-mark';
 import { Button } from '../components/ui/button';
 import { ActionMenu } from '../components/ui/dropdown-menu';
 import { Collapsible, CollapsibleTrigger } from '../components/ui/collapsible';
@@ -271,11 +271,12 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
             t('settings.devices.fallbackName')
           }
         />
-        <Badge variant={online ? 'success' : 'neutral'}>{pillText}</Badge>
-        {approvalMode === 'full' && (
-          <Badge variant="destructive">
-            {t('settings.devices.approvalFull')}
-          </Badge>
+        <StatusTag level={online ? 'success' : 'neutral'} label={pillText} />
+        {device?.approval_mode === 'full' && (
+          <StatusTag
+            level="warning"
+            label={t('settings.devices.approvalFull')}
+          />
         )}
       </div>
 
@@ -342,7 +343,7 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
             </Select>
           </FormField>
           {approvalMode === 'full' && (
-            <Alert variant="destructive">
+            <Alert variant="warning">
               <AlertDescription>
                 {t('settings.devices.fullAccessWarning')}
               </AlertDescription>

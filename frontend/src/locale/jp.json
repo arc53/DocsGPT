@@ -4001,6 +4001,7 @@
         "custom": "カスタム",
         "disabledByAdmin": "管理者により無効",
         "needsAdminSetup": "管理者の設定が必要",
+        "needsReconnecting": "再接続が必要",
         "paused": "一時停止中",
         "reconnect": "再接続"
       },
@@ -4241,6 +4242,7 @@
       "auditDuration": "所要時間",
       "auditDurationValue": "{{value}} ミリ秒",
       "auditEmpty": "アクティビティはまだありません。",
+      "auditError": "最近のコマンドを読み込めませんでした。",
       "auditExit": "終了コード",
       "auditHide": "最近のコマンドを非表示",
       "auditLoading": "読み込み中…",

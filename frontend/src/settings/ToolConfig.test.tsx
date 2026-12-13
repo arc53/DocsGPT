@@ -434,14 +434,16 @@ describe('ToolConfig', () => {
     });
   });
 
-  it('renders the API tool header actions as outline-primary pills', async () => {
+  it('renders the API tool header actions as outline pills', async () => {
     await render(apiTool);
     for (const label of [
       'settings.tools.importSpec',
       'settings.tools.addAction',
     ]) {
       const button = buttonByText(label);
-      expect(button?.dataset.variant).toBe('outline-primary');
+      expect(button?.dataset.variant).toBe('outline');
+      expect(button?.dataset.size).toBe('field');
+      expect(button?.querySelector('svg')).not.toBeNull();
       expect(button?.dataset.shape).toBe('pill');
     }
   });
@@ -470,14 +472,14 @@ describe('ToolConfig', () => {
     expect(buttonByText('settings.tools.importSpec')).toBeUndefined();
   });
 
-  it('renders the API action form as square 42px fields with remove icons', async () => {
+  it('renders the API action form as square fields with remove icons', async () => {
     await render(apiTool);
     const deleteAction = container.querySelector<HTMLElement>(
       'button[aria-label="settings.tools.delete"]',
     );
     expect(deleteAction?.hasAttribute('title')).toBe(false);
     expect(deleteAction?.dataset.variant).toBe('ghost-destructive-on-accent');
-    expect(deleteAction?.dataset.size).toBe('icon-xs');
+    expect(deleteAction?.dataset.size).toBe('icon-sm');
 
     await act(async () => {
       (
@@ -501,12 +503,12 @@ describe('ToolConfig', () => {
       expect(trigger.className).not.toContain('rounded-3xl');
     });
     const addNew = buttonByText('settings.tools.addNew');
-    expect(addNew?.dataset.variant).toBe('outline-primary');
+    expect(addNew?.dataset.variant).toBe('outline');
     expect(addNew?.dataset.shape).toBe('pill');
     const removeRow = container.querySelector<HTMLElement>(
       'table button[data-variant="ghost-destructive"]',
     );
-    expect(removeRow?.dataset.size).toBe('icon-xs');
+    expect(removeRow?.dataset.size).toBe('icon-sm');
   });
 
   it('renders the body type hint as a FormField hint and the action sections as xs sub-headings', async () => {
@@ -726,6 +728,7 @@ describe('ToolConfig', () => {
     const save = container.querySelector<HTMLElement>(
       'table button[aria-label="settings.tools.save"]',
     )!;
+    expect(save.dataset.size).toBe('icon-sm');
     const icons = save.parentElement!;
     expect(icons.className).toContain('flex');
     expect(icons.className).toContain('shrink-0');

@@ -37,7 +37,7 @@ import {
 } from '../components/ui/tooltip';
 import SkeletonLoader from '../components/SkeletonLoader';
 import ToolIcon from '../components/ToolIcon';
-import { Badge } from '../components/ui/badge';
+import { StatusTag } from '../components/ui/status-mark';
 import { Button } from '../components/ui/button';
 import { ActionMenu, type MenuOption } from '../components/ui/dropdown-menu';
 import { SectionHeader } from '../components/ui/section-header';
@@ -724,16 +724,15 @@ export default function Tools() {
     // A team's account paused: nothing runs on it until it is reconnected.
     if (isConnectionPaused(connection))
       return (
-        <Badge
-          variant="warning"
-          title={connectionPauseText(t, connection, {
+        <StatusTag
+          level="warning"
+          label={t('settings.connectors.status.paused')}
+          hint={connectionPauseText(t, connection, {
             teamName,
             me,
             language: i18n.language,
           })}
-        >
-          {t('settings.connectors.status.paused')}
-        </Badge>
+        />
       );
     // A tool on each person's own sign-in has no state of its own: each
     // person signs in when they use it.
@@ -743,15 +742,17 @@ export default function Tools() {
         : undefined;
     if (connectionNeedsSignIn(connection) || mcpStatus === 'needs_auth')
       return (
-        <Badge variant="warning">
-          {t('settings.connectors.status.reconnect')}
-        </Badge>
+        <StatusTag
+          level="warning"
+          label={t('settings.connectors.status.needsReconnecting')}
+        />
       );
     if (mcpStatus === 'connected')
       return (
-        <Badge variant="success">
-          {t('settings.connectors.status.connected')}
-        </Badge>
+        <StatusTag
+          level="success"
+          label={t('settings.connectors.status.connected')}
+        />
       );
     return null;
   };

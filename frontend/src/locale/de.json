@@ -4043,6 +4043,7 @@
         "custom": "Eigener",
         "disabledByAdmin": "Vom Admin deaktiviert",
         "needsAdminSetup": "Admin-Einrichtung nötig",
+        "needsReconnecting": "Muss neu verbunden werden",
         "paused": "Pausiert",
         "reconnect": "Neu verbinden"
       },
@@ -4284,6 +4285,7 @@
       "auditDuration": "Dauer",
       "auditDurationValue": "{{value}} ms",
       "auditEmpty": "Noch keine Aktivität.",
+      "auditError": "Die letzten Befehle konnten nicht geladen werden.",
       "auditExit": "Exit",
       "auditHide": "Letzte Befehle ausblenden",
       "auditLoading": "Laden…",

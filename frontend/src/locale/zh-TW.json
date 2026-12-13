@@ -4001,6 +4001,7 @@
         "custom": "自訂",
         "disabledByAdmin": "已被管理員停用",
         "needsAdminSetup": "需要管理員設定",
+        "needsReconnecting": "需要重新連線",
         "paused": "已暫停",
         "reconnect": "重新連線"
       },
@@ -4241,6 +4242,7 @@
       "auditDuration": "持續時間",
       "auditDurationValue": "{{value}} 毫秒",
       "auditEmpty": "尚無活動。",
+      "auditError": "無法載入最近的指令。",
       "auditExit": "結束代碼",
       "auditHide": "隱藏最近的指令",
       "auditLoading": "載入中…",

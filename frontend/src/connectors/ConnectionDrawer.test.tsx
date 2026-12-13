@@ -611,7 +611,10 @@ describe('ConnectionDrawer', () => {
     });
     await openSourceMenu();
     expect(menuLabels()).toEqual(['settings.connectors.openInKnowledge']);
-    expect(text()).toContain('settings.connectors.detail.paused');
+    expect(
+      accountRow('Handbook').querySelector('p [data-status-level="warning"]')
+        ?.textContent,
+    ).toBe('settings.connectors.detail.paused');
   });
 
   it('opens a source in Knowledge from its row', async () => {
@@ -750,7 +753,9 @@ describe('ConnectionDrawer', () => {
         ],
       });
       const row = accountRow('Contracts');
-      expect(row.textContent).toContain('settings.connectors.detail.indexing');
+      expect(
+        row.querySelector('p [data-status-level="progress"]')?.textContent,
+      ).toBe('settings.connectors.detail.indexing');
       expect(row.textContent).toContain(
         'settings.connectors.detail.firstSyncStarted',
       );
@@ -822,7 +827,9 @@ describe('ConnectionDrawer', () => {
       await renderUnlisted();
       await ingestEnded('src-new', 'failed');
       const row = accountRow('Contracts');
-      expect(row.textContent).toContain('settings.sources.ingestFailed');
+      expect(
+        row.querySelector('p [data-status-level="danger"]')?.textContent,
+      ).toBe('settings.sources.ingestFailed');
       expect(row.textContent).not.toContain(
         'settings.connectors.detail.indexing',
       );

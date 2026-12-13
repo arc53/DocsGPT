@@ -1,4 +1,11 @@
-import { ChevronRight, CircleCheck, CircleX, Trash2 } from 'lucide-react';
+import {
+  ChevronRight,
+  CircleCheck,
+  CircleX,
+  Plus,
+  Trash2,
+  Upload,
+} from 'lucide-react';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
@@ -620,18 +627,20 @@ export default function ToolConfig({
               <>
                 <Button
                   type="button"
-                  variant="outline-primary"
-                  shape="pill"
+                  variant="outline"
+                  place="chrome"
                   onClick={() => setImportModalState('ACTIVE')}
                 >
+                  <Upload aria-hidden />
                   {t('settings.tools.importSpec')}
                 </Button>
                 <Button
                   type="button"
-                  variant="outline-primary"
-                  shape="pill"
+                  variant="outline"
+                  place="chrome"
                   onClick={() => setActionModalState('ACTIVE')}
                 >
+                  <Plus aria-hidden />
                   {t('settings.tools.addAction')}
                 </Button>
               </>
@@ -1254,8 +1263,7 @@ function APIToolConfig({
                             label={t('settings.tools.delete')}
                             icon={Trash2}
                             variant="ghost-destructive-on-accent"
-                            size="icon-xs"
-                            shape="pill"
+                            place="row"
                             disabled={!canEdit}
                             onClick={() => handleDeleteActionClick(actionName)}
                             className="mr-2"
@@ -1727,16 +1735,16 @@ function APIActionTable({
                       <div className="flex shrink-0 gap-1">
                         <IconButton
                           label={t('settings.tools.save')}
-                          variant="ghost"
-                          size="icon-xs"
+                          variant="ghost-muted"
+                          place="row"
                           onClick={handleRenameProperty}
                         >
                           <CircleCheck className="text-success" aria-hidden />
                         </IconButton>
                         <IconButton
                           label={t('settings.tools.cancel')}
-                          variant="ghost"
-                          size="icon-xs"
+                          variant="ghost-muted"
+                          place="row"
                           onClick={handleRenamePropertyCancel}
                         >
                           <CircleX className="text-destructive" aria-hidden />
@@ -1825,7 +1833,7 @@ function APIActionTable({
                   label={t('settings.tools.delete')}
                   icon={Trash2}
                   variant="ghost-destructive"
-                  size="icon-xs"
+                  place="row"
                   onClick={() => handlePorpertyDelete(section, key)}
                 />
               </TableCell>
@@ -1869,8 +1877,7 @@ function APIActionTable({
               <Button
                 type="button"
                 variant="default"
-                size="sm"
-                shape="pill"
+                place="row"
                 onClick={handleAddProperty}
                 className="mr-1"
               >
@@ -1879,8 +1886,7 @@ function APIActionTable({
               <Button
                 type="button"
                 variant="ghost"
-                size="sm"
-                shape="pill"
+                place="row"
                 onClick={handleAddPropertyCancel}
               >
                 {t('settings.tools.cancel')}
@@ -1893,11 +1899,11 @@ function APIActionTable({
             <TableCell colSpan={5}>
               <Button
                 type="button"
-                variant="outline-primary"
-                size="sm"
-                shape="pill"
+                variant="outline"
+                place="row"
                 onClick={() => handleAddPropertyStart(section)}
               >
+                <Plus aria-hidden />
                 {t('settings.tools.addNew')}
               </Button>
             </TableCell>
@@ -1934,16 +1940,16 @@ function APIActionTable({
                       <div className="flex shrink-0 gap-1">
                         <IconButton
                           label={t('settings.tools.save')}
-                          variant="ghost"
-                          size="icon-xs"
+                          variant="ghost-muted"
+                          place="row"
                           onClick={handleRenameProperty}
                         >
                           <CircleCheck className="text-success" aria-hidden />
                         </IconButton>
                         <IconButton
                           label={t('settings.tools.cancel')}
-                          variant="ghost"
-                          size="icon-xs"
+                          variant="ghost-muted"
+                          place="row"
                           onClick={handleRenamePropertyCancel}
                         >
                           <CircleX className="text-destructive" aria-hidden />
@@ -2002,7 +2008,7 @@ function APIActionTable({
                   label={t('settings.tools.delete')}
                   icon={Trash2}
                   variant="ghost-destructive"
-                  size="icon-xs"
+                  place="row"
                   onClick={() => handlePorpertyDelete('headers', key)}
                 />
               </TableCell>
@@ -2030,8 +2036,7 @@ function APIActionTable({
               <Button
                 type="button"
                 variant="default"
-                size="sm"
-                shape="pill"
+                place="row"
                 onClick={handleAddProperty}
                 className="mr-1"
               >
@@ -2040,8 +2045,7 @@ function APIActionTable({
               <Button
                 type="button"
                 variant="ghost"
-                size="sm"
-                shape="pill"
+                place="row"
                 onClick={handleAddPropertyCancel}
               >
                 {t('settings.tools.cancel')}
@@ -2054,11 +2058,11 @@ function APIActionTable({
             <TableCell colSpan={3}>
               <Button
                 type="button"
-                variant="outline-primary"
-                size="sm"
-                shape="pill"
+                variant="outline"
+                place="row"
                 onClick={() => handleAddPropertyStart('headers')}
               >
+                <Plus aria-hidden />
                 {t('settings.tools.addNew')}
               </Button>
             </TableCell>

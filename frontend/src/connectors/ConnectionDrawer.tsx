@@ -8,7 +8,13 @@ import {
   Unplug,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { useDispatch, useSelector } from 'react-redux';
@@ -37,6 +43,7 @@ import { Switch } from '../components/ui/switch';
 import { PanelBody, PanelHeader, SidePanel } from '../components/ui/side-panel';
 import { ToggleGroup, ToggleGroupItem } from '../components/ui/toggle-group';
 import { Spinner } from '../components/ui/spinner';
+import { StatusTag } from '../components/ui/status-mark';
 import { showActionToast } from '../notifications/actionToastSlice';
 import type { SSEEvent } from '../notifications/notificationsSlice';
 import ConfirmationModal from '../modals/ConfirmationModal';
@@ -674,6 +681,49 @@ function AccountRow({
   );
 }
 
+/** As on the source card, include a schedule only when it has one. */
+function lastSyncText(t: TFunction, source: ConnectionSource) {
+  if (!source.last_sync) return;
+  const when =
+    formatRelative(source.last_sync) ?? formatDateTime(source.last_sync);
+  return source.sync_frequency && source.sync_frequency !== 'never'
+    ? t('settings.sources.website.synced', {
+        frequency: t(
+          `settings.sources.syncFrequency.${source.sync_frequency}`,
+          {
+            defaultValue: source.sync_frequency,
+          },
+        ),
+        when,
+        interpolation: { escapeValue: false },
+      })
+    : t('settings.connectors.detail.lastSync', {
+        when,
+        interpolation: { escapeValue: false },
+      });
+}
+
+/** Status below the source name leaves the whole row width for the name. */
+function SyncDescription({
+  status,
+  text,
+}: {
+  status: ReactNode;
+  text?: string;
+}) {
+  if (!status && !text) return null;
+  return (
+    <span className="flex flex-wrap items-center gap-1">
+      {status}
+      {text && (
+        <span className="truncate" title={text}>
+          {text}
+        </span>
+      )}
+    </span>
+  );
+}
+
 /** The shown account's knowledge and tools, under the service's account list. */
 function AccountContent({
   connector,
@@ -831,37 +881,39 @@ function AccountContent({
                   <ListRow
                     key={sync.id}
                     title={sync.name}
-                    description={t(
-                      'settings.connectors.detail.firstSyncStarted',
-                      {
-                        time: formatRelative(sync.startedAt) ?? '',
-                        interpolation: { escapeValue: false },
-                      },
-                    )}
-                    trailing={
-                      failed ? (
-                        <>
-                          <Badge variant="destructive">
-                            {t('settings.sources.ingestFailed')}
-                          </Badge>
-                          <IconButton
-                            variant="ghost-on-accent"
-                            size="icon-xs"
-                            icon={X}
-                            label={t(
-                              'settings.connectors.detail.dismissFailedSync',
-                              {
-                                name: sync.name,
-                                interpolation: { escapeValue: false },
-                              },
-                            )}
-                            onClick={() => dispatch(syncForgotten([sync.id]))}
+                    description={
+                      <SyncDescription
+                        status={
+                          <StatusTag
+                            level={failed ? 'danger' : 'progress'}
+                            label={
+                              failed
+                                ? t('settings.sources.ingestFailed')
+                                : t('settings.connectors.detail.indexing')
+                            }
                           />
-                        </>
-                      ) : (
-                        <Badge variant="neutral">
-                          {t('settings.connectors.detail.indexing')}
-                        </Badge>
+                        }
+                        text={t('settings.connectors.detail.firstSyncStarted', {
+                          time: formatRelative(sync.startedAt) ?? '',
+                          interpolation: { escapeValue: false },
+                        })}
+                      />
+                    }
+                    trailing={
+                      failed && (
+                        <IconButton
+                          variant="ghost-on-accent"
+                          size="icon-xs"
+                          icon={X}
+                          label={t(
+                            'settings.connectors.detail.dismissFailedSync',
+                            {
+                              name: sync.name,
+                              interpolation: { escapeValue: false },
+                            },
+                          )}
+                          onClick={() => dispatch(syncForgotten([sync.id]))}
+                        />
                       )
                     }
                   />
@@ -884,37 +936,21 @@ function AccountContent({
                         {source.name}
                       </button>
                     }
-                    // Worded as on the source's card: "Weekly · synced 2 days
-                    // ago", or just when it last synced off a schedule.
                     description={
-                      !source.last_sync
-                        ? undefined
-                        : source.sync_frequency &&
-                            source.sync_frequency !== 'never'
-                          ? t('settings.sources.website.synced', {
-                              frequency: t(
-                                `settings.sources.syncFrequency.${source.sync_frequency}`,
-                                { defaultValue: source.sync_frequency },
-                              ),
-                              when:
-                                formatRelative(source.last_sync) ??
-                                formatDateTime(source.last_sync),
-                              interpolation: { escapeValue: false },
-                            })
-                          : t('settings.connectors.detail.lastSync', {
-                              when:
-                                formatRelative(source.last_sync) ??
-                                formatDateTime(source.last_sync),
-                              interpolation: { escapeValue: false },
-                            })
+                      <SyncDescription
+                        status={
+                          source.sync_state === 'paused_reconnect' && (
+                            <StatusTag
+                              level="warning"
+                              label={t('settings.connectors.detail.paused')}
+                            />
+                          )
+                        }
+                        text={lastSyncText(t, source)}
+                      />
                     }
                     trailing={
                       <div className="relative z-10 flex shrink-0 items-center gap-2">
-                        {source.sync_state === 'paused_reconnect' && (
-                          <Badge variant="warning">
-                            {t('settings.connectors.detail.paused')}
-                          </Badge>
-                        )}
                         {syncingIds.includes(source.id) && (
                           <Spinner
                             size="xs"

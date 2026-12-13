@@ -4064,6 +4064,7 @@
         "custom": "Custom",
         "disabledByAdmin": "Disabled by admin",
         "needsAdminSetup": "Needs admin setup",
+        "needsReconnecting": "Needs reconnecting",
         "paused": "Paused",
         "reconnect": "Reconnect"
       },
@@ -4305,6 +4306,7 @@
       "auditDuration": "Duration",
       "auditDurationValue": "{{value}} ms",
       "auditEmpty": "No activity yet.",
+      "auditError": "Couldn't load recent commands.",
       "auditExit": "Exit",
       "auditHide": "Hide recent commands",
       "auditLoading": "Loading…",
