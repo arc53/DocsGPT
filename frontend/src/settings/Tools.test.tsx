@@ -753,6 +753,46 @@ describe('Tools', () => {
     expect(toolConfigMounts.count).toBe(mounts + 1);
   });
 
+  it.each(['before', 'after'])(
+    'handles a dismissed create that starts a reload %s the reconnect reload fails',
+    async (when) => {
+      await render([ownTool]);
+      await openTool('own');
+      const mounts = toolConfigMounts.count;
+      await act(async () => {
+        detailMenu()[0].onClick(new Event('select'));
+      });
+      let failReconnect!: (error: Error) => void;
+      getUserTools.mockImplementationOnce(
+        () => new Promise((_, reject) => (failReconnect = reject)),
+      );
+      await act(async () => mcpModalProps.mock.lastCall![0].onServerSaved());
+
+      let finishReload!: (response: unknown) => void;
+      getUserTools.mockImplementationOnce(
+        () => new Promise((resolve) => (finishReload = resolve)),
+      );
+      const reload = () =>
+        act(async () => addTool.props!.onBuiltInCreated!('added', true));
+      if (when === 'before') await reload();
+      await act(async () => failReconnect(new Error('offline')));
+      if (when === 'after') await reload();
+
+      const moved = { ...ownTool, displayName: 'Reconnected' };
+      await act(async () =>
+        finishReload(
+          await jsonResponse({ tools: [moved, { ...ownTool, id: 'added' }] }),
+        ),
+      );
+      // Only a reload already in flight takes over the remount. After a
+      // failure the editor can have new edits that a remount would lose.
+      expect(toolConfigMounts.count).toBe(mounts + (when === 'before' ? 1 : 0));
+      expect(toolConfigProps.mock.lastCall![0].tool).toEqual(
+        when === 'before' ? moved : ownTool,
+      );
+    },
+  );
+
   // Another tool opened while the reload ran keeps its editor (and edits).
   it('leaves another open tool mounted when a reconnect reloads', async () => {
     await render([ownTool, editorTool]);

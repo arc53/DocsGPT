@@ -490,6 +490,8 @@ export default function Tools() {
       })
       .catch((error) => {
         if (request !== listRequest.current) return;
+        // A later list refresh must preserve edits made after this failure.
+        pendingReopenId.current = undefined;
         console.error('Error fetching tools:', error);
         setLoadFailed(true);
         setLoading(false);
