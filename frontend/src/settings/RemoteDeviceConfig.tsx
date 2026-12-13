@@ -307,6 +307,8 @@ function DeviceEditor({
       if (conflict) {
         pendingConflict.current = conflict;
         remember(baseline, payload, conflict.stage);
+        // Cancelling the leave prompt returns to the same conflicted draft.
+        setSaveFailed(true);
         // Keep local edits, but don't turn unrelated server changes
         // into edits that the next Save would silently overwrite.
         if (conflict.current && payload.name === undefined)
@@ -328,7 +330,10 @@ function DeviceEditor({
         error.status >= 400 &&
         error.status < 500 &&
         error.status !== 408;
-      if (!conflict && !refused) remember(baseline, payload);
+      if (!conflict) {
+        if (!refused) remember(baseline, payload);
+        else if (stored.conflict) remember(device, unconfirmed);
+      }
       // The modal or inline alert owns failures while mounted. After Back,
       // retain only the final request, never an edit superseded in the queue.
       if (!queued() && !goBack.current && queuedToken() !== undefined) {
@@ -388,6 +393,15 @@ function DeviceEditor({
     return <LoadingState fill="block" size="lg" />;
   }
 
+  const confirmAsk =
+    saved?.conflict === 'confirm' &&
+    device?.approval_mode === 'full' &&
+    approvalMode === 'ask';
+  const saveError = needsRefresh
+    ? t('settings.devices.refreshConflict')
+    : confirmAsk
+      ? t('settings.devices.confirmAsk')
+      : t('common.actionFailed');
   const savedName =
     (!loadFailed && device?.name) ||
     tool.customName ||
@@ -454,13 +468,9 @@ function DeviceEditor({
       {header}
       {!canEdit && <ViewOnlyNotice />}
 
-      {saveFailed && (
+      {saveFailed && !showLeaveModal && (
         <Alert variant="destructive">
-          <AlertDescription>
-            {needsRefresh
-              ? t('settings.devices.refreshConflict')
-              : t('common.actionFailed')}
-          </AlertDescription>
+          <AlertDescription>{saveError}</AlertDescription>
         </Alert>
       )}
 
@@ -616,17 +626,7 @@ function DeviceEditor({
                 }
               : undefined
           }
-          error={(error) => {
-            if (error instanceof DeviceConflict) {
-              if (!error.current) return t('settings.devices.refreshConflict');
-              if (
-                error.current.approval_mode === 'full' &&
-                approvalMode === 'ask'
-              )
-                return t('settings.devices.confirmAsk');
-            }
-            return t('common.actionFailed');
-          }}
+          error={saveError}
           onClose={() => setShowLeaveModal(false)}
           onLeave={handleGoBack}
         />

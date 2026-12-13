@@ -653,6 +653,48 @@ describe('RemoteDeviceConfig', () => {
   const conflict = () =>
     new ApiError(409, 'Conflict', 'device_revision_conflict');
 
+  it('warns inline before replacing a conflicting Full and clears the warning after save', async () => {
+    await render(device({ approval_mode: 'full', settings_revision: 1 }));
+    await selectMode('ask');
+    updateDevice.mockRejectedValueOnce(conflict());
+    getDevice.mockResolvedValueOnce(
+      device({ approval_mode: 'full', settings_revision: 2 }),
+    );
+    await clickSave();
+    checkModes('full', 'ask');
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+      'settings.devices.confirmAsk',
+    );
+    expect(updateDevice).toHaveBeenCalledOnce();
+    updateDevice.mockResolvedValueOnce(device({ settings_revision: 3 }));
+    await clickSave();
+    expect(updateDevice).toHaveBeenLastCalledWith(
+      'dev-1',
+      { approval_mode: 'ask', settings_revision: 2 },
+      'token',
+    );
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    checkModes('ask', 'ask');
+  });
+
+  it('keeps the conflict warning inline after cancelling the leave dialog', async () => {
+    const pending = await queueAskWhileSavingFull(
+      undefined,
+      device({ settings_revision: 0 }),
+    );
+    getDevice.mockResolvedValueOnce(
+      device({ approval_mode: 'full', settings_revision: 1 }),
+    );
+    await act(async () => pending.reject(conflict()));
+    await act(async () => dialogButton(saveDialog()!, 'cancel').click());
+    expect(saveDialog()).toBeUndefined();
+    expect(container.textContent).toContain('settings.devices.confirmAsk');
+    updateDevice.mockRejectedValueOnce(new ApiError(403, 'Denied'));
+    await clickSave();
+    expect(container.textContent).toContain('common.actionFailed');
+    expect(container.textContent).not.toContain('settings.devices.confirmAsk');
+  });
+
   it('holds the queued reversal when the conflict read times out and retries only the read', async () => {
     const pending = await queueAskWhileSavingFull(
       'Desk',
@@ -774,6 +816,7 @@ describe('RemoteDeviceConfig', () => {
     expect(updateDevice).toHaveBeenCalledOnce();
     checkModes('full', 'ask');
     expect(nameInput().value).toBe('Desk');
+    expect(container.textContent).toContain('settings.devices.confirmAsk');
   });
 
   it('retries a queued Ask after Back without undoing a concurrent rename', async () => {
