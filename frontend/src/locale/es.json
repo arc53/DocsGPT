@@ -6331,6 +6331,7 @@
       "pageRange_many": "{{from}}–{{to}} de {{formatted}} herramientas",
       "pageRange_one": "{{from}}–{{to}} de {{formatted}} herramienta",
       "pageRange_other": "{{from}}–{{to}} de {{formatted}} herramientas",
+      "parameterAlreadyExists": "Ya hay un parámetro con este nombre en esta sección.",
       "propertyName": "Nueva clave de propiedad",
       "queryParameters": "Parámetros de Consulta",
       "reconnect": "Reconectar",

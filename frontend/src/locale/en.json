@@ -6107,6 +6107,7 @@
       "off": "Off",
       "pageRange_one": "{{from}}–{{to}} of {{formatted}} tool",
       "pageRange_other": "{{from}}–{{to}} of {{formatted}} tools",
+      "parameterAlreadyExists": "A parameter with this name already exists in this section.",
       "propertyName": "New property key",
       "queryParameters": "Query Parameters",
       "reconnect": "Reconnect",

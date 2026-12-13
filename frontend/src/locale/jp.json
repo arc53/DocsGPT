@@ -6040,6 +6040,7 @@
       "off": "オフ",
       "pageRange_one": "ツール {{formatted}}件中 {{from}}–{{to}}件",
       "pageRange_other": "ツール {{formatted}}件中 {{from}}–{{to}}件",
+      "parameterAlreadyExists": "このセクションには同じ名前のパラメーターが既にあります。",
       "propertyName": "新しいプロパティキー",
       "queryParameters": "クエリパラメータ",
       "reconnect": "再接続",

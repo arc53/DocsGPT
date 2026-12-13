@@ -1189,6 +1189,110 @@ describe('ToolConfig', () => {
       });
     };
 
+    const pressEnter = (input: HTMLInputElement) =>
+      act(async () => {
+        input.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+        );
+      });
+    const newKey = () =>
+      container.querySelector<HTMLInputElement>(
+        'input[placeholder="settings.tools.propertyName"]',
+      )!;
+    const properties = () =>
+      (current as APIToolType).config.actions.list.headers.properties;
+
+    it('refuses trimmed duplicates on add and rename without losing either value', async () => {
+      await renderOpen();
+      await act(async () => setValue(headerValue(), 'original'));
+      await act(async () => buttonByText('settings.tools.addNew')!.click());
+      const key = newKey();
+      await act(async () => setValue(key, ' Accept '));
+      await pressEnter(key);
+      expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+        'settings.tools.parameterAlreadyExists',
+      );
+      expect(newKey()).toBe(key);
+      expect(properties().Accept.value).toBe('original');
+      await act(async () => setValue(key, ' Second '));
+      await pressEnter(key);
+      expect(Object.keys(properties())).toEqual(['Accept', 'Second']);
+      const second = container.querySelector<HTMLInputElement>(
+        'input[readonly][value="Second"]',
+      )!;
+      await act(async () => second.focus());
+      const renamed = container.querySelector<HTMLInputElement>(
+        'input[value="Second"]',
+      )!;
+      await act(async () => setValue(renamed, ' Accept '));
+      await pressEnter(renamed);
+      expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+        'settings.tools.parameterAlreadyExists',
+      );
+      expect(properties().Accept.value).toBe('original');
+      expect(properties().Second.value).toBe('');
+      await act(async () => setValue(renamed, 'Final'));
+      await pressEnter(renamed);
+      expect(Object.keys(properties())).toEqual(['Accept', 'Final']);
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+    });
+
+    it('can cancel a duplicate and reuse a key in another section', async () => {
+      await renderOpen();
+      await act(async () => buttonByText('settings.tools.addNew')!.click());
+      await act(async () => setValue(newKey(), 'Accept'));
+      await pressEnter(newKey());
+      await act(async () => buttonByText('settings.tools.cancel')!.click());
+      expect(newKey()).toBeNull();
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+      const addButtons = Array.from(
+        container.querySelectorAll('button'),
+      ).filter((b) => b.textContent === 'settings.tools.addNew');
+      await act(async () => addButtons[1].click());
+      await act(async () => setValue(newKey(), 'Accept'));
+      await pressEnter(newKey());
+      expect(
+        (current as APIToolType).config.actions.list.query_params.properties,
+      ).toHaveProperty('Accept');
+      expect(properties()).toHaveProperty('Accept');
+    });
+
+    it('keeps a unique target per API disclosure across groups, sorting and filtering', async () => {
+      const list = apiTool.config.actions.list;
+      const read = { ...list, name: 'read', method: 'GET' as const };
+      const extra = {
+        ...list,
+        name: 'extra',
+        description: 'Another operation',
+      };
+      await render({ ...apiTool, config: { actions: { list, read, extra } } });
+      const toggles = () =>
+        Array.from(
+          container.querySelectorAll<HTMLButtonElement>(
+            'button[aria-expanded][aria-controls]:not([role="combobox"])',
+          ),
+        ).filter((b) => b.getAttribute('aria-haspopup') == null);
+      const checkTargets = (count: number) => {
+        expect(toggles()).toHaveLength(count);
+        for (const toggle of toggles()) {
+          const id = toggle.getAttribute('aria-controls');
+          expect(container.querySelectorAll(`[id="${id}"]`)).toHaveLength(1);
+        }
+        return toggles()
+          .find((b) => b.textContent?.includes('POSTList'))!
+          .getAttribute('aria-controls');
+      };
+      const target = checkTargets(3);
+      const search = container.querySelector<HTMLInputElement>(
+        'input[data-shape="pill"]',
+      )!;
+      await act(async () => setValue(search, 'list things'));
+      expect(checkTargets(2)).toBe(target);
+      await act(async () => setValue(search, ''));
+      await render({ ...apiTool, config: { actions: { extra, read, list } } });
+      expect(checkTargets(3)).toBe(target);
+    });
+
     it('settles when two edits land in one commit', async () => {
       await renderOpen();
       const input = headerValue();

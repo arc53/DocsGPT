@@ -6576,6 +6576,7 @@
       "pageRange_many": "{{from}}–{{to}} из {{formatted}} инструментов",
       "pageRange_one": "{{from}}–{{to}} из {{formatted}} инструмента",
       "pageRange_other": "{{from}}–{{to}} из {{formatted}} инструмента",
+      "parameterAlreadyExists": "В этом разделе уже есть параметр с таким именем.",
       "propertyName": "Новый ключ свойства",
       "queryParameters": "Параметры запроса",
       "reconnect": "Переподключить",

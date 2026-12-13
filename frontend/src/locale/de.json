@@ -6086,6 +6086,7 @@
       "off": "Aus",
       "pageRange_one": "{{from}}–{{to}} von {{formatted}} Werkzeug",
       "pageRange_other": "{{from}}–{{to}} von {{formatted}} Werkzeugen",
+      "parameterAlreadyExists": "In diesem Abschnitt gibt es bereits einen Parameter mit diesem Namen.",
       "propertyName": "Neuer Eigenschaftsschlüssel",
       "queryParameters": "Abfrageparameter",
       "reconnect": "Erneut verbinden",

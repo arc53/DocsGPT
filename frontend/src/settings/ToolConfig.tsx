@@ -22,6 +22,7 @@ import { Collapsible } from '../components/ui/collapsible';
 import { EmptyState } from '../components/ui/empty-state';
 import { FormField } from '../components/ui/form-field';
 import { IconButton } from '../components/ui/icon-button';
+import { InlineMessage } from '../components/ui/inline-message';
 import { Input } from '../components/ui/input';
 import { SectionHeader } from '../components/ui/section-header';
 import {
@@ -1022,6 +1023,59 @@ export default function ToolConfig({
   );
 }
 
+function ActionFrame({
+  isExpanded,
+  onToggle,
+  title,
+  controls,
+  children,
+}: {
+  isExpanded: boolean;
+  onToggle: () => void;
+  title: React.ReactNode;
+  controls: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  const bodyId = React.useId();
+  return (
+    <div className="border-border w-full min-w-0 rounded-xl border">
+      <div
+        className={cn(
+          'border-border flex flex-wrap items-center justify-between gap-3 px-4 py-3 transition-colors',
+          isExpanded
+            ? 'bg-secondary rounded-t-xl border-b'
+            : 'hover:bg-accent rounded-xl',
+        )}
+      >
+        <button
+          type="button"
+          aria-expanded={isExpanded}
+          aria-controls={bodyId}
+          onClick={onToggle}
+          className={cn(
+            'flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-sm text-left outline-none',
+            focusRing,
+          )}
+        >
+          <ChevronRight
+            aria-hidden
+            className={cn(
+              'text-muted-foreground size-4 shrink-0 transition-transform duration-200',
+              isExpanded && 'rotate-90',
+            )}
+          />
+
+          {title}
+        </button>
+        {controls}
+      </div>
+      <Collapsible open={isExpanded} id={bodyId}>
+        {children}
+      </Collapsible>
+    </div>
+  );
+}
+
 function APIToolConfig({
   tool,
   setTool,
@@ -1053,7 +1107,6 @@ function APIToolConfig({
     new Set(),
   );
 
-  const actionIdBase = React.useId();
   const toggleActionExpand = (actionName: string) => {
     setExpandedActions((prev) => {
       const newSet = new Set(prev);
@@ -1166,39 +1219,16 @@ function APIToolConfig({
           >
             {(customizing) => (
               <div className="flex flex-col gap-4">
-                {shown.map(([actionName, action], index) => {
+                {shown.map(([actionName, action]) => {
                   const isExpanded = expandedActions.has(actionName);
-                  const bodyId = `${actionIdBase}-${index}`;
                   return (
-                    <div
+                    <ActionFrame
                       key={actionName}
-                      className="border-border w-full min-w-0 rounded-xl border"
-                    >
-                      <div
-                        className={cn(
-                          'border-border flex flex-wrap items-center justify-between gap-3 px-4 py-3 transition-colors',
-                          isExpanded
-                            ? 'bg-secondary rounded-t-xl border-b'
-                            : 'hover:bg-accent rounded-xl',
-                        )}
-                      >
-                        <button
-                          type="button"
-                          aria-expanded={isExpanded}
-                          aria-controls={bodyId}
-                          onClick={() => toggleActionExpand(actionName)}
-                          className={cn(
-                            'flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-sm text-left outline-none',
-                            focusRing,
-                          )}
-                        >
-                          <ChevronRight
-                            aria-hidden
-                            className={cn(
-                              'text-muted-foreground size-4 shrink-0 transition-transform duration-200',
-                              isExpanded && 'rotate-90',
-                            )}
-                          />
+                      isExpanded={isExpanded}
+                      onToggle={() => toggleActionExpand(actionName)}
+                      title={
+                        <>
+                          {' '}
                           <Badge variant={getMethodBadgeVariant(action.method)}>
                             {action.method}
                           </Badge>
@@ -1216,7 +1246,9 @@ function APIToolConfig({
                               {action.description}
                             </span>
                           )}
-                        </button>
+                        </>
+                      }
+                      controls={
                         <div className="flex items-center gap-2">
                           <IconButton
                             label={t('settings.tools.delete')}
@@ -1241,15 +1273,46 @@ function APIToolConfig({
                             />
                           )}
                         </div>
-                      </div>
-                      <Collapsible open={isExpanded} id={bodyId}>
-                        <fieldset disabled={!canEdit} className="min-w-0">
-                          <div className="mt-8 px-5">
-                            <Input
-                              type="text"
-                              value={action.url}
-                              disabled={!canEditCredentials}
-                              onChange={(e) => {
+                      }
+                    >
+                      <fieldset disabled={!canEdit} className="min-w-0">
+                        <div className="mt-8 px-5">
+                          <Input
+                            type="text"
+                            value={action.url}
+                            disabled={!canEditCredentials}
+                            onChange={(e) => {
+                              setApiTool((prevApiTool) => {
+                                const updatedActions = {
+                                  ...prevApiTool.config.actions,
+                                };
+                                const updatedAction = {
+                                  ...updatedActions[actionName],
+                                };
+                                updatedAction.url = e.target.value;
+                                updatedActions[actionName] = updatedAction;
+                                return {
+                                  ...prevApiTool,
+                                  config: {
+                                    ...prevApiTool.config,
+                                    actions: updatedActions,
+                                  },
+                                };
+                              });
+                            }}
+                            label={t('settings.tools.urlPlaceholder')}
+                            labelSurface="background"
+                          />
+                        </div>
+                        <div className="mt-4 px-5 py-2">
+                          <FormField
+                            label={t('settings.tools.method')}
+                            labelSurface="background"
+                            className="w-full max-w-80"
+                          >
+                            <Select
+                              value={action.method}
+                              onValueChange={(value) => {
                                 setApiTool((prevApiTool) => {
                                   const updatedActions = {
                                     ...prevApiTool.config.actions,
@@ -1257,7 +1320,14 @@ function APIToolConfig({
                                   const updatedAction = {
                                     ...updatedActions[actionName],
                                   };
-                                  updatedAction.url = e.target.value;
+                                  updatedAction.method = value as
+                                    | 'GET'
+                                    | 'POST'
+                                    | 'PUT'
+                                    | 'DELETE'
+                                    | 'PATCH'
+                                    | 'HEAD'
+                                    | 'OPTIONS';
                                   updatedActions[actionName] = updatedAction;
                                   return {
                                     ...prevApiTool,
@@ -1268,18 +1338,75 @@ function APIToolConfig({
                                   };
                                 });
                               }}
-                              label={t('settings.tools.urlPlaceholder')}
-                              labelSurface="background"
-                            />
-                          </div>
+                            >
+                              <SelectTrigger className="w-full" size="field">
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                {[
+                                  'GET',
+                                  'POST',
+                                  'PUT',
+                                  'DELETE',
+                                  'PATCH',
+                                  'HEAD',
+                                  'OPTIONS',
+                                ].map((m) => (
+                                  <SelectItem key={m} value={m}>
+                                    {m}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          </FormField>
+                        </div>
+                        <div className="mt-4 px-5 py-2">
+                          <Input
+                            type="text"
+                            value={action.description}
+                            onChange={(e) => {
+                              setApiTool((prevApiTool) => {
+                                const updatedActions = {
+                                  ...prevApiTool.config.actions,
+                                };
+                                const updatedAction = {
+                                  ...updatedActions[actionName],
+                                };
+                                updatedAction.description = e.target.value;
+                                updatedActions[actionName] = updatedAction;
+                                return {
+                                  ...prevApiTool,
+                                  config: {
+                                    ...prevApiTool.config,
+                                    actions: updatedActions,
+                                  },
+                                };
+                              });
+                            }}
+                            label={t('settings.tools.descriptionPlaceholder')}
+                            labelSurface="background"
+                          />
+                        </div>
+                        {(action.method === 'POST' ||
+                          action.method === 'PUT' ||
+                          action.method === 'PATCH' ||
+                          action.method === 'HEAD' ||
+                          action.method === 'OPTIONS') && (
                           <div className="mt-4 px-5 py-2">
                             <FormField
-                              label={t('settings.tools.method')}
+                              label={t('settings.tools.bodyContentType')}
+                              hint={t(
+                                `settings.tools.bodyTypeHint.${bodyTypeHintKey(
+                                  action.body_content_type,
+                                )}`,
+                              )}
                               labelSurface="background"
                               className="w-full max-w-80"
                             >
                               <Select
-                                value={action.method}
+                                value={
+                                  action.body_content_type || 'application/json'
+                                }
                                 onValueChange={(value) => {
                                   setApiTool((prevApiTool) => {
                                     const updatedActions = {
@@ -1288,14 +1415,13 @@ function APIToolConfig({
                                     const updatedAction = {
                                       ...updatedActions[actionName],
                                     };
-                                    updatedAction.method = value as
-                                      | 'GET'
-                                      | 'POST'
-                                      | 'PUT'
-                                      | 'DELETE'
-                                      | 'PATCH'
-                                      | 'HEAD'
-                                      | 'OPTIONS';
+                                    updatedAction.body_content_type = value as
+                                      | 'application/json'
+                                      | 'application/x-www-form-urlencoded'
+                                      | 'multipart/form-data'
+                                      | 'text/plain'
+                                      | 'application/xml'
+                                      | 'application/octet-stream';
                                     updatedActions[actionName] = updatedAction;
                                     return {
                                       ...prevApiTool,
@@ -1312,133 +1438,32 @@ function APIToolConfig({
                                 </SelectTrigger>
                                 <SelectContent>
                                   {[
-                                    'GET',
-                                    'POST',
-                                    'PUT',
-                                    'DELETE',
-                                    'PATCH',
-                                    'HEAD',
-                                    'OPTIONS',
-                                  ].map((m) => (
-                                    <SelectItem key={m} value={m}>
-                                      {m}
+                                    'application/json',
+                                    'application/x-www-form-urlencoded',
+                                    'multipart/form-data',
+                                    'text/plain',
+                                    'application/xml',
+                                    'application/octet-stream',
+                                  ].map((ct) => (
+                                    <SelectItem key={ct} value={ct}>
+                                      {ct}
                                     </SelectItem>
                                   ))}
                                 </SelectContent>
                               </Select>
                             </FormField>
                           </div>
-                          <div className="mt-4 px-5 py-2">
-                            <Input
-                              type="text"
-                              value={action.description}
-                              onChange={(e) => {
-                                setApiTool((prevApiTool) => {
-                                  const updatedActions = {
-                                    ...prevApiTool.config.actions,
-                                  };
-                                  const updatedAction = {
-                                    ...updatedActions[actionName],
-                                  };
-                                  updatedAction.description = e.target.value;
-                                  updatedActions[actionName] = updatedAction;
-                                  return {
-                                    ...prevApiTool,
-                                    config: {
-                                      ...prevApiTool.config,
-                                      actions: updatedActions,
-                                    },
-                                  };
-                                });
-                              }}
-                              label={t('settings.tools.descriptionPlaceholder')}
-                              labelSurface="background"
-                            />
-                          </div>
-                          {(action.method === 'POST' ||
-                            action.method === 'PUT' ||
-                            action.method === 'PATCH' ||
-                            action.method === 'HEAD' ||
-                            action.method === 'OPTIONS') && (
-                            <div className="mt-4 px-5 py-2">
-                              <FormField
-                                label={t('settings.tools.bodyContentType')}
-                                hint={t(
-                                  `settings.tools.bodyTypeHint.${bodyTypeHintKey(
-                                    action.body_content_type,
-                                  )}`,
-                                )}
-                                labelSurface="background"
-                                className="w-full max-w-80"
-                              >
-                                <Select
-                                  value={
-                                    action.body_content_type ||
-                                    'application/json'
-                                  }
-                                  onValueChange={(value) => {
-                                    setApiTool((prevApiTool) => {
-                                      const updatedActions = {
-                                        ...prevApiTool.config.actions,
-                                      };
-                                      const updatedAction = {
-                                        ...updatedActions[actionName],
-                                      };
-                                      updatedAction.body_content_type =
-                                        value as
-                                          | 'application/json'
-                                          | 'application/x-www-form-urlencoded'
-                                          | 'multipart/form-data'
-                                          | 'text/plain'
-                                          | 'application/xml'
-                                          | 'application/octet-stream';
-                                      updatedActions[actionName] =
-                                        updatedAction;
-                                      return {
-                                        ...prevApiTool,
-                                        config: {
-                                          ...prevApiTool.config,
-                                          actions: updatedActions,
-                                        },
-                                      };
-                                    });
-                                  }}
-                                >
-                                  <SelectTrigger
-                                    className="w-full"
-                                    size="field"
-                                  >
-                                    <SelectValue />
-                                  </SelectTrigger>
-                                  <SelectContent>
-                                    {[
-                                      'application/json',
-                                      'application/x-www-form-urlencoded',
-                                      'multipart/form-data',
-                                      'text/plain',
-                                      'application/xml',
-                                      'application/octet-stream',
-                                    ].map((ct) => (
-                                      <SelectItem key={ct} value={ct}>
-                                        {ct}
-                                      </SelectItem>
-                                    ))}
-                                  </SelectContent>
-                                </Select>
-                              </FormField>
-                            </div>
-                          )}
-                          <div className="mt-4 px-5 py-2">
-                            <APIActionTable
-                              apiAction={action}
-                              onChange={(update) =>
-                                handleActionChange(actionName, update)
-                              }
-                            />
-                          </div>
-                        </fieldset>
-                      </Collapsible>
-                    </div>
+                        )}
+                        <div className="mt-4 px-5 py-2">
+                          <APIActionTable
+                            apiAction={action}
+                            onChange={(update) =>
+                              handleActionChange(actionName, update)
+                            }
+                          />
+                        </div>
+                      </fieldset>
+                    </ActionFrame>
                   );
                 })}
               </div>
@@ -1501,6 +1526,24 @@ function APIActionTable({
     oldKey: string | null;
   }>({ section: null, oldKey: null });
 
+  const keySection = addingPropertySection ?? editingPropertyKey.section;
+  const trimmedKey = newPropertyKey.trim();
+  const duplicateKey =
+    keySection &&
+    trimmedKey &&
+    trimmedKey !== editingPropertyKey.oldKey &&
+    Object.hasOwn(action[keySection].properties, trimmedKey);
+  const errorId = React.useId();
+  const keyError = duplicateKey ? (
+    <InlineMessage id={errorId} level="danger">
+      {t('settings.tools.parameterAlreadyExists')}
+    </InlineMessage>
+  ) : null;
+  const keyValidation = {
+    'aria-invalid': duplicateKey ? true : undefined,
+    'aria-describedby': duplicateKey ? errorId : undefined,
+  };
+
   const handlePropertyChange = (
     section: 'headers' | 'query_params' | 'body',
     key: string,
@@ -1544,11 +1587,11 @@ function APIActionTable({
     setNewPropertyType('string');
   };
   const handleAddProperty = () => {
-    if (addingPropertySection && newPropertyKey.trim() !== '') {
+    if (addingPropertySection && trimmedKey && !duplicateKey) {
       setAction((prevAction) => {
         const updatedProperties = {
           ...prevAction[addingPropertySection].properties,
-          [newPropertyKey.trim()]: {
+          [trimmedKey]: {
             type: newPropertyType,
             description: '',
             value: '',
@@ -1587,8 +1630,9 @@ function APIActionTable({
     if (
       editingPropertyKey.section &&
       editingPropertyKey.oldKey &&
-      newPropertyKey.trim() !== '' &&
-      newPropertyKey.trim() !== editingPropertyKey.oldKey
+      trimmedKey &&
+      !duplicateKey &&
+      trimmedKey !== editingPropertyKey.oldKey
     ) {
       setAction((prevAction) => {
         const { section, oldKey } = editingPropertyKey;
@@ -1597,7 +1641,7 @@ function APIActionTable({
             prevAction[section].properties;
           const updatedProperties = {
             ...restProperties,
-            [newPropertyKey.trim()]: oldProperty,
+            [trimmedKey]: oldProperty,
           };
           return {
             ...prevAction,
@@ -1666,37 +1710,41 @@ function APIActionTable({
               <TableCell className="relative">
                 {editingPropertyKey.section === section &&
                 editingPropertyKey.oldKey === key ? (
-                  <div className="flex items-center gap-2">
-                    <Input
-                      value={newPropertyKey}
-                      size="sm"
-                      className="min-w-0 flex-1"
-                      onChange={(e) => setNewPropertyKey(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          handleRenameProperty();
-                        }
-                      }}
-                    />
-                    <div className="flex shrink-0 gap-1">
-                      <IconButton
-                        label={t('settings.tools.save')}
-                        variant="ghost"
-                        size="icon-xs"
-                        onClick={handleRenameProperty}
-                      >
-                        <CircleCheck className="text-success" aria-hidden />
-                      </IconButton>
-                      <IconButton
-                        label={t('settings.tools.cancel')}
-                        variant="ghost"
-                        size="icon-xs"
-                        onClick={handleRenamePropertyCancel}
-                      >
-                        <CircleX className="text-destructive" aria-hidden />
-                      </IconButton>
+                  <>
+                    <div className="flex items-center gap-2">
+                      <Input
+                        value={newPropertyKey}
+                        {...keyValidation}
+                        size="sm"
+                        className="min-w-0 flex-1"
+                        onChange={(e) => setNewPropertyKey(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            handleRenameProperty();
+                          }
+                        }}
+                      />
+                      <div className="flex shrink-0 gap-1">
+                        <IconButton
+                          label={t('settings.tools.save')}
+                          variant="ghost"
+                          size="icon-xs"
+                          onClick={handleRenameProperty}
+                        >
+                          <CircleCheck className="text-success" aria-hidden />
+                        </IconButton>
+                        <IconButton
+                          label={t('settings.tools.cancel')}
+                          variant="ghost"
+                          size="icon-xs"
+                          onClick={handleRenamePropertyCancel}
+                        >
+                          <CircleX className="text-destructive" aria-hidden />
+                        </IconButton>
+                      </div>
                     </div>
-                  </div>
+                    {keyError}
+                  </>
                 ) : (
                   <Input
                     value={key}
@@ -1789,6 +1837,7 @@ function APIActionTable({
             <TableCell>
               <Input
                 value={newPropertyKey}
+                {...keyValidation}
                 onChange={(e) => setNewPropertyKey(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
@@ -1798,6 +1847,7 @@ function APIActionTable({
                 placeholder={t('settings.tools.propertyName')}
                 size="sm"
               />
+              {keyError}
             </TableCell>
             <TableCell>
               <Select
@@ -1867,37 +1917,41 @@ function APIActionTable({
               <TableCell className="relative">
                 {editingPropertyKey.section === 'headers' &&
                 editingPropertyKey.oldKey === key ? (
-                  <div className="flex items-center gap-2">
-                    <Input
-                      value={newPropertyKey}
-                      size="sm"
-                      className="min-w-0 flex-1"
-                      onChange={(e) => setNewPropertyKey(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          handleRenameProperty();
-                        }
-                      }}
-                    />
-                    <div className="flex shrink-0 gap-1">
-                      <IconButton
-                        label={t('settings.tools.save')}
-                        variant="ghost"
-                        size="icon-xs"
-                        onClick={handleRenameProperty}
-                      >
-                        <CircleCheck className="text-success" aria-hidden />
-                      </IconButton>
-                      <IconButton
-                        label={t('settings.tools.cancel')}
-                        variant="ghost"
-                        size="icon-xs"
-                        onClick={handleRenamePropertyCancel}
-                      >
-                        <CircleX className="text-destructive" aria-hidden />
-                      </IconButton>
+                  <>
+                    <div className="flex items-center gap-2">
+                      <Input
+                        value={newPropertyKey}
+                        {...keyValidation}
+                        size="sm"
+                        className="min-w-0 flex-1"
+                        onChange={(e) => setNewPropertyKey(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            handleRenameProperty();
+                          }
+                        }}
+                      />
+                      <div className="flex shrink-0 gap-1">
+                        <IconButton
+                          label={t('settings.tools.save')}
+                          variant="ghost"
+                          size="icon-xs"
+                          onClick={handleRenameProperty}
+                        >
+                          <CircleCheck className="text-success" aria-hidden />
+                        </IconButton>
+                        <IconButton
+                          label={t('settings.tools.cancel')}
+                          variant="ghost"
+                          size="icon-xs"
+                          onClick={handleRenamePropertyCancel}
+                        >
+                          <CircleX className="text-destructive" aria-hidden />
+                        </IconButton>
+                      </div>
                     </div>
-                  </div>
+                    {keyError}
+                  </>
                 ) : (
                   <Input
                     value={key}
@@ -1960,6 +2014,7 @@ function APIActionTable({
             <TableCell>
               <Input
                 value={newPropertyKey}
+                {...keyValidation}
                 onChange={(e) => setNewPropertyKey(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
@@ -1969,6 +2024,7 @@ function APIActionTable({
                 placeholder={t('settings.tools.propertyName')}
                 size="sm"
               />
+              {keyError}
             </TableCell>
             <TableCell colSpan={2} className="text-right">
               <Button

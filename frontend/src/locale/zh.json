@@ -6037,6 +6037,7 @@
       "off": "已关闭",
       "pageRange_one": "第 {{from}}–{{to}} 个，共 {{formatted}} 个工具",
       "pageRange_other": "第 {{from}}–{{to}} 个，共 {{formatted}} 个工具",
+      "parameterAlreadyExists": "此部分已存在同名参数。",
       "propertyName": "新属性键",
       "queryParameters": "查询参数",
       "reconnect": "重新连接",
