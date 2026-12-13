@@ -653,6 +653,40 @@ describe('RemoteDeviceConfig', () => {
   const conflict = () =>
     new ApiError(409, 'Conflict', 'device_revision_conflict');
 
+  it('retries a queued Ask after Back without undoing a concurrent rename', async () => {
+    const pending = await queueAskWhileSavingFull(
+      undefined,
+      device({ settings_revision: 0 }),
+    );
+    await act(async () => root.render(page(null)));
+    const latest = device({
+      name: 'Renamed elsewhere',
+      approval_mode: 'full',
+      settings_revision: 1,
+    });
+    getDevice.mockResolvedValueOnce(latest);
+    await act(async () => pending.reject(conflict()));
+    expect(updateDevice).toHaveBeenCalledOnce();
+    expect(saveToast()?.textContent).toContain('settings.devices.approvalAsk');
+
+    updateDevice.mockResolvedValueOnce({
+      ...latest,
+      approval_mode: 'ask',
+      settings_revision: 2,
+    });
+    await act(async () =>
+      saveToast()!
+        .querySelector<HTMLButtonElement>('[data-slot="toast-footer"] button')!
+        .click(),
+    );
+    expect(updateDevice).toHaveBeenLastCalledWith(
+      'dev-1',
+      { approval_mode: 'ask', settings_revision: 1 },
+      'token',
+    );
+    expect(saveToast()).toBeNull();
+  });
+
   it('releases a stalled PATCH and keeps the reversal of an unconfirmed edit savable', async () => {
     const { default: service } = await vi.importActual<
       typeof import('../api/services/devicesService')

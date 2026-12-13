@@ -251,15 +251,18 @@ function DeviceEditor({
       return;
     const requestId = loadRequestId.current;
     const { device, unconfirmed } = stored;
+    // After Back the draft can't render a conflict refresh. Compare it to
+    // the version it displayed, but keep the new revision for a later retry.
+    const draftBase = pendingConflict.current && saved ? saved.device : device;
     const payload: DeviceChanges = {};
-    if (unconfirmed?.name !== undefined || (device.name || '') !== name)
+    if (unconfirmed?.name !== undefined || (draftBase.name || '') !== name)
       payload.name = name;
     if (
       unconfirmed?.description !== undefined ||
-      (device.description || '') !== description
+      (draftBase.description || '') !== description
     )
       payload.description = description;
-    if (unconfirmed?.approval_mode || device.approval_mode !== approvalMode)
+    if (unconfirmed?.approval_mode || draftBase.approval_mode !== approvalMode)
       payload.approval_mode = approvalMode;
     if (Object.keys(payload).length === 0) return;
 
