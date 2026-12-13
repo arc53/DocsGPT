@@ -9,8 +9,12 @@ vi.mock('react-redux', () => ({
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string, opts?: { time?: string }) =>
-      opts?.time ? `${key}(${opts.time})` : key,
+    t: (key: string, opts?: { time?: string; name?: string }) =>
+      opts?.name
+        ? `${key}(${opts.name})`
+        : opts?.time
+          ? `${key}(${opts.time})`
+          : key,
   }),
 }));
 
@@ -213,7 +217,16 @@ describe('RemoteDeviceConfig', () => {
     ).find((item) => item.textContent === 'settings.devices.revoke')!;
     expect(revoke.dataset.variant).toBe('destructive');
     await act(async () => revoke.click());
-    expect(confirmProps.current!.modalState).toBe('ACTIVE');
+    expect(confirmProps.current).toMatchObject({
+      modalState: 'ACTIVE',
+      message: 'settings.devices.revokeWarning(Laptop)',
+      description: 'settings.devices.revokeConsequence',
+      submitLabel: 'settings.devices.revoke',
+    });
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    await act(async () => dialogButton(dialog, 'cancel').click());
+    expect(confirmProps.current!.modalState).toBe('INACTIVE');
+    expect(revokeDevice).not.toHaveBeenCalled();
   });
 
   it('opens Recent activity with a link toggle under its header, no frame', async () => {
@@ -266,7 +279,9 @@ describe('RemoteDeviceConfig', () => {
   });
 
   it('a failed revoke keeps the real confirmation dialog open with an error', async () => {
-    revokeDevice.mockRejectedValue(new Error('Request failed (401)'));
+    revokeDevice
+      .mockResolvedValueOnce({ success: false })
+      .mockResolvedValueOnce({ success: true });
     await render(device({}));
     const menu = container.querySelector<HTMLButtonElement>(
       'button[aria-label="settings.tools.toolActions"]',
@@ -295,6 +310,9 @@ describe('RemoteDeviceConfig', () => {
       'common.actionFailed',
     );
     expect(goBack).not.toHaveBeenCalled();
+    await act(async () => submit.click());
+    expect(revokeDevice).toHaveBeenCalledTimes(2);
+    expect(goBack).toHaveBeenCalledTimes(1);
   });
 
   const typeInto = async (input: HTMLInputElement, value: string) => {

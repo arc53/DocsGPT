@@ -86,21 +86,12 @@ vi.mock('../modals/AddToolModal', () => ({
     return null;
   },
 }));
-const confirm = vi.hoisted(() => ({
-  props: null as null | {
-    modalState: string;
-    handleSubmit: () => void | Promise<unknown>;
-    error?: string;
-    description?: string;
-  },
-}));
+type ConfirmationProps = React.ComponentProps<
+  typeof import('../modals/ConfirmationModal').default
+>;
+const confirm = vi.hoisted(() => ({ props: null as ConfirmationProps | null }));
 vi.mock('../modals/ConfirmationModal', () => ({
-  default: (props: {
-    modalState: string;
-    handleSubmit: () => void | Promise<unknown>;
-    error?: string;
-    description?: string;
-  }) => {
+  default: (props: ConfirmationProps) => {
     confirm.props = props;
     return null;
   },
@@ -119,7 +110,10 @@ vi.mock('../teams/ShareToTeamModal', () => ({
     return null;
   },
 }));
-vi.mock('../api/services/devicesService', () => ({ default: {} }));
+const revokeDevice = vi.fn();
+vi.mock('../api/services/devicesService', () => ({
+  default: { revoke: (...args: unknown[]) => revokeDevice(...args) },
+}));
 
 const reconnect = vi.fn();
 vi.mock('../connectors/SignInAgainNotice', () => ({
@@ -346,6 +340,62 @@ describe('Tools', () => {
       'settings.tools.shareWithTeam',
       'settings.tools.delete',
     ]);
+  });
+
+  it('names the device and affected agents, allows cancel and retries a refused revoke', async () => {
+    deleteTool.mockReset();
+    revokeDevice
+      .mockResolvedValueOnce({ success: false })
+      .mockResolvedValueOnce({ success: true });
+    await render([
+      {
+        ...ownTool,
+        name: 'remote_device',
+        displayName: 'Laptop',
+        config: { device_id: 'dev-1' },
+        used_by: { agents: [], others: 2 },
+      },
+    ]);
+    expect(menuLabels('Laptop')).not.toContain('settings.tools.delete');
+    const open = async () => {
+      const item = Array.from(
+        card('Laptop').querySelectorAll<HTMLButtonElement>(
+          '[data-testid="menu"] button',
+        ),
+      ).find((button) => button.textContent === 'settings.devices.revoke');
+      expect(item).toBeDefined();
+      await act(async () => item!.click());
+    };
+    await open();
+    expect(confirm.props).toMatchObject({
+      modalState: 'ACTIVE',
+      message: 'settings.devices.revokeWarning:{"name":"Laptop"}',
+      description: 'settings.devices.revokeConsequence',
+      submitLabel: 'settings.devices.revoke',
+      variant: 'destructive',
+    });
+    expect(confirm.props!.children).toContain(
+      'settings.usage.agents:{"count":2,"formatted":"2"}',
+    );
+    await act(async () => confirm.props!.setModalState('INACTIVE'));
+    expect(revokeDevice).not.toHaveBeenCalled();
+    await open();
+    const calls = getUserTools.mock.calls.length;
+    await expect(confirm.props!.handleSubmit()).rejects.toThrow();
+    expect(getUserTools.mock.calls.length).toBe(calls);
+    expect(confirm.props!.modalState).toBe('ACTIVE');
+    await act(async () => {
+      await confirm.props!.handleSubmit();
+    });
+    expect(getUserTools.mock.calls.length).toBeGreaterThan(calls);
+    expect(revokeDevice).toHaveBeenCalledTimes(2);
+    expect(revokeDevice).toHaveBeenCalledWith('dev-1', 'token');
+    expect(deleteTool).not.toHaveBeenCalled();
+  });
+
+  it('keeps Delete on a tool without a paired device id', async () => {
+    await render([{ ...ownTool, name: 'remote_device', config: {} }]);
+    expect(menuLabels('own')).toContain('settings.tools.delete');
   });
 
   // ConfirmationModal stays pending on the returned promise and keeps a

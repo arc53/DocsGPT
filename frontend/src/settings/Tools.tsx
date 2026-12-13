@@ -15,7 +15,6 @@ import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
 import { useLocation, useNavigate } from 'react-router-dom';
 
-import devicesService from '../api/services/devicesService';
 import userService from '../api/services/userService';
 import FilterSelect from '../components/FilterSelect';
 import PageToolbar from '../components/PageToolbar';
@@ -108,6 +107,7 @@ import {
 } from './folderListing';
 import FolderSection from './FolderSection';
 import RemoteDeviceConfig from './RemoteDeviceConfig';
+import RevokeDeviceModal from './RevokeDeviceModal';
 import ToolConfig from './ToolConfig';
 import { toolGroupTitle } from './toolGroupTitle';
 import {
@@ -124,6 +124,9 @@ import { selectCanCreateHere, selectInTeam } from './workspaceAccess';
 
 /** A tool as the list carries it: its workspace fields and its filing. */
 type ListedTool = UserToolType & AccessFields & FiledItem;
+
+const pairedDeviceId = (tool: UserToolType | null): string | undefined =>
+  tool?.name === 'remote_device' ? tool.config?.device_id : undefined;
 
 const GRID =
   'grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4';
@@ -259,40 +262,29 @@ export default function Tools() {
     setDeleteModalState('ACTIVE');
   };
 
-  // Returned to ConfirmationModal: it stays pending while the delete runs,
-  // closes on success and keeps a failure in the dialog.
-  const confirmDeleteTool = async () => {
-    if (!toolToDelete) return;
-    // Remote-device tools front a paired device + live session token. Revoke
-    // the device server-side (marks revoked, closes any session, invalidates
-    // the token, and drops the user_tools row) instead of deleting only the
-    // tool row, which would leave the daemon polling with a live token.
-    const deviceId =
-      toolToDelete.name === 'remote_device'
-        ? toolToDelete.config?.device_id
-        : undefined;
-    if (deviceId) {
-      const result = await devicesService.revoke(deviceId, token);
-      if (result?.success === false) {
-        throw new Error('Failed to revoke device');
-      }
-    } else {
-      const response: Response = await userService.deleteTool(
-        { id: toolToDelete.id },
-        token,
-      );
-      if (!response.ok) throw new Error('Failed to delete tool');
-    }
+  const deviceToRevoke = pairedDeviceId(toolToDelete);
+  const onToolRemoved = () => {
     getUserTools();
     fetchMcpStatuses();
     // Deleted from its own page: back to the list.
     if (
       selectedTool &&
       'id' in selectedTool &&
-      selectedTool.id === toolToDelete.id
+      selectedTool.id === toolToDelete?.id
     )
       setSelectedTool(null);
+    setDeleteModalState('INACTIVE');
     setToolToDelete(null);
+  };
+
+  const confirmDeleteTool = async () => {
+    if (!toolToDelete) return;
+    const response = await userService.deleteTool(
+      { id: toolToDelete.id },
+      token,
+    );
+    if (!response.ok) throw new Error('Failed to delete tool');
+    onToolRemoved();
   };
 
   const handleReconnect = (tool: UserToolType) => {
@@ -421,7 +413,9 @@ export default function Tools() {
     if (can(tool, 'delete')) {
       options.push({
         icon: Trash2,
-        label: t('settings.tools.delete'),
+        label: pairedDeviceId(tool)
+          ? t('settings.devices.revoke')
+          : t('settings.tools.delete'),
         onClick: () => handleDeleteTool(tool),
         variant: 'destructive',
       });
@@ -1173,26 +1167,42 @@ export default function Tools() {
       )}
       {page.dialogs}
       {/* The tool's dialogs serve its tile and its open page alike. */}
-      <ConfirmationModal
-        message={t('settings.tools.deleteWarning', {
-          interpolation: { escapeValue: false },
-          toolName: toolToDelete?.customName || toolToDelete?.displayName || '',
-        })}
-        description={
-          agentUseCount(toolToDelete?.used_by) > 0
-            ? t('settings.tools.deleteUsedBy', {
-                ...usedBySentence(t, toolToDelete?.used_by),
-                interpolation: { escapeValue: false },
-              })
-            : t('settings.tools.deleteConsequence')
-        }
-        modalState={deleteModalState}
-        setModalState={setDeleteModalState}
-        handleSubmit={confirmDeleteTool}
-        error={t('settings.tools.deleteFailed')}
-        submitLabel={t('settings.tools.delete')}
-        variant="destructive"
-      />
+      {deviceToRevoke && toolToDelete ? (
+        <RevokeDeviceModal
+          deviceId={deviceToRevoke}
+          name={
+            toolToDelete.customName ||
+            toolToDelete.displayName ||
+            toolToDelete.name
+          }
+          usage={toolToDelete.used_by}
+          modalState={deleteModalState}
+          setModalState={setDeleteModalState}
+          onRevoked={onToolRemoved}
+        />
+      ) : (
+        <ConfirmationModal
+          message={t('settings.tools.deleteWarning', {
+            interpolation: { escapeValue: false },
+            toolName:
+              toolToDelete?.customName || toolToDelete?.displayName || '',
+          })}
+          description={
+            agentUseCount(toolToDelete?.used_by) > 0
+              ? t('settings.tools.deleteUsedBy', {
+                  ...usedBySentence(t, toolToDelete?.used_by),
+                  interpolation: { escapeValue: false },
+                })
+              : t('settings.tools.deleteConsequence')
+          }
+          modalState={deleteModalState}
+          setModalState={setDeleteModalState}
+          handleSubmit={confirmDeleteTool}
+          error={t('settings.tools.deleteFailed')}
+          submitLabel={t('settings.tools.delete')}
+          variant="destructive"
+        />
+      )}
       {signInModals}
       <MCPServerModal
         modalState={reconnectModalState}

@@ -35,7 +35,7 @@ import {
 } from '../components/ui/select';
 import { useLeaveGuard } from '../hooks/useLeaveGuard';
 import { useQueuedSave } from '../hooks/useQueuedSave';
-import ConfirmationModal from '../modals/ConfirmationModal';
+import RevokeDeviceModal from './RevokeDeviceModal';
 import { ActiveState } from '../models/misc';
 import { selectToken } from '../preferences/preferenceSlice';
 import {
@@ -179,13 +179,6 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
     }
   };
 
-  // Returns the request: a failure keeps the confirm open with its error.
-  const handleRevoke = async () => {
-    if (!deviceId) return;
-    await devicesService.revoke(deviceId, token);
-    handleGoBack();
-  };
-
   const online = isDeviceOnline(device);
   const lastSeenAgo = formatRelative(device?.last_seen_at);
   const pillText =
@@ -240,18 +233,20 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
             {t('settings.tools.save')}
           </Button>
           {/* Revoke is the device's ⋯, as Delete is an open tool's. */}
-          <ActionMenu
-            size="toolbar"
-            triggerLabel={t('settings.tools.toolActions')}
-            options={[
-              {
-                label: t('settings.devices.revoke'),
-                icon: Trash2,
-                variant: 'destructive',
-                onClick: () => setRevokeState('ACTIVE'),
-              },
-            ]}
-          />
+          {deviceId && (
+            <ActionMenu
+              size="toolbar"
+              triggerLabel={t('settings.tools.toolActions')}
+              options={[
+                {
+                  label: t('settings.devices.revoke'),
+                  icon: Trash2,
+                  variant: 'destructive',
+                  onClick: () => setRevokeState('ACTIVE'),
+                },
+              ]}
+            />
+          )}
         </div>
       </div>
 
@@ -419,22 +414,18 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
         </Collapsible>
       </section>
 
-      <ConfirmationModal
-        message={
-          device
-            ? t('settings.devices.revokeWarning', {
-                interpolation: { escapeValue: false },
-                name: device.name,
-              })
-            : ''
-        }
-        description={t('settings.devices.revokeConsequence')}
-        modalState={revokeState}
-        setModalState={setRevokeState}
-        handleSubmit={handleRevoke}
-        submitLabel={t('settings.devices.revoke')}
-        variant="destructive"
-      />
+      {deviceId && (
+        <RevokeDeviceModal
+          deviceId={deviceId}
+          name={
+            device?.name || tool.customName || tool.displayName || tool.name
+          }
+          usage={tool.used_by}
+          modalState={revokeState}
+          setModalState={setRevokeState}
+          onRevoked={handleGoBack}
+        />
+      )}
       {showLeaveModal && (
         <UnsavedChangesDialog
           name={device?.name}
