@@ -731,6 +731,21 @@ describe('ConnectionDrawer', () => {
       });
     });
 
+    it.each(['disconnected', 'reconnect_needed', 'error'])(
+      'skips the invitation for personal accounts with status %s',
+      async (status) => {
+        connectors.getConnection.mockResolvedValue({
+          success: true,
+          connection: { ...DETAIL, status, sources: [] },
+        });
+        await render();
+        expect(
+          document.body.querySelector('[data-slot="empty-state"]')?.textContent,
+        ).toBe('settings.connectors.detail.noSources');
+        expect(button('settings.connectors.syncContent')).toBeUndefined();
+      },
+    );
+
     it('links Sync more content once there is a source', async () => {
       await render();
       expect(button('settings.connectors.detail.syncMore')).toBeDefined();

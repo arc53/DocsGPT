@@ -761,22 +761,27 @@ function AccountContent({
   // only whoever connected it browses it to choose what to sync.
   const canManage = view.can(detail, 'manage');
   const canSyncNow = view.can(detail, 'sync');
-  const canPick = view.can(detail, 'pick');
+  const connected = detail.status === 'connected';
+  const canPick = connected && view.can(detail, 'pick');
   const canAddTools =
     canManage &&
     recreatesTools(connector) &&
     detail.tools.length === 0 &&
-    detail.status === 'connected';
+    connected;
   const canSync = connector.setup.sync !== 'off' && !!connector.sync_ingestor;
-  const connected = detail.status === 'connected';
   // An Admin who didn't connect it learns who can choose what it syncs.
+  const ownerName = detail.connected_by?.label || detail.connected_by?.user_id;
   const pickerOwner =
-    canManage && !canPick && connected && detail.connected_by
+    canManage &&
+    !canPick &&
+    connected &&
+    ownerName &&
+    detail.connected_by?.user_id !== view.me
       ? t('settings.connectors.team.pickerOwnerOnly', {
-          name: detail.connected_by.label || detail.connected_by.user_id,
+          name: ownerName,
           interpolation: { escapeValue: false },
         })
-      : '';
+      : undefined;
   const hasSources =
     detail.sources.length + indexing.length + failedFirst.length > 0;
   const isMcp = detail.tools.some((tool) => tool.name === 'mcp_tool');
@@ -832,9 +837,9 @@ function AccountContent({
             as="h4"
             size="xs"
             title={t('settings.connectors.detail.sources')}
-            description={pickerOwner || undefined}
+            description={hasSources ? pickerOwner : undefined}
             actions={
-              canPick && connected && hasSources ? (
+              canPick && hasSources ? (
                 <Button
                   type="button"
                   variant="link"
@@ -853,12 +858,16 @@ function AccountContent({
               size="sm"
               illustration="none"
               title={t('settings.connectors.detail.noSources')}
-              description={t('settings.connectors.detail.noSourcesHint', {
-                name: connectorName(t, connector),
-                interpolation: { escapeValue: false },
-              })}
+              description={
+                canPick
+                  ? t('settings.connectors.detail.noSourcesHint', {
+                      name: connectorName(t, connector),
+                      interpolation: { escapeValue: false },
+                    })
+                  : pickerOwner
+              }
               action={
-                canPick && connected ? (
+                canPick ? (
                   <Button
                     type="button"
                     variant="outline"
