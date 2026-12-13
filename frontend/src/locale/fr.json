@@ -6350,6 +6350,10 @@
       "pageRange_other": "{{from}}–{{to}} sur {{formatted}} outils",
       "parameterAlreadyExists": "Un paramètre de cette section porte déjà ce nom.",
       "parameterField": "{{section}}, {{field}} de {{name}}",
+      "parameterTypes": {
+        "integer": "Entier",
+        "string": "Chaîne"
+      },
       "parameters": "Paramètres",
       "propertyName": "Clé de la nouvelle propriété",
       "queryParameters": "Paramètres de requête",

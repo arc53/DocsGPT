@@ -165,6 +165,22 @@ describe('ToolConfig', () => {
     });
   };
 
+  const selectOption = async (trigger: Element, label: string) => {
+    await act(async () => {
+      trigger.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          bubbles: true,
+          button: 0,
+          pointerType: 'mouse',
+        }),
+      );
+    });
+    const option = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="option"]'),
+    ).find((el) => el.textContent === label)!;
+    await act(async () => option.click());
+  };
+
   const buttonByText = (text: string) =>
     Array.from(container.querySelectorAll<HTMLElement>('button')).find(
       (el) => !el.closest('[inert]') && el.textContent === text,
@@ -634,7 +650,9 @@ describe('ToolConfig', () => {
     expect(typeTrigger?.getAttribute('aria-label')).toBe(
       'settings.tools.parameterField',
     );
-    expect(typeTrigger?.textContent).toContain('integer');
+    expect(typeTrigger?.textContent).toBe(
+      'settings.tools.parameterTypes.integer',
+    );
   });
 
   it('opens an action with a real button whose body is a Collapsible', async () => {
@@ -726,6 +744,9 @@ describe('ToolConfig', () => {
     expect(container.querySelector('.table-default')).toBeNull();
     const table = container.querySelector('table');
     expect(table?.dataset.slot).toBe('table');
+    expect(table?.textContent).toContain(
+      'settings.tools.parameterTypes.string',
+    );
     expect(table?.closest('[data-slot="table-container"]')).not.toBeNull();
     const heads = Array.from(table?.querySelectorAll('th') ?? []);
     expect(heads.length).toBe(5);
@@ -1125,21 +1146,6 @@ describe('ToolConfig', () => {
         )?.set?.call(search(), value);
         search()!.dispatchEvent(new Event('input', { bubbles: true }));
       });
-    const selectOption = async (trigger: Element, label: string) => {
-      await act(async () => {
-        trigger.dispatchEvent(
-          new PointerEvent('pointerdown', {
-            bubbles: true,
-            button: 0,
-            pointerType: 'mouse',
-          }),
-        );
-      });
-      const option = Array.from(
-        document.querySelectorAll<HTMLElement>('[role="option"]'),
-      ).find((el) => el.textContent === label)!;
-      await act(async () => option.click());
-    };
     it.each([userTool, apiTool])(
       'gives a lone action a row permission without search or a tally ($name)',
       async (tool) => {
@@ -1607,6 +1613,9 @@ describe('ToolConfig', () => {
           table.querySelector('th')?.style.getPropertyValue('--cell-width'),
         ).toBe('14rem');
       }
+      const type = tables[1].querySelector('[data-slot="select-trigger"]')!;
+      expect(type.textContent).toBe('settings.tools.parameterTypes.string');
+      await selectOption(type, 'settings.tools.parameterTypes.integer');
       const password = tables[1].querySelector<HTMLInputElement>(
         'input[type="password"]',
       )!;
@@ -1625,7 +1634,9 @@ describe('ToolConfig', () => {
       await act(async () => buttonByText('settings.tools.save')!.click());
       expect(updateTool.mock.calls[0][0].config.actions.list).toMatchObject({
         headers: { properties: { Accept: { value: 'application/json' } } },
-        query_params: { properties: { q: { value: 'replacement' } } },
+        query_params: {
+          properties: { q: { value: 'replacement', type: 'integer' } },
+        },
         body: { properties: { title: { value: 'new title' } } },
         body_encoding_rules: { title: { style: 'form' } },
       });

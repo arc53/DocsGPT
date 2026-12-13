@@ -6054,6 +6054,10 @@
       "pageRange_other": "第 {{from}}–{{to}} 个，共 {{formatted}} 个工具",
       "parameterAlreadyExists": "此部分已存在同名参数。",
       "parameterField": "{{section}}，{{name}} 的{{field}}",
+      "parameterTypes": {
+        "integer": "整数",
+        "string": "字符串"
+      },
       "parameters": "参数",
       "propertyName": "新属性键",
       "queryParameters": "查询参数",

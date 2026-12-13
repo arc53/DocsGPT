@@ -6058,6 +6058,10 @@
       "pageRange_other": "ツール {{formatted}}件中 {{from}}–{{to}}件",
       "parameterAlreadyExists": "このセクションには同じ名前のパラメーターが既にあります。",
       "parameterField": "{{section}}、{{name}} の{{field}}",
+      "parameterTypes": {
+        "integer": "整数",
+        "string": "文字列"
+      },
       "parameters": "パラメーター",
       "propertyName": "新しいプロパティキー",
       "queryParameters": "クエリパラメータ",

@@ -6125,6 +6125,10 @@
       "pageRange_other": "{{from}}–{{to}} of {{formatted}} tools",
       "parameterAlreadyExists": "A parameter with this name already exists in this section.",
       "parameterField": "{{section}}, {{field}} for {{name}}",
+      "parameterTypes": {
+        "integer": "Integer",
+        "string": "String"
+      },
       "parameters": "Parameters",
       "propertyName": "New property key",
       "queryParameters": "Query Parameters",

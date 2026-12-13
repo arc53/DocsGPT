@@ -164,6 +164,7 @@ function TypeSelect({
   value: Parameter['type'];
   onChange: (value: Parameter['type']) => void;
 }) {
+  const { t } = useTranslation();
   return (
     <Select
       value={value}
@@ -173,8 +174,12 @@ function TypeSelect({
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
-        <SelectItem value="string">string</SelectItem>
-        <SelectItem value="integer">integer</SelectItem>
+        <SelectItem value="string">
+          {t('settings.tools.parameterTypes.string')}
+        </SelectItem>
+        <SelectItem value="integer">
+          {t('settings.tools.parameterTypes.integer')}
+        </SelectItem>
       </SelectContent>
     </Select>
   );
@@ -218,7 +223,9 @@ export function BuiltInParameters({
               {name}
             </FieldCell>
             <FieldCell layout="builtin" label={columns[1]}>
-              {field.type}
+              {field.type === 'string' || field.type === 'integer'
+                ? t(`settings.tools.parameterTypes.${field.type}`)
+                : field.type}
             </FieldCell>
             <FieldCell layout="builtin" label={columns[2]}>
               <FilledBySelect

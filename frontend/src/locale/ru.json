@@ -6596,6 +6596,10 @@
       "pageRange_other": "{{from}}–{{to}} из {{formatted}} инструмента",
       "parameterAlreadyExists": "В этом разделе уже есть параметр с таким именем.",
       "parameterField": "{{section}}, {{field}} для {{name}}",
+      "parameterTypes": {
+        "integer": "Целое число",
+        "string": "Строка"
+      },
       "parameters": "Параметры",
       "propertyName": "Новый ключ свойства",
       "queryParameters": "Параметры запроса",

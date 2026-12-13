@@ -6058,6 +6058,10 @@
       "pageRange_other": "第 {{from}}–{{to}} 個，共 {{formatted}} 個工具",
       "parameterAlreadyExists": "此區段已有同名參數。",
       "parameterField": "{{section}}，{{name}} 的{{field}}",
+      "parameterTypes": {
+        "integer": "整數",
+        "string": "字串"
+      },
       "parameters": "參數",
       "propertyName": "新屬性鍵",
       "queryParameters": "查詢參數",

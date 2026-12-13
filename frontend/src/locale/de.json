@@ -6104,6 +6104,10 @@
       "pageRange_other": "{{from}}–{{to}} von {{formatted}} Werkzeugen",
       "parameterAlreadyExists": "In diesem Abschnitt gibt es bereits einen Parameter mit diesem Namen.",
       "parameterField": "{{section}}, {{field}} für {{name}}",
+      "parameterTypes": {
+        "integer": "Ganzzahl",
+        "string": "Zeichenfolge"
+      },
       "parameters": "Parameter",
       "propertyName": "Neuer Eigenschaftsschlüssel",
       "queryParameters": "Abfrageparameter",

@@ -6350,6 +6350,10 @@
       "pageRange_other": "{{from}}–{{to}} de {{formatted}} herramientas",
       "parameterAlreadyExists": "Ya hay un parámetro con este nombre en esta sección.",
       "parameterField": "{{section}}, {{field}} de {{name}}",
+      "parameterTypes": {
+        "integer": "Entero",
+        "string": "Cadena"
+      },
       "parameters": "Parámetros",
       "propertyName": "Nueva clave de propiedad",
       "queryParameters": "Parámetros de Consulta",
