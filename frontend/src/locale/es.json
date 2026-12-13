@@ -4495,6 +4495,7 @@
       "revoke": "Revocar",
       "revokeConsequence": "La CLI de este dispositivo se desconecta y se elimina el emparejamiento. Vuelve a emparejarlo para reconectarlo.",
       "revokeWarning": "¿Revocar \"{{name}}\"?",
+      "saveError": "No se pudieron guardar los cambios en «{{name}}».",
       "seen": "{{status}} · visto {{time}}",
       "subtitle": "Empareja máquinas remotas que los agentes pueden controlar mediante comandos de shell."
     },

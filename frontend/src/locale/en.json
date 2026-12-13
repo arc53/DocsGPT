@@ -4359,6 +4359,7 @@
       "revoke": "Revoke",
       "revokeConsequence": "The CLI on this device is disconnected and the pairing removed. Pair it again to reconnect.",
       "revokeWarning": "Revoke \"{{name}}\"?",
+      "saveError": "Couldn’t save changes to “{{name}}”.",
       "seen": "{{status}} · seen {{time}}",
       "subtitle": "Pair remote machines that agents can drive via shell commands."
     },

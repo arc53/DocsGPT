@@ -4291,6 +4291,7 @@
       "revoke": "撤销",
       "revokeConsequence": "此设备上的 CLI 会断开连接，配对也会被移除。重新配对即可再次连接。",
       "revokeWarning": "撤销“{{name}}”？",
+      "saveError": "无法保存对“{{name}}”的更改。",
       "seen": "{{status}} · {{time}}在线",
       "subtitle": "配对远程机器，让智能体可以通过 shell 命令操作它们。"
     },

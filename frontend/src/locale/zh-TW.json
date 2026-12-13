@@ -4295,6 +4295,7 @@
       "revoke": "撤銷",
       "revokeConsequence": "此裝置上的 CLI 會中斷連線，配對也會被移除。重新配對即可再次連線。",
       "revokeWarning": "要撤銷「{{name}}」嗎？",
+      "saveError": "無法儲存對「{{name}}」的變更。",
       "seen": "{{status}} · {{time}}上線",
       "subtitle": "配對遠端機器，讓代理能透過 shell 指令操作。"
     },

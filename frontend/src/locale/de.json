@@ -4338,6 +4338,7 @@
       "revoke": "Widerrufen",
       "revokeConsequence": "Die CLI auf diesem Gerät wird getrennt und die Kopplung entfernt. Koppel es erneut, um es wieder zu verbinden.",
       "revokeWarning": "\"{{name}}\" widerrufen?",
+      "saveError": "Änderungen an „{{name}}“ konnten nicht gespeichert werden.",
       "seen": "{{status}} · zuletzt gesehen {{time}}",
       "subtitle": "Kopple entfernte Rechner, die Agenten über Shell-Befehle steuern können."
     },

@@ -4495,6 +4495,7 @@
       "revoke": "Révoquer",
       "revokeConsequence": "La CLI de cet appareil est déconnectée et l’association supprimée. Associez-le de nouveau pour le reconnecter.",
       "revokeWarning": "Révoquer « {{name}} » ?",
+      "saveError": "Impossible d’enregistrer les modifications apportées à « {{name}} ».",
       "seen": "{{status}} · vu {{time}}",
       "subtitle": "Associez des machines distantes que les agents peuvent piloter via des commandes shell."
     },
