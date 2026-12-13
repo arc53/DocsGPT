@@ -563,7 +563,7 @@ describe('ToolConfig', () => {
       expect(trigger.dataset.shape).not.toBe('pill');
       expect(trigger.className).not.toContain('rounded-3xl');
     });
-    const addNew = buttonByText('settings.tools.addNew');
+    const addNew = buttonByText('settings.tools.add');
     expect(addNew?.dataset.variant).toBe('outline');
     expect(addNew?.dataset.shape).toBe('pill');
     const removeRow = container.querySelector<HTMLElement>(
@@ -631,7 +631,9 @@ describe('ToolConfig', () => {
       'table [data-slot="select-trigger"]',
     );
     expect(typeTrigger?.dataset.size).toBe('sm');
-    expect(typeTrigger?.getAttribute('aria-label')).toBe('settings.tools.type');
+    expect(typeTrigger?.getAttribute('aria-label')).toBe(
+      'settings.tools.parameterField',
+    );
     expect(typeTrigger?.textContent).toContain('integer');
   });
 
@@ -744,11 +746,12 @@ describe('ToolConfig', () => {
     });
     expect(container.querySelector('.table-default')).toBeNull();
     const tables = Array.from(container.querySelectorAll('table'));
-    expect(tables).toHaveLength(3);
+    expect(tables).toHaveLength(1);
     tables.forEach((table) => {
       expect(table.dataset.slot).toBe('table');
       expect(table.closest('[data-slot="table-container"]')).not.toBeNull();
       table.querySelectorAll('th').forEach((th) => {
+        expect(th.scope).toBe('col');
         expect(th.dataset.slot).toBe('table-header');
         expect(th.className).not.toContain('!');
       });
@@ -772,20 +775,17 @@ describe('ToolConfig', () => {
       ).click();
     });
     const tables = Array.from(container.querySelectorAll('table'));
-    expect(tables).toHaveLength(3);
+    expect(tables).toHaveLength(1);
     for (const table of tables) {
       const name = table.querySelector<HTMLElement>('th')!;
       expect(name.textContent).toBe('settings.tools.name');
       expect(name.style.getPropertyValue('--cell-width')).toBe('14rem');
     }
     expect(container.innerHTML).not.toMatch(/min-w-\[(130|175)\.5px\]/);
-    const key = container.querySelector<HTMLInputElement>(
-      'input[readonly][value="Accept"]',
+    const key = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="settings.tools.renameParameter"]',
     )!;
-    await act(async () => {
-      key.focus();
-      key.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
-    });
+    await act(async () => key.click());
     const save = container.querySelector<HTMLElement>(
       'table button[aria-label="settings.tools.save"]',
     )!;
@@ -813,7 +813,7 @@ describe('ToolConfig', () => {
       ).click();
     });
     await act(async () => {
-      buttonByText('settings.tools.addNew')?.click();
+      buttonByText('settings.tools.add')?.click();
     });
     const cancel = buttonByText('settings.tools.cancel');
     expect(cancel?.dataset.variant).toBe('ghost');
@@ -930,9 +930,7 @@ describe('ToolConfig', () => {
           ) as HTMLElement
         ).click();
       });
-      const filled = container.querySelector(
-        '[aria-label="settings.connectors.parameters.choiceLabel"]',
-      );
+      const filled = container.querySelector('table [role="combobox"]');
       expect(filled?.hasAttribute('disabled')).toBe(true);
       const tableInputs = Array.from(
         container.querySelectorAll<HTMLInputElement>('table input[data-slot]'),
@@ -1334,7 +1332,7 @@ describe('ToolConfig', () => {
       expect(container.textContent).toContain('settings.tools.filledBy');
       expect(container.textContent).not.toContain('settings.tools.filledByLLM');
       const trigger = container.querySelector<HTMLElement>(
-        '[aria-label="settings.connectors.parameters.choiceLabel"]',
+        'table [role="combobox"]',
       )!;
       expect(trigger.textContent).toBe('settings.connectors.parameters.ai');
       await act(async () => {
@@ -1406,7 +1404,7 @@ describe('ToolConfig', () => {
     it('refuses trimmed duplicates on add and rename without losing either value', async () => {
       await renderOpen();
       await act(async () => setValue(headerValue(), 'original'));
-      await act(async () => buttonByText('settings.tools.addNew')!.click());
+      await act(async () => buttonByText('settings.tools.add')!.click());
       const key = newKey();
       await act(async () => setValue(key, ' Accept '));
       await pressEnter(key);
@@ -1418,10 +1416,10 @@ describe('ToolConfig', () => {
       await act(async () => setValue(key, ' Second '));
       await pressEnter(key);
       expect(Object.keys(properties())).toEqual(['Accept', 'Second']);
-      const second = container.querySelector<HTMLInputElement>(
-        'input[readonly][value="Second"]',
-      )!;
-      await act(async () => second.focus());
+      const second = container.querySelectorAll<HTMLButtonElement>(
+        'button[aria-label="settings.tools.renameParameter"]',
+      )[1];
+      await act(async () => second.click());
       const renamed = container.querySelector<HTMLInputElement>(
         'input[value="Second"]',
       )!;
@@ -1440,7 +1438,7 @@ describe('ToolConfig', () => {
 
     it('can cancel a duplicate and reuse a key in another section', async () => {
       await renderOpen();
-      await act(async () => buttonByText('settings.tools.addNew')!.click());
+      await act(async () => buttonByText('settings.tools.add')!.click());
       await act(async () => setValue(newKey(), 'Accept'));
       await pressEnter(newKey());
       await act(async () => buttonByText('settings.tools.cancel')!.click());
@@ -1448,7 +1446,7 @@ describe('ToolConfig', () => {
       expect(container.querySelector('[role="alert"]')).toBeNull();
       const addButtons = Array.from(
         container.querySelectorAll('button'),
-      ).filter((b) => b.textContent === 'settings.tools.addNew');
+      ).filter((b) => b.textContent === 'settings.tools.add');
       await act(async () => addButtons[1].click());
       await act(async () => setValue(newKey(), 'Accept'));
       await pressEnter(newKey());
@@ -1492,6 +1490,112 @@ describe('ToolConfig', () => {
       await act(async () => setValue(search, ''));
       await render({ ...apiTool, config: { actions: { extra, read, list } } });
       expect(checkTargets(3)).toBe(target);
+    });
+
+    it('keeps one labelled set of fields, explicit rename, and add controls outside empty tables', async () => {
+      await renderOpen();
+      expect(container.querySelectorAll('table')).toHaveLength(1);
+      expect(container.querySelectorAll('table input')).toHaveLength(2);
+      expect(
+        container.querySelectorAll('table input[aria-label]'),
+      ).toHaveLength(2);
+      expect(
+        container.querySelectorAll(
+          'button[aria-label="settings.tools.addParameter"]',
+        ),
+      ).toHaveLength(3);
+      expect(container.querySelector('table')?.className).toContain('min-w-0');
+      expect(container.querySelector('table')?.getAttribute('aria-label')).toBe(
+        'settings.tools.headers',
+      );
+      const rename = container.querySelector<HTMLButtonElement>(
+        '[aria-label="settings.tools.renameParameter"]',
+      )!;
+      await act(async () => rename.focus());
+      expect(rename.isConnected).toBe(true);
+      await act(async () => rename.click());
+      const key = container.querySelector<HTMLInputElement>(
+        'input[value="Accept"]',
+      )!;
+      expect(document.activeElement).toBe(key);
+      await act(async () => setValue(key, 'Accept2'));
+      await act(async () => {
+        key.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+      });
+      expect(properties()).toHaveProperty('Accept');
+      expect(container.querySelector('input[value="Accept2"]')).toBeNull();
+      await act(async () =>
+        container
+          .querySelector<HTMLButtonElement>(
+            '[aria-label="settings.tools.removeParameter"]',
+          )!
+          .click(),
+      );
+      expect(properties()).toEqual({});
+      expect(container.querySelector('table')).toBeNull();
+    });
+
+    it('persists body, query and header edits alongside encoding rules', async () => {
+      const list = apiTool.config.actions.list;
+      const param = { ...list.headers.properties.Accept, value: 'sample' };
+      const initial: APIToolType = {
+        ...apiTool,
+        config: {
+          actions: {
+            list: {
+              ...list,
+              body: { type: 'object', properties: { title: param } },
+              query_params: {
+                type: 'object',
+                properties: { q: { ...param, has_value: true, value: '' } },
+              },
+              body_encoding_rules: { title: { style: 'form' } },
+            },
+          },
+        },
+      };
+      await act(async () => root.render(<Live initial={initial} />));
+      await act(async () =>
+        container
+          .querySelector<HTMLButtonElement>(
+            'button[aria-controls][aria-expanded]',
+          )!
+          .click(),
+      );
+      const tables = container.querySelectorAll('table');
+      expect(tables).toHaveLength(3);
+      for (const table of tables) {
+        expect(table.querySelectorAll('input:not([aria-label])')).toHaveLength(
+          0,
+        );
+        expect(
+          table.querySelector('th')?.style.getPropertyValue('--cell-width'),
+        ).toBe('14rem');
+      }
+      const password = tables[1].querySelector<HTMLInputElement>(
+        'input[type="password"]',
+      )!;
+      expect(password.placeholder).toBe(
+        'settings.tools.savedSecretPlaceholder',
+      );
+      await act(async () => setValue(headerValue(), 'application/json'));
+      await act(async () => setValue(password, 'replacement'));
+      await act(async () =>
+        setValue(
+          tables[2].querySelector<HTMLInputElement>('input[value="sample"]')!,
+          'new title',
+        ),
+      );
+      updateTool.mockResolvedValue({ ok: true });
+      await act(async () => buttonByText('settings.tools.save')!.click());
+      expect(updateTool.mock.calls[0][0].config.actions.list).toMatchObject({
+        headers: { properties: { Accept: { value: 'application/json' } } },
+        query_params: { properties: { q: { value: 'replacement' } } },
+        body: { properties: { title: { value: 'new title' } } },
+        body_encoding_rules: { title: { style: 'form' } },
+      });
     });
 
     it('settles when two edits land in one commit', async () => {
