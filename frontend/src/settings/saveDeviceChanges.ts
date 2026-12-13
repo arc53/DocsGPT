@@ -3,7 +3,7 @@ import devicesService, { type Device } from '../api/services/devicesService';
 import { pythonStrip } from '../utils/pythonStrip';
 
 export type DeviceChanges = Partial<
-  Pick<Device, 'name' | 'description' | 'approval_mode'>
+  Pick<Device, 'name' | 'approval_mode'> & { description: string }
 >;
 
 export type DeviceSave = {

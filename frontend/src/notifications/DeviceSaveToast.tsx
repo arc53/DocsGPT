@@ -1,0 +1,110 @@
+import { X } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+import { useSelector, useStore } from 'react-redux';
+
+import { Button } from '../components/ui/button';
+import {
+  Toast,
+  ToastActions,
+  ToastContent,
+  ToastFooter,
+  ToastHeader,
+  ToastItem,
+  ToastTitle,
+} from '../components/ui/toast';
+import { selectToken } from '../preferences/preferenceSlice';
+import {
+  dismissFailedSave,
+  finishSave,
+  keepFailedSave,
+  queueSave,
+} from '../settings/deviceSavesSlice';
+import { saveDeviceChanges } from '../settings/saveDeviceChanges';
+import type { RootState } from '../store';
+
+/** A save the user requested before leaving failed after the editor closed. */
+export default function DeviceSaveToast() {
+  const { t } = useTranslation();
+  const store = useStore<RootState>();
+  const queues = useSelector((state: RootState) => state.deviceSaves.byDevice);
+
+  const retry = async (deviceId: string) => {
+    const { byDevice, principal } = store.getState().deviceSaves;
+    const queue = byDevice[deviceId];
+    if (queue !== queues[deviceId] || queue.pending || !queue.failure) return;
+    const { failure, owner } = queue;
+    const editor = { deviceId, owner };
+    const getToken = () => {
+      const state = store.getState();
+      if (state.deviceSaves.byDevice[deviceId]?.owner === owner)
+        return selectToken(state);
+    };
+    store.dispatch(queueSave({ ...editor, principal }));
+    let device = failure.device;
+    try {
+      await saveDeviceChanges(failure, getToken, (current) => {
+        device = current;
+      });
+      store.dispatch(dismissFailedSave(editor));
+    } catch {
+      store.dispatch(
+        keepFailedSave({ ...editor, save: { ...failure, device } }),
+      );
+    } finally {
+      store.dispatch(finishSave(editor));
+    }
+  };
+
+  return Object.entries(queues).map(
+    ([deviceId, { failure, owner, pending }]) => {
+      if (!failure) return null;
+      const mode = failure.changes.approval_mode;
+      return (
+        <Toast key={deviceId}>
+          <ToastHeader variant="destructive">
+            <ToastTitle wrap>
+              {t('settings.devices.saveError', {
+                name: failure.device.name,
+                interpolation: { escapeValue: false },
+              })}
+            </ToastTitle>
+            <ToastActions>
+              <Button
+                variant="ghost-muted"
+                size="icon-sm"
+                disabled={!!pending}
+                aria-label={t('notifications.dismiss')}
+                onClick={() =>
+                  store.dispatch(dismissFailedSave({ deviceId, owner }))
+                }
+              >
+                <X />
+              </Button>
+            </ToastActions>
+          </ToastHeader>
+          {mode && (
+            <ToastContent>
+              <ToastItem
+                label={t('settings.devices.approvalMode')}
+                meta={
+                  mode === 'ask'
+                    ? t('settings.devices.approvalAsk')
+                    : t('settings.devices.approvalFull')
+                }
+              />
+            </ToastContent>
+          )}
+          <ToastFooter>
+            <Button
+              place="row"
+              loading={!!pending}
+              onClick={() => retry(deviceId)}
+            >
+              {t('retry')}
+            </Button>
+          </ToastFooter>
+        </Toast>
+      );
+    },
+  );
+}

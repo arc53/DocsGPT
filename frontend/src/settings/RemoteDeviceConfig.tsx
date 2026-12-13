@@ -42,7 +42,12 @@ import { isDeviceOnline } from '../utils/deviceUtils';
 import { pythonStrip } from '../utils/pythonStrip';
 import DeviceApprovalField from './DeviceApprovalField';
 import DeviceAuditList from './DeviceAuditList';
-import { finishSave, queueSave } from './deviceSavesSlice';
+import {
+  dismissFailedSave,
+  finishSave,
+  keepFailedSave,
+  queueSave,
+} from './deviceSavesSlice';
 import RevokeDeviceModal from './RevokeDeviceModal';
 import { type DeviceChanges, saveDeviceChanges } from './saveDeviceChanges';
 import { UserToolType } from './types';
@@ -84,7 +89,7 @@ function DeviceEditor({
   const owner = React.useId();
   const waiting = useSelector((state: RootState) => {
     const queue = state.deviceSaves.byDevice[deviceId];
-    return !!queue && queue.owner !== owner;
+    return !!queue?.pending && queue.owner !== owner;
   });
   // Switching accounts invalidates the old queue even after switching back.
   const queuedToken = () => {
@@ -148,7 +153,21 @@ function DeviceEditor({
     devicesService
       .get(deviceId, token)
       .then((d) => {
-        if (requestId === loadRequestId.current) applyDevice(d);
+        if (requestId !== loadRequestId.current) return;
+        const queue = store.getState().deviceSaves.byDevice[deviceId];
+        if (canEdit && queue?.failure && !queue.pending && d.id === deviceId) {
+          // The editor takes over the retry. Show the server's current
+          // settings alongside the unsaved draft, like a local failure.
+          const { changes } = queue.failure;
+          remember(d, changes);
+          setName(changes.name ?? d.name);
+          setDescription(changes.description ?? d.description ?? '');
+          setApprovalMode(changes.approval_mode ?? d.approval_mode);
+          setSaveFailed(true);
+          store.dispatch(dismissFailedSave({ deviceId, owner: queue.owner }));
+        } else {
+          applyDevice(d);
+        }
       })
       .catch((err) => {
         if (requestId !== loadRequestId.current) return;
@@ -158,7 +177,7 @@ function DeviceEditor({
       .finally(() => {
         if (requestId === loadRequestId.current) setLoading(false);
       });
-  }, [deviceId, token, applyDevice]);
+  }, [deviceId, token, applyDevice, canEdit, store, remember]);
 
   // Late saves and revokes must never navigate away from another page.
   const goBack = React.useRef<(() => void) | null>(null);
@@ -292,6 +311,17 @@ function DeviceEditor({
         error.status < 500 &&
         error.status !== 408;
       if (!refused) remember(baseline, payload);
+      // The modal or inline alert owns failures while mounted. After Back,
+      // retain only the final request, never an edit superseded in the queue.
+      if (!queued() && !goBack.current && queuedToken() !== undefined) {
+        store.dispatch(
+          keepFailedSave({
+            deviceId,
+            owner,
+            save: { device: baseline, changes: payload, reversingFull: false },
+          }),
+        );
+      }
       throw error;
     } finally {
       if (requestId === loadRequestId.current) setSaving(false);

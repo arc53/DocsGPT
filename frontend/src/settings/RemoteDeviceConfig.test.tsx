@@ -7,6 +7,7 @@ import { MemoryRouter } from 'react-router-dom';
 
 import { ApiError } from '../api/services/apiError';
 import en from '../locale/en.json';
+import DeviceSaveToast from '../notifications/DeviceSaveToast';
 import preference, { setToken } from '../preferences/preferenceSlice';
 
 const i18n = createInstance();
@@ -84,6 +85,7 @@ const page = (selectedTool: UserToolType | null) => {
         {selectedTool && (
           <RemoteDeviceConfig tool={selectedTool} handleGoBack={goBack} />
         )}
+        <DeviceSaveToast />
       </MemoryRouter>
     </Provider>
   );
@@ -522,6 +524,95 @@ describe('RemoteDeviceConfig', () => {
     expect(updateDevice).toHaveBeenCalledOnce();
   });
 
+  const saveToast = () =>
+    container.querySelector<HTMLElement>('[data-slot="toast"]');
+  const failAfterBack = async () => {
+    auth.token = sessionToken('alice', 1);
+    const pending = await queueAskWhileSavingFull('Desk');
+    updateDevice.mockRejectedValueOnce(new ApiError(403, 'Denied'));
+    await act(async () => root.render(page(null)));
+    await act(async () =>
+      pending.resolve(device({ approval_mode: 'full', settings_revision: 1 })),
+    );
+    expect(saveToast()?.textContent).toContain(
+      'settings.devices.saveError(Laptop)',
+    );
+    expect(saveToast()?.textContent).toContain('settings.devices.approvalAsk');
+  };
+
+  it('retries a failed reversal after Back in place with the renewed token', async () => {
+    await failAfterBack();
+    auth.token = sessionToken('alice', 2);
+    await act(async () => root.render(page(null)));
+    const retry = () =>
+      saveToast()!.querySelector<HTMLButtonElement>(
+        '[data-slot="toast-footer"] button',
+      )!;
+    updateDevice.mockRejectedValueOnce(new ApiError(403, 'Denied'));
+    await act(async () => retry().click());
+    expect(retry().disabled).toBe(false);
+    const pending = deferredDevice();
+    updateDevice.mockReturnValueOnce(pending.promise);
+    await act(async () => retry().click());
+    expect(retry().disabled).toBe(true);
+    expect(updateDevice).toHaveBeenLastCalledWith(
+      'dev-1',
+      { name: 'Desk', approval_mode: 'ask', settings_revision: 1 },
+      auth.token,
+    );
+    await act(async () =>
+      pending.resolve(device({ name: 'Desk', settings_revision: 2 })),
+    );
+    expect(saveToast()).toBeNull();
+    expect(goBack).not.toHaveBeenCalled();
+  });
+
+  it('clears a failed save on account change', async () => {
+    await failAfterBack();
+    const pending = deferredDevice();
+    updateDevice.mockReturnValueOnce(pending.promise);
+    await act(async () =>
+      saveToast()!
+        .querySelector<HTMLButtonElement>('[data-slot="toast-footer"] button')!
+        .click(),
+    );
+    auth.token = sessionToken('bob', 1);
+    await act(async () => root.render(page(null)));
+    expect(saveToast()).toBeNull();
+    await act(async () => pending.reject(new ApiError(403, 'Denied')));
+    expect(saveToast()).toBeNull();
+    expect(store.getState().deviceSaves.byDevice).toEqual({});
+  });
+
+  it('lets the user dismiss a failed save without retrying it', async () => {
+    await failAfterBack();
+    await act(async () =>
+      saveToast()!
+        .querySelector<HTMLButtonElement>(
+          '[aria-label="notifications.dismiss"]',
+        )!
+        .click(),
+    );
+    expect(saveToast()).toBeNull();
+    expect(updateDevice).toHaveBeenCalledTimes(2);
+    expect(store.getState().deviceSaves.byDevice).toEqual({});
+  });
+
+  it('restores a failed save into the reopened editor for review and retry', async () => {
+    await failAfterBack();
+    await render(device({ approval_mode: 'full', settings_revision: 1 }));
+    expect(saveToast()).toBeNull();
+    expect(nameInput().value).toBe('Desk');
+    checkModes('full', 'ask');
+    expect(container.textContent).toContain('common.actionFailed');
+    updateDevice.mockResolvedValueOnce(
+      device({ name: 'Desk', settings_revision: 2 }),
+    );
+    await clickSave();
+    checkModes('ask', 'ask');
+    expect(status()).toBeUndefined();
+  });
+
   it('confirms Ask even when the response to a committed Full change is lost', async () => {
     const pending = await queueAskWhileSavingFull();
     const dialog = saveDialog()!;
@@ -538,6 +629,7 @@ describe('RemoteDeviceConfig', () => {
 
     await act(async () => queued.reject(new ApiError(403, 'Denied')));
     expect(saveDialog()).toBe(dialog);
+    expect(saveToast()).toBeNull();
     expect(dialog.querySelector('[role="alert"]')?.textContent).toContain(
       'common.actionFailed',
     );
