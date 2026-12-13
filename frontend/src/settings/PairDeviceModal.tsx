@@ -13,15 +13,9 @@ import { Button } from '../components/ui/button';
 import { CopyField } from '../components/ui/code-block';
 import { Input } from '../components/ui/input';
 import { Modal, ModalActions } from '../components/ui/modal';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '../components/ui/select';
 import { ActiveState } from '../models/misc';
 import { selectToken } from '../preferences/preferenceSlice';
+import DeviceApprovalField from './DeviceApprovalField';
 
 interface Props {
   modalState: ActiveState;
@@ -184,7 +178,7 @@ export default function PairDeviceModal({
   const userCode = pairing?.user_code || '';
 
   const renderForm = () => (
-    <div className="flex flex-col gap-4">
+    <div className="@container flex flex-col gap-5">
       <p className="text-muted-foreground text-sm">
         {t('settings.devices.pairing.formSubtitle')}
       </p>
@@ -202,34 +196,11 @@ export default function PairDeviceModal({
         label={t('settings.devices.pairing.descriptionLabel')}
         placeholder={t('settings.devices.pairing.descriptionPlaceholder')}
       />
-      <div className="flex flex-col gap-2">
-        <span className="text-muted-foreground text-xs">
-          {t('settings.devices.approvalMode')}
-        </span>
-        <Select
-          value={approvalMode}
-          onValueChange={(value) => setApprovalMode(value as ApprovalMode)}
-        >
-          <SelectTrigger className="w-full">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="ask">
-              {t('settings.devices.approvalAsk')}
-            </SelectItem>
-            <SelectItem value="full">
-              {t('settings.devices.approvalFull')}
-            </SelectItem>
-          </SelectContent>
-        </Select>
-        {approvalMode === 'full' && (
-          <Alert variant="warning">
-            <AlertDescription>
-              {t('settings.devices.pairing.fullAccessWarning')}
-            </AlertDescription>
-          </Alert>
-        )}
-      </div>
+      <DeviceApprovalField
+        value={approvalMode}
+        onChange={setApprovalMode}
+        labelSurface="card"
+      />
       {expired && (
         <Alert variant="warning">
           <AlertDescription>

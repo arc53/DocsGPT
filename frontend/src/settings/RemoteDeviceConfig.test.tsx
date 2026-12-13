@@ -8,12 +8,16 @@ vi.mock('react-redux', () => ({
 }));
 
 vi.mock('react-i18next', () => ({
+  Trans: ({ i18nKey }: { i18nKey: string }) => i18nKey,
   useTranslation: () => ({
-    t: (key: string, opts?: { time?: string; name?: string }) =>
+    t: (
+      key: string,
+      opts?: { time?: string; name?: string; status?: string },
+    ) =>
       opts?.name
         ? `${key}(${opts.name})`
         : opts?.time
-          ? `${key}(${opts.time})`
+          ? `${opts.status} · ${key}(${opts.time})`
           : key,
   }),
 }));
@@ -22,7 +26,8 @@ vi.mock('../hooks', () => ({
   useMediaQuery: () => ({ isMobile: false, isDesktop: true }),
 }));
 
-vi.mock('../components/CopyButton', () => ({ default: () => null }));
+const copy = vi.hoisted(() => vi.fn());
+vi.mock('copy-to-clipboard', () => ({ default: copy }));
 // Keep the real modal while capturing its props for direct handler checks.
 const confirmProps: { current: Record<string, unknown> | null } = {
   current: null,
@@ -41,12 +46,13 @@ vi.mock('../modals/ConfirmationModal', async (importOriginal) => {
 const getDevice = vi.fn();
 const revokeDevice = vi.fn();
 const updateDevice = vi.fn();
+const listAudit = vi.fn();
 vi.mock('../api/services/devicesService', () => ({
   default: {
     get: (...args: unknown[]) => getDevice(...args),
     revoke: (...args: unknown[]) => revokeDevice(...args),
     update: (...args: unknown[]) => updateDevice(...args),
-    listAudit: () => Promise.resolve({ entries: [] }),
+    listAudit: (...args: unknown[]) => listAudit(...args),
   },
 }));
 
@@ -105,6 +111,8 @@ describe('RemoteDeviceConfig', () => {
     getDevice.mockReset();
     revokeDevice.mockReset();
     updateDevice.mockReset();
+    listAudit.mockReset().mockResolvedValue({ entries: [] });
+    copy.mockReset().mockResolvedValue(true);
     goBack.mockReset();
     auth.token = 'token';
     confirmProps.current = null;
@@ -131,6 +139,40 @@ describe('RemoteDeviceConfig', () => {
 
   const statusTags = () =>
     Array.from(container.querySelectorAll<HTMLElement>('[data-status-level]'));
+
+  it('separates the editable fields from saved connection facts and a copyable device ID', async () => {
+    await render(device({ approval_mode: 'full' }));
+    const cards = container.querySelectorAll(
+      '[data-slot="card"][data-variant="subtle"][data-padding="lg"]',
+    );
+    expect(cards).toHaveLength(2);
+    const [settings, connection] = cards;
+    expect(settings.textContent).toContain('settings.devices.identity');
+    expect(settings.textContent).toContain('settings.devices.access');
+    expect(settings.querySelector('[data-status-level]')).toBeNull();
+    expect(settings.querySelector('[role="alert"]')?.textContent).toBe(
+      'settings.devices.fullAccessWarning',
+    );
+    expect(nameInput().getAttribute('aria-required')).toBe('true');
+    const description = settings.querySelector(
+      'input[placeholder="settings.devices.descriptionPlaceholder"]',
+    )!;
+    expect(
+      document.getElementById(description.getAttribute('aria-describedby')!)
+        ?.textContent,
+    ).toBe('settings.devices.descriptionHint');
+    expect(connection.textContent).toContain('settings.devices.offlineHint');
+    expect(connection.textContent).toContain('settings.devices.auditTitle');
+    expect(
+      connection.querySelector('[data-status-level="warning"]')?.textContent,
+    ).toBe('settings.devices.approvalFull');
+    expect(connection.querySelector('dl code')?.textContent).toBe('dev-1');
+    const copyButton = connection.querySelector<HTMLButtonElement>(
+      'button[aria-label="conversation.copy"]',
+    )!;
+    await act(async () => copyButton.click());
+    expect(copy).toHaveBeenCalledWith('dev-1');
+  });
 
   it('shows an online device as a success tag', async () => {
     await render(device({ last_seen_at: new Date().toISOString() }));
@@ -180,6 +222,181 @@ describe('RemoteDeviceConfig', () => {
     expect(warning?.dataset.variant).toBe('warning');
     expect(warning?.querySelector('svg')).not.toBeNull();
   });
+
+  const selectMode = async (mode: 'ask' | 'full') => {
+    const trigger = container.querySelector<HTMLElement>('[role="combobox"]')!;
+    const pressEnter = async (element: HTMLElement) => {
+      await act(async () => {
+        element.dispatchEvent(
+          new KeyboardEvent('keydown', { bubbles: true, key: 'Enter' }),
+        );
+      });
+    };
+    await pressEnter(trigger);
+    const label =
+      mode === 'ask'
+        ? 'settings.devices.approvalAsk'
+        : 'settings.devices.approvalFull';
+    const item = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="option"]'),
+    ).find((el) => el.textContent === label)!;
+    await pressEnter(item);
+    expect(trigger.textContent).toBe(label);
+  };
+  const checkModes = (saved: 'ask' | 'full', draft: 'ask' | 'full') => {
+    expect(
+      statusTags().some(
+        (el) => el.textContent === 'settings.devices.approvalFull',
+      ),
+    ).toBe(saved === 'full');
+    const warnings = container.querySelectorAll(
+      '[role="alert"][data-variant="warning"]',
+    );
+    expect(warnings).toHaveLength(draft === 'full' ? 1 : 0);
+    expect(
+      container.textContent?.includes(
+        'settings.devices.approvalAskDescription',
+      ),
+    ).toBe(draft === 'ask');
+    expect(container.textContent).not.toContain(
+      'settings.devices.approvalFullDescription',
+    );
+  };
+
+  it.each([
+    ['ask', 'full'],
+    ['full', 'ask'],
+  ] as const)(
+    'shows %s until the server confirms %s after failure and retry',
+    async (saved, draft) => {
+      const pending = deferredDevice();
+      updateDevice
+        .mockReturnValueOnce(pending.promise)
+        .mockResolvedValueOnce(device({ approval_mode: draft }));
+      await render(device({ approval_mode: saved }));
+      await selectMode(draft);
+      checkModes(saved, draft);
+      await clickSave();
+      expect(updateDevice).toHaveBeenCalledWith(
+        'dev-1',
+        { approval_mode: draft },
+        'token',
+      );
+      checkModes(saved, draft);
+      await act(async () => pending.reject(new Error('down')));
+      expect(
+        container.querySelector('[role="alert"][data-variant="destructive"]')
+          ?.textContent,
+      ).toContain('common.actionFailed');
+      checkModes(saved, draft);
+      await clickSave();
+      checkModes(draft, draft);
+      expect(status()).toBeUndefined();
+    },
+  );
+
+  it.each([
+    ['ask', 'full'],
+    ['full', 'ask'],
+  ] as const)(
+    'retains the queued %s draft when an earlier %s change completes',
+    async (initial, first) => {
+      const pending = deferredDevice();
+      const queued = deferredDevice();
+      updateDevice
+        .mockReturnValueOnce(pending.promise)
+        .mockReturnValueOnce(queued.promise);
+      await render(device({ approval_mode: initial }));
+      await selectMode(first);
+      await clickSave();
+      await selectMode(initial);
+      expect(status()).toBe('settings.tools.unsavedChanges');
+      await clickCrumb();
+      await act(async () =>
+        dialogButton(saveDialog()!, 'components.unsavedChanges.save').click(),
+      );
+      expect(updateDevice).toHaveBeenCalledOnce();
+      await act(async () => pending.resolve(device({ approval_mode: first })));
+      expect(updateDevice).toHaveBeenLastCalledWith(
+        'dev-1',
+        { approval_mode: initial },
+        'token',
+      );
+      checkModes(first, initial);
+      await act(async () => queued.resolve(device({ approval_mode: initial })));
+      checkModes(initial, initial);
+      expect(goBack).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('retains edits made during an in-flight save even without a queued save', async () => {
+    const pending = deferredDevice();
+    updateDevice.mockReturnValueOnce(pending.promise);
+    await render(device({}));
+    await selectMode('full');
+    await clickSave();
+    await selectMode('ask');
+    await rename('New draft');
+    await act(async () => pending.resolve(device({ approval_mode: 'full' })));
+    checkModes('full', 'ask');
+    expect(nameInput().value).toBe('New draft');
+    expect(status()).toBe('settings.tools.unsavedChanges');
+  });
+
+  it('does not send a queued save to a newly selected device', async () => {
+    const running = deferredDevice();
+    updateDevice
+      .mockReturnValueOnce(running.promise)
+      .mockResolvedValueOnce(
+        device({ id: 'dev-2', name: 'Tablet', approval_mode: 'full' }),
+      );
+    await render(device({}));
+    await rename('First');
+    await clickSave();
+    await typeInto(nameInput(), 'Second');
+    await clickCrumb();
+    await act(async () =>
+      dialogButton(saveDialog()!, 'components.unsavedChanges.save').click(),
+    );
+    getDevice.mockResolvedValueOnce(device({ id: 'dev-2', name: 'Tablet' }));
+    await renderTool(nextTool);
+    await selectMode('full');
+
+    await act(async () => running.resolve(device({ name: 'First' })));
+    expect(updateDevice).toHaveBeenCalledOnce();
+    expect(goBack).not.toHaveBeenCalled();
+    expect(title()).toBe('Tablet');
+    checkModes('ask', 'full');
+
+    await clickSave();
+    expect(updateDevice).toHaveBeenLastCalledWith(
+      'dev-2',
+      { approval_mode: 'full' },
+      'token',
+    );
+    checkModes('full', 'full');
+  });
+
+  it.each(['success', 'failure'])(
+    'ignores a stale save %s after selecting another device',
+    async (outcome) => {
+      const pending = deferredDevice();
+      updateDevice.mockReturnValueOnce(pending.promise);
+      await render(device({}));
+      await selectMode('full');
+      await clickSave();
+      getDevice.mockResolvedValueOnce(device({ id: 'dev-2', name: 'Tablet' }));
+      await renderTool(nextTool);
+      await act(async () => {
+        if (outcome === 'success')
+          pending.resolve(device({ approval_mode: 'full' }));
+        else pending.reject(new Error('down'));
+      });
+      expect(title()).toBe('Tablet');
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+      checkModes('ask', 'ask');
+    },
+  );
 
   // Revoke is the device's ⋯ at the end of the crumb row, after Save: no
   // danger-zone card.
@@ -231,13 +448,22 @@ describe('RemoteDeviceConfig', () => {
     expect(body.dataset.state).toBe('closed');
     const section = toggle.closest('section')!;
     expect(section.querySelector('.rounded-xl.border')).toBeNull();
-    expect(section.querySelector('h3')?.textContent).toBe(
+    expect(section.querySelector('h2')?.textContent).toBe(
       'settings.devices.auditTitle',
     );
+    expect(listAudit).not.toHaveBeenCalled();
     await act(async () => toggle.click());
+    expect(listAudit).toHaveBeenCalledWith('dev-1', 'token', 50, 0);
     expect(toggle.textContent).toBe('settings.devices.auditHide');
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(body.dataset.state).toBe('open');
+    await act(async () => toggle.click());
+    await act(async () => toggle.click());
+    expect(listAudit).toHaveBeenCalledOnce();
+    getDevice.mockResolvedValueOnce(device({ id: 'dev-2', name: 'Tablet' }));
+    await renderTool(nextTool);
+    expect(listAudit).toHaveBeenCalledOnce();
+    expect(container.textContent).toContain('settings.devices.auditShow');
   });
 
   it('a failed revoke rejects so the confirm stays open on the device', async () => {

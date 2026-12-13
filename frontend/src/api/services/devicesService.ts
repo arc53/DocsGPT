@@ -44,6 +44,7 @@ export interface AuditEntry {
   approval_mode: string;
   decision: string;
   decision_reason?: string | null;
+  error?: string | null;
   exit_code?: number | null;
   duration_ms?: number | null;
   issued_at: string;

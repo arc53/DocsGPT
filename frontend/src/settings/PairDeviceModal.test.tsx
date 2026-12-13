@@ -86,6 +86,15 @@ describe('PairDeviceModal', () => {
     });
     const trigger = document.querySelector<HTMLElement>('[role="combobox"]')!;
     expect(trigger.textContent).toContain('settings.devices.approvalAsk');
+    expect(trigger.id).toBeTruthy();
+    expect(
+      document.querySelector(`label[for="${trigger.id}"]`)?.textContent,
+    ).toBe('settings.devices.approvalMode');
+    expect(
+      document.getElementById(trigger.getAttribute('aria-describedby')!)
+        ?.textContent,
+    ).toBe('settings.devices.approvalAskDescription');
+    expect(document.querySelector('[aria-required="true"]')).toBeNull();
     const enter = async (target: HTMLElement) => {
       await act(async () => {
         target.dispatchEvent(
@@ -98,10 +107,22 @@ describe('PairDeviceModal', () => {
       document.querySelectorAll<HTMLElement>('[role="option"]'),
     ).find((el) => el.textContent === 'settings.devices.approvalFull')!;
     await enter(full);
-    expect(alertText()).toContain('fullAccessWarning');
+    expect(alertText()).toBe('settings.devices.fullAccessWarning');
+    expect(document.body.textContent).not.toContain(
+      'settings.devices.approvalAskDescription',
+    );
     expect(
       document.querySelector('[role="alert"]')?.getAttribute('data-variant'),
     ).toBe('warning');
+    const create = vi
+      .spyOn(apiClient, 'post')
+      .mockResolvedValue(response(pairing));
+    await clickButton('settings.devices.pairing.start');
+    expect(create).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ approval_mode: 'full' }),
+      'token',
+    );
   });
 
   it('shows an error and stays on the form when the server cannot create a code', async () => {
@@ -129,10 +150,21 @@ describe('PairDeviceModal', () => {
     expect(poll).not.toHaveBeenCalled();
   });
 
-  it('shows the code and waits for the CLI once the pairing is created', async () => {
-    vi.spyOn(apiClient, 'post').mockResolvedValue(response(pairing));
+  it('uses Ask by default and shows both copy fields while waiting for the CLI', async () => {
+    const create = vi
+      .spyOn(apiClient, 'post')
+      .mockResolvedValue(response(pairing));
 
     await startPairing();
+    expect(create).toHaveBeenCalledWith(
+      expect.anything(),
+      { name: undefined, description: undefined, approval_mode: 'ask' },
+      'token',
+    );
+    expect(document.body.textContent).toContain('docsgpt-cli host pair');
+    expect(
+      document.querySelectorAll('button[aria-label="conversation.copy"]'),
+    ).toHaveLength(2);
 
     expect(document.body.textContent).toContain(
       'settings.devices.pairing.waitingForCli',

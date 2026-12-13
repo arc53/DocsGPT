@@ -2,9 +2,18 @@ import { useTranslation } from 'react-i18next';
 
 import devicesService, { AuditEntry } from '../api/services/devicesService';
 import { Alert, AlertAction, AlertDescription } from '../components/ui/alert';
+import { Card } from '../components/ui/card';
+import { EmptyState } from '../components/ui/empty-state';
+import { ListRow, ListRows } from '../components/ui/list-row';
+import { LoadingState } from '../components/ui/loading-state';
 import { LoadMoreStatus } from '../components/ui/load-more-status';
+import { MetaLine } from '../components/ui/meta-line';
 import { useLoadMore } from '../hooks/useLoadMore';
-import { EMPTY_VALUE, formatTimestamp } from '../utils/dateTimeUtils';
+import {
+  EMPTY_VALUE,
+  formatCount,
+  formatTimestamp,
+} from '../utils/dateTimeUtils';
 
 /** Commands per request; older ones load as the list's end scrolls into view. */
 const AUDIT_PAGE_SIZE = 50;
@@ -47,9 +56,11 @@ export default function DeviceAuditList({
   if (entries.length === 0) {
     if (feed.loading) {
       return (
-        <p className="text-muted-foreground py-2 text-sm">
-          {t('settings.devices.auditLoading')}
-        </p>
+        <LoadingState
+          fill="block"
+          size="sm"
+          label={t('settings.devices.auditLoading')}
+        />
       );
     }
     if (feed.error) {
@@ -67,47 +78,76 @@ export default function DeviceAuditList({
       );
     }
     return (
-      <p className="text-muted-foreground py-2 text-sm">
-        {t('settings.devices.auditEmpty')}
-      </p>
+      <EmptyState
+        size="sm"
+        illustration="none"
+        title={t('settings.devices.auditEmpty')}
+      />
     );
   }
 
   return (
     <>
-      <div className="scrollbar-overlay max-h-[45svh] overflow-y-auto">
-        <ul className="flex flex-col gap-2">
-          {entries.map((entry) => (
-            <li
-              key={entry.id}
-              className="bg-muted flex flex-col gap-1 rounded-md px-3 py-2 text-xs"
-            >
-              <code className="text-foreground block font-mono wrap-anywhere whitespace-pre-wrap">
-                {entry.command}
-              </code>
-              <div className="text-muted-foreground flex flex-wrap gap-3">
-                <span>
-                  {t('settings.devices.auditDecision')}: {entry.decision}
-                </span>
-                <span>
-                  {t('settings.devices.auditExit')}:{' '}
-                  {entry.exit_code ?? EMPTY_VALUE}
-                </span>
-                <span>
-                  {t('settings.devices.auditDuration')}:{' '}
-                  {entry.duration_ms == null
-                    ? EMPTY_VALUE
-                    : t('settings.devices.auditDurationValue', {
-                        value: entry.duration_ms,
-                      })}
-                </span>
-                <span>{formatTimestamp(entry.created_at)}</span>
-              </div>
-            </li>
-          ))}
-        </ul>
-        <div ref={feed.sentinelRef} aria-hidden="true" className="h-px" />
-      </div>
+      <Card variant="subtle" padding="none" className="overflow-hidden">
+        <div
+          className="scrollbar-overlay max-h-[45svh] overflow-y-auto"
+          role="region"
+          aria-label={t('settings.devices.auditCommands')}
+          tabIndex={0}
+        >
+          <ListRows>
+            {entries.map((entry) => (
+              <ListRow
+                key={entry.id}
+                wrap
+                title={
+                  <code className="font-mono text-xs whitespace-pre-wrap">
+                    {entry.command || EMPTY_VALUE}
+                  </code>
+                }
+                description={
+                  <>
+                    <MetaLine>
+                      {/* Dispatch alone says nothing about whether the command was approved. */}
+                      {(entry.error === 'denied' ||
+                        entry.decision === 'denied') && (
+                        <span>{t('activity.history.status.denied')}</span>
+                      )}
+                      <span>
+                        {t('settings.devices.auditExit', {
+                          value: entry.exit_code ?? EMPTY_VALUE,
+                        })}
+                      </span>
+                      <span>
+                        <span
+                          className={
+                            entry.duration_ms == null ? undefined : 'sr-only'
+                          }
+                        >
+                          {t('settings.devices.auditDuration')}{' '}
+                        </span>
+                        {entry.duration_ms == null
+                          ? EMPTY_VALUE
+                          : t('settings.devices.auditDurationValue', {
+                              value: formatCount(entry.duration_ms),
+                            })}
+                      </span>
+                    </MetaLine>
+                    {entry.created_at ? (
+                      <time dateTime={entry.created_at}>
+                        {formatTimestamp(entry.created_at)}
+                      </time>
+                    ) : (
+                      EMPTY_VALUE
+                    )}
+                  </>
+                }
+              />
+            ))}
+          </ListRows>
+          <div ref={feed.sentinelRef} aria-hidden="true" className="h-px" />
+        </div>
+      </Card>
       {entries.length >= AUDIT_PAGE_SIZE ? (
         <LoadMoreStatus
           loading={feed.loading}

@@ -1,6 +1,6 @@
 import { Trash2 } from 'lucide-react';
 import React from 'react';
-import { useTranslation } from 'react-i18next';
+import { Trans, useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
 
 import devicesService, {
@@ -13,6 +13,7 @@ import UnsavedChangesDialog from '../components/UnsavedChangesDialog';
 import ViewOnlyNotice from '../components/ViewOnlyNotice';
 import { ActionBar, ActionBarTitle } from '../components/ui/action-bar';
 import { Alert, AlertDescription } from '../components/ui/alert';
+import { Card } from '../components/ui/card';
 import { Collapsible, CollapsibleTrigger } from '../components/ui/collapsible';
 import {
   DescriptionItem,
@@ -23,13 +24,7 @@ import { FormField } from '../components/ui/form-field';
 import { Input } from '../components/ui/input';
 import { LoadingState } from '../components/ui/loading-state';
 import { SectionHeader } from '../components/ui/section-header';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '../components/ui/select';
+import { Separator } from '../components/ui/separator';
 import { StatusTag } from '../components/ui/status-mark';
 import { useLeaveGuard } from '../hooks/useLeaveGuard';
 import { useQueuedSave } from '../hooks/useQueuedSave';
@@ -42,6 +37,7 @@ import {
   formatTimestamp,
 } from '../utils/dateTimeUtils';
 import { isDeviceOnline } from '../utils/deviceUtils';
+import DeviceApprovalField from './DeviceApprovalField';
 import DeviceAuditList from './DeviceAuditList';
 import RevokeDeviceModal from './RevokeDeviceModal';
 import { UserToolType } from './types';
@@ -51,13 +47,20 @@ interface Props {
   handleGoBack: () => void;
 }
 
-export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
+export default function RemoteDeviceConfig(props: Props) {
+  // Remount the save queue with its device. A queued save always reads the
+  // latest draft, so a queue shared across devices could save unrelated edits.
+  const deviceId = (props.tool.config?.device_id as string | undefined) || '';
+  return <DeviceEditor key={deviceId} {...props} deviceId={deviceId} />;
+}
+
+function DeviceEditor({
+  tool,
+  handleGoBack,
+  deviceId,
+}: Props & { deviceId: string }) {
   const { t } = useTranslation();
   const token = useSelector(selectToken);
-  const deviceId = React.useMemo(
-    () => (tool.config?.device_id as string | undefined) || '',
-    [tool.config?.device_id],
-  );
 
   const canEdit = can(tool, 'edit');
   const canRevoke = !!deviceId && can(tool, 'delete');
@@ -74,8 +77,8 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
 
   const [revokeState, setRevokeState] = React.useState<ActiveState>('INACTIVE');
   const [showLeaveModal, setShowLeaveModal] = React.useState(false);
-  const [auditOpen, setAuditOpen] = React.useState(false);
-  const [auditLoaded, setAuditLoaded] = React.useState(false);
+  // Null until the first expansion, then keep the history across folds.
+  const [auditOpen, setAuditOpen] = React.useState<boolean | null>(null);
   const auditId = React.useId();
 
   // The device as the server last stored it, set before the page renders
@@ -94,6 +97,9 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
     if (!deviceId) return;
     const requestId = ++loadRequestId.current;
     setLoading(true);
+    setSaving(false);
+    setShowLeaveModal(false);
+    setRevokeState('INACTIVE');
     setLoadFailed(false);
     setSaveFailed(false);
     devicesService
@@ -115,16 +121,19 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
     loadDevice();
     return () => {
       loadRequestId.current += 1;
+      storedDevice.current = null;
     };
   }, [loadDevice]);
 
   // A failed reload shows only its error, and Retry replaces the form: no
-  // edit is left to keep.
+  // edit is left to keep. While a save runs, even returning to the
+  // original mode can require another save after the first succeeds.
   const hasUnsavedChanges =
     canEdit &&
     !!device &&
     !loadFailed &&
-    ((device.name || '') !== name ||
+    (saving ||
+      (device.name || '') !== name ||
       (device.description || '') !== description ||
       device.approval_mode !== approvalMode);
   // A blank name can't be saved; leaving still asks about the edit.
@@ -146,7 +155,16 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
   // while another runs waits, then sends the edit as it stands.
   const saveDevice = useQueuedSave(async (queued) => {
     const stored = storedDevice.current;
-    if (!canEdit || !deviceId || !stored || loadFailed || !name.trim()) return;
+    if (
+      !canEdit ||
+      !deviceId ||
+      !stored ||
+      loading ||
+      loadFailed ||
+      !name.trim()
+    )
+      return;
+    const requestId = loadRequestId.current;
     const payload: Partial<
       Pick<Device, 'name' | 'description' | 'approval_mode'>
     > = {};
@@ -161,23 +179,31 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
     setSaveFailed(false);
     try {
       const next = await devicesService.update(deviceId, payload, token);
-      // A save waiting behind this one sends the edit made meanwhile, so
-      // this answer mustn't put the older values back in the form first.
-      if (queued()) {
-        storedDevice.current = next;
-        setDevice(next);
-      } else {
-        applyDevice(next);
+      if (requestId !== loadRequestId.current) return;
+      storedDevice.current = next;
+      setDevice(next);
+      // Acknowledgements update saved facts immediately. Keep any later
+      // edits, even when the user has not queued another save yet.
+      if (!queued()) {
+        setName((current) => (current === name ? next.name : current));
+        setDescription((current) =>
+          current === description ? (next.description ?? '') : current,
+        );
+        setApprovalMode((current) =>
+          current === approvalMode ? next.approval_mode : current,
+        );
       }
     } finally {
-      setSaving(false);
+      if (requestId === loadRequestId.current) setSaving(false);
     }
   });
 
   const handleSaveChanges = async () => {
+    const requestId = loadRequestId.current;
     try {
       await saveDevice();
     } catch (err) {
+      if (requestId !== loadRequestId.current) return;
       console.error('update device failed', err);
       setSaveFailed(true);
     }
@@ -185,11 +211,12 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
 
   const online = isDeviceOnline(device);
   const lastSeenAgo = formatRelative(device?.last_seen_at);
-  const pillText =
-    (online ? t('settings.devices.online') : t('settings.devices.offline')) +
-    (lastSeenAgo
-      ? ` · ${t('settings.devices.seen', { time: lastSeenAgo })}`
-      : '');
+  const connectionState = online
+    ? t('settings.devices.online')
+    : t('settings.devices.offline');
+  const connectionLabel = lastSeenAgo
+    ? t('settings.devices.seen', { status: connectionState, time: lastSeenAgo })
+    : connectionState;
 
   if (loading) {
     return <LoadingState fill="block" size="lg" />;
@@ -267,153 +294,130 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
         </Alert>
       )}
 
-      <div className="flex flex-wrap items-center gap-3">
-        <StatusTag level={online ? 'success' : 'neutral'} label={pillText} />
-        {device?.approval_mode === 'full' && (
-          <StatusTag
-            level="warning"
-            label={t('settings.devices.approvalFull')}
-          />
-        )}
-      </div>
+      <Card variant="subtle" padding="lg" className="@container gap-6">
+        <section className="flex flex-col gap-5">
+          <SectionHeader size="xs" title={t('settings.devices.identity')} />
+          <div className="grid gap-x-4 gap-y-5 @2xl:grid-cols-2">
+            <FormField
+              label={t('settings.devices.nameLabel')}
+              labelSurface="background"
+              disabled={!canEdit}
+              required
+            >
+              <Input value={name} onChange={(e) => setName(e.target.value)} />
+            </FormField>
+            <FormField
+              label={t('settings.devices.descriptionLabel')}
+              labelSurface="background"
+              hint={t('settings.devices.descriptionHint')}
+              disabled={!canEdit}
+            >
+              <Input
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder={t('settings.devices.descriptionPlaceholder')}
+              />
+            </FormField>
+          </div>
+        </section>
 
-      {/* Identity */}
-      <section className="flex flex-col gap-5">
-        <SectionHeader
-          as="h3"
-          size="xs"
-          title={t('settings.devices.identity')}
-        />
-        <FormField
-          label={t('settings.devices.nameLabel')}
-          labelSurface="background"
-          disabled={!canEdit}
-          className="w-full max-w-[340px]"
-        >
-          <Input
-            type="text"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-          />
-        </FormField>
-        <FormField
-          label={t('settings.devices.descriptionLabel')}
-          labelSurface="background"
-          disabled={!canEdit}
-          className="w-full max-w-[340px]"
-        >
-          <Input
-            type="text"
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            placeholder={t('settings.devices.descriptionPlaceholder')}
-          />
-        </FormField>
-      </section>
-
-      {/* Access */}
-      <section className="flex flex-col gap-5">
-        <SectionHeader as="h3" size="xs" title={t('settings.devices.access')} />
-        <div className="flex w-full max-w-[340px] flex-col gap-2">
-          <FormField
-            label={t('settings.devices.approvalMode')}
+        <section className="flex flex-col gap-5">
+          <SectionHeader size="xs" title={t('settings.devices.access')} />
+          <DeviceApprovalField
+            value={approvalMode}
+            onChange={setApprovalMode}
             labelSurface="background"
             disabled={!canEdit}
-            hint={
-              approvalMode === 'full'
-                ? t('settings.devices.approvalFullDescription')
-                : t('settings.devices.approvalAskDescription')
+          />
+        </section>
+      </Card>
+
+      <Card variant="subtle" padding="lg" className="@container gap-6">
+        <section className="flex flex-col gap-4">
+          <SectionHeader
+            size="xs"
+            title={t('settings.devices.connection')}
+            actions={
+              <>
+                <StatusTag
+                  level={online ? 'success' : 'neutral'}
+                  label={connectionLabel}
+                />
+                {device?.approval_mode === 'full' && (
+                  <StatusTag
+                    level="warning"
+                    label={t('settings.devices.approvalFull')}
+                  />
+                )}
+              </>
             }
+          />
+          <DescriptionList
+            layout="columns"
+            size="sm"
+            className="@max-sm:grid-cols-1"
           >
-            <Select
-              value={approvalMode}
-              onValueChange={(value) => setApprovalMode(value as ApprovalMode)}
-            >
-              <SelectTrigger className="w-full" size="field">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="ask">
-                  {t('settings.devices.approvalAsk')}
-                </SelectItem>
-                <SelectItem value="full">
-                  {t('settings.devices.approvalFull')}
-                </SelectItem>
-              </SelectContent>
-            </Select>
-          </FormField>
-          {approvalMode === 'full' && (
-            <Alert variant="warning">
-              <AlertDescription>
-                {t('settings.devices.fullAccessWarning')}
-              </AlertDescription>
-            </Alert>
+            <DescriptionItem label={t('settings.devices.hostLabel')}>
+              <span className="font-mono text-xs wrap-anywhere">
+                {device?.hostname || EMPTY_VALUE}
+              </span>
+              {device?.os && <> · {device.os}</>}
+              {device?.arch && <> · {device.arch}</>}
+              {device?.cli_version && (
+                <>
+                  {' '}
+                  ·{' '}
+                  {t('settings.devices.cliVersion', {
+                    version: device.cli_version,
+                  })}
+                </>
+              )}
+            </DescriptionItem>
+            <DescriptionItem label={t('settings.devices.deviceIdLabel')}>
+              <div className="flex items-center gap-2">
+                <code className="text-foreground bg-muted min-w-0 rounded-md px-2 py-0.5 font-mono text-xs wrap-anywhere">
+                  {deviceId || EMPTY_VALUE}
+                </code>
+                {deviceId && <CopyButton textToCopy={deviceId} />}
+              </div>
+            </DescriptionItem>
+            <DescriptionItem label={t('settings.devices.lastSeenLabel')}>
+              {formatTimestamp(device?.last_seen_at)}
+            </DescriptionItem>
+          </DescriptionList>
+          {!online && (
+            <p className="text-muted-foreground text-xs">
+              <Trans
+                i18nKey="settings.devices.offlineHint"
+                components={{ code: <code /> }}
+                values={{ command: 'docsgpt-cli host' }}
+              />
+            </p>
           )}
-        </div>
-      </section>
+        </section>
 
-      {/* Connection */}
-      <section className="flex flex-col gap-4">
-        <SectionHeader
-          as="h3"
-          size="xs"
-          title={t('settings.devices.connection')}
-        />
-        <DescriptionList layout="columns" size="sm">
-          <DescriptionItem label={t('settings.devices.hostLabel')}>
-            <span className="font-mono text-xs">
-              {device?.hostname || 'unknown host'}
+        <Separator />
+
+        <section className="flex min-w-0 flex-col gap-3">
+          <SectionHeader size="xs" title={t('settings.devices.auditTitle')} />
+          <CollapsibleTrigger
+            open={auditOpen ?? false}
+            onOpenChange={setAuditOpen}
+            controls={auditId}
+          >
+            <span className="text-left whitespace-normal">
+              {auditOpen
+                ? t('settings.devices.auditHide')
+                : t('settings.devices.auditShow')}
             </span>
-            {device?.os ? ` · ${device.os}` : ''}
-            {device?.arch ? ` · ${device.arch}` : ''}
-            {device?.cli_version ? ` · cli ${device.cli_version}` : ''}
-          </DescriptionItem>
-          <DescriptionItem label={t('settings.devices.deviceIdLabel')}>
-            <div className="flex flex-wrap items-center gap-2">
-              <code
-                className="text-foreground bg-muted max-w-full truncate rounded-md px-2 py-0.5 font-mono text-xs"
-                title={deviceId || undefined}
-              >
-                {deviceId || EMPTY_VALUE}
-              </code>
-              {deviceId && <CopyButton textToCopy={deviceId} />}
-            </div>
-          </DescriptionItem>
-          <DescriptionItem label={t('settings.devices.lastSeenLabel')}>
-            {formatTimestamp(device?.last_seen_at)}
-          </DescriptionItem>
-        </DescriptionList>
-        {!online && (
-          <p className="text-muted-foreground text-xs">
-            {t('settings.devices.offlineHint')}
-          </p>
-        )}
-      </section>
-
-      {/* Recent activity */}
-      <section className="flex flex-col gap-3">
-        <SectionHeader
-          as="h3"
-          size="xs"
-          title={t('settings.devices.auditTitle')}
-        />
-        <CollapsibleTrigger
-          open={auditOpen}
-          onOpenChange={(open) => {
-            setAuditOpen(open);
-            setAuditLoaded(true);
-          }}
-          controls={auditId}
-        >
-          {auditOpen
-            ? t('settings.devices.auditHide')
-            : t('settings.devices.auditShow')}
-        </CollapsibleTrigger>
-        <Collapsible open={auditOpen} id={auditId}>
-          {/* Fetched on first open, then kept so closing can animate. */}
-          {auditLoaded && <DeviceAuditList deviceId={deviceId} token={token} />}
-        </Collapsible>
-      </section>
+          </CollapsibleTrigger>
+          <Collapsible open={auditOpen ?? false} id={auditId}>
+            {auditOpen !== null && (
+              <DeviceAuditList deviceId={deviceId} token={token} />
+            )}
+          </Collapsible>
+        </section>
+      </Card>
 
       {canRevoke && (
         <RevokeDeviceModal
@@ -432,7 +436,9 @@ export default function RemoteDeviceConfig({ tool, handleGoBack }: Props) {
           onSave={
             canSave
               ? async () => {
+                  const requestId = loadRequestId.current;
                   await saveDevice();
+                  if (requestId !== loadRequestId.current) return;
                   setShowLeaveModal(false);
                   handleGoBack();
                 }
