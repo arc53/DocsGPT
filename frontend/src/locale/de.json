@@ -6101,6 +6101,7 @@
       "noToolsFound": "Keine Werkzeuge gefunden",
       "noToolsYet": "Noch keine Werkzeuge",
       "off": "Aus",
+      "openApiLoadFailed": "Der OpenAPI-Tool-Editor konnte nicht geladen werden.",
       "pageRange_one": "{{from}}–{{to}} von {{formatted}} Werkzeug",
       "pageRange_other": "{{from}}–{{to}} von {{formatted}} Werkzeugen",
       "parameterAlreadyExists": "In diesem Abschnitt gibt es bereits einen Parameter mit diesem Namen.",

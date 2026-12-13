@@ -19,6 +19,7 @@ import {
   loadConnectors,
   loadTeamConnectors,
   reloadConnectors,
+  selectConnectorsEnabled,
   selectConnectorsFailed,
   selectConnectorCatalog,
   selectCurrentTeamConnectors,
@@ -44,16 +45,8 @@ import {
 import ConfigToolModal from './ConfigToolModal';
 import TeamServiceToolDialog from './TeamServiceToolDialog';
 import type { AvailableToolType } from './types';
+import useAvailableTools from './useAvailableTools';
 import useCreateTool from './useCreateTool';
-
-const isAvailableTool = (tool: AvailableToolType) =>
-  typeof tool?.name === 'string' &&
-  typeof tool.displayName === 'string' &&
-  typeof tool.description === 'string' &&
-  tool.configRequirements !== null &&
-  typeof tool.configRequirements === 'object' &&
-  !Array.isArray(tool.configRequirements) &&
-  Array.isArray(tool.actions);
 
 // A connector whose tools can be added: not a custom kind, turned on, and
 // one that reads or acts (a sync-only one adds knowledge, not tools).
@@ -123,7 +116,9 @@ function WorkspacePicker({
   const { t } = useTranslation();
   const { token } = scope;
   const dispatch = useDispatch<AppDispatch>();
-  const catalog = useSelector(selectConnectorCatalog);
+  const enabled = useSelector(selectConnectorsEnabled);
+  const personalCatalog = useSelector(selectConnectorCatalog);
+  const catalog = enabled ? personalCatalog : [];
   const connections = useSelector(selectWorkspaceConnections);
   const me = readerIdFromToken(token);
   const inTeam = useSelector(selectInTeam);
@@ -131,10 +126,11 @@ function WorkspacePicker({
   const role = useSelector(selectWorkspaceRoleOrNull);
   const isTeamAdmin = inTeam && roleAtLeast(role, 'admin');
   // The team's catalog says which services the team holds an account for.
-  const team = useSelector(selectCurrentTeamConnectors);
-  const personalFailed = useSelector(selectConnectorsFailed);
-  const personalLoading = useSelector((state: RootState) =>
-    Boolean(state.connectors.latestRequestId),
+  const currentTeam = useSelector(selectCurrentTeamConnectors);
+  const team = enabled ? currentTeam : undefined;
+  const personalFailed = useSelector(selectConnectorsFailed) && enabled;
+  const personalLoading = useSelector(
+    (state: RootState) => enabled && Boolean(state.connectors.latestRequestId),
   );
   const teamLoading = canCreate && Boolean(team?.latestRequestId);
   const teamFailed = canCreate && team?.failed;
@@ -151,18 +147,18 @@ function WorkspacePicker({
     onConnected: onToolsCreated,
     onNavigate,
   });
-  const [availableTools, setAvailableTools] = React.useState<
-    AvailableToolType[]
-  >([]);
+  const {
+    tools: availableTools,
+    loading,
+    failed: loadFailed,
+    retry: retryTools,
+  } = useAvailableTools(modalState === 'ACTIVE');
   const [selectedTool, setSelectedTool] =
     React.useState<AvailableToolType | null>(null);
   const [configModalState, setConfigModalState] =
     React.useState<ActiveState>('INACTIVE');
   const [pairModalState, setPairModalState] =
     React.useState<ActiveState>('INACTIVE');
-  const [loading, setLoading] = React.useState(true);
-  const [loadFailed, setLoadFailed] = React.useState(false);
-  const [attempt, retryTools] = React.useReducer((n: number) => n + 1, 0);
   // A connected service's drawer, opened over the Tools page.
   const [drawerKey, setDrawerKey] = React.useState<string | null>(null);
   // Tools an account's Add tools made in the open drawer.
@@ -311,37 +307,11 @@ function WorkspacePicker({
     if (modalState !== 'ACTIVE') {
       // Pairing, configuration and navigation can all close the picker.
       setQuery('');
-    } else {
+    } else if (enabled) {
       // The caller's own connections and, in a team, the team's.
       dispatch(reloadConnectors({ token }));
     }
-  }, [dispatch, modalState, token]);
-
-  React.useEffect(() => {
-    if (modalState !== 'ACTIVE') return;
-    let active = true;
-    setLoading(true);
-    setLoadFailed(false);
-    setAvailableTools([]);
-    const load = async () => {
-      try {
-        const response = await userService.getAvailableTools(token);
-        const body = response.ok ? await response.json() : null;
-        if (!Array.isArray(body?.data) || !body.data.every(isAvailableTool)) {
-          throw new Error('Invalid available tools response');
-        }
-        if (active) setAvailableTools(body.data);
-      } catch {
-        if (active) setLoadFailed(true);
-      } finally {
-        if (active) setLoading(false);
-      }
-    };
-    void load();
-    return () => {
-      active = false;
-    };
-  }, [attempt, modalState, token]);
+  }, [dispatch, enabled, modalState, token]);
 
   return (
     <>
@@ -489,7 +459,7 @@ function WorkspacePicker({
           )}
           {/* In a team the Connectors page holds the team's accounts,
               which only Admins connect. */}
-          {inTeam && !isTeamAdmin ? null : (
+          {!enabled || (inTeam && !isTeamAdmin) ? null : (
             <Button variant="link" size="inline" className="self-start" asChild>
               <Link
                 to="/settings/connectors"

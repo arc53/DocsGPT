@@ -6055,6 +6055,7 @@
       "noToolsFound": "ツールが見つかりません",
       "noToolsYet": "ツールはまだありません",
       "off": "オフ",
+      "openApiLoadFailed": "OpenAPI ツールエディターを読み込めませんでした。",
       "pageRange_one": "ツール {{formatted}}件中 {{from}}–{{to}}件",
       "pageRange_other": "ツール {{formatted}}件中 {{from}}–{{to}}件",
       "parameterAlreadyExists": "このセクションには同じ名前のパラメーターが既にあります。",

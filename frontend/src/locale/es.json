@@ -6346,6 +6346,7 @@
       "noToolsFound": "No se encontraron herramientas",
       "noToolsYet": "Aún no hay herramientas",
       "off": "Desactivada",
+      "openApiLoadFailed": "No se pudo cargar el editor de herramientas OpenAPI.",
       "pageRange_many": "{{from}}–{{to}} de {{formatted}} herramientas",
       "pageRange_one": "{{from}}–{{to}} de {{formatted}} herramienta",
       "pageRange_other": "{{from}}–{{to}} de {{formatted}} herramientas",

@@ -6591,6 +6591,7 @@
       "noToolsFound": "Инструменты не найдены",
       "noToolsYet": "Инструментов пока нет",
       "off": "Выкл.",
+      "openApiLoadFailed": "Не удалось загрузить редактор инструментов OpenAPI.",
       "pageRange_few": "{{from}}–{{to}} из {{formatted}} инструментов",
       "pageRange_many": "{{from}}–{{to}} из {{formatted}} инструментов",
       "pageRange_one": "{{from}}–{{to}} из {{formatted}} инструмента",

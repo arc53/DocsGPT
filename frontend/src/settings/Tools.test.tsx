@@ -126,12 +126,14 @@ vi.mock('../connectors/SignInAgainNotice', () => ({
 }));
 
 const getUserTools = vi.fn();
+const getAvailableTools = vi.fn();
 const updateToolStatus = vi.fn();
 const deleteTool = vi.fn();
 const mcpStatuses = vi.hoisted(() => ({ value: {} as Record<string, string> }));
 vi.mock('../api/services/userService', () => ({
   default: {
     getUserTools: (...args: unknown[]) => getUserTools(...args),
+    getAvailableTools: (...args: unknown[]) => getAvailableTools(...args),
     getMCPAuthStatus: () =>
       Promise.resolve({
         json: () =>
@@ -142,6 +144,7 @@ vi.mock('../api/services/userService', () => ({
   },
 }));
 
+import * as connectors from '../connectors/connectorsSlice';
 import Tools from './Tools';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -204,10 +207,10 @@ function Where() {
   return <div data-testid="where">{location.pathname + location.search}</div>;
 }
 
-const renderTools = (root: Root) =>
+const renderTools = (root: Root, state?: { newApiTool: boolean }) =>
   act(async () => {
     root.render(
-      <MemoryRouter initialEntries={['/settings/tools']}>
+      <MemoryRouter initialEntries={[{ pathname: '/settings/tools', state }]}>
         <Routes>
           <Route path="/settings/tools" element={<Tools />} />
           <Route path="/settings/connectors" element={<Where />} />
@@ -221,6 +224,8 @@ describe('Tools', () => {
   let root: Root;
 
   beforeEach(() => {
+    reduxState.connectors.enabled = true;
+    getAvailableTools.mockReset();
     reduxState.connectors.catalog = [];
     reduxState.connectors.connections = [];
     mcpStatuses.value = {};
@@ -243,6 +248,85 @@ describe('Tools', () => {
     getUserTools.mockImplementation(() => jsonResponse({ tools }));
     await renderTools(root);
   };
+
+  it('does not request or offer connections when the backend disables them', async () => {
+    reduxState.connectors.enabled = false;
+    const reload = vi.spyOn(connectors, 'reloadConnectors');
+    await render([]);
+    expect(container.textContent).toContain('settings.tools.addTool');
+    expect(container.textContent).not.toContain(
+      'settings.tools.connectService',
+    );
+    expect(reload).not.toHaveBeenCalled();
+    reload.mockRestore();
+  });
+
+  it('lets the user cancel a failed OpenAPI launch and return to Tools', async () => {
+    getUserTools.mockImplementation(() => jsonResponse({ tools: [] }));
+    getAvailableTools.mockRejectedValueOnce(new Error('offline'));
+    await renderTools(root, { newApiTool: true });
+    const cancel = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === 'settings.tools.cancel',
+    )!;
+    await act(async () => cancel.click());
+    expect(container.textContent).toContain('settings.tools.noToolsYet');
+    expect(getAvailableTools).toHaveBeenCalledOnce();
+    expect(toolConfigProps).not.toHaveBeenCalled();
+  });
+
+  it.each(['offline', 'missing', 'malformed', 'http'])(
+    'keeps the OpenAPI launch available for retry on %s and opens one draft',
+    async (failure) => {
+      const template = {
+        name: 'api_tool',
+        displayName: 'API',
+        description: 'Custom API',
+        configRequirements: {},
+        actions: [],
+        group: 'custom',
+      };
+      getUserTools.mockImplementation(() => jsonResponse({ tools: [] }));
+      if (failure === 'offline')
+        getAvailableTools.mockRejectedValueOnce(new Error('offline'));
+      else
+        getAvailableTools.mockImplementationOnce(() =>
+          jsonResponse(
+            {
+              data:
+                failure === 'missing'
+                  ? []
+                  : [
+                      {
+                        ...template,
+                        actions: failure === 'malformed' ? null : [],
+                      },
+                    ],
+            },
+            failure !== 'http',
+            503,
+          ),
+        );
+      getAvailableTools.mockImplementation(() =>
+        jsonResponse({ data: [null, template] }),
+      );
+      toolConfigMounts.count = 0;
+      await renderTools(root, { newApiTool: true });
+      expect(toolConfigMounts.count).toBe(0);
+      const alert = container.querySelector('[role="alert"]');
+      expect(alert?.textContent).toContain('settings.tools.openApiLoadFailed');
+      const retry = Array.from(alert!.querySelectorAll('button')).find(
+        (b) => b.textContent === 'retry',
+      )!;
+      await act(async () => retry.click());
+      expect(getAvailableTools).toHaveBeenCalledTimes(2);
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+      expect(toolConfigMounts.count).toBe(1);
+      expect(toolConfigProps.mock.lastCall![0].tool).toMatchObject({
+        name: 'api_tool',
+        id: '',
+      });
+    },
+  );
 
   describe('a tool made from Add tool', () => {
     it.each(['built-in', 'connection'])(

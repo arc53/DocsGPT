@@ -43,6 +43,7 @@ import { ActionMenu, type MenuOption } from '../components/ui/dropdown-menu';
 import { SectionHeader } from '../components/ui/section-header';
 import { Switch } from '../components/ui/switch';
 import { EmptyState } from '../components/ui/empty-state';
+import { LoadingState } from '../components/ui/loading-state';
 import { ToggleGroup, ToggleGroupItem } from '../components/ui/toggle-group';
 import ConnectorIcon from '../connectors/ConnectorIcon';
 import ConnectorTile from '../connectors/ConnectorTile';
@@ -50,6 +51,7 @@ import {
   connectionNeedsSignIn,
   reloadConnectors,
   selectConnectorCatalog,
+  selectConnectorsEnabled,
   selectWorkspaceConnections,
 } from '../connectors/connectorsSlice';
 import { accountLine, connectorDescription } from '../connectors/i18n';
@@ -64,7 +66,7 @@ import {
 import { toolServiceOf } from '../connectors/toolService';
 import { useLoaderState } from '../hooks';
 import { shownFilters, useUrlFilter } from '../hooks/useUrlFilter';
-import type { AvailableToolType } from '../modals/types';
+import useAvailableTools from '../modals/useAvailableTools';
 import AddToolModal from '../modals/AddToolModal';
 import ConfirmationModal from '../modals/ConfirmationModal';
 import MCPServerModal from '../modals/MCPServerModal';
@@ -156,8 +158,11 @@ export default function Tools() {
   const dispatch = useDispatch<AppDispatch>();
   // The workspace's accounts: the team's in a team (its tools run on
   // them), else the caller's own.
-  const connections = useSelector(selectWorkspaceConnections);
-  const catalog = useSelector(selectConnectorCatalog);
+  const connectorsEnabled = useSelector(selectConnectorsEnabled);
+  const workspaceConnections = useSelector(selectWorkspaceConnections);
+  const connectorCatalog = useSelector(selectConnectorCatalog);
+  const connections = connectorsEnabled ? workspaceConnections : [];
+  const catalog = connectorsEnabled ? connectorCatalog : [];
   const inTeam = useSelector(selectInTeam);
   const canCreate = useSelector(selectCanCreateHere);
   const role = useSelector(selectWorkspaceRoleOrNull);
@@ -590,12 +595,12 @@ export default function Tools() {
   React.useEffect(() => {
     getUserTools();
     fetchMcpStatuses();
-    // The caller's own accounts and, in a team, the team's.
-    dispatch(reloadConnectors({ token }));
   }, []);
+  React.useEffect(() => {
+    if (connectorsEnabled) dispatch(reloadConnectors({ token }));
+  }, [connectorsEnabled, dispatch, token]);
 
-  // The Connectors page opens a new OpenAPI tool here as an unsaved draft:
-  // the spec import opens straight away and the tool is created on save.
+  // Both the picker and Connectors open an unsaved OpenAPI draft here.
   const routeState = location.state as {
     openToolId?: string;
     newApiTool?: boolean;
@@ -617,30 +622,26 @@ export default function Tools() {
     handleToolAdded(openToolId);
     navigate(location.pathname, { replace: true, state: null });
   }, [openToolId]);
-  React.useEffect(() => {
-    if (!newApiTool) return;
+  // Keep the launch in route state until a template arrives or the user cancels.
+  const apiTemplates = useAvailableTools(!!newApiTool);
+  const apiTemplate = apiTemplates.tools.find(
+    (item) => item.name === 'api_tool',
+  );
+  const clearLaunch = () =>
     navigate(location.pathname, { replace: true, state: null });
-    userService
-      .getAvailableTools(token)
-      .then((res) => res.json())
-      .then((data) => {
-        const template = (data.data as AvailableToolType[] | undefined)?.find(
-          (candidate) => candidate.name === 'api_tool',
-        );
-        if (!template) return;
-        setSelectedTool({
-          id: '',
-          name: template.name,
-          displayName: template.displayName,
-          customName: '',
-          description: template.description,
-          config: {},
-          actions: template.actions,
-          status: true,
-        } as unknown as UserToolType);
-      })
-      .catch(() => undefined);
-  }, [newApiTool]);
+  React.useEffect(() => {
+    if (!newApiTool || !apiTemplate) return;
+    setSelectedTool({
+      id: '',
+      name: apiTemplate.name,
+      displayName: apiTemplate.displayName,
+      customName: '',
+      description: apiTemplate.description,
+      config: { actions: {} },
+      status: true,
+    });
+    clearLaunch();
+  }, [newApiTool, apiTemplate]);
 
   const matchesUsage = (tool: UserToolType, key: UsageFilter) =>
     key === 'all' ||
@@ -925,6 +926,23 @@ export default function Tools() {
     </Button>
   );
 
+  if (newApiTool) {
+    return apiTemplates.loading || apiTemplate ? (
+      <LoadingState fill="block" />
+    ) : (
+      <EmptyState
+        tone="destructive"
+        title={t('settings.tools.openApiLoadFailed')}
+        action={
+          <Button variant="ghost" size="sm" shape="pill" onClick={clearLaunch}>
+            {t('settings.tools.cancel')}
+          </Button>
+        }
+        onRetry={apiTemplates.retry}
+      />
+    );
+  }
+
   // The open tool's ⋯ (none for a draft without an id, or with no items).
   const detailMenuOptions =
     selectedTool && 'id' in selectedTool && selectedTool.id
@@ -1073,7 +1091,7 @@ export default function Tools() {
                         {t('settings.tools.addTool')}
                       </Button>
                       {/* A team's accounts are its Admins' to connect. */}
-                      {inTeam && !isTeamAdmin ? null : (
+                      {!connectorsEnabled || (inTeam && !isTeamAdmin) ? null : (
                         <Button
                           type="button"
                           variant="outline"

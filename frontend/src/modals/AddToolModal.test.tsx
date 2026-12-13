@@ -105,7 +105,9 @@ vi.mock('../connectors/ConnectionDrawer', () => ({
   },
 }));
 
-import connectorsReducer from '../connectors/connectorsSlice';
+import connectorsReducer, {
+  setConnectorsEnabled,
+} from '../connectors/connectorsSlice';
 import actionToastReducer from '../notifications/actionToastSlice';
 import { setRequestWorkspace } from '../workspace/requestWorkspace';
 import AddToolModal from './AddToolModal';
@@ -224,6 +226,7 @@ describe('AddToolModal', () => {
     props: Partial<React.ComponentProps<typeof AddToolModal>> = {},
     team?: Team,
     token: string | null = null,
+    connectorsEnabled = true,
   ) => {
     server.team = team;
     setRequestWorkspace(team ? 't1' : 'personal', 0);
@@ -254,6 +257,7 @@ describe('AddToolModal', () => {
       },
     } as Parameters<typeof configureStore>[0]);
     lastStore.current = store;
+    store.dispatch(setConnectorsEnabled(connectorsEnabled));
     const setModalState = vi.fn();
     await act(async () => {
       root.render(
@@ -437,6 +441,47 @@ describe('AddToolModal', () => {
 
   const retry = () =>
     document.body.querySelector<HTMLButtonElement>('[role="alert"] button')!;
+
+  it('keeps valid built-ins when another tool has broken metadata', async () => {
+    server.tools = [
+      null,
+      { ...BUILT_INS[0], name: 'bad-config', configRequirements: null },
+      { ...BUILT_INS[0], name: 'bad-field', configRequirements: { key: null } },
+      { ...BUILT_INS[0], name: 'bad-actions', actions: null },
+    ];
+    await render();
+    expect(titles().filter((title) => title === 'Memory')).toHaveLength(1);
+    expect(titles()).toContain('Brave');
+    expect(document.body.querySelector('[role="alert"]')).toBeNull();
+    await filter('unknown');
+    expect(document.body.textContent).toContain('settings.tools.noToolsFound');
+  });
+
+  it.each([false, true])(
+    'skips disabled connectors and still searches built-ins (team %s)',
+    async (inTeam) => {
+      const team = inTeam
+        ? { role: 'admin', catalog: server.catalog }
+        : undefined;
+      api.getCatalog.mockRejectedValue(new Error('no connector endpoints'));
+      api.getAvailableTools.mockRejectedValueOnce(new Error('temporary'));
+      await render({}, team, null, false);
+      expect(api.getCatalog).not.toHaveBeenCalled();
+      expect(api.listConnections).not.toHaveBeenCalled();
+      expect(
+        document.body.querySelector('a[href="/settings/connectors"]'),
+      ).toBeNull();
+      expect(document.body.querySelectorAll('[role="alert"]')).toHaveLength(1);
+      await act(async () => retry().click());
+      expect(titles()).toEqual(['Memory', 'Brave']);
+      await filter('telegram');
+      expect(document.body.textContent).toContain(
+        'settings.tools.noToolsFound',
+      );
+      expect(document.body.querySelector('[role="alert"]')).toBeNull();
+      expect(api.getCatalog).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(['http', 'missing', 'malformed', 'rejected'])(
     'lets the built-in list recover from a %s response while services remain usable',

@@ -6051,6 +6051,7 @@
       "noToolsFound": "未找到工具",
       "noToolsYet": "还没有工具",
       "off": "已关闭",
+      "openApiLoadFailed": "无法加载 OpenAPI 工具编辑器。",
       "pageRange_one": "第 {{from}}–{{to}} 个，共 {{formatted}} 个工具",
       "pageRange_other": "第 {{from}}–{{to}} 个，共 {{formatted}} 个工具",
       "parameterAlreadyExists": "此部分已存在同名参数。",

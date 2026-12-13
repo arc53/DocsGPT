@@ -6346,6 +6346,7 @@
       "noToolsFound": "Aucun outil trouvé",
       "noToolsYet": "Aucun outil pour l’instant",
       "off": "Désactivé",
+      "openApiLoadFailed": "Impossible de charger l’éditeur d’outil OpenAPI.",
       "pageRange_many": "{{from}}–{{to}} sur {{formatted}} outils",
       "pageRange_one": "{{from}}–{{to}} sur {{formatted}} outil",
       "pageRange_other": "{{from}}–{{to}} sur {{formatted}} outils",

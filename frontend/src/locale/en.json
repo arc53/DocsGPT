@@ -6122,6 +6122,7 @@
       "noToolsFound": "No tools found",
       "noToolsYet": "No tools yet",
       "off": "Off",
+      "openApiLoadFailed": "Could not load the OpenAPI tool editor.",
       "pageRange_one": "{{from}}–{{to}} of {{formatted}} tool",
       "pageRange_other": "{{from}}–{{to}} of {{formatted}} tools",
       "parameterAlreadyExists": "A parameter with this name already exists in this section.",
