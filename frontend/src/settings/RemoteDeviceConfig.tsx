@@ -41,16 +41,13 @@ import { pythonStrip } from '../utils/pythonStrip';
 import DeviceApprovalField from './DeviceApprovalField';
 import DeviceAuditList from './DeviceAuditList';
 import RevokeDeviceModal from './RevokeDeviceModal';
+import { type DeviceChanges, saveDeviceChanges } from './saveDeviceChanges';
 import { UserToolType } from './types';
 
 interface Props {
   tool: UserToolType;
   handleGoBack: () => void;
 }
-
-type DeviceChanges = Partial<
-  Pick<Device, 'name' | 'description' | 'approval_mode'>
->;
 
 export default function RemoteDeviceConfig(props: Props) {
   // A queued save reads the latest draft. Never share that queue between
@@ -205,12 +202,12 @@ function DeviceEditor({
   // while another runs waits, then sends the edit as it stands.
   const saveDevice = useQueuedSave(async (queued) => {
     const stored = storedDevice.current;
-    const saveToken = getSaveToken();
     if (
       !canEdit ||
-      saveToken === undefined ||
+      getSaveToken() === undefined ||
       !deviceId ||
       !stored ||
+      stored.device.id !== deviceId ||
       loading ||
       loadFailed ||
       !pythonStrip(name)
@@ -232,18 +229,32 @@ function DeviceEditor({
 
     setSaving(true);
     setSaveFailed(false);
+    let baseline = device;
     try {
-      const next = await devicesService.update(deviceId, payload, saveToken);
-      if (
-        next?.id !== deviceId ||
-        typeof next.name !== 'string' ||
-        (next.approval_mode !== 'ask' && next.approval_mode !== 'full') ||
-        (payload.name !== undefined && next.name !== pythonStrip(name)) ||
-        (payload.description !== undefined &&
-          (next.description ?? '') !== pythonStrip(description)) ||
-        (payload.approval_mode && next.approval_mode !== payload.approval_mode)
-      )
-        throw new Error('Unconfirmed device update');
+      const next = await saveDeviceChanges(
+        {
+          device,
+          changes: payload,
+          reversingFull: unconfirmed?.approval_mode === 'full',
+        },
+        getSaveToken,
+        (current) => {
+          baseline = current;
+          remember(current, payload);
+          // Keep local edits, but don't turn unrelated server changes
+          // into edits that the next Save would silently overwrite.
+          if (payload.name === undefined)
+            setName((draft) => (draft === name ? current.name : draft));
+          if (payload.description === undefined)
+            setDescription((draft) =>
+              draft === description ? (current.description ?? '') : draft,
+            );
+          if (payload.approval_mode === undefined)
+            setApprovalMode((draft) =>
+              draft === approvalMode ? current.approval_mode : draft,
+            );
+        },
+      );
       remember(next);
       if (requestId !== loadRequestId.current) return;
       // Acknowledgements update saved facts immediately. Keep any later
@@ -266,7 +277,7 @@ function DeviceEditor({
         error.status >= 400 &&
         error.status < 500 &&
         error.status !== 408;
-      if (!refused) remember(device, payload);
+      if (!refused) remember(baseline, payload);
       throw error;
     } finally {
       if (requestId === loadRequestId.current) setSaving(false);

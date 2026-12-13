@@ -413,10 +413,13 @@ describe('RemoteDeviceConfig', () => {
     expect(status()).toBeUndefined();
   });
 
-  const queueAskWhileSavingFull = async (editedName?: string) => {
+  const queueAskWhileSavingFull = async (
+    editedName?: string,
+    initial = device({}),
+  ) => {
     const pending = deferredDevice();
     updateDevice.mockReturnValueOnce(pending.promise);
-    await render(device({}));
+    await render(initial);
     await selectMode('full');
     await clickSave();
     await selectMode('ask');
@@ -497,6 +500,67 @@ describe('RemoteDeviceConfig', () => {
     expect(stored.approval_mode).toBe('ask');
     expect(saveDialog()).toBeUndefined();
     expect(goBack).toHaveBeenCalledOnce();
+  });
+
+  const conflict = () =>
+    new ApiError(409, 'Conflict', 'device_revision_conflict');
+
+  it('retries Ask with the next revision when Full committed but lost its response', async () => {
+    const pending = await queueAskWhileSavingFull(
+      undefined,
+      device({ settings_revision: 0 }),
+    );
+    getDevice.mockResolvedValueOnce(
+      device({ approval_mode: 'full', settings_revision: 1 }),
+    );
+    updateDevice
+      .mockRejectedValueOnce(conflict())
+      .mockResolvedValueOnce(device({ settings_revision: 2 }));
+    await act(async () => pending.reject(new TypeError('Connection lost')));
+    expect(updateDevice.mock.calls).toEqual([
+      ['dev-1', { approval_mode: 'full', settings_revision: 0 }, 'token'],
+      ['dev-1', { approval_mode: 'ask', settings_revision: 0 }, 'token'],
+      ['dev-1', { approval_mode: 'ask', settings_revision: 1 }, 'token'],
+    ]);
+    expect(goBack).toHaveBeenCalledOnce();
+    checkModes('ask', 'ask');
+  });
+
+  it('keeps a conflicted Full draft for an explicit retry against the latest device', async () => {
+    await render(device({ settings_revision: 2 }));
+    await selectMode('full');
+    const other = device({ name: 'New name', settings_revision: 3 });
+    getDevice.mockResolvedValueOnce(other);
+    updateDevice.mockRejectedValueOnce(conflict());
+    await clickSave();
+    expect(updateDevice).toHaveBeenCalledOnce();
+    expect(nameInput().value).toBe('New name');
+    checkModes('ask', 'full');
+    expect(container.textContent).toContain('common.actionFailed');
+    updateDevice.mockResolvedValueOnce({
+      ...other,
+      approval_mode: 'full',
+      settings_revision: 4,
+    });
+    await clickSave();
+    expect(updateDevice).toHaveBeenLastCalledWith(
+      'dev-1',
+      { approval_mode: 'full', settings_revision: 3 },
+      'token',
+    );
+    checkModes('full', 'full');
+    expect(status()).toBeUndefined();
+  });
+
+  it('does not confirm an update without a new settings revision', async () => {
+    await render(device({ settings_revision: 2 }));
+    await selectMode('full');
+    updateDevice.mockResolvedValueOnce(
+      device({ approval_mode: 'full', settings_revision: 2 }),
+    );
+    await clickSave();
+    checkModes('ask', 'full');
+    expect(container.textContent).toContain('common.actionFailed');
   });
 
   it('keeps reversed edits savable after an uncertain result without a queued save', async () => {
