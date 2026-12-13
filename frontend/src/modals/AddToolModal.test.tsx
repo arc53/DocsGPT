@@ -111,6 +111,7 @@ import connectorsReducer, {
 import actionToastReducer from '../notifications/actionToastSlice';
 import { setRequestWorkspace } from '../workspace/requestWorkspace';
 import AddToolModal from './AddToolModal';
+import { toolListInvalidated } from './useCreateTool';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -232,6 +233,8 @@ describe('AddToolModal', () => {
     setRequestWorkspace(team ? 't1' : 'personal', 0);
     const store = configureStore({
       reducer: {
+        lastInvalidation: (state = '', action: { type: string }) =>
+          toolListInvalidated.match(action) ? action.payload : state,
         connectors: connectorsReducer,
         actionToast: actionToastReducer,
         preference: (
@@ -999,6 +1002,9 @@ describe('AddToolModal', () => {
         await act(async () => root.render(null));
         await finish({ id: 'filed' });
         expect(api.getFolders).toHaveBeenCalledExactlyOnceWith(null);
+        expect(lastStore.current!.getState()).toMatchObject({
+          lastInvalidation: 'personal',
+        });
         expect(onToolsCreated).not.toHaveBeenCalled();
         expect(api.createTool).toHaveBeenCalledTimes(1);
       });

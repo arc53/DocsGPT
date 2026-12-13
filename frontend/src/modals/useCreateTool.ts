@@ -1,3 +1,4 @@
+import { createAction } from '@reduxjs/toolkit';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch } from 'react-redux';
@@ -12,6 +13,11 @@ import {
 } from '../utils/idempotency';
 import { captureWorkspace } from '../workspace/requestWorkspace';
 import type { AvailableToolType } from './types';
+
+/** A picker that has left the page can no longer refresh its opener directly. */
+export const toolListInvalidated = createAction<string>(
+  'tools/listInvalidated',
+);
 
 type Options = {
   dialog: 'picker' | 'configuration' | null;
@@ -210,6 +216,7 @@ export default function useCreateTool({
     if (typeof result === 'object') {
       // The tree is shared across pages and caches counts until a filing.
       if (attempt.filed) void dispatch(loadFolders({ token, force: true }));
+      if (!mounted.current) dispatch(toolListInvalidated(workspace.id));
       if (result.earlier) {
         if (mounted.current) onRecovered();
         notify({ variant: 'warning', message: t('settings.tools.addEarlier') });

@@ -66,6 +66,7 @@ import {
 import { toolServiceOf } from '../connectors/toolService';
 import { shownFilters, useUrlFilter } from '../hooks/useUrlFilter';
 import useAvailableTools from '../modals/useAvailableTools';
+import { toolListInvalidated } from '../modals/useCreateTool';
 import AddToolModal from '../modals/AddToolModal';
 import ConfirmationModal from '../modals/ConfirmationModal';
 import MCPServerModal from '../modals/MCPServerModal';
@@ -94,6 +95,8 @@ import {
 import CreatorMeta, { showsCreator } from '../workspace/CreatorMeta';
 import SharedFromMeta, { showsSharedFrom } from '../workspace/SharedFromMeta';
 import { useMoveToWorkspace } from '../workspace/move/useMoveToWorkspace';
+import { requestWorkspace } from '../workspace/requestWorkspace';
+import { workspaceListenerMiddleware } from '../workspace/workspaceListener';
 import {
   roleAtLeast,
   selectCurrentWorkspace,
@@ -600,6 +603,13 @@ export default function Tools() {
   React.useEffect(() => {
     getUserTools();
     fetchMcpStatuses();
+    // A previous picker can finish after this page loaded its own snapshot.
+    return workspaceListenerMiddleware.startListening({
+      actionCreator: toolListInvalidated,
+      effect: ({ payload }) => {
+        if (payload === requestWorkspace()) afterCreate.current.getUserTools();
+      },
+    });
   }, []);
   React.useEffect(() => {
     if (connectorsEnabled) dispatch(reloadConnectors({ token }));

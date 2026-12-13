@@ -1,3 +1,4 @@
+import { configureStore } from '@reduxjs/toolkit';
 import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
@@ -145,6 +146,8 @@ vi.mock('../api/services/userService', () => ({
 }));
 
 import * as connectors from '../connectors/connectorsSlice';
+import { toolListInvalidated } from '../modals/useCreateTool';
+import { workspaceListenerMiddleware } from '../workspace/workspaceListener';
 import Tools from './Tools';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -381,6 +384,29 @@ describe('Tools', () => {
   );
 
   describe('a tool made from Add tool', () => {
+    it('refreshes a remounted list only for a late create in this workspace', async () => {
+      const store = configureStore({
+        reducer: () => ({}),
+        middleware: (defaults) =>
+          defaults().prepend(workspaceListenerMiddleware.middleware),
+      });
+      await render([]);
+      await act(async () => root.render(null));
+      await render([]);
+      const calls = getUserTools.mock.calls.length;
+      getUserTools.mockImplementation(() => jsonResponse({ tools: [ownTool] }));
+      await act(async () => {
+        store.dispatch(toolListInvalidated('other'));
+      });
+      expect(getUserTools).toHaveBeenCalledTimes(calls);
+      await act(async () => {
+        store.dispatch(toolListInvalidated('personal'));
+      });
+      expect(getUserTools).toHaveBeenCalledTimes(calls + 1);
+      expect(card('own')).toBeDefined();
+      expect(toolConfigProps).not.toHaveBeenCalled();
+    });
+
     it.each(['stale list', 'failure'])(
       'ignores an older reload after two dismissed creates (%s)',
       async (outcome) => {
