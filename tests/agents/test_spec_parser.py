@@ -1,16 +1,19 @@
 """Tests for docsgpt/agents/tools/spec_parser.py"""
 
 import json
+import sys
 
 import pytest
 
 from docsgpt.agents.tools.spec_parser import (
     _extract_metadata,
+    _extract_swagger_body,
     _generate_action_name,
     _get_base_url,
     _load_spec,
     _param_to_property,
     _resolve_ref,
+    _schema_to_properties,
     _validate_spec,
     parse_spec,
 )
@@ -999,6 +1002,21 @@ class TestSwaggerParameters:
         action = _only_action(_swagger({"parameters": [BODY_PARAM], "post": {"parameters": [own]}}))
         assert set(action["body"]["properties"]) == {"own"}
 
+    @pytest.mark.parametrize(
+        "parameter, consumes, expected",
+        [
+            ({"name": "f", "in": "formData", "type": "string"}, ["Multipart/Form-Data"], "multipart/form-data"),
+            (
+                {"name": "b", "in": "body", "schema": {"type": "object"}},
+                ["application/xml", "Application/JSON; charset=utf-8"],
+                "application/json",
+            ),
+        ],
+    )
+    def test_consumes_is_matched_as_a_media_type(self, parameter, consumes, expected):
+        _, content_type = _extract_swagger_body([parameter], consumes, {}, {})
+        assert content_type == expected
+
     def test_spec_wide_consumes_is_inherited(self):
         action = _only_action(_swagger({"post": {"parameters": [BODY_PARAM]}}, consumes=["application/xml"]))
         assert action["body_content_type"] == "application/xml"
@@ -1044,6 +1062,23 @@ class TestAllOfBody:
 
 
 @pytest.mark.unit
+class TestAllOfChain:
+    def test_chain_deeper_than_the_recursion_limit(self):
+        depth = sys.getrecursionlimit() + 100
+        schemas = {
+            f"S{i}": {"allOf": [{"$ref": f"#/components/schemas/S{i + 1}"}], "properties": {"own": {"type": "string"}}}
+            for i in range(depth)
+        }
+        schemas["S0"]["properties"] = {"own": {"type": "integer"}}
+        schemas[f"S{depth}"] = {"properties": {"deepest": {"type": "string"}}, "required": ["deepest"]}
+
+        properties = _schema_to_properties(schemas["S0"], {"schemas": schemas}, {})
+
+        assert properties["deepest"]["required"] is True
+        assert properties["own"]["type"] == "integer"
+
+
+@pytest.mark.unit
 class TestServerVariables:
     def test_defaults_fill_the_server_url(self):
         server = {
@@ -1051,6 +1086,18 @@ class TestServerVariables:
             "variables": {"region": {"default": "eu"}, "version": {"default": "v1"}},
         }
         assert _get_base_url({"openapi": "3.0.0", "servers": [server]}, False) == "https://eu.api.test/v1"
+
+    def test_defaults_are_not_expanded_again(self):
+        server = {
+            "url": "https://{a}.example.com",
+            "variables": {"a": {"default": "{b}{b}"}, "b": {"default": "{a}{a}"}},
+        }
+        assert _get_base_url({"servers": [server]}, False) == "https://{b}{b}.example.com"
+
+    def test_oversized_expansion_is_left_unfilled(self):
+        url = "https://example.com/" + "{a}" * 100
+        server = {"url": url, "variables": {"a": {"default": "x" * 1000}}}
+        assert _get_base_url({"servers": [server]}, False) == url
 
     def test_variable_without_a_default_is_left_in_place(self):
         server = {"url": "https://{region}.api.test", "variables": {"region": {}}}

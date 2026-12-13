@@ -25,6 +25,9 @@ MAX_RESPONSE_CODES = 50
 # Content types a Swagger 2.0 ``formData`` field can be sent as, the default first.
 FORM_CONTENT_TYPES = ("application/x-www-form-urlencoded", "multipart/form-data")
 
+# Longest base URL that filling in a server's variables may produce.
+MAX_BASE_URL_LENGTH = 2048
+
 SUPPORTED_METHODS = frozenset(
     {"get", "post", "put", "delete", "patch", "head", "options"}
 )
@@ -102,7 +105,7 @@ def _extract_metadata(spec: Dict[str, Any], is_swagger: bool) -> Dict[str, Any]:
 def _get_base_url(spec: Dict[str, Any], is_swagger: bool) -> str:
     """Extract base URL from spec (handles both OpenAPI 3.x and Swagger 2.0).
 
-    An OpenAPI server's ``{variables}`` are filled with their defaults; one without a default is left in place.
+    An OpenAPI server's ``{variables}`` are filled with their defaults (see :func:`_fill_server_variables`).
     """
     if is_swagger:
         schemes = spec.get("schemes", ["https"])
@@ -114,12 +117,26 @@ def _get_base_url(spec: Dict[str, Any], is_swagger: bool) -> str:
         return ""
     servers = spec.get("servers", [])
     if servers and isinstance(servers, list) and servers[0].get("url"):
-        url = servers[0]["url"]
-        for name, variable in (servers[0].get("variables") or {}).items():
-            if isinstance(variable, dict) and "default" in variable:
-                url = url.replace(f"{{{name}}}", str(variable["default"]))
-        return url.rstrip("/")
+        return _fill_server_variables(servers[0]["url"], servers[0].get("variables") or {}).rstrip("/")
     return ""
+
+
+def _fill_server_variables(url: str, variables: Dict[str, Any]) -> str:
+    """Replace each ``{name}`` in a server URL with that variable's default.
+
+    A variable without a default is left in place, and defaults are not searched for further variables. The URL is
+    returned unchanged when filling it would exceed ``MAX_BASE_URL_LENGTH``, so a small spec can't build a huge one.
+    """
+    defaults = {
+        str(name): str(variable["default"])
+        for name, variable in variables.items()
+        if isinstance(variable, dict) and isinstance(variable.get("default"), (str, int, float))
+    }
+    placeholder = re.compile(r"\{([^{}]+)\}")
+    filled_length = len(url) + sum(len(defaults.get(name, "")) for name in placeholder.findall(url))
+    if filled_length > MAX_BASE_URL_LENGTH:
+        return url
+    return placeholder.sub(lambda match: defaults.get(match[1], match[0]), url)
 
 
 def _extract_actions(spec: Dict[str, Any], is_swagger: bool) -> List[Dict[str, Any]]:
@@ -366,10 +383,11 @@ def _extract_swagger_body(
         Tuple of (body properties, content type). A JSON body is preferred when the operation takes one, as it
         is for OpenAPI 3.x; form fields are always sent as a form, multipart when one of them is a file.
     """
+    media_types = [str(content_type).split(";")[0].strip().lower() for content_type in consumes]
     body_param = next((p for p in parameters if p.get("in") == "body"), None)
     if body_param:
         selected_type = "application/json"
-        if consumes and selected_type not in consumes:
+        if consumes and selected_type not in media_types:
             selected_type = consumes[0]
         return _schema_to_properties(body_param.get("schema", {}), components, definitions), selected_type
 
@@ -379,7 +397,7 @@ def _extract_swagger_body(
     if any(field.get("type") == "file" for field in fields.values()):
         selected_type = "multipart/form-data"
     else:
-        selected_type = next((ct for ct in consumes if ct in FORM_CONTENT_TYPES), FORM_CONTENT_TYPES[0])
+        selected_type = next((ct for ct in media_types if ct in FORM_CONTENT_TYPES), FORM_CONTENT_TYPES[0])
     return {name: _param_to_property(field) for name, field in fields.items()}, selected_type
 
 
@@ -427,7 +445,7 @@ def _schema_to_properties(
     """Convert an object schema, with the parts its ``allOf`` combines, to action body properties."""
     fields: Dict[str, Any] = {}
     required: Set[str] = set()
-    _collect_fields(schema, components, definitions, fields, required, set())
+    _collect_fields(schema, components, definitions, fields, required)
 
     properties = {}
     for prop_name, prop_schema in fields.items():
@@ -453,22 +471,28 @@ def _collect_fields(
     definitions: Dict[str, Any],
     fields: Dict[str, Any],
     required: Set[str],
-    seen: Set[int],
 ) -> None:
     """Add an object schema's property schemas and required names to ``fields`` and ``required``.
 
-    ``allOf`` parts are read first, so the schema's own properties win over the ones it extends. ``seen`` holds
-    the ids of the schemas already read: each is read once, which also ends a schema that includes itself.
+    ``allOf`` parts are read first, so the schema's own properties win over the ones it extends. Each schema is
+    read once, which also ends one that includes itself. The walk keeps its own stack because a spec can chain
+    more ``allOf`` references than Python can recurse into.
     """
-    schema = _resolve_ref(schema, components, definitions)
-    if not schema or id(schema) in seen:
-        return
-    seen.add(id(schema))
-    for part in schema.get("allOf") or []:
-        _collect_fields(part, components, definitions, fields, required, seen)
-    if schema.get("type", "object") == "object":
-        fields.update(schema.get("properties") or {})
-        required.update(schema.get("required") or [])
+    seen: Set[int] = set()
+    stack = [(schema, False)]
+    while stack:
+        current, parts_read = stack.pop()
+        if parts_read:
+            if current.get("type", "object") == "object":
+                fields.update(current.get("properties") or {})
+                required.update(current.get("required") or [])
+            continue
+        current = _resolve_ref(current, components, definitions)
+        if not current or id(current) in seen:
+            continue
+        seen.add(id(current))
+        stack.append((current, True))
+        stack.extend((part, False) for part in reversed(current.get("allOf") or []))
 
 
 def _resolve_ref(
