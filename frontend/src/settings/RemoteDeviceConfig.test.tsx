@@ -6,7 +6,9 @@ import { MemoryRouter } from 'react-router-dom';
 import en from '../locale/en.json';
 
 const i18n = createInstance();
-const auth = vi.hoisted(() => ({ token: 'token' }));
+const auth = vi.hoisted(() => ({ token: 'token' as string | null }));
+const sessionToken = (sub: string, generation: number) =>
+  `header.${btoa(JSON.stringify({ sub, generation }))}.signature`;
 vi.mock('react-redux', () => ({
   useSelector: () => auth.token,
 }));
@@ -363,6 +365,108 @@ describe('RemoteDeviceConfig', () => {
     expect(nameInput().value).toBe('New draft');
     expect(status()).toBe('settings.tools.unsavedChanges');
   });
+
+  it('reloads a clean device after renewal and preserves subsequent edits', async () => {
+    auth.token = sessionToken('alice', 1);
+    await render(device({}));
+    auth.token = sessionToken('alice', 2);
+    getDevice.mockResolvedValueOnce(device({ approval_mode: 'full' }));
+    await renderTool();
+    expect(getDevice).toHaveBeenLastCalledWith('dev-1', auth.token);
+    checkModes('full', 'full');
+
+    await selectMode('ask');
+    auth.token = sessionToken('alice', 3);
+    await renderTool();
+    expect(getDevice).toHaveBeenCalledTimes(2);
+    checkModes('full', 'ask');
+  });
+
+  it('keeps a save and later edits through a renewal for the same user', async () => {
+    auth.token = sessionToken('alice', 1);
+    const pending = deferredDevice();
+    updateDevice.mockReturnValueOnce(pending.promise);
+    await render(device({}));
+    await selectMode('full');
+    await clickSave();
+    await rename('Later draft');
+
+    auth.token = sessionToken('alice', 2);
+    await renderTool();
+    await act(async () => pending.resolve(device({ approval_mode: 'full' })));
+    checkModes('full', 'full');
+    expect(nameInput().value).toBe('Later draft');
+    expect(status()).toBe('settings.tools.unsavedChanges');
+    expect(getDevice).toHaveBeenCalledOnce();
+
+    updateDevice.mockResolvedValueOnce(
+      device({ name: 'Later draft', approval_mode: 'full' }),
+    );
+    await clickSave();
+    expect(updateDevice).toHaveBeenLastCalledWith(
+      'dev-1',
+      { name: 'Later draft' },
+      auth.token,
+    );
+    expect(status()).toBeUndefined();
+  });
+
+  const queueAskWhileSavingFull = async () => {
+    const pending = deferredDevice();
+    updateDevice.mockReturnValueOnce(pending.promise);
+    await render(device({}));
+    await selectMode('full');
+    await clickSave();
+    await selectMode('ask');
+    await clickCrumb();
+    await act(async () =>
+      dialogButton(saveDialog()!, 'components.unsavedChanges.save').click(),
+    );
+    expect(updateDevice).toHaveBeenCalledOnce();
+    return pending;
+  };
+
+  it('keeps a queued mode change and saves it with the renewed token', async () => {
+    auth.token = sessionToken('alice', 1);
+    const pending = await queueAskWhileSavingFull();
+    updateDevice.mockResolvedValueOnce(device({ approval_mode: 'ask' }));
+    auth.token = sessionToken('alice', 2);
+    await renderTool();
+    await act(async () => pending.resolve(device({ approval_mode: 'full' })));
+
+    expect(updateDevice).toHaveBeenLastCalledWith(
+      'dev-1',
+      { approval_mode: 'ask' },
+      auth.token,
+    );
+    checkModes('ask', 'ask');
+    expect(goBack).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['a user switch', sessionToken('alice', 1), sessionToken('bob', 1)],
+    ['a change of opaque token', 'opaque-a', 'opaque-b'],
+    ['sign-out', 'opaque-a', null],
+  ] as const)(
+    'discards pending and queued saves after %s on the same device',
+    async (_, original, next) => {
+      auth.token = original;
+      const pending = await queueAskWhileSavingFull();
+      updateDevice.mockResolvedValueOnce(device({ name: 'New draft' }));
+
+      auth.token = next;
+      getDevice.mockResolvedValueOnce(device({ name: 'New session' }));
+      await renderTool();
+      expect(getDevice).toHaveBeenLastCalledWith('dev-1', next);
+      await typeInto(nameInput(), 'New draft');
+      await act(async () => pending.resolve(device({ approval_mode: 'full' })));
+      expect(updateDevice).toHaveBeenCalledOnce();
+      expect(goBack).not.toHaveBeenCalled();
+      expect(title()).toBe('New session');
+      expect(nameInput().value).toBe('New draft');
+      checkModes('ask', 'ask');
+    },
+  );
 
   it('does not send a queued save to a newly selected device', async () => {
     const running = deferredDevice();
@@ -1001,16 +1105,16 @@ describe('RemoteDeviceConfig', () => {
     ).toBe(true);
   });
 
-  // A renewed token loads the device again. When that load fails only the
-  // error shows, and Retry replaces the form: no edit is left to ask about.
+  // A new session loads the device again. A failed load must not revive
+  // a previous session's draft or guard navigation on its behalf.
   it('the crumb goes back from a failed reload, whatever was being edited', async () => {
     await render(device({}));
     await rename('Renamed');
     getDevice.mockRejectedValueOnce(new Error('Request failed (503)'));
-    auth.token = 'renewed';
+    auth.token = 'new-session';
     await renderTool();
 
-    expect(getDevice).toHaveBeenLastCalledWith('dev-1', 'renewed');
+    expect(getDevice).toHaveBeenLastCalledWith('dev-1', 'new-session');
     expect(
       container.querySelector(
         '[data-slot="empty-state"][data-tone="destructive"]',

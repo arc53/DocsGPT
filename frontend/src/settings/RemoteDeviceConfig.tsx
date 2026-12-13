@@ -37,6 +37,7 @@ import {
   formatTimestamp,
 } from '../utils/dateTimeUtils';
 import { isDeviceOnline } from '../utils/deviceUtils';
+import { readerIdFromToken } from '../utils/personLabel';
 import DeviceApprovalField from './DeviceApprovalField';
 import DeviceAuditList from './DeviceAuditList';
 import RevokeDeviceModal from './RevokeDeviceModal';
@@ -48,19 +49,35 @@ interface Props {
 }
 
 export default function RemoteDeviceConfig(props: Props) {
-  // Remount the save queue with its device. A queued save always reads the
-  // latest draft, so a queue shared across devices could save unrelated edits.
+  // A queued save reads the latest draft. Never share that queue between
+  // devices or users, even if a different user opens the same device.
   const deviceId = (props.tool.config?.device_id as string | undefined) || '';
-  return <DeviceEditor key={deviceId} {...props} deviceId={deviceId} />;
+  const token = useSelector(selectToken);
+  const readerId = readerIdFromToken(token);
+  // A token without a subject only identifies that session. Use a generation
+  // as the React key so it never contains the token itself.
+  const principal = readerId ? `user:${readerId}` : token && `token:${token}`;
+  const [scope, setScope] = React.useState({ principal, deviceId, version: 0 });
+  if (scope.principal !== principal || scope.deviceId !== deviceId) {
+    setScope({ principal, deviceId, version: scope.version + 1 });
+  }
+  return (
+    <DeviceEditor
+      key={scope.version}
+      {...props}
+      deviceId={deviceId}
+      token={token}
+    />
+  );
 }
 
 function DeviceEditor({
   tool,
   handleGoBack,
   deviceId,
-}: Props & { deviceId: string }) {
+  token,
+}: Props & { deviceId: string; token: string | null }) {
   const { t } = useTranslation();
-  const token = useSelector(selectToken);
 
   const canEdit = can(tool, 'edit');
   const canRevoke = !!deviceId && can(tool, 'delete');
@@ -117,13 +134,12 @@ function DeviceEditor({
       });
   }, [deviceId, token, applyDevice]);
 
-  React.useEffect(() => {
-    loadDevice();
+  React.useLayoutEffect(() => {
     return () => {
       loadRequestId.current += 1;
       storedDevice.current = null;
     };
-  }, [loadDevice]);
+  }, []);
 
   // A failed reload shows only its error, and Retry replaces the form: no
   // edit is left to keep. While a save runs, even returning to the
@@ -138,6 +154,14 @@ function DeviceEditor({
       device.approval_mode !== approvalMode);
   // A blank name can't be saved; leaving still asks about the edit.
   const canSave = hasUnsavedChanges && !!name.trim();
+
+  // A same-user renewal supplies a fresh token for the next save. Do not
+  // race a PATCH with a GET of the old settings or replace a newer draft.
+  // Read the draft only on renewal, never reload as a side effect of editing.
+  const keepDraft = React.useEffectEvent(() => hasUnsavedChanges);
+  React.useEffect(() => {
+    if (!keepDraft()) loadDevice();
+  }, [loadDevice]);
 
   // The crumb goes back through a callback, not a route, so it asks here;
   // the guard covers a reload or a closed tab.
