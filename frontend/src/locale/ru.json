@@ -4336,9 +4336,14 @@
         "ownerShortShared": "Аккаунт владельца"
       },
       "status": {
+        "accountCount_few": "{{formatted}} аккаунта",
+        "accountCount_many": "{{formatted}} аккаунтов",
+        "accountCount_one": "{{formatted}} аккаунт",
+        "accountCount_other": "{{formatted}} аккаунта",
         "connect": "Подключить",
         "connected": "Подключено",
         "connectedCount": "Подключено: {{formatted}}",
+        "connectedOfTotal": "Подключено {{connected}} из {{formatted}}",
         "custom": "Свой",
         "disabledByAdmin": "Отключено администратором",
         "needsAdminSetup": "Нужна настройка администратором",

@@ -9,11 +9,13 @@ vi.mock('react-i18next', () => ({
     // A name the string carries shows as `key(name)`, so who is named can be
     // checked; a pause reason shows as `key[reason]`.
     t: (key: string, opts?: Record<string, unknown>) =>
-      opts && typeof opts.name === 'string'
-        ? `${key}(${opts.name})`
-        : opts && typeof opts.reason === 'string'
-          ? `${key}[${opts.reason}]`
-          : key,
+      opts?.connected !== undefined
+        ? `${key}:${opts.connected}/${opts.formatted}`
+        : opts && typeof opts.name === 'string'
+          ? `${key}(${opts.name})`
+          : opts && typeof opts.reason === 'string'
+            ? `${key}[${opts.reason}]`
+            : key,
   }),
 }));
 
@@ -353,6 +355,26 @@ describe('Connectors page in a team', () => {
     await render('connectors', 'viewer');
     expect(card('s3')).toBe(null);
     expect(text()).toContain('settings.connectors.team.emptyMember');
+  });
+
+  it('counts neither a paused account nor an expired one as connected', async () => {
+    teamAnswers(
+      [
+        teamDrive('viewer', { status: 'paused' }),
+        teamDrive('viewer', { id: 'expired', status: 'reconnect_needed' }),
+      ],
+      [
+        definition({
+          state: 'paused',
+          connection_count: 2,
+          connected_count: 0,
+        }),
+      ],
+    );
+    await render('connectors', 'viewer');
+    expect(card('google_drive')!.textContent).toContain(
+      'settings.connectors.status.connectedOfTotal:0/2',
+    );
   });
 
   it("a card names who connected the team's account", async () => {

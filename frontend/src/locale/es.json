@@ -4185,9 +4185,13 @@
         "ownerShortShared": "La cuenta del propietario"
       },
       "status": {
+        "accountCount_many": "{{formatted}} cuentas",
+        "accountCount_one": "{{formatted}} cuenta",
+        "accountCount_other": "{{formatted}} cuentas",
         "connect": "Conectar",
         "connected": "Conectado",
         "connectedCount": "{{formatted}} conectadas",
+        "connectedOfTotal": "{{connected}} de {{formatted}} conectadas",
         "custom": "Personalizado",
         "disabledByAdmin": "Desactivado por el administrador",
         "needsAdminSetup": "Requiere configuración del administrador",

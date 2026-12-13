@@ -49,7 +49,10 @@ vi.mock('../api/services/connectorsService', () => ({
       success: true,
       connectors: server.catalog,
     })),
-    listConnections: vi.fn(async () => ({ success: true, connections: [] })),
+    listConnections: vi.fn(async () => ({
+      success: true,
+      connections: server.connections,
+    })),
     createMemberTool: (...a: unknown[]) => api.createMemberTool(...a),
   },
 }));
@@ -115,6 +118,7 @@ const lastStore = vi.hoisted(() => ({
 }));
 const server = vi.hoisted(() => ({
   catalog: [] as unknown[],
+  connections: [] as unknown[],
   // Service tools `/api/available_tools` lists (a team's, with `member_only`).
   tools: [] as unknown[],
 }));
@@ -126,6 +130,7 @@ describe('AddToolModal', () => {
   beforeEach(() => {
     launch.mockClear();
     server.tools = [];
+    server.connections = [];
     api.createMemberTool.mockReset();
     server.catalog = [
       entry({
@@ -176,7 +181,7 @@ describe('AddToolModal', () => {
 
   const render = async (
     props: Partial<React.ComponentProps<typeof AddToolModal>> = {},
-    team?: { role: string; catalog: unknown[] },
+    team?: { role: string; catalog: unknown[]; connections?: unknown[] },
   ) => {
     const connectors = connectorsReducer(undefined, { type: 'init' });
     const store = configureStore({
@@ -207,7 +212,7 @@ describe('AddToolModal', () => {
               teams: {
                 t1: {
                   catalog: team.catalog,
-                  connections: [],
+                  connections: team.connections ?? [],
                   loaded: true,
                   failed: false,
                   latestRequestId: null,
@@ -540,6 +545,81 @@ describe('AddToolModal', () => {
         },
       ];
       api.createMemberTool.mockResolvedValue({ success: true, id: 'tool-m' });
+    });
+
+    it.each([1, 2])(
+      'never uses %i personal accounts while team details are missing',
+      async (count) => {
+        server.connections = Array.from({ length: count }, (_, i) => ({
+          id: String(i),
+          connector_key: 'github',
+          status: 'connected',
+          account_label: 'Personal work',
+        }));
+        await render({}, { role: 'admin', catalog: teamCatalog() });
+        expect(service('github')!.textContent).not.toContain('Personal work');
+        expect(service('github')!.textContent).not.toContain(
+          'settings.connectors.status.connectedCount',
+        );
+      },
+    );
+
+    it("shows only the team's matching raw service account, even with a part", async () => {
+      server.connections = [
+        {
+          connector_key: 'github',
+          status: 'connected',
+          account_label: 'Personal work',
+        },
+      ];
+      await render(
+        {},
+        {
+          role: 'admin',
+          catalog: [
+            ...teamCatalog(),
+            entry({ key: 'other', part_of: 'github', name: 'Other' }),
+          ],
+          connections: [
+            {
+              connector_key: 'github',
+              status: 'connected',
+              owner: 'team',
+              account_name: 'Team work',
+              connected_by: { user_id: 'lee', label: 'Lee' },
+            },
+            {
+              connector_key: 'other',
+              status: 'connected',
+              account_name: 'Part',
+            },
+          ],
+        },
+      );
+      const tile = service('github')!;
+      expect(tile.textContent).toContain('Team work');
+      expect(tile.textContent).toContain(
+        'settings.connectors.team.connectedBy',
+      );
+      expect(tile.textContent).not.toContain('Personal work');
+    });
+
+    it('keeps a paused team account eligible for team management', async () => {
+      const catalog = teamCatalog();
+      catalog[1] = {
+        ...catalog[1],
+        connection_count: 2,
+        connected_count: 0,
+        state: 'paused',
+      };
+      await render({}, { role: 'admin', catalog });
+      expect(service('mcp:notion')!.textContent).toContain(
+        'settings.connectors.status.connectedOfTotal',
+      );
+      await act(async () => service('mcp:notion')!.click());
+      expect(option('team-account')!.textContent).toContain(
+        'settings.tools.team.teamAccount',
+      );
     });
 
     it("lists the team's services to an Editor and adds one on each person's own account", async () => {

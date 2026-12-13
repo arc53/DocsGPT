@@ -16,6 +16,7 @@ import {
   reloadConnectors,
   selectConnectorCatalog,
   selectCurrentTeamConnectors,
+  selectWorkspaceConnections,
 } from '../connectors/connectorsSlice';
 import ConnectionDrawer from '../connectors/ConnectionDrawer';
 import ConnectorCard from '../connectors/ConnectorCard';
@@ -28,6 +29,7 @@ import useConnectorLauncher from '../connectors/useConnectorLauncher';
 import PairDeviceModal from '../settings/PairDeviceModal';
 import { selectCanCreateHere, selectInTeam } from '../settings/workspaceAccess';
 import type { AppDispatch } from '../store';
+import { readerIdFromToken } from '../utils/personLabel';
 import { ActiveState } from '../models/misc';
 import { selectToken } from '../preferences/preferenceSlice';
 import {
@@ -80,6 +82,8 @@ export default function AddToolModal({
   const token = useSelector(selectToken);
   const dispatch = useDispatch<AppDispatch>();
   const catalog = useSelector(selectConnectorCatalog);
+  const connections = useSelector(selectWorkspaceConnections);
+  const me = readerIdFromToken(token);
   const inTeam = useSelector(selectInTeam);
   const canCreate = useSelector(selectCanCreateHere);
   const role = useSelector(selectWorkspaceRoleOrNull);
@@ -295,6 +299,10 @@ export default function AddToolModal({
                       <ConnectorCard
                         key={connector.key}
                         connector={connector}
+                        accounts={connections.filter(
+                          (account) => account.connector_key === connector.key,
+                        )}
+                        me={me}
                         variant="outline"
                         onOpen={openService}
                         testId={`add-tool-service-${connector.key}`}

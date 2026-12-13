@@ -3990,9 +3990,11 @@
         "ownerShortShared": "所有者的账号"
       },
       "status": {
+        "accountCount_other": "{{formatted}} 个账号",
         "connect": "连接",
         "connected": "已连接",
         "connectedCount": "已连接 {{formatted}} 个",
+        "connectedOfTotal": "{{formatted}} 个中有 {{connected}} 个已连接",
         "custom": "自定义",
         "disabledByAdmin": "已被管理员停用",
         "needsAdminSetup": "需要管理员设置",

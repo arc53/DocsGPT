@@ -4055,9 +4055,12 @@
         "ownerShortShared": "The owner's account"
       },
       "status": {
+        "accountCount_one": "{{formatted}} account",
+        "accountCount_other": "{{formatted}} accounts",
         "connect": "Connect",
         "connected": "Connected",
         "connectedCount": "{{formatted}} connected",
+        "connectedOfTotal": "{{connected}} of {{formatted}} connected",
         "custom": "Custom",
         "disabledByAdmin": "Disabled by admin",
         "needsAdminSetup": "Needs admin setup",

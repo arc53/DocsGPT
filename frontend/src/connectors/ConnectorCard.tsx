@@ -9,7 +9,7 @@ import { MetaItem, MetaLine } from '../components/ui/meta-line';
 import { formatCount } from '../utils/dateTimeUtils';
 import ConnectorIcon from './ConnectorIcon';
 import ConnectorTile from './ConnectorTile';
-import { partsOf } from './catalogCards';
+import { accountCounts, partsOf } from './catalogCards';
 import { selectConnections, selectConnectorCatalog } from './connectorsSlice';
 import { accountLine, connectorDescription, connectorName } from './i18n';
 import { connectedByText } from './teamConnections';
@@ -152,16 +152,22 @@ export function connectorMeta(
     connector.state !== 'paused'
   )
     return null;
-  const count = Math.max(connector.connection_count, accounts.length);
-  if (count > 1)
+  const { total, working } = accountCounts(connector, accounts);
+  if (total > 1) {
+    const counts = { count: total, formatted: formatCount(total) };
     return (
       <MetaItem icon={<UserRound />}>
-        {t('settings.connectors.status.connectedCount', {
-          count,
-          formatted: formatCount(count),
-        })}
+        {working === null
+          ? t('settings.connectors.status.accountCount', counts)
+          : working === total
+            ? t('settings.connectors.status.connectedCount', counts)
+            : t('settings.connectors.status.connectedOfTotal', {
+                ...counts,
+                connected: formatCount(working),
+              })}
       </MetaItem>
     );
+  }
   if (accounts.length === 1) {
     const line = accountLine(t, accounts[0]);
     const connectedBy = connectedByText(t, accounts[0], me);

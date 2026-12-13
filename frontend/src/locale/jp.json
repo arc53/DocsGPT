@@ -3993,9 +3993,11 @@
         "ownerShortShared": "オーナーのアカウント"
       },
       "status": {
+        "accountCount_other": "{{formatted}} アカウント",
         "connect": "接続",
         "connected": "接続済み",
         "connectedCount": "{{formatted}} 件接続済み",
+        "connectedOfTotal": "{{formatted}} 件中 {{connected}} 件接続済み",
         "custom": "カスタム",
         "disabledByAdmin": "管理者により無効",
         "needsAdminSetup": "管理者の設定が必要",

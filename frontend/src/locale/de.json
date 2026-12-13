@@ -4034,9 +4034,12 @@
         "ownerShortShared": "Konto des Eigentümers"
       },
       "status": {
+        "accountCount_one": "{{formatted}} Konto",
+        "accountCount_other": "{{formatted}} Konten",
         "connect": "Verbinden",
         "connected": "Verbunden",
         "connectedCount": "{{formatted}} verbunden",
+        "connectedOfTotal": "{{connected}} von {{formatted}} verbunden",
         "custom": "Eigener",
         "disabledByAdmin": "Vom Admin deaktiviert",
         "needsAdminSetup": "Admin-Einrichtung nötig",

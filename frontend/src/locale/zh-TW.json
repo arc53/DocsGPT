@@ -3993,9 +3993,11 @@
         "ownerShortShared": "擁有者的帳號"
       },
       "status": {
+        "accountCount_other": "{{formatted}} 個帳號",
         "connect": "連線",
         "connected": "已連線",
         "connectedCount": "已連線 {{formatted}} 個",
+        "connectedOfTotal": "{{formatted}} 個中有 {{connected}} 個已連線",
         "custom": "自訂",
         "disabledByAdmin": "已被管理員停用",
         "needsAdminSetup": "需要管理員設定",
