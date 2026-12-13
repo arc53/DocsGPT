@@ -5915,6 +5915,7 @@
       "addParameter": "在{{section}}新增參數",
       "addProperty": "新增屬性",
       "addTool": "新增工具",
+      "addUnconfirmed": "無法確認是否已新增工具。請先查看工具清單，再重試。",
       "adding": "正在新增工具…",
       "authentication": "認證",
       "availableLoadFailed": "無法載入內建工具。",

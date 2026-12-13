@@ -14,6 +14,7 @@ import { EmptyState } from '../components/ui/empty-state';
 import { Modal } from '../components/ui/modal';
 import { SectionHeader } from '../components/ui/section-header';
 import type { LeaveTo } from '../hooks/useLeaveGuard';
+import { useRequestScope } from '../hooks/useRequestScope';
 import {
   loadConnectors,
   loadTeamConnectors,
@@ -36,7 +37,6 @@ import { selectCanCreateHere, selectInTeam } from '../settings/workspaceAccess';
 import type { AppDispatch, RootState } from '../store';
 import { readerIdFromToken } from '../utils/personLabel';
 import { ActiveState } from '../models/misc';
-import { selectToken } from '../preferences/preferenceSlice';
 import {
   roleAtLeast,
   selectWorkspaceRoleOrNull,
@@ -69,21 +69,30 @@ const isToolService = (connector: ConnectorDefinition) =>
  * Args:
  *   getUserTools: Reloads the opener's tool list (a drawer closed, a run
  *     ended with nothing new).
- *   onToolsCreated: The one way new tools come back to the opener: the ids
+ *   onToolsCreated: Returns the ids
  *     of the tools any path created (a built-in, a configured one, a
  *     connected service or MCP server, a paired device), possibly none. It
  *     stands in for `getUserTools` after those: the opener reloads its list
  *     (and puts them on an agent, or opens the one it made).
- *   onBackgroundCreated: As above for a create completed after Escape.
- *     Settings files and refreshes the tool without opening its editor.
+ *   folderId: Destination folder on the Tools page.
+ *   onBuiltInCreated: Tools uses this instead for a built-in that was
+ *     filed at creation. Dismissed runs refresh without opening its editor.
  *   onNavigate: Leaves for a page (Browse all, the API tool editor, Try it in
  *     chat, a source in Knowledge); a builder asks first while it has unsaved
  *     work. The router's navigate otherwise.
  */
 export default function AddToolModal(props: AddToolModalProps) {
-  // A workspace switch ends the old picker and every form it opened.
+  // An account or workspace switch ends the picker and every form it opened.
   const workspace = useSelector((state: RootState) => state.workspace?.current);
-  return <WorkspacePicker key={workspace} workspace={workspace} {...props} />;
+  const scope = useRequestScope(workspace);
+  return (
+    <WorkspacePicker
+      key={scope.version}
+      scope={scope}
+      workspace={workspace}
+      {...props}
+    />
+  );
 }
 
 type AddToolModalProps = {
@@ -92,21 +101,27 @@ type AddToolModalProps = {
   setModalState: (state: ActiveState) => void;
   getUserTools: () => void;
   onToolsCreated: (toolIds: string[]) => void;
-  onBackgroundCreated?: (toolIds: string[]) => void;
+  folderId?: string | null;
+  onBuiltInCreated?: (id: string, dismissed: boolean) => void;
   onNavigate?: LeaveTo;
 };
 
 function WorkspacePicker({
+  scope,
   workspace,
   modalState,
   setModalState,
   getUserTools,
   onToolsCreated,
-  onBackgroundCreated = onToolsCreated,
+  folderId,
+  onBuiltInCreated,
   onNavigate,
-}: AddToolModalProps & { workspace?: string }) {
+}: AddToolModalProps & {
+  workspace?: string;
+  scope: ReturnType<typeof useRequestScope>;
+}) {
   const { t } = useTranslation();
-  const token = useSelector(selectToken);
+  const { token } = scope;
   const dispatch = useDispatch<AppDispatch>();
   const catalog = useSelector(selectConnectorCatalog);
   const connections = useSelector(selectWorkspaceConnections);
@@ -228,18 +243,18 @@ function WorkspacePicker({
   const close = () => setModalState('INACTIVE');
 
   // The picker and its form share a request guard, even after Escape.
-  const creation = useCreateTool(
-    configModalState === 'ACTIVE'
-      ? 'configuration'
-      : modalState === 'ACTIVE'
-        ? 'picker'
-        : null,
-    (id, dismissed) => {
-      if (dismissed) onBackgroundCreated([id]);
-      else onToolsCreated([id]);
-    },
-  );
-  const { create, saving, failed } = creation;
+  const creation = useCreateTool({
+    dialog:
+      configModalState === 'ACTIVE'
+        ? 'configuration'
+        : modalState === 'ACTIVE'
+          ? 'picker'
+          : null,
+    getToken: scope.getToken,
+    folderId,
+    onCreated: onBuiltInCreated ?? ((id) => onToolsCreated([id])),
+  });
+  const { create, pending, error } = creation;
 
   const handleAddTool = (tool: AvailableToolType) => {
     // ``remote_device`` is created server-side via the pairing redeem
@@ -335,13 +350,14 @@ function WorkspacePicker({
         onOpenChange={(o) => !o && close()}
         title={t('settings.tools.selectToolSetup')}
         description={
-          saving && <span role="status">{t('settings.tools.adding')}</span>
+          pending.length > 0 && (
+            <span role="status">{t('settings.tools.adding')}</span>
+          )
         }
         size="xl"
-        isPerformingTask={saving}
         // A picker: its tiles do the work, so no footer; the X closes it.
       >
-        <div className="flex flex-col gap-6" inert={saving}>
+        <div className="flex flex-col gap-6">
           <SearchInput
             type="search"
             placeholder={t('settings.tools.searchPlaceholder')}
@@ -395,11 +411,9 @@ function WorkspacePicker({
               </AlertDescription>
             </Alert>
           )}
-          {failed && (
+          {error && (
             <Alert variant="destructive">
-              <AlertDescription>
-                {t('settings.tools.team.addFailed')}
-              </AlertDescription>
+              <AlertDescription>{error}</AlertDescription>
             </Alert>
           )}
           {builtIn.length > 0 && (
@@ -413,7 +427,7 @@ function WorkspacePicker({
                 {builtIn.map((tool) => (
                   <ConnectorTile
                     key={tool.name}
-                    disabled={saving}
+                    disabled={pending.includes(tool.name)}
                     variant="outline"
                     icon={
                       <ToolIcon

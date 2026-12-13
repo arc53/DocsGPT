@@ -10,8 +10,8 @@ from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
 import pytest
-from flask import Flask
-from sqlalchemy import text
+from flask import Flask, Response
+from sqlalchemy import Connection, text
 
 from docsgpt.security.encryption import decrypt_tool_credentials, encrypt_credentials
 from docsgpt.storage.db.repositories.team_members import TeamMembersRepository
@@ -55,8 +55,22 @@ def _patch_db(conn):
         yield
 
 
-def _call(app, conn, resource_cls, user, *, team=None, method="post", json=None, path="/api/x"):
+def _call(
+    app: Flask,
+    conn: Connection,
+    resource_cls: type,
+    user: str,
+    *,
+    team: str | None = None,
+    method: str = "post",
+    json: dict | None = None,
+    path: str = "/api/x",
+    key: str | None = None,
+) -> Response:
+    """Run a route as a workspace member with an optional idempotency key."""
     headers = {WORKSPACE_HEADER: team} if team else {}
+    if key:
+        headers["Idempotency-Key"] = key
     with _patch_db(conn), app.test_request_context(path, method=method.upper(), json=json, headers=headers):
         from flask import request
 
@@ -195,6 +209,49 @@ def _body(name="read_webpage", config=None, status=True):
 
 
 class TestTeamCreate:
+    def test_builtin_retry_and_list_reconcile_one_filed_tool(self, app: Flask, pg_conn: Connection) -> None:
+        """A lost create response is recoverable even with identically named tools."""
+        from docsgpt.api.user.tools.routes import CreateTool, GetTools
+        from docsgpt.storage.db.repositories.folders import FoldersRepository
+
+        team, principal = _team(pg_conn)
+        folder = str(FoldersRepository(pg_conn).create(principal, "Tools")["id"])
+        _tool(pg_conn, principal, created_by="eddie")
+        body = {**_body(), "folder_id": folder}
+
+        def create(payload: dict) -> Response:
+            """Submit one attempt under the original key."""
+            return _call(app, pg_conn, CreateTool, "eddie", team=team, json=payload, key="attempt")
+
+        first = create(body)
+        assert first.status_code == 200
+        assert create(body).json == first.json
+        assert create({**body, "customName": "Another"}).status_code == 409
+        result = _call(app, pg_conn, GetTools, "eddie", team=team, method="get", key="attempt")
+        assert result.json["created_tool_id"] == first.json["id"]
+        rows = _rows(result)
+        assert len(rows) == 2
+        assert rows[first.json["id"]]["folder_id"] == folder
+        assert "created_tool_id" not in _list(app, pg_conn, "eddie", team).json
+        with patch("docsgpt.api.user.tools.routes.filter_listing", return_value=[]):
+            filtered = _call(app, pg_conn, GetTools, "eddie", team=team, method="get", key="attempt")
+        assert filtered.json["created_tool_id"] is None
+
+    def test_builtin_key_scoped_to_creator_and_workspace(self, app: Flask, pg_conn: Connection) -> None:
+        """An identical key cannot read another creator's result or bypass a role check."""
+        from docsgpt.api.user.tools.routes import CreateTool, GetTools
+
+        team, _ = _team(pg_conn)
+        ids = set()
+        for user, scope in [("eddie", team), ("adam", team), ("eddie", None)]:
+            before = _call(app, pg_conn, GetTools, user, team=scope, method="get", key="same")
+            assert before.json["created_tool_id"] is None
+            result = _call(app, pg_conn, CreateTool, user, team=scope, json=_body(), key="same")
+            assert result.status_code == 200
+            ids.add(result.json["id"])
+        assert len(ids) == 3
+        assert _call(app, pg_conn, CreateTool, "vera", team=team, json=_body(), key="same").status_code == 403
+
     def test_editor_creates_a_principal_owned_tool_and_is_its_creator(self, app, pg_conn):
         tid, principal = _team(pg_conn)
         resp = _create(app, pg_conn, "eddie", _body(status=True), team=tid)

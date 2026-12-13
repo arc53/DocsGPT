@@ -17,6 +17,7 @@ vi.mock('react-i18next', () => ({
 
 const api = vi.hoisted(() => ({
   getAvailableTools: vi.fn(),
+  getFolders: vi.fn(),
   getCatalog: vi.fn(),
   listConnections: vi.fn(),
   createTool: vi.fn(),
@@ -37,7 +38,7 @@ const BUILT_INS = vi.hoisted(() => [
     displayName: 'Brave',
     description: 'Searches',
     configRequirements: {
-      token: { type: 'string', label: 'Token', required: true },
+      token: { type: 'string', label: 'Token', required: true, secret: true },
     },
     actions: [],
     group: 'built_in',
@@ -46,6 +47,7 @@ const BUILT_INS = vi.hoisted(() => [
 vi.mock('../api/services/userService', () => ({
   default: {
     getAvailableTools: api.getAvailableTools,
+    getFolders: api.getFolders,
     createTool: (...a: unknown[]) => api.createTool(...a),
     getUserTools: (...a: unknown[]) => api.getUserTools(...a),
   },
@@ -104,6 +106,7 @@ vi.mock('../connectors/ConnectionDrawer', () => ({
 }));
 
 import connectorsReducer from '../connectors/connectorsSlice';
+import actionToastReducer from '../notifications/actionToastSlice';
 import { setRequestWorkspace } from '../workspace/requestWorkspace';
 import AddToolModal from './AddToolModal';
 
@@ -122,7 +125,10 @@ const entry = (overrides: Record<string, unknown>) => ({
 });
 
 const lastStore = vi.hoisted(() => ({
-  current: null as null | { getState: () => unknown },
+  current: null as null | {
+    getState: () => unknown;
+    dispatch: (action: { type: string; token: string | null }) => unknown;
+  },
 }));
 type Team = { role: string; catalog: unknown[]; connections?: unknown[] };
 const server = vi.hoisted(() => ({
@@ -224,7 +230,11 @@ describe('AddToolModal', () => {
     const store = configureStore({
       reducer: {
         connectors: connectorsReducer,
-        preference: (state = { token }) => state,
+        actionToast: actionToastReducer,
+        preference: (
+          state = { token },
+          action: { type: string; token: string | null },
+        ) => (action.type === 'session' ? { token: action.token } : state),
         // A team workspace for the team cases; a switch is recorded.
         ...(team && {
           workspace: (
@@ -632,7 +642,12 @@ describe('AddToolModal', () => {
 
     beforeEach(() => {
       api.createTool.mockReset().mockResolvedValue(ok({ id: 'tool-new' }));
-      api.getUserTools.mockReset();
+      api.getUserTools.mockReset().mockResolvedValue(
+        ok({
+          tools: [],
+          created_tool_id: null,
+        }),
+      );
     });
 
     it('reports a built-in made with no setup', async () => {
@@ -678,7 +693,7 @@ describe('AddToolModal', () => {
     };
 
     it.each(['success', 'failure'])(
-      'keeps quick add progress visible outside the inert picker until %s',
+      'announces quick add progress and keeps search and other tools usable until %s',
       async (outcome) => {
         const finish = deferCreate();
         await render();
@@ -689,7 +704,11 @@ describe('AddToolModal', () => {
           );
         expect(status()?.textContent).toBe('settings.tools.adding');
         expect(status()?.closest('[inert]')).toBeNull();
-        expect(search().closest('[inert]')).not.toBeNull();
+        expect(search().closest('[inert]')).toBeNull();
+        expect(tile('Memory').hasAttribute('disabled')).toBe(true);
+        expect(tile('Brave').hasAttribute('disabled')).toBe(false);
+        await filter('brav');
+        expect(titles()).toEqual(['Brave']);
         await finish(outcome === 'success' ? { id: 'tool-new' } : {});
         expect(status()).toBeNull();
         expect(search().closest('[inert]')).toBeNull();
@@ -698,6 +717,93 @@ describe('AddToolModal', () => {
 
     const tokenFor = (sub: string, version = 1) =>
       `header.${btoa(JSON.stringify({ sub, version }))}.signature`;
+
+    it('keeps a password on renewal and discards all configuration on sign-out before the next account', async () => {
+      const input = (selector: string) =>
+        document.body.querySelector<HTMLInputElement>(selector)!;
+      const secret = () => input('input[type="password"]');
+      const title = () => input('input[placeholder="Brave"]');
+      const add = () =>
+        Array.from(document.body.querySelectorAll('button')).find(
+          (b) => b.textContent === 'modals.configTool.addButton',
+        )!;
+      await render({}, undefined, tokenFor('a'));
+      await act(async () => tile('Brave').click());
+      await act(async () => {
+        typeInto(title(), 'Private');
+        typeInto(secret(), 'a-secret');
+      });
+      await render({}, undefined, tokenFor('a', 2));
+      expect(title().value).toBe('Private');
+      expect(secret().value).toBe('a-secret');
+      const finish = deferCreate();
+      await act(async () => add().click());
+      expect(api.createTool.mock.calls[0][1]).toBe(tokenFor('a', 2));
+      await render({}, undefined, null);
+      expect(secret()).toBeNull();
+      await render({}, undefined, tokenFor('b'));
+      await act(async () => tile('Brave').click());
+      expect(title().value).toBe('');
+      expect(secret().value).toBe('');
+      await act(async () => typeInto(secret(), 'b-secret'));
+      await act(async () => add().click());
+      expect(api.createTool.mock.calls[1][0]).toMatchObject({
+        customName: '',
+        config: { token: 'b-secret' },
+      });
+      expect(api.createTool.mock.calls[1][1]).toBe(tokenFor('b'));
+      await finish({ id: 'stale' });
+    });
+
+    it('never retries a POST until the list can reconcile it, including on an older backend', async () => {
+      api.createTool.mockResolvedValueOnce(ok({}));
+      api.getUserTools
+        .mockRejectedValueOnce(new Error('offline'))
+        .mockResolvedValueOnce(
+          ok({ tools: [{ id: 'older', name: 'memory' }] }),
+        );
+      const onToolsCreated = vi.fn();
+      await render({ onToolsCreated });
+      await act(async () => tile('Memory').click());
+      expect(document.body.textContent).toContain(
+        'settings.tools.addUnconfirmed',
+      );
+      await act(async () => tile('Memory').click());
+      expect(api.getUserTools).toHaveBeenCalledTimes(2);
+      expect(onToolsCreated).not.toHaveBeenCalled();
+      expect(api.createTool).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['renewal', 'sign-out'])(
+      'checks the live account after navigation and %s',
+      async (change) => {
+        const finish = deferCreate();
+        await render({}, undefined, tokenFor('a'));
+        const store = lastStore.current!;
+        await act(async () => tile('Memory').click());
+        await act(async () => root.render(null));
+        const renewed = tokenFor('a', 2);
+        store.dispatch({
+          type: 'session',
+          token: change === 'renewal' ? renewed : null,
+        });
+        await finish({});
+        if (change === 'renewal') {
+          expect(api.getUserTools).toHaveBeenCalledExactlyOnceWith(
+            renewed,
+            expect.anything(),
+          );
+          expect(store.getState()).toMatchObject({
+            actionToast: { current: { variant: 'destructive' } },
+          });
+        } else {
+          expect(api.getUserTools).not.toHaveBeenCalled();
+          expect(store.getState()).toMatchObject({
+            actionToast: { current: null },
+          });
+        }
+      },
+    );
 
     describe.each(['Memory', 'Brave'])('creation of %s', (name) => {
       const configured = name === 'Brave';
@@ -754,7 +860,7 @@ describe('AddToolModal', () => {
         setModalState.mockClear();
         const nextCreated = vi.fn();
         const closeNext = await render({ onToolsCreated: nextCreated });
-        await act(async () => tile('Memory').click());
+        await act(async () => tile(name).click());
         expect(api.createTool).toHaveBeenCalledTimes(1);
         await finish({ id: 'original' });
         expect(onToolsCreated).toHaveBeenCalledExactlyOnceWith(['original']);
@@ -770,21 +876,105 @@ describe('AddToolModal', () => {
         'handles a late %s after Escape without changing the new picker',
         async (outcome) => {
           const onToolsCreated = vi.fn();
-          const onBackgroundCreated = vi.fn();
+          const onBuiltInCreated = vi.fn();
           const finish = deferCreate();
-          await render({ onToolsCreated, onBackgroundCreated });
+          await render({ onToolsCreated, onBuiltInCreated });
           await openForm();
+          const original = lastStore.current!;
           await act(async () => submit().click());
           await dismiss();
-          await render({ onToolsCreated, onBackgroundCreated });
+          await render({ onToolsCreated, onBuiltInCreated });
           await finish(outcome === 'success' ? { id: 'background' } : {});
           if (outcome === 'success') {
-            expect(onBackgroundCreated).toHaveBeenCalledExactlyOnceWith([
+            expect(onBuiltInCreated).toHaveBeenCalledExactlyOnceWith(
               'background',
-            ]);
-          } else expect(onBackgroundCreated).not.toHaveBeenCalled();
+              true,
+            );
+          } else {
+            expect(onBuiltInCreated).not.toHaveBeenCalled();
+            expect(original.getState()).toMatchObject({
+              actionToast: { current: { variant: 'destructive' } },
+            });
+          }
           expect(onToolsCreated).not.toHaveBeenCalled();
           expect(document.body.querySelector('[role=alert]')).toBeNull();
+        },
+      );
+
+      it('keeps a touch close button and files in the original folder even if the page unmounts', async () => {
+        api.getFolders.mockReset().mockResolvedValue(ok({ folders: [] }));
+        const finish = deferCreate();
+        const onToolsCreated = vi.fn();
+        const close = await render({ onToolsCreated, folderId: 'original' });
+        await openForm();
+        close.mockClear();
+        await act(async () => submit().click());
+        expect(api.createTool.mock.calls[0][0]).toMatchObject({
+          folder_id: 'original',
+        });
+        const button = configured
+          ? Array.from(document.body.querySelectorAll('button')).find(
+              (b) => b.textContent === 'modals.configTool.closeButton',
+            )
+          : document.body.querySelector<HTMLButtonElement>(
+              'button[aria-label="close"]',
+            );
+        expect(button?.disabled).toBe(false);
+        await act(async () => button!.click());
+        if (configured)
+          expect(
+            document.body.querySelector('input[type="password"]'),
+          ).toBeNull();
+        else expect(close).toHaveBeenCalledWith('INACTIVE');
+        await act(async () => root.render(null));
+        await finish({ id: 'filed' });
+        expect(api.getFolders).toHaveBeenCalledExactlyOnceWith(null);
+        expect(onToolsCreated).not.toHaveBeenCalled();
+        expect(api.createTool).toHaveBeenCalledTimes(1);
+      });
+
+      it.each(['truncated', 'timeout'])(
+        'reconciles a committed %s POST by key without inserting twice',
+        async (failure) => {
+          const onToolsCreated = vi.fn();
+          const token = tokenFor('a');
+          await render({ onToolsCreated }, undefined, token);
+          await openForm();
+          api.createTool.mockImplementationOnce(async () =>
+            failure === 'timeout'
+              ? new Promise(() => {})
+              : {
+                  ok: true,
+                  status: 201,
+                  json: async () => {
+                    throw new Error('truncated');
+                  },
+                },
+          );
+          api.getUserTools.mockResolvedValueOnce(
+            ok({
+              tools: [
+                { name: name.toLowerCase(), id: 'old' },
+                { name: name.toLowerCase(), id: 'mine' },
+              ],
+              created_tool_id: 'mine',
+            }),
+          );
+          vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+          try {
+            await act(async () => submit().click());
+            await act(async () => vi.advanceTimersByTimeAsync(30_000));
+            expect(api.createTool).toHaveBeenCalledTimes(1);
+            const key = api.createTool.mock.calls[0][2].idempotencyKey;
+            expect(key).toBeTruthy();
+            expect(api.getUserTools).toHaveBeenCalledExactlyOnceWith(
+              token,
+              expect.objectContaining({ idempotencyKey: key }),
+            );
+            expect(onToolsCreated).toHaveBeenCalledExactlyOnceWith(['mine']);
+          } finally {
+            vi.useRealTimers();
+          }
         },
       );
 
@@ -805,7 +995,7 @@ describe('AddToolModal', () => {
         expect(onToolsCreated).not.toHaveBeenCalled();
       });
 
-      it.each(['http', 'missing id', 'blank id', 'rejected'])(
+      it.each(['refused', 'http', 'missing id', 'blank id', 'rejected'])(
         'retains the input after %s and reports one id on retry',
         async (failure) => {
           const onToolsCreated = vi.fn();
@@ -845,8 +1035,12 @@ describe('AddToolModal', () => {
           expect(api.createTool).toHaveBeenCalledTimes(1);
           await act(async () => {
             if (failure === 'rejected') reject(new Error('offline'));
-            else if (failure === 'http')
-              reply({ ...ok({ id: 'invalid' }), ok: false, status: 500 });
+            else if (failure === 'http' || failure === 'refused')
+              reply({
+                ...ok({ id: 'invalid' }),
+                ok: false,
+                status: failure === 'refused' ? 400 : 500,
+              });
             else reply(ok(failure === 'missing id' ? {} : { id: '  ' }));
           });
           expect(onToolsCreated).not.toHaveBeenCalled();
@@ -854,11 +1048,23 @@ describe('AddToolModal', () => {
           expect(setModalState).not.toHaveBeenCalled();
           expect(
             document.body.querySelector('[role="alert"]')?.textContent,
-          ).toContain('settings.tools.team.addFailed');
+          ).toContain(
+            failure === 'refused'
+              ? 'settings.tools.team.addFailed'
+              : 'settings.tools.addUnconfirmed',
+          );
+          expect(api.getUserTools).toHaveBeenCalledTimes(
+            failure === 'refused' ? 0 : 1,
+          );
           if (configured) expect(title().value).toBe('My search');
           else expect(search().value).toBe('memory');
           await act(async () => submit().click());
           expect(api.createTool).toHaveBeenCalledTimes(2);
+          if (failure !== 'refused') {
+            expect(api.createTool.mock.calls[1][2].idempotencyKey).toBe(
+              api.createTool.mock.calls[0][2].idempotencyKey,
+            );
+          }
           if (configured) {
             expect(api.createTool.mock.calls[1][0]).toMatchObject({
               customName: 'My search',

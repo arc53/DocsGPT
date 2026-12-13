@@ -1,7 +1,6 @@
 import { Trash2 } from 'lucide-react';
 import React from 'react';
 import { Trans, useTranslation } from 'react-i18next';
-import { useSelector, useStore } from 'react-redux';
 
 import { ApiError } from '../api/services/apiError';
 import devicesService, {
@@ -29,9 +28,8 @@ import { Separator } from '../components/ui/separator';
 import { StatusTag } from '../components/ui/status-mark';
 import { useLeaveGuard } from '../hooks/useLeaveGuard';
 import { useQueuedSave } from '../hooks/useQueuedSave';
+import { useRequestScope } from '../hooks/useRequestScope';
 import { ActiveState } from '../models/misc';
-import { selectToken } from '../preferences/preferenceSlice';
-import type { RootState } from '../store';
 import { can } from '../utils/accessUtils';
 import {
   EMPTY_VALUE,
@@ -39,7 +37,6 @@ import {
   formatTimestamp,
 } from '../utils/dateTimeUtils';
 import { isDeviceOnline } from '../utils/deviceUtils';
-import { readerIdFromToken } from '../utils/personLabel';
 import DeviceApprovalField from './DeviceApprovalField';
 import DeviceAuditList from './DeviceAuditList';
 import RevokeDeviceModal from './RevokeDeviceModal';
@@ -54,44 +51,18 @@ type DeviceChanges = Partial<
   Pick<Device, 'name' | 'description' | 'approval_mode'>
 >;
 
-const principalOf = (token: string | null) => {
-  const readerId = readerIdFromToken(token);
-  return readerId ? `user:${readerId}` : token && `token:${token}`;
-};
-
 export default function RemoteDeviceConfig(props: Props) {
   // A queued save reads the latest draft. Never share that queue between
   // devices or users, even if a different user opens the same device.
   const deviceId = (props.tool.config?.device_id as string | undefined) || '';
-  const token = useSelector(selectToken);
-  const store = useStore<RootState>();
-  // A token without a subject only identifies that session. Use a generation
-  // as the React key so it never contains the token itself.
-  const principal = principalOf(token);
-  const [scope, setScope] = React.useState({ principal, deviceId, version: 0 });
-  if (scope.principal !== principal || scope.deviceId !== deviceId) {
-    setScope({ principal, deviceId, version: scope.version + 1 });
-  }
-
-  // Back can unmount the whole page while a requested save waits. Only a
-  // replacement editor invalidates that queue. Check the live account too,
-  // since after unmount we no longer receive token changes from useSelector.
-  const currentScope = React.useRef(scope);
-  React.useLayoutEffect(() => {
-    currentScope.current = scope;
-  }, [scope]);
-  const getSaveToken = () => {
-    const latest = selectToken(store.getState());
-    if (currentScope.current === scope && principalOf(latest) === principal)
-      return latest;
-  };
+  const { version, token, getToken } = useRequestScope(deviceId);
   return (
     <DeviceEditor
-      key={scope.version}
+      key={version}
       {...props}
       deviceId={deviceId}
       token={token}
-      getSaveToken={getSaveToken}
+      getSaveToken={getToken}
     />
   );
 }

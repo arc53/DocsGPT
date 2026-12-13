@@ -95,7 +95,7 @@ vi.mock('./ToolConfig', () => ({ default: () => null }));
 vi.mock('./RemoteDeviceConfig', () => ({ default: () => null }));
 type AddToolCallbacks = Pick<
   React.ComponentProps<typeof import('../modals/AddToolModal').default>,
-  'onToolsCreated' | 'onBackgroundCreated'
+  'onToolsCreated' | 'onBuiltInCreated' | 'folderId'
 >;
 const addTool = vi.hoisted(() => ({
   props: null as null | AddToolCallbacks,
@@ -392,7 +392,7 @@ describe('Tools page in a workspace', () => {
     ).toContain('Customs & compliance');
   });
 
-  it('a tool added inside a folder is filed in it', async () => {
+  it('still files tools from connections and pairing after creation', async () => {
     await render([ownTool, filedTool], '/settings/tools?folder=f-customs');
     await act(async () => {
       addTool.props!.onToolsCreated(['t9']);
@@ -403,17 +403,15 @@ describe('Tools page in a workspace', () => {
     );
   });
 
-  it('files a dismissed create using the renewed token without opening its editor', async () => {
+  it('passes the destination to the picker and refreshes a dismissed built-in with the renewed token', async () => {
     await render([filedTool], '/settings/tools?folder=f-customs');
-    const onBackgroundCreated = addTool.props!.onBackgroundCreated!;
+    expect(addTool.props!.folderId).toBe('f-customs');
+    const onBuiltInCreated = addTool.props!.onBuiltInCreated!;
     reduxState.preference.token = 'renewed';
     await render([filedTool], '/settings/tools?folder=f-customs');
     api.getUserTools.mockClear();
-    await act(async () => onBackgroundCreated([filedTool.id]));
-    expect(api.fileFolderItems).toHaveBeenCalledExactlyOnceWith(
-      { type: 'tool', folder_id: 'f-customs', ids: [filedTool.id] },
-      'renewed',
-    );
+    await act(async () => onBuiltInCreated(filedTool.id, true));
+    expect(api.fileFolderItems).not.toHaveBeenCalled();
     expect(api.getUserTools).toHaveBeenCalledExactlyOnceWith('renewed');
     expect(tileTitles()).toEqual(['Customs codes']);
   });

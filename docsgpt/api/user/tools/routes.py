@@ -1,6 +1,10 @@
 """Tool management routes."""
 
 import copy
+import hashlib
+import hmac
+import json
+import uuid
 from typing import Any, Optional
 from urllib.parse import urlparse
 
@@ -61,6 +65,7 @@ from docsgpt.security.encryption import (
 from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.repositories.artifacts import ArtifactsRepository
 from docsgpt.storage.db.repositories.folders import FolderItemsRepository
+from docsgpt.storage.db.repositories.idempotency import IdempotencyRepository
 from docsgpt.storage.db.repositories.notes import NotesRepository
 from docsgpt.storage.db.repositories.team_scope import live_grant_sql
 from docsgpt.storage.db.repositories.todos import TodosRepository
@@ -1020,6 +1025,23 @@ def _stamp_action_access(tool: dict) -> dict:
     return tool
 
 
+def _tool_create_key(user: str, workspace: Workspace) -> Optional[str]:
+    """Scope an optional create key to the caller and destination owner."""
+    key = request.headers.get("Idempotency-Key")
+    if not key:
+        return None
+    scope = json.dumps([user, workspace.owner_id, key]).encode()
+    return "create_tool:" + hashlib.sha256(scope).hexdigest()
+
+
+def _created_tool(conn: Connection, key: str) -> dict:
+    """Return a committed create receipt while the 24-hour deduplication window is open."""
+    row = IdempotencyRepository(conn).get_task(key)
+    if row and row["task_name"] == "create_tool" and row["status"] == "completed":
+        return row["result_json"]
+    return {}
+
+
 @tools_ns.route("/get_tools")
 class GetTools(Resource):
     @api.doc(
@@ -1030,7 +1052,8 @@ class GetTools(Resource):
             "shared with them, never a team's. Each row carries workspace, created_by {user_id, label}, access, "
             "allowed_actions, team_role, origin and its filing in the workspace's folder tree (folder_id, "
             "folder_path [{id, name}] from the top-level folder down; built-in tools have none); the response "
-            "echoes workspace {kind, team_id, role}"
+            "echoes workspace {kind, team_id, role}. With a built-in create's Idempotency-Key header, "
+            "created_tool_id identifies its listed tool for 24 hours, or is null if unavailable."
         )
     )
     def get(self):
@@ -1185,7 +1208,11 @@ class GetTools(Resource):
             # A resource-restricted token sees only its allowed tools. Default
             # and builtin rows have ids too, so they follow the same allowlist.
             user_tools = filter_listing(request, "tools", user_tools)
+            body = {"success": True, "tools": user_tools, "workspace": workspace.payload()}
             with db_readonly() as conn:
+                if key := _tool_create_key(user, workspace):
+                    created_id = _created_tool(conn, key).get("id")
+                    body["created_tool_id"] = created_id if any(t["id"] == created_id for t in user_tools) else None
                 attach_used_by(
                     conn, user, "tool", user_tools,
                     deletable_ids=deletable_ids_of(user_tools), agent_allowlist=used_by_agent_allowlist(request),
@@ -1195,7 +1222,7 @@ class GetTools(Resource):
         except Exception as err:
             current_app.logger.error(f"Error getting user tools: {err}", exc_info=True)
             return make_response(jsonify({"success": False}), 400)
-        return make_response(jsonify({"success": True, "tools": user_tools, "workspace": workspace.payload()}), 200)
+        return make_response(jsonify(body), 200)
 
 
 @tools_ns.route("/create_tool")
@@ -1226,7 +1253,10 @@ class CreateTool(Resource):
             },
         )
     )
-    @api.doc(description="Create a new tool")
+    @api.doc(description=(
+        "Create a new tool. For built-ins an optional Idempotency-Key header replays the original id "
+        "for the same caller and workspace for 24 hours. Reusing the key with a different body returns 409."
+    ))
     def post(self):
         decoded_token = request.decoded_token
         if not decoded_token:
@@ -1319,7 +1349,23 @@ class CreateTool(Resource):
                     data["config"], config_requirements, owner_id
                 )
             in_chat = bool(data.get("status", True))
+            built_in = definition is None and data["name"] not in _CUSTOM_CONNECTOR_TOOLS
+            key = _tool_create_key(user, workspace) if built_in else None
             with db_session() as conn:
+                if key:
+                    # The claim, insertion, filing and receipt commit together. A concurrent
+                    # retry waits for the winner or takes over when that transaction rolls back.
+                    dedup = IdempotencyRepository(conn)
+                    fingerprint = hmac.new(
+                        settings.ENCRYPTION_SECRET_KEY.encode(),
+                        json.dumps([key, data], sort_keys=True).encode(),
+                        "sha256",
+                    ).hexdigest()
+                    if dedup.claim_task(key, "create_tool", str(uuid.uuid4())) is None:
+                        receipt = _created_tool(conn, key)
+                        if receipt.get("fingerprint") != fingerprint:
+                            return make_response(jsonify({"success": False, "error": "idempotency_conflict"}), 409)
+                        return make_response(jsonify({"id": receipt["id"]}), 200)
                 created = UserToolsRepository(conn).create(
                     owner_id,
                     data["name"],
@@ -1338,7 +1384,9 @@ class CreateTool(Resource):
                     UserToolPreferencesRepository(conn).set_in_chat(created_by, str(created["id"]), True)
                 if folder_pg:
                     FolderItemsRepository(conn).file(owner_id, "tool", str(created["id"]), folder_pg)
-            new_id = str(created["id"])
+                new_id = str(created["id"])
+                if key:
+                    dedup.finalize_task(key, status="completed", result_json={"id": new_id, "fingerprint": fingerprint})
         except Exception as err:
             current_app.logger.error(f"Error creating tool: {err}", exc_info=True)
             return make_response(jsonify({"success": False}), 400)

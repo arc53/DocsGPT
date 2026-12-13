@@ -561,18 +561,17 @@ export default function Tools() {
     afterCreate.current = { folderActions, getUserTools, handleToolAdded };
   });
 
-  // New tools from Add tool, whatever made them: the list reloads, and a
-  // lone new tool opens so its actions can be set up. Inside a folder they
-  // are filed there first, however they were made (a built-in, a form, a
-  // connection, a paired device).
-  const handleToolsCreated = (toolIds: string[], openEditor = true) => {
-    const show = () => {
-      afterCreate.current.getUserTools();
-      if (openEditor && toolIds.length === 1)
-        afterCreate.current.handleToolAdded(toolIds[0]);
-    };
+  const showCreated = (toolIds: string[], dismissed = false) => {
+    afterCreate.current.getUserTools();
+    if (!dismissed && toolIds.length === 1)
+      afterCreate.current.handleToolAdded(toolIds[0]);
+  };
+
+  // Built-ins are filed by create_tool. Connections and paired devices
+  // still need filing after the tools they made are known.
+  const handleToolsCreated = (toolIds: string[]) => {
     if (!folderId || toolIds.length === 0) {
-      show();
+      showCreated(toolIds);
       return;
     }
     afterCreate.current.folderActions
@@ -585,7 +584,7 @@ export default function Tools() {
           }),
         ),
       )
-      .finally(show);
+      .finally(() => showCreated(toolIds));
   };
 
   React.useEffect(() => {
@@ -1170,7 +1169,8 @@ export default function Tools() {
         setModalState={setAddToolModalState}
         getUserTools={() => getUserTools()}
         onToolsCreated={handleToolsCreated}
-        onBackgroundCreated={(ids) => handleToolsCreated(ids, false)}
+        folderId={folderId}
+        onBuiltInCreated={(id, dismissed) => showCreated([id], dismissed)}
       />
       {page.dialogs}
       {/* The tool's dialogs serve its tile and its open page alike. */}

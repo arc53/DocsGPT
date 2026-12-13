@@ -5911,6 +5911,7 @@
       "addParameter": "向{{section}}添加参数",
       "addProperty": "添加属性",
       "addTool": "添加工具",
+      "addUnconfirmed": "无法确认是否已添加工具。请先查看工具列表，再重试。",
       "adding": "正在添加工具…",
       "authentication": "认证",
       "availableLoadFailed": "无法加载内置工具。",

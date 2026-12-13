@@ -5982,6 +5982,7 @@
       "addParameter": "Add a parameter to {{section}}",
       "addProperty": "Add property",
       "addTool": "Add tool",
+      "addUnconfirmed": "Couldn’t confirm whether the tool was added. Check Tools before trying again.",
       "adding": "Adding tool…",
       "authentication": "Authentication",
       "availableLoadFailed": "Could not load built-in tools.",

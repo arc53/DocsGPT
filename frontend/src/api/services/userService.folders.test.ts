@@ -60,6 +60,27 @@ describe('userService folders', () => {
       ids: ['p1'],
     });
   });
+
+  it('sends a built-in creation and reconciliation for the same workspace and key', async () => {
+    const options = {
+      idempotencyKey: 'attempt',
+      signal: new AbortController().signal,
+    };
+    const payload = { name: 'memory', folder_id: 'f1' };
+    await userService.createTool(payload, 'tok', options);
+    await userService.getUserTools('renewed', options);
+    await userService.getUserTools('renewed');
+    expect(JSON.parse(calls[0].init.body as string)).toEqual(payload);
+    for (const index of [0, 1]) {
+      expect(headers(index)).toMatchObject({
+        [WORKSPACE_HEADER]: 't1',
+        'Idempotency-Key': 'attempt',
+        Authorization: index === 0 ? 'Bearer tok' : 'Bearer renewed',
+      });
+      expect(calls[index].init.signal).toBe(options.signal);
+    }
+    expect(headers(2)).not.toHaveProperty('Idempotency-Key');
+  });
 });
 
 describe('userService.getDocsWithPagination', () => {

@@ -23,7 +23,7 @@ export default function ConfigToolModal({
   modalState,
   setModalState,
   tool,
-  creation: { create, saving, failed },
+  creation: { create, pending, error },
 }: ConfigToolModalProps) {
   const { t } = useTranslation();
   const [configValues, setConfigValues] = useState<Record<string, FieldValue>>(
@@ -96,6 +96,7 @@ export default function ConfigToolModal({
   };
 
   if (!tool) return null;
+  const saving = pending.includes(tool.name);
 
   return (
     <Modal
@@ -103,12 +104,10 @@ export default function ConfigToolModal({
       onOpenChange={(o) => !o && handleClose()}
       title={t('modals.configTool.title')}
       size="lg"
-      isPerformingTask={saving}
       footer={
         <ModalActions
           cancelLabel={t('modals.configTool.closeButton')}
           onCancel={handleClose}
-          cancelProps={{ disabled: saving }}
           submitLabel={t('modals.configTool.addButton')}
           onSubmit={handleAddTool}
           pending={saving}
@@ -144,11 +143,9 @@ export default function ConfigToolModal({
               errors={errors}
             />
           )}
-          {failed && (
+          {error && (
             <Alert variant="destructive">
-              <AlertDescription>
-                {t('settings.tools.team.addFailed')}
-              </AlertDescription>
+              <AlertDescription>{error}</AlertDescription>
             </Alert>
           )}
         </fieldset>

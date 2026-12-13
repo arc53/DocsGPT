@@ -79,11 +79,14 @@ vi.mock('./ToolConfig', async () => {
   };
 });
 vi.mock('./RemoteDeviceConfig', () => ({ default: () => null }));
+type PickerProps = React.ComponentProps<
+  typeof import('../modals/AddToolModal').default
+>;
 const addTool = vi.hoisted(() => ({
-  props: null as null | { onToolsCreated: (ids: string[]) => void },
+  props: null as null | PickerProps,
 }));
 vi.mock('../modals/AddToolModal', () => ({
-  default: (props: { onToolsCreated: (ids: string[]) => void }) => {
+  default: (props: PickerProps) => {
     addTool.props = props;
     return null;
   },
@@ -242,21 +245,28 @@ describe('Tools', () => {
   };
 
   describe('a tool made from Add tool', () => {
-    it('reloads the list and opens a lone new tool', async () => {
-      await render([ownTool]);
-      const fresh = { ...ownTool, id: 'fresh', displayName: 'Fresh' };
-      getUserTools.mockImplementation(() =>
-        jsonResponse({ tools: [ownTool, fresh] }),
-      );
-      const calls = getUserTools.mock.calls.length;
-      await act(async () => addTool.props!.onToolsCreated(['fresh']));
-      expect(getUserTools.mock.calls.length).toBeGreaterThan(calls);
-      expect(toolConfigProps).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          tool: expect.objectContaining({ id: 'fresh' }),
-        }),
-      );
-    });
+    it.each(['built-in', 'connection'])(
+      'reloads the list and opens a lone new %s tool',
+      async (kind) => {
+        await render([ownTool]);
+        const fresh = { ...ownTool, id: 'fresh', displayName: 'Fresh' };
+        getUserTools.mockImplementation(() =>
+          jsonResponse({ tools: [ownTool, fresh] }),
+        );
+        const calls = getUserTools.mock.calls.length;
+        await act(async () =>
+          kind === 'built-in'
+            ? addTool.props!.onBuiltInCreated!('fresh', false)
+            : addTool.props!.onToolsCreated(['fresh']),
+        );
+        expect(getUserTools.mock.calls.length).toBeGreaterThan(calls);
+        expect(toolConfigProps).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            tool: expect.objectContaining({ id: 'fresh' }),
+          }),
+        );
+      },
+    );
 
     it('only reloads after a run that made several, or none', async () => {
       await render([ownTool]);
