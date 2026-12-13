@@ -5,7 +5,14 @@ import { Provider } from 'react-redux';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({
+    t: (key: string) =>
+      key === 'settings.connectors.custom.custom_mcp'
+        ? 'Serveur MCP'
+        : key === 'settings.connectors.custom.custom_openapi'
+          ? 'OpenAPI / REST'
+          : key,
+  }),
 }));
 
 const api = vi.hoisted(() => ({
@@ -67,10 +74,15 @@ vi.mock('../connectors/useConnectorLauncher', () => ({
 }));
 // The pairing dialog, as a stub that pairs on demand.
 const pairing = vi.hoisted(() => ({
+  open: false,
   onPaired: null as null | ((deviceId: string, name: string) => void),
 }));
 vi.mock('../settings/PairDeviceModal', () => ({
-  default: (props: { onPaired?: (deviceId: string, name: string) => void }) => {
+  default: (props: {
+    modalState: string;
+    onPaired?: (deviceId: string, name: string) => void;
+  }) => {
+    pairing.open = props.modalState === 'ACTIVE';
     pairing.onPaired = props.onPaired ?? null;
     return null;
   },
@@ -263,6 +275,154 @@ describe('AddToolModal', () => {
     document.body.querySelector<HTMLButtonElement>(
       `[data-testid="add-tool-service-${key}"]`,
     );
+
+  const typeInto = (input: HTMLInputElement, text: string) => {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!.call(input, text);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+
+  const search = () =>
+    document.body.querySelector<HTMLInputElement>('input[type="search"]')!;
+  const filter = async (value: string) =>
+    act(async () => typeInto(search(), value));
+  const titles = () =>
+    Array.from(
+      document.body.querySelectorAll('[data-slot="card-title"]'),
+      (title) => title.textContent,
+    );
+
+  it('searches only visible names across groups and retains a labelled search and Browse all at zero matches', async () => {
+    await render();
+    expect(document.body.querySelectorAll('input[type="search"]')).toHaveLength(
+      1,
+    );
+    expect(search().getAttribute('aria-label')).toBe(
+      'settings.tools.searchPlaceholder',
+    );
+    const all = titles();
+    await filter('  sErVeUr  ');
+    expect(titles()).toEqual(['Serveur MCP']);
+    expect(document.body.textContent).not.toContain(
+      'settings.tools.groupService',
+    );
+    expect(document.body.textContent).not.toContain(
+      'settings.tools.groupBuiltIn',
+    );
+    expect(document.body.textContent).toContain(
+      'agents.form.toolsPopup.groupCustom',
+    );
+    await filter('remembers');
+    expect(titles()).toHaveLength(0);
+    expect(document.body.textContent).toContain('settings.tools.noToolsFound');
+    expect(
+      document.body.querySelector('a[href="/settings/connectors"]'),
+    ).not.toBeNull();
+    expect(search().value).toBe('remembers');
+    await filter('   ');
+    expect(titles()).toEqual(all);
+    await filter('brav');
+    expect(titles()).toEqual(['Brave']);
+    await filter('');
+    expect(titles()).toEqual(all);
+  });
+
+  it.each([
+    ['serveur', 'custom_mcp'],
+    ['rest', 'custom_openapi'],
+  ])(
+    'launches %s through its unfiltered custom definition',
+    async (query, key) => {
+      const onNavigate = vi.fn();
+      const setModalState = await render({ onNavigate });
+      await filter(query);
+      expect(titles()).toHaveLength(1);
+      await act(async () =>
+        document.body
+          .querySelector<HTMLButtonElement>(
+            `[data-testid="add-tool-custom-${key}"]`,
+          )!
+          .click(),
+      );
+      expect(launch).toHaveBeenCalledWith(expect.objectContaining({ key }));
+      expect(launcher.options!.onNavigate).toBe(onNavigate);
+      expect(setModalState).toHaveBeenCalledWith('INACTIVE');
+    },
+  );
+
+  it('clears the search on external dismissal and reopening', async () => {
+    await render();
+    await filter('mem');
+    expect(titles()).toEqual(['Memory']);
+    await render({ modalState: 'INACTIVE' });
+    await render();
+    expect(search().value).toBe('');
+    expect(service('telegram')).not.toBeNull();
+  });
+
+  it('uses the complete catalog to find the parent of a filtered service', async () => {
+    server.catalog.push(
+      entry({
+        key: 'atlassian',
+        name: 'Jira',
+        part_of: 'confluence',
+        state: 'connected',
+        connection_count: 1,
+        connected_count: 1,
+      }),
+      entry({ key: 'confluence', name: 'Confluence', capabilities: ['sync'] }),
+    );
+    const setModalState = await render();
+    await filter('jira');
+    expect(titles()).toEqual(['Jira']);
+    await act(async () => service('atlassian')!.click());
+    expect(setModalState).toHaveBeenCalledWith('INACTIVE');
+    expect(
+      document.body.querySelector('[data-testid="drawer"]')!.textContent,
+    ).toBe('confluence');
+    expect(drawerProps.mock.calls.at(-1)![0].parts).toEqual([
+      expect.objectContaining({ key: 'atlassian' }),
+    ]);
+  });
+
+  it('keeps the query while retrying unavailable groups and waits for all lists before claiming no matches', async () => {
+    api.getAvailableTools.mockRejectedValueOnce(new Error('offline'));
+    api.listConnections.mockResolvedValueOnce({ success: false });
+    await render();
+    await filter('mem');
+    expect(document.body.textContent).not.toContain(
+      'settings.tools.noToolsFound',
+    );
+    expect(document.body.querySelectorAll('[role="alert"]')).toHaveLength(2);
+    await act(async () => retry().click());
+    expect(search().value).toBe('mem');
+    expect(document.body.textContent).not.toContain(
+      'settings.tools.noToolsFound',
+    );
+    await act(async () => retry().click());
+    expect(search().value).toBe('mem');
+    expect(titles()).toEqual(['Memory']);
+  });
+
+  it('does not announce no matches while the service catalog is loading', async () => {
+    let finish!: (value: unknown) => void;
+    api.getCatalog.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    await render();
+    await filter('telegram');
+    expect(document.body.textContent).not.toContain(
+      'settings.tools.noToolsFound',
+    );
+    await act(async () =>
+      finish({ success: true, connectors: server.catalog }),
+    );
+    expect(titles()).toEqual(['Telegram']);
+  });
 
   const retry = () =>
     document.body.querySelector<HTMLButtonElement>('[role="alert"] button')!;
@@ -489,7 +649,7 @@ describe('AddToolModal', () => {
       await render({ onToolsCreated });
       await act(async () => tile('Brave').click());
       const field = document.body.querySelector<HTMLInputElement>(
-        '[role="dialog"] input:not([placeholder="Brave"])',
+        '[role="dialog"] input[placeholder=""]',
       )!;
       const setter = Object.getOwnPropertyDescriptor(
         HTMLInputElement.prototype,
@@ -506,14 +666,6 @@ describe('AddToolModal', () => {
       expect(onToolsCreated).toHaveBeenCalledWith(['tool-new']);
     });
 
-    const typeInto = (input: HTMLInputElement, text: string) => {
-      Object.getOwnPropertyDescriptor(
-        HTMLInputElement.prototype,
-        'value',
-      )!.set!.call(input, text);
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-    };
-
     describe.each(['Memory', 'Brave'])('creation of %s', (name) => {
       it.each(['http', 'missing id', 'blank id', 'rejected'])(
         'retains the input after %s and reports one id on retry',
@@ -521,6 +673,7 @@ describe('AddToolModal', () => {
           const onToolsCreated = vi.fn();
           const getUserTools = vi.fn();
           const setModalState = await render({ onToolsCreated, getUserTools });
+          await filter(name.toLowerCase());
           const configured = name === 'Brave';
           const title = () =>
             document.body.querySelector<HTMLInputElement>(
@@ -572,6 +725,7 @@ describe('AddToolModal', () => {
             document.body.querySelector('[role="alert"]')?.textContent,
           ).toContain('settings.tools.team.addFailed');
           if (configured) expect(title().value).toBe('My search');
+          else expect(search().value).toBe('memory');
           await act(async () => submit().click());
           expect(api.createTool).toHaveBeenCalledTimes(2);
           if (configured) {
@@ -611,6 +765,11 @@ describe('AddToolModal', () => {
     });
 
     it("reports a paired device's tool", async () => {
+      server.tools.push({
+        ...BUILT_INS[0],
+        name: 'remote_device',
+        displayName: 'Remote Device',
+      });
       api.getUserTools.mockResolvedValue(
         ok({
           tools: [
@@ -625,6 +784,11 @@ describe('AddToolModal', () => {
       );
       const onToolsCreated = vi.fn();
       await render({ onToolsCreated });
+      await filter('remote');
+      expect(titles()).toEqual(['Remote Device']);
+      await act(async () => tile('Remote Device').click());
+      expect(pairing.open).toBe(true);
+      expect(api.createTool).not.toHaveBeenCalled();
       await act(async () => pairing.onPaired!('dev-1', 'Laptop'));
       expect(onToolsCreated).toHaveBeenCalledWith(['tool-dev']);
     });
@@ -857,6 +1021,25 @@ describe('AddToolModal', () => {
       expect(option('each-person')).toBeNull();
     });
 
+    it('respects the unfiltered member_only flag for a matched team service', async () => {
+      server.tools = [
+        {
+          ...BUILT_INS[0],
+          displayName: 'Code search',
+          group: 'service',
+          connector_key: 'github',
+          member_only: true,
+        },
+      ];
+      await render({}, { role: 'admin', catalog: teamCatalog() });
+      await filter('github');
+      expect(titles()).toEqual(['GitHub']);
+      await act(async () => service('github')!.click());
+      expect(option('team-account')!.textContent).toContain(
+        'settings.tools.team.connectForTeam',
+      );
+    });
+
     it('opens the service dialog with no footer, the X closing it', async () => {
       await render({}, { role: 'editor', catalog: teamCatalog() });
       await act(async () => service('github')!.click());
@@ -876,6 +1059,11 @@ describe('AddToolModal', () => {
 
     it('offers a Viewer no services', async () => {
       await render({}, { role: 'viewer', catalog: teamCatalog() });
+      await filter('github');
+      expect(document.body.textContent).toContain(
+        'settings.tools.noToolsFound',
+      );
+      expect(browseAll()).toBeUndefined();
       expect(service('github')).toBeNull();
       expect(service('mcp:notion')).toBeNull();
     });
@@ -930,7 +1118,7 @@ describe('AddToolModal', () => {
         expect.objectContaining({ beforeLeave: expect.any(Function) }),
       );
       // Personal holds the person's own accounts: leaving switches there.
-      act(() => onNavigate.mock.calls[0][1].beforeLeave());
+      await act(async () => onNavigate.mock.calls[0][1].beforeLeave());
       expect(
         (lastStore.current!.getState() as { workspace: { current: string } })
           .workspace.current,

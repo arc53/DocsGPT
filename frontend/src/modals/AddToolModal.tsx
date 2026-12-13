@@ -5,10 +5,12 @@ import { useDispatch, useSelector } from 'react-redux';
 import { Link } from 'react-router-dom';
 
 import userService from '../api/services/userService';
+import SearchInput from '../components/SearchInput';
 import SkeletonLoader from '../components/SkeletonLoader';
 import ToolIcon from '../components/ToolIcon';
 import { Alert, AlertAction, AlertDescription } from '../components/ui/alert';
 import { Button } from '../components/ui/button';
+import { EmptyState } from '../components/ui/empty-state';
 import { Modal } from '../components/ui/modal';
 import { SectionHeader } from '../components/ui/section-header';
 import type { LeaveTo } from '../hooks/useLeaveGuard';
@@ -112,6 +114,10 @@ function WorkspacePicker({
   // The team's catalog says which services the team holds an account for.
   const team = useSelector(selectCurrentTeamConnectors);
   const personalFailed = useSelector(selectConnectorsFailed);
+  const personalLoading = useSelector((state: RootState) =>
+    Boolean(state.connectors.latestRequestId),
+  );
+  const teamLoading = canCreate && Boolean(team?.latestRequestId);
   const teamFailed = canCreate && team?.failed;
   const retryConnectors = () => {
     if (personalFailed) dispatch(loadConnectors({ token }));
@@ -135,7 +141,7 @@ function WorkspacePicker({
     React.useState<ActiveState>('INACTIVE');
   const [pairModalState, setPairModalState] =
     React.useState<ActiveState>('INACTIVE');
-  const [loading, setLoading] = React.useState(false);
+  const [loading, setLoading] = React.useState(true);
   const [loadFailed, setLoadFailed] = React.useState(false);
   const [attempt, retryTools] = React.useReducer((n: number) => n + 1, 0);
   // A connected service's drawer, opened over the Tools page.
@@ -143,15 +149,24 @@ function WorkspacePicker({
   // Tools an account's Add tools made in the open drawer.
   const drawerCreated = React.useRef<string[]>([]);
 
+  const [query, setQuery] = React.useState('');
+  const search = query.trim().toLowerCase();
+  const matches = (name: string) => name.toLowerCase().includes(search);
+  const matchesConnector = (connector: ConnectorDefinition) =>
+    matches(connectorName(t, connector));
+
   // Services come from the connector catalog (tool connectors and MCP
   // presets), first in the list. In Personal they are added by connecting
   // the service; in a team (Editors and up) by choosing whose account the
   // tool runs on, from the team's catalog.
-  const services = inTeam
+  const serviceCatalog = inTeam
     ? canCreate
-      ? (team?.catalog ?? []).filter(isToolService)
+      ? (team?.catalog ?? [])
       : []
-    : catalog.filter(isToolService);
+    : catalog;
+  const services = serviceCatalog
+    .filter(isToolService)
+    .filter(matchesConnector);
   // The team holds an account for a service: the server's `member_only`
   // on its tool says so; an MCP preset (no tool there) by its card.
   const teamHasAccount = (connector: ConnectorDefinition) => {
@@ -164,13 +179,23 @@ function WorkspacePicker({
       : connector.connection_count > 0;
   };
   const builtIn = availableTools.filter(
-    (tool) => (tool.group ?? 'built_in') === 'built_in',
+    (tool) =>
+      (tool.group ?? 'built_in') === 'built_in' && matches(tool.displayName),
   );
   // An MCP server or an OpenAPI spec: each click makes a new tool, in place
   // (the MCP form over Tools, the API tool editor on Tools).
   const custom = catalog.filter(
-    (connector) => connector.publisher === 'custom',
+    (connector) =>
+      connector.publisher === 'custom' && matchesConnector(connector),
   );
+  const complete =
+    !loading &&
+    !personalLoading &&
+    !teamLoading &&
+    !loadFailed &&
+    !personalFailed &&
+    !teamFailed;
+  const empty = !services.length && !builtIn.length && !custom.length;
 
   // A part (Jira & Confluence's actions) is managed on its parent's drawer.
   const drawerTarget = catalog.find((c) => c.key === drawerKey);
@@ -258,7 +283,10 @@ function WorkspacePicker({
   };
 
   React.useEffect(() => {
-    if (modalState === 'ACTIVE') {
+    if (modalState !== 'ACTIVE') {
+      // Pairing, configuration and navigation can all close the picker.
+      setQuery('');
+    } else {
       // The caller's own connections and, in a team, the team's.
       dispatch(reloadConnectors({ token }));
     }
@@ -301,6 +329,12 @@ function WorkspacePicker({
         // A picker: its tiles do the work, so no footer; the X closes it.
       >
         <div className="flex flex-col gap-6" inert={saving} aria-busy={saving}>
+          <SearchInput
+            type="search"
+            placeholder={t('settings.tools.searchPlaceholder')}
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+          />
           {(personalFailed || teamFailed) && (
             <Alert variant="destructive">
               <AlertDescription>
@@ -417,6 +451,14 @@ function WorkspacePicker({
                 ))}
               </div>
             </section>
+          )}
+          {complete && empty && (
+            <EmptyState
+              size="xs"
+              role="status"
+              illustration="none"
+              title={t('settings.tools.noToolsFound')}
+            />
           )}
           {/* In a team the Connectors page holds the team's accounts,
               which only Admins connect. */}
