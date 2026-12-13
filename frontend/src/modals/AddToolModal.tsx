@@ -334,11 +334,14 @@ function WorkspacePicker({
         open={modalState === 'ACTIVE'}
         onOpenChange={(o) => !o && close()}
         title={t('settings.tools.selectToolSetup')}
+        description={
+          saving && <span role="status">{t('settings.tools.adding')}</span>
+        }
         size="xl"
         isPerformingTask={saving}
         // A picker: its tiles do the work, so no footer; the X closes it.
       >
-        <div className="flex flex-col gap-6" inert={saving} aria-busy={saving}>
+        <div className="flex flex-col gap-6" inert={saving}>
           <SearchInput
             type="search"
             placeholder={t('settings.tools.searchPlaceholder')}

@@ -677,6 +677,25 @@ describe('AddToolModal', () => {
       return (body: unknown) => act(async () => resolve(ok(body)));
     };
 
+    it.each(['success', 'failure'])(
+      'keeps quick add progress visible outside the inert picker until %s',
+      async (outcome) => {
+        const finish = deferCreate();
+        await render();
+        await act(async () => tile('Memory').click());
+        const status = () =>
+          document.body.querySelector(
+            '[data-slot="modal-header"] [role="status"]',
+          );
+        expect(status()?.textContent).toBe('settings.tools.adding');
+        expect(status()?.closest('[inert]')).toBeNull();
+        expect(search().closest('[inert]')).not.toBeNull();
+        await finish(outcome === 'success' ? { id: 'tool-new' } : {});
+        expect(status()).toBeNull();
+        expect(search().closest('[inert]')).toBeNull();
+      },
+    );
+
     const tokenFor = (sub: string, version = 1) =>
       `header.${btoa(JSON.stringify({ sub, version }))}.signature`;
 
