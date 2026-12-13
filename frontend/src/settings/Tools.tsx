@@ -64,7 +64,6 @@ import {
   isTeamConnection,
 } from '../connectors/teamConnections';
 import { toolServiceOf } from '../connectors/toolService';
-import { useLoaderState } from '../hooks';
 import { shownFilters, useUrlFilter } from '../hooks/useUrlFilter';
 import useAvailableTools from '../modals/useAvailableTools';
 import AddToolModal from '../modals/AddToolModal';
@@ -194,7 +193,8 @@ export default function Tools() {
   React.useEffect(() => {
     selectedToolRef.current = selectedTool;
   }, [selectedTool]);
-  const [loading, setLoading] = useLoaderState(false);
+  const [loading, setLoading] = React.useState(false);
+  const listRequest = React.useRef(0);
   // The first load failed: an error with Retry, not the empty state.
   const [loadFailed, setLoadFailed] = React.useState(false);
   const [deleteModalState, setDeleteModalState] =
@@ -447,6 +447,9 @@ export default function Tools() {
   // `reopenId`: the open tool changed outside its editor (a reconnect);
   // the editor opens again on the tool as loaded.
   const getUserTools = (reopenId?: string) => {
+    // Dismissed creates may finish together. Only the latest reload owns
+    // the list, the spinner and the error state.
+    const request = ++listRequest.current;
     setLoading(true);
     userService
       .getUserTools(token)
@@ -455,6 +458,7 @@ export default function Tools() {
         return res.json();
       })
       .then((data) => {
+        if (request !== listRequest.current) return;
         // Pure builtins (agent-only, e.g. a future builtin without an
         // agentless path) carry no per-user state and only apply when
         // added to an agent, so hide them from the management page. Dual-
@@ -479,6 +483,7 @@ export default function Tools() {
         setLoading(false);
       })
       .catch((error) => {
+        if (request !== listRequest.current) return;
         console.error('Error fetching tools:', error);
         setLoadFailed(true);
         setLoading(false);

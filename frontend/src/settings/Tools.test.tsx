@@ -381,6 +381,31 @@ describe('Tools', () => {
   );
 
   describe('a tool made from Add tool', () => {
+    it.each(['stale list', 'failure'])(
+      'ignores an older reload after two dismissed creates (%s)',
+      async (outcome) => {
+        const first = { ...ownTool, id: 'a', displayName: 'First' };
+        const second = { ...ownTool, id: 'b', displayName: 'Second' };
+        await render([]);
+        let finish!: (response: unknown) => void;
+        getUserTools.mockImplementationOnce(
+          () => new Promise((resolve) => (finish = resolve)),
+        );
+        getUserTools.mockImplementationOnce(() =>
+          jsonResponse({ tools: [first, second] }),
+        );
+        await act(async () => addTool.props!.onBuiltInCreated!('a', true));
+        await act(async () => addTool.props!.onBuiltInCreated!('b', true));
+        expect(card('Second')).toBeDefined();
+        await act(async () =>
+          finish(await jsonResponse({ tools: [first] }, outcome !== 'failure')),
+        );
+        expect(card('First')).toBeDefined();
+        expect(card('Second')).toBeDefined();
+        expect(toolConfigProps).not.toHaveBeenCalled();
+      },
+    );
+
     it.each(['built-in', 'connection'])(
       'reloads the list and opens a lone new %s tool',
       async (kind) => {
