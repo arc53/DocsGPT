@@ -12,6 +12,8 @@ export interface Device {
   arch?: string | null;
   cli_version?: string | null;
   approval_mode: ApprovalMode;
+  /** Absent on older servers that do not support conditional updates. */
+  settings_revision?: number;
   description?: string | null;
   status: 'active' | 'revoked';
   paired_at?: string | null;
@@ -88,7 +90,12 @@ const devicesService = {
 
   update: async (
     id: string,
-    payload: Partial<Pick<Device, 'name' | 'description' | 'approval_mode'>>,
+    payload: Partial<
+      Pick<
+        Device,
+        'name' | 'description' | 'approval_mode' | 'settings_revision'
+      >
+    >,
     token: string | null,
   ): Promise<Device> => {
     const r = await apiClient.patch(endpoints.USER.DEVICE(id), payload, token);
