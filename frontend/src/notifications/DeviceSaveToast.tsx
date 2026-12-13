@@ -68,6 +68,10 @@ export default function DeviceSaveToast() {
     ([deviceId, { failure, owner, pending }]) => {
       if (!failure) return null;
       const mode = failure.changes.approval_mode;
+      const confirmAsk =
+        failure.conflict === 'confirm' &&
+        failure.device.approval_mode === 'full' &&
+        mode === 'ask';
       return (
         <Toast key={deviceId}>
           <ToastHeader variant="destructive">
@@ -91,10 +95,12 @@ export default function DeviceSaveToast() {
               </Button>
             </ToastActions>
           </ToastHeader>
-          {failure.conflict === 'refresh' ? (
+          {failure.conflict === 'refresh' || confirmAsk ? (
             <ToastContent>
               <ToastMessage size="sm">
-                {t('settings.devices.refreshConflict')}
+                {confirmAsk
+                  ? t('settings.devices.confirmAsk')
+                  : t('settings.devices.refreshConflict')}
               </ToastMessage>
             </ToastContent>
           ) : (
@@ -117,7 +123,7 @@ export default function DeviceSaveToast() {
               loading={!!pending}
               onClick={() => retry(deviceId)}
             >
-              {t('retry')}
+              {confirmAsk ? t('settings.devices.switchToAsk') : t('retry')}
             </Button>
           </ToastFooter>
         </Toast>

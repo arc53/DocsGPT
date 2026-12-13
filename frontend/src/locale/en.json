@@ -4363,7 +4363,8 @@
       "revokeWarning": "Revoke \"{{name}}\"?",
       "saveError": "Couldn’t save changes to “{{name}}”.",
       "seen": "{{status}} · seen {{time}}",
-      "subtitle": "Pair remote machines that agents can drive via shell commands."
+      "subtitle": "Pair remote machines that agents can drive via shell commands.",
+      "switchToAsk": "Switch to Ask"
     },
     "general": {
       "dark": "Dark",

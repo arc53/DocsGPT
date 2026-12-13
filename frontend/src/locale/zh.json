@@ -4295,7 +4295,8 @@
       "revokeWarning": "撤销“{{name}}”？",
       "saveError": "无法保存对“{{name}}”的更改。",
       "seen": "{{status}} · {{time}}在线",
-      "subtitle": "配对远程机器，让智能体可以通过 shell 命令操作它们。"
+      "subtitle": "配对远程机器，让智能体可以通过 shell 命令操作它们。",
+      "switchToAsk": "切换到“询问”"
     },
     "general": {
       "dark": "暗色",

@@ -4499,7 +4499,8 @@
       "revokeWarning": "¿Revocar \"{{name}}\"?",
       "saveError": "No se pudieron guardar los cambios en «{{name}}».",
       "seen": "{{status}} · visto {{time}}",
-      "subtitle": "Empareja máquinas remotas que los agentes pueden controlar mediante comandos de shell."
+      "subtitle": "Empareja máquinas remotas que los agentes pueden controlar mediante comandos de shell.",
+      "switchToAsk": "Cambiar a «Preguntar»"
     },
     "general": {
       "dark": "Oscuro",

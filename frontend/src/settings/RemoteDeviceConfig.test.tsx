@@ -539,6 +539,10 @@ describe('RemoteDeviceConfig', () => {
       'settings.devices.saveError(Laptop)',
     );
     expect(saveToast()?.textContent).toContain('settings.devices.approvalAsk');
+    expect(saveToast()?.textContent).not.toContain(
+      'settings.devices.confirmAsk',
+    );
+    expect(dialogButton(saveToast()!, 'retry')).toBeDefined();
   };
 
   it('retries a failed reversal after Back in place with the renewed token', async () => {
@@ -794,7 +798,10 @@ describe('RemoteDeviceConfig', () => {
     expect(saveToast()?.textContent).not.toContain(
       'settings.devices.refreshConflict',
     );
-    expect(saveToast()?.textContent).toContain('settings.devices.approvalAsk');
+    expect(saveToast()?.textContent).toContain('settings.devices.confirmAsk');
+    expect(
+      dialogButton(saveToast()!, 'settings.devices.switchToAsk'),
+    ).toBeDefined();
   });
 
   it('keeps a failed conflict read pending when reopening without a revision', async () => {
@@ -833,7 +840,8 @@ describe('RemoteDeviceConfig', () => {
     getDevice.mockResolvedValueOnce(latest);
     await act(async () => pending.reject(conflict()));
     expect(updateDevice).toHaveBeenCalledOnce();
-    expect(saveToast()?.textContent).toContain('settings.devices.approvalAsk');
+    expect(saveToast()?.textContent).toContain('settings.devices.confirmAsk');
+    expect(dialogButton(saveToast()!, 'retry')).toBeUndefined();
 
     updateDevice.mockResolvedValueOnce({
       ...latest,
@@ -841,9 +849,7 @@ describe('RemoteDeviceConfig', () => {
       settings_revision: 2,
     });
     await act(async () =>
-      saveToast()!
-        .querySelector<HTMLButtonElement>('[data-slot="toast-footer"] button')!
-        .click(),
+      dialogButton(saveToast()!, 'settings.devices.switchToAsk').click(),
     );
     expect(updateDevice).toHaveBeenLastCalledWith(
       'dev-1',
@@ -851,6 +857,33 @@ describe('RemoteDeviceConfig', () => {
       'token',
     );
     expect(saveToast()).toBeNull();
+  });
+
+  it('asks for confirmation if a toast retry discovers a conflicting Full', async () => {
+    await failAfterBack();
+    updateDevice.mockRejectedValueOnce(conflict());
+    getDevice.mockResolvedValueOnce(
+      device({ approval_mode: 'full', settings_revision: 2 }),
+    );
+    await act(async () => dialogButton(saveToast()!, 'retry').click());
+    expect(saveToast()?.textContent).toContain('settings.devices.confirmAsk');
+    expect(updateDevice).toHaveBeenCalledTimes(3);
+    await render(device({ approval_mode: 'full', settings_revision: 2 }));
+    expect(saveToast()).toBeNull();
+    expect(container.textContent).toContain('settings.devices.confirmAsk');
+    checkModes('full', 'ask');
+    expect(nameInput().value).toBe('Desk');
+  });
+
+  it('keeps ordinary Retry when the refreshed device already uses Ask', async () => {
+    await failAfterBack();
+    updateDevice.mockRejectedValueOnce(conflict());
+    getDevice.mockResolvedValueOnce(device({ settings_revision: 2 }));
+    await act(async () => dialogButton(saveToast()!, 'retry').click());
+    expect(saveToast()?.textContent).not.toContain(
+      'settings.devices.confirmAsk',
+    );
+    expect(dialogButton(saveToast()!, 'retry')).toBeDefined();
   });
 
   it('releases a stalled PATCH and keeps the reversal of an unconfirmed edit savable', async () => {

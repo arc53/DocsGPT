@@ -4299,7 +4299,8 @@
       "revokeWarning": "要撤銷「{{name}}」嗎？",
       "saveError": "無法儲存對「{{name}}」的變更。",
       "seen": "{{status}} · {{time}}上線",
-      "subtitle": "配對遠端機器，讓代理能透過 shell 指令操作。"
+      "subtitle": "配對遠端機器，讓代理能透過 shell 指令操作。",
+      "switchToAsk": "切換到「詢問」"
     },
     "general": {
       "dark": "深色",

@@ -4499,7 +4499,8 @@
       "revokeWarning": "Révoquer « {{name}} » ?",
       "saveError": "Impossible d’enregistrer les modifications apportées à « {{name}} ».",
       "seen": "{{status}} · vu {{time}}",
-      "subtitle": "Associez des machines distantes que les agents peuvent piloter via des commandes shell."
+      "subtitle": "Associez des machines distantes que les agents peuvent piloter via des commandes shell.",
+      "switchToAsk": "Passer à « Demander »"
     },
     "general": {
       "dark": "Sombre",
