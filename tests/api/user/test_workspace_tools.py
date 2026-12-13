@@ -237,6 +237,35 @@ class TestTeamCreate:
             filtered = _call(app, pg_conn, GetTools, "eddie", team=team, method="get", key="attempt")
         assert filtered.json["created_tool_id"] is None
 
+    @pytest.mark.parametrize("legacy", [False, True])
+    def test_builtin_receipt_survives_encryption_key_rotation(
+        self, app: Flask, pg_conn: Connection, monkeypatch: pytest.MonkeyPatch, legacy: bool
+    ) -> None:
+        """Replay signed receipts after rotation and older receipts while their key is configured."""
+        from docsgpt.api.user.tools.routes import CreateTool, settings
+
+        team, principal = _team(pg_conn)
+
+        def create(**changes: str) -> Response:
+            """Retry the same create with optional changes to its body."""
+            return _call(app, pg_conn, CreateTool, "eddie", team=team, key="attempt", json={**_body(), **changes})
+
+        monkeypatch.setattr(settings, "JWT_SECRET_KEY", "" if legacy else "signing-key")
+        monkeypatch.setattr(settings, "ENCRYPTION_SECRET_KEY", "old-key")
+        first = create()
+        assert first.status_code == 200
+        monkeypatch.setattr(settings, "JWT_SECRET_KEY", "signing-key")
+        monkeypatch.setattr(settings, "ENCRYPTION_SECRET_KEY", "new-key")
+        monkeypatch.setattr(settings, "ENCRYPTION_SECRET_KEY_PREVIOUS", "old-key")
+        assert create().json == first.json
+        assert create(customName="Another").status_code == 409
+        monkeypatch.setattr(settings, "ENCRYPTION_SECRET_KEY_PREVIOUS", None)
+        if legacy:
+            assert create().status_code == 409
+        else:
+            assert create().json == first.json
+        assert len(UserToolsRepository(pg_conn).list_for_user(principal)) == 1
+
     def test_builtin_key_scoped_to_creator_and_workspace(self, app: Flask, pg_conn: Connection) -> None:
         """An identical key cannot read another creator's result or bypass a role check."""
         from docsgpt.api.user.tools.routes import CreateTool, GetTools

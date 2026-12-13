@@ -5,10 +5,11 @@ import hashlib
 import hmac
 import json
 import uuid
+from collections.abc import Iterator
 from typing import Any, Optional
 from urllib.parse import urlparse
 
-from flask import current_app, jsonify, make_response, request
+from flask import Response, current_app, jsonify, make_response, request
 from flask_restx import fields, Namespace, Resource
 from sqlalchemy import Connection, text
 
@@ -1072,6 +1073,35 @@ def _created_tool(conn: Connection, key: str) -> dict:
     return {}
 
 
+def _tool_create_fingerprints(key: str, data: dict) -> Iterator[str]:
+    """Yield the fingerprint to store, then any older ones this request can replay.
+
+    Args:
+        key: The idempotency key scoped to the caller and workspace.
+        data: The submitted tool configuration, which may contain secrets.
+
+    Yields:
+        The API signs new receipts independently of credential encryption.
+        Older receipts and callers without an initialized API signing key use
+        the original HMAC format, readable during encryption key rotation.
+    """
+    body = json.dumps([key, data], sort_keys=True).encode()
+    if settings.JWT_SECRET_KEY:
+        message = b"docsgpt:create_tool:v2\0" + body
+        yield "v2:" + hmac.new(settings.JWT_SECRET_KEY.encode(), message, "sha256").hexdigest()
+    for secret in (settings.ENCRYPTION_SECRET_KEY, settings.ENCRYPTION_SECRET_KEY_PREVIOUS):
+        if secret:
+            yield hmac.new(secret.encode(), body, "sha256").hexdigest()
+
+
+def _replay_tool_create(receipt: dict, key: str, data: dict) -> Response:
+    """Replay the original ID for an identical request or reject conflicting key reuse."""
+    saved = receipt.get("fingerprint", "")
+    if any(hmac.compare_digest(saved, candidate) for candidate in _tool_create_fingerprints(key, data)):
+        return make_response(jsonify({"id": receipt["id"]}), 200)
+    return make_response(jsonify({"success": False, "error": "idempotency_conflict"}), 409)
+
+
 @tools_ns.route("/get_tools")
 class GetTools(Resource):
     @api.doc(
@@ -1392,16 +1422,8 @@ class CreateTool(Resource):
                     # The claim, insertion, filing and receipt commit together. A concurrent
                     # retry waits for the winner or takes over when that transaction rolls back.
                     dedup = IdempotencyRepository(conn)
-                    fingerprint = hmac.new(
-                        settings.ENCRYPTION_SECRET_KEY.encode(),
-                        json.dumps([key, data], sort_keys=True).encode(),
-                        "sha256",
-                    ).hexdigest()
                     if dedup.claim_task(key, "create_tool", str(uuid.uuid4())) is None:
-                        receipt = _created_tool(conn, key)
-                        if receipt.get("fingerprint") != fingerprint:
-                            return make_response(jsonify({"success": False, "error": "idempotency_conflict"}), 409)
-                        return make_response(jsonify({"id": receipt["id"]}), 200)
+                        return _replay_tool_create(_created_tool(conn, key), key, data)
                 created = UserToolsRepository(conn).create(
                     owner_id,
                     data["name"],
@@ -1422,6 +1444,7 @@ class CreateTool(Resource):
                     FolderItemsRepository(conn).file(owner_id, "tool", str(created["id"]), folder_pg)
                 new_id = str(created["id"])
                 if key:
+                    fingerprint = next(_tool_create_fingerprints(key, data))
                     dedup.finalize_task(key, status="completed", result_json={"id": new_id, "fingerprint": fingerprint})
         except Exception as err:
             current_app.logger.error(f"Error creating tool: {err}", exc_info=True)
