@@ -368,6 +368,7 @@ function DeviceEditor({
                   {' '}
                   ·{' '}
                   {t('settings.devices.cliVersion', {
+                    interpolation: { escapeValue: false },
                     version: device.cli_version,
                   })}
                 </>

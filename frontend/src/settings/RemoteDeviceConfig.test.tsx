@@ -1,7 +1,11 @@
+import { createInstance } from 'i18next';
 import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 
+import en from '../locale/en.json';
+
+const i18n = createInstance();
 const auth = vi.hoisted(() => ({ token: 'token' }));
 vi.mock('react-redux', () => ({
   useSelector: () => auth.token,
@@ -18,7 +22,7 @@ vi.mock('react-i18next', () => ({
         ? `${key}(${opts.name})`
         : opts?.time
           ? `${opts.status} · ${key}(${opts.time})`
-          : key,
+          : i18n.t(key, opts),
   }),
 }));
 
@@ -107,6 +111,16 @@ describe('RemoteDeviceConfig', () => {
   let container: HTMLDivElement;
   let root: Root;
 
+  beforeAll(async () => {
+    const { cliVersion } = en.settings.devices;
+    await i18n.init({
+      lng: 'en',
+      resources: {
+        en: { translation: { settings: { devices: { cliVersion } } } },
+      },
+    });
+  });
+
   beforeEach(() => {
     getDevice.mockReset();
     revokeDevice.mockReset();
@@ -172,6 +186,13 @@ describe('RemoteDeviceConfig', () => {
     )!;
     await act(async () => copyButton.click());
     expect(copy).toHaveBeenCalledWith('dev-1');
+  });
+
+  it('renders the CLI version as plain text without HTML entities', async () => {
+    await render(device({ cli_version: 'dev/build&test' }));
+    expect(container.querySelector('dl')?.textContent).toContain(
+      'CLI dev/build&test',
+    );
   });
 
   it('shows an online device as a success tag', async () => {
