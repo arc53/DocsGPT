@@ -3957,7 +3957,9 @@
       "injection": {
         "flagged": "Possible prompt injection",
         "notice_one": "The description of {{formatted}} action reads like instructions planted for the AI, a possible prompt injection. Check it under Customize before you allow it.",
-        "notice_other": "The descriptions of {{formatted}} actions read like instructions planted for the AI, a possible prompt injection. Check them under Customize before you allow them."
+        "notice_other": "The descriptions of {{formatted}} actions read like instructions planted for the AI, a possible prompt injection. Check them under Customize before you allow them.",
+        "readOnlyNotice_one": "The description of {{formatted}} action reads like instructions planted for the AI, a possible prompt injection.",
+        "readOnlyNotice_other": "The descriptions of {{formatted}} actions read like instructions planted for the AI, a possible prompt injection."
       },
       "label": "Connectors",
       "linear": {
@@ -3998,7 +4000,14 @@
         "groupLabel": "Permission for all of {{group}}",
         "label": "Permission for {{action}}",
         "off": "Off",
-        "saveFailed": "Could not save the permission. Try again."
+        "saveFailed": "Could not save the permission. Try again.",
+        "summary": {
+          "always": "All allowed",
+          "ask": "Ask first for all",
+          "off": "All off"
+        },
+        "viewActions": "View actions",
+        "viewActionsFor": "View actions for {{tool}} ({{group}})"
       },
       "publisher": {
         "built_in": "Built in",
@@ -4142,6 +4151,7 @@
         "methodOauth": "Sign in with {{name}}",
         "methodToken": "Use an access token",
         "openSignIn": "Open the {{name}} sign-in",
+        "permissionChanges": "Permission changes save immediately.",
         "rateLimited": "{{name}} is limiting requests from this account until {{time}}. Try again after that.",
         "reconnectTitle": "Reconnect {{name}}",
         "retrievalSettings": "Advanced retrieval settings",

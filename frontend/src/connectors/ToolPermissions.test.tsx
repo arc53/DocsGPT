@@ -6,7 +6,11 @@ import { Provider } from 'react-redux';
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, opts?: Record<string, unknown>) =>
-      opts?.count !== undefined ? `${key}:${opts.count}` : key,
+      opts?.count !== undefined
+        ? `${key}:${opts.count}`
+        : opts?.group
+          ? `${key}(${opts.group})`
+          : key,
   }),
 }));
 
@@ -75,6 +79,7 @@ describe('ToolPermissions', () => {
 
   beforeEach(() => {
     connectors.setToolPermissions.mockReset();
+    connectors.setToolParameters.mockReset();
     connectors.setToolPermissions.mockImplementation(async () => ({
       success: true,
       tool: tool([]),
@@ -100,6 +105,7 @@ describe('ToolPermissions', () => {
     value: ConnectionTool,
     children?: ReactNode,
     groupHeadingAs?: 'h4' | 'h5' | 'h6',
+    readOnly = false,
   ) => {
     const s = store();
     lastStore = s;
@@ -110,6 +116,7 @@ describe('ToolPermissions', () => {
             connectionId="conn-1"
             tool={value}
             groupHeadingAs={groupHeadingAs}
+            readOnly={readOnly}
           >
             {children}
           </ToolPermissions>
@@ -163,6 +170,126 @@ describe('ToolPermissions', () => {
     expect(titleWithCount(container.querySelector('h6'))).toBe(
       'settings.connectors.capabilityPlain.write [1]',
     );
+  });
+
+  describe('read-only action inspection', () => {
+    const inspection = (access: 'read' | 'write') =>
+      group(access).querySelector<HTMLButtonElement>('button[aria-controls]')!;
+    const panelFor = (trigger: HTMLButtonElement) =>
+      document.getElementById(trigger.getAttribute('aria-controls')!)!;
+
+    afterEach(() => {
+      expect(connectors.setToolPermissions).not.toHaveBeenCalled();
+      expect(connectors.setToolParameters).not.toHaveBeenCalled();
+      expect(
+        container.querySelector(
+          '[data-permission], [data-parameter], input, [role="combobox"]',
+        ),
+      ).toBeNull();
+    });
+
+    it.each(['always', 'ask', 'off'] as const)(
+      'summarizes %s and lets a Viewer inspect each group separately',
+      async (value) => {
+        await render(
+          tool([
+            action('get_issue', 'read', value, [
+              param('secret', true, 'private-value'),
+            ]),
+            action('list_issues', 'read', value),
+            action('create_issue', 'write', 'ask'),
+          ]),
+          undefined,
+          'h6',
+          true,
+        );
+        expect(titleWithCount(group('read').querySelector('h6'))).toBe(
+          'settings.connectors.capabilityPlain.read [2]',
+        );
+        const summary = `settings.connectors.permission.summary.${value}`;
+        expect(group('read').textContent).toContain(summary);
+        const read = inspection('read');
+        const write = inspection('write');
+        for (const [access, toggle] of [
+          ['read', read],
+          ['write', write],
+        ] as const) {
+          expect(toggle.textContent).toBe(
+            'settings.connectors.permission.viewActions',
+          );
+          expect(toggle.getAttribute('aria-label')).toBe(
+            `settings.connectors.permission.viewActionsFor(settings.connectors.capabilityPlain.${access})`,
+          );
+          expect(toggle.getAttribute('aria-expanded')).toBe('false');
+          expect(panelFor(toggle).hasAttribute('inert')).toBe(true);
+          expect(toggle.tabIndex).toBe(0);
+          expect(toggle.disabled).toBe(false);
+        }
+        expect(panelFor(read)).not.toBe(panelFor(write));
+        await act(async () => {
+          read.focus();
+          read.click();
+        });
+        expect(document.activeElement).toBe(read);
+        expect(panelFor(read).hasAttribute('inert')).toBe(false);
+        expect(panelFor(read).textContent).toContain('Get issue');
+        expect(panelFor(read).textContent).toContain('Does list_issues.');
+        expect(panelFor(write).hasAttribute('inert')).toBe(true);
+        expect(container.innerHTML).not.toContain('private-value');
+        expect(container.textContent).not.toContain(
+          'settings.connectors.parameters',
+        );
+        await act(async () => read.click());
+        expect(panelFor(read).hasAttribute('inert')).toBe(true);
+        expect(group('read').textContent).toContain(summary);
+      },
+    );
+
+    it('opens mixed choices as text and identifies flagged actions without exposing parameters', async () => {
+      const longName = 'review_' + 'very_long_name_'.repeat(20) + 'issue';
+      const flagged = {
+        ...action(longName, 'write', 'ask', [
+          param('chat_id', true, 'private-value'),
+        ]),
+        injection: { p: 0.83, scorer: 'fixture' },
+      };
+      await render(
+        tool([flagged, action('post_issue', 'write', 'off')]),
+        undefined,
+        'h6',
+        true,
+      );
+      const toggle = inspection('write');
+      expect(toggle.getAttribute('aria-expanded')).toBe('true');
+      const panel = panelFor(toggle);
+      expect(panel.hasAttribute('inert')).toBe(false);
+      expect(group('write').textContent).not.toContain(
+        'settings.connectors.permission.summary',
+      );
+      const rows = panel.querySelectorAll('li');
+      expect(rows).toHaveLength(2);
+      expect(rows[0].querySelector('p')?.title).toBe(longName);
+      expect(rows[0].textContent).toContain(
+        'settings.connectors.permission.ask',
+      );
+      expect(rows[1].textContent).toContain(
+        'settings.connectors.permission.off',
+      );
+      expect(rows[0].textContent).toContain(
+        'settings.connectors.injection.flagged',
+      );
+      expect(rows[1].textContent).not.toContain(
+        'settings.connectors.injection.flagged',
+      );
+      expect(
+        container.querySelector('[data-testid="tool-injection-warning"]')
+          ?.textContent,
+      ).toBe('settings.connectors.injection.readOnlyNotice:1');
+      expect(container.innerHTML).not.toContain('private-value');
+      expect(container.textContent).not.toContain('chat_id');
+      await act(async () => toggle.click());
+      expect(panel.hasAttribute('inert')).toBe(true);
+    });
   });
 
   it('opens the parameters with a toggle named for its action', async () => {
@@ -346,6 +473,7 @@ describe('ToolPermissions', () => {
     );
     const input = row.querySelector<HTMLInputElement>('input')!;
     await act(async () => typeInto(input, '-100'));
+    expect(connectors.setToolParameters).not.toHaveBeenCalled();
     await act(async () =>
       button('settings.connectors.parameters.save').click(),
     );

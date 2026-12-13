@@ -3895,7 +3895,8 @@
       },
       "injection": {
         "flagged": "疑似提示词注入",
-        "notice_other": "有 {{formatted}} 个操作的描述看起来像是为 AI 植入的指令，可能是提示词注入。允许之前，请在“自定义”中检查。"
+        "notice_other": "有 {{formatted}} 个操作的描述看起来像是为 AI 植入的指令，可能是提示词注入。允许之前，请在“自定义”中检查。",
+        "readOnlyNotice_other": "有 {{formatted}} 个操作的描述看起来像是为 AI 植入的指令，可能是提示词注入。"
       },
       "label": "连接器",
       "linear": {
@@ -3935,7 +3936,14 @@
         "groupLabel": "{{group}} 的全部权限",
         "label": "{{action}} 的权限",
         "off": "关闭",
-        "saveFailed": "无法保存权限。请重试。"
+        "saveFailed": "无法保存权限。请重试。",
+        "summary": {
+          "always": "全部允许",
+          "ask": "全部先询问",
+          "off": "全部关闭"
+        },
+        "viewActions": "查看操作",
+        "viewActionsFor": "查看 {{tool}} 的操作（{{group}}）"
       },
       "publisher": {
         "built_in": "内置",
@@ -4075,6 +4083,7 @@
         "methodOauth": "使用 {{name}} 登录",
         "methodToken": "使用访问令牌",
         "openSignIn": "打开 {{name}} 登录",
+        "permissionChanges": "权限更改会立即保存。",
         "rateLimited": "{{name}} 在 {{time}} 之前限制此账户的请求。请在此之后重试。",
         "reconnectTitle": "重新连接 {{name}}",
         "retrievalSettings": "高级检索设置",

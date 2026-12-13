@@ -406,6 +406,60 @@ describe('Connectors page in a team', () => {
     expect(menuLabels()).toContain('settings.connectors.openInKnowledge');
   });
 
+  it.each(['viewer', 'editor'] as const)(
+    'a %s inspects team actions without exposing credentials or parameter values',
+    async (role) => {
+      const team = teamDrive(role, { tool_count: 1 });
+      teamAnswers([team]);
+      connectors.getConnection.mockResolvedValue({
+        success: true,
+        connection: {
+          ...detailOf(team),
+          tools: [
+            {
+              id: 'tool-1',
+              name: 'mcp_tool',
+              display_name: 'Drive search',
+              status: true,
+              credential_mode: 'owner',
+              actions: [
+                {
+                  name: 'find_file',
+                  access: 'read',
+                  permission: 'always',
+                  description: 'Find a file by title.',
+                  parameters: [
+                    {
+                      name: 'folder',
+                      type: 'string',
+                      fixed: true,
+                      value: 'private-path',
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      });
+      await render('connectors', role);
+      await openDrawer();
+      const view = button('settings.connectors.permission.viewActions')!;
+      await act(async () => view.click());
+      expect(view.getAttribute('aria-expanded')).toBe('true');
+      const panel = document.getElementById(
+        view.getAttribute('aria-controls')!,
+      )!;
+      expect(panel.textContent).toContain('Find file');
+      expect(panel.textContent).toContain('Find a file by title.');
+      expect(document.body.innerHTML).not.toContain('private-path');
+      expect(
+        document.body.querySelector('[data-permission], [data-parameter]'),
+      ).toBeNull();
+      expect(button('settings.connectors.detail.refreshTools')).toBeUndefined();
+    },
+  );
+
   it('an Editor may Sync now but not manage the account', async () => {
     teamAnswers([teamDrive('editor')]);
     await render('connectors', 'editor');

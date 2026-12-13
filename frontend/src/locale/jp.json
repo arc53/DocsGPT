@@ -3898,7 +3898,9 @@
       "injection": {
         "flagged": "プロンプトインジェクションの疑い",
         "notice_one": "{{formatted}} 件のアクションの説明に、AI 向けに仕込まれた指示のような記述があります（プロンプトインジェクションの疑い）。許可する前に「カスタマイズ」で確認してください。",
-        "notice_other": "{{formatted}} 件のアクションの説明に、AI 向けに仕込まれた指示のような記述があります（プロンプトインジェクションの疑い）。許可する前に「カスタマイズ」で確認してください。"
+        "notice_other": "{{formatted}} 件のアクションの説明に、AI 向けに仕込まれた指示のような記述があります（プロンプトインジェクションの疑い）。許可する前に「カスタマイズ」で確認してください。",
+        "readOnlyNotice_one": "{{formatted}} 件のアクションの説明に、AI 向けに仕込まれた指示のような記述があります（プロンプトインジェクションの疑い）。",
+        "readOnlyNotice_other": "{{formatted}} 件のアクションの説明に、AI 向けに仕込まれた指示のような記述があります（プロンプトインジェクションの疑い）。"
       },
       "label": "コネクタ",
       "linear": {
@@ -3938,7 +3940,14 @@
         "groupLabel": "{{group}} すべての権限",
         "label": "{{action}} の権限",
         "off": "オフ",
-        "saveFailed": "権限を保存できませんでした。もう一度お試しください。"
+        "saveFailed": "権限を保存できませんでした。もう一度お試しください。",
+        "summary": {
+          "always": "すべて許可",
+          "ask": "すべて事前に確認",
+          "off": "すべてオフ"
+        },
+        "viewActions": "アクションを表示",
+        "viewActionsFor": "{{tool}}（{{group}}）のアクションを表示"
       },
       "publisher": {
         "built_in": "組み込み",
@@ -4078,6 +4087,7 @@
         "methodOauth": "{{name}} でサインイン",
         "methodToken": "アクセストークンを使用",
         "openSignIn": "{{name}} のサインインを開く",
+        "permissionChanges": "権限の変更はすぐに保存されます。",
         "rateLimited": "{{name}} はこのアカウントからのリクエストを {{time}} まで制限しています。その後でもう一度お試しください。",
         "reconnectTitle": "{{name}} に再接続",
         "retrievalSettings": "検索の詳細設定",

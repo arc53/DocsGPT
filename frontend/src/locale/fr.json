@@ -4084,7 +4084,10 @@
         "flagged": "Injection de prompt possible",
         "notice_many": "Les descriptions de {{formatted}} actions ressemblent à des instructions placées à l’intention de l’IA, une possible injection de prompt. Vérifiez-les dans Personnaliser avant de les autoriser.",
         "notice_one": "La description de {{formatted}} action ressemble à des instructions placées à l’intention de l’IA, une possible injection de prompt. Vérifiez-la dans Personnaliser avant de l’autoriser.",
-        "notice_other": "Les descriptions de {{formatted}} actions ressemblent à des instructions placées à l’intention de l’IA, une possible injection de prompt. Vérifiez-les dans Personnaliser avant de les autoriser."
+        "notice_other": "Les descriptions de {{formatted}} actions ressemblent à des instructions placées à l’intention de l’IA, une possible injection de prompt. Vérifiez-les dans Personnaliser avant de les autoriser.",
+        "readOnlyNotice_many": "Les descriptions de {{formatted}} actions ressemblent à des instructions placées à l’intention de l’IA, une possible injection de prompt.",
+        "readOnlyNotice_one": "La description de {{formatted}} action ressemble à des instructions placées à l’intention de l’IA, une possible injection de prompt.",
+        "readOnlyNotice_other": "Les descriptions de {{formatted}} actions ressemblent à des instructions placées à l’intention de l’IA, une possible injection de prompt."
       },
       "label": "Connecteurs",
       "linear": {
@@ -4126,7 +4129,14 @@
         "groupLabel": "Autorisation pour tout {{group}}",
         "label": "Autorisation pour {{action}}",
         "off": "Désactivé",
-        "saveFailed": "Impossible d’enregistrer l’autorisation. Réessayez."
+        "saveFailed": "Impossible d’enregistrer l’autorisation. Réessayez.",
+        "summary": {
+          "always": "Toutes autorisées",
+          "ask": "Toujours demander d’abord",
+          "off": "Toutes désactivées"
+        },
+        "viewActions": "Voir les actions",
+        "viewActionsFor": "Voir les actions de {{tool}} ({{group}})"
       },
       "publisher": {
         "built_in": "Intégré",
@@ -4274,6 +4284,7 @@
         "methodOauth": "Se connecter avec {{name}}",
         "methodToken": "Utiliser un jeton d’accès",
         "openSignIn": "Ouvrir la connexion {{name}}",
+        "permissionChanges": "Les modifications des autorisations sont enregistrées immédiatement.",
         "rateLimited": "{{name}} limite les requêtes de ce compte jusqu’à {{time}}. Réessayez ensuite.",
         "reconnectTitle": "Reconnecter {{name}}",
         "retrievalSettings": "Paramètres de récupération avancés",

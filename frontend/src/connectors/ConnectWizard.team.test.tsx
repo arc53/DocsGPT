@@ -513,6 +513,9 @@ describe('ConnectWizard for a team', () => {
         { mode: 'done', connectionId: 'conn-mcp' },
         { connections: [teamMcp] },
       );
+      await click('settings.connectors.wizard.toolsHeading');
+      expect(text()).toContain('settings.connectors.wizard.permissionChanges');
+      expect(service.setToolPermissions).not.toHaveBeenCalled();
       const always = document.body.querySelector<HTMLButtonElement>(
         '[data-permission="always"]',
       );

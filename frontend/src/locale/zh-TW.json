@@ -3898,7 +3898,9 @@
       "injection": {
         "flagged": "疑似提示詞注入",
         "notice_one": "有 {{formatted}} 個動作的描述看起來像是為 AI 植入的指令，可能是提示詞注入。允許之前，請在「自訂」中檢查。",
-        "notice_other": "有 {{formatted}} 個動作的描述看起來像是為 AI 植入的指令，可能是提示詞注入。允許之前，請在「自訂」中檢查。"
+        "notice_other": "有 {{formatted}} 個動作的描述看起來像是為 AI 植入的指令，可能是提示詞注入。允許之前，請在「自訂」中檢查。",
+        "readOnlyNotice_one": "有 {{formatted}} 個動作的描述看起來像是為 AI 植入的指令，可能是提示詞注入。",
+        "readOnlyNotice_other": "有 {{formatted}} 個動作的描述看起來像是為 AI 植入的指令，可能是提示詞注入。"
       },
       "label": "連接器",
       "linear": {
@@ -3938,7 +3940,14 @@
         "groupLabel": "{{group}} 的全部權限",
         "label": "{{action}} 的權限",
         "off": "關閉",
-        "saveFailed": "無法儲存權限。請再試一次。"
+        "saveFailed": "無法儲存權限。請再試一次。",
+        "summary": {
+          "always": "全部允許",
+          "ask": "全部先詢問",
+          "off": "全部關閉"
+        },
+        "viewActions": "查看動作",
+        "viewActionsFor": "查看 {{tool}} 的動作（{{group}}）"
       },
       "publisher": {
         "built_in": "內建",
@@ -4078,6 +4087,7 @@
         "methodOauth": "使用 {{name}} 登入",
         "methodToken": "使用存取權杖",
         "openSignIn": "開啟 {{name}} 登入",
+        "permissionChanges": "權限變更會立即儲存。",
         "rateLimited": "{{name}} 在 {{time}} 之前限制此帳戶的請求。請在此之後再試一次。",
         "reconnectTitle": "重新連線 {{name}}",
         "retrievalSettings": "進階檢索設定",

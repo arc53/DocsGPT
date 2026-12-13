@@ -3936,7 +3936,9 @@
       "injection": {
         "flagged": "Mögliche Prompt-Injection",
         "notice_one": "Die Beschreibung von {{formatted}} Aktion liest sich wie für die KI eingeschleuste Anweisungen, also eine mögliche Prompt-Injection. Prüfe sie unter Anpassen, bevor du sie erlaubst.",
-        "notice_other": "Die Beschreibungen von {{formatted}} Aktionen lesen sich wie für die KI eingeschleuste Anweisungen, also eine mögliche Prompt-Injection. Prüfe sie unter Anpassen, bevor du sie erlaubst."
+        "notice_other": "Die Beschreibungen von {{formatted}} Aktionen lesen sich wie für die KI eingeschleuste Anweisungen, also eine mögliche Prompt-Injection. Prüfe sie unter Anpassen, bevor du sie erlaubst.",
+        "readOnlyNotice_one": "Die Beschreibung von {{formatted}} Aktion liest sich wie für die KI eingeschleuste Anweisungen, also eine mögliche Prompt-Injection.",
+        "readOnlyNotice_other": "Die Beschreibungen von {{formatted}} Aktionen lesen sich wie für die KI eingeschleuste Anweisungen, also eine mögliche Prompt-Injection."
       },
       "label": "Konnektoren",
       "linear": {
@@ -3977,7 +3979,14 @@
         "groupLabel": "Berechtigung für alles unter {{group}}",
         "label": "Berechtigung für {{action}}",
         "off": "Aus",
-        "saveFailed": "Die Berechtigung konnte nicht gespeichert werden. Versuche es erneut."
+        "saveFailed": "Die Berechtigung konnte nicht gespeichert werden. Versuche es erneut.",
+        "summary": {
+          "always": "Alle erlaubt",
+          "ask": "Immer vorher fragen",
+          "off": "Alle aus"
+        },
+        "viewActions": "Aktionen anzeigen",
+        "viewActionsFor": "Aktionen anzeigen für {{tool}} ({{group}})"
       },
       "publisher": {
         "built_in": "Integriert",
@@ -4121,6 +4130,7 @@
         "methodOauth": "Mit {{name}} anmelden",
         "methodToken": "Zugriffstoken verwenden",
         "openSignIn": "Anmeldung bei {{name}} öffnen",
+        "permissionChanges": "Änderungen an Berechtigungen werden sofort gespeichert.",
         "rateLimited": "{{name}} begrenzt die Anfragen dieses Kontos bis {{time}}. Versuche es danach erneut.",
         "reconnectTitle": "{{name}} neu verbinden",
         "retrievalSettings": "Erweiterte Abrufeinstellungen",

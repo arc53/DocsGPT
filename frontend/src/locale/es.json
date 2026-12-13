@@ -4084,7 +4084,10 @@
         "flagged": "Posible inyección de prompt",
         "notice_many": "Las descripciones de {{formatted}} acciones parecen contener instrucciones colocadas para la IA, una posible inyección de prompt. Revísalas en Personalizar antes de permitirlas.",
         "notice_one": "La descripción de {{formatted}} acción parece contener instrucciones colocadas para la IA, una posible inyección de prompt. Revísala en Personalizar antes de permitirla.",
-        "notice_other": "Las descripciones de {{formatted}} acciones parecen contener instrucciones colocadas para la IA, una posible inyección de prompt. Revísalas en Personalizar antes de permitirlas."
+        "notice_other": "Las descripciones de {{formatted}} acciones parecen contener instrucciones colocadas para la IA, una posible inyección de prompt. Revísalas en Personalizar antes de permitirlas.",
+        "readOnlyNotice_many": "Las descripciones de {{formatted}} acciones parecen contener instrucciones colocadas para la IA, una posible inyección de prompt.",
+        "readOnlyNotice_one": "La descripción de {{formatted}} acción parece contener instrucciones colocadas para la IA, una posible inyección de prompt.",
+        "readOnlyNotice_other": "Las descripciones de {{formatted}} acciones parecen contener instrucciones colocadas para la IA, una posible inyección de prompt."
       },
       "label": "Conectores",
       "linear": {
@@ -4126,7 +4129,14 @@
         "groupLabel": "Permiso para todo en {{group}}",
         "label": "Permiso para {{action}}",
         "off": "Desactivado",
-        "saveFailed": "No se pudo guardar el permiso. Inténtalo de nuevo."
+        "saveFailed": "No se pudo guardar el permiso. Inténtalo de nuevo.",
+        "summary": {
+          "always": "Todas permitidas",
+          "ask": "Preguntar antes de cada acción",
+          "off": "Todas desactivadas"
+        },
+        "viewActions": "Ver acciones",
+        "viewActionsFor": "Ver acciones de {{tool}} ({{group}})"
       },
       "publisher": {
         "built_in": "Integrado",
@@ -4274,6 +4284,7 @@
         "methodOauth": "Iniciar sesión con {{name}}",
         "methodToken": "Usar un token de acceso",
         "openSignIn": "Abrir el inicio de sesión de {{name}}",
+        "permissionChanges": "Los cambios en los permisos se guardan de inmediato.",
         "rateLimited": "{{name}} limita las solicitudes de esta cuenta hasta las {{time}}. Vuelve a intentarlo después.",
         "reconnectTitle": "Reconectar {{name}}",
         "retrievalSettings": "Configuración avanzada de recuperación",

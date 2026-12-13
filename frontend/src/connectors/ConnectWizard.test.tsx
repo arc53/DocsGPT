@@ -485,6 +485,49 @@ describe('ConnectWizard', () => {
     expect(body.dataset.state).toBe('open');
   });
 
+  it('explains immediate permission saving once inside the Tools disclosure', async () => {
+    service.createConnection.mockResolvedValue({
+      success: true,
+      connection: { id: 'conn-1' },
+    });
+    setupOk([], [TELEGRAM_TOOL, { ...TELEGRAM_TOOL, id: 'tool-2' }]);
+    await render(base);
+    await connectWithKey('123:abc');
+    const toggle = button('settings.connectors.wizard.toolsHeading:2')!;
+    const hints = Array.from(document.body.querySelectorAll('p')).filter(
+      (el) => el.textContent === 'settings.connectors.wizard.permissionChanges',
+    );
+    expect(hints).toHaveLength(1);
+    const hint = hints[0];
+    const panel = document.getElementById(
+      toggle.getAttribute('aria-controls')!,
+    )!;
+    expect(hint.closest('[inert]')).toBe(panel);
+    await act(async () => toggle.click());
+    expect(hint.closest('[inert]')).toBeNull();
+    expect(
+      hint.compareDocumentPosition(panel.querySelector('[data-access]')!) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    await act(async () => toggle.click());
+    expect(hint.closest('[inert]')).toBe(panel);
+    expect(service.setToolPermissions).not.toHaveBeenCalled();
+  });
+
+  it('skips the permission hint when none of the tools have actions', async () => {
+    service.createConnection.mockResolvedValue({
+      success: true,
+      connection: { id: 'conn-1' },
+    });
+    setupOk([], [{ ...TELEGRAM_TOOL, actions: [] }]);
+    await render(base);
+    await connectWithKey('123:abc');
+    expect(document.body.textContent).not.toContain(
+      'settings.connectors.wizard.permissionChanges',
+    );
+    expect(button('settings.connectors.wizard.tryInChat')).toBeDefined();
+  });
+
   it('names the account when the user gives it a name', async () => {
     service.createConnection.mockResolvedValue({
       success: true,
