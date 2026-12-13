@@ -369,6 +369,32 @@ class TestOwnerSites:
         row = _row(pg_conn, tool["id"], principal)
         assert api_tool_action_with_secrets(row, "get_users")["headers"]["properties"]["X-Key"]["value"] == "new"
 
+    def test_team_editor_renames_a_masked_header_under_the_team_key(
+        self, app: Flask, pg_conn: Connection,
+    ) -> None:
+        """A team Editor may rename the key without seeing or replacing the value."""
+        from docsgpt.agents.tool_executor import api_tool_action_with_secrets
+        from docsgpt.api.user.tools.routes import UpdateTool, _seal_api_tool_secrets
+
+        team, principal = _team(pg_conn)
+        sealed = _seal_api_tool_secrets(_api_config("team-secret"), {}, principal)
+        tool = _tool(pg_conn, principal, name="api_tool", config=sealed, created_by="adam")
+        tool_id = str(tool["id"])
+        config = _rows(_list(app, pg_conn, "eddie", team=team))[tool_id]["config"]
+        headers = config["actions"]["get_users"]["headers"]["properties"]
+        headers["X-Token"] = {**headers.pop("X-Key"), "renamed_from": "X-Key"}
+        body = {"id": tool_id, "config": config}
+        assert _call(app, pg_conn, UpdateTool, "vera", json=body).status_code == 403
+        assert _call(app, pg_conn, UpdateTool, "eddie", json=body).status_code == 200
+        row = _row(pg_conn, tool_id, principal)
+        action = api_tool_action_with_secrets(row, "get_users")
+        assert action["headers"]["properties"]["X-Token"]["value"] == "team-secret"
+        listing = _list(app, pg_conn, "eddie", team=team)
+        assert "team-secret" not in listing.get_data(as_text=True)
+        updated = _rows(listing)[tool_id]["config"]["actions"]["get_users"]["headers"]["properties"]
+        assert list(updated) == ["X-Token"]
+        assert updated["X-Token"]["value"] == "" and updated["X-Token"]["has_value"]
+
     def test_oauth_server_config_is_refused_even_for_the_teams_admin(self, app, pg_conn):
         from docsgpt.api.user.tools.routes import UpdateToolConfig
 

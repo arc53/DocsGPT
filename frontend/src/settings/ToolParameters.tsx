@@ -251,7 +251,7 @@ export function BuiltInParameters({
               <Input
                 size="sm"
                 aria-label={label(4)}
-                value={field.value}
+                value={field.value ?? ''}
                 disabled={field.filled_by_llm || !canFixValues}
                 onChange={(e) => onChange(name, { value: e.target.value })}
               />
@@ -333,6 +333,14 @@ export function ApiParameters({
         };
       }
       const { [original]: value, ...rest } = fields;
+      if (section !== 'body' && value.has_value) {
+        // Even after several edits the server knows only the saved name.
+        const { renamed_from = original, ...spec } = value;
+        return {
+          ...rest,
+          [name]: name === renamed_from ? spec : { ...spec, renamed_from },
+        };
+      }
       return { ...rest, [name]: value };
     });
     setEdit(null);
@@ -430,7 +438,7 @@ export function ApiParameters({
                     (!headers && param.filled_by_llm) ||
                     (section !== 'body' && !canEditCredentials)
                   }
-                  value={param.value}
+                  value={param.value ?? ''}
                   onChange={(e) => change(key, { value: e.target.value })}
                 />
               </FieldCell>

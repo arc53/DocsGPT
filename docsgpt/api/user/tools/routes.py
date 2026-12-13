@@ -294,7 +294,7 @@ _MOVE_THROUGH_MCP_SAVE = (
 
 
 class CredentialsRequired(Exception):
-    """A save moved a tool to a new origin without supplying new secrets."""
+    """A save requested a stored secret that cannot be carried forward."""
 
 
 class StoredCredentialsUnreadable(Exception):
@@ -524,8 +524,9 @@ def _seal_api_tool_secrets(new_config: dict, existing_config: dict, owner_id: st
 
     An incoming entry with a value replaces the stored one; an empty value with
     ``has_value`` keeps it (legacy plaintext values included); anything else
-    clears it. When an action's URL origin changes the stored values are not
-    carried over. A blob no key opens is refused only when a value would have
+    clears it. An authorized rename may consume a stored value once under
+    its original key in the same action and section. No secret follows a
+    change of origin. A blob no key opens is refused only when a value would have
     to be kept from it; re-entering every value replaces it with a fresh blob.
 
     Args:
@@ -537,8 +538,7 @@ def _seal_api_tool_secrets(new_config: dict, existing_config: dict, owner_id: st
         The config to persist.
 
     Raises:
-        CredentialsRequired: an origin changed, the client asked to keep a value,
-            and there is nothing to keep.
+        CredentialsRequired: The origin changed or a saved key is missing or reused.
         StoredCredentialsUnreadable: The stored blob cannot be opened and a
             value it would have supplied was not sent again.
     """
@@ -554,12 +554,17 @@ def _seal_api_tool_secrets(new_config: dict, existing_config: dict, owner_id: st
             action.get("url") if isinstance(action, dict) else ""
         )
         prior = {} if moved else stored.get(name, {})
+        retained: set[tuple[str, str]] = set()
         for section, param, spec in _secret_props(action):
+            source = spec.pop("renamed_from", param)
             value = spec.get("value")
             if _has_value(value):
                 kept = value
             elif spec.get("has_value"):
-                kept = (prior.get(section) or {}).get(param)
+                if not isinstance(source, str) or (section, source) in retained:
+                    raise CredentialsRequired("Each saved parameter can only be renamed once")
+                retained.add((section, source))
+                kept = (prior.get(section) or {}).get(source)
                 if not _has_value(kept):
                     if moved:
                         raise CredentialsRequired(_CREDENTIALS_FOR_NEW_SERVER)
@@ -567,7 +572,7 @@ def _seal_api_tool_secrets(new_config: dict, existing_config: dict, owner_id: st
                         raise StoredCredentialsUnreadable(
                             _STORED_SECRETS_UNREADABLE
                         )
-                    kept = None
+                    raise CredentialsRequired("Enter a value for the renamed or missing parameter")
             else:
                 kept = None
             spec["value"] = ""
@@ -601,7 +606,7 @@ def _api_tool_config_needs_credentials(new_config: dict, existing_config: dict) 
         if str(action.get("url") or "") != str(old.get("url") or ""):
             return True
         for _section, _param, spec in _secret_props(action):
-            if _has_value(spec.get("value")):
+            if "renamed_from" in spec or _has_value(spec.get("value")):
                 return True
     return False
 
@@ -654,6 +659,9 @@ def _api_tool_fixed_values_changed(new_config: dict, existing_config: dict) -> b
     if not isinstance(old_actions, dict) or not isinstance(new_actions, dict):
         return bool(old_actions) or bool(new_actions)
     for name, action in new_actions.items():
+        # A remap can swap two masked values without changing either key's marker.
+        if any("renamed_from" in spec for _, _, spec in _secret_props(action)):
+            return True
         old = old_actions.get(name)
         if not isinstance(old, dict) or not isinstance(action, dict):
             continue
@@ -1025,6 +1033,28 @@ def _stamp_action_access(tool: dict) -> dict:
     return tool
 
 
+def _redact_read_only_values(tool: dict) -> None:
+    """Keep action schemas and permissions while removing stored parameter values.
+
+    Args:
+        tool: A read-only tool response. Its API config is already a masked copy,
+            but ordinary actions still reference the database row.
+    """
+    actions = tool.get("actions")
+    if isinstance(actions, list):
+        actions = copy.deepcopy(actions)
+        tool["actions"] = actions
+    else:
+        actions = []
+    if tool.get("name") == "api_tool":
+        actions = [*actions, *(tool["config"].get("actions") or {}).values()]
+    for action in actions:
+        if isinstance(action, dict):
+            for _, _, param in iter_parameters(action):
+                if _has_value(param.get("value")):
+                    param.pop("value")
+
+
 def _tool_create_key(user: str, workspace: Workspace) -> Optional[str]:
     """Scope an optional create key to the caller and destination owner."""
     key = request.headers.get("Idempotency-Key")
@@ -1053,7 +1083,8 @@ class GetTools(Resource):
             "allowed_actions, team_role, origin and its filing in the workspace's folder tree (folder_id, "
             "folder_path [{id, name}] from the top-level folder down; built-in tools have none); the response "
             "echoes workspace {kind, team_id, role}. With a built-in create's Idempotency-Key header, "
-            "created_tool_id identifies its listed tool for 24 hours, or is null if unavailable."
+            "created_tool_id identifies its listed tool for 24 hours, or is null if unavailable. "
+            "Stored parameter values are omitted for callers without edit access."
         )
     )
     def get(self):
@@ -1175,6 +1206,11 @@ class GetTools(Resource):
                 shaped["in_chat"] = prefs.get(tid, False)
                 shaped["owner_label"] = access["shared_from"]["name"]
                 user_tools.append(shaped)
+
+            for tool in user_tools:
+                # Tool edits and connection management have different grants.
+                if "edit" not in tool["allowed_actions"]:
+                    _redact_read_only_values(tool)
 
             # ``scheduler`` is dual-registered (default chat tool + agent-
             # selectable builtin) and resolves to the same synthetic uuid5 id.
@@ -1696,6 +1732,14 @@ def _update_connection_secrets(conn, user, tool_doc, config, config_requirements
     return public
 
 
+_TOOL_CONFIG_DESCRIPTION = (
+    "Tool configuration. To rename a saved API header or query parameter, send its original name as "
+    "renamed_from on the new property with has_value true and an empty value. The caller must be allowed "
+    "to change fixed values. Only one property in the same action and section can retain each saved value, "
+    "and a change of URL origin requires new values."
+)
+
+
 @tools_ns.route("/update_tool")
 class UpdateTool(Resource):
     @api.expect(
@@ -1707,7 +1751,7 @@ class UpdateTool(Resource):
                 "displayName": fields.String(description="Display name for the tool"),
                 "customName": fields.String(description="Custom name for the tool"),
                 "description": fields.String(description="Tool description"),
-                "config": fields.Raw(description="Configuration of the tool"),
+                "config": fields.Raw(description=_TOOL_CONFIG_DESCRIPTION),
                 "actions": fields.List(
                     fields.Raw, description="Actions the tool can perform"
                 ),
@@ -1922,9 +1966,7 @@ class UpdateToolConfig(Resource):
             "UpdateToolConfigModel",
             {
                 "id": fields.String(required=True, description="Tool ID"),
-                "config": fields.Raw(
-                    required=True, description="Configuration of the tool"
-                ),
+                "config": fields.Raw(required=True, description=_TOOL_CONFIG_DESCRIPTION),
             },
         )
     )

@@ -1431,6 +1431,38 @@ describe('ToolConfig', () => {
         `button[aria-label="settings.tools.${action}Parameter"]`,
       );
 
+    it('sends the original key across repeated masked header and query renames', async () => {
+      await renderOpen(withFixedValues());
+      const rename = async (index: number, name: string) => {
+        await act(async () => parameterButtons('rename')[index].click());
+        const input = container.querySelector<HTMLInputElement>(
+          'input[aria-label="settings.tools.renameParameter"]',
+        )!;
+        await act(async () => setValue(input, name));
+        await pressEnter(input);
+      };
+      await rename(1, 'X-Temporary');
+      await rename(1, 'X-New');
+      await rename(2, 'new_query');
+      await rename(3, 'new_body');
+      updateTool.mockResolvedValue({ ok: true });
+      await act(async () => buttonByText('settings.tools.save')!.click());
+      const action = updateTool.mock.calls[0][0].config.actions.list;
+      expect(action.headers.properties['X-New']).toMatchObject({
+        value: '',
+        has_value: true,
+        renamed_from: 'Authorization',
+      });
+      expect(action.query_params.properties.new_query).toMatchObject({
+        value: '',
+        has_value: true,
+        renamed_from: 'key',
+      });
+      expect(action.body.properties.new_body).not.toHaveProperty(
+        'renamed_from',
+      );
+    });
+
     it.each([
       ['team Owner', { access: 'admin', origin: 'team', team_role: 'owner' }],
       [

@@ -22,6 +22,8 @@ from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.storage.db.source_config import SourceConfig
 
 if TYPE_CHECKING:
+    from sqlalchemy import Connection
+
     from docsgpt.connectors.team import ConnectionAccess
 
 STATUS_CONNECTED = "connected"
@@ -322,6 +324,7 @@ def serialize_parameters(action: dict, account_parameters: Optional[dict] = None
 
 def serialize_tool(
     row: dict, account_parameters: Optional[dict] = None, display_name: Optional[str] = None,
+    *, include_parameters: bool = True,
 ) -> dict:
     """A tool linked to a connection, with its actions, permissions and parameters.
 
@@ -331,6 +334,10 @@ def serialize_tool(
             :func:`connection_parameters`.
         display_name: The name to show instead of the stored one, from
             :func:`account_tool_names`.
+        include_parameters: Include the editable parameter list for a connection manager.
+
+    Returns:
+        The tool with action summaries and, when authorized, fixed values.
     """
     from docsgpt.connectors.permissions import action_access, action_permission
 
@@ -345,7 +352,7 @@ def serialize_tool(
                 "description": action.get("description", ""),
                 "access": access,
                 "permission": action_permission(action),
-                "parameters": serialize_parameters(action, account_parameters),
+                "parameters": serialize_parameters(action, account_parameters) if include_parameters else [],
                 # ``{p, scorer}`` while Admin > Guardrails warns on tool descriptions.
                 "injection": action.get("injection") if isinstance(action.get("injection"), dict) else None,
             }
@@ -360,7 +367,7 @@ def serialize_tool(
     }
 
 
-def connection_detail(conn, row: dict, viewer: Optional[str] = None) -> dict:
+def connection_detail(conn: Connection, row: dict, viewer: Optional[str] = None) -> dict:
     """A connection with the sources and tools it feeds.
 
     Args:
@@ -369,18 +376,24 @@ def connection_detail(conn, row: dict, viewer: Optional[str] = None) -> dict:
         viewer: The person reading it; adds the owner and permission fields (see :func:`serialize_connection`).
 
     Returns:
-        The connection with ``sources``, ``tools`` and ``writes``.
+        The connection with ``sources``, ``tools`` and ``writes``. Only a manager receives the tools'
+        parameters. Other readers can inspect action descriptions, warnings and permissions.
     """
     repo = ConnectorSessionsRepository(conn)
     status = normalize_status(row)
     sources = [serialize_source(s, status) for s in repo.list_sources(str(row["id"]))]
-    account_parameters = connection_parameters(row) if status == STATUS_CONNECTED else {}
     tool_rows = repo.list_tools(str(row["id"]))
+    detail = serialize_connection(row, {"sources": len(sources), "tools": len(tool_rows)}, conn=conn, viewer=viewer)
+    # Sync access doesn't grant access to connection settings. Avoid decrypting
+    # account-set parameters at all when returning the read-only summary.
+    can_manage = "manage" in detail.get("allowed_actions", ())
+    account_parameters = connection_parameters(row) if can_manage and status == STATUS_CONNECTED else {}
     names = account_tool_names(conn, tool_rows)
-    tools = [serialize_tool(t, account_parameters, names.get(str(t["id"]))) for t in tool_rows]
-    detail = serialize_connection(row, {"sources": len(sources), "tools": len(tools)}, conn=conn, viewer=viewer)
     detail["sources"] = sources
-    detail["tools"] = tools
+    detail["tools"] = [
+        serialize_tool(t, account_parameters, names.get(str(t["id"])), include_parameters=can_manage)
+        for t in tool_rows
+    ]
     detail["writes"] = builtin_writes(catalog.get_definition(detail["connector_key"]), tool_rows)
     return detail
 
