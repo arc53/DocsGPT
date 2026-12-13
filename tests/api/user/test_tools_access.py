@@ -185,7 +185,10 @@ class TestGetToolsAccess:
         header = row["config"]["actions"]["get_users"]["headers"]["properties"]["X-Key"]
         assert header == {**header, "value": "", "has_value": True}
 
-    def test_viewer_cannot_read_personal_tool_or_api_body_values(self, app: Flask, pg_conn: Connection) -> None:
+    @pytest.mark.parametrize("non_list_actions", [False, True])
+    def test_viewer_cannot_read_personal_tool_or_api_body_values(
+        self, app: Flask, pg_conn: Connection, non_list_actions: bool
+    ) -> None:
         """A viewer sees the schema and permissions while the owner keeps the stored values."""
         config = _api_config()
         config["actions"]["get_users"]["body"]["properties"] = {
@@ -194,6 +197,9 @@ class TestGetToolsAccess:
             "silent": {"type": "boolean", "filled_by_llm": False, "value": False},
         }
         api = _tool(pg_conn, name="api_tool", config=config)
+        if non_list_actions:
+            # API actions belong to config, even if the separate actions column has the wrong shape.
+            UserToolsRepository(pg_conn).update(str(api["id"]), OWNER, {"actions": {}})
         builtin = _pinned_tool(pg_conn)
         for tool in (api, builtin):
             _share(pg_conn, tool["id"], "bob", "viewer")

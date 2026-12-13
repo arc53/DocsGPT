@@ -1085,6 +1085,9 @@ def test_api_tool_actions_round_trip_redacted(
     user = "u_api_tool"
     _fake_api_tool(monkeypatch)
     config = _stored_api_tool_config()
+    config["actions"]["get_pet"]["parameters"] = {
+        "properties": {"limit": {"type": "integer", "filled_by_llm": False, "value": 5}}
+    }
     if sealed:
         config = _seal_api_tool_secrets(config, {}, user)
     tool = UserToolsRepository(pg_conn).create(
@@ -1127,6 +1130,7 @@ def test_api_tool_actions_round_trip_redacted(
     action = row["config"]["actions"]["get_pet"]
     assert action["url"] == "https://api.example.com/pets/{petId}"
     assert action["method"] == "GET"
+    assert action["parameters"]["properties"]["limit"]["value"] == 5
     # The blanked pinned header is called out — the request would silently
     # omit it until the importer sets a value in the tool's settings.
     assert any("Authorization" in w for w in result["warnings"])
