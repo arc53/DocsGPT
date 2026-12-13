@@ -1,19 +1,18 @@
+import { configureStore } from '@reduxjs/toolkit';
 import { createInstance } from 'i18next';
 import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { Provider } from 'react-redux';
 import { MemoryRouter } from 'react-router-dom';
 
 import { ApiError } from '../api/services/apiError';
 import en from '../locale/en.json';
+import preference, { setToken } from '../preferences/preferenceSlice';
 
 const i18n = createInstance();
-const auth = vi.hoisted(() => ({ token: 'token' as string | null }));
+const auth = { token: 'token' as string | null };
 const sessionToken = (sub: string, generation: number) =>
   `header.${btoa(JSON.stringify({ sub, generation }))}.signature`;
-vi.mock('react-redux', () => ({
-  useSelector: () => auth.token,
-  useStore: () => ({ getState: () => ({ preference: auth }) }),
-}));
 
 vi.mock('react-i18next', () => ({
   Trans: ({ i18nKey }: { i18nKey: string }) => i18nKey,
@@ -66,18 +65,29 @@ vi.mock('../api/services/devicesService', () => ({
 
 import type { Device } from '../api/services/devicesService';
 import type { UserToolType } from './types';
+import deviceSaves from './deviceSavesSlice';
 import RemoteDeviceConfig from './RemoteDeviceConfig';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const goBack = vi.fn();
 
-// The leave guard's beforeunload hook reads the router.
-const page = (selectedTool: UserToolType) => (
-  <MemoryRouter>
-    <RemoteDeviceConfig tool={selectedTool} handleGoBack={goBack} />
-  </MemoryRouter>
-);
+const makeStore = () =>
+  configureStore({ reducer: { preference, deviceSaves } });
+let store: ReturnType<typeof makeStore>;
+
+const page = (selectedTool: UserToolType | null) => {
+  store.dispatch(setToken(auth.token));
+  return (
+    <Provider store={store}>
+      <MemoryRouter>
+        {selectedTool && (
+          <RemoteDeviceConfig tool={selectedTool} handleGoBack={goBack} />
+        )}
+      </MemoryRouter>
+    </Provider>
+  );
+};
 
 const tool = {
   id: 'tool-1',
@@ -133,6 +143,7 @@ describe('RemoteDeviceConfig', () => {
     copy.mockReset().mockResolvedValue(true);
     goBack.mockReset();
     auth.token = 'token';
+    store = makeStore();
     confirmProps.current = null;
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -462,9 +473,53 @@ describe('RemoteDeviceConfig', () => {
     const pending = await queueAskWhileSavingFull('Desk machine');
     await act(async () => root.render(null));
     auth.token = sessionToken('bob', 1);
+    store.dispatch(setToken(auth.token));
     await act(async () => pending.resolve(device({ approval_mode: 'full' })));
     expect(updateDevice).toHaveBeenCalledOnce();
     expect(goBack).not.toHaveBeenCalled();
+  });
+
+  it('waits for the previous editor’s queued Full change before reopening the same device', async () => {
+    const ask = deferredDevice();
+    const full = deferredDevice();
+    updateDevice
+      .mockReturnValueOnce(ask.promise)
+      .mockReturnValueOnce(full.promise);
+    await render(device({ approval_mode: 'full' }));
+    await selectMode('ask');
+    await clickSave();
+    await selectMode('full');
+    await clickCrumb();
+    await act(async () =>
+      dialogButton(saveDialog()!, 'components.unsavedChanges.save').click(),
+    );
+    await act(async () => root.render(page(null)));
+    await act(async () => ask.resolve(device({})));
+    expect(updateDevice).toHaveBeenLastCalledWith(
+      'dev-1',
+      { approval_mode: 'full' },
+      'token',
+    );
+    await render(device({}));
+    expect(getDevice).toHaveBeenCalledOnce();
+    expect(container.querySelector('input')).toBeNull();
+    const saved = device({ approval_mode: 'full' });
+    getDevice.mockResolvedValueOnce(saved);
+    await act(async () => full.resolve(saved));
+    expect(getDevice).toHaveBeenCalledTimes(2);
+    checkModes('full', 'full');
+    expect(goBack).not.toHaveBeenCalled();
+  });
+
+  it('does not resume an old queue when the account switches away and back', async () => {
+    const pending = await queueAskWhileSavingFull();
+    await act(async () => root.render(page(null)));
+    store.dispatch(setToken(sessionToken('other', 1)));
+    store.dispatch(setToken(auth.token));
+    await render(device({}));
+    expect(getDevice).toHaveBeenCalledTimes(2);
+    await act(async () => pending.resolve(device({ approval_mode: 'full' })));
+    expect(updateDevice).toHaveBeenCalledOnce();
   });
 
   it('confirms Ask even when the response to a committed Full change is lost', async () => {

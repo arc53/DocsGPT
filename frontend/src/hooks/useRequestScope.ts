@@ -5,7 +5,7 @@ import { selectToken } from '../preferences/preferenceSlice';
 import type { RootState } from '../store';
 import { readerIdFromToken } from '../utils/personLabel';
 
-const principalOf = (token: string | null) => {
+export const principalOf = (token: string | null) => {
   const readerId = readerIdFromToken(token);
   return readerId ? `user:${readerId}` : token && `token:${token}`;
 };

@@ -1,6 +1,7 @@
 import { Trash2 } from 'lucide-react';
 import React from 'react';
 import { Trans, useTranslation } from 'react-i18next';
+import { useSelector, useStore } from 'react-redux';
 
 import { ApiError } from '../api/services/apiError';
 import devicesService, {
@@ -28,8 +29,9 @@ import { Separator } from '../components/ui/separator';
 import { StatusTag } from '../components/ui/status-mark';
 import { useLeaveGuard } from '../hooks/useLeaveGuard';
 import { useQueuedSave } from '../hooks/useQueuedSave';
-import { useRequestScope } from '../hooks/useRequestScope';
+import { principalOf, useRequestScope } from '../hooks/useRequestScope';
 import { ActiveState } from '../models/misc';
+import type { RootState } from '../store';
 import { can } from '../utils/accessUtils';
 import {
   EMPTY_VALUE,
@@ -40,6 +42,7 @@ import { isDeviceOnline } from '../utils/deviceUtils';
 import { pythonStrip } from '../utils/pythonStrip';
 import DeviceApprovalField from './DeviceApprovalField';
 import DeviceAuditList from './DeviceAuditList';
+import { finishSave, queueSave } from './deviceSavesSlice';
 import RevokeDeviceModal from './RevokeDeviceModal';
 import { type DeviceChanges, saveDeviceChanges } from './saveDeviceChanges';
 import { UserToolType } from './types';
@@ -77,6 +80,17 @@ function DeviceEditor({
   getSaveToken: () => string | null | undefined;
 }) {
   const { t } = useTranslation();
+  const store = useStore<RootState>();
+  const owner = React.useId();
+  const waiting = useSelector((state: RootState) => {
+    const queue = state.deviceSaves.byDevice[deviceId];
+    return !!queue && queue.owner !== owner;
+  });
+  // Switching accounts invalidates the old queue even after switching back.
+  const queuedToken = () => {
+    if (store.getState().deviceSaves.byDevice[deviceId]?.owner === owner)
+      return getSaveToken();
+  };
 
   const canEdit = can(tool, 'edit');
   const canRevoke = !!deviceId && can(tool, 'delete');
@@ -183,8 +197,8 @@ function DeviceEditor({
     () => hasUnsavedChanges || revokeState === 'ACTIVE',
   );
   React.useEffect(() => {
-    if (!keepDraft()) loadDevice();
-  }, [loadDevice]);
+    if (!waiting && !keepDraft()) loadDevice();
+  }, [loadDevice, waiting]);
 
   // The crumb goes back through a callback, not a route, so it asks here;
   // the guard covers a reload or a closed tab.
@@ -200,11 +214,11 @@ function DeviceEditor({
   // Rejects on failure, so the leave prompt can keep its error open. The
   // inline Save and the leave prompt's share one queue: a save asked for
   // while another runs waits, then sends the edit as it stands.
-  const saveDevice = useQueuedSave(async (queued) => {
+  const saveInOrder = useQueuedSave(async (queued) => {
     const stored = storedDevice.current;
     if (
       !canEdit ||
-      getSaveToken() === undefined ||
+      queuedToken() === undefined ||
       !deviceId ||
       !stored ||
       stored.device.id !== deviceId ||
@@ -237,7 +251,7 @@ function DeviceEditor({
           changes: payload,
           reversingFull: unconfirmed?.approval_mode === 'full',
         },
-        getSaveToken,
+        queuedToken,
         (current) => {
           baseline = current;
           remember(current, payload);
@@ -284,6 +298,19 @@ function DeviceEditor({
     }
   });
 
+  const saveDevice = async () => {
+    const current = getSaveToken();
+    if (current === undefined) return;
+    store.dispatch(
+      queueSave({ deviceId, owner, principal: principalOf(current) }),
+    );
+    try {
+      await saveInOrder();
+    } finally {
+      store.dispatch(finishSave({ deviceId, owner }));
+    }
+  };
+
   const handleSaveChanges = async () => {
     const requestId = loadRequestId.current;
     try {
@@ -304,7 +331,7 @@ function DeviceEditor({
     ? t('settings.devices.seen', { status: connectionState, time: lastSeenAgo })
     : connectionState;
 
-  if (loading) {
+  if (loading || waiting) {
     return <LoadingState fill="block" size="lg" />;
   }
 
