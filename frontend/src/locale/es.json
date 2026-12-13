@@ -2742,9 +2742,7 @@
     "addAction": {
       "actionNamePlaceholder": "Nombre de la acción",
       "addButton": "Agregar",
-      "formatHelp": "Usa solo letras, números, guiones bajos y guiones (p. ej., `get_data`, `send_report`, etc.)",
-      "invalidFormat": "Formato de nombre de función no válido. Usa solo letras, números, guiones bajos y guiones.",
-      "title": "Nueva acción"
+      "formatHelp": "Usa letras, números, guiones bajos o guiones."
     },
     "agentDetails": {
       "actionFailed": "No funcionó. Inténtalo de nuevo.",

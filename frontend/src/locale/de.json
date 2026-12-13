@@ -2638,9 +2638,7 @@
     "addAction": {
       "actionNamePlaceholder": "Aktionsname",
       "addButton": "Hinzufügen",
-      "formatHelp": "Verwende nur Buchstaben, Zahlen, Unterstriche und Bindestriche (z.B. `get_data`, `send_report`, etc.)",
-      "invalidFormat": "Ungültiges Funktionsnamenformat. Verwende nur Buchstaben, Zahlen, Unterstriche und Bindestriche.",
-      "title": "Neue Aktion"
+      "formatHelp": "Verwende Buchstaben, Zahlen, Unterstriche oder Bindestriche."
     },
     "agentDetails": {
       "actionFailed": "Das hat nicht funktioniert. Bitte versuche es erneut.",

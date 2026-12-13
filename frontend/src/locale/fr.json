@@ -2742,9 +2742,7 @@
     "addAction": {
       "actionNamePlaceholder": "Nom de l’action",
       "addButton": "Ajouter",
-      "formatHelp": "Utilisez uniquement des lettres, des chiffres, des traits de soulignement et des tirets (par ex. `get_data`, `send_report`, etc.)",
-      "invalidFormat": "Format de nom de fonction non valide. Utilisez uniquement des lettres, des chiffres, des traits de soulignement et des tirets.",
-      "title": "Nouvelle action"
+      "formatHelp": "Utilisez des lettres, des chiffres, des traits de soulignement ou des tirets."
     },
     "agentDetails": {
       "actionFailed": "Cela n’a pas fonctionné. Veuillez réessayer.",

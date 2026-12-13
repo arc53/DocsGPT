@@ -2657,11 +2657,9 @@
   },
   "modals": {
     "addAction": {
-      "actionNamePlaceholder": "Action Name",
+      "actionNamePlaceholder": "Action name",
       "addButton": "Add",
-      "formatHelp": "Use only letters, numbers, underscores, and hyphens (e.g., `get_data`, `send_report`, etc.)",
-      "invalidFormat": "Invalid function name format. Use only letters, numbers, underscores, and hyphens.",
-      "title": "New Action"
+      "formatHelp": "Use letters, numbers, underscores or hyphens."
     },
     "agentDetails": {
       "actionFailed": "That didn't work. Please try again.",

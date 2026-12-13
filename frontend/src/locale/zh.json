@@ -2606,9 +2606,7 @@
     "addAction": {
       "actionNamePlaceholder": "操作名称",
       "addButton": "添加",
-      "formatHelp": "只能使用字母、数字、下划线和连字符（例如 `get_data`、`send_report` 等）",
-      "invalidFormat": "函数名称格式无效。只能使用字母、数字、下划线和连字符。",
-      "title": "新建操作"
+      "formatHelp": "请使用英文字母、数字、下划线或连字符。"
     },
     "agentDetails": {
       "actionFailed": "操作未成功，请重试。",

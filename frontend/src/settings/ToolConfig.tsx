@@ -285,10 +285,7 @@ export default function ToolConfig({
   const handleAddNewAction = (actionName: string) => {
     const toolCopy = tool as APIToolType;
 
-    if (toolCopy.config.actions && toolCopy.config.actions[actionName]) {
-      alert(t('settings.tools.actionAlreadyExists'));
-      return;
-    }
+    if (Object.hasOwn(toolCopy.config.actions ?? {}, actionName)) return false;
 
     const newAction: APIActionType = {
       name: actionName,
@@ -319,6 +316,7 @@ export default function ToolConfig({
         actions: { ...toolCopy.config.actions, [actionName]: newAction },
       },
     });
+    return true;
   };
 
   const handleImportActions = (actions: APIActionType[]) => {

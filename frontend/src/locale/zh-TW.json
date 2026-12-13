@@ -2606,9 +2606,7 @@
     "addAction": {
       "actionNamePlaceholder": "操作名稱",
       "addButton": "新增",
-      "formatHelp": "只能使用字母、數字、底線和連字號（例如 `get_data`、`send_report` 等）",
-      "invalidFormat": "函式名稱格式無效。只能使用字母、數字、底線和連字號。",
-      "title": "新增操作"
+      "formatHelp": "請使用英文字母、數字、底線或連字號。"
     },
     "agentDetails": {
       "actionFailed": "操作未成功，請再試一次。",

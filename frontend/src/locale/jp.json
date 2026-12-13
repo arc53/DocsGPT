@@ -2606,9 +2606,7 @@
     "addAction": {
       "actionNamePlaceholder": "アクション名",
       "addButton": "追加",
-      "formatHelp": "英字、数字、アンダースコア、ハイフンのみを使用してください（例: `get_data`、`send_report` など）",
-      "invalidFormat": "関数名の形式が無効です。英字、数字、アンダースコア、ハイフンのみを使用してください。",
-      "title": "新しいアクション"
+      "formatHelp": "英字、数字、アンダースコア、ハイフンを使用してください。"
     },
     "agentDetails": {
       "actionFailed": "うまくいきませんでした。もう一度お試しください。",
