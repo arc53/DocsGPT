@@ -43,6 +43,7 @@ import {
 } from './message-input/composerDraft';
 
 import AddToolModal from '../modals/AddToolModal';
+import { toolListInvalidated } from '../modals/useCreateTool';
 import { ActiveState, Doc } from '../models/misc';
 import {
   selectAttachmentBudgetShare,
@@ -61,6 +62,8 @@ import { chatUsageScope } from '../payer/usageSlice';
 import type { AppDispatch, RootState } from '../store';
 import Upload from '../upload/Upload';
 import { isTouchDevice } from '../utils/browserUtils';
+import { requestWorkspace } from '../workspace/requestWorkspace';
+import { workspaceListenerMiddleware } from '../workspace/workspaceListener';
 import { Button } from './ui/button';
 import { IconButton } from './ui/icon-button';
 import { type MultiSelectPopoverItem } from './MultiSelectPopover';
@@ -1600,8 +1603,11 @@ export default function MessageInput({
   // newest request's answer, from this composer or one a chat switch
   // unmounted, so a slow older one can't undo a toggle.
   const fetchUserTools = useCallback(() => {
-    (dispatch as AppDispatch)(loadChatTools({ token }));
-  }, [token, dispatch]);
+    // A create can outlive the access token it started with.
+    (dispatch as AppDispatch)(
+      loadChatTools({ token: selectToken(store.getState()) }),
+    );
+  }, [dispatch, store]);
 
   // Launched from the Tools picker; the modals live here because the picker
   // closes when a sign-in opens.
@@ -1610,15 +1616,23 @@ export default function MessageInput({
   // Loaded up front so the Tools pill shows its count before the picker is
   // opened; opening it refetches.
   useEffect(() => {
-    if (showToolButton) fetchUserTools();
-  }, [showToolButton, fetchUserTools]);
+    if (!showToolButton) return;
+    fetchUserTools();
+    // A previous chat's Add tool dialog may finish after this load.
+    return workspaceListenerMiddleware.startListening({
+      actionCreator: toolListInvalidated,
+      effect: ({ payload }) => {
+        if (payload === requestWorkspace()) fetchUserTools();
+      },
+    });
+  }, [showToolButton, fetchUserTools, token]);
 
   useEffect(() => {
     if (isToolsPopupOpen) {
       fetchUserTools();
       (dispatch as AppDispatch)(loadConnectors({ token }));
     }
-  }, [isToolsPopupOpen, fetchUserTools]);
+  }, [isToolsPopupOpen, fetchUserTools, token]);
 
   // Remote devices' online state, asked for when the picker opens.
   const deviceOnline = useDeviceOnline(isToolsPopupOpen, userTools);
@@ -2033,12 +2047,7 @@ export default function MessageInput({
           modalState={addToolModalState}
           setModalState={setAddToolModalState}
           getUserTools={fetchUserTools}
-          onToolsCreated={() => {
-            // A create can outlive the access token it started with.
-            (dispatch as AppDispatch)(
-              loadChatTools({ token: selectToken(store.getState()) }),
-            );
-          }}
+          onToolsCreated={fetchUserTools}
         />
       )}
 
