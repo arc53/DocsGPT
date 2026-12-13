@@ -91,6 +91,14 @@ const userTool = {
   ],
 } as unknown as UserToolType;
 
+const multiTool = {
+  ...userTool,
+  actions: [
+    ...userTool.actions,
+    { ...userTool.actions[0], name: 'read_article' },
+  ],
+};
+
 const apiTool = {
   id: 'tool-2',
   name: 'api_tool',
@@ -237,7 +245,7 @@ describe('ToolConfig', () => {
   });
 
   it('renders the actions search as a labelled pill SearchInput with an inset icon', async () => {
-    await render(userTool);
+    await render(multiTool);
     const label = Array.from(container.querySelectorAll('label')).find(
       (el) => el.textContent === 'settings.tools.searchActions',
     );
@@ -505,7 +513,7 @@ describe('ToolConfig', () => {
       (el) => el.textContent === 'settings.tools.actions',
     );
     expect(heading?.className).toContain('text-lg font-semibold');
-    const header = heading?.closest('[data-slot="section-header"]');
+    const header = heading?.closest('[data-slot="action-bar"]');
     expect(header?.contains(buttonByText('settings.tools.importSpec')!)).toBe(
       true,
     );
@@ -526,7 +534,7 @@ describe('ToolConfig', () => {
   it('renders the API action form as square fields with remove icons', async () => {
     await render(apiTool);
     const deleteAction = container.querySelector<HTMLElement>(
-      'button[aria-label="settings.tools.delete"]',
+      'button[aria-label="settings.tools.deleteAction"]',
     );
     expect(deleteAction?.hasAttribute('title')).toBe(false);
     expect(deleteAction?.dataset.variant).toBe('ghost-destructive-on-accent');
@@ -545,7 +553,9 @@ describe('ToolConfig', () => {
     expect(urlField?.dataset.shape).not.toBe('pill');
     expect(urlField?.dataset.size).toBe('default');
     const triggers = Array.from(
-      container.querySelectorAll<HTMLElement>('[data-slot="select-trigger"]'),
+      container.querySelectorAll<HTMLElement>(
+        'fieldset [data-slot="select-trigger"]',
+      ),
     );
     expect(triggers).toHaveLength(2);
     triggers.forEach((trigger) => {
@@ -579,7 +589,7 @@ describe('ToolConfig', () => {
     expect(
       container.querySelector(`[aria-describedby~="${hint?.id}"]`),
     ).not.toBeNull();
-    const headers = Array.from(container.querySelectorAll('h3')).find(
+    const headers = Array.from(container.querySelectorAll('h4')).find(
       (el) => el.textContent === 'settings.tools.headers',
     );
     expect(headers?.className).toContain('text-sm font-semibold');
@@ -677,7 +687,7 @@ describe('ToolConfig', () => {
       'button[aria-expanded][aria-controls]',
     )!;
     const trash = toggle.parentElement!.querySelector<HTMLElement>(
-      'button[aria-label="settings.tools.delete"]',
+      'button[aria-label="settings.tools.deleteAction"]',
     )!;
     expect(trash).not.toBeNull();
     expect(trash.dataset.variant).toBe('ghost-destructive-on-accent');
@@ -876,7 +886,7 @@ describe('ToolConfig', () => {
     });
 
     it('keeps the actions search usable when read-only', async () => {
-      await render({ ...userTool, ...viewer } as UserToolType);
+      await render({ ...multiTool, ...viewer } as UserToolType);
       const label = Array.from(container.querySelectorAll('label')).find(
         (el) => el.textContent === 'settings.tools.searchActions',
       )!;
@@ -1107,12 +1117,148 @@ describe('ToolConfig', () => {
         `[data-slot="select-trigger"][aria-label="${P}.label"]`,
       );
 
+    const search = () =>
+      container.querySelector<HTMLInputElement>('input[data-shape="pill"]');
+    const filter = (value: string) =>
+      act(async () => {
+        Object.getOwnPropertyDescriptor(
+          HTMLInputElement.prototype,
+          'value',
+        )?.set?.call(search(), value);
+        search()!.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    const selectOption = async (trigger: Element, label: string) => {
+      await act(async () => {
+        trigger.dispatchEvent(
+          new PointerEvent('pointerdown', {
+            bubbles: true,
+            button: 0,
+            pointerType: 'mouse',
+          }),
+        );
+      });
+      const option = Array.from(
+        document.querySelectorAll<HTMLElement>('[role="option"]'),
+      ).find((el) => el.textContent === label)!;
+      await act(async () => option.click());
+    };
+    it.each([userTool, apiTool])(
+      'gives a lone action a row permission without search or a tally ($name)',
+      async (tool) => {
+        await renderLive(tool);
+        expect(search()).toBeNull();
+        expect(group('write').querySelector('[data-slot="count"]')).toBeNull();
+        expect(choice('write', 'customize')).toBeNull();
+        expect(rowSelects('write')).toHaveLength(1);
+        await selectOption(rowSelects('write')[0], P + '.off');
+        expect(
+          group('write')
+            .querySelector('button[aria-expanded]')
+            ?.getAttribute('aria-expanded'),
+        ).toBe('false');
+      },
+    );
+    it('uses the entire group for mixed state and bulk edits, including hidden actions', async () => {
+      await renderLive({
+        ...memory,
+        actions: [
+          memory.actions[2],
+          memory.actions[0],
+          { ...memory.actions[1], require_approval: false },
+        ],
+      });
+      await filter('  memory create ');
+      expect(choice('write', 'customize').getAttribute('data-state')).toBe(
+        'on',
+      );
+      expect(rowSelects('write')).toHaveLength(1);
+      expect(group('write').textContent).toContain(
+        'settings.tools.filteredGroup',
+      );
+      await act(async () =>
+        group('write')
+          .querySelector<HTMLButtonElement>('button[aria-expanded]')!
+          .click(),
+      );
+      expect(
+        buttonByText('settings.tools.save')!.hasAttribute('disabled'),
+      ).toBe(true);
+      await act(async () => choice('write', 'off').click());
+      await act(async () => choice('write', 'customize').click());
+      await selectOption(rowSelects('write')[0], P + '.ask');
+      updateTool.mockResolvedValue({ ok: true });
+      await act(async () => buttonByText('settings.tools.save')!.click());
+      expect(updateTool.mock.calls[0][0].actions).toMatchObject([
+        { name: 'memory_delete', active: false, require_approval: false },
+        { name: 'memory_view', active: true },
+        { name: 'memory_create', active: true, require_approval: true },
+      ]);
+      await filter('no match');
+      expect(container.textContent).toContain('settings.tools.noActionsMatch');
+      expect(search()).not.toBeNull();
+    });
+    const pair = {
+      ...apiTool,
+      config: {
+        actions: {
+          list: apiTool.config.actions.list,
+          get_one: {
+            ...apiTool.config.actions.list,
+            name: 'get_one',
+            method: 'GET' as const,
+            url: 'https://example.com/unique',
+          },
+        },
+      },
+    };
+    it('groups by method after an edit and keeps search available for two singletons', async () => {
+      await renderLive(pair);
+      expect(search()).not.toBeNull();
+      expect(rowSelects('read')).toHaveLength(1);
+      expect(rowSelects('write')).toHaveLength(1);
+      await filter('unique');
+      expect(group('write')).toBeNull();
+      await filter('');
+      await act(async () =>
+        group('read')
+          .querySelector<HTMLButtonElement>('button[aria-expanded]')!
+          .click(),
+      );
+      await selectOption(
+        group('read').querySelector('fieldset [data-slot="select-trigger"]')!,
+        'POST',
+      );
+      expect(group('read')).toBeNull();
+      expect(choice('write', 'customize')).not.toBeNull();
+      expect((current as APIToolType).config.actions.get_one.method).toBe(
+        'POST',
+      );
+    });
+    it('clears a stale search after removing one of two actions', async () => {
+      await renderLive(pair);
+      await filter('unique');
+      await act(async () =>
+        group('read')
+          .querySelector<HTMLButtonElement>(
+            '[aria-label="settings.tools.deleteAction"]',
+          )!
+          .click(),
+      );
+      await act(async () => {
+        await confirm.props!.handleSubmit();
+      });
+      expect(search()).toBeNull();
+      expect(group('write').textContent).toContain('List');
+      await renderLive(pair);
+      expect(search()?.value).toBe('');
+    });
+
     it('groups the actions as the drawer does, named in words', async () => {
       await renderLive(memory);
       expect(
-        Array.from(container.querySelectorAll('h4')).map(titleWithCount),
+        Array.from(container.querySelectorAll('h3')).map(titleWithCount),
       ).toEqual([
-        'settings.connectors.capabilityPlain.read [1]',
+        'settings.connectors.capabilityPlain.read [undefined]',
         'settings.connectors.capabilityPlain.write [2]',
       ]);
       expect(group('read').textContent).toContain('Memory view');
@@ -1121,7 +1267,8 @@ describe('ToolConfig', () => {
       // One vocabulary: no Approval or on/off switches.
       expect(container.querySelector('[role="switch"]')).toBeNull();
       expect(container.textContent).not.toContain('Approval');
-      expect(choice('read', 'always').getAttribute('data-state')).toBe('on');
+      expect(choice('read', 'customize')).toBeNull();
+      expect(rowSelects('read')[0].textContent).toBe(P + '.always');
       expect(choice('write', 'ask').getAttribute('data-state')).toBe('on');
     });
 
@@ -1136,7 +1283,7 @@ describe('ToolConfig', () => {
         ['memory_create', false, false],
         ['memory_delete', false, false],
       ]);
-      await act(async () => choice('read', 'ask').click());
+      await selectOption(rowSelects('read')[0], P + '.ask');
       expect((current as UserToolType).actions[0]).toMatchObject({
         active: true,
         require_approval: true,
@@ -1148,7 +1295,7 @@ describe('ToolConfig', () => {
       expect(rowSelects('write')).toHaveLength(0);
       await act(async () => choice('write', 'customize').click());
       expect(rowSelects('write')).toHaveLength(2);
-      expect(rowSelects('read')).toHaveLength(0);
+      expect(rowSelects('read')).toHaveLength(1);
     });
 
     it('opens on Customize when a group disagrees', async () => {
@@ -1169,7 +1316,7 @@ describe('ToolConfig', () => {
       await renderLive(apiTool);
       expect(container.querySelector('[data-access="read"]')).toBeNull();
       expect(group('write').textContent).toContain('List');
-      await act(async () => choice('write', 'ask').click());
+      await selectOption(rowSelects('write')[0], P + '.ask');
       expect(
         (current as APIToolType).config.actions.list.require_approval,
       ).toBe(true);

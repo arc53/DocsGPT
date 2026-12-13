@@ -5976,6 +5976,7 @@
       "customNameHint": "Leer lassen, um „{{name}}“ zu verwenden.",
       "customNamePlaceholder": "Gib einen benutzerdefinierten Namen ein (optional)",
       "delete": "Löschen",
+      "deleteAction": "Aktion „{{name}}“ löschen",
       "deleteActionConsequence": "Sie wird entfernt, wenn du das Tool speicherst.",
       "deleteActionWarning": "\"{{name}}\" löschen?",
       "deleteConsequence": "Seine Einstellungen und Aktionen werden ebenfalls gelöscht. Dies kann nicht rückgängig gemacht werden.",
@@ -5991,6 +5992,7 @@
       "fieldType": "Feldtyp",
       "fileFailed": "Das Werkzeug wurde hinzugefügt, konnte aber nicht in diesen Ordner gelegt werden.",
       "filledBy": "Ausgefüllt von",
+      "filteredGroup": "{{shown}} von {{total}} angezeigt. Änderungen an der Gruppe gelten für alle {{total}}.",
       "filters": {
         "all": "Alle"
       },

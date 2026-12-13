@@ -1,11 +1,4 @@
-import {
-  ChevronRight,
-  CircleCheck,
-  CircleX,
-  Plus,
-  Trash2,
-  Upload,
-} from 'lucide-react';
+import { CircleCheck, CircleX, Plus, Trash2, Upload } from 'lucide-react';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
@@ -13,7 +6,7 @@ import { useSelector } from 'react-redux';
 import userService from '../api/services/userService';
 import ConfigFields, { shouldShowField } from '../components/ConfigFields';
 import ViewOnlyNotice from '../components/ViewOnlyNotice';
-import SearchInput from '../components/SearchInput';
+import ToolActions from './ToolActions';
 import UnsavedChangesDialog from '../components/UnsavedChangesDialog';
 import { Alert, AlertDescription } from '../components/ui/alert';
 import {
@@ -23,9 +16,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '../components/ui/select';
-import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
-import { Collapsible } from '../components/ui/collapsible';
 import { EmptyState } from '../components/ui/empty-state';
 import { FormField } from '../components/ui/form-field';
 import { IconButton } from '../components/ui/icon-button';
@@ -43,14 +34,6 @@ import {
 } from '../components/ui/table';
 import AddActionModal from '../modals/AddActionModal';
 import ConfirmationModal from '../modals/ConfirmationModal';
-import { actionTitle } from '../connectors/i18n';
-import {
-  InjectionFlagBadge,
-  injectionFlagged,
-} from '../connectors/injectionWarning';
-import PermissionGroup, {
-  PermissionSelect,
-} from '../connectors/PermissionGroup';
 import type { ActionPermission } from '../connectors/types';
 import ToolIcon from '../components/ToolIcon';
 import { ActionBar, ActionBarTitle } from '../components/ui/action-bar';
@@ -60,11 +43,9 @@ import { SettingRow } from '../components/ui/setting-row';
 import ImportSpecModal from '../modals/ImportSpecModal';
 import { ActiveState } from '../models/misc';
 import { selectToken } from '../preferences/preferenceSlice';
-import { getMethodBadgeVariant } from '../utils/httpMethodColors';
 import { can, isOwner } from '../utils/accessUtils';
 import { isSharedOAuthMcp } from '../utils/toolUtils';
 import { areObjectsEqual } from '../utils/objectUtils';
-import { cn, focusRing } from '@/lib/utils';
 import { APIActionType, APIToolType, UserToolType } from './types';
 
 const BODY_TYPE_HINT_KEYS: Record<string, string> = {
@@ -89,12 +70,7 @@ const ToolAccessContext = React.createContext({
   canFixValues: true,
 });
 
-type Access = 'read' | 'write';
 type Permissioned = { active: boolean; require_approval?: boolean };
-
-/** An action's permission from its stored flags (as the server reads them). */
-const permissionOf = (action: Permissioned): ActionPermission =>
-  action.active === false ? 'off' : action.require_approval ? 'ask' : 'always';
 
 /** The action with `permission` written onto its `active` / `require_approval`. */
 function withPermission<T extends Permissioned>(
@@ -105,50 +81,6 @@ function withPermission<T extends Permissioned>(
     ...action,
     active: permission !== 'off',
     require_approval: permission === 'ask',
-  };
-}
-
-/**
- * Whether an API tool action reads or writes: by its HTTP method, as
- * `connectors/permissions.py` `action_access` decides.
- */
-const apiActionAccess = (action: APIActionType): Access =>
-  ['GET', 'HEAD', 'OPTIONS'].includes((action.method || '').toUpperCase())
-    ? 'read'
-    : 'write';
-
-/**
- * Splits `items` into the drawer's two groups, reads then writes, dropping
- * an empty one. An action without a declared access counts as a write, the
- * server's own default.
- */
-function accessGroups<T>(
-  items: T[],
-  accessOf: (item: T) => Access | undefined,
-) {
-  return (['read', 'write'] as const)
-    .map((access) => ({
-      access,
-      items: items.filter((item) => (accessOf(item) ?? 'write') === access),
-    }))
-    .filter((group) => group.items.length > 0);
-}
-
-/**
- * The ToggleGroup header of one access group on the Tools page editor,
- * the same skeleton as the connection drawer's permissions.
- */
-function groupProps(
-  t: (key: string, options?: Record<string, unknown>) => string,
-  access: Access,
-  count: number,
-) {
-  const name = t(`settings.connectors.capabilityPlain.${access}`);
-  return {
-    'data-access': access,
-    title: name,
-    count,
-    groupLabel: t('settings.connectors.permission.groupLabel', { group: name }),
   };
 }
 
@@ -250,10 +182,6 @@ export default function ToolConfig({
   }>({});
   const [saving, setSaving] = React.useState(false);
   const [saveError, setSaveError] = React.useState('');
-  const [userActionsSearch, setUserActionsSearch] = React.useState('');
-  const [expandedUserActions, setExpandedUserActions] = React.useState<
-    Set<number>
-  >(new Set());
   const { t } = useTranslation();
   const canEdit = can(tool, 'edit');
   // A shared OAuth server's connection stays with its owner (the backend
@@ -272,32 +200,6 @@ export default function ToolConfig({
     () => ({ canEdit, canEditCredentials, canFixValues }),
     [canEdit, canEditCredentials, canFixValues],
   );
-
-  const actionIdBase = React.useId();
-  const toggleUserActionExpand = (index: number) => {
-    setExpandedUserActions((prev) => {
-      const newSet = new Set(prev);
-      if (newSet.has(index)) {
-        newSet.delete(index);
-      } else {
-        newSet.add(index);
-      }
-      return newSet;
-    });
-  };
-
-  const filteredUserActions = React.useMemo(() => {
-    if (!('actions' in tool) || !tool.actions) return [];
-    const query = userActionsSearch.toLowerCase();
-    return tool.actions
-      .map((action, index) => ({ action, originalIndex: index }))
-      .filter(
-        ({ action }) =>
-          action.name.toLowerCase().includes(query) ||
-          action.description?.toLowerCase().includes(query),
-      )
-      .sort((a, b) => a.action.name.localeCompare(b.action.name));
-  }, [tool, userActionsSearch]);
 
   const handleBackClick = () => {
     if (hasUnsavedChanges) {
@@ -420,13 +322,6 @@ export default function ToolConfig({
       ),
     });
   };
-
-  const userGroups = accessGroups(
-    'actions' in tool && tool.actions
-      ? tool.actions.map((action, originalIndex) => ({ action, originalIndex }))
-      : [],
-    ({ action }) => action.access,
-  );
 
   // Saves the tool; a draft without an id (a new OpenAPI tool) is created
   // on its first save, so leaving without saving leaves nothing behind. A
@@ -643,31 +538,28 @@ export default function ToolConfig({
         )}
       </Card>
       <div className="flex flex-col gap-4">
-        <SectionHeader
-          title={t('settings.tools.actions')}
-          actions={
-            tool.name === 'api_tool' && canEdit ? (
-              <>
-                <Button
-                  type="button"
-                  variant="outline"
-                  place="chrome"
-                  onClick={() => setImportModalState('ACTIVE')}
-                >
-                  <Upload aria-hidden />
-                  {t('settings.tools.importSpec')}
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  place="chrome"
-                  onClick={() => setActionModalState('ACTIVE')}
-                >
-                  <Plus aria-hidden />
-                  {t('settings.tools.addAction')}
-                </Button>
-              </>
-            ) : null
+        <ActionBar
+          place="chrome"
+          start={<SectionHeader title={t('settings.tools.actions')} />}
+          menuLabel={t('settings.tools.toolActions')}
+          items={
+            tool.name === 'api_tool' && canEdit
+              ? [
+                  {
+                    look: 'secondary',
+                    label: t('settings.tools.importSpec'),
+                    icon: Upload,
+                    onClick: () => setImportModalState('ACTIVE'),
+                  },
+                  {
+                    look: 'secondary',
+                    label: t('settings.tools.addAction'),
+                    icon: Plus,
+                    priority: 1,
+                    onClick: () => setActionModalState('ACTIVE'),
+                  },
+                ]
+              : []
           }
         />
         {tool.name === 'api_tool' ? (
@@ -687,132 +579,89 @@ export default function ToolConfig({
         ) : (
           <div className="flex flex-col gap-4">
             {'actions' in tool && tool.actions && tool.actions.length > 0 ? (
-              <>
-                <SearchInput
-                  value={userActionsSearch}
-                  onChange={(e) => setUserActionsSearch(e.target.value)}
-                  label={t('settings.tools.searchActions')}
-                />
-
-                {filteredUserActions.length === 0 && userActionsSearch && (
-                  <EmptyState
-                    size="xs"
-                    illustration="none"
-                    title={t('settings.tools.noActionsMatch')}
-                  />
-                )}
-
-                {userGroups.map((group) => {
-                  const inGroup = new Set(
-                    group.items.map((item) => item.originalIndex),
-                  );
-                  const shown = filteredUserActions.filter((item) =>
-                    inGroup.has(item.originalIndex),
-                  );
-                  if (shown.length === 0) return null;
-                  return (
-                    <PermissionGroup
-                      key={group.access}
-                      {...groupProps(t, group.access, group.items.length)}
-                      values={group.items.map((item) =>
-                        permissionOf(item.action),
-                      )}
-                      disabled={!canEdit}
-                      onChoose={(permission) =>
-                        setUserPermissions([...inGroup], permission)
-                      }
-                    >
-                      {(customizing) => (
-                        <div className="flex flex-col gap-4">
-                          {shown.map(({ action, originalIndex }) => {
-                            const isExpanded =
-                              expandedUserActions.has(originalIndex);
-                            const bodyId = `${actionIdBase}-${originalIndex}`;
-                            return (
-                              <div
-                                key={originalIndex}
-                                className="border-border w-full min-w-0 rounded-xl border"
-                              >
-                                <div
-                                  className={cn(
-                                    'border-border flex flex-wrap items-center justify-between gap-3 px-4 py-3 transition-colors',
-                                    isExpanded
-                                      ? 'bg-secondary rounded-t-xl border-b'
-                                      : 'hover:bg-accent rounded-xl',
-                                  )}
-                                >
-                                  <button
-                                    type="button"
-                                    aria-expanded={isExpanded}
-                                    aria-controls={bodyId}
-                                    onClick={() =>
-                                      toggleUserActionExpand(originalIndex)
-                                    }
-                                    className={cn(
-                                      'flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-sm text-left outline-none',
-                                      focusRing,
-                                    )}
-                                  >
-                                    <ChevronRight
-                                      aria-hidden
-                                      className={cn(
-                                        'text-muted-foreground size-4 shrink-0 transition-transform duration-200',
-                                        isExpanded && 'rotate-90',
-                                      )}
-                                    />
-                                    <span
-                                      className="text-foreground font-semibold"
-                                      title={action.name}
-                                    >
-                                      {actionTitle(action.name)}
-                                    </span>
-                                    {injectionFlagged(action) && (
-                                      <InjectionFlagBadge />
-                                    )}
-                                    {action.description && (
-                                      <span
-                                        className="text-muted-foreground hidden truncate text-sm md:block md:max-w-xs lg:max-w-md"
-                                        title={action.description}
-                                      >
-                                        {action.description}
-                                      </span>
-                                    )}
-                                  </button>
-                                  <div className="flex items-center gap-3">
-                                    {customizing && (
-                                      <PermissionSelect
-                                        value={permissionOf(action)}
-                                        disabled={!canEdit}
-                                        label={t(
-                                          'settings.connectors.permission.label',
-                                          {
-                                            action: actionTitle(action.name),
-                                          },
-                                        )}
-                                        onChange={(permission) =>
-                                          setUserPermissions(
-                                            [originalIndex],
-                                            permission,
+              <ToolActions
+                items={tool.actions.map((action, key) => ({ action, key }))}
+                canEdit={canEdit}
+                onPermission={setUserPermissions}
+              >
+                {(action, originalIndex) => (
+                  <fieldset disabled={!canEdit} className="min-w-0">
+                    <div className="relative mt-5 w-full px-5">
+                      <Input
+                        type="text"
+                        className="w-full"
+                        label={t('settings.tools.descriptionPlaceholder')}
+                        labelSurface="background"
+                        value={action.description}
+                        onChange={(e) => {
+                          setTool({
+                            ...tool,
+                            actions: tool.actions.map((act, index) => {
+                              if (index === originalIndex) {
+                                return {
+                                  ...act,
+                                  description: e.target.value,
+                                };
+                              }
+                              return act;
+                            }),
+                          });
+                        }}
+                      />
+                    </div>
+                    <div className="px-5 py-4">
+                      <TableContainer>
+                        <Table>
+                          <TableHead>
+                            <TableRow>
+                              <TableHeader>
+                                {t('settings.tools.fieldName')}
+                              </TableHeader>
+                              <TableHeader>
+                                {t('settings.tools.fieldType')}
+                              </TableHeader>
+                              <TableHeader>
+                                {t('settings.tools.filledBy')}
+                              </TableHeader>
+                              <TableHeader>
+                                {t('settings.tools.fieldDescription')}
+                              </TableHeader>
+                              <TableHeader>
+                                {t('settings.tools.value')}
+                              </TableHeader>
+                            </TableRow>
+                          </TableHead>
+                          <TableBody>
+                            {Object.entries(action.parameters?.properties).map(
+                              (param, paramIndex) => {
+                                const uniqueKey = `${originalIndex}-${param[0]}`;
+                                return (
+                                  <TableRow key={paramIndex}>
+                                    <TableCell className="text-nowrap">
+                                      {param[0]}
+                                    </TableCell>
+                                    <TableCell className="text-nowrap">
+                                      {param[1].type}
+                                    </TableCell>
+                                    <TableCell>
+                                      <FilledBySelect
+                                        parameter={param[0]}
+                                        filledByLlm={param[1].filled_by_llm}
+                                        disabled={!canFixValues}
+                                        onChange={(filled) =>
+                                          handleFilledByChange(
+                                            originalIndex,
+                                            param[0],
+                                            filled,
                                           )
                                         }
                                       />
-                                    )}
-                                  </div>
-                                </div>
-                                <Collapsible open={isExpanded} id={bodyId}>
-                                  <fieldset
-                                    disabled={!canEdit}
-                                    className="min-w-0"
-                                  >
-                                    <div className="relative mt-5 w-full px-5">
+                                    </TableCell>
+                                    <TableCell>
                                       <Input
-                                        type="text"
-                                        className="w-full"
-                                        label={t(
-                                          'settings.tools.descriptionPlaceholder',
-                                        )}
-                                        labelSurface="background"
-                                        value={action.description}
+                                        key={uniqueKey}
+                                        value={param[1].description}
+                                        size="sm"
                                         onChange={(e) => {
                                           setTool({
                                             ...tool,
@@ -821,7 +670,21 @@ export default function ToolConfig({
                                                 if (index === originalIndex) {
                                                   return {
                                                     ...act,
-                                                    description: e.target.value,
+                                                    parameters: {
+                                                      ...act.parameters,
+                                                      properties: {
+                                                        ...act.parameters
+                                                          .properties,
+                                                        [param[0]]: {
+                                                          ...act.parameters
+                                                            .properties[
+                                                            param[0]
+                                                          ],
+                                                          description:
+                                                            e.target.value,
+                                                        },
+                                                      },
+                                                    },
                                                   };
                                                 }
                                                 return act;
@@ -830,181 +693,58 @@ export default function ToolConfig({
                                           });
                                         }}
                                       />
-                                    </div>
-                                    <div className="px-5 py-4">
-                                      <TableContainer>
-                                        <Table>
-                                          <TableHead>
-                                            <TableRow>
-                                              <TableHeader>
-                                                {t('settings.tools.fieldName')}
-                                              </TableHeader>
-                                              <TableHeader>
-                                                {t('settings.tools.fieldType')}
-                                              </TableHeader>
-                                              <TableHeader>
-                                                {t('settings.tools.filledBy')}
-                                              </TableHeader>
-                                              <TableHeader>
-                                                {t(
-                                                  'settings.tools.fieldDescription',
-                                                )}
-                                              </TableHeader>
-                                              <TableHeader>
-                                                {t('settings.tools.value')}
-                                              </TableHeader>
-                                            </TableRow>
-                                          </TableHead>
-                                          <TableBody>
-                                            {Object.entries(
-                                              action.parameters?.properties,
-                                            ).map((param, paramIndex) => {
-                                              const uniqueKey = `${originalIndex}-${param[0]}`;
-                                              return (
-                                                <TableRow key={paramIndex}>
-                                                  <TableCell className="text-nowrap">
-                                                    {param[0]}
-                                                  </TableCell>
-                                                  <TableCell className="text-nowrap">
-                                                    {param[1].type}
-                                                  </TableCell>
-                                                  <TableCell>
-                                                    <FilledBySelect
-                                                      parameter={param[0]}
-                                                      filledByLlm={
-                                                        param[1].filled_by_llm
-                                                      }
-                                                      disabled={!canFixValues}
-                                                      onChange={(filled) =>
-                                                        handleFilledByChange(
-                                                          originalIndex,
-                                                          param[0],
-                                                          filled,
-                                                        )
-                                                      }
-                                                    />
-                                                  </TableCell>
-                                                  <TableCell>
-                                                    <Input
-                                                      key={uniqueKey}
-                                                      value={
-                                                        param[1].description
-                                                      }
-                                                      size="sm"
-                                                      onChange={(e) => {
-                                                        setTool({
-                                                          ...tool,
-                                                          actions:
-                                                            tool.actions.map(
-                                                              (act, index) => {
-                                                                if (
-                                                                  index ===
-                                                                  originalIndex
-                                                                ) {
-                                                                  return {
-                                                                    ...act,
-                                                                    parameters:
-                                                                      {
-                                                                        ...act.parameters,
-                                                                        properties:
-                                                                          {
-                                                                            ...act
-                                                                              .parameters
-                                                                              .properties,
-                                                                            [param[0]]:
-                                                                              {
-                                                                                ...act
-                                                                                  .parameters
-                                                                                  .properties[
-                                                                                  param[0]
-                                                                                ],
-                                                                                description:
-                                                                                  e
-                                                                                    .target
-                                                                                    .value,
-                                                                              },
-                                                                          },
-                                                                      },
-                                                                  };
-                                                                }
-                                                                return act;
-                                                              },
-                                                            ),
-                                                        });
-                                                      }}
-                                                    />
-                                                  </TableCell>
-                                                  <TableCell>
-                                                    <Input
-                                                      value={param[1].value}
-                                                      key={uniqueKey}
-                                                      disabled={
-                                                        param[1]
-                                                          .filled_by_llm ||
-                                                        !canFixValues
-                                                      }
-                                                      size="sm"
-                                                      onChange={(e) => {
-                                                        setTool({
-                                                          ...tool,
-                                                          actions:
-                                                            tool.actions.map(
-                                                              (act, index) => {
-                                                                if (
-                                                                  index ===
-                                                                  originalIndex
-                                                                ) {
-                                                                  return {
-                                                                    ...act,
-                                                                    parameters:
-                                                                      {
-                                                                        ...act.parameters,
-                                                                        properties:
-                                                                          {
-                                                                            ...act
-                                                                              .parameters
-                                                                              .properties,
-                                                                            [param[0]]:
-                                                                              {
-                                                                                ...act
-                                                                                  .parameters
-                                                                                  .properties[
-                                                                                  param[0]
-                                                                                ],
-                                                                                value:
-                                                                                  e
-                                                                                    .target
-                                                                                    .value,
-                                                                              },
-                                                                          },
-                                                                      },
-                                                                  };
-                                                                }
-                                                                return act;
-                                                              },
-                                                            ),
-                                                        });
-                                                      }}
-                                                    />
-                                                  </TableCell>
-                                                </TableRow>
-                                              );
-                                            })}
-                                          </TableBody>
-                                        </Table>
-                                      </TableContainer>
-                                    </div>
-                                  </fieldset>
-                                </Collapsible>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </PermissionGroup>
-                  );
-                })}
-              </>
+                                    </TableCell>
+                                    <TableCell>
+                                      <Input
+                                        value={param[1].value}
+                                        key={uniqueKey}
+                                        disabled={
+                                          param[1].filled_by_llm ||
+                                          !canFixValues
+                                        }
+                                        size="sm"
+                                        onChange={(e) => {
+                                          setTool({
+                                            ...tool,
+                                            actions: tool.actions.map(
+                                              (act, index) => {
+                                                if (index === originalIndex) {
+                                                  return {
+                                                    ...act,
+                                                    parameters: {
+                                                      ...act.parameters,
+                                                      properties: {
+                                                        ...act.parameters
+                                                          .properties,
+                                                        [param[0]]: {
+                                                          ...act.parameters
+                                                            .properties[
+                                                            param[0]
+                                                          ],
+                                                          value: e.target.value,
+                                                        },
+                                                      },
+                                                    },
+                                                  };
+                                                }
+                                                return act;
+                                              },
+                                            ),
+                                          });
+                                        }}
+                                      />
+                                    </TableCell>
+                                  </TableRow>
+                                );
+                              },
+                            )}
+                          </TableBody>
+                        </Table>
+                      </TableContainer>
+                    </div>
+                  </fieldset>
+                )}
+              </ToolActions>
             ) : (
               <EmptyState
                 size="sm"
@@ -1055,59 +795,6 @@ export default function ToolConfig({
   );
 }
 
-function ActionFrame({
-  isExpanded,
-  onToggle,
-  title,
-  controls,
-  children,
-}: {
-  isExpanded: boolean;
-  onToggle: () => void;
-  title: React.ReactNode;
-  controls: React.ReactNode;
-  children: React.ReactNode;
-}) {
-  const bodyId = React.useId();
-  return (
-    <div className="border-border w-full min-w-0 rounded-xl border">
-      <div
-        className={cn(
-          'border-border flex flex-wrap items-center justify-between gap-3 px-4 py-3 transition-colors',
-          isExpanded
-            ? 'bg-secondary rounded-t-xl border-b'
-            : 'hover:bg-accent rounded-xl',
-        )}
-      >
-        <button
-          type="button"
-          aria-expanded={isExpanded}
-          aria-controls={bodyId}
-          onClick={onToggle}
-          className={cn(
-            'flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-sm text-left outline-none',
-            focusRing,
-          )}
-        >
-          <ChevronRight
-            aria-hidden
-            className={cn(
-              'text-muted-foreground size-4 shrink-0 transition-transform duration-200',
-              isExpanded && 'rotate-90',
-            )}
-          />
-
-          {title}
-        </button>
-        {controls}
-      </div>
-      <Collapsible open={isExpanded} id={bodyId}>
-        {children}
-      </Collapsible>
-    </div>
-  );
-}
-
 function APIToolConfig({
   tool,
   setTool,
@@ -1134,38 +821,6 @@ function APIToolConfig({
   );
   const [deleteModalState, setDeleteModalState] =
     React.useState<ActiveState>('INACTIVE');
-  const [searchQuery, setSearchQuery] = React.useState('');
-  const [expandedActions, setExpandedActions] = React.useState<Set<string>>(
-    new Set(),
-  );
-
-  const toggleActionExpand = (actionName: string) => {
-    setExpandedActions((prev) => {
-      const newSet = new Set(prev);
-      if (newSet.has(actionName)) {
-        newSet.delete(actionName);
-      } else {
-        newSet.add(actionName);
-      }
-      return newSet;
-    });
-  };
-
-  const filteredActions = React.useMemo(() => {
-    if (!apiTool.config.actions) return [];
-    const entries = Object.entries(apiTool.config.actions);
-    const filtered = entries.filter(([actionName, action]) => {
-      const query = searchQuery.toLowerCase();
-      return (
-        actionName.toLowerCase().includes(query) ||
-        action.name.toLowerCase().includes(query) ||
-        action.description?.toLowerCase().includes(query) ||
-        action.url?.toLowerCase().includes(query)
-      );
-    });
-    return filtered.sort((a, b) => a[0].localeCompare(b[0]));
-  }, [apiTool.config.actions, searchQuery]);
-
   const handleDeleteActionClick = (actionName: string) => {
     setActionToDelete(actionName);
     setDeleteModalState('ACTIVE');
@@ -1216,292 +871,204 @@ function APIToolConfig({
     });
   };
 
-  const groups = accessGroups(
-    Object.entries(apiTool.config.actions ?? {}),
-    ([, action]) => apiActionAccess(action),
-  );
-
   return (
-    <div className="scrollbar-overlay flex flex-col gap-4">
-      <SearchInput
-        value={searchQuery}
-        onChange={(e) => setSearchQuery(e.target.value)}
-        label={t('settings.tools.searchActions')}
-      />
-
-      {filteredActions.length === 0 && searchQuery && (
-        <EmptyState
-          size="xs"
-          illustration="none"
-          title={t('settings.tools.noActionsMatch')}
-        />
-      )}
-
-      {groups.map((group) => {
-        const names = group.items.map(([name]) => name);
-        const shown = filteredActions.filter(([name]) => names.includes(name));
-        if (shown.length === 0) return null;
-        return (
-          <PermissionGroup
-            key={group.access}
-            {...groupProps(t, group.access, group.items.length)}
-            values={group.items.map(([, action]) => permissionOf(action))}
-            disabled={!canEdit}
-            onChoose={(permission) => setPermissions(names, permission)}
-          >
-            {(customizing) => (
-              <div className="flex flex-col gap-4">
-                {shown.map(([actionName, action]) => {
-                  const isExpanded = expandedActions.has(actionName);
-                  return (
-                    <ActionFrame
-                      key={actionName}
-                      isExpanded={isExpanded}
-                      onToggle={() => toggleActionExpand(actionName)}
-                      title={
-                        <>
-                          {' '}
-                          <Badge variant={getMethodBadgeVariant(action.method)}>
-                            {action.method}
-                          </Badge>
-                          <span
-                            className="text-foreground font-semibold"
-                            title={action.name}
-                          >
-                            {actionTitle(action.name)}
-                          </span>
-                          {action.description && (
-                            <span
-                              className="text-muted-foreground hidden truncate text-sm md:block md:max-w-xs lg:max-w-md"
-                              title={action.description}
-                            >
-                              {action.description}
-                            </span>
-                          )}
-                        </>
-                      }
-                      controls={
-                        <div className="flex items-center gap-2">
-                          <IconButton
-                            label={t('settings.tools.delete')}
-                            icon={Trash2}
-                            variant="ghost-destructive-on-accent"
-                            place="row"
-                            disabled={!canEdit}
-                            onClick={() => handleDeleteActionClick(actionName)}
-                            className="mr-2"
-                          />
-                          {customizing && (
-                            <PermissionSelect
-                              value={permissionOf(action)}
-                              disabled={!canEdit}
-                              label={t('settings.connectors.permission.label', {
-                                action: actionTitle(actionName),
-                              })}
-                              onChange={(permission) =>
-                                setPermissions([actionName], permission)
-                              }
-                            />
-                          )}
-                        </div>
-                      }
-                    >
-                      <fieldset disabled={!canEdit} className="min-w-0">
-                        <div className="mt-8 px-5">
-                          <Input
-                            type="text"
-                            value={action.url}
-                            disabled={!canEditCredentials}
-                            onChange={(e) => {
-                              setApiTool((prevApiTool) => {
-                                const updatedActions = {
-                                  ...prevApiTool.config.actions,
-                                };
-                                const updatedAction = {
-                                  ...updatedActions[actionName],
-                                };
-                                updatedAction.url = e.target.value;
-                                updatedActions[actionName] = updatedAction;
-                                return {
-                                  ...prevApiTool,
-                                  config: {
-                                    ...prevApiTool.config,
-                                    actions: updatedActions,
-                                  },
-                                };
-                              });
-                            }}
-                            label={t('settings.tools.urlPlaceholder')}
-                            labelSurface="background"
-                          />
-                        </div>
-                        <div className="mt-4 px-5 py-2">
-                          <FormField
-                            label={t('settings.tools.method')}
-                            labelSurface="background"
-                            className="w-full max-w-80"
-                          >
-                            <Select
-                              value={action.method}
-                              onValueChange={(value) => {
-                                setApiTool((prevApiTool) => {
-                                  const updatedActions = {
-                                    ...prevApiTool.config.actions,
-                                  };
-                                  const updatedAction = {
-                                    ...updatedActions[actionName],
-                                  };
-                                  updatedAction.method = value as
-                                    | 'GET'
-                                    | 'POST'
-                                    | 'PUT'
-                                    | 'DELETE'
-                                    | 'PATCH'
-                                    | 'HEAD'
-                                    | 'OPTIONS';
-                                  updatedActions[actionName] = updatedAction;
-                                  return {
-                                    ...prevApiTool,
-                                    config: {
-                                      ...prevApiTool.config,
-                                      actions: updatedActions,
-                                    },
-                                  };
-                                });
-                              }}
-                            >
-                              <SelectTrigger className="w-full" size="field">
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent>
-                                {[
-                                  'GET',
-                                  'POST',
-                                  'PUT',
-                                  'DELETE',
-                                  'PATCH',
-                                  'HEAD',
-                                  'OPTIONS',
-                                ].map((m) => (
-                                  <SelectItem key={m} value={m}>
-                                    {m}
-                                  </SelectItem>
-                                ))}
-                              </SelectContent>
-                            </Select>
-                          </FormField>
-                        </div>
-                        <div className="mt-4 px-5 py-2">
-                          <Input
-                            type="text"
-                            value={action.description}
-                            onChange={(e) => {
-                              setApiTool((prevApiTool) => {
-                                const updatedActions = {
-                                  ...prevApiTool.config.actions,
-                                };
-                                const updatedAction = {
-                                  ...updatedActions[actionName],
-                                };
-                                updatedAction.description = e.target.value;
-                                updatedActions[actionName] = updatedAction;
-                                return {
-                                  ...prevApiTool,
-                                  config: {
-                                    ...prevApiTool.config,
-                                    actions: updatedActions,
-                                  },
-                                };
-                              });
-                            }}
-                            label={t('settings.tools.descriptionPlaceholder')}
-                            labelSurface="background"
-                          />
-                        </div>
-                        {(action.method === 'POST' ||
-                          action.method === 'PUT' ||
-                          action.method === 'PATCH' ||
-                          action.method === 'HEAD' ||
-                          action.method === 'OPTIONS') && (
-                          <div className="mt-4 px-5 py-2">
-                            <FormField
-                              label={t('settings.tools.bodyContentType')}
-                              hint={t(
-                                `settings.tools.bodyTypeHint.${bodyTypeHintKey(
-                                  action.body_content_type,
-                                )}`,
-                              )}
-                              labelSurface="background"
-                              className="w-full max-w-80"
-                            >
-                              <Select
-                                value={
-                                  action.body_content_type || 'application/json'
-                                }
-                                onValueChange={(value) => {
-                                  setApiTool((prevApiTool) => {
-                                    const updatedActions = {
-                                      ...prevApiTool.config.actions,
-                                    };
-                                    const updatedAction = {
-                                      ...updatedActions[actionName],
-                                    };
-                                    updatedAction.body_content_type = value as
-                                      | 'application/json'
-                                      | 'application/x-www-form-urlencoded'
-                                      | 'multipart/form-data'
-                                      | 'text/plain'
-                                      | 'application/xml'
-                                      | 'application/octet-stream';
-                                    updatedActions[actionName] = updatedAction;
-                                    return {
-                                      ...prevApiTool,
-                                      config: {
-                                        ...prevApiTool.config,
-                                        actions: updatedActions,
-                                      },
-                                    };
-                                  });
-                                }}
-                              >
-                                <SelectTrigger className="w-full" size="field">
-                                  <SelectValue />
-                                </SelectTrigger>
-                                <SelectContent>
-                                  {[
-                                    'application/json',
-                                    'application/x-www-form-urlencoded',
-                                    'multipart/form-data',
-                                    'text/plain',
-                                    'application/xml',
-                                    'application/octet-stream',
-                                  ].map((ct) => (
-                                    <SelectItem key={ct} value={ct}>
-                                      {ct}
-                                    </SelectItem>
-                                  ))}
-                                </SelectContent>
-                              </Select>
-                            </FormField>
-                          </div>
-                        )}
-                        <div className="mt-4 px-5 py-2">
-                          <APIActionTable
-                            apiAction={action}
-                            onChange={(update) =>
-                              handleActionChange(actionName, update)
-                            }
-                          />
-                        </div>
-                      </fieldset>
-                    </ActionFrame>
-                  );
-                })}
+    <>
+      <ToolActions
+        items={Object.entries(apiTool.config.actions).map(([key, action]) => ({
+          key,
+          action,
+        }))}
+        canEdit={canEdit}
+        onPermission={setPermissions}
+        onDelete={handleDeleteActionClick}
+      >
+        {(action, actionName) => (
+          <fieldset disabled={!canEdit} className="min-w-0">
+            <div className="mt-8 px-5">
+              <Input
+                type="text"
+                value={action.url}
+                disabled={!canEditCredentials}
+                onChange={(e) => {
+                  setApiTool((prevApiTool) => {
+                    const updatedActions = {
+                      ...prevApiTool.config.actions,
+                    };
+                    const updatedAction = {
+                      ...updatedActions[actionName],
+                    };
+                    updatedAction.url = e.target.value;
+                    updatedActions[actionName] = updatedAction;
+                    return {
+                      ...prevApiTool,
+                      config: {
+                        ...prevApiTool.config,
+                        actions: updatedActions,
+                      },
+                    };
+                  });
+                }}
+                label={t('settings.tools.urlPlaceholder')}
+                labelSurface="background"
+              />
+            </div>
+            <div className="mt-4 px-5 py-2">
+              <FormField
+                label={t('settings.tools.method')}
+                labelSurface="background"
+                className="w-full max-w-80"
+              >
+                <Select
+                  value={action.method}
+                  onValueChange={(value) => {
+                    setApiTool((prevApiTool) => {
+                      const updatedActions = {
+                        ...prevApiTool.config.actions,
+                      };
+                      const updatedAction = {
+                        ...updatedActions[actionName],
+                      };
+                      updatedAction.method = value as
+                        | 'GET'
+                        | 'POST'
+                        | 'PUT'
+                        | 'DELETE'
+                        | 'PATCH'
+                        | 'HEAD'
+                        | 'OPTIONS';
+                      updatedActions[actionName] = updatedAction;
+                      return {
+                        ...prevApiTool,
+                        config: {
+                          ...prevApiTool.config,
+                          actions: updatedActions,
+                        },
+                      };
+                    });
+                  }}
+                >
+                  <SelectTrigger className="w-full" size="field">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {[
+                      'GET',
+                      'POST',
+                      'PUT',
+                      'DELETE',
+                      'PATCH',
+                      'HEAD',
+                      'OPTIONS',
+                    ].map((m) => (
+                      <SelectItem key={m} value={m}>
+                        {m}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </FormField>
+            </div>
+            <div className="mt-4 px-5 py-2">
+              <Input
+                type="text"
+                value={action.description}
+                onChange={(e) => {
+                  setApiTool((prevApiTool) => {
+                    const updatedActions = {
+                      ...prevApiTool.config.actions,
+                    };
+                    const updatedAction = {
+                      ...updatedActions[actionName],
+                    };
+                    updatedAction.description = e.target.value;
+                    updatedActions[actionName] = updatedAction;
+                    return {
+                      ...prevApiTool,
+                      config: {
+                        ...prevApiTool.config,
+                        actions: updatedActions,
+                      },
+                    };
+                  });
+                }}
+                label={t('settings.tools.descriptionPlaceholder')}
+                labelSurface="background"
+              />
+            </div>
+            {(action.method === 'POST' ||
+              action.method === 'PUT' ||
+              action.method === 'PATCH' ||
+              action.method === 'HEAD' ||
+              action.method === 'OPTIONS') && (
+              <div className="mt-4 px-5 py-2">
+                <FormField
+                  label={t('settings.tools.bodyContentType')}
+                  hint={t(
+                    `settings.tools.bodyTypeHint.${bodyTypeHintKey(
+                      action.body_content_type,
+                    )}`,
+                  )}
+                  labelSurface="background"
+                  className="w-full max-w-80"
+                >
+                  <Select
+                    value={action.body_content_type || 'application/json'}
+                    onValueChange={(value) => {
+                      setApiTool((prevApiTool) => {
+                        const updatedActions = {
+                          ...prevApiTool.config.actions,
+                        };
+                        const updatedAction = {
+                          ...updatedActions[actionName],
+                        };
+                        updatedAction.body_content_type = value as
+                          | 'application/json'
+                          | 'application/x-www-form-urlencoded'
+                          | 'multipart/form-data'
+                          | 'text/plain'
+                          | 'application/xml'
+                          | 'application/octet-stream';
+                        updatedActions[actionName] = updatedAction;
+                        return {
+                          ...prevApiTool,
+                          config: {
+                            ...prevApiTool.config,
+                            actions: updatedActions,
+                          },
+                        };
+                      });
+                    }}
+                  >
+                    <SelectTrigger className="w-full" size="field">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {[
+                        'application/json',
+                        'application/x-www-form-urlencoded',
+                        'multipart/form-data',
+                        'text/plain',
+                        'application/xml',
+                        'application/octet-stream',
+                      ].map((ct) => (
+                        <SelectItem key={ct} value={ct}>
+                          {ct}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </FormField>
               </div>
             )}
-          </PermissionGroup>
-        );
-      })}
+            <div className="mt-4 px-5 py-2">
+              <APIActionTable
+                apiAction={action}
+                onChange={(update) => handleActionChange(actionName, update)}
+              />
+            </div>
+          </fieldset>
+        )}
+      </ToolActions>
 
       {deleteModalState === 'ACTIVE' && actionToDelete && (
         <ConfirmationModal
@@ -1521,7 +1088,7 @@ function APIToolConfig({
           variant="destructive"
         />
       )}
-    </div>
+    </>
   );
 }
 
@@ -2099,7 +1666,7 @@ function APIActionTable({
   return (
     <div className="scrollbar-overlay flex flex-col gap-6">
       <div className="flex flex-col gap-1">
-        <SectionHeader as="h3" size="xs" title={t('settings.tools.headers')} />
+        <SectionHeader as="h4" size="xs" title={t('settings.tools.headers')} />
         <TableContainer>
           <Table>
             <TableHead>
@@ -2118,7 +1685,7 @@ function APIActionTable({
       </div>
       <div className="flex flex-col gap-1">
         <SectionHeader
-          as="h3"
+          as="h4"
           size="xs"
           title={t('settings.tools.queryParameters')}
         />
@@ -2141,7 +1708,7 @@ function APIActionTable({
         </TableContainer>
       </div>
       <div className="mb-6 flex flex-col gap-1">
-        <SectionHeader as="h3" size="xs" title={t('settings.tools.body')} />
+        <SectionHeader as="h4" size="xs" title={t('settings.tools.body')} />
         <TableContainer>
           <Table>
             <TableHead>

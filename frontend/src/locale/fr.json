@@ -6218,6 +6218,7 @@
       "customNameHint": "Laissez ce champ vide pour utiliser « {{name}} ».",
       "customNamePlaceholder": "Saisissez un nom personnalisé (facultatif)",
       "delete": "Supprimer",
+      "deleteAction": "Supprimer l’action « {{name}} »",
       "deleteActionConsequence": "Elle sera supprimée lorsque vous enregistrerez l’outil.",
       "deleteActionWarning": "Supprimer « {{name}} » ?",
       "deleteConsequence": "Ses paramètres et actions sont également supprimés. Cette action est irréversible.",
@@ -6234,6 +6235,7 @@
       "fieldType": "Type du champ",
       "fileFailed": "L’outil a été ajouté, mais il n’a pas pu être placé dans ce dossier.",
       "filledBy": "Renseigné par",
+      "filteredGroup": "{{shown}} sur {{total}} affichées. Les changements du groupe s’appliquent aux {{total}} actions.",
       "filters": {
         "all": "Tous"
       },

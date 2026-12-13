@@ -5930,6 +5930,7 @@
       "customNameHint": "空欄の場合は「{{name}}」を使用します。",
       "customNamePlaceholder": "カスタム名を入力（任意）",
       "delete": "削除",
+      "deleteAction": "アクション「{{name}}」を削除",
       "deleteActionConsequence": "ツールを保存すると削除されます。",
       "deleteActionWarning": "「{{name}}」を削除しますか？",
       "deleteConsequence": "設定とアクションも削除されます。この操作は元に戻せません。",
@@ -5945,6 +5946,7 @@
       "fieldType": "フィールドタイプ",
       "fileFailed": "ツールは追加されましたが、このフォルダーには入れられませんでした。",
       "filledBy": "入力元",
+      "filteredGroup": "{{total}} 件中 {{shown}} 件を表示しています。グループの変更は全 {{total}} 件に適用されます。",
       "filters": {
         "all": "すべて"
       },

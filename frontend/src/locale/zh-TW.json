@@ -5930,6 +5930,7 @@
       "customNameHint": "留空以使用「{{name}}」。",
       "customNamePlaceholder": "輸入自訂名稱（選填）",
       "delete": "刪除",
+      "deleteAction": "刪除動作「{{name}}」",
       "deleteActionConsequence": "儲存工具後即會移除。",
       "deleteActionWarning": "要刪除「{{name}}」嗎？",
       "deleteConsequence": "其設定與動作也會一併刪除。此操作無法復原。",
@@ -5945,6 +5946,7 @@
       "fieldType": "欄位類型",
       "fileFailed": "工具已新增，但無法放入此資料夾。",
       "filledBy": "填寫方式",
+      "filteredGroup": "顯示 {{shown}} 項，共 {{total}} 項。群組變更會套用至全部 {{total}} 項。",
       "filters": {
         "all": "全部"
       },

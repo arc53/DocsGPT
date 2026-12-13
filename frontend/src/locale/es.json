@@ -6218,6 +6218,7 @@
       "customNameHint": "Deja el campo en blanco para usar «{{name}}».",
       "customNamePlaceholder": "Ingresa un nombre personalizado (opcional)",
       "delete": "Eliminar",
+      "deleteAction": "Eliminar la acción «{{name}}»",
       "deleteActionConsequence": "Se elimina cuando guardes la herramienta.",
       "deleteActionWarning": "¿Eliminar \"{{name}}\"?",
       "deleteConsequence": "También se eliminan su configuración y sus acciones. No se puede deshacer.",
@@ -6234,6 +6235,7 @@
       "fieldType": "Tipo de campo",
       "fileFailed": "La herramienta se añadió, pero no se pudo poner en esta carpeta.",
       "filledBy": "Completado por",
+      "filteredGroup": "Se muestran {{shown}} de {{total}}. Los cambios del grupo se aplican a las {{total}} acciones.",
       "filters": {
         "all": "Todas"
       },

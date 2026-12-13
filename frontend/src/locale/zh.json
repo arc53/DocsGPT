@@ -5927,6 +5927,7 @@
       "customNameHint": "留空以使用“{{name}}”。",
       "customNamePlaceholder": "输入自定义名称（可选）",
       "delete": "删除",
+      "deleteAction": "删除操作“{{name}}”",
       "deleteActionConsequence": "保存工具后即会移除。",
       "deleteActionWarning": "删除“{{name}}”？",
       "deleteConsequence": "其设置和操作也会一并删除。此操作无法撤销。",
@@ -5942,6 +5943,7 @@
       "fieldType": "字段类型",
       "fileFailed": "工具已添加，但无法放入此文件夹。",
       "filledBy": "填写方式",
+      "filteredGroup": "显示 {{shown}} 项，共 {{total}} 项。组内更改将应用于全部 {{total}} 项。",
       "filters": {
         "all": "全部"
       },

@@ -5997,6 +5997,7 @@
       "customNameHint": "Leave blank to use “{{name}}”.",
       "customNamePlaceholder": "Enter a custom name (optional)",
       "delete": "Delete",
+      "deleteAction": "Delete action “{{name}}”",
       "deleteActionConsequence": "It's removed when you save the tool.",
       "deleteActionWarning": "Delete \"{{name}}\"?",
       "deleteConsequence": "Its settings and actions are deleted too. This can't be undone.",
@@ -6012,6 +6013,7 @@
       "fieldType": "Field Type",
       "fileFailed": "The tool was added, but it couldn't go in this folder.",
       "filledBy": "Filled in by",
+      "filteredGroup": "Showing {{shown}} of {{total}}. Group changes apply to all {{total}}.",
       "filters": {
         "all": "All"
       },
