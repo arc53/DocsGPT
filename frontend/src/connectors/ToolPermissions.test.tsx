@@ -80,10 +80,6 @@ describe('ToolPermissions', () => {
   beforeEach(() => {
     connectors.setToolPermissions.mockReset();
     connectors.setToolParameters.mockReset();
-    connectors.setToolPermissions.mockImplementation(async () => ({
-      success: true,
-      tool: tool([]),
-    }));
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -310,7 +306,15 @@ describe('ToolPermissions', () => {
   });
 
   it('sets every read at once', async () => {
-    await render(tool([...MANY_READS, action('create_issue', 'write', 'ask')]));
+    const write = action('create_issue', 'write', 'ask');
+    connectors.setToolPermissions.mockResolvedValue({
+      success: true,
+      tool: tool([
+        ...MANY_READS.map((row) => ({ ...row, permission: 'ask' as const })),
+        write,
+      ]),
+    });
+    await render(tool([...MANY_READS, write]));
     await act(async () => choice('read', 'ask').click());
     expect(connectors.setToolPermissions).toHaveBeenCalledWith(
       'conn-1',
@@ -322,6 +326,53 @@ describe('ToolPermissions', () => {
     // Writes are untouched.
     expect(choice('write', 'ask').getAttribute('data-state')).toBe('on');
   });
+
+  it.each([
+    [false, false, 'always'],
+    [true, false, 'off'],
+    [false, true, 'ask'],
+  ] as const)(
+    'restores the last confirmed choice after Off (%s) and Ask (%s)',
+    async (offAccepted, askAccepted, expected) => {
+      const first = Promise.withResolvers<unknown>();
+      const second = Promise.withResolvers<unknown>();
+      connectors.setToolPermissions
+        .mockReturnValueOnce(first.promise)
+        .mockReturnValueOnce(second.promise);
+      const snapshot = (permission: 'always' | 'off' | 'ask') =>
+        tool([action('get_issue', 'read', permission)]);
+      await render(snapshot('always'));
+      await act(async () => choice('read', 'off').click());
+      await act(async () => choice('read', 'ask').click());
+      expect(choice('read', 'ask').getAttribute('data-state')).toBe('on');
+
+      await act(async () =>
+        first.resolve(
+          offAccepted
+            ? { success: true, tool: snapshot('off') }
+            : { success: false, error: 'connection_admin_required' },
+        ),
+      );
+      expect(choice('read', 'ask').getAttribute('data-state')).toBe('on');
+      if (!offAccepted)
+        expect(toastMessage()).toBe(
+          'settings.connectors.team.errors.adminRequired',
+        );
+      await act(async () => {
+        if (askAccepted)
+          second.resolve({ success: true, tool: snapshot('ask') });
+        else second.reject(new Error('Failed to save'));
+      });
+      expect(choice('read', expected).getAttribute('data-state')).toBe('on');
+      if (!askAccepted)
+        expect(toastMessage()).toBe(
+          'settings.connectors.permission.saveFailed',
+        );
+      expect(
+        connectors.setToolPermissions.mock.calls.map((call) => call[2]),
+      ).toEqual([{ get_issue: 'off' }, { get_issue: 'ask' }]);
+    },
+  );
 
   it('presses Customize and lists each action when they differ', async () => {
     await render(
@@ -365,6 +416,13 @@ describe('ToolPermissions', () => {
   });
 
   it('keeps the actions open after one row changes', async () => {
+    connectors.setToolPermissions.mockResolvedValue({
+      success: true,
+      tool: tool([
+        action('a_one', 'write', 'ask'),
+        action('b_one', 'write', 'ask'),
+      ]),
+    });
     await render(
       tool([
         action('a_one', 'write', 'ask'),
@@ -519,6 +577,120 @@ describe('ToolPermissions', () => {
       { chat_id: null },
       null,
     );
+  });
+
+  it('keeps unsaved sibling values and modes after saving another field', async () => {
+    const snapshot = (a: string) =>
+      tool([
+        action('send', 'write', 'ask', [
+          param('a', true, a),
+          param('b', true, 'b0'),
+          param('c', false),
+        ]),
+      ]);
+    connectors.setToolParameters.mockResolvedValue({
+      success: true,
+      tool: snapshot('a1'),
+    });
+    await render(snapshot('a0'));
+    await customize('write');
+    await act(async () =>
+      button('settings.connectors.parameters.show').click(),
+    );
+    const field = (name: string) =>
+      container.querySelector<HTMLInputElement>(
+        `[data-parameter="${name}"] input`,
+      )!;
+    const save = (name: string) =>
+      container.querySelector<HTMLButtonElement>(
+        `[data-parameter="${name}"] button[type="submit"]`,
+      )!;
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-parameter="c"] [data-mode="fixed"]',
+        )!
+        .click(),
+    );
+    await act(async () => {
+      typeInto(field('a'), 'a1');
+      typeInto(field('b'), 'b1');
+      typeInto(field('c'), 'c1');
+    });
+    await act(async () => save('a').click());
+    expect(connectors.setToolParameters).toHaveBeenCalledExactlyOnceWith(
+      'conn-1',
+      'tool-1',
+      'send',
+      { a: 'a1' },
+      null,
+    );
+    expect(save('a').disabled).toBe(true);
+    expect(field('b').value).toBe('b1');
+    expect(save('b').disabled).toBe(false);
+    expect(field('c').value).toBe('c1');
+    expect(save('c').disabled).toBe(false);
+
+    const next = Promise.withResolvers<unknown>();
+    connectors.setToolParameters.mockReturnValueOnce(next.promise);
+    await act(async () => save('b').click());
+    await act(async () => typeInto(field('b'), 'b2'));
+    await act(async () => next.resolve({ success: false }));
+    expect(toastMessage()).toBe('settings.connectors.parameters.saveFailed');
+    expect(field('b').value).toBe('b2');
+    expect(save('b').disabled).toBe(false);
+    expect(field('c').value).toBe('c1');
+  });
+
+  it('serializes permission and parameter writes while keeping new choices visible', async () => {
+    const snapshot = (
+      value: string | null,
+      permission: 'always' | 'off' | 'ask',
+    ) =>
+      tool([
+        action('get_issue', 'read', permission),
+        action('send', 'write', 'ask', [
+          param('chat_id', value !== null, value),
+        ]),
+      ]);
+    const release = Promise.withResolvers<unknown>();
+    const off = Promise.withResolvers<unknown>();
+    connectors.setToolParameters.mockReturnValueOnce(release.promise);
+    connectors.setToolPermissions
+      .mockReturnValueOnce(off.promise)
+      .mockResolvedValueOnce({ success: false });
+    await render(snapshot('chat', 'always'));
+    await customize('write');
+    await act(async () =>
+      button('settings.connectors.parameters.show').click(),
+    );
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[data-mode="ai"]')!.click(),
+    );
+    expect(connectors.setToolParameters).toHaveBeenCalledExactlyOnceWith(
+      'conn-1',
+      'tool-1',
+      'send',
+      { chat_id: null },
+      null,
+    );
+    await act(async () => choice('read', 'off').click());
+    await act(async () => choice('read', 'ask').click());
+    expect(connectors.setToolPermissions).not.toHaveBeenCalled();
+    expect(choice('read', 'ask').getAttribute('data-state')).toBe('on');
+    await act(async () =>
+      release.resolve({ success: true, tool: snapshot(null, 'always') }),
+    );
+    expect(connectors.setToolPermissions).toHaveBeenCalledTimes(1);
+    expect(choice('read', 'ask').getAttribute('data-state')).toBe('on');
+    await act(async () =>
+      off.resolve({ success: true, tool: snapshot(null, 'off') }),
+    );
+    expect(connectors.setToolPermissions).toHaveBeenCalledTimes(2);
+    expect(choice('read', 'off').getAttribute('data-state')).toBe('on');
+    expect(
+      container.querySelector('[data-parameter="chat_id"] input'),
+    ).toBeNull();
   });
 
   it('shows a chat the account sets as set there, not as a choice', async () => {

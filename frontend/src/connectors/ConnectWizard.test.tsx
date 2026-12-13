@@ -528,6 +528,41 @@ describe('ConnectWizard', () => {
     expect(button('settings.connectors.wizard.tryInChat')).toBeDefined();
   });
 
+  it('lets separate tools save independently even when the second reply arrives first', async () => {
+    service.createConnection.mockResolvedValue({
+      success: true,
+      connection: { id: 'conn-1' },
+    });
+    const second = { ...TELEGRAM_TOOL, id: 'tool-2' };
+    setupOk([], [TELEGRAM_TOOL, second]);
+    const first = Promise.withResolvers<unknown>();
+    service.setToolPermissions
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce({
+        success: true,
+        tool: {
+          ...second,
+          actions: [{ ...second.actions[0], permission: 'off' }],
+        },
+      });
+    await render(base);
+    await connectWithKey('123:abc');
+    await act(async () =>
+      button('settings.connectors.wizard.toolsHeading:2')!.click(),
+    );
+    const choices = document.body.querySelectorAll<HTMLButtonElement>(
+      '[data-permission="off"]',
+    );
+    await act(async () => choices[0].click());
+    await act(async () => choices[1].click());
+    expect(
+      service.setToolPermissions.mock.calls.map((call) => call[1]),
+    ).toEqual(['tool-1', 'tool-2']);
+    await act(async () => first.resolve({ success: false }));
+    expect(choices[0].dataset.state).toBe('off');
+    expect(choices[1].dataset.state).toBe('on');
+  });
+
   it('names the account when the user gives it a name', async () => {
     service.createConnection.mockResolvedValue({
       success: true,

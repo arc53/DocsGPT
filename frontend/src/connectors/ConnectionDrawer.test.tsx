@@ -22,6 +22,7 @@ const connectors = vi.hoisted(() => ({
   setup: vi.fn(),
   renameConnection: vi.fn(),
   setWrites: vi.fn(),
+  setToolPermissions: vi.fn(),
   disconnect: vi.fn(),
   remove: vi.fn(),
 }));
@@ -420,7 +421,7 @@ describe('ConnectionDrawer', () => {
     );
   });
 
-  it('nests the action groups under the tool name as h6', async () => {
+  it('nests the action groups as h6 and reverts refused changes to their saved permission', async () => {
     connectors.getConnection.mockResolvedValue({
       success: true,
       connection: {
@@ -442,6 +443,19 @@ describe('ConnectionDrawer', () => {
     });
     await render();
     expect(document.body.querySelectorAll('h6').length).toBeGreaterThan(0);
+    const first = Promise.withResolvers<unknown>();
+    connectors.setToolPermissions
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce({ success: false });
+    const choice = (permission: string) =>
+      document.body.querySelector<HTMLButtonElement>(
+        `[data-permission="${permission}"]`,
+      )!;
+    await act(async () => choice('off').click());
+    await act(async () => choice('ask').click());
+    expect(choice('ask').dataset.state).toBe('on');
+    await act(async () => first.resolve({ success: false }));
+    expect(choice('always').dataset.state).toBe('on');
   });
 
   it('labels the tool switch "In my chats"', async () => {

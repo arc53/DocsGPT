@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
 
@@ -105,6 +105,7 @@ function ActionRow({
 }
 
 type GroupHeading = 'h4' | 'h5' | 'h6';
+type PermissionChanges = Record<string, ActionPermission>;
 
 /** Inspect a non-empty permission group without mounting editable controls or parameters. */
 function ReadOnlyGroup({
@@ -228,74 +229,79 @@ export default function ToolPermissions({
   const { t } = useTranslation();
   const dispatch = useDispatch();
   const token = useSelector(selectToken);
-  const [optimisticActions, setActions] = useState(tool.actions);
-  const actions = readOnly ? tool.actions : optimisticActions;
-  // A refusal about a team's account (only its Admins change its tools, and
-  // not while it is paused) says so; anything else is the generic line.
-  const refusalText = (data: unknown, fallback: string) =>
-    connectionErrorCode(data) ? connectionErrorMessage(t, data) : t(fallback);
-  // A refreshed tool brings its new list of actions.
-  useEffect(() => setActions(tool.actions), [tool.actions]);
+  const [confirmed, setConfirmed] = useState(tool.actions);
+  const [pending, setPending] = useState<PermissionChanges[]>([]);
+  const running = useRef<Promise<unknown>>(Promise.resolve());
+  useEffect(() => setConfirmed(tool.actions), [tool.actions]);
 
-  const setPermissions = (changes: Record<string, ActionPermission>) => {
-    const previous = actions;
-    setActions(
-      actions.map((action) =>
-        changes[action.name]
-          ? { ...action, permission: changes[action.name] }
-          : action,
-      ),
-    );
-    const refuse = (data: unknown) => {
-      setActions(previous);
-      dispatch(
-        showActionToast({
-          variant: 'destructive',
-          message: refusalText(
-            data,
-            'settings.connectors.permission.saveFailed',
-          ),
-        }),
-      );
-    };
-    connectorsService
-      .setToolPermissions(connectionId, tool.id, changes, token)
+  // Only pending choices override the last server snapshot. Removing a
+  // refused change leaves both earlier confirmations and later edits intact.
+  const permissions = new Map(pending.flatMap((edit) => Object.entries(edit)));
+  const actions = readOnly
+    ? tool.actions
+    : confirmed.map((action) => {
+        const permission = permissions.get(action.name);
+        return permission ? { ...action, permission } : action;
+      });
+
+  // Both endpoints write the whole actions array. Serialize them per tool,
+  // sending each edit as requested even if another save fails first.
+  const save = (
+    request: () => Promise<{ success: boolean; tool?: ConnectionTool }>,
+    changes?: PermissionChanges,
+  ) => {
+    if (changes) setPending((queue) => [...queue, changes]);
+    const result = running.current
+      .then(request)
+      .catch(() => null)
       .then((data) => {
-        if (!data?.success) refuse(data);
-        else onChange?.(data.tool);
-      })
-      .catch(() => refuse(null));
+        if (changes) setPending((queue) => queue.slice(1));
+        if (data?.success && data.tool) {
+          setConfirmed(data.tool.actions);
+          onChange?.(data.tool);
+          return true;
+        }
+        dispatch(
+          showActionToast({
+            variant: 'destructive',
+            message: connectionErrorCode(data)
+              ? connectionErrorMessage(t, data)
+              : changes
+                ? t('settings.connectors.permission.saveFailed')
+                : t('settings.connectors.parameters.saveFailed'),
+          }),
+        );
+        return false;
+      });
+    running.current = result;
+    return result;
   };
 
-  const setParameters = async (
+  const setPermissions = (changes: PermissionChanges) =>
+    save(
+      () =>
+        connectorsService.setToolPermissions(
+          connectionId,
+          tool.id,
+          changes,
+          token,
+        ),
+      changes,
+    );
+
+  const setParameters = (
     actionName: string,
     changes: Record<string, ParameterValue>,
-  ) => {
-    let data: { success?: boolean; tool?: ConnectionTool } | null;
-    try {
-      data = await connectorsService.setToolParameters(
+  ) =>
+    save(() =>
+      connectorsService.setToolParameters(
         connectionId,
         tool.id,
         actionName,
         changes,
         token,
-      );
-    } catch {
-      data = null;
-    }
-    if (data?.success && data.tool) {
-      setActions(data.tool.actions);
-      onChange?.(data.tool);
-      return true;
-    }
-    dispatch(
-      showActionToast({
-        variant: 'destructive',
-        message: refusalText(data, 'settings.connectors.parameters.saveFailed'),
-      }),
+      ),
     );
-    return false;
-  };
 
   const groups = (['read', 'write'] as const)
     .map((access) => ({
