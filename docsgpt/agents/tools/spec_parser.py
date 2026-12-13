@@ -133,7 +133,9 @@ def _fill_server_variables(url: str, variables: Dict[str, Any]) -> str:
         if isinstance(variable, dict) and isinstance(variable.get("default"), (str, int, float))
     }
     placeholder = re.compile(r"\{([^{}]+)\}")
-    filled_length = len(url) + sum(len(defaults.get(name, "")) for name in placeholder.findall(url))
+    filled_length = len(url) + sum(
+        len(defaults[match[1]]) - len(match[0]) for match in placeholder.finditer(url) if match[1] in defaults
+    )
     if filled_length > MAX_BASE_URL_LENGTH:
         return url
     return placeholder.sub(lambda match: defaults.get(match[1], match[0]), url)

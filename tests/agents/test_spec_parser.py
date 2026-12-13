@@ -6,6 +6,7 @@ import sys
 import pytest
 
 from docsgpt.agents.tools.spec_parser import (
+    MAX_BASE_URL_LENGTH,
     _extract_metadata,
     _extract_swagger_body,
     _generate_action_name,
@@ -1098,6 +1099,11 @@ class TestServerVariables:
         url = "https://example.com/" + "{a}" * 100
         server = {"url": url, "variables": {"a": {"default": "x" * 1000}}}
         assert _get_base_url({"servers": [server]}, False) == url
+
+    def test_expansion_up_to_the_length_limit_is_filled(self):
+        default = "x" * (MAX_BASE_URL_LENGTH - len("https://x/"))
+        server = {"url": "https://x/{a}", "variables": {"a": {"default": default}}}
+        assert _get_base_url({"servers": [server]}, False) == f"https://x/{default}"
 
     def test_variable_without_a_default_is_left_in_place(self):
         server = {"url": "https://{region}.api.test", "variables": {"region": {}}}
