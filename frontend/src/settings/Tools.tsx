@@ -1036,25 +1036,24 @@ export default function Tools() {
               {/* A picked filter stays drawn while the search empties the
                   list, so it can still be seen and changed. */}
               {!loading && !loadFailed && inReach.length > 0 ? (
-                <div className="mb-6 grid auto-cols-[minmax(0,max-content)] grid-flow-col items-center gap-3 empty:hidden">
-                  {kinds.length > 0 ? (
-                    <KindFilter
-                      value={kind}
-                      onValueChange={setKind}
-                      values={kinds}
-                      counts={kindCounts}
-                      labelOf={(key) => toolKindLabel(t, key)}
-                      ariaLabel={t('settings.tools.kindFilterLabel')}
+                <div className="has-[button]:mb-6">
+                  <KindFilter
+                    value={kind}
+                    onValueChange={setKind}
+                    values={kinds}
+                    counts={kindCounts}
+                    labelOf={(key) => toolKindLabel(t, key)}
+                    ariaLabel={t('settings.tools.kindFilterLabel')}
+                  >
+                    <FilterSelect
+                      value={usage}
+                      onValueChange={setUsage}
+                      values={USAGE_FILTERS}
+                      counts={usageCounts}
+                      labelOf={(value) => t(`settings.usage.filters.${value}`)}
+                      ariaLabel={t('settings.usage.filterLabel')}
                     />
-                  ) : null}
-                  <FilterSelect
-                    value={usage}
-                    onValueChange={setUsage}
-                    values={USAGE_FILTERS}
-                    counts={usageCounts}
-                    labelOf={(value) => t(`settings.usage.filters.${value}`)}
-                    ariaLabel={t('settings.usage.filterLabel')}
-                  />
+                  </KindFilter>
                 </div>
               ) : null}
             </PageToolbar>

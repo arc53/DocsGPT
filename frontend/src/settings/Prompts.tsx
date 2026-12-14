@@ -494,31 +494,30 @@ export default function Prompts() {
         divider
       >
         {!loading && !loadFailed && inReach.length > 0 ? (
-          <div className="mb-6 grid auto-cols-[minmax(0,max-content)] grid-flow-col items-center gap-3 empty:hidden">
-            {kinds.length > 0 ? (
-              <CatalogKindFilter
-                value={kind}
-                onValueChange={setKind}
-                values={kinds}
-                counts={kindCounts}
-                labelOf={(key) =>
-                  key === 'all'
-                    ? t('settings.prompts.filters.all')
-                    : key === 'shared'
-                      ? t('settings.prompts.kinds.shared')
-                      : sectionTitle(key)
-                }
-                ariaLabel={t('settings.prompts.kindFilterLabel')}
+          <div className="has-[button]:mb-6">
+            <CatalogKindFilter
+              value={kind}
+              onValueChange={setKind}
+              values={kinds}
+              counts={kindCounts}
+              labelOf={(key) =>
+                key === 'all'
+                  ? t('settings.prompts.filters.all')
+                  : key === 'shared'
+                    ? t('settings.prompts.kinds.shared')
+                    : sectionTitle(key)
+              }
+              ariaLabel={t('settings.prompts.kindFilterLabel')}
+            >
+              <FilterSelect
+                value={usage}
+                onValueChange={setUsage}
+                values={USAGE_FILTERS}
+                counts={usageCounts}
+                labelOf={(value) => t(`settings.usage.filters.${value}`)}
+                ariaLabel={t('settings.usage.filterLabel')}
               />
-            ) : null}
-            <FilterSelect
-              value={usage}
-              onValueChange={setUsage}
-              values={USAGE_FILTERS}
-              counts={usageCounts}
-              labelOf={(value) => t(`settings.usage.filters.${value}`)}
-              ariaLabel={t('settings.usage.filterLabel')}
-            />
+            </CatalogKindFilter>
           </div>
         ) : null}
       </PageToolbar>

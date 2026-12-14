@@ -48,7 +48,7 @@ export default function FilterSelect<T extends string>({
     <Select value={value} onValueChange={(next) => onValueChange(next as T)}>
       <SelectTrigger
         className="max-w-full min-w-0"
-        size="field"
+        size={alwaysCount ? 'filter' : 'field'}
         shape="pill"
         aria-label={ariaLabel}
       >
