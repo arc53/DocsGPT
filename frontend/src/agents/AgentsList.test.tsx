@@ -218,7 +218,10 @@ describe('AgentsList empties', () => {
     const empty = empties().find((el) =>
       el.textContent?.includes('agents.sections.user.emptyState'),
     );
-    expectTextOnlySm(empty);
+    expect(empty?.dataset.size).toBe('sm');
+    expect(
+      empty?.querySelector('button[data-variant=outline] .lucide-plus'),
+    ).toBeTruthy();
     const button = empty?.querySelector('button');
     expect(button?.textContent).toBe('agents.newAgent');
     expect(button?.className).not.toContain('ml-2');
@@ -229,7 +232,10 @@ describe('AgentsList empties', () => {
     const empty = empties().find((el) =>
       el.textContent?.includes('agents.sections.user.emptyState'),
     );
-    expectTextOnlySm(empty);
+    expect(empty?.dataset.size).toBe('sm');
+    expect(
+      empty?.querySelector('button[data-variant=outline] .lucide-plus'),
+    ).toBeTruthy();
     expect(empty?.querySelector('button')?.textContent).toBe('agents.newAgent');
   });
 
@@ -294,6 +300,22 @@ describe('AgentsList folders', () => {
     expect(
       container.querySelector('button[aria-label="folders.menuLabel"]'),
     ).not.toBeNull();
+  });
+
+  it('allocates the remaining folder header width to the measured action bar', async () => {
+    setUp();
+    await render('/agents/manage?folder=f1');
+    const row = container.querySelector('[data-slot="folder-crumb-row"]');
+    expect(row?.querySelector('[data-slot="action-bar"]')).not.toBeNull();
+    // An auto-sized second track locks the bar into its collapsed layout.
+    expect(row?.className).toContain('_minmax(0,1fr)_auto]');
+    expect(buttonLabels()).toEqual(
+      expect.arrayContaining([
+        'folders.newFolder',
+        'agents.importAgent',
+        'agents.newAgent',
+      ]),
+    );
   });
 
   it('keeps the whole trail for a link to a nested folder', async () => {

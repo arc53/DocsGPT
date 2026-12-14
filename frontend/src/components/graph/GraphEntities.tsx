@@ -156,10 +156,9 @@ export default function GraphEntities({
       canEdit={canEdit}
       action={
         <Button
+          place="row"
           type="button"
           variant="outline"
-          size="sm"
-          shape="pill"
           onClick={() => onShowInGraph(selected)}
         >
           <Waypoints />

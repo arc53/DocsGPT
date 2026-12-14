@@ -322,8 +322,7 @@ export default function Defaults() {
         intro="The settings new sources and new agents start with, and the model DocsGPT's own tasks run on."
         action={
           <Button
-            size="field"
-            shape="pill"
+            place="chrome"
             onClick={save}
             loading={saving}
             disabled={

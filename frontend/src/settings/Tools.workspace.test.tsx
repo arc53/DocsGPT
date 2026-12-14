@@ -369,7 +369,11 @@ describe('Tools page in a workspace', () => {
       team.querySelector('[role="switch"]')?.getAttribute('aria-checked'),
     ).toBe('false');
     expect(button('settings.tools.addTool')).toBeDefined();
-    expect(button('folders.newFolder')).toBeDefined();
+    expect(
+      button('folders.newFolder')?.querySelector('.lucide-folder-plus'),
+    ).not.toBeNull();
+    expect(button('folders.newFolder')?.dataset.place).toBe('chrome');
+    expect(button('settings.tools.addTool')?.querySelector('svg')).toBeNull();
     // Connected services are personal: no "Connect a service" in a team.
     expect(button('settings.tools.connectService')).toBeUndefined();
   });
@@ -379,6 +383,19 @@ describe('Tools page in a workspace', () => {
     await render([teamTool]);
     expect(button('settings.tools.addTool')).toBeUndefined();
     expect(button('folders.newFolder')).toBeUndefined();
+  });
+
+  it('keeps one main action above the secondary empty folder action', async () => {
+    await render([ownTool], '/settings/tools?folder=f-customs');
+    const actions = Array.from(container.querySelectorAll('button')).filter(
+      (b) => b.textContent?.trim() === 'settings.tools.addTool',
+    );
+    expect(actions.map((b) => b.dataset.variant)).toEqual([
+      'default',
+      'outline',
+    ]);
+    expect(actions[1].dataset.size).toBe('sm');
+    expect(actions[1].querySelector('svg.lucide-plus')).not.toBeNull();
   });
 
   it('inside a folder lists only the tools filed there', async () => {

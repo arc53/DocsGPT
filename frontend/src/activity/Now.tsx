@@ -1,12 +1,17 @@
+import { ActionMenu, type MenuOption } from '@/components/ui/dropdown-menu';
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import { StatusTag } from '@/components/ui/status-mark';
+import { ACTIONS } from '@/components/ui/actions';
+import RowAction from './RowAction';
+import ScheduleStatusBadge from '../agents/schedules/StatusBadge';
 import {
   ArrowRight,
   Braces,
   CalendarClock,
-  CalendarX2,
+  CircleAlert,
   Clock,
   FileUp,
   Globe,
-  Hourglass,
   MessageCircleQuestion,
   MessageSquare,
   Plug,
@@ -20,7 +25,7 @@ import {
   Wrench,
   type LucideIcon,
 } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
 import { Link, useNavigate } from 'react-router-dom';
@@ -129,28 +134,6 @@ function KindIcon({
     <Avatar variant={tone === 'muted' ? 'icon' : tone} size="sm" shape="square">
       <Icon aria-hidden className="size-4" />
     </Avatar>
-  );
-}
-
-/** A run that waits for someone's answer: neutral, with an hourglass. */
-function WaitingBadge({ label }: { label: string }) {
-  return (
-    <Badge variant="neutral" className="max-w-56" title={label}>
-      <Hourglass aria-hidden className="size-3" />
-      <span className="truncate">{label}</span>
-    </Badge>
-  );
-}
-
-function RunningBadge({ label }: { label: string }) {
-  return (
-    <Badge variant="info">
-      <span
-        aria-hidden
-        className="bg-info size-1.5 animate-pulse rounded-full motion-reduce:animate-none"
-      />
-      {label}
-    </Badge>
   );
 }
 
@@ -317,7 +300,8 @@ export default function Now() {
         );
       case 'job':
         return meta(
-          item.job_kind === 'code_exec' ? t('activity.kind.code') : kind,
+          t('activity.now.background'),
+          item.job_kind === 'code_exec' ? t('activity.kind.code') : null,
           item.tool_label ?? item.tool_name,
           item.agent_name,
         );
@@ -390,38 +374,18 @@ export default function Now() {
         ? Boolean(item.agent_id)
         : true;
 
-  const ghostButton = (
+  const outlineButton = (
     label: string,
     onClick: () => void,
-    options: { destructive?: boolean; disabled?: boolean } = {},
-  ) => (
-    <Button
-      type="button"
-      variant={options.destructive ? 'ghost-destructive' : 'ghost-muted'}
-      size="sm"
-      shape="pill"
-      disabled={options.disabled}
-      onClick={onClick}
-    >
-      {label}
-    </Button>
-  );
-
-  const outlineButton = (
-    label: ReactNode,
-    onClick: () => void,
     disabled = false,
+    icon: LucideIcon = ACTIONS.review.icon,
   ) => (
-    <Button
-      type="button"
-      variant="outline"
-      size="sm"
-      shape="pill"
-      disabled={disabled}
+    <RowAction
+      label={label}
       onClick={onClick}
-    >
-      {label}
-    </Button>
+      disabled={disabled}
+      icon={icon}
+    />
   );
 
   const runningRow = (item: RunningItem) => {
@@ -437,6 +401,49 @@ export default function Now() {
     // counts the steps, so it has no percentage beside it. A run waiting
     // for an answer has neither bar nor stopwatch: it may wait for days.
     const waiting = isWaiting(item);
+    const request = item.waiting_for;
+    const mine = Boolean(request?.you_can_answer);
+    const waitingTag = waiting ? (
+      <ScheduleStatusBadge
+        status="waiting"
+        label={
+          mine
+            ? t('activity.now.waitingForAnswer')
+            : request
+              ? waitingForLabel(t, request)
+              : t('activity.history.status.waiting')
+        }
+        context={{ you_can_answer: mine }}
+        className="max-w-full"
+      />
+    ) : null;
+    const options: MenuOption[] = [];
+    if (canOpen(item) && (item.kind === 'chat' || item.kind === 'job'))
+      options.push({
+        label: t('activity.now.open'),
+        icon: MessageSquare,
+        onClick: () => openRunning(item),
+      });
+    if (item.kind === 'chat' && item.message_id)
+      options.push({
+        label: t('activity.now.stop'),
+        icon: ACTIONS.stop.icon,
+        variant: 'destructive',
+        onClick: () => void stop(item),
+        disabled: busy(item.id),
+      });
+    if (item.kind === 'job' && item.job_id)
+      options.push({
+        label: t('activity.now.cancel'),
+        icon: ACTIONS.cancelJob.icon,
+        variant: 'destructive',
+        onClick: () =>
+          void withPending(item.id, () =>
+            dispatch(cancelBackgroundJob(item.job_id!)),
+          ),
+        disabled: busy(item.id) || item.cancel_requested,
+      });
+
     const progress = waiting
       ? null
       : (percent ?? workflowStep(item.workflow_progress)?.percent ?? null);
@@ -446,16 +453,28 @@ export default function Now() {
       <li
         key={`${item.kind}:${item.id}`}
         data-kind={item.kind}
-        className="flex items-start gap-3 px-4 py-3"
+        className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1 px-4 py-3 sm:grid-cols-[auto_minmax(0,1fr)_auto_auto]"
       >
-        <KindIcon icon={Icon} />
+        <KindIcon icon={Icon} tone={mine ? 'warning' : 'muted'} />
         <div className="min-w-0 flex-1">
           <p className="text-foreground truncate text-sm font-medium">
-            {runningTitle(item)}
+            {canOpen(item) ? (
+              <button
+                type="button"
+                className="block w-full cursor-pointer truncate text-left hover:underline"
+                title={runningTitle(item)}
+                onClick={() => openRunning(item)}
+              >
+                {runningTitle(item)}
+              </button>
+            ) : (
+              runningTitle(item)
+            )}
           </p>
           <p className="text-muted-foreground truncate text-xs">
             {runningMeta(item)}
           </p>
+
           {(progress !== null || tail) && (
             <div className="mt-2 flex items-center gap-3">
               {progress !== null && (
@@ -475,65 +494,30 @@ export default function Now() {
             </div>
           )}
         </div>
-        <div className="flex shrink-0 items-center gap-2">
+        {waiting && (
+          <span className="col-start-2 row-start-2 inline-flex min-w-0 sm:col-start-3 sm:row-start-1 sm:max-w-56 sm:self-center">
+            {waitingTag}
+          </span>
+        )}
+        <div className="col-start-3 row-start-1 flex shrink-0 items-center gap-2 sm:col-start-4">
           {!waiting && (
             <span className="text-muted-foreground hidden w-12 text-right text-xs tabular-nums sm:inline">
               {formatElapsed(item.started_at, clock)}
             </span>
           )}
-          {item.kind === 'job' ? (
-            <Badge variant="neutral" className="hidden sm:inline-flex">
-              {t('activity.now.background')}
-            </Badge>
-          ) : waiting ? (
-            <span className="hidden min-w-0 sm:inline-flex">
-              <WaitingBadge
-                label={
-                  item.waiting_for
-                    ? waitingForLabel(t, item.waiting_for)
-                    : t('activity.history.status.waiting')
-                }
-              />
-            </span>
-          ) : item.kind !== 'ingest' ? (
-            <span className="hidden sm:inline-flex">
-              <RunningBadge label={t('activity.now.running')} />
-            </span>
-          ) : null}
-          {item.kind === 'chat' &&
-            item.message_id &&
-            ghostButton(t('activity.now.stop'), () => void stop(item), {
-              destructive: true,
-              disabled: busy(item.id),
-            })}
-          {item.kind === 'job' &&
-            item.job_id &&
-            ghostButton(
-              t('activity.now.cancel'),
-              () =>
-                void withPending(item.id, () =>
-                  dispatch(cancelBackgroundJob(item.job_id as string)),
-                ),
-              {
-                destructive: true,
-                disabled: busy(item.id) || item.cancel_requested,
-              },
+
+          {request &&
+            (mine || request.you_can_view !== false) &&
+            outlineButton(
+              t(mine ? 'activity.now.review' : 'activity.now.viewRequest'),
+              () => openRequest(request.request_id),
             )}
-          {/* The request it waits on: Review when the caller may answer it,
-              else a quiet way to see who is asked and, for its starter,
-              to cancel it. An Admin who sees a team's webhook run without
-              being asked has neither. */}
-          {item.waiting_for &&
-            (item.waiting_for.you_can_answer
-              ? outlineButton(t('activity.now.review'), () =>
-                  openRequest(item.waiting_for?.request_id as string),
-                )
-              : item.waiting_for.you_can_view !== false &&
-                ghostButton(t('activity.now.viewRequest'), () =>
-                  openRequest(item.waiting_for?.request_id as string),
-                ))}
-          {canOpen(item) &&
-            ghostButton(t('activity.now.open'), () => openRunning(item))}
+          {options.length > 0 && (
+            <ActionMenu
+              triggerLabel={t('agents.form.buttons.moreActions')}
+              options={options}
+            />
+          )}
         </div>
       </li>
     );
@@ -559,7 +543,7 @@ export default function Now() {
       )}
       trailing={
         <div className="flex shrink-0 items-center gap-2">
-          <Badge variant="warning" className="hidden sm:inline-flex">
+          <Badge variant="neutral" className="hidden sm:inline-flex">
             {t('personRequests.request')}
           </Badge>
           {outlineButton(t('activity.now.review'), () =>
@@ -586,7 +570,7 @@ export default function Now() {
       )}
       trailing={
         <div className="flex shrink-0 items-center gap-2">
-          <Badge variant="warning" className="hidden sm:inline-flex">
+          <Badge variant="neutral" className="hidden sm:inline-flex">
             {t('activity.now.approval')}
           </Badge>
           {outlineButton(t('activity.now.review'), () =>
@@ -614,7 +598,7 @@ export default function Now() {
       )}
       trailing={
         <div className="flex shrink-0 items-center gap-2">
-          <Badge variant="warning" className="hidden sm:inline-flex">
+          <Badge variant="neutral" className="hidden sm:inline-flex">
             {t('activity.now.question')}
           </Badge>
           {outlineButton(t('activity.now.answer'), () =>
@@ -628,13 +612,28 @@ export default function Now() {
   const pausedRow = (item: PausedScheduleItem) => (
     <ListRow
       key={item.id}
-      leading={<KindIcon icon={CalendarX2} tone="destructive" />}
-      title={t('activity.now.pausedAfter', {
-        ...NO_ESCAPE,
-        name: item.title ?? '',
-        count: item.failures,
-        formatted: formatCount(item.failures),
-      })}
+      leading={<KindIcon icon={CircleAlert} tone="destructive" />}
+      title={
+        <button
+          type="button"
+          className="block w-full cursor-pointer truncate text-left hover:underline"
+          title={t('activity.now.viewRuns')}
+          onClick={() =>
+            navigate(
+              item.agent_id
+                ? agentSchedulesPath(item.agent_id)
+                : ACTIVITY_SCHEDULES_PATH,
+            )
+          }
+        >
+          {t('activity.now.pausedAfter', {
+            ...NO_ESCAPE,
+            name: item.title ?? '',
+            count: item.failures,
+            formatted: formatCount(item.failures),
+          })}
+        </button>
+      }
       description={meta(
         item.agent_name,
         item.last_error_type
@@ -646,15 +645,6 @@ export default function Now() {
       )}
       trailing={
         <div className="flex shrink-0 items-center gap-2">
-          <span className="hidden sm:inline-flex">
-            {ghostButton(t('activity.now.viewRuns'), () =>
-              navigate(
-                item.agent_id
-                  ? agentSchedulesPath(item.agent_id)
-                  : ACTIVITY_SCHEDULES_PATH,
-              ),
-            )}
-          </span>
           {outlineButton(
             t('agents.schedules.resume'),
             () =>
@@ -669,23 +659,21 @@ export default function Now() {
                 await dispatch(loadActivityNow());
               }),
             busy(item.id),
+            ACTIONS.run.icon,
           )}
         </div>
       }
     />
   );
 
-  /** When an Up next item runs: its time, or "Overdue" when the scheduler is behind. */
-  const upNextLeading = (item: UpNextItem) =>
-    Date.parse(item.next_run_at) < clock ? (
-      <span className="text-warning w-16 shrink-0 text-xs font-medium">
-        {t('agents.schedules.stats.overdue')}
-      </span>
-    ) : (
-      <span className="text-foreground w-16 shrink-0 text-xs font-medium tabular-nums">
-        {formatRunTime(item.next_run_at, clock)}
-      </span>
-    );
+  const upNextLeading = (item: UpNextItem) => (
+    <span className="text-foreground w-16 shrink-0 text-xs font-medium tabular-nums">
+      {formatRunTime(item.next_run_at, clock)}
+    </span>
+  );
+  const overdue = (
+    <StatusTag level="warning" label={t('agents.schedules.stats.overdue')} />
+  );
 
   const upNextName = (item: UpNextItem) =>
     item.kind === 'sync'
@@ -717,7 +705,9 @@ export default function Now() {
             : null,
       )}
       trailing={
-        item.trigger_type === 'once' ? (
+        Date.parse(item.next_run_at) < clock ? (
+          overdue
+        ) : item.trigger_type === 'once' ? (
           <Clock aria-hidden className="text-muted-foreground size-3.5" />
         ) : (
           <Repeat aria-hidden className="text-muted-foreground size-3.5" />
@@ -757,7 +747,11 @@ export default function Now() {
           }),
       )}
       trailing={
-        <RefreshCw aria-hidden className="text-muted-foreground size-3.5" />
+        Date.parse(item.next_run_at) < clock ? (
+          overdue
+        ) : (
+          <RefreshCw aria-hidden className="text-muted-foreground size-3.5" />
+        )
       }
     >
       <Link to="/settings/knowledge" />
@@ -772,7 +766,7 @@ export default function Now() {
       className="mb-3"
       title={title}
       actions={
-        <Button variant="link" size="sm" className="-mr-3" asChild>
+        <Button variant="link" size="inline" asChild>
           <Link to={to}>
             {link}
             <ArrowRight aria-hidden className="size-3" />
@@ -785,8 +779,8 @@ export default function Now() {
   return (
     <>
       <PageToolbar intro={t('activity.now.subtitle')} />
-      <div className="flex flex-col gap-10">
-        <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
+      <div className="@container flex flex-col gap-10">
+        <div className="grid grid-cols-1 gap-4 @[21rem]:grid-cols-2 @[45rem]:grid-cols-4">
           <StatCard
             label={t('activity.now.stats.running')}
             value={summary.running}
@@ -848,7 +842,9 @@ export default function Now() {
                   className="text-destructive text-xs font-normal"
                 >
                   <Link to={ACTIVITY_HISTORY_PATH}>
-                    {t('activity.now.stats.viewInHistory')}
+                    <span className="text-left whitespace-normal">
+                      {t('activity.now.stats.viewInHistory')}
+                    </span>
                     <ArrowRight aria-hidden className="size-3" />
                   </Link>
                 </Button>
@@ -908,9 +904,9 @@ export default function Now() {
             }
           />
           {stopError && (
-            <p role="alert" className="text-destructive mb-3 text-sm">
-              {stopError}
-            </p>
+            <Alert variant="destructive" className="mb-3">
+              <AlertDescription>{stopError}</AlertDescription>
+            </Alert>
           )}
           <Card variant="subtle" padding="none" className="overflow-hidden">
             {running.length === 0 ? (

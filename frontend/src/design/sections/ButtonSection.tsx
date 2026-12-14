@@ -407,17 +407,17 @@ export default function ButtonSection() {
           <Button shape="pill" size="lg">
             Get started
           </Button>
-          <Button shape="pill" variant="outline-primary">
+          <Button shape="pill" variant="outline">
             Upgrade
           </Button>
           <Button shape="pill" variant="outline">
             <Settings />
             Configure
           </Button>
-          <Button shape="pill" variant="secondary" size="sm">
+          <Button shape="pill" variant="outline" size="sm">
             Filter
           </Button>
-          <Button shape="pill" variant="ghost-muted" size="xs">
+          <Button shape="pill" variant="ghost-muted" size="sm">
             Clear
           </Button>
           <Button shape="pill" variant="outline" size="sm">
@@ -514,7 +514,7 @@ export default function ButtonSection() {
                 <SelectItem value="strict">strict</SelectItem>
               </SelectContent>
             </Select>
-            <Button variant="outline-primary" size="field" shape="pill">
+            <Button variant="outline" size="field" shape="pill">
               Add
             </Button>
           </div>
@@ -600,7 +600,7 @@ export default function ButtonSection() {
             Create token
           </Button>
           <Button variant="outline" size="lg" shape="pill" loading>
-            Test connection
+            Test
           </Button>
           <Button variant="destructive" loading>
             Delete team
@@ -925,7 +925,7 @@ export default function ButtonSection() {
       </Example>
       <Example
         title="Icon buttons"
-        code='<IconButton label="Edit" icon={Pencil} size="icon-xs" | "icon-sm" | "icon" | "icon-field"> (ui/ only; app code sets place)'
+        code='<IconButton label="Edit" icon={Pencil} size="icon-sm" | "icon" | "icon-field"> (ui/ only; app code sets place)'
       >
         <div className="flex flex-wrap items-center gap-6">
           {ICON_SIZES.map((size) => (
@@ -972,19 +972,19 @@ export default function ButtonSection() {
             <span>Carrier onboarding checklist</span>
             <div className="flex items-center gap-1">
               <IconButton
-                size="icon-xs"
+                place="row"
                 variant="ghost-on-accent"
                 label="Edit"
                 icon={Pencil}
               />
               <IconButton
-                size="icon-xs"
+                place="row"
                 variant="ghost-on-accent"
                 label="Duplicate"
                 icon={Copy}
               />
               <IconButton
-                size="icon-xs"
+                place="row"
                 variant="ghost-destructive-on-accent"
                 label="Delete"
                 icon={Trash2}
@@ -995,7 +995,7 @@ export default function ButtonSection() {
             <span>Vendor Due Diligence</span>
             <div className="flex items-center px-1.5">
               <IconButton
-                size="icon-xs"
+                place="row"
                 variant="ghost-on-accent"
                 label="Pin agent"
                 icon={Pin}

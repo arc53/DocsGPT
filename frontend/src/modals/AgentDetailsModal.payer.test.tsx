@@ -165,6 +165,21 @@ const confirm = () =>
   );
 
 describe('AgentDetailsModal: who pays for outside access', () => {
+  it.each([true, false, undefined])(
+    'only marks a webhook as missing when confirmed by the server (webhook: %s)',
+    async (webhook) => {
+      // The other two sections have values, so only the webhook can be empty.
+      await render({
+        ...teamAgent(webhook === undefined ? null : { webhook }),
+        shared_token: 'shared',
+      });
+      expect(text().includes('modals.agentDetails.notGenerated')).toBe(
+        webhook === false,
+      );
+      expect(mocks.getAgentWebhook).not.toHaveBeenCalled();
+    },
+  );
+
   it('says who pays on a team agent', async () => {
     await render(teamAgent({ can_take_over: false }));
     expect(text()).toContain('payer.common.paidBy(name=dana@meridian.example)');

@@ -4,7 +4,14 @@ import { describe, expect, it } from 'vitest';
 
 import { cn } from '@/lib/utils';
 
-import { Button, buttonPlaceNames, buttonVariants } from './button';
+import {
+  Button,
+  buttonSizeNames,
+  buttonVariantNames,
+  SidebarButton,
+  buttonPlaceNames,
+  buttonVariants,
+} from './button';
 
 /** The class attribute of the rendered root element. */
 function renderedClasses(element: React.ReactElement): string {
@@ -36,22 +43,18 @@ describe('Button variants', () => {
     expect(classes).toContain('h-10');
   });
 
-  it('size="xs" is a compact text-xs button', () => {
-    const classes = renderedClasses(<Button size="xs">Save</Button>);
-    expect(classes).toContain('h-7');
-    expect(classes).toContain('text-xs');
-    expect(classes).not.toMatch(/(^|\s)text-sm(\s|$)/);
-  });
-
-  it('exposes muted and brand-outline variants', () => {
+  it('only exposes current sizes and variants and keeps sidebar rows at 36px', () => {
+    expect(buttonSizeNames).not.toContain('xs');
+    expect(buttonSizeNames).not.toContain('icon-xs');
+    expect(buttonVariantNames).not.toContain('outline-primary');
+    expect(buttonVariantNames).not.toContain('secondary');
     expect(buttonVariants({ variant: 'ghost-muted' })).toContain(
       'text-muted-foreground',
     );
-    expect(buttonVariants({ variant: 'outline-primary' })).toContain(
-      'border-primary',
+    expect(renderedClasses(<SidebarButton>New chat</SidebarButton>)).toContain(
+      'h-9',
     );
   });
-
   it('a labelled ghost-destructive is red text at rest, with a red hover tint', () => {
     // Grey until hover is never red on touch. The text red is the
     // text-safe token (AA on card), not the fill; the hover is the red
@@ -70,7 +73,7 @@ describe('Button variants', () => {
     expect(classes).not.toContain('hover:bg-accent');
   });
 
-  it.each(['icon-xs', 'icon-sm', 'icon', 'icon-field'] as const)(
+  it.each(['icon-sm', 'icon', 'icon-field'] as const)(
     'an icon-only ghost-destructive (%s) stays muted until hover',
     (size) => {
       const classes = renderedClasses(

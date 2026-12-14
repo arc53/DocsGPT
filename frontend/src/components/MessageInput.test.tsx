@@ -181,7 +181,7 @@ describe('MessageInput send with a failed attachment', () => {
 
   const attachFiles = async (names: string[]) => {
     const input = container.querySelector<HTMLInputElement>(
-      'label input[type="file"]',
+      'input[type="file"][multiple]',
     )!;
     const files = names.map(
       (name) => new File(['%PDF-1.4'], name, { type: 'application/pdf' }),
@@ -466,7 +466,7 @@ describe('MessageInput send with a failed attachment', () => {
   it('refuses a picked file over the size limit with a failed chip', async () => {
     await render();
     const input = container.querySelector<HTMLInputElement>(
-      'label input[type="file"]',
+      'input[type="file"][multiple]',
     )!;
     Object.defineProperty(input, 'files', {
       value: [

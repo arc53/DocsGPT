@@ -1,4 +1,5 @@
-import { Eye, Pencil } from 'lucide-react';
+import { ACTIONS } from '@/components/ui/actions';
+import { Eye } from 'lucide-react';
 import { type ComponentProps, type MouseEvent, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
@@ -259,7 +260,7 @@ export function PromptPicker({
             return leadingOption?.onOpen
               ? {
                   label: leadingOption.openLabel ?? leadingOption.label,
-                  icon: <Pencil />,
+                  icon: <ACTIONS.edit.icon />,
                   onSelect: leadingOption.onOpen,
                 }
               : undefined;
@@ -276,7 +277,7 @@ export function PromptPicker({
                 : 'settings.prompts.viewNamed',
               { name: prompt.name, interpolation: { escapeValue: false } },
             ),
-            icon: editable ? <Pencil /> : <Eye />,
+            icon: editable ? <ACTIONS.edit.icon /> : <Eye />,
             onSelect: () => onOpenPrompt(prompt),
           };
         }}

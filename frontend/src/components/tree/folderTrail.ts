@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { createContext, useContext } from 'react';
 
 import type { Crumb } from './PathHeader';
@@ -12,3 +13,6 @@ export const SourceFolderTrail = createContext<Crumb[]>([]);
 /** The folder crumbs a source view puts after its Knowledge crumb. */
 export const useSourceFolderTrail = (): Crumb[] =>
   useContext(SourceFolderTrail);
+
+/** Shared by flat, tree and graph source headers. */
+export const SourceHeaderStatus = createContext<ReactNode>(null);

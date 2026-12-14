@@ -1,9 +1,9 @@
+import { StatusTag } from '@/components/ui/status-mark';
 import { useEffect, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
 import { useNavigate } from 'react-router-dom';
 
-import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import ConnectorIcon from '../connectors/ConnectorIcon';
 import {
@@ -114,24 +114,25 @@ export default function ConnectToolCallBar({
           })
         : t('conversation.toolApproval.ownerReconnectGeneric');
     state = (
-      <Badge variant="warning">
-        {t('settings.connectors.status.reconnect')}
-      </Badge>
+      <StatusTag
+        level="warning"
+        label={t('settings.connectors.status.needsReconnecting')}
+      />
     );
   } else if (ready) {
     message = name
       ? t('conversation.toolApproval.connectedTitle', { name, ...noEscape })
       : t('conversation.toolApproval.connectedGeneric');
     state = (
-      <Badge variant="success">
-        {t('settings.connectors.status.connected')}
-      </Badge>
+      <StatusTag
+        level="success"
+        label={t('settings.connectors.status.connected')}
+      />
     );
     primary = (
       <Button
+        place="row"
         type="button"
-        size="xs"
-        shape="pill"
         onClick={() => onToolAction?.(toolCall.call_id, 'approved')}
       >
         {t('conversation.toolApproval.continue')}
@@ -142,12 +143,13 @@ export default function ConnectToolCallBar({
       ? t('conversation.toolApproval.connectTitle', { name, ...noEscape })
       : t('conversation.toolApproval.connectTitleGeneric');
     state = (
-      <Badge variant="neutral">
-        {t('conversation.toolApproval.state.notConnected')}
-      </Badge>
+      <StatusTag
+        level="warning"
+        label={t('conversation.toolApproval.state.notConnected')}
+      />
     );
     primary = (
-      <Button type="button" size="xs" shape="pill" onClick={connect}>
+      <Button place="row" type="button" onClick={connect}>
         {name
           ? t('conversation.toolApproval.connect', { name, ...noEscape })
           : t('settings.connectors.status.connect')}
@@ -158,12 +160,13 @@ export default function ConnectToolCallBar({
       ? t('settings.connectors.health.pickerNotice', { name, ...noEscape })
       : t('conversation.toolApproval.reconnectGeneric');
     state = (
-      <Badge variant="warning">
-        {t('settings.connectors.status.reconnect')}
-      </Badge>
+      <StatusTag
+        level="warning"
+        label={t('settings.connectors.status.needsReconnecting')}
+      />
     );
     primary = (
-      <Button type="button" size="xs" shape="pill" onClick={connect}>
+      <Button place="row" type="button" onClick={connect}>
         {t('settings.connectors.status.reconnect')}
       </Button>
     );
@@ -189,10 +192,9 @@ export default function ConnectToolCallBar({
           <>
             {primary}
             <Button
+              place="row"
               type="button"
-              variant="outline"
-              size="xs"
-              shape="pill"
+              variant="ghost"
               onClick={() => onToolAction?.(toolCall.call_id, 'denied')}
             >
               {t('conversation.toolApproval.skip')}

@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import FittingTrack from '../components/FittingTrack';
 import { SectionHeader } from '../components/ui/section-header';
 import {
   Select,
@@ -46,7 +47,11 @@ export function PermissionSelect({
       disabled={disabled}
       onValueChange={(next) => onChange(next as ActionPermission)}
     >
-      <SelectTrigger size="sm" className="w-32 shrink-0" aria-label={label}>
+      <SelectTrigger
+        size="sm"
+        className="w-auto max-w-full min-w-32 shrink-0"
+        aria-label={label}
+      >
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
@@ -76,7 +81,7 @@ export function PermissionRow({
   title: ReactNode;
   /** The raw action name, shown on hover of the truncated title. */
   name?: string;
-  /** Beside the title (a "1 fixed" count). */
+  /** Below the title (a "1 fixed" count). */
   badge?: ReactNode;
   description?: string;
   control?: ReactNode;
@@ -87,14 +92,16 @@ export function PermissionRow({
 }) {
   return (
     <li className="flex flex-col gap-3">
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex min-w-0 flex-col items-start">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex min-w-0 flex-1 basis-48 flex-col items-start">
           <div className="flex max-w-full items-center gap-2">
             <p className="text-foreground truncate text-sm" title={name}>
               {title}
             </p>
-            {badge}
           </div>
+          {badge && (
+            <div className="mt-1 flex max-w-full flex-wrap gap-1">{badge}</div>
+          )}
           {description && (
             <p className="text-muted-foreground line-clamp-2 text-xs">
               {description}
@@ -158,6 +165,18 @@ export default function PermissionGroup({
   }, [mixed]);
   const open = mixed || customizing;
   const value = open ? CUSTOMIZE : (values[0] ?? '');
+  const choose = (next: string) => {
+    if (next === CUSTOMIZE) setCustomizing(true);
+    // Clicking Customize again folds actions that agree.
+    else if (!next) {
+      if (!mixed) setCustomizing(false);
+    } else {
+      setCustomizing(false);
+      // Folding actions that already agree on it saves nothing.
+      if (mixed || next !== values[0]) onChoose(next as ActionPermission);
+    }
+  };
+  const choices = [...options, CUSTOMIZE];
 
   return (
     <div className="flex flex-col gap-3" {...rest}>
@@ -168,35 +187,45 @@ export default function PermissionGroup({
         count={individualOnly ? undefined : count}
         actions={
           !individualOnly && (
-            <ToggleGroup
-              type="single"
-              size="xs"
-              value={value}
-              disabled={disabled}
-              aria-label={groupLabel}
-              onValueChange={(next) => {
-                if (next === CUSTOMIZE) setCustomizing(true);
-                // Clicking Customize again folds actions that agree.
-                else if (!next) {
-                  if (!mixed) setCustomizing(false);
-                } else {
-                  setCustomizing(false);
-                  // Folding actions that already agree on it saves nothing.
-                  if (mixed || next !== values[0])
-                    onChoose(next as ActionPermission);
-                }
-              }}
-            >
-              {[...options, CUSTOMIZE].map((permission) => (
-                <ToggleGroupItem
-                  key={permission}
-                  value={permission}
-                  data-permission={permission}
+            <FittingTrack
+              picker={
+                <Select
+                  value={value}
+                  onValueChange={choose}
+                  disabled={disabled}
                 >
-                  {t(`settings.connectors.permission.${permission}`)}
-                </ToggleGroupItem>
-              ))}
-            </ToggleGroup>
+                  <SelectTrigger aria-label={groupLabel} size="sm">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent fit>
+                    {choices.map((choice) => (
+                      <SelectItem key={choice} value={choice}>
+                        {t(`settings.connectors.permission.${choice}`)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              }
+            >
+              <ToggleGroup
+                type="single"
+                size="xs"
+                value={value}
+                disabled={disabled}
+                aria-label={groupLabel}
+                onValueChange={choose}
+              >
+                {choices.map((permission) => (
+                  <ToggleGroupItem
+                    key={permission}
+                    value={permission}
+                    data-permission={permission}
+                  >
+                    {t(`settings.connectors.permission.${permission}`)}
+                  </ToggleGroupItem>
+                ))}
+              </ToggleGroup>
+            </FittingTrack>
           )
         }
       />

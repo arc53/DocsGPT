@@ -2097,6 +2097,7 @@ monitors_table = Table(
     Column("last_error", Text),
     Column("unreachable_since", DateTime(timezone=True)),
     Column("paused_reason", Text),
+    Column("paused_kind", Text),
     Column("tick_started_at", DateTime(timezone=True)),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),

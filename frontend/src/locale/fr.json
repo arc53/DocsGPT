@@ -14,6 +14,7 @@
     "reconnect": "Reconnecter",
     "remove": "Retirer",
     "retry": "Réessayer",
+    "save": "Enregistrer",
     "syncNow": "Synchroniser maintenant",
     "takeOver": "Reprendre"
   },
@@ -288,7 +289,6 @@
       "reconnect": "{{name}} doit être reconnecté",
       "reconnectAction": "Reconnecter",
       "review": "Examiner",
-      "running": "En cours",
       "runningTitle": "En cours",
       "since": "depuis {{time}}",
       "stats": {
@@ -577,7 +577,7 @@
         "flagThreshold": "Seuil de signalement",
         "flagThresholdHint": "À partir de ce score, le texte est signalé et enregistré, sans rien bloquer (0,5 par défaut).",
         "floorControl": "{{stage}} : {{action}} — requis par la politique de l’instance",
-        "floorNotice": "{{count}} contrôle(s) sont requis par cette instance et s’appliquent toujours.",
+        "floorNotice": "Contrôles obligatoires toujours appliqués : {{count}}",
         "instanceDisabled": "Les garde-fous sont désactivés sur cette instance : rien de ce qui est configuré ici ne s’exécutera. Demandez à votre administrateur de définir GUARDRAILS_ENABLED.",
         "itemLevelHint": "Bloquer retient uniquement la source ou le fichier signalé.",
         "latencyHint": "Latence ajoutée approximative lorsque cette vérification s’exécute",
@@ -907,7 +907,7 @@
           "warning": "Les actions d’un outil coché qui nécessitent une approbation s’exécutent sans demander, à chaque exécution de cette planification."
         },
         "at": "À",
-        "create": "Créer la tâche",
+        "create": "Créer",
         "customTiming": "Cette planification utilise un horaire personnalisé : {{pattern}}. Modifiez l’horaire ci-dessous pour le remplacer.",
         "dayOfWeek": "Jour de la semaine",
         "days": {
@@ -1006,6 +1006,9 @@
       },
       "status": {
         "active": "Active",
+        "autoPaused_many": "En pause après {{count}} échecs",
+        "autoPaused_one": "En pause après {{count}} échec",
+        "autoPaused_other": "En pause après {{count}} échecs",
         "cancelled": "Annulée",
         "completed": "Terminée",
         "failed": "Échec",
@@ -1024,8 +1027,7 @@
         "pendingCount_other": "{{count}} tâches planifiées en attente",
         "scheduled": "Tâche planifiée",
         "scheduling": "Planification…",
-        "schedulingFailed": "Échec de la planification",
-        "taskCancelled": "Tâche planifiée annulée."
+        "schedulingFailed": "Échec de la planification"
       },
       "trigger": {
         "cron": "Planifié",
@@ -1652,6 +1654,7 @@
       },
       "preview": "Aperçu de l’artefact",
       "restore": "Restaurer",
+      "restoreConfirm": "Restaurer cette version ?",
       "restoreFailed": "Échec de la restauration",
       "todo": {
         "done": "Terminées : {{count}}",
@@ -2057,6 +2060,7 @@
       "wikiRead": "Page wiki {{path}} lue"
     },
     "voice": {
+      "fileFallback": "{{message}} Choisissez ou enregistrez un fichier audio à la place.",
       "finalizeFailed": "Échec de la finalisation de la transcription en direct.",
       "insecure": "La saisie vocale nécessite une connexion sécurisée (HTTPS ou localhost).",
       "micBlocked": "L’accès au microphone a été bloqué. Autorisez le microphone et réessayez.",
@@ -2097,8 +2101,10 @@
       "attempts_many": "{{count}} tentatives",
       "attempts_one": "{{count}} tentative",
       "attempts_other": "{{count}} tentatives",
+      "failedAt": "Échec à l’étape « {{step}} »",
       "loopItems": "{{done}} éléments sur {{total}}",
       "loopItemsFailed": "{{count}} en échec",
+      "notStarted": "Non commencé",
       "retrying": "Nouvelle tentative · tentative {{attempt}}",
       "retryingOf": "Nouvelle tentative · tentative {{attempt}} sur {{total}}",
       "step": "Étape {{step}}",
@@ -2106,6 +2112,7 @@
       "stepCount_one": "{{count}} étape",
       "stepCount_other": "{{count}} étapes",
       "stepOf": "Étape {{step}} sur {{total}}",
+      "stopped": "Arrêté",
       "title": "Workflow"
     }
   },
@@ -2116,7 +2123,7 @@
         "allFilled": "Toutes les étapes remplies",
         "changePlaceholder": "Ou dites-moi quoi modifier…",
         "check": "Vérifiez {{step}}",
-        "checkForm": "Vérifier d’abord le formulaire",
+        "checkForm": "Vérifier le formulaire",
         "continue": "Continuez avec {{step}}.",
         "continueStep": "Continuer : {{step}}",
         "describePlaceholder": "Décrivez l’agent…",
@@ -2409,12 +2416,12 @@
         "worthALook": "À regarder"
       },
       "reviewLabel": "Modifications proposées",
-      "reviewOneByOne": "Examiner une par une",
+      "reviewOneByOne": "Vérifier",
       "savePrompt": "Enregistrer le prompt",
       "skipMessage": "Rédigez-le avec ce que vous savez.",
       "suggestions": {
         "clearer": "Rendez-le plus clair et plus court",
-        "review": "Relisez-le",
+        "review": "Vérifier",
         "reviewDescription": "Public, périmètre, transferts et ton, et ce qui contredit les instructions propres à DocsGPT",
         "unsure": "Ajoutez quoi faire quand il ne sait pas"
       },
@@ -2547,7 +2554,7 @@
       "share": "{{share}} des questions",
       "similar": "Proche de « {{name}} ».",
       "statusFailed": "Impossible de vérifier si des suggestions à partir des conversations sont disponibles.",
-      "suggest": "Suggérer à partir des conversations",
+      "suggest": "Suggérer",
       "taken": "Déjà un sujet",
       "tooManyOnePick_many": "Il ne reste de la place que pour {{formatted}} sujets qui classent les questions. Décochez-en quelques-uns avant d’ajouter.",
       "tooManyOnePick_one": "Il ne reste de la place que pour {{formatted}} sujet qui classe les questions. Décochez-en quelques-uns avant d’ajouter.",
@@ -2763,6 +2770,7 @@
       },
       "generate": "Générer",
       "learnMore": "En savoir plus",
+      "notGenerated": "Non généré",
       "publicLink": "Lien public",
       "reset": "Réinitialiser",
       "resetKey": "Réinitialiser la clé",
@@ -2817,6 +2825,8 @@
       "importError": "Échec de l’import",
       "invalidFileType": "Seuls les fichiers .yaml ou .yml sont pris en charge",
       "leaveUnattached": "Laisser non associé",
+      "matched": "Trouvé",
+      "missing": "Manquant",
       "modelCustom": "{{name}} : modèle personnalisé",
       "modelLeftOff": "{{name}} : pas encore un modèle de l’équipe, sera ignoré",
       "models": "Modèles",
@@ -3079,9 +3089,11 @@
       "copyUrl": "Copier le lien",
       "expires": "Expire le {{date}}",
       "exposeConfirm": "Le montrer à l’assistant",
+      "exposeDescription": "Ses appels d’outils utilisent toujours la référence et demandent toujours votre approbation. N’activez cette option que si l’assistant doit lire la valeur lui-même.",
       "exposeFailed": "Impossible de modifier ce paramètre. Réessayez.",
       "exposeSecret": "Montrer à l’assistant",
-      "exposeWarning": "L’assistant verra le secret en clair lorsqu’il listera ses moniteurs ; le secret sera donc envoyé au fournisseur du modèle. Ses appels d’outils utilisent toujours la référence et demandent toujours votre approbation. N’activez cette option que si l’assistant doit lire la valeur lui-même.",
+      "exposeTitle": "Montrer ce secret à l’assistant ?",
+      "exposeWarning": "L’assistant verra le secret en clair lorsqu’il listera ses moniteurs ; le secret sera donc envoyé au fournisseur du modèle.",
       "exposedNote": "L’assistant peut voir ce secret.",
       "hideSecret": "Masquer le secret",
       "revealFailed": "Impossible de charger le secret. Réessayez.",
@@ -3097,6 +3109,7 @@
       "setSecret": "Définir le secret de signature",
       "setSecretFailed": "Impossible d’enregistrer le secret de signature. Réessayez.",
       "setSecretInvalid": "Cela ne ressemble pas au secret de signature de ce lien. {{reason}}",
+      "signingSecretSet": "Secret de signature défini",
       "state": {
         "active": "Actif",
         "decided": "Décidé",
@@ -3111,6 +3124,14 @@
     "onEvent": "Sur événement",
     "openConversation": "Ouvrir la conversation",
     "pause": "Mettre en pause",
+    "paused": {
+      "breaker": "En pause car l’assistant a été sollicité trop souvent",
+      "budget": "En pause car le budget d’évaluation est épuisé",
+      "errors": "En pause après plusieurs erreurs",
+      "revoked": "En pause car l’accès à la source a été révoqué",
+      "unreachable": "En pause car la source est inaccessible",
+      "user": "Mis en pause par vous"
+    },
     "pausedBecause": "En pause : {{reason}}",
     "resume": "Reprendre",
     "source": {
@@ -3196,7 +3217,6 @@
       "notice": "L’accès externe est en pause. {{reason}}",
       "noticeUnknown": "L’accès externe est en pause.",
       "paused": "En pause",
-      "pausedBecause": "En pause · {{reason}}",
       "takenOver": "Vous payez désormais l’utilisation externe de cet agent."
     },
     "common": {
@@ -3322,8 +3342,6 @@
       },
       "empty": "Personne n’a rien utilisé ici sur cette période.",
       "export": {
-        "action": "Exporter",
-        "description": "Un fichier avec chaque conversation de cet espace de travail : qui, quand, quel agent. Les conversations personnelles n’y figurent jamais. Chaque export est inscrit au journal d’audit.",
         "failed": "Impossible d’exporter les conversations. Veuillez réessayer.",
         "title": "Exporter les conversations"
       },
@@ -3498,6 +3516,7 @@
   "settings": {
     "accessTokens": {
       "actions": "Actions",
+      "actionsFor": "Actions du jeton {{name}}",
       "allResources": "Toutes les ressources",
       "create": {
         "allSelected": "Tout (aucune restriction)",
@@ -3522,11 +3541,11 @@
         "scopes": "Portées",
         "scopesHint": "Choisissez ce que ce jeton peut faire. L’accès en écriture inclut l’accès en lecture.",
         "searchResources": "Rechercher…",
-        "submit": "Créer le jeton",
+        "submit": "Créer",
         "subtitle": "Le jeton agit en votre nom, dans la limite des portées et ressources que vous choisissez ici.",
         "title": "Créer un jeton d’accès"
       },
-      "createToken": "Créer un jeton",
+      "createToken": "Nouveau jeton",
       "created": {
         "createTool": "Créer un outil pour les agents",
         "done": "Terminé",
@@ -3573,7 +3592,6 @@
       "never": "Jamais",
       "regenerate": {
         "action": "Régénérer",
-        "aria": "Régénérer le jeton {{name}}",
         "done": {
           "subtitle": "Le nouveau secret de « {{name}} » est prêt. L’ancien ne fonctionne plus.",
           "title": "Jeton régénéré"
@@ -3603,7 +3621,6 @@
         "workflows_other": "{{count}} workflows"
       },
       "revoke": "Révoquer",
-      "revokeAria": "Révoquer le jeton {{name}}",
       "revokeConsequence": "Tout ce qui l’utilise encore cesse de fonctionner immédiatement. Cette action est irréversible.",
       "revokeError": "Échec de la révocation du jeton. Veuillez réessayer.",
       "revokeWarning": "Révoquer « {{name}} » ?",
@@ -4021,7 +4038,6 @@
         "expired": "La connexion a expiré. Reconnectez-vous pour continuer à utiliser cette connexion.",
         "failed": "Impossible de charger cette connexion.",
         "firstSyncStarted": "Première synchronisation lancée {{time}}",
-        "indexing": "Indexation",
         "keyEnding": "Clé {{hint}}",
         "lastSync": "Synchronisé {{when}}",
         "noAccounts": "Aucun compte connecté pour l’instant.",
@@ -5162,6 +5178,7 @@
           "otherTypesMore_other": "{{formatted}} de plus",
           "quote": "« {{quote}} »",
           "rebuildForEvidence": "Reconstruisez pour obtenir une preuve de chaque fait",
+          "rebuildMissing": "Reconstruisez le graphe pour extraire les segments manquants et restaurer les preuves des faits anciens.",
           "relatedTo": "lié à",
           "relationshipCount_many": "{{formatted}} relations",
           "relationshipCount_one": "{{formatted}} relation",
@@ -5194,6 +5211,7 @@
         }
       },
       "ingestFailed": "Échec de l’indexation",
+      "ingestFailedNotice": "Impossible d’indexer cette source. Ajoutez à nouveau ses fichiers ou supprimez-la.",
       "ingestProcessing": "Indexation…",
       "injection": {
         "flaggedNotice": "Ce fragment ressemble à une injection de prompt (score {{percent}} %). Les agents qui contrôlent les sources récupérées le signalent ou l’écartent de leurs réponses.",
@@ -5369,6 +5387,7 @@
       "size": "Taille",
       "staleHint": "Récupération impossible depuis le {{when}}. Dernière erreur : {{error}}",
       "status": {
+        "ocrSkipped": "OCR ignoré",
         "ocrSkippedBudgetHint": "Le reste est indexé. Ces fichiers seront relus quand le quota sera réinitialisé ou augmenté.",
         "ocrSkippedBudget_many": "OCR ignoré sur {{files}} fichiers : votre quota d’utilisation est épuisé.",
         "ocrSkippedBudget_one": "OCR ignoré sur {{files}} fichier : votre quota d’utilisation est épuisé.",
@@ -5382,7 +5401,8 @@
         "ocrSkippedOff_one": "OCR désactivé : {{files}} fichier contenant des pages numérisées n’a pas été lu en entier.",
         "ocrSkippedOff_other": "OCR désactivé : {{files}} fichiers contenant des pages numérisées n’ont pas été lus en entier.",
         "partial": "Partiel : {{indexed}} fichiers indexés sur {{total}}, limite {{limit}} jetons.",
-        "partialHint": "Divisez le dossier en sources plus petites, choisissez un sous-dossier ou supprimez les doublons pour indexer le reste."
+        "partialHint": "Divisez le dossier en sources plus petites, choisissez un sous-dossier ou supprimez les doublons pour indexer le reste.",
+        "partlyIndexed": "Indexation partielle"
       },
       "subtitle": "Contenu que DocsGPT peut rechercher et citer : imports, sites web, wikis et contenu synchronisé depuis vos connexions.",
       "syncConfirmation": "Synchroniser « {{sourceName}} » ?",
@@ -5415,6 +5435,7 @@
         "tooManyTokens": "Synchronisation en pause : cette source contient plus de {{limit}} jetons de texte, le maximum pour une source. Divisez-la en sources plus petites."
       },
       "syncStarted": "Synchronisation de {{name}}…",
+      "syncedIngestFailedNotice": "Impossible d’indexer cette source lors de la synchronisation.",
       "syncing": "Synchronisation…",
       "testRetrieval": {
         "action": "Tester la récupération",
@@ -5467,7 +5488,6 @@
         "resultSummary_other": "{{count}} fragments récupérés · {{retriever}}",
         "run": "Exécuter",
         "runToSave": "Lancez le test pour enregistrer ces paramètres.",
-        "saveToSource": "Enregistrer dans la source",
         "scoreKinds": {
           "cosine_similarity": "similarité",
           "l2_distance": "distance",
@@ -5781,6 +5801,7 @@
           }
         }
       },
+      "actionsFor": "Actions de l’équipe {{name}}",
       "add": "Ajouter",
       "addMember": "Ajouter un membre",
       "addMemberDescription": "Invitez une personne par e-mail. Elle doit s’être connectée au moins une fois.",
@@ -6099,7 +6120,6 @@
       "selectTeamHint": "Sélectionnez une équipe pour gérer ses membres et ses ressources partagées.",
       "selectTeamTitle": "Aucune équipe sélectionnée",
       "settingsTab": {
-        "deleteHint": "Seule une équipe vide peut être supprimée. Déplacez ou supprimez d’abord ses agents, connaissances, outils, prompts et dossiers.",
         "details": "Détails"
       },
       "share": {

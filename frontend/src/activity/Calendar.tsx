@@ -1,5 +1,5 @@
 import { ChevronLeft, ChevronRight } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
 import { useNavigate } from 'react-router-dom';
@@ -253,6 +253,37 @@ export default function Calendar() {
         : ACTIVITY_MONITORS_PATH,
     );
 
+  const toolbar = useRef<HTMLDivElement>(null);
+  const track = useRef<HTMLDivElement>(null);
+  const [compact, setCompact] = useState(false);
+  useLayoutEffect(() => {
+    const bar = toolbar.current;
+    const full = track.current;
+    if (!bar || !full || typeof ResizeObserver === 'undefined') return;
+    const dates = bar.firstElementChild as HTMLElement;
+    const agent = full.previousElementSibling as HTMLElement;
+    const measure = () => {
+      // Compare natural widths even while the range is truncated or the
+      // full track is hidden. Its own width never depends on the picker.
+      const dateWidth =
+        Array.from(dates.children).reduce(
+          (width, node) => width + node.scrollWidth,
+          0,
+        ) + 28;
+      setCompact(
+        bar.clientWidth < 640 ||
+          dateWidth + agent.offsetWidth + full.scrollWidth + 20 >
+            bar.clientWidth,
+      );
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    [bar, full, agent, ...dates.children].forEach((node) =>
+      observer.observe(node),
+    );
+    return () => observer.disconnect();
+  }, [rangeLabel, isMobile]);
+
   const views: CalendarView[] = isMobile
     ? ['month', 'agenda']
     : ['day', 'week', 'month', 'agenda'];
@@ -308,106 +339,144 @@ export default function Calendar() {
   return (
     <>
       <PageToolbar intro={t('activity.calendar.subtitle')} />
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            shape="pill"
-            onClick={() => setAnchor(new Date())}
-          >
-            {t('activity.calendar.todayButton')}
-          </Button>
-          <IconButton
-            label={t('activity.calendar.previous')}
-            variant="ghost-muted"
-            size="icon-sm"
-            onClick={() => setAnchor((a) => stepAnchor(view, a, -1))}
-          >
-            <ChevronLeft aria-hidden />
-          </IconButton>
-          <IconButton
-            label={t('activity.calendar.next')}
-            variant="ghost-muted"
-            size="icon-sm"
-            onClick={() => setAnchor((a) => stepAnchor(view, a, 1))}
-          >
-            <ChevronRight aria-hidden />
-          </IconButton>
-          <h2 className="text-foreground ms-1 truncate text-lg font-semibold">
-            {rangeLabel}
-          </h2>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Select value={agent} onValueChange={chooseAgent}>
-            <SelectTrigger
-              className="w-[180px]"
-              size="field"
-              shape="pill"
-              aria-label={t('activity.calendar.agentFilter')}
+      <div className="@container">
+        <div
+          ref={toolbar}
+          className="relative mb-4 flex min-w-0 flex-col gap-3 @[40rem]:flex-row @[40rem]:items-center"
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            <Button
+              place="chrome"
+              type="button"
+              variant="outline"
+              onClick={() => setAnchor(new Date())}
             >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={ALL}>
-                {t('activity.calendar.allAgents')}
-              </SelectItem>
-              {agents.list.map(([id, name]) => (
-                <SelectItem key={id} value={id}>
-                  {name || t('agents.pageHeader.fallbackName')}
+              {t('activity.calendar.todayButton')}
+            </Button>
+            <IconButton
+              place="chrome"
+              side="bottom"
+              label={t('activity.calendar.previous')}
+              variant="ghost-muted"
+              onClick={() => setAnchor((a) => stepAnchor(view, a, -1))}
+            >
+              <ChevronLeft aria-hidden />
+            </IconButton>
+            <IconButton
+              place="chrome"
+              side="bottom"
+              label={t('activity.calendar.next')}
+              variant="ghost-muted"
+              onClick={() => setAnchor((a) => stepAnchor(view, a, 1))}
+            >
+              <ChevronRight aria-hidden />
+            </IconButton>
+            <h2 className="text-foreground ms-1 truncate text-lg font-semibold">
+              {rangeLabel}
+            </h2>
+          </div>
+          <div className="flex min-w-0 items-center gap-2">
+            <Select value={agent} onValueChange={chooseAgent}>
+              <SelectTrigger
+                className="min-w-0 flex-1 @[40rem]:w-[180px] @[40rem]:flex-none"
+                size="field"
+                shape="pill"
+                aria-label={t('activity.calendar.agentFilter')}
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL}>
+                  {t('activity.calendar.allAgents')}
                 </SelectItem>
-              ))}
-              {agents.chat && (
-                <SelectItem value={CHAT}>
-                  {t('activity.schedules.createdInChat')}
-                </SelectItem>
-              )}
-            </SelectContent>
-          </Select>
-          <ToggleGroup
-            type="single"
-            size="sm"
-            value={view}
-            aria-label={t('activity.calendar.viewLabel')}
-            onValueChange={(next) => next && setView(next as CalendarView)}
-          >
-            {views.map((value) => (
-              <ToggleGroupItem key={value} value={value}>
-                {t(`activity.calendar.views.${value}`)}
-              </ToggleGroupItem>
-            ))}
-          </ToggleGroup>
+                {agents.list.map(([id, name]) => (
+                  <SelectItem key={id} value={id}>
+                    {name || t('agents.pageHeader.fallbackName')}
+                  </SelectItem>
+                ))}
+                {agents.chat && (
+                  <SelectItem value={CHAT}>
+                    {t('activity.schedules.createdInChat')}
+                  </SelectItem>
+                )}
+              </SelectContent>
+            </Select>
+            <div
+              ref={track}
+              inert={compact}
+              aria-hidden={compact}
+              className={
+                compact
+                  ? 'invisible absolute top-0 left-0 h-0 w-max max-w-full overflow-hidden'
+                  : 'flex w-max'
+              }
+            >
+              <ToggleGroup
+                type="single"
+                size="sm"
+                value={view}
+                aria-label={t('activity.calendar.viewLabel')}
+                onValueChange={(next) => next && setView(next as CalendarView)}
+              >
+                {views.map((value) => (
+                  <ToggleGroupItem key={value} value={value}>
+                    {t(`activity.calendar.views.${value}`)}
+                  </ToggleGroupItem>
+                ))}
+              </ToggleGroup>
+            </div>
+            {compact && (
+              <Select
+                value={view}
+                onValueChange={(next) => setView(next as CalendarView)}
+              >
+                <SelectTrigger
+                  size="field"
+                  shape="pill"
+                  aria-label={t('activity.calendar.viewLabel')}
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {views.map((value) => (
+                    <SelectItem key={value} value={value}>
+                      {t(`activity.calendar.views.${value}`)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
+          </div>
         </div>
-      </div>
-      <div className="mb-4 flex flex-wrap items-center gap-2">
-        <ToggleChip pressed={showMonitors} onPressedChange={setShowMonitors}>
-          {t('activity.calendar.monitors')}
-        </ToggleChip>
-        <ToggleChip pressed={showSyncs} onPressedChange={setShowSyncs}>
-          {t('activity.calendar.knowledgeSyncs')}
-        </ToggleChip>
-        <ToggleChip pressed={hidePast} onPressedChange={setHidePast}>
-          {t('activity.calendar.hidePast')}
-        </ToggleChip>
-        <ul className="text-muted-foreground ms-auto hidden flex-wrap items-center gap-x-3 gap-y-1 text-xs md:flex">
-          {LEGEND.map(([key, state]) => (
-            <li key={key} className="inline-flex items-center gap-1.5">
+        <div className="mb-4 flex flex-wrap items-center gap-2">
+          <ToggleChip pressed={showMonitors} onPressedChange={setShowMonitors}>
+            {t('activity.calendar.monitors')}
+          </ToggleChip>
+          <ToggleChip pressed={showSyncs} onPressedChange={setShowSyncs}>
+            {t('activity.calendar.knowledgeSyncs')}
+          </ToggleChip>
+          <ToggleChip pressed={hidePast} onPressedChange={setHidePast}>
+            {t('activity.calendar.hidePast')}
+          </ToggleChip>
+          <ul className="text-muted-foreground ms-auto hidden flex-wrap items-center gap-x-3 gap-y-1 text-xs @[48rem]:flex">
+            {LEGEND.map(([key, state]) => (
+              <li key={key} className="inline-flex items-center gap-1.5">
+                <span
+                  aria-hidden
+                  className={cn('h-3 w-4 rounded-sm', STATE_CLASS[state])}
+                />
+                {t(`activity.calendar.legend.${key}`)}
+              </li>
+            ))}
+            <li className="inline-flex items-center gap-1.5">
               <span
                 aria-hidden
-                className={cn('h-3 w-4 rounded-sm', STATE_CLASS[state])}
+                className={cn('h-3 w-4 rounded-sm', SYNC_CLASS)}
               />
-              {t(`activity.calendar.legend.${key}`)}
+              {t('activity.calendar.legend.sync')}
             </li>
-          ))}
-          <li className="inline-flex items-center gap-1.5">
-            <span
-              aria-hidden
-              className={cn('h-3 w-4 rounded-sm', SYNC_CLASS)}
-            />
-            {t('activity.calendar.legend.sync')}
-          </li>
-        </ul>
+          </ul>
+        </div>
       </div>
       {data && data.truncated.length > 0 && (
         <p className="text-muted-foreground mb-3 text-xs">

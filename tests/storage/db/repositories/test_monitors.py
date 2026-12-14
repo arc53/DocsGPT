@@ -98,16 +98,24 @@ class TestLifecycle:
         row = _create(repo, _conversation(pg_conn), approval={"tool_id": "t1"})
         repo.update(row["id"], {"last_error": "boom", "unreachable_since": datetime.now(timezone.utc)})
         repo.bump_failures(row["id"])
-        assert repo.finish(row["id"], "paused", reason="unreachable") is True
+        assert repo.finish(row["id"], "paused", reason="unreachable", kind="unreachable") is True
+        assert not repo.finish(row["id"], "paused", reason="another", kind="errors")
         paused = repo.get_internal(row["id"])
         assert paused["status"] == "paused" and paused["paused_reason"] == "unreachable"
+        assert paused["paused_kind"] == "unreachable"
         assert paused["approval"] == {"tool_id": "t1"}
         nxt = datetime.now(timezone.utc) + timedelta(minutes=1)
         assert repo.resume(row["id"], nxt) is True
         resumed = repo.get_internal(row["id"])
+        assert resumed["paused_kind"] is None and resumed["paused_reason"] is None
         assert resumed["status"] == "active" and resumed["consecutive_failure_count"] == 0
         assert resumed["last_error"] is None and resumed["unreachable_since"] is None
         assert repo.resume(row["id"], nxt) is False
+        assert repo.finish(row["id"], "paused", kind="user")
+        assert repo.finish(row["id"], "completed", reason="expired")
+        ended = repo.get_internal(row["id"])
+        assert ended["paused_kind"] is None and ended["paused_reason"] == "expired"
+        assert ended["approval"] is None
 
     def test_resume_refuses_an_expired_monitor(self, pg_conn):
         repo = MonitorsRepository(pg_conn)

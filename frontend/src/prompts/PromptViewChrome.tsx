@@ -1,3 +1,4 @@
+import { ACTIONS } from '@/components/ui/actions';
 import { useTranslation } from 'react-i18next';
 
 import {
@@ -60,9 +61,8 @@ export function PromptSaveButton({
   const { t } = useTranslation();
   return (
     <Button
+      place="chrome"
       type="button"
-      size="field"
-      shape="pill"
       onClick={() => void savePrompt(detail)}
       disabled={disabled}
       loading={detail.saving}
@@ -179,31 +179,29 @@ export function PromptReviewActions({
   return (
     <>
       <Button
+        place="row"
         type="button"
-        size="sm"
-        shape="pill"
         onClick={() => keepFocus(actions.acceptAll)}
       >
         {t('drafter.prompt.acceptAll')}
       </Button>
       {review.current === null && (
         <Button
+          place="row"
           type="button"
           variant="outline"
-          size="sm"
-          shape="pill"
           onClick={actions.reviewOneByOne}
         >
           {t('drafter.prompt.reviewOneByOne')}
         </Button>
       )}
       <Button
+        place="row"
         type="button"
-        variant="ghost"
-        size="sm"
-        shape="pill"
+        variant="ghost-destructive"
         onClick={() => keepFocus(actions.discard)}
       >
+        <ACTIONS.discard.icon />
         {t('drafter.prompt.discard')}
       </Button>
     </>

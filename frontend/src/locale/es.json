@@ -14,6 +14,7 @@
     "reconnect": "Reconectar",
     "remove": "Quitar",
     "retry": "Reintentar",
+    "save": "Guardar",
     "syncNow": "Sincronizar ahora",
     "takeOver": "Asumir"
   },
@@ -288,7 +289,6 @@
       "reconnect": "{{name}} necesita reconectarse",
       "reconnectAction": "Reconectar",
       "review": "Revisar",
-      "running": "En curso",
       "runningTitle": "En curso",
       "since": "desde {{time}}",
       "stats": {
@@ -541,7 +541,7 @@
         "moreActions": "Más acciones",
         "publish": "Publicar",
         "save": "Guardar",
-        "saveDraft": "Guardar Borrador",
+        "saveDraft": "Guardar borrador",
         "schedules": "Programaciones"
       },
       "byline": {
@@ -577,7 +577,7 @@
         "flagThreshold": "Umbral de marcado",
         "flagThresholdHint": "A partir de esta puntuación el texto se marca y se registra, pero no se bloquea nada (0,5 por defecto).",
         "floorControl": "{{stage}}: {{action}} — lo exige la política de la instancia",
-        "floorNotice": "Esta instancia exige {{count}} control(es), que siempre se aplican.",
+        "floorNotice": "Controles obligatorios que siempre se aplican: {{count}}",
         "instanceDisabled": "Las barreras de protección están desactivadas en esta instancia, así que nada de lo que configures aquí se ejecutará. Pide a tu administrador que configure GUARDRAILS_ENABLED.",
         "itemLevelHint": "Bloquear retiene solo la fuente o el archivo marcado.",
         "latencyHint": "Latencia añadida aproximada cuando se ejecuta esta comprobación",
@@ -907,7 +907,7 @@
           "warning": "Las acciones que requieren aprobación de una herramienta marcada se ejecutan sin preguntar cada vez que se ejecuta esta programación."
         },
         "at": "A las",
-        "create": "Crear tarea",
+        "create": "Crear",
         "customTiming": "Esta programación usa un horario personalizado: {{pattern}}. Cambia el horario de abajo para reemplazarlo.",
         "dayOfWeek": "Día de la semana",
         "days": {
@@ -1006,6 +1006,9 @@
       },
       "status": {
         "active": "Activa",
+        "autoPaused_many": "En pausa tras {{count}} fallos",
+        "autoPaused_one": "En pausa tras {{count}} fallo",
+        "autoPaused_other": "En pausa tras {{count}} fallos",
         "cancelled": "Cancelada",
         "completed": "Completada",
         "failed": "Fallida",
@@ -1024,8 +1027,7 @@
         "pendingCount_other": "{{count}} tareas programadas pendientes",
         "scheduled": "Tarea programada",
         "scheduling": "Programando…",
-        "schedulingFailed": "No se pudo programar",
-        "taskCancelled": "Tarea programada cancelada."
+        "schedulingFailed": "No se pudo programar"
       },
       "trigger": {
         "cron": "Programada",
@@ -1652,6 +1654,7 @@
       },
       "preview": "Vista previa del artefacto",
       "restore": "Restaurar",
+      "restoreConfirm": "¿Restaurar esta versión?",
       "restoreFailed": "Error al restaurar",
       "todo": {
         "done": "{{count}} hechas",
@@ -2057,6 +2060,7 @@
       "wikiRead": "Leída la página de la wiki {{path}}"
     },
     "voice": {
+      "fileFallback": "{{message}} Elige o graba un archivo de audio en su lugar.",
       "finalizeFailed": "No se pudo finalizar la transcripción en vivo.",
       "insecure": "La entrada de voz requiere una conexión segura (HTTPS o localhost).",
       "micBlocked": "Se bloqueó el acceso al micrófono. Permite el acceso al micrófono e inténtalo de nuevo.",
@@ -2097,8 +2101,10 @@
       "attempts_many": "{{count}} intentos",
       "attempts_one": "{{count}} intento",
       "attempts_other": "{{count}} intentos",
+      "failedAt": "Error en {{step}}",
       "loopItems": "{{done}} de {{total}} elementos",
       "loopItemsFailed": "{{count}} con error",
+      "notStarted": "Sin iniciar",
       "retrying": "Reintentando · intento {{attempt}}",
       "retryingOf": "Reintentando · intento {{attempt}} de {{total}}",
       "step": "Paso {{step}}",
@@ -2106,6 +2112,7 @@
       "stepCount_one": "{{count}} paso",
       "stepCount_other": "{{count}} pasos",
       "stepOf": "Paso {{step}} de {{total}}",
+      "stopped": "Detenido",
       "title": "Flujo de trabajo"
     }
   },
@@ -2116,7 +2123,7 @@
         "allFilled": "Todos los pasos completados",
         "changePlaceholder": "O dime qué cambiar…",
         "check": "Revisa {{step}}",
-        "checkForm": "Revisar primero el formulario",
+        "checkForm": "Revisar formulario",
         "continue": "Continúa con {{step}}.",
         "continueStep": "Continuar: {{step}}",
         "describePlaceholder": "Describe el agente…",
@@ -2409,12 +2416,12 @@
         "worthALook": "Vale la pena revisar"
       },
       "reviewLabel": "Cambios propuestos",
-      "reviewOneByOne": "Revisar uno a uno",
+      "reviewOneByOne": "Revisar",
       "savePrompt": "Guardar prompt",
       "skipMessage": "Redáctalo con lo que sabes.",
       "suggestions": {
         "clearer": "Hazlo más claro y breve",
-        "review": "Revísalo",
+        "review": "Revisar",
         "reviewDescription": "A quién atiende, alcance, derivaciones y tono, y lo que choca con las instrucciones propias de DocsGPT",
         "unsure": "Añade qué hacer cuando no sepa algo"
       },
@@ -2547,7 +2554,7 @@
       "share": "{{share}} de las preguntas",
       "similar": "Parecido a \"{{name}}\".",
       "statusFailed": "No se pudo comprobar si hay sugerencias a partir de conversaciones.",
-      "suggest": "Sugerir a partir de conversaciones",
+      "suggest": "Sugerir",
       "taken": "Ya es un tema",
       "tooManyOnePick_many": "Solo caben {{formatted}} temas más que clasifican preguntas. Desmarca algunos antes de añadir.",
       "tooManyOnePick_one": "Solo cabe {{formatted}} tema más que clasifica preguntas. Desmarca algunos antes de añadir.",
@@ -2763,6 +2770,7 @@
       },
       "generate": "Generar",
       "learnMore": "Más información",
+      "notGenerated": "Sin generar",
       "publicLink": "Enlace público",
       "reset": "Restablecer",
       "resetKey": "Restablecer clave",
@@ -2817,6 +2825,8 @@
       "importError": "No se pudo importar",
       "invalidFileType": "Solo se admiten archivos .yaml o .yml",
       "leaveUnattached": "Dejar sin vincular",
+      "matched": "Coincide",
+      "missing": "Falta",
       "modelCustom": "{{name}}: modelo personalizado",
       "modelLeftOff": "{{name}}: aún no es un modelo del equipo, se omitirá",
       "models": "Modelos",
@@ -3079,9 +3089,11 @@
       "copyUrl": "Copiar enlace",
       "expires": "Caduca el {{date}}",
       "exposeConfirm": "Mostrárselo al asistente",
+      "exposeDescription": "Sus llamadas a herramientas siguen usando la referencia y siguen pidiendo tu aprobación. Actívalo solo si el asistente debe leer el valor por sí mismo.",
       "exposeFailed": "No se pudo cambiar. Inténtalo de nuevo.",
       "exposeSecret": "Mostrar al asistente",
-      "exposeWarning": "El asistente verá el secreto en claro al listar sus monitores, así que el secreto se envía al proveedor del modelo. Sus llamadas a herramientas siguen usando la referencia y siguen pidiendo tu aprobación. Actívalo solo si el asistente debe leer el valor por sí mismo.",
+      "exposeTitle": "¿Mostrar este secreto al asistente?",
+      "exposeWarning": "El asistente verá el secreto en claro al listar sus monitores, así que el secreto se envía al proveedor del modelo.",
       "exposedNote": "El asistente puede ver este secreto.",
       "hideSecret": "Ocultar secreto",
       "revealFailed": "No se pudo cargar el secreto. Inténtalo de nuevo.",
@@ -3097,6 +3109,7 @@
       "setSecret": "Establecer secreto de firma",
       "setSecretFailed": "No se pudo guardar el secreto de firma. Inténtalo de nuevo.",
       "setSecretInvalid": "Eso no parece el secreto de firma de este enlace. {{reason}}",
+      "signingSecretSet": "Secreto de firma configurado",
       "state": {
         "active": "Activo",
         "decided": "Decidido",
@@ -3111,6 +3124,14 @@
     "onEvent": "Cuando ocurra",
     "openConversation": "Abrir conversación",
     "pause": "Pausar",
+    "paused": {
+      "breaker": "En pausa porque se activó el asistente demasiadas veces",
+      "budget": "En pausa porque se agotó el presupuesto de evaluación",
+      "errors": "En pausa por errores repetidos",
+      "revoked": "En pausa porque se revocó el acceso a la fuente",
+      "unreachable": "En pausa porque no se puede acceder a la fuente",
+      "user": "En pausa por ti"
+    },
     "pausedBecause": "En pausa: {{reason}}",
     "resume": "Reanudar",
     "source": {
@@ -3151,7 +3172,7 @@
       "x": "Síguenos en X"
     }
   },
-  "newChat": "Nuevo Chat",
+  "newChat": "Nuevo chat",
   "none": "Ninguno",
   "notification": {
     "ariaLabel": "Notificación",
@@ -3196,7 +3217,6 @@
       "notice": "El acceso externo está en pausa. {{reason}}",
       "noticeUnknown": "El acceso externo está en pausa.",
       "paused": "En pausa",
-      "pausedBecause": "En pausa · {{reason}}",
       "takenOver": "Ahora pagas el uso externo de este agente."
     },
     "common": {
@@ -3322,8 +3342,6 @@
       },
       "empty": "Nadie usó nada aquí en este periodo.",
       "export": {
-        "action": "Exportar",
-        "description": "Un archivo con todos los chats de este espacio de trabajo: quién, cuándo, qué agente. Los chats personales nunca se incluyen. Cada exportación queda en el registro de auditoría.",
         "failed": "No se pudieron exportar los chats. Inténtalo de nuevo.",
         "title": "Exportar chats"
       },
@@ -3498,6 +3516,7 @@
   "settings": {
     "accessTokens": {
       "actions": "Acciones",
+      "actionsFor": "Acciones del token {{name}}",
       "allResources": "Todos los recursos",
       "create": {
         "allSelected": "Todos (sin restricción)",
@@ -3522,11 +3541,11 @@
         "scopes": "Permisos",
         "scopesHint": "Elige qué puede hacer este token. El acceso de escritura incluye el de lectura.",
         "searchResources": "Buscar...",
-        "submit": "Crear token",
+        "submit": "Crear",
         "subtitle": "El token actúa en tu nombre, limitado a los permisos y recursos que elijas aquí.",
         "title": "Crear token de acceso"
       },
-      "createToken": "Crear token",
+      "createToken": "Nuevo token",
       "created": {
         "createTool": "Crear herramienta para agentes",
         "done": "Listo",
@@ -3573,7 +3592,6 @@
       "never": "Nunca",
       "regenerate": {
         "action": "Regenerar",
-        "aria": "Regenerar el token {{name}}",
         "done": {
           "subtitle": "El nuevo secreto de \"{{name}}\" está listo. El anterior ya no funciona.",
           "title": "Token regenerado"
@@ -3603,7 +3621,6 @@
         "workflows_other": "{{count}} flujos de trabajo"
       },
       "revoke": "Revocar",
-      "revokeAria": "Revocar el token {{name}}",
       "revokeConsequence": "Todo lo que aún lo use deja de funcionar de inmediato. No se puede deshacer.",
       "revokeError": "No se pudo revocar el token. Inténtalo de nuevo.",
       "revokeWarning": "¿Revocar \"{{name}}\"?",
@@ -4021,7 +4038,6 @@
         "expired": "El inicio de sesión caducó. Reconecta para seguir usando esta conexión.",
         "failed": "No se pudo cargar esta conexión.",
         "firstSyncStarted": "Primera sincronización iniciada {{time}}",
-        "indexing": "Indexando",
         "keyEnding": "Clave {{hint}}",
         "lastSync": "Sincronizado {{when}}",
         "noAccounts": "Aún no hay ninguna cuenta conectada.",
@@ -4933,7 +4949,7 @@
       "deleteUsedBy_other": "La usan {{usage}}, que la perderán. También se eliminan sus archivos y fragmentos. No se puede deshacer.",
       "deleteWarning": "¿Eliminar \"{{name}}\"?",
       "deleting": "Eliminando…",
-      "deletingTitle": "Eliminando...",
+      "deletingTitle": "Eliminando…",
       "details": {
         "action": "Detalles",
         "addDescription": "Añadir una",
@@ -5162,6 +5178,7 @@
           "otherTypesMore_other": "{{formatted}} más",
           "quote": "«{{quote}}»",
           "rebuildForEvidence": "Reconstruye para obtener evidencia de cada hecho",
+          "rebuildMissing": "Reconstruye el grafo para extraer los fragmentos pendientes y recuperar las pruebas de hechos anteriores.",
           "relatedTo": "relacionada con",
           "relationshipCount_many": "{{formatted}} relaciones",
           "relationshipCount_one": "{{formatted}} relación",
@@ -5194,7 +5211,8 @@
         }
       },
       "ingestFailed": "Error de indexación",
-      "ingestProcessing": "Indexando...",
+      "ingestFailedNotice": "No se pudo indexar esta fuente. Vuelve a añadir sus archivos o elimínala.",
+      "ingestProcessing": "Indexando…",
       "injection": {
         "flaggedNotice": "Este fragmento parece una inyección de prompt (puntuación {{percent}} %). Los agentes que revisan las fuentes recuperadas lo marcan o lo dejan fuera de sus respuestas.",
         "flaggedOnly": "Solo marcados",
@@ -5369,6 +5387,7 @@
       "size": "Tamaño",
       "staleHint": "No se pudo obtener desde {{when}}. Último error: {{error}}",
       "status": {
+        "ocrSkipped": "OCR omitido",
         "ocrSkippedBudgetHint": "El resto está indexado. Estos archivos se leen de nuevo cuando la cuota se restablezca o se amplíe.",
         "ocrSkippedBudget_many": "OCR omitido en {{files}} archivos: tu cuota de uso está agotada.",
         "ocrSkippedBudget_one": "OCR omitido en {{files}} archivo: tu cuota de uso está agotada.",
@@ -5382,7 +5401,8 @@
         "ocrSkippedOff_one": "OCR desactivado: {{files}} archivo con páginas escaneadas no se leyó completo.",
         "ocrSkippedOff_other": "OCR desactivado: {{files}} archivos con páginas escaneadas no se leyeron completos.",
         "partial": "Parcial: {{indexed}} de {{total}} archivos indexados, límite {{limit}} tokens.",
-        "partialHint": "Divide la carpeta en fuentes más pequeñas, elige una subcarpeta o elimina duplicados para indexar el resto."
+        "partialHint": "Divide la carpeta en fuentes más pequeñas, elige una subcarpeta o elimina duplicados para indexar el resto.",
+        "partlyIndexed": "Indexación parcial"
       },
       "subtitle": "Contenido que DocsGPT puede buscar y citar: archivos subidos, sitios web, wikis y contenido sincronizado desde tus conexiones.",
       "syncConfirmation": "¿Sincronizar \"{{sourceName}}\"?",
@@ -5415,6 +5435,7 @@
         "tooManyTokens": "Sincronización en pausa: esta fuente tiene más de {{limit}} tokens de texto, el máximo que admite una fuente. Divídela en fuentes más pequeñas."
       },
       "syncStarted": "Sincronizando {{name}}…",
+      "syncedIngestFailedNotice": "No se pudo indexar esta fuente durante la sincronización.",
       "syncing": "Sincronizando...",
       "testRetrieval": {
         "action": "Probar recuperación",
@@ -5467,7 +5488,6 @@
         "resultSummary_other": "{{count}} fragmentos recuperados · {{retriever}}",
         "run": "Ejecutar",
         "runToSave": "Ejecuta la prueba para guardar estos ajustes.",
-        "saveToSource": "Guardar en la fuente",
         "scoreKinds": {
           "cosine_similarity": "similitud",
           "l2_distance": "distancia",
@@ -5490,7 +5510,7 @@
       "type": "Tipo",
       "uploadNew": "Subir nuevo",
       "uploading": "Subiendo…",
-      "uploadingFilesTitle": "Subiendo archivos...",
+      "uploadingFilesTitle": "Subiendo archivos…",
       "viaConnection": "mediante {{name}}",
       "viaConnectionFiles_many": "mediante {{name}} · {{files}} archivos",
       "viaConnectionFiles_one": "mediante {{name}} · {{files}} archivo",
@@ -5781,6 +5801,7 @@
           }
         }
       },
+      "actionsFor": "Acciones del equipo {{name}}",
       "add": "Añadir",
       "addMember": "Añadir miembro",
       "addMemberDescription": "Invita a alguien por correo. Debe haber iniciado sesión al menos una vez.",
@@ -6099,7 +6120,6 @@
       "selectTeamHint": "Selecciona un equipo para gestionar sus miembros y recursos compartidos.",
       "selectTeamTitle": "Ningún equipo seleccionado",
       "settingsTab": {
-        "deleteHint": "Solo se puede eliminar un equipo vacío. Mueve o elimina primero sus agentes, conocimiento, herramientas, prompts y carpetas.",
         "details": "Detalles"
       },
       "share": {

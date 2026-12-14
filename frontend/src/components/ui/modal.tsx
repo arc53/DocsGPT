@@ -74,6 +74,8 @@ export type ModalProps = {
    * and focuses its container to keep the keyboard down.
    */
   onOpenAutoFocus?: (event: Event) => void;
+  /** Where focus returns if the original trigger unmounts while open. */
+  focusFallback?: () => HTMLElement | null | undefined;
 };
 
 const Modal = React.forwardRef<HTMLDivElement, ModalProps>(function Modal(
@@ -96,6 +98,7 @@ const Modal = React.forwardRef<HTMLDivElement, ModalProps>(function Modal(
     mobileVariant = 'sheet',
     longForm = false,
     onOpenAutoFocus,
+    focusFallback,
   },
   ref,
 ) {
@@ -112,6 +115,8 @@ const Modal = React.forwardRef<HTMLDivElement, ModalProps>(function Modal(
   const shouldShowCloseButton = showCloseButton && !isPerformingTask;
   const focusReturn = useFocusReturn(
     isMobileSheet ? focusSheet : onOpenAutoFocus,
+    undefined,
+    focusFallback,
   );
 
   // Keep the outside-click and swipe lock while the task runs. Escape
@@ -307,7 +312,7 @@ type ModalExtra =
       /** Why it is off: a tooltip while `disabled`. */
       disabledReason?: string;
     }
-  | { kind: 'link'; label: string; to: string }
+  | { kind: 'link'; label: string; to: string; onNavigate?: () => void }
   | { kind: 'note'; text: string };
 
 type ModalActionsProps = {
@@ -342,7 +347,22 @@ function ModalExtraNode({ extra }: { extra: ModalExtra }) {
   if (extra.kind === 'link')
     return (
       <Button variant="link" size="inline" asChild>
-        <Link to={extra.to}>
+        <Link
+          to={extra.to}
+          onClick={(event) => {
+            if (
+              !extra.onNavigate ||
+              event.button !== 0 ||
+              event.metaKey ||
+              event.ctrlKey ||
+              event.shiftKey ||
+              event.altKey
+            )
+              return;
+            event.preventDefault();
+            extra.onNavigate();
+          }}
+        >
           {extra.label}
           <ArrowRight aria-hidden="true" />
         </Link>

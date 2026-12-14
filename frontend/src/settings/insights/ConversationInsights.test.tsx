@@ -296,6 +296,8 @@ describe('ConversationInsights', () => {
     );
     const turnOn = empty.querySelector('button')!;
     expect(turnOn.textContent).toBe('settings.analytics.insights.off.turnOn');
+    expect(turnOn.querySelector('svg')).toBeTruthy();
+    expect(turnOn.dataset.size).toBe('sm');
     act(() => turnOn.click());
     // The page's settings panel opens; nothing navigates.
     expect(onTurnOn).toHaveBeenCalledTimes(1);

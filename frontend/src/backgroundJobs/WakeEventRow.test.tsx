@@ -35,6 +35,26 @@ describe('WakeEventRow', () => {
     container.remove();
   });
 
+  it('keeps all five job states distinct in unfolded events', async () => {
+    const events = ['working', 'completed', 'failed', 'cancelled', 'lost'].map(
+      (status) => ({ status, label: 'Run code', detail: 'Output' }),
+    );
+    await act(async () =>
+      root.render(
+        <WakeEventRow
+          wake={{ source: 'job', count: events.length, events }}
+          prompt={PROMPT}
+        />,
+      ),
+    );
+    await act(async () => container.querySelector('button')!.click());
+    expect(
+      Array.from(container.querySelectorAll('[data-status-level]'), (tag) =>
+        tag.getAttribute('data-status-level'),
+      ),
+    ).toEqual(['progress', 'success', 'danger', 'neutral', 'warning']);
+  });
+
   it('is a compact system row, not a user bubble', async () => {
     await act(async () => {
       root.render(

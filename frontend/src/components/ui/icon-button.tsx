@@ -16,7 +16,7 @@ import { cn } from '@/lib/utils';
 type IconButtonPlace = Exclude<ButtonPlace, 'footer'>;
 type IconButtonSize = Extract<
   VariantProps<typeof buttonVariants>['size'],
-  'icon' | 'icon-xs' | 'icon-sm' | 'icon-field'
+  'icon' | 'icon-sm' | 'icon-field'
 >;
 type IconButtonShape = NonNullable<
   VariantProps<typeof buttonVariants>['shape']
@@ -45,10 +45,8 @@ const iconPlaces: Record<
 
 const FRAMED_VARIANTS = new Set<string>([
   'default',
-  'secondary',
   'destructive',
   'outline',
-  'outline-primary',
   'destructive-outline',
 ]);
 

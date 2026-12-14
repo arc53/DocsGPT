@@ -265,6 +265,11 @@ describe('Calendar page', () => {
     expect(button.textContent).toContain('activity.now.syncBatch.daily');
     await act(async () => button.click());
     const panel = document.querySelector('[data-slot="sheet-content"]')!;
+    expect(
+      panel
+        .querySelector('[data-slot="panel-footer"] a')
+        ?.getAttribute('data-variant'),
+    ).toBe('link');
     expect(panel.textContent).toContain('Carrier portal');
     expect(panel.textContent).toContain('Shared drive');
     expect(panel.textContent).toContain('activity.calendar.needsReconnecting');

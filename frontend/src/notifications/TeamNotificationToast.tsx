@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
 
-import { Button } from '../components/ui/button';
+import { IconButton } from '@/components/ui/icon-button';
 import {
   Toast,
   ToastActions,
@@ -66,15 +66,13 @@ function ShareToast({
       <ToastHeader variant="default">
         <ToastTitle wrap>{title}</ToastTitle>
         <ToastActions>
-          <Button
-            type="button"
+          <IconButton
+            place="row"
             variant="ghost-muted"
-            size="icon-sm"
             onClick={() => onDismiss(id)}
-            aria-label={dismissLabel}
-          >
-            <X />
-          </Button>
+            label={dismissLabel}
+            icon={X}
+          />
         </ToastActions>
       </ToastHeader>
       <ToastContent>

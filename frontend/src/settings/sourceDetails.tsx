@@ -1,7 +1,7 @@
+import { StatusTag } from '@/components/ui/status-mark';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 
-import { Badge } from '../components/ui/badge';
 import type { Connection } from '../connectors/types';
 import type { Doc } from '../models/misc';
 import {
@@ -162,11 +162,23 @@ export const ingestState = (doc: Doc): 'processing' | 'failed' | null =>
     : null;
 
 /** A source's ingest still running, or failed. */
-export function IngestBadge({ status }: { status: 'processing' | 'failed' }) {
+export function IngestBadge({
+  status,
+  hint,
+}: {
+  status: 'processing' | 'failed';
+  hint?: string;
+}) {
   const { t } = useTranslation();
-  return status === 'failed' ? (
-    <Badge variant="destructive">{t('settings.sources.ingestFailed')}</Badge>
-  ) : (
-    <Badge variant="neutral">{t('settings.sources.ingestProcessing')}</Badge>
+  return (
+    <StatusTag
+      level={status === 'failed' ? 'danger' : 'progress'}
+      hint={hint}
+      label={t(
+        status === 'failed'
+          ? 'settings.sources.ingestFailed'
+          : 'settings.sources.ingestProcessing',
+      )}
+    />
   );
 }

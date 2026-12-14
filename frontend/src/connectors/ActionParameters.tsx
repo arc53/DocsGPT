@@ -126,9 +126,8 @@ function ParameterRow({
             }}
           />
           <Button
+            place="row"
             type="submit"
-            size="sm"
-            shape="pill"
             variant="outline"
             loading={saving}
             disabled={readOnly || !draft.trim() || draft === saved}

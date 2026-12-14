@@ -609,7 +609,7 @@ describe('Connectors page in a team', () => {
       await openDrawer();
       expect(empty()).toBeUndefined();
       expect(text()).toContain(ownerHint);
-      expect(text()).toContain('settings.connectors.detail.indexing');
+      expect(text()).toContain('settings.sources.ingestProcessing');
       await act(async () => button('My drive')!.click());
       expect(empty()).toContain('settings.connectors.detail.noSourcesHint');
       expect(text()).not.toContain(ownerHint);

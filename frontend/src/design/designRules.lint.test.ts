@@ -1,8 +1,10 @@
 // @vitest-environment node
 import tsParser from '@typescript-eslint/parser';
-import { Linter } from 'eslint';
+import { ESLint, Linter } from 'eslint';
 
 import {
+  buttonSelectors,
+  verbImports,
   everywhereSelectors,
   pageSelectors,
   statusSelectors,
@@ -157,4 +159,142 @@ describe('status rules lint', () => {
   ])('allows %s', (_name, code) => {
     expect(lintStatus(code)).toEqual([]);
   });
+});
+
+describe('button contract', () => {
+  it.each([
+    [1, '<Button place="row" shape="pill"/>', '<Button place="row"/>'],
+    [2, '<IconButton size="icon-sm"/>', '<IconButton place="row"/>'],
+    [2, '<Button place="chrome" size="sm"/>', '<Button place="chrome"/>'],
+    [3, '<Button/>', '<Button place="form"/>'],
+    [5, '<Button size="text"/>', '<Button variant="link" size={"text"}/>'],
+    [
+      2,
+      '<Button place="row" size={small ? "sm" : "text"}/>',
+      '<Button place="row"/>',
+    ],
+    [
+      4,
+      '<Button place="row" variant={ok ? "secondary" : "outline"}/>',
+      '<Button place="row" variant="outline"/>',
+    ],
+    [
+      4,
+      '<Button place="row" variant={`combobox`}/>',
+      '<Button place="row" variant={`outline`}/>',
+    ],
+    [
+      5,
+      '<Button variant="link" place="row"/>',
+      '<Button variant="link" size="text"/>',
+    ],
+    [
+      6,
+      '<Alert><Button variant="link" size="inline"/></Alert>',
+      '<Alert><Button variant="link" tone="current" size="inline"/></Alert>',
+    ],
+    [
+      6,
+      '<Card tone="destructive"><Button place="row"/></Card>',
+      '<Card tone="destructive"><Button variant="destructive-outline" place="row"/></Card>',
+    ],
+    [
+      6,
+      '<Card tone={broken ? "destructive" : "default"}><Button place="row"/></Card>',
+      '<Card tone={broken ? "destructive" : "default"}><Button variant="destructive-outline" place="row"/></Card>',
+    ],
+  ] as const)('L%i rejects %s and accepts %s', (rule, bad, good) => {
+    expect(lintWith(buttonSelectors, bad)).toEqual([
+      buttonSelectors[rule - 1].message,
+    ]);
+    expect(lintWith(buttonSelectors, good)).toEqual([]);
+  });
+
+  const check = (icon: string) =>
+    linter.verify(`import { ${icon} } from 'lucide-react';`, {
+      rules: { 'no-restricted-imports': ['error', { paths: [verbImports] }] },
+    });
+
+  it.each([
+    'Trash2',
+    'RefreshCw',
+    'Trash2Icon',
+    'LucideTrash2',
+    'PencilIcon',
+    'RefreshCwIcon',
+    'XCircle',
+    'StopCircle',
+    'LucideXCircle',
+    'StopCircleIcon',
+    'Trash',
+    'PlugZap2',
+  ])('L7 reserves %s for actions', (name) => {
+    expect(check(name)).toMatchObject([
+      {
+        ruleId: 'no-restricted-imports',
+        message: expect.stringContaining(verbImports.message),
+      },
+    ]);
+  });
+  it('L7 allows unrelated icons', () => {
+    expect(check('CalendarIcon')).toEqual([]);
+  });
+});
+
+// The two rules these tests read, as design-rules.js configures them.
+type ResolvedDesignRules = {
+  'no-restricted-syntax': [number, ...{ selector: string; message: string }[]];
+  'no-restricted-imports': [
+    number,
+    { paths: { name: string; importNames: string[]; message: string }[] },
+  ];
+};
+
+const resolvedRules = async (
+  eslint: ESLint,
+  path: string,
+): Promise<ResolvedDesignRules> => {
+  const config = await eslint.calculateConfigForFile(path);
+  if (!config?.rules) throw new Error(`no ESLint config for ${path}`);
+  return config.rules as unknown as ResolvedDesignRules;
+};
+
+it('keeps app guards together and out of internal components, gallery and tests', async () => {
+  const eslint = new ESLint();
+  for (const [path, app] of [
+    ['src/components/folders/folderWorkspace.ts', true],
+    ['src/components/ui/button.tsx', false],
+    ['src/design/sections/ButtonSection.tsx', false],
+    ['src/settings/Tools.workspace.test.tsx', false],
+  ] as const) {
+    const rules = await resolvedRules(eslint, path);
+    const [severity, ...selectors] = rules['no-restricted-syntax'];
+    expect(severity).toBe(2);
+    for (const rule of [...buttonSelectors, ...statusSelectors]) {
+      expect(selectors.some((entry) => entry.selector === rule.selector)).toBe(
+        app,
+      );
+    }
+    if (app) {
+      expect(selectors).toEqual(
+        expect.arrayContaining([...everywhereSelectors, ...pageSelectors]),
+      );
+      expect(rules['no-restricted-imports'][1].paths).toContainEqual(
+        verbImports,
+      );
+    }
+  }
+});
+
+it('restricts the non-action sync exemption to kind renderers and preserves other verb guards', async () => {
+  const lint = new ESLint();
+  for (const path of [
+    'src/activity/calendar/WeekGrid.tsx',
+    'src/settings/Tools.tsx',
+  ]) {
+    const rules = await resolvedRules(lint, path);
+    const names = rules['no-restricted-imports'][1].paths[0].importNames;
+    expect(names.includes('RefreshCw')).toBe(path.endsWith('Tools.tsx'));
+    expect(names).toContain('Trash2');
+  }
 });

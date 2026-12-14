@@ -1,6 +1,6 @@
 {
   "actionButtons": {
-    "openNewChat": "Open New Chat",
+    "openNewChat": "Open new chat",
     "share": "Share"
   },
   "actions": {
@@ -14,6 +14,7 @@
     "reconnect": "Reconnect",
     "remove": "Remove",
     "retry": "Retry",
+    "save": "Save",
     "syncNow": "Sync now",
     "takeOver": "Take over"
   },
@@ -275,7 +276,6 @@
       "reconnect": "{{name}} needs reconnecting",
       "reconnectAction": "Reconnect",
       "review": "Review",
-      "running": "Running",
       "runningTitle": "Running",
       "since": "since {{time}}",
       "stats": {
@@ -544,7 +544,7 @@
         "moreActions": "More actions",
         "publish": "Publish",
         "save": "Save",
-        "saveDraft": "Save Draft",
+        "saveDraft": "Save draft",
         "schedules": "Schedules"
       },
       "byline": {
@@ -580,7 +580,7 @@
         "flagThreshold": "Flag threshold",
         "flagThresholdHint": "From this score the text is flagged and recorded, but nothing is blocked (default 0.5).",
         "floorControl": "{{stage}}: {{action}} — required by the instance policy",
-        "floorNotice": "{{count}} control(s) are required by this instance and always apply.",
+        "floorNotice": "Required controls that always apply: {{count}}",
         "instanceDisabled": "Guardrails are switched off for this instance, so nothing configured here will run. Ask your administrator to set GUARDRAILS_ENABLED.",
         "itemLevelHint": "Block withholds only the flagged source or file.",
         "latencyHint": "Approximate added latency when this check runs",
@@ -899,7 +899,7 @@
           "warning": "A ticked tool's actions that need approval run without asking each time this schedule runs."
         },
         "at": "At",
-        "create": "Create task",
+        "create": "Create",
         "customTiming": "This schedule runs on a custom timing: {{pattern}}. Change the timing below to replace it.",
         "dayOfWeek": "Day of the week",
         "days": {
@@ -997,6 +997,8 @@
       },
       "status": {
         "active": "Active",
+        "autoPaused_one": "Paused after {{count}} failure",
+        "autoPaused_other": "Paused after {{count}} failures",
         "cancelled": "Cancelled",
         "completed": "Completed",
         "failed": "Failed",
@@ -1005,7 +1007,7 @@
         "running": "Running",
         "skipped": "Skipped",
         "success": "Success",
-        "timeout": "Timeout"
+        "timeout": "Timed out"
       },
       "title": "Agent Schedules",
       "toolCard": {
@@ -1014,8 +1016,7 @@
         "pendingCount_other": "{{count}} pending scheduled tasks",
         "scheduled": "Scheduled task",
         "scheduling": "Scheduling…",
-        "schedulingFailed": "Scheduling failed",
-        "taskCancelled": "Scheduled task cancelled."
+        "schedulingFailed": "Scheduling failed"
       },
       "trigger": {
         "cron": "Scheduled",
@@ -1630,6 +1631,7 @@
       },
       "preview": "Artifact preview",
       "restore": "Restore",
+      "restoreConfirm": "Restore this version?",
       "restoreFailed": "Restore failed",
       "todo": {
         "done": "{{count}} done",
@@ -2026,6 +2028,7 @@
       "wikiRead": "Read wiki page {{path}}"
     },
     "voice": {
+      "fileFallback": "{{message}} Choose or record an audio file instead.",
       "finalizeFailed": "Failed to finalize live transcription.",
       "insecure": "Voice input requires a secure connection (HTTPS or localhost).",
       "micBlocked": "Microphone access was blocked. Allow microphone permission and try again.",
@@ -2065,14 +2068,17 @@
     "workflow": {
       "attempts_one": "{{count}} attempt",
       "attempts_other": "{{count}} attempts",
+      "failedAt": "Failed at {{step}}",
       "loopItems": "{{done}} of {{total}} items",
       "loopItemsFailed": "{{count}} failed",
+      "notStarted": "Not started",
       "retrying": "Retrying · attempt {{attempt}}",
       "retryingOf": "Retrying · attempt {{attempt}} of {{total}}",
       "step": "Step {{step}}",
       "stepCount_one": "{{count}} step",
       "stepCount_other": "{{count}} steps",
       "stepOf": "Step {{step}} of {{total}}",
+      "stopped": "Stopped",
       "title": "Workflow"
     }
   },
@@ -2083,11 +2089,11 @@
         "allFilled": "All steps filled",
         "changePlaceholder": "Or tell me what to change…",
         "check": "Check {{step}}",
-        "checkForm": "Check the form first",
+        "checkForm": "Check form",
         "continue": "Continue with {{step}}.",
         "continueStep": "Continue: {{step}}",
         "describePlaceholder": "Describe the agent…",
-        "done": "That's every part. Nothing about the agent is saved yet: Publish, then try it in Preview, or Save Draft to come back later.",
+        "done": "That's every part. Nothing about the agent is saved yet: Publish, then try it in Preview, or Save draft to come back later.",
         "doneBlocked": "That's every part, but Publish stays off until the agent has {{missing}}. Nothing about the agent is saved yet.",
         "filledAtOnce_one": "{{count}} filled at once",
         "filledAtOnce_other": "{{count}} filled at once",
@@ -2351,12 +2357,12 @@
         "worthALook": "Worth a look"
       },
       "reviewLabel": "Proposed changes",
-      "reviewOneByOne": "Review one by one",
+      "reviewOneByOne": "Review",
       "savePrompt": "Save prompt",
       "skipMessage": "Draft it with what you know.",
       "suggestions": {
         "clearer": "Make it clearer and shorter",
-        "review": "Review it",
+        "review": "Review",
         "reviewDescription": "Who it serves, scope, hand-offs and tone, and what clashes with DocsGPT's own instructions",
         "unsure": "Add what to do when it doesn't know"
       },
@@ -2481,7 +2487,7 @@
       "share": "{{share}} of questions",
       "similar": "Similar to \"{{name}}\".",
       "statusFailed": "Couldn't check whether suggestions from conversations are available.",
-      "suggest": "Suggest from conversations",
+      "suggest": "Suggest",
       "taken": "Already a topic",
       "tooManyOnePick_one": "Only {{formatted}} more topic that sorts questions fits. Untick some before adding.",
       "tooManyOnePick_other": "Only {{formatted}} more topics that sort questions fit. Untick some before adding.",
@@ -2679,6 +2685,7 @@
       },
       "generate": "Generate",
       "learnMore": "Learn more",
+      "notGenerated": "Not generated",
       "publicLink": "Public Link",
       "reset": "Reset",
       "resetKey": "Reset key",
@@ -2733,6 +2740,8 @@
       "importError": "Import failed",
       "invalidFileType": "Only .yaml or .yml files are supported",
       "leaveUnattached": "Leave unattached",
+      "matched": "Matched",
+      "missing": "Missing",
       "modelCustom": "{{name}}: custom model",
       "modelLeftOff": "{{name}}: not the team's model yet, will be left off",
       "models": "Models",
@@ -2993,9 +3002,11 @@
       "copyUrl": "Copy link",
       "expires": "Expires {{date}}",
       "exposeConfirm": "Show it to the assistant",
+      "exposeDescription": "Its tool calls still use the reference and still ask for your approval. Turn this on only if the assistant must read the value itself.",
       "exposeFailed": "Couldn't change that. Try again.",
       "exposeSecret": "Show to assistant",
-      "exposeWarning": "The assistant will see the raw secret when it lists its monitors, so the secret is sent to the model provider. Its tool calls still use the reference and still ask for your approval. Turn this on only if the assistant must read the value itself.",
+      "exposeTitle": "Show this secret to the assistant?",
+      "exposeWarning": "The assistant will see the raw secret when it lists its monitors, so the secret is sent to the model provider.",
       "exposedNote": "The assistant can see this secret.",
       "hideSecret": "Hide secret",
       "revealFailed": "Couldn't load the secret. Try again.",
@@ -3011,6 +3022,7 @@
       "setSecret": "Set signing secret",
       "setSecretFailed": "Couldn't save the signing secret. Try again.",
       "setSecretInvalid": "That doesn't look like this link's signing secret. {{reason}}",
+      "signingSecretSet": "Signing secret set",
       "state": {
         "active": "Active",
         "decided": "Decided",
@@ -3025,6 +3037,14 @@
     "onEvent": "When it happens",
     "openConversation": "Open conversation",
     "pause": "Pause",
+    "paused": {
+      "breaker": "Paused because it woke the assistant too often",
+      "budget": "Paused because the evaluation budget ran out",
+      "errors": "Paused after repeated errors",
+      "revoked": "Paused because access to the source was revoked",
+      "unreachable": "Paused because the source is unreachable",
+      "user": "Paused by you"
+    },
     "pausedBecause": "Paused: {{reason}}",
     "resume": "Resume",
     "source": {
@@ -3065,7 +3085,7 @@
       "x": "Follow us on X"
     }
   },
-  "newChat": "New Chat",
+  "newChat": "New chat",
   "none": "None",
   "notification": {
     "ariaLabel": "Notification",
@@ -3108,7 +3128,6 @@
       "notice": "Outside access is paused. {{reason}}",
       "noticeUnknown": "Outside access is paused.",
       "paused": "Paused",
-      "pausedBecause": "Paused · {{reason}}",
       "takenOver": "You pay for this agent's outside use now."
     },
     "common": {
@@ -3231,8 +3250,6 @@
       },
       "empty": "Nobody used anything here in this period.",
       "export": {
-        "action": "Export",
-        "description": "One file with every chat in this workspace: who, when, which agent. Personal chats are never included. Each export is written to the audit log.",
         "failed": "Couldn't export the chats. Please try again.",
         "title": "Export chats"
       },
@@ -3397,6 +3414,7 @@
   "settings": {
     "accessTokens": {
       "actions": "Actions",
+      "actionsFor": "Actions for token {{name}}",
       "allResources": "All resources",
       "create": {
         "allSelected": "All (no restriction)",
@@ -3420,11 +3438,11 @@
         "scopes": "Scopes",
         "scopesHint": "Choose what this token may do. Write access includes read access.",
         "searchResources": "Search...",
-        "submit": "Create token",
+        "submit": "Create",
         "subtitle": "The token acts as you, limited to the scopes and resources you pick here.",
         "title": "Create access token"
       },
-      "createToken": "Create token",
+      "createToken": "New token",
       "created": {
         "createTool": "Create tool for agents",
         "done": "Done",
@@ -3470,7 +3488,6 @@
       "never": "Never",
       "regenerate": {
         "action": "Regenerate",
-        "aria": "Regenerate token {{name}}",
         "done": {
           "subtitle": "The new secret for \"{{name}}\" is ready. The old one no longer works.",
           "title": "Token regenerated"
@@ -3495,7 +3512,6 @@
         "workflows_other": "{{count}} workflows"
       },
       "revoke": "Revoke",
-      "revokeAria": "Revoke token {{name}}",
       "revokeConsequence": "Anything still using it stops working immediately. This can't be undone.",
       "revokeError": "Failed to revoke the token. Please try again.",
       "revokeWarning": "Revoke \"{{name}}\"?",
@@ -3898,7 +3914,6 @@
         "expired": "The sign-in expired. Reconnect to keep using this connection.",
         "failed": "Could not load this connection.",
         "firstSyncStarted": "First sync started {{time}}",
-        "indexing": "Indexing",
         "keyEnding": "Key {{hint}}",
         "lastSync": "Synced {{when}}",
         "noAccounts": "No account connected yet.",
@@ -4779,7 +4794,7 @@
       "deleteUsedBy_other": "Used by {{usage}}, which lose this source. Its files and chunks are deleted too. This can't be undone.",
       "deleteWarning": "Delete \"{{name}}\"?",
       "deleting": "Deleting…",
-      "deletingTitle": "Deleting...",
+      "deletingTitle": "Deleting…",
       "details": {
         "action": "Details",
         "addDescription": "Add one",
@@ -4984,6 +4999,7 @@
           "otherTypesMore_other": "{{formatted}} more",
           "quote": "“{{quote}}”",
           "rebuildForEvidence": "Rebuild to get evidence for each fact",
+          "rebuildMissing": "Rebuild the graph to extract missing chunks and restore evidence for older facts.",
           "relatedTo": "related to",
           "relationshipCount_one": "{{formatted}} relationship",
           "relationshipCount_other": "{{formatted}} relationships",
@@ -5014,6 +5030,7 @@
         }
       },
       "ingestFailed": "Indexing failed",
+      "ingestFailedNotice": "This source couldn’t be indexed. Add its files again, or remove it.",
       "ingestProcessing": "Indexing…",
       "injection": {
         "flaggedNotice": "This chunk reads like a prompt injection (score {{percent}}%). Agents that screen retrieved sources flag it, or leave it out of their answers.",
@@ -5186,6 +5203,7 @@
       "size": "Size",
       "staleHint": "Couldn't fetch since {{when}}. Last error: {{error}}",
       "status": {
+        "ocrSkipped": "OCR skipped",
         "ocrSkippedBudgetHint": "The rest is indexed. These files are read again once the quota resets or is raised.",
         "ocrSkippedBudget_one": "OCR skipped on {{files}} file: your usage quota is used up.",
         "ocrSkippedBudget_other": "OCR skipped on {{files}} files: your usage quota is used up.",
@@ -5196,7 +5214,8 @@
         "ocrSkippedOff_one": "OCR is off: {{files}} file with scanned pages was not read in full.",
         "ocrSkippedOff_other": "OCR is off: {{files}} files with scanned pages were not read in full.",
         "partial": "Partial: {{indexed}} of {{total}} files indexed, limit {{limit}} tokens.",
-        "partialHint": "Split the folder into smaller sources, pick a subfolder or remove duplicates to index the rest."
+        "partialHint": "Split the folder into smaller sources, pick a subfolder or remove duplicates to index the rest.",
+        "partlyIndexed": "Partly indexed"
       },
       "subtitle": "Content DocsGPT can search and cite: uploads, websites, wikis and content synced from your connections.",
       "syncConfirmation": "Sync \"{{sourceName}}\"?",
@@ -5229,6 +5248,7 @@
         "tooManyTokens": "Sync paused: this source has more than {{limit}} tokens of text, the most one source can hold. Split it into smaller sources."
       },
       "syncStarted": "Syncing {{name}}…",
+      "syncedIngestFailedNotice": "This source couldn’t be indexed during sync.",
       "syncing": "Syncing...",
       "testRetrieval": {
         "action": "Test retrieval",
@@ -5280,7 +5300,6 @@
         "resultSummary_other": "{{count}} chunks retrieved · {{retriever}}",
         "run": "Run",
         "runToSave": "Run the test to save these settings.",
-        "saveToSource": "Save to source",
         "scoreKinds": {
           "cosine_similarity": "similarity",
           "l2_distance": "distance",
@@ -5303,7 +5322,7 @@
       "type": "Type",
       "uploadNew": "Upload new",
       "uploading": "Uploading…",
-      "uploadingFilesTitle": "Uploading files...",
+      "uploadingFilesTitle": "Uploading files…",
       "viaConnection": "via {{name}}",
       "viaConnectionFiles_one": "via {{name}} · {{files}} file",
       "viaConnectionFiles_other": "via {{name}} · {{files}} files",
@@ -5580,6 +5599,7 @@
           }
         }
       },
+      "actionsFor": "Team actions for {{name}}",
       "add": "Add",
       "addMember": "Add member",
       "addMemberDescription": "Invite someone by email. They must have signed in at least once.",
@@ -5880,7 +5900,6 @@
       "selectTeamHint": "Select a team to manage its members and shared resources.",
       "selectTeamTitle": "No team selected",
       "settingsTab": {
-        "deleteHint": "Only an empty team can be deleted. Move or delete its agents, knowledge, tools, prompts and folders first.",
         "details": "Details"
       },
       "share": {

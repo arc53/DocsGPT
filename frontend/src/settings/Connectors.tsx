@@ -275,9 +275,8 @@ export default function Connectors() {
         action={
           custom.length > 0 ? (
             <Button
+              place="chrome"
               type="button"
-              size="field"
-              shape="pill"
               onClick={() => setChoosingCustom(true)}
             >
               {t('settings.connectors.addCustom')}

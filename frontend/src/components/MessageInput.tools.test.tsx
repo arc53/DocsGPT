@@ -93,8 +93,11 @@ vi.mock('./message-input', async (importOriginal) => ({
           data-description={item.description}
         >
           {item.label}
-          {item.descriptionNode && (
-            <div data-testid="tool-note">{item.descriptionNode}</div>
+          {(item.descriptionNode || item.status) && (
+            <div data-testid="tool-note">
+              {item.status}
+              {item.descriptionNode}
+            </div>
           )}
           <button
             type="button"
@@ -601,7 +604,7 @@ describe('MessageInput tools picker', () => {
 
   // Only the agent builder loaded device status before; the chat picker now
   // asks for it when it opens with a remote device in the list.
-  it('marks a remote device online once the picker opens', async () => {
+  it('omits the online state once the picker opens', async () => {
     mocks.devices.mockClear();
     mocks.catalog = [];
     mocks.connections = [];
@@ -620,8 +623,7 @@ describe('MessageInput tools picker', () => {
     const badge = container.querySelector(
       '[data-testid="tool-note"] [data-slot="badge"]',
     )!;
-    expect(badge.textContent).toBe('settings.devices.online');
-    expect(badge.getAttribute('data-variant')).toBe('success');
+    expect(badge).toBeNull();
   });
 
   it('asks for devices only when a remote device is listed', async () => {
@@ -664,7 +666,9 @@ describe('MessageInput tools picker', () => {
     await openPicker();
     const note = container.querySelector('[data-testid="tool-note"]')!;
     const badge = note.querySelector('[data-slot="badge"]')!;
-    expect(badge.textContent).toBe('settings.connectors.status.reconnect');
+    expect(badge.textContent).toBe(
+      'settings.connectors.status.needsReconnecting',
+    );
     expect(badge.getAttribute('data-variant')).toBe('warning');
   });
 });

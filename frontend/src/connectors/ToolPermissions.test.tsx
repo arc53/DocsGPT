@@ -751,6 +751,10 @@ describe('ToolPermissions', () => {
         )
         .map((li) => li.querySelector('p')?.title);
       expect(flagged).toEqual(['create_issue']);
+      const title = container.querySelector('p[title="delete_issue"]')!;
+      expect(title.parentElement!.nextElementSibling?.textContent).toBe(
+        'Does delete_issue.',
+      );
       // Warn only: the flagged action keeps its permission.
       expect(connectors.setToolPermissions).not.toHaveBeenCalled();
     });

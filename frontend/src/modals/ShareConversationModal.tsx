@@ -126,9 +126,8 @@ export const ShareConversationModal = ({
           />
         ) : (
           <Button
+            place="footer"
             type="button"
-            size="lg"
-            shape="pill"
             loading={status === 'loading'}
             onClick={() => {
               shareCoversationPublicly(allowPrompt);

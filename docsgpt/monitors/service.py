@@ -671,6 +671,7 @@ def view(monitor: Dict[str, Any], *, links_rows: Optional[List[Dict[str, Any]]] 
         "wakes_left": wakes_left(monitor),
         "last_error": monitor.get("last_error"),
         "paused_reason": monitor.get("paused_reason"),
+        "paused_kind": monitor.get("paused_kind"),
         "approval_required": bool((monitor.get("approval") or {}).get("required")),
     }
     if links_rows is not None:
@@ -744,7 +745,7 @@ def set_exposure(monitor_id: str, user_id: str, exposed: Any) -> Optional[Dict[s
     return {"exposed": exposed}
 
 
-def end(monitor_id: str, user_id: str, status: str, *, reason: Optional[str] = None,
+def end(monitor_id: str, user_id: str, status: str, *, reason: Optional[str] = None, kind: Optional[str] = None,
         conversation_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """Cancel, complete or pause an owned monitor; revokes its links when it ends.
 
@@ -753,6 +754,7 @@ def end(monitor_id: str, user_id: str, status: str, *, reason: Optional[str] = N
         user_id: Its owner (anyone else gets None).
         status: ``cancelled``, ``completed`` or ``paused``.
         reason: Why (shown on the Monitors page).
+        kind: Optional stable code for a pause.
         conversation_id: When set, the monitor must belong to this conversation.
 
     Returns:
@@ -763,7 +765,7 @@ def end(monitor_id: str, user_id: str, status: str, *, reason: Optional[str] = N
         monitor = repo.get(monitor_id, user_id)
         if monitor is None or (conversation_id and str(monitor.get("conversation_id")) != str(conversation_id)):
             return None
-        if not repo.finish(monitor_id, status, reason=reason):
+        if not repo.finish(monitor_id, status, reason=reason, kind=kind):
             return None
         if status != "paused":
             TriggerLinksRepository(conn).revoke_for_monitor(monitor_id)

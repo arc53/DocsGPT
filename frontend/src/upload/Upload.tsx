@@ -1,3 +1,5 @@
+import { connectionStatus } from '@/connectors/connectionStatus';
+import { StatusTag } from '@/components/ui/status-mark';
 import { ArrowRight, FileText, X } from 'lucide-react';
 import { envVar } from '@/env';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -449,8 +451,8 @@ function Upload({
                       description={formatBytes(file.size)}
                       trailing={
                         <IconButton
+                          place="row"
                           variant="ghost-destructive"
-                          size="icon-sm"
                           icon={X}
                           label={t('modals.uploadDoc.removeFile', {
                             name: getUploadPath(file),
@@ -1141,8 +1143,8 @@ function Upload({
   /** The short state line under a service's name, when it has one. */
   const serviceStatus = (key: string) => {
     const { connected, broken } = accountsOf(key);
-    if (connected.length > 0) return t('settings.connectors.status.connected');
-    if (broken.length > 0) return t('settings.connectors.status.reconnect');
+    if (connected.length > 0) return connectionStatus(t, 'connected');
+    if (broken.length > 0) return connectionStatus(t, 'reconnect_needed');
     return undefined;
   };
 
@@ -1231,7 +1233,11 @@ function Upload({
             key={card.key}
             icon={<ConnectorIcon icon={card.icon} className="text-current" />}
             title={connectorName(t, card)}
-            description={serviceStatus(target.key)}
+            status={
+              serviceStatus(target.key) && (
+                <StatusTag {...serviceStatus(target.key)!} focusable={false} />
+              )
+            }
             onClick={() => openService(target)}
           />
         ))}
@@ -1328,11 +1334,10 @@ function Upload({
       footer={
         activeTab && ingestor.type ? (
           <Button
+            place="footer"
             type="button"
             onClick={handleUpload}
             disabled={isUploadDisabled()}
-            size="lg"
-            shape="pill"
           >
             {t('modals.uploadDoc.train')}
           </Button>

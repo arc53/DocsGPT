@@ -1,4 +1,5 @@
-import { Check, Pencil, Plus, Trash2, X } from 'lucide-react';
+import { ACTIONS } from '@/components/ui/actions';
+import { Check, Plus, X } from 'lucide-react';
 import { useId, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -475,7 +476,7 @@ export function ApiParameters({
                       {editableKey && (
                         <IconButton
                           label={t('settings.tools.renameParameter', details)}
-                          icon={Pencil}
+                          icon={ACTIONS.edit.icon}
                           variant="ghost-muted"
                           place="row"
                           onClick={() =>
@@ -532,7 +533,7 @@ export function ApiParameters({
                     <div className="flex justify-center">
                       <IconButton
                         label={t('settings.tools.removeParameter', details)}
-                        icon={Trash2}
+                        icon={ACTIONS.remove.icon}
                         variant="ghost-destructive"
                         place="row"
                         onClick={() => {
