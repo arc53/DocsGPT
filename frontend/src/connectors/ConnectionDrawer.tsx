@@ -824,7 +824,6 @@ function AccountContent({
                   type="button"
                   variant="outline"
                   place="row"
-                  className="-mr-2.5"
                   onClick={() => onSyncMore(detail)}
                 >
                   <ACTIONS.add.icon aria-hidden />
@@ -979,7 +978,6 @@ function AccountContent({
                 type="button"
                 variant="outline"
                 place="row"
-                className="-mr-2.5"
                 loading={addingTools}
                 onClick={() => {
                   setAddingTools(true);
@@ -1019,7 +1017,6 @@ function AccountContent({
                   type="button"
                   variant="outline"
                   place="row"
-                  className="-mr-2.5"
                   loading={refreshing}
                   onClick={() => {
                     setRefreshing(true);
@@ -1123,7 +1120,6 @@ function ServiceSection({
                   type="button"
                   variant="outline"
                   place="row"
-                  className="-mr-2.5"
                   onClick={onConnect}
                 >
                   <ACTIONS.add.icon aria-hidden />

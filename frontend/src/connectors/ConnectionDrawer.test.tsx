@@ -976,11 +976,13 @@ describe('ConnectionDrawer', () => {
     expect(text).not.toContain('settings.connectors.detail.connectedAs');
     // The provider's message stays available on hover, not as the sentence.
     expect(text).not.toContain('invalid_grant');
-    expect(
-      document.body.querySelector(
-        '[data-status-level="warning"][tabindex="0"]',
-      ),
-    ).not.toBeNull();
+    const tag = document.body.querySelector<HTMLElement>(
+      '[data-status-level="warning"][tabindex="0"]',
+    )!;
+    await act(async () => tag.focus());
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toContain(
+      'invalid_grant: token expired',
+    );
   });
 
   const openAccountMenu = async () => {

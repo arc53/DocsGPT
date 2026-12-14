@@ -268,7 +268,6 @@ export default function ImportSpecModal({
                 variant="link"
                 size="inline"
                 onClick={toggleAll}
-                className="-my-1.5 -mr-3"
               >
                 {selectedActions.size === parsedResult.actions.length
                   ? t('modals.importSpec.deselectAll')
