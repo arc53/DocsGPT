@@ -1,3 +1,4 @@
+import { IconButton } from '@/components/ui/icon-button';
 import { X } from 'lucide-react';
 import { useEffect, useId } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -192,15 +193,13 @@ export default function WaitingToast() {
       <ToastHeader variant="warning">
         <ToastTitle>{t('activity.marks.needsYou')}</ToastTitle>
         <ToastActions>
-          <Button
+          <IconButton
             place="row"
-            type="button"
             variant="ghost-muted"
             onClick={() => dispatch(dismissWaiting(shown.map(dismissKey)))}
-            aria-label={t('notifications.dismiss')}
-          >
-            <X />
-          </Button>
+            label={t('notifications.dismiss')}
+            icon={X}
+          />
         </ToastActions>
       </ToastHeader>
       <ToastContent scrollable={shown.length > SCROLL_AFTER}>

@@ -11,7 +11,7 @@ import {
   selectUploadTasks,
   type UploadTask,
 } from '../upload/uploadSlice';
-import { Button } from './ui/button';
+import { IconButton } from '@/components/ui/icon-button';
 import { Collapsible } from './ui/collapsible';
 import {
   Toast,
@@ -82,14 +82,13 @@ export default function UploadToast() {
       >
         <ToastTitle>{headerLabel}</ToastTitle>
         <ToastActions>
-          <Button
+          <IconButton
             place="row"
-            type="button"
             variant="ghost-muted"
             onClick={() => setCollapsed((prev) => !prev)}
             aria-expanded={!collapsed}
             aria-controls={rowsId}
-            aria-label={
+            label={
               collapsed
                 ? t('modals.uploadDoc.progress.expandDetails')
                 : t('modals.uploadDoc.progress.collapseDetails')
@@ -101,16 +100,14 @@ export default function UploadToast() {
                 collapsed && 'rotate-180',
               )}
             />
-          </Button>
-          <Button
+          </IconButton>
+          <IconButton
             place="row"
-            type="button"
             variant="ghost-muted"
             onClick={dismissAll}
-            aria-label={t('modals.uploadDoc.progress.dismiss')}
-          >
-            <X />
-          </Button>
+            label={t('modals.uploadDoc.progress.dismiss')}
+            icon={X}
+          />
         </ToastActions>
       </ToastHeader>
 

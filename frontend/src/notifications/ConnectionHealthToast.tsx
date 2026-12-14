@@ -1,3 +1,4 @@
+import { IconButton } from '@/components/ui/icon-button';
 import { X } from 'lucide-react';
 import { useCallback, useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -128,15 +129,13 @@ export default function ConnectionHealthToast() {
             <ToastHeader variant="warning">
               <ToastTitle wrap>{title(payload)}</ToastTitle>
               <ToastActions>
-                <Button
+                <IconButton
                   place="row"
-                  type="button"
                   variant="ghost-muted"
                   onClick={() => onDismiss(event.id as string)}
-                  aria-label={t('notifications.dismiss')}
-                >
-                  <X />
-                </Button>
+                  label={t('notifications.dismiss')}
+                  icon={X}
+                />
               </ToastActions>
             </ToastHeader>
             <ToastFooter>
