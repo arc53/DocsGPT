@@ -17,6 +17,7 @@ import reducer, {
   loadSchedulesForAgent,
   selectAllSchedules,
   setSchedulePaused,
+  updateSchedule,
   loadRunsForSchedule,
   RUNS_PAGE_SIZE,
   selectRunsEnd,
@@ -785,4 +786,102 @@ it('keeps pause details across concurrent loads and clears them on resume and co
         consecutive_failure_count: 0,
       });
   }
+});
+
+describe('schedule status during saves and reloads', () => {
+  const agent = { agentId: 'agent-1', token: null };
+  const list = { token: null };
+  const seedBoth = (schedule: Schedule): SchedulesState => ({
+    ...seedWithSchedule(),
+    byAgent: { [agent.agentId]: [schedule] },
+    all: [schedule],
+  });
+  const both = (state: SchedulesState) => [
+    state.byAgent[agent.agentId][0],
+    state.all?.[0],
+  ];
+
+  it('keeps a payer pause omitted from the update response until a transition', () => {
+    const paused_for = { reason: 'payer_left' } as const;
+    const edited = sampleSchedule({ name: 'Renamed', autopaused: false });
+    let state = reducer(
+      { ...seedState(), all: [sampleSchedule({ paused_for })] },
+      updateSchedule.fulfilled(edited, 'put', {
+        id: edited.id,
+        payload: { name: 'Renamed' },
+        token: null,
+      }),
+    );
+    for (const row of both(state))
+      expect(row).toMatchObject({ name: 'Renamed', paused_for });
+
+    state = reducer(
+      state,
+      setSchedulePaused.fulfilled({ ...edited, status: 'paused' }, 'patch', {
+        id: edited.id,
+        action: 'pause',
+        token: null,
+      }),
+    );
+    for (const row of both(state))
+      expect(row).toMatchObject({ status: 'paused', paused_for: null });
+  });
+
+  const completed = (waiting = false) =>
+    sseEventReceived({
+      type: 'schedule.run.completed',
+      ts: '2026-12-14T13:00:00Z',
+      payload: {
+        schedule_id: 'sched-1',
+        run_id: 'run-1',
+        status: 'success',
+        ...(waiting && { waiting: true }),
+      },
+    });
+
+  it('clears the failure streak of an active schedule only once its run succeeds', () => {
+    const schedule = sampleSchedule({ consecutive_failure_count: 2 });
+    let state = reducer(seedBoth(schedule), completed(true));
+    for (const row of both(state))
+      expect(row?.consecutive_failure_count).toBe(2);
+    state = reducer(state, completed());
+    expect(state.runsBySchedule[schedule.id][0].status).toBe('success');
+    for (const row of both(state))
+      expect(row?.consecutive_failure_count).toBe(0);
+  });
+
+  it.each(['active', 'paused'] as const)(
+    'applies a success during the first load only to active schedules (%s)',
+    (status) => {
+      const schedule = sampleSchedule({
+        status,
+        autopaused: status === 'paused',
+        consecutive_failure_count: 3,
+      });
+      let state = reducer(
+        seedState(),
+        loadSchedulesForAgent.pending('agent', agent),
+      );
+      state = reducer(state, loadAllSchedules.pending('all', list));
+      state = reducer(state, completed());
+      state = reducer(
+        state,
+        loadSchedulesForAgent.fulfilled(
+          { agentId: agent.agentId, schedules: [schedule] },
+          'agent',
+          agent,
+        ),
+      );
+      state = reducer(
+        state,
+        loadAllSchedules.fulfilled([schedule], 'all', list),
+      );
+      for (const row of both(state))
+        expect(row).toMatchObject({
+          status,
+          autopaused: status === 'paused',
+          consecutive_failure_count: status === 'paused' ? 3 : 0,
+        });
+    },
+  );
 });

@@ -1074,7 +1074,7 @@ def _record_waiting(
         ):
             SchedulesRepository(conn).update_internal(str(schedule["id"]), {"status": "completed", "next_run_at": None})
     if updated is not None and (first or (resumed and updated.get("status") == "success")):
-        _publish_run_event("schedule.run.completed", updated, schedule)
+        _publish_run_event("schedule.run.completed", updated, schedule, waiting=True)
     waiting = outcome.get("waiting") or {}
     return {"status": "waiting", "run_id": run_id, "request_id": waiting.get("id")}
 

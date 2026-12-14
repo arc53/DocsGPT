@@ -1687,6 +1687,8 @@ class TestWaitingForAPerson:
         assert row["output"] == "Checked the invoice."
         assert row["error_type"] is None
         assert sched["consecutive_failure_count"] == 1, "a wait neither counts nor resets the streak"
+        completed = [payload for event, payload, _ in stub_events if event == "schedule.run.completed"]
+        assert len(completed) == 1 and completed[0]["waiting"] is True
 
     def test_the_rest_lands_on_the_same_run_row(self, pg_engine, patched_engine, stub_events):
         from docsgpt.api.user.scheduler_worker import finish_resumed_scheduled_run
@@ -1703,6 +1705,8 @@ class TestWaitingForAPerson:
         assert row["output"] == "Checked the invoice.\n\nRefund issued."
         assert row["prompt_tokens"] == 13
         assert row["generated_tokens"] == 7
+        completed = [payload for event, payload, _ in stub_events if event == "schedule.run.completed"]
+        assert [event.get("waiting", False) for event in completed] == [True, False]
 
     def test_the_rest_is_judged_on_the_tokens_under_the_rows_lock(self, pg_engine, patched_engine, stub_events):
         # The rest read its row before the first segment's write landed: the budget is judged on what the row
