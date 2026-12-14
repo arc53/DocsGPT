@@ -3993,7 +3993,6 @@
         "expired": "La connexion a expiré. Reconnectez-vous pour continuer à utiliser cette connexion.",
         "failed": "Impossible de charger cette connexion.",
         "firstSyncStarted": "Première synchronisation lancée {{time}}",
-        "indexing": "Indexation",
         "keyEnding": "Clé {{hint}}",
         "lastSync": "Synchronisé {{when}}",
         "noAccounts": "Aucun compte connecté pour l’instant.",

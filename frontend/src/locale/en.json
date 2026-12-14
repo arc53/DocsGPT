@@ -3871,7 +3871,6 @@
         "expired": "The sign-in expired. Reconnect to keep using this connection.",
         "failed": "Could not load this connection.",
         "firstSyncStarted": "First sync started {{time}}",
-        "indexing": "Indexing",
         "keyEnding": "Key {{hint}}",
         "lastSync": "Synced {{when}}",
         "noAccounts": "No account connected yet.",

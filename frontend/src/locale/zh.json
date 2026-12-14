@@ -3811,7 +3811,6 @@
         "expired": "登录已过期。重新连接以继续使用此连接。",
         "failed": "无法加载此连接。",
         "firstSyncStarted": "首次同步已开始（{{time}}）",
-        "indexing": "正在索引",
         "keyEnding": "密钥 {{hint}}",
         "lastSync": "{{when}}已同步",
         "noAccounts": "尚未连接账号。",

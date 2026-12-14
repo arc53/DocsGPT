@@ -3813,7 +3813,6 @@
         "expired": "サインインの有効期限が切れました。この接続を使い続けるには再接続してください。",
         "failed": "この接続を読み込めませんでした。",
         "firstSyncStarted": "初回同期を開始（{{time}}）",
-        "indexing": "インデックス作成中",
         "keyEnding": "キー {{hint}}",
         "lastSync": "{{when}}に同期",
         "noAccounts": "まだアカウントが接続されていません。",

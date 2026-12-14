@@ -1,3 +1,4 @@
+import { StatusTag } from '@/components/ui/status-mark';
 import { ACTIONS } from '@/components/ui/actions';
 import { Copy, Globe, Power, PowerOff, Tag, UserRound } from 'lucide-react';
 import React from 'react';
@@ -11,7 +12,6 @@ import { Pagination, pageRangeParams } from '../components/ui/pagination';
 import { SHORT_LIST_PAGE_SIZE, useClientPage } from '../hooks/usePageState';
 import SearchInput from '../components/SearchInput';
 import SkeletonLoader from '../components/SkeletonLoader';
-import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { Card, CardFooter, CardTitle } from '../components/ui/card';
 import { ActionMenu, type MenuOption } from '../components/ui/dropdown-menu';
@@ -337,11 +337,7 @@ export default function CustomModels() {
           }
           action={
             canAdd ? (
-              <Button
-                place="chrome"
-                type="button"
-                onClick={openAddModal}
-              >
+              <Button place="chrome" type="button" onClick={openAddModal}>
                 {t('settings.customModels.addModel')}
               </Button>
             ) : undefined
@@ -397,9 +393,10 @@ export default function CustomModels() {
                           {model.display_name}
                         </CardTitle>
                         {!model.enabled && (
-                          <Badge variant="neutral">
-                            {t('settings.customModels.disabledBadge')}
-                          </Badge>
+                          <StatusTag
+                            level="neutral"
+                            label={t('settings.customModels.disabledBadge')}
+                          />
                         )}
                       </div>
                     </div>

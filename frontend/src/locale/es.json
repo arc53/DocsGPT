@@ -3993,7 +3993,6 @@
         "expired": "El inicio de sesión caducó. Reconecta para seguir usando esta conexión.",
         "failed": "No se pudo cargar esta conexión.",
         "firstSyncStarted": "Primera sincronización iniciada {{time}}",
-        "indexing": "Indexando",
         "keyEnding": "Clave {{hint}}",
         "lastSync": "Sincronizado {{when}}",
         "noAccounts": "Aún no hay ninguna cuenta conectada.",

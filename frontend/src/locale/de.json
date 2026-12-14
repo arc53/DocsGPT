@@ -3850,7 +3850,6 @@
         "expired": "Die Anmeldung ist abgelaufen. Verbinde neu, um diese Verbindung weiter zu nutzen.",
         "failed": "Diese Verbindung konnte nicht geladen werden.",
         "firstSyncStarted": "Erste Synchronisierung gestartet: {{time}}",
-        "indexing": "Wird indexiert",
         "keyEnding": "Schlüssel {{hint}}",
         "lastSync": "Synchronisiert {{when}}",
         "noAccounts": "Noch kein Konto verbunden.",

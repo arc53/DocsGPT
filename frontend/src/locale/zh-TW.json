@@ -3813,7 +3813,6 @@
         "expired": "登入已過期。重新連線以繼續使用此連線。",
         "failed": "無法載入此連線。",
         "firstSyncStarted": "首次同步已開始（{{time}}）",
-        "indexing": "正在索引",
         "keyEnding": "金鑰 {{hint}}",
         "lastSync": "{{when}}已同步",
         "noAccounts": "尚未連線帳號。",
