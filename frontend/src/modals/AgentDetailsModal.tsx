@@ -551,11 +551,11 @@ export default function AgentDetailsModal({
                     </a>
                   </Button>
                 </div>
-              ) : (
+              ) : outside?.webhook === false ? (
                 <p className="text-muted-foreground text-sm">
                   {t('modals.agentDetails.notGenerated')}
                 </p>
-              )}
+              ) : null}
             </div>
             {/* Changes others can make as the owner, through the API, the
                 widget and the public link alike: the modal's last group. It
