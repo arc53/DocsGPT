@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-const service = vi.hoisted(() => ({ remove: vi.fn() }));
+const service = vi.hoisted(() => ({ remove: vi.fn(), listForAgent: vi.fn() }));
 vi.mock('../../api/services/schedulesService', () => ({ default: service }));
 
 import {
@@ -77,6 +77,20 @@ const seedWithSchedule = (): SchedulesState => {
 describe('agent schedule load isolation', () => {
   const a = { agentId: 'agent-1', token: null };
   const b = { agentId: 'agent-2', token: null };
+
+  it('shares the in-flight agent load across replayed cards', async () => {
+    const schedules = reducer(
+      seedState(),
+      loadSchedulesForAgent.pending('first', a),
+    );
+    const result = await loadSchedulesForAgent({ ...a, replay: true })(
+      vi.fn(),
+      () => ({ schedules }),
+      undefined,
+    );
+    expect(service.listForAgent).not.toHaveBeenCalled();
+    expect(result.meta.requestStatus).toBe('rejected');
+  });
 
   it('keeps a late failure on A from showing an error on B', () => {
     let state = reducer(seedState(), loadSchedulesForAgent.pending('a', a));
@@ -727,6 +741,15 @@ describe('schedulesSlice cross-agent list', () => {
       state = reducer(state, answer('load'));
       expect(state.all).toEqual([]);
     });
+  });
+
+  it('keeps a cancelled task known for replay until the store is reset', () => {
+    const state = reducer(
+      seedAll(),
+      deleteSchedule.fulfilled('sched-1', 'd', { id: 'sched-1', token: null }),
+    );
+    expect(state.cancelledIds['sched-1']).toBe(true);
+    expect(reducer(state, resetSchedules()).cancelledIds).toEqual({});
   });
 
   it('drops a deleted schedule from the cross-agent list', () => {

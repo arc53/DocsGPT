@@ -25,6 +25,8 @@ type SchedulePatch = Partial<Schedule> & { resetActiveFailures?: boolean };
 
 export type SchedulesState = {
   byAgent: Record<string, Schedule[]>;
+  /** A confirmed cancellation outlives its list row when a chat reopens. */
+  cancelledIds: Record<string, true>;
   /** Only the latest request for each agent may change its list or error. */
   loadsByAgent: Record<
     string,
@@ -62,6 +64,7 @@ export type SchedulesState = {
 
 const initialState: SchedulesState = {
   byAgent: {},
+  cancelledIds: {},
   loadsByAgent: {},
   all: null,
   allLoading: false,
@@ -75,11 +78,21 @@ const initialState: SchedulesState = {
 
 export const loadSchedulesForAgent = createAsyncThunk<
   { agentId: string; schedules: Schedule[] },
-  { agentId: string; token: string | null }
->('schedules/loadForAgent', async ({ agentId, token }) => {
-  const r = await schedulesService.listForAgent(agentId, token);
-  return { agentId, schedules: r.schedules };
-});
+  { agentId: string; token: string | null; replay?: boolean },
+  { state: { schedules: SchedulesState } }
+>(
+  'schedules/loadForAgent',
+  async ({ agentId, token }) => {
+    const r = await schedulesService.listForAgent(agentId, token);
+    return { agentId, schedules: r.schedules };
+  },
+  {
+    // Many cards can reopen together. A newly created task, on the other
+    // hand, needs a fresh read even if an older list is on its way.
+    condition: ({ replay, agentId }, { getState }) =>
+      !replay || !getState().schedules.loadsByAgent[agentId]?.patches,
+  },
+);
 
 export const loadAllSchedules = createAsyncThunk<
   UserSchedule[],
@@ -416,6 +429,7 @@ const schedulesSlice = createSlice({
       })
       .addCase(deleteSchedule.fulfilled, (state, action) => {
         const id = action.payload;
+        state.cancelledIds[id] = true;
         Object.keys(state.byAgent).forEach((agentId) => {
           state.byAgent[agentId] = removeFrom(state.byAgent[agentId], id);
         });
@@ -540,6 +554,7 @@ const schedulesSlice = createSlice({
                   : envelope.type === 'schedule.cancelled'
                     ? 'cancelled'
                     : 'completed';
+              if (status === 'cancelled') state.cancelledIds[scheduleId] = true;
               patchSchedule(state, scheduleId, {
                 status,
                 autopaused: false,

@@ -191,7 +191,7 @@ export default function AnswerFlow({
                 result={call.result}
                 actionName={call.action_name}
                 status={call.status}
-                isLive={isLiveCall(call)}
+                isLive={Boolean(isStreaming)}
                 error={call.error}
                 agentId={agentId}
               />

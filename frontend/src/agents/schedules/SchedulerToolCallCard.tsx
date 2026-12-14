@@ -29,6 +29,7 @@ export type SchedulerToolCallCardProps = {
   /** Status of this tool call (pending → completed). */
   status?: string;
   error?: string;
+  /** Whether this answer is still streaming, including after this call completes. */
   isLive?: boolean;
   /** Agent id, for live-refresh of the cancel action. */
   agentId?: string;
@@ -64,13 +65,14 @@ export default function SchedulerToolCallCard({
   actionName,
   status,
   error,
-  isLive = true,
+  isLive = status === 'pending',
   agentId,
 }: SchedulerToolCallCardProps) {
   const { t } = useTranslation();
   const dispatch = useDispatch<AppDispatch>();
   const token = useSelector(selectToken);
-  const [cancelled, setCancelled] = useState<boolean>(false);
+  const [observedLive] = useState(isLive);
+  const [cancelPending, setCancelPending] = useState(false);
   const [cancelFailed, setCancelFailed] = useState(false);
   const parsed = parseResult(result);
   const taskId =
@@ -95,6 +97,9 @@ export default function SchedulerToolCallCard({
   const schedule = useSelector((state: RootState) =>
     selectScheduleById(state, taskId, agentId),
   );
+  const cancelled = useSelector((state: RootState) =>
+    Boolean(taskId && state.schedules.cancelledIds?.[taskId] === true),
+  );
   // Until the store has it, the run time stands in: once it passes the task
   // has most likely fired. A timer flips it for a card left open on screen.
   useEffect(() => {
@@ -116,18 +121,22 @@ export default function SchedulerToolCallCard({
   // Agent-bound chats prime the Schedules tab cache; agentless chats have
   // no per-agent listing, so skip the fetch.
   useEffect(() => {
-    if (agentId && taskId) dispatch(loadSchedulesForAgent({ agentId, token }));
-  }, [dispatch, agentId, token, taskId]);
+    if (agentId && taskId && !cancelled)
+      dispatch(
+        loadSchedulesForAgent({ agentId, token, replay: !observedLive }),
+      );
+  }, [dispatch, agentId, token, taskId, cancelled, observedLive]);
 
   const cancel = async () => {
     if (!taskId) return;
     setCancelFailed(false);
-    setCancelled(true);
+    setCancelPending(true);
     try {
       await dispatch(deleteSchedule({ id: taskId, token })).unwrap();
     } catch {
-      setCancelled(false);
       setCancelFailed(true);
+    } finally {
+      setCancelPending(false);
     }
   };
 
@@ -180,9 +189,17 @@ export default function SchedulerToolCallCard({
   }
 
   if (listing && !pending) {
-    const tasks = Array.isArray(parsed?.tasks)
-      ? (parsed?.tasks as Array<Record<string, unknown>>)
-      : [];
+    const tasks = parsed?.tasks;
+    if (
+      !Array.isArray(tasks) ||
+      !tasks.every((task) => typeof task?.task_id === 'string')
+    ) {
+      return (
+        <Alert variant="destructive">
+          <AlertTitle>{t('agents.schedules.loadFailed')}</AlertTitle>
+        </Alert>
+      );
+    }
     return (
       <Card>
         <div className="flex items-start gap-3">
@@ -209,14 +226,15 @@ export default function SchedulerToolCallCard({
     );
   }
 
-  // A past run time is not evidence that a task is still active. In the
-  // absence of a fresh list, only infer Active for a future task.
+  // A creation result in history cannot tell us whether a future task is
+  // still active. Keep Cancel within its time bounds while the list loads.
   let taskStatus: ScheduleStatusBadgeStatus | undefined;
   if (pending) taskStatus = 'pending';
   else if (cancelled || (cancelling && parsed?.status === 'cancelled'))
     taskStatus = 'cancelled';
   else if (!cancelling && taskId)
-    taskStatus = schedule?.status ?? (cancellable ? 'active' : undefined);
+    taskStatus =
+      schedule?.status ?? (observedLive && cancellable ? 'active' : undefined);
   const Icon = taskStatus === 'cancelled' ? CalendarX2 : CalendarClock;
   return (
     <Card>
@@ -248,11 +266,12 @@ export default function SchedulerToolCallCard({
             </span>
           )}
         </div>
-        {(taskStatus === 'active' || taskStatus === 'paused') && (
+        {taskId && !pending && !cancelling && !cancelled && cancellable && (
           <Button
             place="row"
             type="button"
             variant="ghost-destructive"
+            loading={cancelPending}
             onClick={cancel}
           >
             <ACTIONS.cancelJob.icon />

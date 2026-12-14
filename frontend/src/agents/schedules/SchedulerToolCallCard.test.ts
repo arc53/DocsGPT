@@ -1,4 +1,5 @@
-import { createElement } from 'react';
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -15,7 +16,11 @@ const mockState = vi.hoisted(() => ({
     preference: { token: null },
     schedules: { byAgent: {}, all: null },
   } as Record<string, unknown> & {
-    schedules: { byAgent: Record<string, unknown[]>; all: unknown[] | null };
+    schedules: {
+      byAgent: Record<string, unknown[]>;
+      all: unknown[] | null;
+      cancelledIds?: Record<string, boolean>;
+    };
   },
 }));
 vi.mock('react-redux', () => ({
@@ -69,7 +74,11 @@ describe('SchedulerToolCallCard', () => {
   };
 
   it('renders a scheduled task on a Card with an icon, time and cancel pill', () => {
-    const html = render({ actionName: 'schedule_task', result: scheduled });
+    const html = render({
+      actionName: 'schedule_task',
+      result: scheduled,
+      isLive: true,
+    });
     expect(html).toContain('data-slot="card"');
     expect(html).not.toContain('rounded-2xl border p-4');
     expect(html).toContain('lucide-calendar-clock');
@@ -85,6 +94,50 @@ describe('SchedulerToolCallCard', () => {
     expect(html).toContain('>Active<');
     expect(html).toContain('>Cancel<');
     expect(html).not.toContain('mt-2');
+  });
+
+  it('keeps a task created live when the answer finishes, then rechecks on replay', async () => {
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    const show = (props: Partial<SchedulerToolCallCardProps>) =>
+      act(async () =>
+        root.render(
+          createElement(SchedulerToolCallCard, {
+            actionName: 'schedule_task',
+            ...props,
+          }),
+        ),
+      );
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    try {
+      await show({ status: 'pending', isLive: true });
+      expect(container.textContent).toContain('Scheduling…');
+      const finished = {
+        status: 'completed',
+        result: scheduled,
+        isLive: false,
+      };
+      await show(finished);
+      expect(container.textContent).toContain('Active');
+      await act(async () => root.render(null));
+      await show(finished);
+      expect(container.textContent).not.toContain('Active');
+      expect(container.textContent).toContain('Cancel');
+    } finally {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('leaves a future replay unlabelled until its current state is known', () => {
+    const html = render({
+      actionName: 'schedule_task',
+      result: JSON.stringify(scheduled),
+      status: 'completed',
+      isLive: false,
+    });
+    expect(html).not.toContain('>Active<');
+    expect(html).toContain('>Cancel<');
   });
 
   it('drops the cancel pill once the run time has passed', () => {
@@ -109,6 +162,19 @@ describe('SchedulerToolCallCard', () => {
     };
     afterEach(() => {
       mockState.value.schedules = { byAgent: {}, all: null };
+    });
+
+    it('remembers a confirmed cancellation after its list entry is removed', () => {
+      mockState.value.schedules.cancelledIds = { t1: true };
+      const html = render({
+        actionName: 'schedule_task',
+        result: scheduled,
+        status: 'completed',
+        isLive: false,
+      });
+      expect(html).toContain('>Cancelled<');
+      expect(html).not.toContain('>Active<');
+      expect(html).not.toContain('>Cancel<');
     });
 
     it('keeps Cancel on an overdue task that has not run', () => {
@@ -181,6 +247,25 @@ describe('SchedulerToolCallCard', () => {
     expect(html).toContain('lucide-calendar-x-2');
     expect(html).toContain('>Cancelled<');
     expect(html).toContain('data-status-level="neutral"');
+  });
+
+  it.each(['{"tasks": [', 'Result withheld', {}, { tasks: [null] }])(
+    'never reports an unreadable list as empty (%j)',
+    (result) => {
+      const html = render({
+        actionName: 'list_scheduled_tasks',
+        status: 'completed',
+        result,
+      });
+      expect(html).not.toContain('0 pending scheduled tasks');
+      expect(html).toContain('data-slot="alert"');
+    },
+  );
+
+  it('reports zero for an actual empty task list', () => {
+    expect(
+      render({ actionName: 'list_scheduled_tasks', result: { tasks: [] } }),
+    ).toContain('0 pending scheduled tasks');
   });
 
   it('lists pending tasks on a Card', () => {
