@@ -5,6 +5,7 @@ from flask_restx import fields, Resource
 
 from docsgpt.api.answer.routes.base import answer_ns
 from docsgpt.api.owner_pause import AgentPausedError
+from docsgpt.quotas.run_limits import RunLimitReached
 from docsgpt.services.search_service import (
     InvalidAPIKey,
     SearchFailed,
@@ -51,6 +52,12 @@ class SearchResource(Resource):
             return make_response(search(api_key, question, chunks), 200)
         except AgentPausedError as e:
             return make_response({"error": e.message, "code": e.code}, 403)
+        except RunLimitReached as e:
+            # The agent's guardrail judge would spend past a limit: answered as an answer request is.
+            from docsgpt.api.answer.routes.base import _outside_paused_response
+            from docsgpt.quotas.http import agent_limit_response
+
+            return agent_limit_response(e.exceeded) if e.agent_limit else _outside_paused_response(e.exceeded)
         except InvalidAPIKey:
             return make_response({"error": "Invalid API key"}, 401)
         except SearchFailed:

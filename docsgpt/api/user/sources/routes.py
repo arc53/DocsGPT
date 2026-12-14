@@ -43,6 +43,7 @@ from docsgpt.api.user.sources.access import (
 )
 from docsgpt.api.user.base import get_vector_store
 from docsgpt.api.user.sources.chunks import (
+    ManualChunksLeft,
     allowlisted_chunk_metadata,
     manual_chunk_counts,
     manual_chunk_entries,
@@ -85,6 +86,7 @@ from docsgpt.storage.db.repositories.sources import SourcesRepository
 from docsgpt.storage.db.repositories.users import UsersRepository
 from docsgpt.storage.db.repositories.wiki_pages import (
     WIKI_DELETED_LISTED,
+    WikiDeletedCursorGone,
     WikiEdit,
     WikiPageConflict,
     WikiPageRevisionsRepository,
@@ -1231,7 +1233,7 @@ class SyncSource(Resource):
                 user=owner,
                 loader=source_type,
                 sync_frequency=doc.get("sync_frequency", "never"),
-                retriever=doc.get("retriever", "classic"),
+                retriever="classic",
                 doc_id=str(doc["id"]),
                 # S3 and GitHub sources made from a connection read with its keys.
                 connection_id=str(doc["connection_id"]) if doc.get("connection_id") else None,
@@ -1312,7 +1314,7 @@ def connector_sync_kwargs(doc: dict, owner: str, actor: str, selection: dict, co
         "file_ids": selection.get("file_ids", []),
         "folder_ids": selection.get("folder_ids", []),
         "recursive": selection.get("recursive", True),
-        "retriever": doc.get("retriever") or "classic",
+        "retriever": "classic",
         "operation_mode": "sync",
         "doc_id": str(doc["id"]),
         "sync_frequency": doc.get("sync_frequency") or "never",
@@ -1420,7 +1422,7 @@ def _remote_rebuild(doc: dict, owner: str, actor: str) -> Optional[_Rebuild] | R
         "user": owner,
         "loader": source_type,
         "sync_frequency": doc.get("sync_frequency") or "never",
-        "retriever": doc.get("retriever") or "classic",
+        "retriever": "classic",
         "doc_id": source_id,
         "connection_id": _connection_id(doc),
         "actor_id": actor,
@@ -1428,32 +1430,62 @@ def _remote_rebuild(doc: dict, owner: str, actor: str) -> Optional[_Rebuild] | R
     return _Rebuild("sync_source", lambda task_id, _key: sync_source.apply_async(kwargs=sync_kwargs, task_id=task_id))
 
 
+class _KeyUnreadable(RuntimeError):
+    """A reingest's key could not be read: whether a request with it already ran is not known."""
+
+
+#: The ``idempotency_unavailable`` wording: a reingest's Idempotency-Key could not be looked up.
+_KEY_UNREADABLE = "Could not check whether this request was already made; try again"
+
+
 def _queued_reingest(key: str) -> Optional[str]:
-    """The task a reingest queued under ``key`` runs or ran as, once the worker took it.
+    """The task a reingest queued under ``key`` runs or ran as, once the route claimed it or a worker took it.
 
     Args:
         key: The reingest's ``task_dedup`` key (``reingest_idempotency_key``).
 
     Returns:
-        Its task id; None when no task took the key yet, its run failed (a
-        repeat runs it again), or the key can't be read.
+        Its task id; None when no task took the key yet, or its run failed (a
+        repeat runs it again).
+
+    Raises:
+        _KeyUnreadable: The key could not be read. Not the same as no task: a
+            repeat that went on as a first request would remove the chunks
+            added by hand since the first one.
     """
     try:
         with db_readonly() as conn:
             row = IdempotencyRepository(conn).get_task(key)
-    except Exception as err:  # noqa: BLE001 - the request goes on as a first one
+    except Exception as err:
         current_app.logger.warning(f"Could not read the reingest key {key}: {err}")
-        return None
+        raise _KeyUnreadable(key) from err
     if row is None or row.get("status") == "failed":
         return None
     return row.get("task_id")
 
 
-#: Why a reingest asked to remove the chunks added by hand went ahead without removing them.
+#: Why a reingest asked to remove the chunks added by hand removed none of them. It goes out with the 200 that
+#: queued the reingest as well as with the 400 and 503 that queued nothing, so it doesn't say which.
 _MANUAL_NOT_REMOVED = (
-    "The chunks added by hand could not be removed (the index could not be opened or listed). The reingest "
-    "was queued anyway and keeps the ones still there; remove them once it finishes."
+    "The chunks added by hand could not be removed (the index could not be opened or listed). A reingest "
+    "keeps the ones still there; remove them once it has run."
 )
+
+
+def _manual_left(left: int) -> str:
+    """Why a reingest asked to remove the chunks added by hand left ``left`` of them (the store deleted fewer).
+
+    Like ``_MANUAL_NOT_REMOVED`` it goes out whether or not the reingest was queued, so it doesn't say which.
+
+    Args:
+        left: How many of the chunks added by hand are still in the index.
+
+    Returns:
+        The ``manual_chunks_error`` text.
+    """
+    if left == 1:
+        return "1 chunk added by hand could not be removed. A reingest keeps it; remove it once it has run."
+    return f"{left} chunks added by hand could not be removed. A reingest keeps them; remove them once it has run."
 
 
 @sources_ns.route("/sources/reingest")
@@ -1468,7 +1500,11 @@ class ReingestSource(Resource):
                 "a sync or an edit holds the source. They go before the reingest is queued, so the answer "
                 "carries manual_chunks_removed, a failure to queue it included. When they can't be removed "
                 "(the index can't be opened or listed) the reingest is queued all the same and keeps the ones "
-                "still there; the answer then carries manual_chunks_error instead.",
+                "still there; the answer then carries manual_chunks_error instead. When the store deletes only some, "
+                "the answer carries both: how many went, and manual_chunks_error for the ones left. With an "
+                "Idempotency-Key that can't be looked up, 503 idempotency_unavailable: nothing is removed or "
+                "queued, and a retry with the same key is safe. One that can't be claimed once the chunks are "
+                "gone answers the same 503 with manual_chunks_removed (or manual_chunks_error): nothing is queued.",
             ),
         },
     )
@@ -1485,7 +1521,8 @@ class ReingestSource(Resource):
         "when the owner must sign it in again, connection_paused (with paused_for) when a team's account it "
         "reads through is paused. Honours an Idempotency-Key "
         "header: a repeat with the same key runs nothing new, and a rebuild's "
-        "repeat answers with the first request's task_id."
+        "repeat, or the repeat of a reingest asked to remove the chunks added by hand (which removes none "
+        "again), answers with the first request's task_id."
     )
     def post(self):
         decoded_token = request.decoded_token
@@ -1530,19 +1567,85 @@ class ReingestSource(Resource):
         # One key per request (or per client Idempotency-Key): a key per
         # source would replay the last completed reingest for 24h.
         idempotency_key = reingest_idempotency_key(owner, resolved_source_id, client_key)
-        rebuild_task_id = None
-        if rebuild is not None and client_key:
-            # A client's repeat is answered with the first request's task,
-            # not a second sync: claimed here, before anything is queued.
-            rebuild_task_id, cached = _claim_task_or_get_cached(idempotency_key, rebuild.task_name)
+        remove_manual = data.get("remove_manual") is True
+        # A client's repeat is answered with the first request's task, not a
+        # second run: a rebuild's key is claimed here, before anything is
+        # queued, and so is a reingest's that removes the hand-added chunks,
+        # whose repeat must find it before a worker takes the task.
+        claim = bool(client_key) and (rebuild is not None or remove_manual)
+        task_name = rebuild.task_name if rebuild is not None else "reingest_source_task"
+        claimed_task_id = None
+        cached = None
+        if claim and not remove_manual:
+            claimed_task_id, cached = _claim_task_or_get_cached(idempotency_key, task_name)
             if cached is not None:
                 return make_response(jsonify({"success": True, "task_id": cached["task_id"]}), 200)
-        if rebuild is None and client_key and data.get("remove_manual") is True:
-            # A repeat of a request whose reingest a worker took runs nothing
-            # new, so it removes no hand-added chunks either: ones added since stay.
-            queued = _queued_reingest(idempotency_key)
+        removed_manual = None
+        manual_error = None
+        if remove_manual:
+            # D23: asked for, the chunks added by hand go first; by default a re-ingest keeps them.
+            # With a client key, the key is looked up, the chunks removed and the
+            # key claimed under one hold of the source's lock. Claimed only once
+            # the chunks are gone: a key claimed before a removal that a busy
+            # source then refuses would hand a repeat the id of a task never
+            # queued. Looked up under the lock: a repeat that waited on it finds
+            # the first request's claim and removes nothing, so chunks added
+            # since stay. Looked up before the lock as well: the worker holds
+            # it for the whole run, and a repeat sent meanwhile is answered
+            # with the first request's task, not refused as busy. The task is
+            # queued after the lock is released. A key that can't be read
+            # answers 503 and removes nothing: a retry looks it up again. One
+            # that can't be claimed once the chunks are gone answers 503 too,
+            # with how many went, and queues nothing.
+            try:
+                queued = _queued_reingest(idempotency_key) if claim else None
+            except _KeyUnreadable:
+                return error_response(_KEY_UNREADABLE, 503, code="idempotency_unavailable")
             if queued:
                 return make_response(jsonify({"success": True, "task_id": queued}), 200)
+            try:
+                with edit_lock(resolved_source_id):
+                    queued = _queued_reingest(idempotency_key) if claim else None
+                    if not queued:
+                        try:
+                            removed_manual = remove_manual_chunks(doc, lock_held=True)
+                        except ManualChunksLeft as short:
+                            current_app.logger.error(f"Removing the hand-added chunks of source {source_id}: {short}")
+                            removed_manual, manual_error = short.removed, _manual_left(short.left)
+                        except Exception as err:
+                            # An index that can't be opened or listed is a reason to re-ingest: it is still queued.
+                            current_app.logger.error(
+                                f"Could not remove the hand-added chunks of source {source_id}: {err}", exc_info=True,
+                            )
+                            manual_error = _MANUAL_NOT_REMOVED
+                        if claim:
+                            try:
+                                claimed_task_id, cached = _claim_task_or_get_cached(idempotency_key, task_name)
+                            except Exception as err:
+                                # The chunks are gone and nothing is queued: the answer says how many went, and a
+                                # retry with the same key queues the reingest.
+                                current_app.logger.error(
+                                    f"Could not claim the reingest of source {source_id}: {err}", exc_info=True,
+                                )
+                                return error_response(
+                                    _KEY_UNREADABLE, 503, code="idempotency_unavailable",
+                                    **({"manual_chunks_removed": removed_manual} if removed_manual is not None else {}),
+                                    **({"manual_chunks_error": manual_error} if manual_error else {}),
+                                )
+            except SourceBusy:
+                return error_response(SOURCE_BUSY, 409, code="source_busy")
+            except _KeyUnreadable:
+                return error_response(_KEY_UNREADABLE, 503, code="idempotency_unavailable")
+            if queued:
+                return make_response(jsonify({"success": True, "task_id": queued}), 200)
+            if cached is not None:
+                # A request with the same key that removes nothing (it takes no lock) claimed it meanwhile: its
+                # task runs.
+                return make_response(jsonify({
+                    "success": True, "task_id": cached["task_id"],
+                    **({"manual_chunks_removed": removed_manual} if removed_manual is not None else {}),
+                    **({"manual_chunks_error": manual_error} if manual_error else {}),
+                }), 200)
         # Drop the stale chunk-progress row so the sources list stops
         # deriving a 'failed' status; reingest never rewrites it itself. A
         # rebuild goes through the embed loop, so an unfinished checkpoint is
@@ -1559,25 +1662,17 @@ class ReingestSource(Resource):
                 f"{err}",
                 exc_info=True,
             )
-        removed_manual = None
-        manual_error = None
-        if data.get("remove_manual") is True:
-            # D23: asked for, the chunks added by hand go first; by default a re-ingest keeps them.
-            try:
-                removed_manual = remove_manual_chunks(doc)
-            except SourceBusy:
-                if rebuild_task_id is not None:
-                    _release_claim(idempotency_key)
-                return error_response(SOURCE_BUSY, 409, code="source_busy")
-            except Exception as err:
-                # An index that can't be opened or listed is a reason to re-ingest: it is still queued.
-                current_app.logger.error(
-                    f"Could not remove the hand-added chunks of source {source_id}: {err}", exc_info=True,
-                )
-                manual_error = _MANUAL_NOT_REMOVED
         try:
             if rebuild is not None:
-                task = rebuild.queue(rebuild_task_id, idempotency_key)
+                task = rebuild.queue(claimed_task_id, idempotency_key)
+            elif claimed_task_id is not None:
+                # Under the claimed id: the worker's lease takes over the route's pending row.
+                task = reingest_source_task.apply_async(kwargs={
+                    "source_id": resolved_source_id,
+                    "user": owner,
+                    "idempotency_key": idempotency_key,
+                    "actor_id": user,
+                }, task_id=claimed_task_id)
             else:
                 task = reingest_source_task.delay(
                     source_id=resolved_source_id,
@@ -1590,7 +1685,7 @@ class ReingestSource(Resource):
                 f"Error starting reingest for source {source_id}: {err}",
                 exc_info=True,
             )
-            if rebuild_task_id is not None:
+            if claimed_task_id is not None:
                 # Nothing was queued: a retry with the same key runs.
                 _release_claim(idempotency_key)
             # The chunks asked to go are gone already: the answer says so, and a retry only queues the reingest.
@@ -2029,20 +2124,30 @@ def _unsupported_retrieval_warnings(config) -> list:
     return warnings
 
 
-def _wiki_page_node(page, agents=None):
+def _wiki_page_node(page, reader: str, ra: ResourceAccess, agents=None) -> dict:
     """A page as the API shows it.
 
     ``updated_agent`` is the agent whose run made the last write (``{"id",
     "name"}``), so an API-key or widget edit reads as that agent's, not the
     owner's (D30); ``origin_documents`` are a converted page's originals (D31).
+    ``created_by`` / ``updated_by`` go to the owning side
+    (:func:`_wiki_owning_side`); anyone else gets an id only when it is their
+    own, ``None`` otherwise.
 
     Args:
         page: The page row.
+        reader: The reader's user id.
+        ra: The reader's access to the wiki.
         agents: ``WikiPageRevisionsRepository.last_agents`` for the pages shown.
 
     Returns:
         The node.
     """
+    owning_side = _wiki_owning_side(ra)
+
+    def _person(user_id):
+        return user_id if owning_side or (user_id is not None and str(user_id) == reader) else None
+
     return {
         "id": str(page["id"]) if page.get("id") is not None else None,
         "path": page.get("path"),
@@ -2050,8 +2155,8 @@ def _wiki_page_node(page, agents=None):
         "token_count": page.get("token_count") or 0,
         "version": page.get("version"),
         "embed_status": page.get("embed_status"),
-        "created_by": page.get("created_by"),
-        "updated_by": page.get("updated_by"),
+        "created_by": _person(page.get("created_by")),
+        "updated_by": _person(page.get("updated_by")),
         "updated_via": page.get("updated_via"),
         "updated_agent": (agents or {}).get(str(page.get("id"))),
         "updated_at": iso_time(page.get("updated_at")),
@@ -2327,7 +2432,7 @@ class WikiPages(Resource):
         try:
             with db_readonly() as conn:
                 try:
-                    doc, _ra = load_source(conn, source_id, user, "use")
+                    doc, ra = load_source(conn, source_id, user, "use")
                 except AccessDenied as err:
                     return denied_response(err)
                 pages = WikiPagesRepository(conn).list_for_source(str(doc["id"]))
@@ -2342,7 +2447,7 @@ class WikiPages(Resource):
             jsonify(
                 {
                     "success": True,
-                    "pages": [_wiki_page_node(p, agents) for p in pages],
+                    "pages": [_wiki_page_node(p, user, ra, agents) for p in pages],
                     "directory_structure": directory_structure,
                 }
             ),
@@ -2374,7 +2479,7 @@ class WikiPage(Resource):
         try:
             with db_readonly() as conn:
                 try:
-                    doc, _ra = load_source(conn, source_id, user, "use")
+                    doc, ra = load_source(conn, source_id, user, "use")
                 except AccessDenied as err:
                     return denied_response(err)
                 page = WikiPagesRepository(conn).get_by_path(str(doc["id"]), path)
@@ -2388,7 +2493,7 @@ class WikiPage(Resource):
             return make_response(
                 jsonify({"success": False, "message": "Page not found"}), 404
             )
-        node = _wiki_page_node(page, agents)
+        node = _wiki_page_node(page, user, ra, agents)
         node["content"] = page.get("content") or ""
         return make_response(jsonify({"success": True, "page": node}), 200)
 
@@ -2480,7 +2585,7 @@ class WikiPage(Resource):
                 exc_info=True,
             )
         return make_response(
-            jsonify({"success": True, "page": _wiki_page_node(page)}), 200
+            jsonify({"success": True, "page": _wiki_page_node(page, user, ra)}), 200
         )
 
 
@@ -2532,13 +2637,17 @@ class WikiRevisions(Resource):
         )
 
 
+_DELETED_CURSOR_GONE = "The deleted pages changed since you listed them. List them again from the start."
+
+
 @sources_ns.route("/sources/<string:source_id>/wiki/deleted")
 class WikiDeletedPages(Resource):
     @api.doc(
         description="A wiki's deleted pages, newest first (write access): each one's tombstone revision, without "
         "the text. Its id restores the page; its page_id lists the page's history. One page of them at a time: "
         "has_more says whether another follows; ask for it with after = the last id returned (a page restored "
-        "meanwhile shifts an offset, never after).",
+        "meanwhile shifts an offset, never after). 409 when after names a deleted page this wiki no longer "
+        "holds (restored and edited many times since): list again from the start.",
         params={
             "limit": f"Pages per response (default and most {WIKI_DELETED_LISTED}).",
             "after": "The id of the last deleted page you have: only the ones after it, newest first.",
@@ -2564,9 +2673,12 @@ class WikiDeletedPages(Resource):
                 except AccessDenied as err:
                     return denied_response(err)
                 # One past the page says whether another follows.
-                tombstones = WikiPageRevisionsRepository(conn).list_deleted(
-                    str(doc["id"]), limit=limit + 1, offset=offset, after=after,
-                )
+                try:
+                    tombstones = WikiPageRevisionsRepository(conn).list_deleted(
+                        str(doc["id"]), limit=limit + 1, offset=offset, after=after,
+                    )
+                except WikiDeletedCursorGone:
+                    return make_response(jsonify({"success": False, "message": _DELETED_CURSOR_GONE}), 409)
                 has_more = len(tombstones) > limit
                 tombstones = tombstones[:limit]
                 names = _wiki_actor_names(conn, tombstones, user, doc, ra)
@@ -2677,7 +2789,7 @@ class WikiRevisionRestore(Resource):
             )
         except Exception as err:
             current_app.logger.error(f"Error enqueuing wiki re-embed for {source_id}: {err}", exc_info=True)
-        return make_response(jsonify({"success": True, "page": _wiki_page_node(page)}), 200)
+        return make_response(jsonify({"success": True, "page": _wiki_page_node(page, user, ra)}), 200)
 
 
 def _wiki_settings_body(doc: dict, ra) -> dict:
@@ -3419,7 +3531,7 @@ class SourceGraphChunk(Resource):
         Returns:
             Response: ``{"success", "chunk": {chunk_id, text, metadata
             (allowlisted, ``allowlisted_chunk_metadata``), document_title,
-            location, doc_id}, "facts": [{id, source, type,
+            location, loc, doc_id}, "facts": [{id, source, type,
             target, description, weight, source_node_id, target_node_id}]}``.
         """
         decoded_token = request.decoded_token
@@ -3445,10 +3557,12 @@ class SourceGraphChunk(Resource):
             from docsgpt.graphrag.store import GraphStore, chunk_labels
 
             store = GraphStore()
-            # Strict: a failed read is a failing store (400), not a missing chunk (404).
+            # Strict: a failed read is a failing store (400), not a missing chunk (404) or a chunk without facts.
             found = store.get_chunk_texts(resolved_source_id, [chunk_id], strict=True).get(chunk_id)
             facts = (
-                store.relations_for_chunks(resolved_source_id, [chunk_id], per_chunk=GRAPH_CHUNK_FACTS).get(chunk_id)
+                store.relations_for_chunks(
+                    resolved_source_id, [chunk_id], per_chunk=GRAPH_CHUNK_FACTS, strict=True
+                ).get(chunk_id)
                 if found else None
             )
         except Exception as err:

@@ -13,6 +13,7 @@ import {
   FORGET_TIMEOUT_MS,
   loadPushChoice,
   PUSH_CHOICE_STORAGE_KEY,
+  registerAndroidServiceWorker,
   safeAppPath,
   savePushChoice,
   shouldOfferPush,
@@ -139,6 +140,56 @@ describe('webPush helpers', () => {
 
     it('not when the browser cannot do push', () => {
       expect(shouldOfferPush(true)).toBe(false);
+    });
+  });
+
+  describe('registerAndroidServiceWorker', () => {
+    beforeEach(() => {
+      vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Android');
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it('registers the existing worker without asking or subscribing to push', async () => {
+      const { serviceWorker, Notification, pushManager } = installBrowser();
+      await registerAndroidServiceWorker();
+      expect(serviceWorker.register).toHaveBeenCalledWith('/sw.js', {
+        scope: '/',
+      });
+      expect(Notification.requestPermission).not.toHaveBeenCalled();
+      expect(pushManager.getSubscription).not.toHaveBeenCalled();
+      expect(pushManager.subscribe).not.toHaveBeenCalled();
+      expect(service.savePushSubscription).not.toHaveBeenCalled();
+    });
+
+    it('works even without push support', async () => {
+      const { serviceWorker } = installBrowser();
+      Reflect.deleteProperty(window, 'PushManager');
+      await registerAndroidServiceWorker();
+      expect(serviceWorker.register).toHaveBeenCalledOnce();
+    });
+
+    it.each(['iPhone', 'Windows'])('leaves %s alone', async (agent) => {
+      vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(agent);
+      const { serviceWorker } = installBrowser();
+      await registerAndroidServiceWorker();
+      expect(serviceWorker.register).not.toHaveBeenCalled();
+    });
+
+    it('skips insecure contexts', async () => {
+      const { serviceWorker } = installBrowser();
+      vi.stubGlobal('isSecureContext', false);
+      await registerAndroidServiceWorker();
+      expect(serviceWorker.register).not.toHaveBeenCalled();
+    });
+
+    it('tolerates blocked or missing service workers', async () => {
+      const { serviceWorker } = installBrowser();
+      serviceWorker.register.mockRejectedValue(new Error('blocked'));
+      await expect(registerAndroidServiceWorker()).resolves.toBeUndefined();
+      Reflect.deleteProperty(navigator, 'serviceWorker');
+      await expect(registerAndroidServiceWorker()).resolves.toBeUndefined();
     });
   });
 

@@ -147,10 +147,21 @@ def _header_text(value: str) -> str:
 
 
 def _sendable(value: str) -> bool:
-    """Whether a header value can go back in a request: ``http.client`` sends header values as latin-1."""
+    """Whether a header value can go back in a request as it is.
+
+    ``http.client`` sends header values as latin-1, and ``requests`` refuses
+    one with leading whitespace or a line break.
+
+    Args:
+        value: The header value.
+
+    Returns:
+        False when sending it would raise.
+    """
     try:
         value.encode("latin-1")
-    except UnicodeEncodeError:
+        requests.utils.check_header_validity(("If-None-Match", value))
+    except (UnicodeEncodeError, requests.exceptions.InvalidHeader):
         return False
     return True
 
@@ -164,7 +175,9 @@ def conditional_headers(validators: Any) -> Optional[Dict[str, str]]:
 
     Built from the ``ETag`` and ``Last-Modified`` the page's last response
     sent (``http_etag``, ``http_last_modified``); ``None`` when it sent
-    neither, so the page is fetched as usual.
+    neither, so the page is fetched as usual. Each goes back as it was kept,
+    the text ``http.client`` read the response's bytes as (latin-1), so the
+    request carries those bytes whatever their encoding.
 
     Args:
         validators: What the index holds of the page (``BaseRemote.previous``).
@@ -175,9 +188,9 @@ def conditional_headers(validators: Any) -> Optional[Dict[str, str]]:
     for name, value in (
         ("If-None-Match", validators.get("http_etag")), ("If-Modified-Since", validators.get("http_last_modified")),
     ):
-        # One that cannot be sent (kept before such were left out) is left out: the page is fetched whole.
-        if isinstance(value, str) and value.strip() and _sendable(_header_text(value)):
-            headers[name] = _header_text(value)
+        # One no request can carry (kept decoded from UTF-8, say) is left out: the page is fetched whole.
+        if isinstance(value, str) and value.strip() and _sendable(value):
+            headers[name] = value
     return {**PAGE_HEADERS, **headers} if headers else None
 
 
@@ -1255,8 +1268,9 @@ def _page_facts(
     origin date.
     """
     def header(name: str) -> Optional[str]:
+        # As ``http.client`` read it (latin-1), not decoded: the bytes it stands for are what goes back.
         value = headers.get(name) if headers is not None else None
-        return _without_nul(_header_text(value)).strip() or None if isinstance(value, str) else None
+        return _without_nul(value).strip() or None if isinstance(value, str) else None
 
     language = _without_nul(page.language or "").strip() if page is not None else ""
     facts = document_facts(
@@ -1268,8 +1282,8 @@ def _page_facts(
     )
     for key, name in (("http_etag", "ETag"), ("http_last_modified", "Last-Modified")):
         value = header(name)
-        # Only one a conditional request can send back (``conditional_headers``).
-        if value and _sendable(value):
+        # A conditional request sends it back as it is (``conditional_headers``).
+        if value:
             facts[key] = value
     return facts
 

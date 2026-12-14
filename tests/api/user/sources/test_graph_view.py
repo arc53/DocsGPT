@@ -798,6 +798,7 @@ class TestSourceGraphChunk:
         assert chunk["text"] == "Halvorsen buys freight from Meridian."
         assert chunk["document_title"] == "Account brief"
         assert chunk["location"] == "§ Commercial"
+        assert chunk["loc"] == {"heading_path": ["Commercial"]}
         assert response.json["facts"] == [
             {"id": "e1", "source": "Halvorsen", "type": "customer_of", "target": "Meridian",
              "description": "Halvorsen buys freight.", "weight": 9.0,

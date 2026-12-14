@@ -116,6 +116,7 @@ describe('admin Users actions', () => {
   afterEach(() => {
     act(() => root.unmount());
     container.remove();
+    vi.unstubAllGlobals();
   });
 
   const clickOption = async (label: string) => {
@@ -176,6 +177,54 @@ describe('admin Users actions', () => {
     ]);
     expect(items).toContainEqual(['Email', 'priya@example.com']);
     expect(items).toContainEqual(['User ID', 'priya']);
+  });
+
+  it('scrolls recent auth events before dragging the phone sheet', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query.includes('max-width'),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    await render();
+    getUser.mockImplementation(() =>
+      respond({
+        success: true,
+        user: { user_id: 'priya', active: true },
+        recent_events: Array.from({ length: 20 }, (_, id) => ({
+          id,
+          event: 'login',
+        })),
+      }),
+    );
+    await clickOption('View details');
+    const sheet = document.querySelector('[data-mobile-sheet]')!;
+    const list = Array.from(sheet.querySelectorAll('p')).find(
+      (p) => p.textContent === 'Recent auth events',
+    )!.nextElementSibling!;
+    Object.defineProperties(list, {
+      scrollHeight: { value: 480 },
+      clientHeight: { value: 256 },
+    });
+    const touch = (type: string, y: number) => {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      Object.assign(event, {
+        touches: type === 'touchend' ? [] : [{ clientX: 0, clientY: y }],
+      });
+      act(() => {
+        list.firstElementChild!.dispatchEvent(event);
+      });
+      return event;
+    };
+
+    list.scrollTop = 100;
+    touch('touchstart', 100);
+    expect(touch('touchmove', 200).defaultPrevented).toBe(false);
+    touch('touchend', 200);
+
+    list.scrollTop = 0;
+    touch('touchstart', 100);
+    expect(touch('touchmove', 200).defaultPrevented).toBe(true);
+    touch('touchend', 200);
   });
 
   it('the detail dialog says when no email is on file', async () => {

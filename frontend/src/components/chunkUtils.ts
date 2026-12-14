@@ -94,24 +94,11 @@ function clock(seconds: number): string {
 const whole = (value: number) => String(Math.trunc(value));
 
 /**
- * Where in its document a chunk sits, from its `loc`: pages, headings, a time
- * range, a sheet and its rows, joined with " · " for the meta line. The parts
- * are the ones the model and the citations read (`retriever/labels.py`
- * `location_of`); the page and row words are the UI language's here, while
- * the model's labels stay English.
- *
- * @param metadata The chunk's metadata.
- * @param t The translate function; a component passes its own, so the words
- *   follow a language change.
- * @returns e.g. "p. 14 · § 7 Liability › 7.2 Limitation", or null.
+ * The parts of a location, in the order `retriever/labels.py` `location_text`
+ * words them: pages, headings, a time range, a sheet and its rows, the page
+ * and row words in the UI language.
  */
-export function chunkLocation(
-  metadata: ChunkType['metadata'],
-  t: TFunction = i18next.t,
-): string | null {
-  const loc = metadata?.loc as unknown;
-  if (!loc || typeof loc !== 'object' || Array.isArray(loc)) return null;
-  const at = loc as Record<string, unknown>;
+function locationParts(at: Record<string, unknown>, t: TFunction): string[] {
   const parts: string[] = [];
   const pages = locSpan(at.page_start, at.page_end, whole);
   if (pages)
@@ -135,7 +122,76 @@ export function chunkLocation(
         value: rows.text,
       }),
     );
+  return parts;
+}
+
+/** `value` as a plain object, or null. */
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+/**
+ * Where in its document a chunk sits, from its `loc`: pages, headings, a time
+ * range, a sheet and its rows, joined with " · " for the meta line. The parts
+ * are the ones the model and the citations read (`retriever/labels.py`
+ * `location_of`); the page and row words are the UI language's here, while
+ * the model's labels stay English.
+ *
+ * @param metadata The chunk's metadata.
+ * @param t The translate function; a component passes its own, so the words
+ *   follow a language change.
+ * @returns e.g. "p. 14 · § 7 Liability › 7.2 Limitation", or null.
+ */
+export function chunkLocation(
+  metadata: ChunkType['metadata'],
+  t: TFunction = i18next.t,
+): string | null {
+  const at = asRecord(metadata?.loc);
+  if (!at) return null;
+  const parts = locationParts(at, t);
   return parts.length ? parts.join(LOCATION_SEPARATOR) : null;
+}
+
+/** The parts of a sent `loc` this client can word (`retriever/labels.py` `locator_of`). */
+const LOCATOR_KEYS = new Set([
+  'key',
+  'page_start',
+  'page_end',
+  'heading_path',
+  't_start',
+  't_end',
+  'sheet',
+  'row_start',
+  'row_end',
+]);
+
+/**
+ * Where a retrieved chunk sits, as a citation, the graph view and the
+ * retrieval test show it: worded in the UI language from the `loc` the server
+ * sends beside `location` (an S3 object's key first, then the parts
+ * `chunkLocation` words), joined with ", " as the English `location` is, so in
+ * English the two read the same. Without a `loc` (an answer stored before it
+ * was sent), or with a part this client cannot word, it is the stored
+ * `location`, in English.
+ *
+ * @param labels The chunk's labels: its `location` and `loc`.
+ * @param t The translate function.
+ * @returns e.g. "S. 14, § 7 Liability", or null when neither says anything.
+ */
+export function labelLocation(
+  labels: { loc?: unknown; location?: unknown } | null | undefined,
+  t: TFunction = i18next.t,
+): string | null {
+  const stored =
+    typeof labels?.location === 'string' ? labels.location.trim() : '';
+  const at = asRecord(labels?.loc);
+  if (!at || Object.keys(at).some((key) => !LOCATOR_KEYS.has(key)))
+    return stored || null;
+  const key = typeof at.key === 'string' ? at.key : '';
+  const parts = [...(key ? [key] : []), ...locationParts(at, t)];
+  return parts.length ? parts.join(', ') : stored || null;
 }
 
 /**

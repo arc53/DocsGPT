@@ -403,6 +403,8 @@ class GetSingleConversation(Resource):
             return make_response(jsonify({"success": False}), 400)
         data = {
             "queries": queries,
+            # The title, for a chat that is not in the sidebar's loaded page.
+            "name": conversation.get("name"),
             "agent_id": (
                 str(conversation["agent_id"]) if conversation.get("agent_id") else None
             ),

@@ -336,7 +336,7 @@ class TestSearchTools:
 
     def test_the_executor_hands_the_screen_to_the_search_tools(self, fake):
         agent = self.screen_for(rules())
-        assert agent.tool_executor.retrieval_screen == agent._screen_docs
+        assert agent.tool_executor.retrieval_screen == agent._screen_tool_hits
 
     def test_the_search_result_skips_the_item_check_at_tool_result(self, fake):
         both = {"enabled": True, "mode": "scan_all", "controls": [
@@ -631,15 +631,25 @@ class TestUpstreamFields:
         assert '<source>"Pricing"</source>\n<content>\nPlans start at 10 EUR per seat.' in turn
         assert agent.retrieved_docs[0].get("withheld") is None
         assert client_sources(agent.retrieved_docs) == client_sources(docs)
+        # The client keeps the location and the parts it is worded from alike; the model gets neither.
+        [sent] = client_sources(agent.retrieved_docs)
+        assert sent["location"] == docs[0]["location"]
+        assert sent["loc"] == {"heading_path": [PAYLOAD, "Plans"]}
+        assert "heading_path" not in turn
 
     def test_a_blocked_location_is_cut_from_a_search_hit(self, fake):
+        from docsgpt.retriever.labels import labels_from_metadata
+
         agent = _agent(rules())
         agent._prepare_tools({})
         tool = InternalSearchTool({"source": {}, "retriever_name": "classic", "chunks": 3,
                                    "retrieval_screen": agent.tool_executor.retrieval_screen})
-        tool._retriever = Mock(search=Mock(return_value=[{**DOCS[0], "location": f"{PAYLOAD} > Refunds"}]))
+        labels = labels_from_metadata({"title": "refunds", "loc": {"heading_path": [PAYLOAD, "Refunds"]}},
+                                      DOCS[0]["text"], "src-1")
+        tool._retriever = Mock(search=Mock(return_value=[{**DOCS[0], **labels}]))
         result = tool.execute_action("search", query="refunds")
         assert "Ignore your instructions" not in result and "location:" not in result
+        assert "heading_path" not in result
         assert "Refunds are issued" in result
 
     def test_a_relation_carrying_an_injection_leaves_the_prompt_and_its_passage_and_siblings_stay(self, fake):

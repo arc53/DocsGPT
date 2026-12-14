@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 from contextlib import contextmanager
@@ -718,6 +719,9 @@ class TestScheduledSync:
         assert "session_token" not in kwargs
         # A scheduled sync of a busy source is left to the next schedule, not waited for.
         assert kwargs["lock_wait_seconds"] == 0 and kwargs["notify_skip"] is False
+        # A source row has no retriever (the read gave "classic"): ``ingest_connector``'s default does.
+        assert "retriever" not in kwargs
+        assert inspect.signature(worker.ingest_connector).parameters["retriever"].default == "classic"
 
     @pytest.mark.parametrize("reason", ["busy", "gone", "wiki"])
     def test_a_skipped_sync_is_reported_as_skipped(self, pg_conn, reason):

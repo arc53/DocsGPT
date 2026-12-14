@@ -147,6 +147,19 @@ class TestScopeEnforcement:
         ):
             assert _denied(_call(client, method, path, claims, json={})) == "not_available_to_tokens", path
 
+    @pytest.mark.parametrize("path", ["wiki/deleted", "wiki/revisions", "wiki/revisions/<string:revision_id>"])
+    def test_a_wiki_read_only_editors_get_needs_only_the_read_scope(self, path):
+        # The route checks the person's edit access; the token's scope is about reading, not the person's role.
+        rule = rules.RULES[(f"/api/sources/<string:source_id>/{path}", "GET")]
+        assert rule.scopes == ("sources:read",)
+        assert rule.ids == ((rules.VIEW, "source_id"),)
+
+    def test_the_deleted_wiki_pages_need_a_sources_scope(self, client):
+        path = f"/api/sources/{SOURCE_A}/wiki/deleted"
+        response = _call(client, "GET", path, _claims(["agents:read"]))
+        assert _denied(response) == "insufficient_scope"
+        assert json.loads(response.data)["required_scope"] == "sources:read"
+
     def test_agent_key_regeneration_needs_its_own_scope(self, client):
         response = _call(
             client, "POST", f"/api/regenerate_agent_key/{AGENT_A}", _claims(["agents:write"])

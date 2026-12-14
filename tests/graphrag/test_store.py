@@ -1555,6 +1555,74 @@ class TestEntityPagesLive:
 
 
 @pytest.mark.unit
+class TestEntitySeedText:
+    """The text ``apply_chunk`` records for a node's vector is the one that vector was embedded from.
+
+    ``_embed_names`` keeps the first entity's seed for a key, so a later entity of the same name and type gets
+    that vector: recording its own seed would hide a node whose text no longer matches its vector.
+    """
+
+    @staticmethod
+    def _entity(description, type_value="store"):
+        return {"name": "Quill", "normalized_name": "quill", "type": type_value, "description": description}
+
+    @staticmethod
+    def _name_embeddings(entities):
+        from docsgpt.graphrag.extraction import _embed_names
+
+        class _Embedding:
+            def embed_documents(self, texts):
+                return [_embedding(float(n + 1)) for n in range(len(texts))]
+
+        return _embed_names(_Embedding(), entities, [])
+
+    def test_a_later_entity_of_the_same_key_gets_the_first_ones_vector_and_seed(self):
+        from docsgpt.graphrag.extraction import _seed_texts_by_key
+
+        first, second = self._entity("A write-ahead store."), self._entity("Keeps the log.")
+        embeddings = self._name_embeddings([first, second])
+        seeds = _seed_texts_by_key([first, second])
+        assert store_module.entity_vector_and_seed(second, embeddings, seeds) == (
+            embeddings[("quill", "store")], "Quill (store): A write-ahead store.",
+        )
+
+    def test_an_entity_without_its_typed_key_gets_its_names_vector_and_seed(self):
+        from docsgpt.graphrag.extraction import _seed_texts_by_key
+
+        first = self._entity("A write-ahead store.")
+        embeddings = {"quill": _embedding(0.5)}
+        seeds = _seed_texts_by_key([first])
+        assert store_module.entity_vector_and_seed(self._entity("Other", "service"), embeddings, seeds) == (
+            _embedding(0.5), "Quill (store): A write-ahead store.",
+        )
+
+    def test_no_vector_records_no_seed(self):
+        assert store_module.entity_vector_and_seed(self._entity("A"), {}, {}) == (None, None)
+
+    def test_apply_chunk_marks_a_node_stale_when_its_vector_came_from_another_entitys_seed(self):
+        first, second = self._entity("A write-ahead store."), self._entity("Keeps the log.")
+        store = GraphStore.__new__(GraphStore)
+        cursor = MagicMock()
+        cursor.fetchone.return_value = None
+        # The node now reads as the second entity: its vector is still the first one's.
+        cursor.fetchall.return_value = [("n1", "Quill", "store", "Keeps the log.")]
+        conn = MagicMock()
+        conn.cursor.return_value = cursor
+        store._ensure_tables_once = lambda: None
+        store._write_with_reconnect = lambda operation: operation(conn)
+        store._upsert_node = MagicMock(return_value="n1")
+        store._link_node_chunk = MagicMock()
+        store._insert_assertion = MagicMock()
+        store._derive_from_assertions = MagicMock(return_value=([], []))
+        store._recount_doc_freq = MagicMock()
+        stale = {}
+
+        store.apply_chunk("sid", "c1", [first, second], [], self._name_embeddings([first, second]), stale=stale)
+
+        assert stale["nodes"] == {"n1"}
+
+
+@pytest.mark.unit
 class TestGraphReadQueries:
     """The reads behind fact seeding and the agent's graph tool, without a DB.
 
@@ -2983,11 +3051,12 @@ class TestNodeDetailEvidenceLive:
         assert rel["edge_id"] and rel["edge_id"] != rel["id"]
         assert rel["citations"] == [{
             "chunk_id": chunk_id, "quote": "Halvorsen has bought freight from Meridian", "doc_id": self.DOC,
-            "document_title": "Account brief", "location": "§ Commercial",
+            "document_title": "Account brief", "location": "§ Commercial", "loc": {"heading_path": ["Commercial"]},
         }]
         [chunk] = detail["chunks"]
         assert chunk["document_title"] == "Account brief"
         assert chunk["location"] == "§ Commercial"
+        assert chunk["loc"] == {"heading_path": ["Commercial"]}
         assert chunk["doc_id"] == self.DOC
         assert detail["documents_total"] == 1
 
@@ -3001,6 +3070,7 @@ class TestNodeDetailEvidenceLive:
 
         assert rel["citations"] == [{
             "chunk_id": chunk_id, "quote": None, "doc_id": None, "document_title": "ada.md", "location": None,
+            "loc": None,
         }]
 
     def test_documents_total_counts_every_chunk_past_the_cap(self, store, source_id):
@@ -3049,7 +3119,14 @@ class TestChunkLabels:
     def test_a_chunk_that_names_nothing_has_no_title_for_the_ui_to_translate(self, metadata):
         labels = store_module.chunk_labels(metadata)
         assert labels["document_title"] is None
-        assert labels["location"] is None and labels["doc_id"] is None
+        assert labels["location"] is None and labels["loc"] is None and labels["doc_id"] is None
+
+    def test_a_chunk_carries_the_parts_its_location_is_worded_from(self):
+        labels = store_module.chunk_labels(
+            {"title": "Brief", "loc": {"page_start": 3, "heading_path": ["Commercial"], "char_start": 40}}
+        )
+        assert labels["location"] == "p. 3, § Commercial"
+        assert labels["loc"] == {"page_start": 3, "heading_path": ["Commercial"]}
 
     def test_a_document_really_called_untitled_keeps_its_name(self):
         assert store_module.chunk_labels({"title": "Untitled"})["document_title"] == "Untitled"
@@ -3074,7 +3151,7 @@ class TestRelationshipCitationsOmitProvenance:
 
         assert relationships[0]["citations"] == [{
             "chunk_id": "c1", "quote": "Acme acquired Globex", "doc_id": "d1",
-            "document_title": "Account brief", "location": "§ Commercial",
+            "document_title": "Account brief", "location": "§ Commercial", "loc": {"heading_path": ["Commercial"]},
         }]
 
     def test_evidence_reads_no_extraction_model_or_run(self):

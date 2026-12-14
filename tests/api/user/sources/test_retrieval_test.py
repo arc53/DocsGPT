@@ -233,8 +233,8 @@ class TestSourceSearchRetrieval:
             {"text": "The whole parent window.", "matched_text": "The child.", "title": "API / Authentication",
              "filename": "auth.md", "source": "docs/auth.md", "source_id": str(src["id"]), "doc_id": doc_id,
              "chunk_key": "a" * 32, "url": "https://docs.example.com/auth", "date": "2026-03-04",
-             "author": "Jane Roe", "location": "p. 3", "source_name": "Docs", "prompt_withheld": ("author",),
-             "path": "docs/auth.md"},
+             "author": "Jane Roe", "location": "p. 3", "loc": {"page_start": 3}, "source_name": "Docs",
+             "prompt_withheld": ("author",), "path": "docs/auth.md"},
             {"text": "Plain chunk.", "title": "Untitled", "filename": "Untitled", "chunk_key": "b" * 32},
         ]
         with _patch_db(pg_conn), patch("docsgpt.api.user.sources.retrieval_test.Dispatcher", return_value=fake):
@@ -244,7 +244,7 @@ class TestSourceSearchRetrieval:
         assert (first["doc_id"], first["chunk_key"], first["source_id"]) == (doc_id, "a" * 32, str(src["id"]))
         assert first["metadata"] == {
             "title": "API / Authentication", "url": "https://docs.example.com/auth", "date": "2026-03-04",
-            "author": "Jane Roe", "location": "p. 3",
+            "author": "Jane Roe", "location": "p. 3", "loc": {"page_start": 3},
         }
         assert first["parent_expanded"] is True and first["matched_text"] == "The child."
         assert (second["doc_id"], second["parent_expanded"], second["metadata"]) == (None, False, {"title": "Untitled"})

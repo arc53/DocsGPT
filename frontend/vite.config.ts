@@ -1,14 +1,55 @@
 /// <reference types="vitest" />
-import { defineConfig, loadEnv } from 'vite';
+import { defineConfig, loadEnv, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import svgr from 'vite-plugin-svgr';
 import path from 'path';
+import { readdirSync, readFileSync } from 'node:fs';
+
+// Screenshot labels have no localized manifest field. Keep the English
+// manifest at its original URL and serve real files for the other languages
+// so Android can fetch them again when it updates an installed app.
+function localizedManifests(): Plugin {
+  const locales = path.join(import.meta.dirname, 'src/locale');
+  const base = path.join(import.meta.dirname, 'public/site.webmanifest');
+  const variants = new Map<string, () => string>();
+  for (const file of readdirSync(locales)) {
+    if (!file.endsWith('.json') || file === 'en.json') continue;
+    const lang = file === 'jp.json' ? 'ja' : path.basename(file, '.json');
+    variants.set(`/site.${lang}.webmanifest`, () => {
+      const manifest = JSON.parse(readFileSync(base, 'utf8'));
+      const { pwa } = JSON.parse(readFileSync(path.join(locales, file), 'utf8'));
+      manifest.lang = lang;
+      manifest.description = pwa.description;
+      for (const shot of manifest.screenshots) {
+        if (shot.src === '/install-chat.png') shot.label = pwa.chatScreenshot;
+        if (shot.src === '/install-source.png') shot.label = pwa.sourceScreenshot;
+      }
+      return JSON.stringify(manifest);
+    });
+  }
+  return {
+    name: 'localized-manifests',
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const render = variants.get(req.url?.split('?')[0] ?? '');
+        if (!render) return next();
+        res.setHeader('Content-Type', 'application/manifest+json');
+        res.end(render());
+      });
+    },
+    generateBundle() {
+      for (const [url, render] of variants) {
+        this.emitFile({ type: 'asset', fileName: url.slice(1), source: render() });
+      }
+    },
+  };
+}
 
 // https://vitejs.dev/config/
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
   return {
-    plugins: [react(), svgr()],
+    plugins: [react(), svgr(), localizedManifests()],
     resolve: {
       alias: {
         '@': path.resolve(import.meta.dirname, './src'),

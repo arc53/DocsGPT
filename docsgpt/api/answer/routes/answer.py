@@ -191,7 +191,6 @@ class AnswerResource(Resource, BaseAnswerResource):
                     conversation_id=processor.conversation_id,
                     user_api_key=processor.agent_config.get("user_api_key"),
                     decoded_token=processor.decoded_token,
-                    isNoneDoc=data.get("isNoneDoc"),
                     index=None,
                     should_persist=should_persist,
                     visibility=visibility,

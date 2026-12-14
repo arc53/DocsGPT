@@ -281,9 +281,11 @@ class TestClassicRAGGetData:
         rag = _make_rag(source={"question": "q"})
         assert rag._get_data() == []
 
+    # A web ``source`` is kept only while its source shows links.
+    @patch("docsgpt.connectors.attribution.connector_labels", return_value={"vs1": {"show_links": True}})
     @patch("docsgpt.retriever.classic_rag.VectorCreator")
     @patch("docsgpt.retriever.classic_rag.num_tokens_from_string", return_value=10)
-    def test_returns_docs_with_metadata(self, mock_tokens, mock_vc, _patch_llm_creator):
+    def test_returns_docs_with_metadata(self, mock_tokens, mock_vc, _links, _patch_llm_creator):
         mock_docsearch = MagicMock()
         mock_doc = MagicMock()
         mock_doc.page_content = "content here"

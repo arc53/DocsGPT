@@ -1,4 +1,4 @@
-import { act } from 'react';
+import { act, useLayoutEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
 const { reply } = vi.hoisted(() => ({
@@ -247,6 +247,46 @@ describe('DocumentDetailsPanel', () => {
       'd2',
     );
     expect(panel().textContent).not.toContain(`${KEY}.sharedPath`);
+  });
+
+  // The panel stays open from one document to the next (the reader moves
+  // through the tree), so the last one's facts must not show for a frame.
+  it("never shows the previous document's facts while the next one loads", async () => {
+    reply.body = {
+      success: true,
+      document: { id: 'd1', title: 'MSA 2024', path: 'Contracts/msa.pdf' },
+      fetch_failure: null,
+    };
+    await render();
+    expect(panel().textContent).toContain('MSA 2024');
+
+    vi.mocked(userService.getSourceDocument).mockReturnValueOnce(
+      new Promise(() => undefined),
+    );
+    // Reads the dialog after each commit, before the effects run.
+    const commits: string[] = [];
+    function Probe() {
+      useLayoutEffect(() => {
+        commits.push(panel()?.textContent ?? '');
+      });
+      return null;
+    }
+    await act(async () => {
+      root.render(
+        <>
+          <DocumentDetailsPanel
+            open
+            onOpenChange={vi.fn()}
+            sourceId="src"
+            path="Contracts/sow.pdf"
+            name="sow.pdf"
+          />
+          <Probe />
+        </>,
+      );
+    });
+    expect(commits.length).toBeGreaterThan(0);
+    for (const text of commits) expect(text).not.toContain('MSA 2024');
   });
 
   it('says when several documents share the path and it shows one of them', async () => {

@@ -17,7 +17,8 @@ from docsgpt.agents.tools.think import THINK_TOOL_ENTRY, THINK_TOOL_ID
 from docsgpt.agents.tool_search import activate_called
 from docsgpt.llm.handlers.base import ToolCall, bound_tool_result_for_llm, take_tool_images
 from docsgpt.logging import LogContext
-from docsgpt.retriever.labels import UNTITLED, title_withheld
+from docsgpt.retriever.base import quote_source_name
+from docsgpt.retriever.labels import UNTITLED, prompt_fields, title_withheld
 
 logger = logging.getLogger(__name__)
 
@@ -95,22 +96,29 @@ class CitationManager:
         return "\n".join(mapping_lines)
 
     def format_references(self) -> str:
-        """Generate [N] -> source mapping for report footer.
+        """Generate the ``[N] "title" (path: …, url: …)`` lines for the report's references.
 
-        The footer goes into the synthesis prompt, so a title a retrieval
-        control withheld is shown as ``"Untitled"``, file-name label included
-        (it repeats the title when the chunk names no file).
+        The footer goes into the synthesis prompt and from there into the
+        report, so it is built from the screened labels the model sees
+        elsewhere (``prompt_fields``): the title (else the file name; a
+        withheld one is ``"Untitled"``), the document's path and, only while
+        its source shows links, its address. Never the chunk's raw
+        ``source``: that is a stored path, a worker's temp path, a source id
+        or an address the source may not show. Each value is JSON-quoted so it
+        stays on its line.
+
+        Returns:
+            str: One line per citation, in number order, or ``"No sources found."``.
         """
         if not self.citations:
             return "No sources found."
         lines = []
         for num, doc in sorted(self.citations.items()):
-            source = doc.get("source", "Unknown")
-            if title_withheld(doc):
-                display = UNTITLED
-            else:
-                display = doc.get("filename", "") or doc.get("title", UNTITLED)
-            lines.append(f"[{num}] {display} — {source}")
+            fields = prompt_fields(doc)
+            title = next((value for name, value in fields if name == "source"), "")
+            where = [f"{name}: {quote_source_name(value)}" for name, value in fields if name in ("path", "url")]
+            line = f"[{num}] {quote_source_name(title) or UNTITLED}"
+            lines.append(f"{line} ({', '.join(where)})" if where else line)
         return "\n".join(lines)
 
     def get_all_docs(self) -> List[Dict]:

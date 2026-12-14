@@ -68,10 +68,12 @@ class TestPageCatalogRepair:
         with pytest.raises(CatalogRepairUnrecorded):
             worker._write_page_documents(SOURCE_ID, [], ["docs/page.md"])
 
-    def test_a_wiki_page_write_never_raises_when_the_repair_mark_fails_too(self, failing_catalog, monkeypatch):
+    def test_a_wiki_page_write_raises_when_the_repair_mark_fails_too(self, failing_catalog, monkeypatch):
         def _unrecorded(source_id):
             raise CatalogRepairUnrecorded(f"Could not record that the catalog of source {source_id} is stale")
 
         monkeypatch.setattr(worker, "request_catalog_repair", _unrecorded)
 
-        worker._write_wiki_page_document(SOURCE_ID, None, "guides/intro", 0)
+        # The page's re-embed task then fails, so its retries write the row again.
+        with pytest.raises(CatalogRepairUnrecorded):
+            worker._write_wiki_page_document(SOURCE_ID, None, "guides/intro", 0)

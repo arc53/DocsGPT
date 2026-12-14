@@ -143,10 +143,11 @@ export const toStoredTurn = (query: Query, streaming = false): StoredTurn => {
   if (!streaming) {
     if (query.response) turn.response = query.response;
     if (query.sources?.length)
-      turn.sources = query.sources.map(({ title, text, source }) => ({
+      turn.sources = query.sources.map(({ title, text, source, url }) => ({
         title,
         text,
         source,
+        ...(url ? { url } : {}),
       }));
     if (query.toolCalls?.length) turn.toolCalls = [...query.toolCalls];
     if (query.feedback) turn.feedback = query.feedback;
@@ -207,6 +208,7 @@ const parseTurn = (value: unknown): StoredTurn | null => {
         title: isString(source.title) ? source.title : '',
         text: isString(source.text) ? source.text : '',
         source: isString(source.source) ? source.source : '',
+        ...(isString(source.url) ? { url: source.url } : {}),
       }));
   if (Array.isArray(raw.toolCalls))
     turn.toolCalls = raw.toolCalls.filter(isString);

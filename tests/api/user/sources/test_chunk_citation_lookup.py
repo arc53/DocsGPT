@@ -177,6 +177,8 @@ class TestCitedDocumentFirst:
         assert body["matched"] == "excerpt"
         assert body["other_document"] is False
         assert body["labels"]["location"] == "p. 3"
+        # Beside it, the parts the reader words in the UI language.
+        assert body["labels"]["loc"] == {"page_start": 3}
 
     def test_the_key_in_another_document_is_flagged_as_another_documents(self, app, pg_conn):
         user = "u-cite-other-key"
@@ -225,7 +227,7 @@ class TestCitedDocumentFirst:
 
         assert response.json["chunk"]["doc_id"] == "2"
         assert response.json["matched"] == "excerpt"
-        assert "location" not in response.json["labels"]
+        assert "location" not in response.json["labels"] and "loc" not in response.json["labels"]
 
     def test_a_citation_without_a_document_is_never_another_documents(self, app, pg_conn):
         user = "u-cite-legacy"

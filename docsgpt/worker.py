@@ -82,7 +82,10 @@ from docsgpt.parser.connector_documents import (
 from docsgpt.parser.schema.base import Document
 from docsgpt.parser.upload_documents import (
     UPLOAD_FACT_KEYS,
+    note_original_paths,
     note_uploads,
+    previous_original_paths,
+    recorded_original_paths,
     stamp_upload_documents,
     upload_content_hashes,
     upload_original_paths,
@@ -110,7 +113,9 @@ from docsgpt.storage.db.repositories.wiki_pages import (
     WikiEdit,
     WikiPagesRepository,
     rebuild_wiki_directory_structure,
+    wiki_purge_target,
     wiki_reembed_key,
+    wiki_reembed_target,
     wiki_tree_path,
 )
 from docsgpt.quotas.payer import (
@@ -149,7 +154,6 @@ from docsgpt.vectorstore.index_lock import (
     source_index_lock,
 )
 from docsgpt.vectorstore.staged_rebuild import (
-    CatalogRepairUnrecorded,
     begin_catalog_write,
     discard_staged_index,
     end_catalog_write,
@@ -572,7 +576,40 @@ def _upload_documents(
     }
     paths = upload_original_paths({*entries, *filter(None, sources)}, sync_manifest, file_name_map)
     stamp_upload_documents(docs, source_id, paths, entries)
+    # Each entry keeps its key, which a later reingest keeps it at.
+    note_original_paths(entries, paths)
     return upload_content_hashes(paths, entries)
+
+
+def _previous_upload_paths(
+    source_id: str, entries: Dict[str, dict], sync_manifest: Any, file_name_map: Any,
+) -> Dict[str, str]:
+    """The original path the last ingest keyed each of an upload source's files by (``previous_original_paths``).
+
+    The catalog's rows are read only when an entry, saved before entries
+    recorded their path, needs them; when that read fails, such an entry
+    gets the path the files give it now.
+
+    Args:
+        source_id: The source.
+        entries: The file entries by stored path, as the last ingest saved them.
+        sync_manifest: The source's ``sync_manifest``.
+        file_name_map: The source's ``file_name_map``.
+
+    Returns:
+        ``{stored path: original relative path}``.
+    """
+    row_hashes: Dict[str, Any] = {}
+    if len(recorded_original_paths(entries)) < len(entries):
+        try:
+            with db_readonly() as conn:
+                row_hashes = {
+                    row["doc_key"]: row.get("content_hash")
+                    for row in SourceDocumentsRepository(conn).list_for_source(source_id)
+                }
+        except Exception as err:  # noqa: BLE001 - the files' paths are guessed as before
+            logging.warning(f"Could not read the catalog of source {source_id} to key its files: {err}")
+    return previous_original_paths(entries, sync_manifest, file_name_map, row_hashes)
 
 
 def _note_attachments(entries: Dict[str, dict], copy_files: Optional[List[dict]], file_path: str) -> None:
@@ -641,6 +678,7 @@ def _write_document_changes(
     records: List[DocumentRecord],
     keep_keys: Iterable[str],
     moved: Iterable[DocumentRecord] = (),
+    refreshed: Iterable[Relocation] = (),
 ) -> None:
     """Record a file-by-file change in the catalog, after its chunk writes and deletes (decision D39).
 
@@ -653,12 +691,21 @@ def _write_document_changes(
         keep_keys: The key of every document the index still holds; any other row goes.
         moved: The documents whose chunks only took a new path, name or link
             (a metadata-only rewrite): only those fields of their rows change.
+        refreshed: Connector files whose listed facts alone changed, their
+            chunks left as they were: their rows take the facts (``Relocation.facts_record``).
     """
     moved = list(moved)
+    refreshed = list(refreshed)
     try:
         with db_session() as conn:
             repo = SourceDocumentsRepository(conn)
             repo.upsert(source_id, records)
+            if refreshed:
+                rows = {row["doc_key"]: row for row in repo.list_for_source(source_id)}
+                moved += [
+                    record for record in (move.facts_record(rows.get(connector_key(move.entry))) for move in refreshed)
+                    if record
+                ]
             repo.relocate(source_id, moved)
             repo.prune(source_id, {*keep_keys, *(record.doc_key for record in [*records, *moved])})
     except Exception as e:
@@ -1797,10 +1844,12 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                 # kept from the last run keeps the key it had there, which its chunks hold.
                 original_paths = upload_original_paths(
                     _structure_files(directory_structure), source.get("sync_manifest"), file_name_map,
-                    previous=upload_original_paths(
-                        _structure_files(old_directory_structure), source.get("sync_manifest"), file_name_map,
+                    previous=_previous_upload_paths(
+                        source_id, _structure_files(old_directory_structure), source.get("sync_manifest"),
+                        file_name_map,
                     ),
                 )
+                note_original_paths(_structure_files(directory_structure), original_paths)
 
                 self.update_state(
                     state="PROGRESS",
@@ -2071,7 +2120,7 @@ def reingest_source_worker(self, source_id, user, actor_id=None):
                     total_tokens = sum(
                         int(entry.get("token_count") or 0)
                         for entry in _structure_files(directory_structure).values()
-                    )
+                    ) + _manual_tokens(source.get("metadata"))
                     directory_structure = _apply_display_names_to_structure(
                         directory_structure, file_name_map
                     )
@@ -3253,7 +3302,8 @@ def remote_worker(
                         fingerprint=(
                             fingerprint
                             if not carried.failed and not _refused_any(remote_loader)
-                            and not _failed_any(remote_loader) else None
+                            and not _failed_any(remote_loader)
+                            and getattr(remote_loader, "listing_complete", None) is not False else None
                         ),
                     ),
                 )
@@ -3703,7 +3753,8 @@ def _kept_on_rebuild(
     Those whose fetch failed (with why), those the load left out because OCR
     was refused, and those found unchanged upstream without being fetched.
     A load of nothing that reports no failure, nor any page gone, nor a
-    listing read whole (GitHub, S3: ``listing_complete``), keeps them all.
+    listing read whole (GitHub, S3: ``listing_complete``), keeps them all;
+    a listing cut short (``listing_complete`` false) keeps those it did not reach.
 
     Args:
         remote_loader: The loader, after its load.
@@ -3727,6 +3778,12 @@ def _kept_on_rebuild(
         and getattr(remote_loader, "listing_complete", False) is not True
     ):
         unfetched = {path: "The load returned nothing" for path in indexed if path not in refused}
+    if getattr(remote_loader, "listing_complete", None) is False:
+        # An S3 listing whose last page says there is more: the objects it did not reach are not gone.
+        unfetched = {
+            **{path: "The listing was cut short" for path in indexed - refused - set(not_modified)},
+            **unfetched,
+        }
     keep: Dict[str, Optional[str]] = {path: None for path in (refused | set(not_modified)) & indexed}
     keep.update(unfetched)
     return {path: reason for path, reason in keep.items() if path not in loaded}
@@ -4129,6 +4186,17 @@ def _sync_remote_changes(
         # they are kept as failed.
         logging.warning(f"The {loader} load of source {source_id} returned nothing; keeping its indexed files")
         unfetched = {path: "The load returned nothing" for path in manifest if path not in refused}
+    listing_cut = getattr(remote_loader, "listing_complete", None) is False
+    if listing_cut:
+        # An S3 listing whose last page says there is more: the files it did
+        # not reach are kept as failed, not removed.
+        unfetched = {
+            **{
+                path: "The listing was cut short" for path in manifest
+                if path not in content_files and path not in refused and path not in not_modified
+            },
+            **unfetched,
+        }
     # A file whose fetch failed is kept with its record as it is, a pending one
     # (no hash: a sync died part way through it) included, so a later sync
     # that reads it redoes it.
@@ -4178,7 +4246,10 @@ def _sync_remote_changes(
     now = datetime.datetime.now(datetime.timezone.utc)
     new_manifest = incremental.build_manifest(
         "content", key, {**_content_manifest(content_files), **kept},
-        fingerprint=fingerprint if not fetch_failed and not refused and not _failed_any(remote_loader) else None,
+        fingerprint=(
+            fingerprint if not fetch_failed and not refused and not _failed_any(remote_loader) and not listing_cut
+            else None
+        ),
     )
     if kept:
         # Their chunks are still indexed: the source's total counts them as recorded.
@@ -4188,7 +4259,9 @@ def _sync_remote_changes(
             **incremental.structure_files(directory_structure),
             **{path: old_tree[path] for path in kept if path in old_tree},
         })
-    fields = {"directory_structure": directory_structure, "tokens": tokens, "date": now}
+    fields = {
+        "directory_structure": directory_structure, "tokens": tokens + _manual_tokens(row.get("metadata")), "date": now,
+    }
     deleted = added = 0
     if plan.reembeds:
         # Before the index changes: the files about to change lose their
@@ -4698,7 +4771,7 @@ def sync(
     user: str,
     loader: str,
     sync_frequency: str,
-    retriever: str,
+    retriever: str = "classic",
     doc_id: Optional[str] = None,
     directory: str = "temp",
     connection_id: Optional[str] = None,
@@ -4718,7 +4791,7 @@ def sync(
         user: Its owner.
         loader: The remote loader when queued.
         sync_frequency: Its schedule when queued.
-        retriever: Its retriever when queued.
+        retriever: Unused (a source has none); ``sync_source`` passes it on.
         doc_id: The source.
         directory: Scratch directory for the build.
         connection_id: The connection the loader reads through, if any.
@@ -4748,7 +4821,7 @@ def sync(
             user,
             row_loader,
             directory,
-            row.get("retriever") or retriever,
+            retriever,
             row.get("sync_frequency") or sync_frequency,
             "sync",
             doc_id,
@@ -5079,7 +5152,7 @@ def _queue_scheduled_sync(
         user=user,
         loader=source_type,
         sync_frequency=doc.get("sync_frequency"),
-        retriever=doc.get("retriever"),
+        retriever="classic",
         doc_id=doc_id,
         connection_id=str(doc["connection_id"]) if doc.get("connection_id") else None,
         **_actor_kwargs(actor),
@@ -7567,6 +7640,23 @@ def _json_object(value: Any) -> Dict[str, Any]:
     return dict(value) if isinstance(value, dict) else {}
 
 
+def _manual_tokens(metadata: Any) -> int:
+    """The tokens of the chunks added by hand a source holds (D23), from its ``metadata.manual_chunks`` entries.
+
+    A source total recomputed from the files adds them, as the chunk API
+    added them when it stored each chunk. A mark from before the entries
+    (``true``) and an entry without ``tokens`` count none.
+
+    Args:
+        metadata: The source row's ``metadata``.
+    """
+    entries = _json_object(metadata).get("manual_chunks")
+    return sum(
+        entry["tokens"] for entry in (entries if isinstance(entries, list) else [])
+        if isinstance(entry, dict) and isinstance(entry.get("tokens"), int) and not isinstance(entry["tokens"], bool)
+    )
+
+
 def _save_source_sync_state(
     source_id: str,
     *,
@@ -8860,6 +8950,7 @@ def _apply_connector_plan(
         ),
         manifest_document_keys(new_manifest, listed),
         moved=[record for record in (move.record(fetched_at) for move in relocations.values()) if record],
+        refreshed=[relocations[old_path] for old_path in facts_kept],
     )
     new_failed = incremental.record_failures(
         failed, to_download, {**failures, **partly}, listing, parse_key=parse_key,
@@ -8908,7 +8999,8 @@ def _apply_connector_plan(
         failed_files=new_failed,
         fingerprint=fingerprint,
         fields={
-            "directory_structure": incremental.structure_from_files(files), "tokens": tokens, "date": now,
+            "directory_structure": incremental.structure_from_files(files),
+            "tokens": tokens + _manual_tokens(row.get("metadata")), "date": now,
             **store_totals(store),
         },
     ):
@@ -9056,7 +9148,6 @@ def sync_connector_source(self, source_id: str) -> Dict[str, Any]:
             file_ids=remote_data.get("file_ids") or [],
             folder_ids=remote_data.get("folder_ids") or [],
             recursive=remote_data.get("recursive", True),
-            retriever=source.get("retriever") or "classic",
             operation_mode="sync",
             doc_id=str(source["id"]),
             sync_frequency=source.get("sync_frequency") or "never",
@@ -9172,7 +9263,7 @@ def ingest_connector(
         return _ingest_connector(
             self, row.get("name") or job_name, user, source_type, session_token,
             selection.get("file_ids", file_ids), selection.get("folder_ids", folder_ids),
-            selection.get("recursive", recursive), row.get("retriever") or retriever, operation_mode, doc_id,
+            selection.get("recursive", recursive), retriever, operation_mode, doc_id,
             row.get("sync_frequency") or sync_frequency, row.get("config") or None, idempotency_key, source_id,
             connection_id, actor_id=actor_id, retry_failed=retry_failed,
         )
@@ -9992,7 +10083,7 @@ def mcp_oauth(
         return {"success": False, "error": error_msg}
 
 
-def reembed_wiki_page_worker(self, source_id, path, content_hash, user):
+def reembed_wiki_page_worker(self, source_id, path, content_hash, user, idempotency_key=None):
     """Re-embed one wiki page after an edit, or purge its chunks on delete.
 
     Targeted delete of the page's existing chunks runs first, so a deleted
@@ -10013,8 +10104,11 @@ def reembed_wiki_page_worker(self, source_id, path, content_hash, user):
         self: Celery task instance.
         source_id: Source the page belongs to.
         path: Page path; doubles as the chunk ``source`` metadata key.
-        content_hash: The edit's content hash (idempotency anchor).
+        content_hash: The edit's content hash (idempotency anchor); empty for a purge.
         user: Owner identifier used to load the source row.
+        idempotency_key: The task's key: the page id and version a re-embed
+            was sent for (``wiki_reembed_key``), the only page a failure before
+            the page is read marks ``failed``.
 
     Returns:
         A status dict: ``{"status", "added", "deleted"}`` on re-embed, or
@@ -10031,15 +10125,43 @@ def reembed_wiki_page_worker(self, source_id, path, content_hash, user):
     if not source:
         raise ValueError(f"Source {source_id} not found or access denied")
     source_id = str(source["id"])
+    sent_for = _wiki_failure_mark(content_hash, idempotency_key)
 
     def _out_of_retries(_busy: SourceBusy) -> None:
-        # The page is not embedded, and says so.
-        with db_session() as conn:
-            WikiPagesRepository(conn).set_embed_status(source_id, path, "failed")
+        # The page it was sent for is not embedded, and says so.
+        if sent_for is not None:
+            with db_session() as conn:
+                WikiPagesRepository(conn).set_embed_status(source_id, path, "failed", **sent_for)
 
     return _locked_or_retry(
-        self, source_index_lock, source_id, lambda: _reembed_wiki_page(source, path, user), _out_of_retries,
+        self, source_index_lock, source_id, lambda: _reembed_wiki_page(source, path, user, sent_for),
+        _out_of_retries,
     )
+
+
+def _wiki_failure_mark(content_hash: Any, idempotency_key: Optional[str]) -> Optional[Dict[str, Any]]:
+    """Which page a wiki task that fails before it reads the page at its path marks ``failed``.
+
+    A re-embed marks the page id and version its key names, never another
+    page at the path. A purge (its key, or no key and no content hash) has no
+    page of its own: a page made at the path since keeps its status. A
+    re-embed sent with no key (before keys named the page) marks the page at
+    the path.
+
+    Args:
+        content_hash: The hash the task was sent with; empty for a purge.
+        idempotency_key: The task's key.
+
+    Returns:
+        ``set_embed_status``'s ``version``/``page_id`` arguments (empty for
+        whatever page is at the path), or ``None`` to mark nothing.
+    """
+    target = wiki_reembed_target(idempotency_key)
+    if target is not None:
+        return {"page_id": target[0], "version": target[1]}
+    if (idempotency_key and wiki_purge_target(idempotency_key)) or not content_hash:
+        return None
+    return {}
 
 
 def _locked_or_retry(
@@ -10236,7 +10358,7 @@ def _add_wiki_page_chunks(store: Any, cfg: SourceConfig, path: str, page: Dict[s
 
 
 def _write_wiki_page_document(source_id: str, page: Optional[Dict[str, Any]], path: str, added: int) -> None:
-    """Keep the catalog in step with a page's chunks once they are stored or purged (D39); never raises.
+    """Keep the catalog in step with a page's chunks once they are stored or purged (D39).
 
     The page's row is written when its chunks were added; any other row at
     the page's path goes (a page deleted there, or one moved away and since
@@ -10247,14 +10369,15 @@ def _write_wiki_page_document(source_id: str, page: Optional[Dict[str, Any]], pa
         page: The page embedded, or None when only its path was purged.
         path: The page path the task ran for.
         added: How many chunks were added.
+
+    Raises:
+        CatalogRepairUnrecorded: The write failed and the source could not be
+            marked for a repair either; the page's task fails, so its retries
+            write the row again.
     """
     tree_path = wiki_tree_path(path)
     record = _wiki_page_record(page, tree_path) if page is not None and added else None
-    try:
-        _write_page_documents(source_id, [record] if record is not None else [], [tree_path])
-    except CatalogRepairUnrecorded as e:
-        # The page is embedded; its row waits for the next write of the page or the stamp pass.
-        logging.error(f"The catalog of wiki source {source_id} is stale at {tree_path}: {e}")
+    _write_page_documents(source_id, [record] if record is not None else [], [tree_path])
 
 
 def _replace_wiki_page_chunks(store: Any, cfg: SourceConfig, source_id: str, path: str, page: Dict[str, Any]) -> int:
@@ -10353,7 +10476,9 @@ def _queue_failed_wiki_pages(source_id: str, user: str, pages: List[Dict[str, An
         )
 
 
-def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str, Any]:
+def _reembed_wiki_page(
+    source: Dict[str, Any], path: str, user: str, sent_for: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
     """The body of ``reembed_wiki_page_worker``, run holding the source's index lock.
 
     Everything from opening the store on runs inside the ``try``, so any
@@ -10371,6 +10496,9 @@ def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str
         source: The source row.
         path: The page path.
         user: The source owner.
+        sent_for: What a failure before the page is read marks
+            (``_wiki_failure_mark``); a failure after marks the page read,
+            whose chunks were purged.
 
     Returns:
         The status dict ``reembed_wiki_page_worker`` returns, with
@@ -10387,6 +10515,8 @@ def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str
     # for its own re-embed, and a page made again at the path is left alone.
     version = None
     page_id = None
+    page: Optional[Dict[str, Any]] = None
+    read = False
 
     try:
         store = _open_wiki_store(source_id)
@@ -10394,6 +10524,7 @@ def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str
 
         with db_readonly() as conn:
             page = WikiPagesRepository(conn).get_by_path(source_id, path)
+        read = True
 
         if page is None:
             # The page's chunks are gone: so is its row (and any other row at the path).
@@ -10414,8 +10545,11 @@ def _reembed_wiki_page(source: Dict[str, Any], path: str, user: str) -> Dict[str
                         "Wiki page %s of %s changed while it embedded; its own re-embed follows", path, source_id,
                     )
     except Exception:
-        with db_session() as conn:
-            WikiPagesRepository(conn).set_embed_status(source_id, path, "failed", version=version, page_id=page_id)
+        # Before the read, only the page the task was sent for; after it, the page read (none for a purge).
+        mark = ({"version": version, "page_id": page_id} if page is not None else None) if read else sent_for
+        if mark is not None:
+            with db_session() as conn:
+                WikiPagesRepository(conn).set_embed_status(source_id, path, "failed", **mark)
         raise
 
     if page is None:
@@ -10715,7 +10849,8 @@ def _replace_web_page(store: Any, chunker: Any, doc: Document, path: str, old_ur
     # Its identity, now that its tree path is final.
     content_hashes = stamp_remote_documents([doc], source_id)
     # A copy stored under an asked-for address (before it redirected) is this page too.
-    old_ids = store.chunk_ids_by_source_paths([u for u in dict.fromkeys([old_url, url, *aliases]) if u])
+    # A chunk added by hand under one of them stays (D23).
+    old_ids = store.chunk_ids_by_source_paths([u for u in dict.fromkeys([old_url, url, *aliases]) if u], manual=False)
     texts: List[str] = []
     metadatas: List[Dict[str, Any]] = []
     token_count = 0
@@ -10783,7 +10918,11 @@ def _apply_page_changes(structure: Dict[str, Any], changes: List[Dict[str, Any]]
     included) is removed first, so an address variant or a page that now
     redirects doesn't leave a second entry behind. A removed entry for the
     same fetched page hands its ``requested_urls`` on to the new one: a page
-    two entries redirect to, added one entry at a time, keeps both.
+    two entries redirect to, added one entry at a time, keeps both. Each
+    change gets ``stale_urls``, the addresses of the entries it removed that
+    ``_replace_web_page`` did not list, whose chunks go with its old copy
+    (``_save_page_changes``), and ``stale_paths``, the paths of the entries it
+    removed other than its own, where those chunks are stored.
 
     Args:
         structure: ``directory_structure``.
@@ -10809,6 +10948,9 @@ def _apply_page_changes(structure: Dict[str, Any], changes: List[Dict[str, Any]]
         aliases = _page_aliases(url, {"requested_urls": [*kept_aliases, *change.get("requested_urls", ())]})
         leaf = {k: v for k, v in change["leaf"].items() if k != "requested_urls"}
         stale_paths = [path for path, _leaf in stale]
+        listed = {url, change.get("old_url"), *change.get("requested_urls", ())}
+        change["stale_urls"] = [leaf["url"] for _path, leaf in stale if leaf["url"] not in listed]
+        change["stale_paths"] = [path for path in stale_paths if path != change["path"]]
         remove_pages(structure, stale_paths)
         set_page(structure, change["path"], {**leaf, **_alias_fields(aliases)})
         touched += [*stale_paths, change["path"]]
@@ -10818,7 +10960,7 @@ def _apply_page_changes(structure: Dict[str, Any], changes: List[Dict[str, Any]]
 def _tree_fields(row: Dict[str, Any], structure: Dict[str, Any]) -> Dict[str, Any]:
     """The fields a page change writes with a source's new tree.
 
-    ``tokens`` follows the tree, and so does the page count of the source's
+    ``tokens`` follows the tree (and the chunks added by hand), and so does the page count of the source's
     Website report (``metadata.website.pages``), when it has one.
 
     Args:
@@ -10830,7 +10972,9 @@ def _tree_fields(row: Dict[str, Any], structure: Dict[str, Any]) -> Dict[str, An
     """
     from docsgpt.parser.remote.website_tree import count_pages, total_tokens
 
-    fields: Dict[str, Any] = {"directory_structure": structure, "tokens": str(total_tokens(structure))}
+    fields: Dict[str, Any] = {
+        "directory_structure": structure, "tokens": str(total_tokens(structure) + _manual_tokens(row.get("metadata"))),
+    }
     metadata = row.get("metadata")
     if isinstance(metadata, dict) and isinstance(metadata.get("website"), dict):
         fields["metadata"] = {**metadata, "website": {**metadata["website"], "pages": count_pages(structure)}}
@@ -10856,25 +11000,102 @@ def _record_index_totals(store: Any, source_id: str, user: str) -> None:
         logging.warning("Could not store the chunk totals of source %s", source_id, exc_info=True)
 
 
-def _delete_change_chunks(store: Any, change: Dict[str, Any], which: str) -> None:
+def _delete_change_chunks(store: Any, change: Dict[str, Any], which: str) -> bool:
     """Delete a page change's old or new chunks, logging rather than raising.
+
+    On a failure, ``change[which]`` keeps only the ids no longer stored (none
+    when the store can't be listed), so a graph drops only the chunks that went.
 
     Args:
         store: The source's vector store.
         change: A ``_replace_web_page`` result.
         which: ``"old_ids"`` or ``"new_ids"``.
+
+    Returns:
+        False when some of them may still be stored.
     """
     ids = change[which]
     if not ids:
-        return
-    urls = [change["leaf"]["url"]] + [u for u in (change.get("old_url"), *change.get("requested_urls", ())) if u]
+        return True
+    urls = [change["leaf"]["url"]] + [
+        u for u in (change.get("old_url"), *change.get("requested_urls", ()), *change.get("stale_urls", ())) if u
+    ]
+
+    def _listed() -> List[str]:
+        return store.chunk_ids_by_source_paths(urls)
+
     try:
-        _delete_chunks_checked(store, ids, lambda: store.chunk_ids_by_source_paths(urls))
+        _delete_chunks_checked(store, ids, _listed)
     except Exception:  # noqa: BLE001 - the tree is settled; the caller reports the rest
         logging.error(
             "Could not delete the %s chunks of %s; they stay stored: %s",
             "previous" if which == "old_ids" else "new", change["leaf"]["url"], ids, exc_info=True,
         )
+        try:
+            still = {str(chunk_id) for chunk_id in _listed()}
+        except Exception:  # noqa: BLE001 - can't tell which went; the next full build settles the graph
+            still = None
+        change[which] = [] if still is None else [chunk_id for chunk_id in ids if str(chunk_id) not in still]
+        return False
+    return True
+
+
+def _take_stale_copies(store: Any, change: Dict[str, Any], added: set) -> bool:
+    """Add to a page change's ``old_ids`` the chunks of the tree entries it removed, in place.
+
+    An entry for the same page under an address variant (``/b`` for a page
+    now fetched as ``/b/``, after a redirect) holds chunks stored under that
+    address, which ``_replace_web_page`` did not list: they go with the old
+    copy. A failed listing is logged, as a failed delete is: the tree is settled.
+
+    Args:
+        store: The source's vector store.
+        change: A ``_replace_web_page`` result, with its ``stale_urls`` (``_apply_page_changes``).
+        added: The ids of every chunk the run stored, which never go.
+
+    Returns:
+        False when the listing failed, so those chunks may stay stored.
+    """
+    urls = [url for url in change.get("stale_urls", ()) if url]
+    if not urls:
+        return True
+    try:
+        found = store.chunk_ids_by_source_paths(urls, manual=False)
+    except Exception:  # noqa: BLE001 - the tree is settled; those chunks stay stored
+        logging.error("Could not list the chunks of %s's previous entries: %s", change["leaf"]["url"], urls,
+                      exc_info=True)
+        return False
+    stale = [chunk_id for chunk_id in found if str(chunk_id) not in added]
+    change["old_ids"] = list(dict.fromkeys([*change["old_ids"], *stale]))
+    return True
+
+
+def _mark_pages_pending(source_id: str, user: str, records: Dict[str, Optional[Dict[str, Any]]]) -> None:
+    """Store the records of pages whose previous copy may still be stored as pending, best effort.
+
+    The tree and the manifest already name the new copy; a pending record
+    (no text hash) makes the next sync fetch the page whole and replace every
+    chunk at its path, the old copy's included, rather than keep it by its hash.
+
+    Args:
+        source_id: The source.
+        user: Its owner.
+        records: ``{path: the record the page change stored}``.
+    """
+    try:
+        with db_session() as conn:
+            repo = SourcesRepository(conn)
+            if repo.get_for_update(source_id, user) is None:
+                return
+            manifest = _manifest_with_pages(
+                repo.get_remote_files(source_id),
+                {path: incremental.pending_content_record(record) for path, record in records.items()},
+            )
+            if manifest is not None:
+                repo.update(source_id, user, {"remote_files": manifest})
+    except Exception:  # noqa: BLE001 - the change stands; the old copy stays until the page next changes
+        logging.error("Could not mark pages of source %s for the next sync: %s", source_id, list(records),
+                      exc_info=True)
 
 
 def _manifest_with_pages(raw: Any, records: Dict[str, Optional[Dict[str, Any]]]) -> Optional[Dict[str, Any]]:
@@ -10944,7 +11165,10 @@ def _save_page_changes(
     chunks, so no page is ever without content and no chunk is left that no
     tree entry lists. A failed tree write deletes the new chunks and raises,
     leaving every page its old copy; a failed delete of an old copy leaves it
-    beside the new one under the same address (logged).
+    beside the new one under the same address (logged), and the page's
+    manifest record pending, so the next sync redoes the page; so is the
+    record of each entry the change removed at another path, so that sync
+    deletes the chunks stored there too.
 
     The row is re-read under a row lock, so a change made while the pages
     were fetched is kept. A replaced page that has left the tree meanwhile
@@ -10968,6 +11192,7 @@ def _save_page_changes(
 
     kept: List[Dict[str, Any]] = []
     paths: List[str] = []
+    written: Dict[str, Optional[Dict[str, Any]]] = {}
     try:
         with db_session() as conn:
             repo = SourcesRepository(conn)
@@ -10993,20 +11218,34 @@ def _save_page_changes(
         for change in changes:
             _delete_change_chunks(store, change, "new_ids")
         raise
+    added = {str(chunk_id) for change in changes for chunk_id in change["new_ids"]}
+    # The kept pages whose old copy may still be stored beside the new one.
+    undeleted: Dict[str, Optional[Dict[str, Any]]] = {}
     for change in changes:
         if gone:
             _delete_change_chunks(store, change, "new_ids")
             continue
-        _delete_change_chunks(store, change, "old_ids")
+        listed = _take_stale_copies(store, change, added)
+        deleted = _delete_change_chunks(store, change, "old_ids")
+        if change in kept and not (listed and deleted):
+            undeleted[change["path"]] = change.get("record")
+            # An entry it removed may still hold chunks at its own path, which
+            # the next sync deletes by: a pending record there makes that sync
+            # find the path removed (or changed, when another page took it).
+            for path in change.get("stale_paths", ()):
+                undeleted.setdefault(path, written.get(path))
         if change not in kept:
             _delete_change_chunks(store, change, "new_ids")
     if gone:
         raise ValueError("The source was deleted or became a wiki while its pages were fetched; nothing was changed")
-    # A page left out lost both copies' chunks: no row stays at its path either.
+    if undeleted:
+        _mark_pages_pending(source_id, user, undeleted)
+    # A page left out lost both copies' chunks: no row stays at its path
+    # either, nor at the path of an entry the tree dropped for a page.
     _write_page_documents(
         source_id,
         [record for change in kept for record in change.get("documents", [])],
-        {change["path"] for change in changes},
+        {*paths, *(change["path"] for change in changes)},
     )
     _record_index_totals(store, source_id, user)
     return kept, paths
@@ -11143,10 +11382,12 @@ def _remove_web_pages(
         if isinstance(page, dict) and page.get("url") and page.get("path") in legacy_paths
     ))
 
+    # A chunk added by hand to one of the pages stays, as a sync keeps it (D23): the file tree lists it under
+    # "Added by hand" once its page is gone.
     def _listed() -> List[str]:
-        ids = store.chunk_ids_by_source_paths(urls) if urls else []
-        ids += store.chunk_ids_by_file_paths(legacy_paths) if legacy_paths else []
-        return ids + (store.chunk_ids_by_source_paths(legacy_urls) if legacy_urls else [])
+        ids = store.chunk_ids_by_source_paths(urls, manual=False) if urls else []
+        ids += store.chunk_ids_by_file_paths(legacy_paths, manual=False) if legacy_paths else []
+        return ids + (store.chunk_ids_by_source_paths(legacy_urls, manual=False) if legacy_urls else [])
 
     chunk_ids = list(dict.fromkeys(_listed()))
     cfg = SourceConfig.parse(source.get("config"))
@@ -11253,7 +11494,7 @@ def _queue_website_sync(source: Dict[str, Any], config: Dict[str, Any], user: st
         user=user,
         loader="website",
         sync_frequency=source.get("sync_frequency") or "never",
-        retriever=source.get("retriever") or "classic",
+        retriever="classic",
         doc_id=source_id,
         **({"actor_id": actor_id} if actor_id else {}),
     )
@@ -11546,7 +11787,7 @@ def _run_website_pages(
 
     kept, paths = _save_page_changes(store, source_id, user, changes) if changes else ([], [])
     if changes:
-        # Every replaced copy's chunks were deleted, kept or not; only kept pages add any.
+        # Every replaced copy's deleted chunks leave the graph, kept or not; only kept pages add any.
         old_ids = [chunk_id for change in changes for chunk_id in change["old_ids"]]
         new_ids = [chunk_id for change in kept for chunk_id in change["new_ids"]]
         _update_page_graph(cfg, source_id, user, task_id, old_ids, new_ids, actor_id=actor_id)

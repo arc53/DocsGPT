@@ -368,10 +368,14 @@ class TestUploadTracer:
         assert not any("Nothing but notes" in text for text in texts)
 
     def test_the_parse_record_reaches_the_row_and_each_chunk_knows_its_place(
-        self, pg_conn, upload_world, task_self, tmp_path,
+        self, pg_conn, upload_world, task_self, tmp_path, monkeypatch,
     ):
         pytest.importorskip("anydoc")
+        from docsgpt.parser.file import bulk
         from tests.parser.file.test_ocr_parser import _text_pdf
+
+        # The anydoc engine, whatever DOC_PARSER_ENGINE was when bulk was imported.
+        monkeypatch.setitem(bulk.DEFAULT_FILE_EXTRACTOR, ".pdf", bulk.get_default_file_extractor(engine="anydoc")[".pdf"])
 
         storage, store = upload_world
         pdf = _text_pdf(tmp_path / "report.pdf", pages=3, lines=8).read_bytes()
@@ -460,6 +464,70 @@ class TestUploadTracer:
         _check_layers(pg_conn, store, SOURCE_ID, [
             Expected("notes-2.md", "notes-2.md", "notes-2.md", CHAPTER, stored="notes-2.md"),
         ])
+
+    def test_a_surviving_file_keeps_its_key_on_every_later_reingest(self, pg_conn, upload_world, task_self):
+        """The survivor keeps ``notes-2.md`` after a second reingest too, whose tree no longer holds notes.md."""
+        storage, store = upload_world
+        storage.files[f"{BASE}/notes.md"] = NOTES
+        storage.files[f"{BASE}/notes-2.md"] = CHAPTER
+        file_name_map = {"notes.md": "notes.md", "notes-2.md": "notes.md"}
+        worker.ingest_worker(
+            task_self, "inputs", [".md"], "tracer", BASE, "tracer", OWNER,
+            file_name_map=file_name_map, source_id=SOURCE_ID,
+        )
+        storage.files.pop(f"{BASE}/notes.md")
+        assert worker.reingest_source_worker(task_self, SOURCE_ID, OWNER)["status"] == "completed"
+
+        storage.files[f"{BASE}/b.md"] = NOTES_EDITED
+        assert worker.reingest_source_worker(task_self, SOURCE_ID, OWNER)["status"] == "completed"
+
+        _check_layers(pg_conn, store, SOURCE_ID, [
+            Expected("notes-2.md", "notes-2.md", "notes-2.md", CHAPTER, stored="notes-2.md"),
+            Expected("b.md", "b.md", "b.md", NOTES_EDITED),
+        ])
+
+    def test_a_tree_saved_before_it_recorded_keys_finds_the_survivors_key_in_the_catalog(
+        self, pg_conn, upload_world, task_self,
+    ):
+        storage, store = upload_world
+        storage.files[f"{BASE}/notes.md"] = NOTES
+        storage.files[f"{BASE}/notes-2.md"] = CHAPTER
+        file_name_map = {"notes.md": "notes.md", "notes-2.md": "notes.md"}
+        worker.ingest_worker(
+            task_self, "inputs", [".md"], "tracer", BASE, "tracer", OWNER,
+            file_name_map=file_name_map, source_id=SOURCE_ID,
+        )
+        storage.files.pop(f"{BASE}/notes.md")
+        assert worker.reingest_source_worker(task_self, SOURCE_ID, OWNER)["status"] == "completed"
+        # As a release before the record saved it: no entry names its key.
+        repo = SourcesRepository(pg_conn)
+        tree = repo.get(SOURCE_ID, OWNER)["directory_structure"]
+        tree = {name: {k: v for k, v in entry.items() if k != "original_path"} for name, entry in tree.items()}
+        repo.update(SOURCE_ID, OWNER, {"directory_structure": tree})
+
+        storage.files[f"{BASE}/b.md"] = NOTES_EDITED
+        assert worker.reingest_source_worker(task_self, SOURCE_ID, OWNER)["status"] == "completed"
+
+        _check_layers(pg_conn, store, SOURCE_ID, [
+            Expected("notes-2.md", "notes-2.md", "notes-2.md", CHAPTER, stored="notes-2.md"),
+            Expected("b.md", "b.md", "b.md", NOTES_EDITED),
+        ])
+        assert repo.get(SOURCE_ID, OWNER)["directory_structure"]["notes-2.md"]["original_path"] == "notes-2.md"
+
+    def test_a_reingest_counts_the_chunks_added_by_hand_in_the_sources_tokens(
+        self, pg_conn, upload_world, task_self,
+    ):
+        storage, store = upload_world
+        storage.files[f"{BASE}/a.md"] = NOTES
+        worker.ingest_worker(task_self, "inputs", [".md"], "tracer", BASE, "tracer", OWNER, source_id=SOURCE_ID)
+        _hand_entries(pg_conn, 7)
+
+        storage.files[f"{BASE}/b.md"] = CHAPTER
+        assert worker.reingest_source_worker(task_self, SOURCE_ID, OWNER)["status"] == "completed"
+
+        row = SourcesRepository(pg_conn).get(SOURCE_ID, OWNER)
+        files = row["directory_structure"]
+        assert int(row["tokens"]) == files["a.md"]["token_count"] + files["b.md"]["token_count"] + 7
 
 
 # ---------------------------------------------------------------------------
@@ -860,6 +928,8 @@ def github_repo(monkeypatch):
 
     files = FakeGitHub()
     monkeypatch.setattr(settings, "GITHUB_ACCESS_TOKEN", None)
+    # Archive mode (one tarball), whatever the environment sets; a per-file test sets the cap to 0 after this.
+    monkeypatch.setattr(settings, "GITHUB_INGEST_MAX_ARCHIVE_BYTES", 1 << 20)
     monkeypatch.setattr(GitHubLoader, "get_default_branch", lambda self, repo: "main")
     monkeypatch.setattr("docsgpt.parser.remote.github_loader.requests.get", files.get)
     return files
@@ -1369,6 +1439,12 @@ def _hand_chunk(world: "RemoteWorld", text: str, doc_key: Optional[str], path: s
     return world.store().add_chunk(text, meta)
 
 
+def _hand_entries(pg, tokens: int) -> None:
+    """The source's mark of two chunks added by hand (D23), ``tokens`` between them, one from before counts."""
+    entries = [{"source": "tracer", "tokens": tokens}, {"source": "tracer"}]
+    assert SourcesRepository(pg).set_metadata_key(SOURCE_ID, OWNER, "manual_chunks", entries)
+
+
 def _texts(world: "RemoteWorld") -> List[str]:
     return [chunk["text"] for chunk in world.store().get_chunks()]
 
@@ -1469,6 +1545,20 @@ class TestFailedFetchesAndHandAddedChunks:
         assert set(remote_world.rows()) == {NOTES_URL}
         hand = [c for c in remote_world.store().get_chunks() if c["metadata"].get("chunk_origin") == "manual"]
         assert {c["text"]: c["metadata"].get("doc_id") for c in hand} == held
+
+    def test_a_sync_counts_the_chunks_added_by_hand_in_the_sources_tokens(self, remote_world, fake_web):
+        sites = {SETUP_URL: _setup_page(), NOTES_URL: _notes_page()}
+        fake_web(sites)
+        remote_world.ingest("website", _site(SETUP_URL, NOTES_URL))
+        _hand_chunk(remote_world, "A note added by hand about the setup page.", SETUP_URL, "guide/setup.md")
+        _hand_entries(remote_world.pg, 9)
+
+        sites[SETUP_URL] = _setup_page("Install the agent on Thursday, then point it at your documents.")
+        assert remote_world.sync("website", _site(SETUP_URL, NOTES_URL))["files_changed"] == 1
+
+        files = SourcesRepository(remote_world.pg).get_remote_files(SOURCE_ID)["files"]
+        indexed = sum(int(record.get("tokens") or 0) for record in files.values())
+        assert int(SourcesRepository(remote_world.pg).get(SOURCE_ID, OWNER)["tokens"]) == indexed + 9
 
 
 # ---------------------------------------------------------------------------
@@ -1800,6 +1890,19 @@ class TestGoogleDriveTracer:
         assert [c["text"] for c in hand] == ["A hand-written note on the guide."]
         assert set(world.rows()) == {"h1", "n1", "g1"}
 
+    def test_a_sync_counts_the_chunks_added_by_hand_in_the_sources_tokens(self, drive, pg_conn):
+        world, tree = drive
+        world.ingest()
+        _hand_entries(pg_conn, 5)
+
+        tree.items["g1"]["modifiedTime"] = "2"
+        tree.contents["g1"] = GUIDE_EDITED
+        assert world.sync()["files_changed"] == 1
+
+        files = SourcesRepository(pg_conn).get_remote_files(SOURCE_ID)["files"]
+        indexed = sum(int(record.get("tokens") or 0) for record in files.values())
+        assert indexed and int(SourcesRepository(pg_conn).get(SOURCE_ID, OWNER)["tokens"]) == indexed + 5
+
     def test_a_staged_rebuild_makes_its_rows_current_with_its_index_and_a_failed_one_keeps_the_old(
         self, drive, connector_world, pg_conn, monkeypatch,
     ):
@@ -2108,14 +2211,18 @@ class TestChangeDetectionEdges:
 
         def _racing_get(url, *args, **kwargs):
             if isinstance(url, str) and "/tarball/" in url and not moved["done"]:
-                # Pushed after the fingerprint read commit A: the tarball holds commit B.
+                # Pushed after the fingerprint read commit A: the branch is at commit B, the tarball asked for is A.
                 moved["done"] = True
                 github_repo["README.md"] = NOTES_EDITED
             return serve(url, *args, **kwargs)
 
         monkeypatch.setattr("docsgpt.parser.remote.github_loader.requests.get", _racing_get)
+        commit_a = github_repo.head
         remote_world.ingest("github", GITHUB_REPO)
         assert moved["done"]
+        # The files were read at commit A, the head the fingerprint was taken from, not the branch's head then.
+        assert [url.rsplit("/tarball/", 1)[1] for url in github_repo.requests if "/tarball/" in url] == [commit_a]
+        assert "moved to Thursday" not in " ".join(_texts(remote_world))
 
         # Force-pushed back to commit A.
         github_repo["README.md"] = NOTES
@@ -2240,7 +2347,12 @@ class TestChangeDetectionEdges:
 
         pdf = (Path(__file__).parents[1] / "e2e/fixtures/docs/small.pdf").read_bytes()
         meta = {"parse_engine": "pdf-engine", "pdf_pages": 2, "ocr_pages_failed": 1}
-        monkeypatch.setattr(bulk.DEFAULT_FILE_EXTRACTOR[".pdf"], "get_file_metadata", lambda file: dict(meta))
+        extractor = bulk.DEFAULT_FILE_EXTRACTOR[".pdf"]
+        monkeypatch.setattr(extractor, "get_file_metadata", lambda file: dict(meta))
+        real_parse = extractor.parse_file
+        monkeypatch.setattr(extractor, "parse_file", lambda file, errors="ignore": real_parse(file, errors=errors) + (
+            "" if meta.get("ocr_pages_failed") else "\n\nThe recovered second page names the Halvorsen account."
+        ))
         bucket.objects.update({"reports/q1.pdf": pdf, "notes.md": NOTES})
         remote_world.ingest("s3", S3_DATA)
         assert remote_world.rows()["s3://tracer-bucket/reports/q1.pdf"]["parse"].get("partial") is True
@@ -2255,6 +2367,8 @@ class TestChangeDetectionEdges:
         meta.pop("ocr_pages_failed")
         remote_world.sync("s3", S3_DATA)
         assert bucket.reads == ["reports/q1.pdf"], "only the partly parsed PDF is read again"
+        assert "Halvorsen" in " ".join(_texts(remote_world)), "the recovered page's text is indexed"
+        assert not remote_world.rows()["s3://tracer-bucket/reports/q1.pdf"]["parse"].get("partial")
 
         # Read whole now: the next sync reads nothing again.
         bucket.reads.clear()
@@ -2328,6 +2442,7 @@ class TestWebsiteConditionalSyncEdges:
 
         sites[SETUP_URL] = version_b
         worker.website_pages_worker(task_self, SOURCE_ID, OWNER, "refresh", file_path="guide/setup.md", url=SETUP_URL)
+        assert "Thursday" in _texts_by_url(remote_world)[SETUP_URL]
         sites[SETUP_URL] = version_a
         remote_world.sync("website", _site(SETUP_URL))
 

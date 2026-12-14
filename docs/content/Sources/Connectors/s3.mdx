@@ -41,3 +41,5 @@ In **Settings > Connectors**, pick **Amazon S3** and fill in:
 ## Sync into Knowledge
 
 Keep **Sync content now** selected and enter the **Bucket** name and an optional **Path prefix** to sync only part of it. DocsGPT reads the files it can parse under that prefix and syncs them on the schedule you choose. Choose **Just connect** to only save the account; **Sync content** on the connection's page adds a bucket later.
+
+Some S3-compatible services end a bucket listing early: its last page says more objects follow but not where. A sync then keeps the files it did not reach rather than removing them, reports them as files it could not fetch, and the next sync tries them again.

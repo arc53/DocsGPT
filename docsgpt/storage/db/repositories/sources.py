@@ -1176,18 +1176,6 @@ class SourcesRepository:
         self.update(str(row["id"]), user_id, fields)
         return True
 
-    def delete_by_legacy_id(self, legacy_mongo_id: str, user_id: str) -> bool:
-        """Delete by Mongo ObjectId. Used by dual_write in DeleteOldIndexes."""
-        legacy_mongo_id = str(legacy_mongo_id) if legacy_mongo_id is not None else None
-        result = self._conn.execute(
-            text(
-                "DELETE FROM sources "
-                "WHERE legacy_mongo_id = :legacy_id AND user_id = :user_id"
-            ),
-            {"legacy_id": legacy_mongo_id, "user_id": user_id},
-        )
-        return result.rowcount > 0
-
     def delete(self, source_id: str, user_id: str) -> bool:
         """Delete a source row; where the graph shares this database, its graph goes with it.
 

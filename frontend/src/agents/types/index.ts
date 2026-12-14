@@ -319,8 +319,9 @@ export type GuardrailEvent = {
   match_count: number;
   detail: string | null;
   /**
-   * The item an item-level verdict is about: `chunk:<source_id>:<chunk_key>`
-   * for a retrieved document, `attachment:<id>` for an attached file.
+   * The item an item-level verdict is about: `chunk:<source_id>:<doc_id>:<chunk_key>`
+   * for a retrieved document (`chunk:<source_id>:<chunk_key>` for a chunk with
+   * no document id), `attachment:<id>` for an attached file.
    */
   item_ref?: string | null;
   created_at: string;

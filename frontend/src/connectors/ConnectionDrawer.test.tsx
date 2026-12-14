@@ -22,6 +22,7 @@ const connectors = vi.hoisted(() => ({
   setup: vi.fn(),
   renameConnection: vi.fn(),
   setWrites: vi.fn(),
+  setToolPermissions: vi.fn(),
   disconnect: vi.fn(),
   remove: vi.fn(),
 }));
@@ -420,7 +421,7 @@ describe('ConnectionDrawer', () => {
     );
   });
 
-  it('nests the action groups under the tool name as h6', async () => {
+  it('nests the action groups as h6 and reverts refused changes to their saved permission', async () => {
     connectors.getConnection.mockResolvedValue({
       success: true,
       connection: {
@@ -442,6 +443,19 @@ describe('ConnectionDrawer', () => {
     });
     await render();
     expect(document.body.querySelectorAll('h6').length).toBeGreaterThan(0);
+    const first = Promise.withResolvers<unknown>();
+    connectors.setToolPermissions
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce({ success: false });
+    const choice = (permission: string) =>
+      document.body.querySelector<HTMLButtonElement>(
+        `[data-permission="${permission}"]`,
+      )!;
+    await act(async () => choice('off').click());
+    await act(async () => choice('ask').click());
+    expect(choice('ask').dataset.state).toBe('on');
+    await act(async () => first.resolve({ success: false }));
+    expect(choice('always').dataset.state).toBe('on');
   });
 
   it('labels the tool switch "In my chats"', async () => {
@@ -611,7 +625,10 @@ describe('ConnectionDrawer', () => {
     });
     await openSourceMenu();
     expect(menuLabels()).toEqual(['settings.connectors.openInKnowledge']);
-    expect(text()).toContain('settings.connectors.detail.paused');
+    expect(
+      accountRow('Handbook').querySelector('p [data-status-level="warning"]')
+        ?.textContent,
+    ).toBe('settings.connectors.detail.paused');
   });
 
   it('opens a source in Knowledge from its row', async () => {
@@ -728,6 +745,21 @@ describe('ConnectionDrawer', () => {
       });
     });
 
+    it.each(['disconnected', 'reconnect_needed', 'error'])(
+      'skips the invitation for personal accounts with status %s',
+      async (status) => {
+        connectors.getConnection.mockResolvedValue({
+          success: true,
+          connection: { ...DETAIL, status, sources: [] },
+        });
+        await render();
+        expect(
+          document.body.querySelector('[data-slot="empty-state"]')?.textContent,
+        ).toBe('settings.connectors.detail.noSources');
+        expect(button('settings.connectors.syncContent')).toBeUndefined();
+      },
+    );
+
     it('links Sync more content once there is a source', async () => {
       await render();
       expect(button('settings.connectors.detail.syncMore')).toBeDefined();
@@ -750,7 +782,9 @@ describe('ConnectionDrawer', () => {
         ],
       });
       const row = accountRow('Contracts');
-      expect(row.textContent).toContain('settings.connectors.detail.indexing');
+      expect(
+        row.querySelector('p [data-status-level="progress"]')?.textContent,
+      ).toBe('settings.connectors.detail.indexing');
       expect(row.textContent).toContain(
         'settings.connectors.detail.firstSyncStarted',
       );
@@ -822,7 +856,9 @@ describe('ConnectionDrawer', () => {
       await renderUnlisted();
       await ingestEnded('src-new', 'failed');
       const row = accountRow('Contracts');
-      expect(row.textContent).toContain('settings.sources.ingestFailed');
+      expect(
+        row.querySelector('p [data-status-level="danger"]')?.textContent,
+      ).toBe('settings.sources.ingestFailed');
       expect(row.textContent).not.toContain(
         'settings.connectors.detail.indexing',
       );

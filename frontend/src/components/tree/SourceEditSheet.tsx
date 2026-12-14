@@ -2,9 +2,8 @@ import type { ReactNode } from 'react';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import ConfirmationModal from '../../modals/ConfirmationModal';
-import type { ActiveState } from '../../models/misc';
 import SourceMarkdown from '../SourceMarkdown';
+import UnsavedChangesDialog from '../UnsavedChangesDialog';
 import { Button } from '../ui/button';
 import { EmptyState } from '../ui/empty-state';
 import {
@@ -68,7 +67,7 @@ export default function SourceEditSheet({
 }: SourceEditSheetProps) {
   const { t } = useTranslation();
   const [tab, setTab] = useState('write');
-  const [discardState, setDiscardState] = useState<ActiveState>('INACTIVE');
+  const [asking, setAsking] = useState(false);
 
   // Every open starts on Write, however the last one closed (the caller
   // closes the sheet itself after a save).
@@ -78,7 +77,7 @@ export default function SourceEditSheet({
 
   const requestClose = () => {
     if (saving) return;
-    if (dirty) setDiscardState('ACTIVE');
+    if (dirty) setAsking(true);
     else close();
   };
 
@@ -171,14 +170,12 @@ export default function SourceEditSheet({
           </Button>
         </PanelFooter>
       </SidePanel>
-      <ConfirmationModal
-        message={t('settings.sources.editor.discardMessage')}
-        modalState={discardState}
-        setModalState={setDiscardState}
-        submitLabel={t('settings.sources.editor.discard')}
-        handleSubmit={close}
-        variant="destructive"
-      />
+      {asking && (
+        <UnsavedChangesDialog
+          onClose={() => setAsking(false)}
+          onLeave={close}
+        />
+      )}
     </>
   );
 }

@@ -1827,6 +1827,7 @@ devices_table = Table(
     Column("revoked_at", DateTime(timezone=True)),
     Column("capabilities", Text),
     Column("revoke_reason", Text),
+    Column("settings_revision", BigInteger, nullable=False, server_default="0"),
     UniqueConstraint("user_id", "name", name="devices_user_name_uidx"),
 )
 

@@ -6,13 +6,14 @@ import { useSelector } from 'react-redux';
 
 import { Badge } from '../components/ui/badge';
 import { MetaItem, MetaLine } from '../components/ui/meta-line';
+import { StatusTag } from '../components/ui/status-mark';
 import { formatCount } from '../utils/dateTimeUtils';
 import ConnectorIcon from './ConnectorIcon';
 import ConnectorTile from './ConnectorTile';
-import { partsOf } from './catalogCards';
+import { accountCounts, partsOf } from './catalogCards';
 import { selectConnections, selectConnectorCatalog } from './connectorsSlice';
 import { accountLine, connectorDescription, connectorName } from './i18n';
-import { connectedByText } from './teamConnections';
+import { connectedByText, connectionPauseText } from './teamConnections';
 import type { Capability, Connection, ConnectorDefinition } from './types';
 
 /** One neutral Badge per capability, with no wrapper (for a badge row). */
@@ -54,29 +55,36 @@ export function CapabilityBadges({
  */
 export function ConnectorStateBadge({
   connector,
+  pauseHint,
 }: {
   connector: ConnectorDefinition;
+  pauseHint?: string;
 }) {
   const { t } = useTranslation();
   switch (connector.state) {
     case 'connected':
       return (
-        <Badge variant="success">
-          {t('settings.connectors.status.connected')}
-        </Badge>
+        <StatusTag
+          level="success"
+          label={t('settings.connectors.status.connected')}
+        />
       );
     case 'reconnect':
       return (
-        <Badge variant="warning">
-          {t('settings.connectors.status.reconnect')}
-        </Badge>
+        <StatusTag
+          level="warning"
+          label={t('settings.connectors.status.needsReconnecting')}
+        />
       );
     // A team's account nobody can use until an Admin reconnects it.
     case 'paused':
       return (
-        <Badge variant="warning">
-          {t('settings.connectors.status.paused')}
-        </Badge>
+        <StatusTag
+          level="warning"
+          label={t('settings.connectors.status.paused')}
+          hint={pauseHint}
+          focusable={false}
+        />
       );
     case 'needs_setup':
       return (
@@ -152,16 +160,22 @@ export function connectorMeta(
     connector.state !== 'paused'
   )
     return null;
-  const count = Math.max(connector.connection_count, accounts.length);
-  if (count > 1)
+  const { total, working } = accountCounts(connector, accounts);
+  if (total > 1) {
+    const counts = { count: total, formatted: formatCount(total) };
     return (
       <MetaItem icon={<UserRound />}>
-        {t('settings.connectors.status.connectedCount', {
-          count,
-          formatted: formatCount(count),
-        })}
+        {working === null
+          ? t('settings.connectors.status.accountCount', counts)
+          : working === total
+            ? t('settings.connectors.status.connectedCount', counts)
+            : t('settings.connectors.status.connectedOfTotal', {
+                ...counts,
+                connected: formatCount(working),
+              })}
       </MetaItem>
     );
+  }
   if (accounts.length === 1) {
     const line = accountLine(t, accounts[0]);
     const connectedBy = connectedByText(t, accounts[0], me);
@@ -211,7 +225,7 @@ export default function ConnectorCard({
    */
   connectedBadge?: boolean;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const catalog = useSelector(selectConnectorCatalog);
   const connections = useSelector(selectConnections);
   const keys = [
@@ -228,7 +242,17 @@ export default function ConnectorCard({
       description={connectorDescription(t, connector)}
       badges={
         connector.state === 'connected' && !connectedBadge ? undefined : (
-          <ConnectorStateBadge connector={connector} />
+          <ConnectorStateBadge
+            connector={connector}
+            pauseHint={
+              accounts.length === 1 && accounts[0].paused_for
+                ? connectionPauseText(t, accounts[0], {
+                    me,
+                    language: i18n?.language,
+                  })
+                : undefined
+            }
+          />
         )
       }
       // The account, then what the service can do: facts, in the meta line.

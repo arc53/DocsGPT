@@ -29,8 +29,10 @@ export interface GraphNodeChunk {
   metadata?: Record<string, unknown>;
   /** Its document's title (the catalog's, else the chunk's own or file name). */
   document_title?: string | null;
-  /** Where in the document it sits: `p. 3`, `§ Setup › Install`. */
+  /** Where in the document it sits, in English: `p. 3`, `§ Setup › Install`. */
   location?: string | null;
+  /** The parts `location` is worded from, for the UI language (`labelLocation`). */
+  loc?: Record<string, unknown> | null;
   doc_id?: string | null;
 }
 
@@ -42,6 +44,7 @@ export interface GraphCitation {
   doc_id?: string | null;
   document_title?: string | null;
   location?: string | null;
+  loc?: Record<string, unknown> | null;
 }
 
 /** One edge touching a node, joined to the node at its other end. */

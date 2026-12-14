@@ -1,9 +1,21 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
-vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}));
+vi.mock('react-i18next', () => {
+  // The location words in German, so a location worded in the UI language shows.
+  const german: Record<string, string> = {
+    'settings.sources.chunkLocation.page': 'S. {{value}}',
+    'settings.sources.chunkLocation.pages': 'S. {{value}}',
+  };
+  return {
+    useTranslation: () => ({
+      t: (key: string, opts?: Record<string, unknown>) =>
+        key in german
+          ? german[key].replace('{{value}}', String(opts?.value))
+          : key,
+    }),
+  };
+});
 
 const dispatch = vi.fn();
 vi.mock('react-redux', () => ({
@@ -53,7 +65,12 @@ describe('GraphChunkReader', () => {
   const saveEdit = async (chunk: GraphNodeChunk, value: string) => {
     await act(async () => {
       root.render(
-        <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+        <SidePanel
+          variant="docked"
+          surface="graph-node"
+          open
+          onOpenChange={vi.fn()}
+        >
           <GraphChunkReader
             docId="doc"
             chunk={chunk}
@@ -105,7 +122,12 @@ describe('GraphChunkReader', () => {
   it('the edit drawer edits the title like Chunks', async () => {
     await act(async () => {
       root.render(
-        <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+        <SidePanel
+          variant="docked"
+          surface="graph-node"
+          open
+          onOpenChange={vi.fn()}
+        >
           <GraphChunkReader
             docId="doc"
             chunk={{ chunk_id: 'c1', text: 'Body', metadata: { title: 'Old' } }}
@@ -146,7 +168,12 @@ describe('GraphChunkReader', () => {
     const onOpenInFiles = vi.fn();
     await act(async () => {
       root.render(
-        <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+        <SidePanel
+          variant="docked"
+          surface="graph-node"
+          open
+          onOpenChange={vi.fn()}
+        >
           <GraphChunkReader
             docId="doc"
             chunk={{
@@ -177,7 +204,12 @@ describe('GraphChunkReader', () => {
     const onBack = vi.fn();
     await act(async () => {
       root.render(
-        <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+        <SidePanel
+          variant="docked"
+          surface="graph-node"
+          open
+          onOpenChange={vi.fn()}
+        >
           <GraphChunkReader
             docId="doc"
             chunk={{ chunk_id: 'c1', text: 'Old body', metadata: {} }}
@@ -201,7 +233,12 @@ describe('GraphChunkReader', () => {
     const onBack = vi.fn();
     await act(async () => {
       root.render(
-        <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+        <SidePanel
+          variant="docked"
+          surface="graph-node"
+          open
+          onOpenChange={vi.fn()}
+        >
           <GraphChunkReader
             docId="doc"
             chunk={{ chunk_id: 'c1', text: 'Old', metadata: {} }}
@@ -231,7 +268,12 @@ describe('GraphChunkReader', () => {
   it('shows the location when the chunk names no document', async () => {
     await act(async () => {
       root.render(
-        <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+        <SidePanel
+          variant="docked"
+          surface="graph-node"
+          open
+          onOpenChange={vi.fn()}
+        >
           <GraphChunkReader
             docId="doc"
             chunk={{
@@ -250,10 +292,64 @@ describe('GraphChunkReader', () => {
     expect(headerDescription()).toContain('p. 3');
   });
 
+  // The line under the title: in a docked panel, the paragraph after it.
+  const description = () =>
+    document.body.querySelector('[data-slot="panel-header"] h2 + p')
+      ?.textContent ?? '';
+
+  const renderChunk = async (chunk: Partial<GraphNodeChunk>) => {
+    await act(async () => {
+      root.render(
+        <SidePanel
+          variant="docked"
+          surface="graph-node"
+          open
+          onOpenChange={vi.fn()}
+        >
+          <GraphChunkReader
+            docId="doc"
+            chunk={{
+              chunk_id: 'c1',
+              text: 'Body',
+              metadata: {},
+              document_title: 'Account brief',
+              ...chunk,
+            }}
+            highlight=""
+            onBack={vi.fn()}
+          />
+        </SidePanel>,
+      );
+    });
+  };
+
+  it('words the location in the UI language from the parts sent beside it', async () => {
+    await renderChunk({
+      location: 'pp. 3–5, § Commercial',
+      loc: { page_start: 3, page_end: 5, heading_path: ['Commercial'] },
+    });
+    expect(description()).toBe('S. 3–5, § Commercial');
+  });
+
+  it('shows the stored location of a chunk sent without its parts', async () => {
+    await renderChunk({ location: 'p. 3' });
+    expect(description()).toBe('p. 3');
+  });
+
+  it('shows no location when the chunk has neither', async () => {
+    await renderChunk({ location: null, loc: null });
+    expect(description()).toBe('');
+  });
+
   it('shows the location when the file name is the title', async () => {
     await act(async () => {
       root.render(
-        <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+        <SidePanel
+          variant="docked"
+          surface="graph-node"
+          open
+          onOpenChange={vi.fn()}
+        >
           <GraphChunkReader
             docId="doc"
             chunk={{
@@ -276,7 +372,12 @@ describe('GraphChunkReader', () => {
     const onBack = vi.fn();
     await act(async () => {
       root.render(
-        <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+        <SidePanel
+          variant="docked"
+          surface="graph-node"
+          open
+          onOpenChange={vi.fn()}
+        >
           <GraphChunkReader
             docId="doc"
             chunk={{ chunk_id: 'c1', text: '# Brief\n\nBody', metadata: {} }}

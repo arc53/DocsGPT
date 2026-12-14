@@ -6,7 +6,8 @@ manual. Before a source is searched with no document filter, the retriever
 reads the code-like terms of the question (:func:`code_terms`), asks the
 source's catalog which documents carry one of them as a whole code
 (:func:`named_documents`), searches those documents too and puts their best
-passages first (:func:`lead_with_name_hits`).
+passages first (:func:`lead_with_name_hits`). :func:`search_named_documents`
+runs the lookup for one source, for the retrievers and the search API alike.
 
 A term is code-like when it has a digit and at least ``MIN_TERM_LENGTH``
 characters, so a year or a voltage is one too; the whole-code check and the
@@ -16,10 +17,14 @@ where it names many documents or none.
 
 from __future__ import annotations
 
+import logging
 import re
-from typing import Any, FrozenSet, List, Sequence, Tuple
+from typing import Any, Callable, Dict, FrozenSet, List, Sequence, Tuple
 
-from docsgpt.retriever.filters import hit_key, name_candidates, normalize_name
+from docsgpt.core.settings import settings
+from docsgpt.retriever.filters import NAME_SEPARATORS, hit_key, name_candidates, normalize_name
+
+logger = logging.getLogger(__name__)
 
 #: Shortest term read as a code, after its separators are removed.
 MIN_TERM_LENGTH = 3
@@ -32,6 +37,8 @@ TERM_CANDIDATES = 50
 
 #: Most documents a term may name as a whole code; one that names more picks none.
 MAX_TERM_DOCUMENTS = 5
+
+_DROP_SEPARATORS = str.maketrans("", "", NAME_SEPARATORS)
 
 #: A run of letters and digits (``\w`` without ``_``).
 _RUN = re.compile(r"[^\W_]+")
@@ -48,11 +55,14 @@ def _strip_punctuation(word: str) -> str:
 
 
 def code_terms(*texts: Any) -> Tuple[str, ...]:
-    """The code-like terms of ``texts``, normalised as a name match compares them (D41).
+    """The code-like terms of ``texts``, with the name separators removed and the case kept.
 
     Each text is split on whitespace; a word loses its punctuation at both ends
     and the name separators (``filters.NAME_SEPARATORS``) inside, and is kept
-    when it has a digit and at least ``MIN_TERM_LENGTH`` characters.
+    when it has a digit and at least ``MIN_TERM_LENGTH`` characters. The case
+    is kept for the catalog's match (``filters.name_clause``), which also
+    lowers a term as the database does; two terms that differ only in case
+    are one term, as first written.
 
     Args:
         *texts: The query a source is searched with, then the question as asked.
@@ -62,17 +72,17 @@ def code_terms(*texts: Any) -> Tuple[str, ...]:
         tuple: The first ``MAX_LOOKUP_TERMS`` distinct terms, in order; empty
         when no word looks like a code.
     """
-    terms: List[str] = []
+    terms: Dict[str, str] = {}
     for text in texts:
         if not isinstance(text, str):
             continue
         for word in text.split():
-            term = normalize_name(_strip_punctuation(word))
-            if len(term) >= MIN_TERM_LENGTH and any(char.isdigit() for char in term) and term not in terms:
-                terms.append(term)
+            term = _strip_punctuation(word).translate(_DROP_SEPARATORS)
+            if len(term) >= MIN_TERM_LENGTH and any(char.isdigit() for char in term):
+                terms.setdefault(normalize_name(term), term)
                 if len(terms) == MAX_LOOKUP_TERMS:
-                    return tuple(terms)
-    return tuple(terms)
+                    return tuple(terms.values())
+    return tuple(terms.values())
 
 
 def is_whole_code(term: str, *fields: Any) -> bool:
@@ -84,7 +94,7 @@ def is_whole_code(term: str, *fields: Any) -> bool:
     and not in ``X12412410`` or ``X1241241v2``.
 
     Args:
-        term: A term of :func:`code_terms`.
+        term: A term of :func:`code_terms`, in any case.
         *fields: A document's names (title, file name, path); ``None`` is empty.
 
     Returns:
@@ -92,6 +102,7 @@ def is_whole_code(term: str, *fields: Any) -> bool:
     """
     if not term:
         return False
+    term = term.lower()
     for field in fields:
         runs = _RUN.findall(field.lower()) if isinstance(field, str) else []
         for start in range(len(runs)):
@@ -133,6 +144,47 @@ def named_documents(source_id: str, terms: Sequence[str]) -> FrozenSet[str]:
         if len(ids) <= MAX_TERM_DOCUMENTS:
             named |= ids
     return frozenset(named)
+
+
+def search_named_documents(
+    source_id: str, texts: Sequence[Any], fetch: Callable[[FrozenSet[str]], Sequence[Any]],
+) -> List[Any]:
+    """The hits of the documents of ``source_id`` that ``texts`` name by a code: the lookup for one source search.
+
+    Runs when ``RETRIEVAL_NAME_LOOKUP_ENABLED`` is on and ``texts`` hold a
+    code-like term; the caller has checked that the search has no document
+    filter and that the store filters in its search (``filters.FILTERED_SEARCH``).
+    Only ``source_id``'s catalog is read and ``fetch`` searches only that
+    source, so the lookup never reaches a document outside a source the
+    caller already searches. Text without a code-like term reads no catalog.
+    Any failure is logged and gives no hits, so the search is what it would
+    have been without the lookup.
+
+    Args:
+        source_id: The source searched.
+        texts: What the terms are read from (:func:`code_terms`).
+        fetch: Searches the source's store for passages of the given
+            documents only, best first.
+
+    Returns:
+        list: The named documents' hits, best first, as ``fetch`` returns
+        them; empty when the lookup does not apply or names nothing.
+    """
+    if not settings.RETRIEVAL_NAME_LOOKUP_ENABLED:
+        return []
+    terms = code_terms(*texts)
+    if not terms:
+        return []
+    try:
+        ids = named_documents(source_id, terms)
+        if not ids:
+            return []
+        hits = fetch(ids)
+    except Exception:
+        logger.warning("Name lookup failed for %s; searching without it", source_id, exc_info=True)
+        return []
+    logger.info("Name lookup for %s: %d documents named, %d hits", source_id, len(ids), len(hits))
+    return list(hits)
 
 
 def name_hit_share(src_k: int) -> int:

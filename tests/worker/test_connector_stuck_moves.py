@@ -26,6 +26,7 @@ def _chunk_metadata(harness, path):
 @pytest.mark.unit
 class TestStuckFileMoves:
     def test_a_stuck_file_moved_upstream_keeps_the_facts_of_the_version_the_index_holds(self, harness):
+        harness.loader.files["id1"]["size"] = 100
         harness.sync()
         record_v1 = harness.row()["remote_files"]["files"]["id1"]
         harness.loader.files["id1"].update(version="v2", size=200, text="# Doc 1\n\nnew " * 20)
@@ -41,7 +42,8 @@ class TestStuckFileMoves:
         chunks = _chunk_metadata(harness, os.path.join("Docs", "moved.md"))
         assert chunks and all(meta["url"] == "https://drive/id1?moved" for meta in chunks)
         assert all(meta.get("version") == "v1" for meta in chunks)
-        assert all((meta.get("origin") or {}).get("size") != 200 for meta in chunks)
+        assert all((meta.get("origin") or {}).get("size") == 100 for meta in chunks)
+        assert harness.store.embedded == []
         record = harness.row()["remote_files"]["files"]["id1"]
         assert (record["path"], record["version"]) == (os.path.join("Docs", "moved.md"), "v1")
         # The facts tag still describes v1, the version the index holds.

@@ -265,7 +265,6 @@ const FileTree: React.FC<FileTreeProps> = ({
         label: t('settings.sources.delete'),
         onClick: () => confirmDeleteItem(name, isFile),
         variant: 'destructive',
-        separatorBefore: true,
       },
     ];
   };

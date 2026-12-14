@@ -1072,6 +1072,14 @@ class TestBaseChunksBySourcePath:
         assert store.chunk_ids_by_source_paths(["https://x.io/a", "https://x.io/b"]) == ["1", "2", "3"]
         assert store.chunk_ids_by_source_paths([]) == []
 
+    def test_chunks_added_by_hand_can_be_left_out(self):
+        store = _ChunkListStore([
+            {"doc_id": "1", "text": "a", "metadata": {"source": "https://x.io/a"}},
+            {"doc_id": "2", "text": "m", "metadata": {"source": "https://x.io/a", "chunk_origin": "manual"}},
+        ])
+        assert store.chunk_ids_by_source_paths(["https://x.io/a"]) == ["1", "2"]
+        assert store.chunk_ids_by_source_paths(["https://x.io/a"], manual=False) == ["1"]
+
     def test_delete_chunks_deletes_each_id_and_counts_the_deleted(self):
         store = self._store()
         store.delete_chunk = Mock(side_effect=lambda chunk_id: chunk_id != "3")
@@ -1115,6 +1123,14 @@ class TestBaseChunksBySourcePath:
         ])
         assert store.chunk_ids_by_file_paths(["a.md"]) == ["1"]
         assert store.chunk_ids_by_file_paths([]) == []
+
+    def test_a_legacy_pages_chunks_added_by_hand_can_be_left_out(self):
+        store = _ChunkListStore([
+            {"doc_id": "1", "text": "a", "metadata": {"file_path": "a.md"}},
+            {"doc_id": "2", "text": "m", "metadata": {"file_path": "a.md", "chunk_origin": "manual"}},
+        ])
+        assert store.chunk_ids_by_file_paths(["a.md"]) == ["1", "2"]
+        assert store.chunk_ids_by_file_paths(["a.md"], manual=False) == ["1"]
 
     def test_an_older_chunk_without_a_path_is_found_by_its_key_or_title(self):
         # An ingest before file_path named the tree entry by key, else title.

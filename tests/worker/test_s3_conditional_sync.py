@@ -171,6 +171,81 @@ class TestParseFailure:
         assert _pdf_texts(remote_world) == {"First quarter figures."}
 
 
+def _cut_listing(bucket, monkeypatch, reached: set) -> None:
+    """End the bucket's listing after the keys in ``reached``, on a page that says there is more."""
+    listed = bucket.get_paginator
+
+    def get_paginator(name):
+        def paginate(Bucket, Prefix):
+            contents = [obj for page in listed(name).paginate(Bucket=Bucket, Prefix=Prefix) for obj in page["Contents"]]
+            return [{"Contents": [obj for obj in contents if obj["Key"] in reached], "IsTruncated": True}]
+
+        return SimpleNamespace(paginate=paginate)
+
+    monkeypatch.setattr(bucket, "get_paginator", get_paginator)
+
+
+def _keys(world) -> set:
+    return {chunk["metadata"].get("key") for chunk in world.store().get_chunks()}
+
+
+def _fingerprint(world):
+    from docsgpt.parser import incremental
+    from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+    return incremental.manifest_fingerprint(SourcesRepository(world.pg).get_remote_files(world.store().index_id))
+
+
+@pytest.mark.unit
+class TestListingCutShort:
+    """A listing whose last page says there is more is no proof the objects it did not reach are gone."""
+
+    def test_a_sync_keeps_the_objects_beyond_the_cut_and_stores_no_fingerprint(
+        self, remote_world, bucket, monkeypatch,
+    ):
+        bucket.objects.update({"a.md": NOTES, "b.md": NOTES + b" b", "c.md": NOTES + b" c"})
+        remote_world.ingest("s3", S3_DATA)
+        assert _keys(remote_world) == {"a.md", "b.md", "c.md"}
+
+        _cut_listing(bucket, monkeypatch, {"a.md", "b.md"})
+        result = remote_world.sync("s3", S3_DATA)
+
+        assert result["files_removed"] == 0 and result["files_failed"] == 1
+        assert _keys(remote_world) == {"a.md", "b.md", "c.md"}
+        assert "s3://tracer-bucket/c.md" in remote_world.rows()
+        assert _fingerprint(remote_world) is None
+        # The same cut again: still kept.
+        result = remote_world.sync("s3", S3_DATA)
+        assert result.get("files_removed", 0) == 0 and _keys(remote_world) == {"a.md", "b.md", "c.md"}
+
+    def test_a_rebuild_keeps_the_objects_beyond_the_cut_and_stores_no_fingerprint(
+        self, remote_world, bucket, monkeypatch,
+    ):
+        bucket.objects.update({"a.md": NOTES, "b.md": NOTES + b" b", "c.md": NOTES + b" c"})
+        remote_world.ingest("s3", S3_DATA)
+        remote_world.forget_manifest()
+
+        _cut_listing(bucket, monkeypatch, {"a.md", "b.md"})
+        remote_world.sync("s3", S3_DATA)
+
+        assert _keys(remote_world) == {"a.md", "b.md", "c.md"}
+        assert _fingerprint(remote_world) is None
+
+    def test_a_cut_that_reached_every_indexed_object_still_stores_no_fingerprint(
+        self, remote_world, bucket, monkeypatch,
+    ):
+        bucket.objects.update({"a.md": NOTES, "b.md": NOTES + b" b"})
+        remote_world.ingest("s3", S3_DATA)
+        bucket.objects["c.md"] = NOTES + b" c"
+
+        _cut_listing(bucket, monkeypatch, {"a.md", "b.md"})
+        result = remote_world.sync("s3", S3_DATA)
+
+        assert result.get("files_removed", 0) == 0 and not result.get("files_failed")
+        assert _keys(remote_world) == {"a.md", "b.md"}
+        assert _fingerprint(remote_world) is None
+
+
 def _held(loader, key: str, etag: str, modified: str) -> None:
     from docsgpt.storage.db.document_identity import s3_key
 

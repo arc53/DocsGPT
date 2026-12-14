@@ -10,6 +10,7 @@ A personal connection named in a team is still refused with ``connector_personal
 from __future__ import annotations
 
 import datetime
+import inspect
 import json
 import uuid
 from contextlib import contextmanager
@@ -342,6 +343,8 @@ def _reingest(app, conn, user, source_id):
 
 class TestRebuild:
     def test_an_editors_rebuild_bills_the_editor(self, app, pg_conn, team):
+        from docsgpt.api.user.tasks import ingest_connector_task
+
         principal = principal_id(team)
         src = _source(pg_conn, principal, _connection(pg_conn, principal, "adam"))
 
@@ -351,6 +354,9 @@ class TestRebuild:
         kwargs = apply_async.call_args.kwargs["kwargs"]
         assert kwargs["user"] == principal
         assert kwargs["actor_id"] == "eddie"
+        # Still sent, as before (a source row has none), so the message binds on either release's worker.
+        assert kwargs["retriever"] == "classic"
+        inspect.signature(ingest_connector_task.run).bind(**kwargs)
 
     def test_a_paused_account_is_refused(self, app, pg_conn, team):
         principal = principal_id(team)

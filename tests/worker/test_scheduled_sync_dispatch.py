@@ -16,6 +16,7 @@ import pytest
 from sqlalchemy import text
 
 from docsgpt import worker
+from tests.api.user.sync_messages import assert_sync_binds_on_both_releases
 from docsgpt.storage.db.repositories.sources import SourcesRepository
 
 # The ticks under test are the first to see their sources: see the fixture.
@@ -70,6 +71,18 @@ class TestScheduledSyncDispatch:
         assert site_call["notify_skip"] is False
         keys = {call["kwargs"]["idempotency_key"] for call in calls.values()}
         assert len(keys) == 2
+
+    def test_the_queued_message_binds_on_either_releases_worker(
+        self, pg_conn, patch_worker_db, task_self, dispatched,
+    ):
+        _seed(pg_conn, "Docs", type="website", remote_data=SITE)
+
+        worker.sync_worker(task_self)
+
+        # A source row has no retriever; one is still sent, which a worker not upgraded yet requires.
+        [call] = dispatched.call_args_list
+        assert call.kwargs["kwargs"]["retriever"] == "classic"
+        assert_sync_binds_on_both_releases(kwargs=call.kwargs["kwargs"])
 
     def test_a_redelivered_tick_does_not_enqueue_a_source_twice(
         self, pg_conn, patch_worker_db, task_self, dispatched,

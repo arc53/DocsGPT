@@ -31,6 +31,9 @@ from docsgpt.storage.db.document_identity import (
 #: (flat strings, so no tree walker takes one for a folder): who uploaded them and,
 #: for a promoted chat attachment, the attachment, its conversation and its MIME type.
 UPLOAD_FACT_KEYS = ("uploaded_by", "attachment_id", "conversation_id", "attachment_media_type")
+#: The ``directory_structure`` file entry key holding the original path the file's document is keyed by
+#: (:func:`upload_original_paths` as the last ingest resolved it), a flat string like the facts above.
+ORIGINAL_PATH_KEY = "original_path"
 
 
 def note_uploads(
@@ -211,6 +214,70 @@ def upload_original_paths(
             count += 1
         taken.add(_key_or_none(chosen))
         out[given] = chosen
+    return out
+
+
+def note_original_paths(entries: Mapping[str, Any], original_paths: Mapping[str, str]) -> None:
+    """Record on each file entry the original path its document is keyed by, in place (:data:`ORIGINAL_PATH_KEY`).
+
+    The next reingest reads it back (:func:`recorded_original_paths`) as the
+    ``previous`` of :func:`upload_original_paths`, so a file keeps its key on
+    every later run, not only on the one right after the name it lost to was freed.
+
+    Args:
+        entries: The file entries by stored path, as this run built them.
+        original_paths: :func:`upload_original_paths` of the files.
+    """
+    for path, entry in entries.items():
+        original = original_paths.get(path)
+        if isinstance(entry, dict) and isinstance(original, str) and original:
+            entry[ORIGINAL_PATH_KEY] = original
+
+
+def recorded_original_paths(entries: Mapping[str, Any]) -> Dict[str, str]:
+    """``{stored path: original path}`` the file entries recorded (:func:`note_original_paths`).
+
+    An entry written before the record holds none and is left out.
+    """
+    return {
+        path: entry[ORIGINAL_PATH_KEY] for path, entry in entries.items()
+        if isinstance(entry, Mapping) and isinstance(entry.get(ORIGINAL_PATH_KEY), str) and entry[ORIGINAL_PATH_KEY]
+    }
+
+
+def previous_original_paths(
+    entries: Mapping[str, Any],
+    sync_manifest: Any = None,
+    file_name_map: Any = None,
+    row_hashes: Optional[Mapping[str, Any]] = None,
+) -> Dict[str, str]:
+    """What the last ingest keyed each of an upload source's files by: a reingest's ``previous``.
+
+    The original path each entry recorded (:func:`recorded_original_paths`).
+    An entry written before the record gets the path
+    :func:`upload_original_paths` gives it among the others, unless the
+    catalog holds a row keyed by its stored path with its content: an
+    earlier reingest kept it there after the name it was sent under was freed.
+
+    Args:
+        entries: The file entries by stored path, as the last ingest saved them.
+        sync_manifest: The source's ``sync_manifest``.
+        file_name_map: The source's ``file_name_map``.
+        row_hashes: ``{doc_key: content_hash}`` of the source's catalog rows,
+            read only when an entry recorded no path.
+
+    Returns:
+        ``{stored path as given: original relative path}``.
+    """
+    recorded = recorded_original_paths(entries)
+    out = upload_original_paths(entries, sync_manifest, file_name_map, previous=recorded)
+    for path, entry in entries.items():
+        stored = normalize_relative_path(path)
+        if path in recorded or out.get(path) == stored or not isinstance(entry, Mapping) or not entry.get("sha256"):
+            continue
+        key = _key_or_none(stored)
+        if key is not None and (row_hashes or {}).get(key) == entry["sha256"]:
+            out[path] = stored
     return out
 
 

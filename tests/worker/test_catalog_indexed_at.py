@@ -135,12 +135,14 @@ class TestWritesThatIndexNothing:
         remote_world.ingest("website", _site(SETUP_URL, NOTES_URL))
         _as_before_identity(remote_world)
         sites[SETUP_URL] = _setup_page("Install the agent on Thursday, then point it at your documents.")
-        started = datetime.datetime.now(datetime.timezone.utc)
 
         remote_world.sync("website", _site(SETUP_URL, NOTES_URL))
 
-        indexed_at = remote_world.rows()[SETUP_URL]["indexed_at"]
-        assert indexed_at and datetime.datetime.fromisoformat(indexed_at) >= started - datetime.timedelta(seconds=5)
+        rows = remote_world.rows()
+        # The test's one transaction: now() is the time a write in it stamps.
+        now = remote_world.pg.execute(text("SELECT now()")).scalar()
+        assert rows[SETUP_URL]["indexed_at"] and datetime.datetime.fromisoformat(rows[SETUP_URL]["indexed_at"]) == now
+        assert rows[NOTES_URL]["indexed_at"] is None
 
     @pytest.mark.parametrize("staged", [False, True])
     def test_a_full_rebuild_keeps_the_index_date_of_a_page_it_carries(
@@ -167,3 +169,35 @@ class TestWritesThatIndexNothing:
         assert datetime.datetime.fromisoformat(rows[NOTES_URL]["indexed_at"]) == WHEN
         # The page the rebuild read again is indexed now.
         assert datetime.datetime.fromisoformat(rows[SETUP_URL]["indexed_at"]) > WHEN
+
+
+@pytest.mark.unit
+class TestTheCatalogRepair:
+    def test_a_row_whose_hash_the_repair_changes_loses_its_index_date(
+        self, faiss_store, pg_conn, patch_worker_db,  # noqa: F811
+    ):
+        """The chunks hold a revision stored after the row was written: the row's date was the older one's, and
+        when the new one was indexed is not known."""
+        from docsgpt.storage.db.document_identity import DocumentRecord
+        from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        source_id = _upload_source(pg_conn)
+        faiss_store(source_id, UPLOAD_CHUNKS)
+        worker.stamp_source_documents(source_id)
+        # A file uploaded again whose catalog write failed: its row still names the old file's hash.
+        SourceDocumentsRepository(pg_conn).upsert(
+            source_id, [DocumentRecord("Справка/guide.md", path="Справка/guide.md", content_hash="sha-old")],
+        )
+        pg_conn.execute(
+            text("UPDATE source_documents SET indexed_at = :t WHERE source_id = CAST(:id AS uuid)"),
+            {"t": WHEN, "id": source_id},
+        )
+        SourcesRepository(pg_conn).request_documents_repair(source_id)
+
+        assert worker.stamp_source_documents(source_id)["status"] == "stamped"
+
+        dates = _indexed_at(pg_conn, source_id)
+        assert dates["Справка/guide.md"] is None
+        # A row whose hash the repair writes again unchanged keeps its date.
+        assert dates["notes.html"] == WHEN

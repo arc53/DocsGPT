@@ -9,8 +9,11 @@ vi.mock('react-redux', () => ({
   useSelector: () => 'token',
 }));
 
+const { t } = vi.hoisted(() => ({
+  t: vi.fn((...args: [string, Record<string, unknown>?]) => args[0]),
+}));
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({ t }),
 }));
 
 const testSourceRetrieval = vi.fn();
@@ -38,6 +41,7 @@ describe('TestRetrievalModal notices', () => {
   let root: Root;
 
   beforeEach(() => {
+    t.mockClear();
     testSourceRetrieval.mockReset();
     updateSourceConfig.mockReset();
     container = document.createElement('div');
@@ -531,6 +535,36 @@ describe('TestRetrievalModal notices', () => {
     expect(alerts()).toHaveLength(0);
   });
 
+  // The Alert sits above the results, out of sight once a run scrolled down.
+  it('brings a failed save into view', async () => {
+    okRun();
+    updateSourceConfig.mockResolvedValue({
+      ok: false,
+      status: 500,
+      json: async () => ({ success: false }),
+    });
+    const scrolled: Element[] = [];
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled.push(this);
+    };
+    try {
+      renderWith(doc({ retrieval: { chunks: 4 } }));
+      typeQuery('insurance');
+      await act(async () => pick('presets.balanced').click());
+      scrolled.length = 0;
+      await act(async () => saveButton()!.click());
+      const error = alerts().find((el) =>
+        el.textContent?.includes(
+          'settings.sources.configModal.errors.saveFailed',
+        ),
+      );
+      expect(error).toBeDefined();
+      expect(scrolled).toContain(error);
+    } finally {
+      delete (Element.prototype as Partial<Element>).scrollIntoView;
+    }
+  });
+
   it('offers no Save to source to a viewer, and no hint line', () => {
     renderWith(
       doc(undefined, {
@@ -571,7 +605,7 @@ describe('TestRetrievalModal notices', () => {
   });
 
   it('sends the document filter with the run, and says when it ran after the search', async () => {
-    testSourceRetrieval.mockResolvedValue({
+    const result = (filter: Record<string, unknown> | null) => ({
       ok: true,
       json: async () => ({
         success: true,
@@ -579,20 +613,28 @@ describe('TestRetrievalModal notices', () => {
         total: 0,
         retriever: 'classic',
         latency_ms: 50,
-        filter: {
+        filter,
+      }),
+    });
+    testSourceRetrieval
+      .mockResolvedValueOnce(result(null))
+      .mockResolvedValueOnce(
+        result({
           doc_ids: [],
           path_prefix: 'contracts/',
           date_from: null,
           date_to: null,
           applied: 'after_search',
-        },
-      }),
-    });
+        }),
+      );
     render(doc(undefined));
     typeQuery('insurance');
     await run();
-    // No filter set: none is sent.
+    // No filter set: none is sent, and no notice is shown.
     expect(testSourceRetrieval.mock.calls[0][1]).not.toHaveProperty('filter');
+    expect(document.body.textContent).not.toContain(
+      'settings.sources.testRetrieval.filteredAfterSearch',
+    );
 
     const path = Array.from(
       document.body.querySelectorAll<HTMLInputElement>('input'),
@@ -625,7 +667,10 @@ describe('TestRetrievalModal notices', () => {
         `settings.sources.testRetrieval.filter.${label}`,
     )!;
 
-  const nameResult = (matched_documents: number | null) => ({
+  const nameResult = (
+    matched_documents: number | null,
+    fields: Record<string, string | null> = {},
+  ) => ({
     ok: true,
     json: async () => ({
       success: true,
@@ -641,9 +686,50 @@ describe('TestRetrievalModal notices', () => {
         date_to: null,
         matched_documents,
         applied: 'in_search',
+        ...fields,
       },
     }),
   });
+
+  const emptyState = () =>
+    document.body.querySelector<HTMLElement>('[data-slot="empty-state"]');
+
+  it('puts the name into the no-document sentence as typed, with no HTML entities', async () => {
+    testSourceRetrieval.mockResolvedValue(
+      nameResult(0, { name_contains: 'R&D <q> a/b' }),
+    );
+    render(doc(undefined));
+    typeQuery('how do I set it up');
+    await run();
+    expect(emptyState()?.textContent).toBe(
+      'settings.sources.testRetrieval.filter.noDocumentNamed',
+    );
+    expect(t).toHaveBeenCalledWith(
+      'settings.sources.testRetrieval.filter.noDocumentNamed',
+      expect.objectContaining({
+        name: 'R&D <q> a/b',
+        interpolation: { escapeValue: false },
+      }),
+    );
+  });
+
+  it.each([
+    ['a name and a path', { path_prefix: 'contracts/' }],
+    ['a name and a date', { date_from: '2026-01-01' }],
+    ['only a path', { name_contains: null, path_prefix: 'contracts/' }],
+    ['only a date', { name_contains: null, date_to: '2026-01-01' }],
+  ])(
+    'says no document matches the filter when %s matched none',
+    async (_label, fields) => {
+      testSourceRetrieval.mockResolvedValue(nameResult(0, fields));
+      render(doc(undefined));
+      typeQuery('how do I set it up');
+      await run();
+      expect(emptyState()?.textContent).toBe(
+        'settings.sources.testRetrieval.filter.noDocumentMatches',
+      );
+    },
+  );
 
   it('sends the name filter, and says no document has that name when none matched', async () => {
     testSourceRetrieval.mockResolvedValue(nameResult(0));

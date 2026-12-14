@@ -293,7 +293,6 @@ export default function CustomModels() {
       label: t('settings.customModels.actions.delete'),
       onClick: () => requestDelete(model),
       variant: 'destructive',
-      separatorBefore: true,
     });
     return options;
   };

@@ -2,16 +2,27 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 
-vi.mock('react-i18next', () => ({
-  useTranslation: () => ({
-    t: (key: string, opts?: Record<string, unknown>) =>
-      opts && 'tokens' in opts
-        ? `${key}:${opts.tokens}`
-        : opts && 'date' in opts
-          ? `${key}:${opts.date}`
-          : key,
-  }),
-}));
+vi.mock('react-i18next', () => {
+  // The location words in German, so a location worded in the UI language shows.
+  const german: Record<string, string> = {
+    'settings.sources.chunkLocation.page': 'S. {{value}}',
+    'settings.sources.chunkLocation.pages': 'S. {{value}}',
+    'settings.sources.chunkLocation.row': 'Zeile {{value}}',
+    'settings.sources.chunkLocation.rows': 'Zeilen {{value}}',
+  };
+  return {
+    useTranslation: () => ({
+      t: (key: string, opts?: Record<string, unknown>) =>
+        key in german
+          ? german[key].replace('{{value}}', String(opts?.value))
+          : opts && 'tokens' in opts
+            ? `${key}:${opts.tokens}`
+            : opts && 'date' in opts
+              ? `${key}:${opts.date}`
+              : key,
+    }),
+  };
+});
 
 vi.mock('../hooks', () => ({
   useMediaQuery: () => ({ isMobile: false, isDesktop: true }),
@@ -100,7 +111,12 @@ describe('CitationReader', () => {
     await act(async () => {
       root.render(
         <MemoryRouter>
-          <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+          <SidePanel
+            variant="docked"
+            surface="artifact"
+            open
+            onOpenChange={vi.fn()}
+          >
             <CitationReader source={source} number={2} onBack={onBack} />
           </SidePanel>
         </MemoryRouter>,
@@ -303,12 +319,17 @@ describe('CitationReader', () => {
     expect(rows).toContain('conversation.sources.reader.page');
     expect(body().textContent).toContain('/guide/leave.md');
   });
-  it('shows the relevance label beside the number only for a scored source', async () => {
+  it('keeps the relevance and citation number together outside the fixed controls', async () => {
     service.getSourceChunk.mockReturnValue(json(200, CHUNK));
     await render({ ...FILE, relevance: 0.45 });
-    expect(header().textContent).toContain(
+    // At 360px the German relevance and fixed controls together left
+    // only 14px for the title, pushing the passage out of the reader.
+    const meta = header().querySelector('[data-slot="panel-metadata"]')!;
+    expect(meta.textContent).toContain(
       'conversation.sources.relevance.possible',
     );
+    expect(meta.querySelector('[data-slot="badge"]')?.textContent).toBe('2');
+    expect(meta.querySelector('button')).toBeNull();
     await render(FILE);
     expect(header().textContent).not.toContain(
       'conversation.sources.relevance',
@@ -360,7 +381,12 @@ describe('CitationReader › Open in Knowledge', () => {
     await act(async () => {
       root.render(
         <MemoryRouter>
-          <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+          <SidePanel
+            variant="docked"
+            surface="artifact"
+            open
+            onOpenChange={vi.fn()}
+          >
             <CitationReader source={source} number={1} onBack={vi.fn()} />
           </SidePanel>
         </MemoryRouter>,
@@ -495,7 +521,12 @@ describe('CitationReader › provenance', () => {
     await act(async () => {
       root.render(
         <MemoryRouter>
-          <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+          <SidePanel
+            variant="docked"
+            surface="artifact"
+            open
+            onOpenChange={vi.fn()}
+          >
             <CitationReader
               source={source}
               number={1}
@@ -557,6 +588,48 @@ describe('CitationReader › provenance', () => {
     expect(facts().date).toBe('18/03/2026');
     expect(facts().indexed).toBe('28/11/2026');
     expect(changedAlert()).toBeUndefined();
+  });
+
+  it('words the location in the UI language from the parts sent beside it', async () => {
+    service.getSourceChunk.mockReturnValue(
+      json(200, { ...CHUNK, matched: 'key', labels: {} }),
+    );
+    await render({
+      ...LABELLED,
+      loc: { page_start: 14, heading_path: ['7 Liability'] },
+    });
+    expect(facts().location).toBe('S. 14, § 7 Liability');
+  });
+
+  it("words today's chunk's location in the UI language for a changed passage", async () => {
+    service.getSourceChunk.mockReturnValue(
+      json(200, {
+        ...CHUNK,
+        matched: 'excerpt',
+        labels: {
+          location: 'Q1, rows 2–40',
+          loc: { sheet: 'Q1', row_start: 2, row_end: 40 },
+        },
+      }),
+    );
+    await render(LABELLED);
+    expect(facts().location).toBe('Q1, Zeilen 2–40');
+  });
+
+  it('shows the stored English location of an answer saved without its parts', async () => {
+    service.getSourceChunk.mockReturnValue(
+      json(200, { ...CHUNK, matched: 'key', labels: {} }),
+    );
+    await render(LABELLED);
+    expect(facts().location).toBe('p. 14, § 7 Liability');
+  });
+
+  it('shows no location when neither the answer nor the chunk has one', async () => {
+    service.getSourceChunk.mockReturnValue(
+      json(200, { ...CHUNK, matched: 'key', labels: { loc: null } }),
+    );
+    await render({ ...FILE, loc: null });
+    expect(facts()).not.toHaveProperty('location');
   });
 
   it("falls back on the current chunk's facts when the answer has none", async () => {

@@ -316,14 +316,24 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
           }
           setEditError({ kind: 'conflict' });
           break;
-        case 'deleted':
-          // Saving again creates the page anew: version 0 is create-only,
-          // so a page someone recreated meanwhile comes back as a conflict.
-          setPage((current) =>
-            current ? { ...current, version: 0 } : current,
-          );
-          setEditError({ kind: 'deleted' });
+        case 'deleted': {
+          // Gone from its path: a page renamed meanwhile is found by its id
+          // and opened at its new path, a change like any other, so the
+          // draft is not saved as a new page at the old one. A page really
+          // deleted reads as version 0: saving again creates it anew, and
+          // version 0 is create-only, so a page someone recreated meanwhile
+          // comes back as a conflict.
+          const now = await refreshPage();
+          setEditError({
+            kind:
+              now === 'changed'
+                ? 'conflict'
+                : now === 'deleted'
+                  ? 'deleted'
+                  : 'failed',
+          });
           break;
+        }
         case 'forbidden':
           setEditError({ kind: 'forbidden' });
           break;
@@ -341,9 +351,9 @@ const WikiViewer: React.FC<WikiViewerProps> = ({
     }
   };
 
-  // A restore refused as stale: read the open page again in place (no
-  // loading state, so the history panel keeps the version it shows), so its
-  // diff and the next restore go against the latest text and version. A page
+  // A restore or a save refused as stale: read the open page again in place
+  // (no loading state, so the history panel keeps the version it shows), so
+  // its diff and the next write go against the latest text and version. A page
   // renamed since is found by its id and opened at its new path; one gone
   // since reads as deleted (version 0), which a restore brings back.
   const refreshPage = async (): Promise<'changed' | 'deleted' | 'failed'> => {

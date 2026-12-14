@@ -60,12 +60,14 @@ from docsgpt.guardrails.config import (
     tool_search_of,
     turn_deadline_seconds_of,
 )
+from docsgpt.guardrails.hits import RETRIEVAL_WITHHELD_TEXT, chunk_ref as _chunk_ref, guarded_copy
+from docsgpt.guardrails.hits import retrieval_hints as _retrieval_hints
 from docsgpt.guardrails.runtime import (
     build_engine as build_guardrail_engine,
     resolve_config as resolve_guardrails_config,
 )
 from docsgpt.guardrails.stream import StreamingOutputGuard
-from docsgpt.guardrails.types import Action, Stage, resolve_tool_result
+from docsgpt.guardrails.types import Action, Stage, resolve_tool_result, splice_redactions
 from docsgpt.llm.handlers.handler_creator import LLMHandlerCreator
 from docsgpt.llm.llm_creator import LLMCreator
 from docsgpt.retriever.base import SearchOutcome
@@ -208,26 +210,6 @@ def _unique_reasoning_items(items: List[Any]) -> List[Any]:
             seen.add(item_id)
         unique.append(item)
     return unique
-
-
-def _chunk_ref(doc: Dict) -> str:
-    """``chunk:<source_id>:<chunk_key>``, the ref a retrieved document's guardrail verdicts carry."""
-    from docsgpt.retriever.labels import chunk_key
-
-    return f"chunk:{doc.get('source_id') or ''}:{doc.get('chunk_key') or chunk_key(doc.get('text'))}"
-
-
-def _retrieval_hints(docs: List[Dict]) -> Optional[List[Dict]]:
-    """Per document, whether its own source's owner marked the text safe from injection screening."""
-    if not settings.DECISION_INJECTION_ENABLED:
-        return None
-    from docsgpt.guardrails import injection_scoring
-
-    allowed = injection_scoring.allowed_hashes(d.get("source_id") for d in docs)
-    return [
-        {"allowed": injection_scoring.content_hash(d["text"]) in allowed.get(str(d.get("source_id") or ""), ())}
-        for d in docs
-    ]
 
 
 def drop_least_relevant(docs: List[Dict]) -> List[Dict]:
@@ -1271,7 +1253,7 @@ class BaseAgent(ABC):
         # and the search tools screen their hits as retrieved documents and
         # the source names their result lists as those documents' names.
         self.tool_executor.guardrail_engine = self.guardrails
-        self.tool_executor.retrieval_screen = self._screen_docs
+        self.tool_executor.retrieval_screen = self._screen_tool_hits
         self.tool_executor.source_name_screen = self._screen_names_one_by_one
         # Question cards are shown to the user as the model wrote them, so
         # they get the output controls an answer gets.
@@ -1842,7 +1824,7 @@ class BaseAgent(ABC):
         "speculate about its contents."
     )
 
-    RETRIEVAL_WITHHELD_TEXT = "[Withheld by a content policy.]"
+    RETRIEVAL_WITHHELD_TEXT = RETRIEVAL_WITHHELD_TEXT
 
     def _build_document_block(self) -> str:
         """Render this turn's retrieved documents for the user message.
@@ -1863,7 +1845,8 @@ class BaseAgent(ABC):
             format_docs_for_prompt,
         )
 
-        formatted = format_docs_for_prompt(getattr(self, "retrieved_docs", None))
+        scanned_docs = getattr(self, "retrieved_docs", None)
+        formatted = format_docs_for_prompt(scanned_docs)
         if not formatted:
             # Say so when a search actually ran and found nothing. Silence here
             # let the model treat an empty retrieval as "no sources exist" and
@@ -1880,7 +1863,7 @@ class BaseAgent(ABC):
         # influenceable and reaches the model with the user's authority. The
         # prompt guard below frames it; this scans it.
         decision = self._guardrail_stage(formatted, Stage.RETRIEVAL)
-        if decision is not None and (decision.blocked or decision.redacted):
+        if decision is not None:
             # The prompt is only one of two consumers. The same documents are
             # yielded as ``sources``, rendered by the client and persisted to
             # the conversation, so scrubbing only the prompt would leave the
@@ -1888,7 +1871,7 @@ class BaseAgent(ABC):
             self._apply_retrieval_decision(decision)
             if decision.blocked:
                 return self.RETRIEVAL_BLOCKED_NOTE
-            formatted = decision.text
+            formatted = self._render_guarded_documents(decision, scanned_docs)
         guard = (
             self.DOCUMENT_GUARD_CITED
             if getattr(self, "prompt_cites_sources", False)
@@ -2042,17 +2025,21 @@ class BaseAgent(ABC):
             format_docs_for_prompt,
         )
 
-        formatted = format_docs_for_prompt(getattr(self, "retrieved_docs", None))
+        scanned_docs = getattr(self, "retrieved_docs", None)
+        formatted = format_docs_for_prompt(scanned_docs)
         if not formatted:
             return system_prompt
         decision = self._guardrail_stage(formatted, Stage.RETRIEVAL)
-        if decision is None or not (decision.blocked or decision.redacted):
+        if decision is None:
             return system_prompt
         self._apply_retrieval_decision(decision)
+        # A clean verdict can still leave a label masked (``_render_guarded_documents``).
+        replacement = (
+            self.RETRIEVAL_BLOCKED_NOTE if decision.blocked else self._render_guarded_documents(decision, scanned_docs)
+        )
+        if replacement == formatted:
+            return system_prompt
         if formatted in system_prompt:
-            replacement = (
-                self.RETRIEVAL_BLOCKED_NOTE if decision.blocked else decision.text
-            )
             return system_prompt.replace(formatted, replacement)
         # The template placed the documents somewhere this cannot reach. Fail
         # the turn rather than send the model text a control just rejected.
@@ -2064,39 +2051,106 @@ class BaseAgent(ABC):
         )
         return system_prompt
 
+    def _render_guarded_documents(self, decision, scanned_docs: Optional[List[Dict]]) -> str:
+        """The documents' prompt text after a retrieval verdict that did not block them.
+
+        The text the verdict masked, with each document's labels as
+        ``_apply_retrieval_decision`` left them on the document
+        (``relabeled_heads``, ``splice_redactions``). The whole-text scan reads
+        the labels as the prompt quotes them (``quote_source_name`` escapes
+        ``"``, ``\\``, ``<`` and ``>``), so a redact term holding one of those
+        matches the label on the document (``_redact_retrieval_labels``) but
+        not in the scanned text; the prompt then reads the labels the answer's
+        sources and the stored turn carry. Nothing is scanned again, and every
+        region the whole-text redaction masked stays masked, a match that ran
+        from one document into the next included: the text is not rendered
+        again from the documents, whose own redaction reads each one alone.
+
+        Args:
+            decision: The retrieval verdict on the documents' raw prompt text; not blocked.
+            scanned_docs: The documents that text was rendered from.
+
+        Returns:
+            str: The text to put inside ``<documents>``.
+        """
+        from docsgpt.api.answer.services.prompt_renderer import format_docs_for_prompt, relabeled_heads
+
+        swaps = relabeled_heads(scanned_docs, getattr(self, "retrieved_docs", None))
+        if swaps is None or format_docs_for_prompt(scanned_docs) != decision.scanned_text:
+            return decision.text
+        return splice_redactions(decision, swaps)
+
     def _apply_retrieval_decision(self, decision) -> None:
-        """Mirror a retrieval verdict onto the documents the client will see."""
+        """Mirror a retrieval verdict onto the documents the client will see.
+
+        A clean verdict still masks the documents' names (``_redact_retrieval_labels``):
+        a file name the prompt does not show can hold what a redact control masks.
+        """
         docs = getattr(self, "retrieved_docs", None) or []
         if decision.blocked:
-            self.retrieved_docs = [
+            self.retrieved_docs = self._redact_retrieval_labels([
                 self._retrieval_doc_with_guarded_text(doc, self.RETRIEVAL_WITHHELD_TEXT)
                 if isinstance(doc, dict)
                 else doc
                 for doc in docs
-            ]
+            ])
             return
+        if not decision.redacted:
+            self.retrieved_docs = self._redact_retrieval_labels(docs)
+            return
+        self.retrieved_docs = self._redact_retrieval_docs(docs)
+
+    def _redact_retrieval_labels(self, docs: List[Dict]) -> List[Dict]:
+        """Mask each document's names and path with the retrieval redact controls (``hits.redact_labels``).
+
+        Masked on the document, whole, so the answer's sources and the stored
+        turn carry what the prompt read; its location stays as stored.
+        """
+        from docsgpt.guardrails import hits
+
         engine = self.guardrails
         if engine is None:
-            return
-        # Only a redacting control can change a document, and a remote judge
-        # cannot redact at all — it reports no spans. Narrowing the per-document
-        # pass is what keeps an 8-chunk retrieval from turning one stage
-        # evaluation into nine, each with its own judge call.
+            return docs
+        return hits.redact_labels(engine, self._guardrail_cache, docs)
+
+    def _redact_retrieval_docs(self, docs: List[Dict]) -> List[Dict]:
+        """Mask each document's text, title, author and file name with the retrieval stage's redact controls.
+
+        Only a redacting control can change a document, and a remote judge
+        cannot redact at all — it reports no spans. Narrowing the per-document
+        pass is what keeps an 8-chunk retrieval from turning one stage
+        evaluation into nine, each with its own judge call. Verdicts are cached
+        per text for the run, so a document block rebuilt by the token-shed
+        loop is not scanned twice. A search tool's hits are screened by
+        ``_screen_tool_hits`` instead.
+
+        Args:
+            docs: Retrieved documents.
+
+        Returns:
+            The documents, each one a control masked replaced by a copy with the masked text.
+        """
+        engine = self.guardrails
+        if engine is None:
+            return docs
         redacting = [
             control
             for control in engine.config.controls_for(Stage.RETRIEVAL)
             if control.action is Action.REDACT
         ]
         if not redacting:
-            return
+            return docs
+        cache = self._guardrail_cache
         scrubbed = []
         for doc in docs:
             if not isinstance(doc, dict) or not doc.get("text"):
                 scrubbed.append(doc)
                 continue
-            per_doc = engine.evaluate(
-                str(doc["text"]), Stage.RETRIEVAL, controls=redacting
-            )
+            text = str(doc["text"])
+            key = (Stage.RETRIEVAL, "redact", text)
+            if key not in cache:
+                cache[key] = engine.evaluate(text, Stage.RETRIEVAL, controls=redacting)
+            per_doc = cache[key]
             guarded = (
                 self._retrieval_doc_with_guarded_text(
                     doc, per_doc.text, preserve_guarded_citation=True
@@ -2105,7 +2159,7 @@ class BaseAgent(ABC):
                 else doc
             )
             scrubbed.append(guarded)
-        self.retrieved_docs = scrubbed
+        return self._redact_retrieval_labels(scrubbed)
 
     @staticmethod
     def _retrieval_doc_with_guarded_text(
@@ -2123,12 +2177,7 @@ class BaseAgent(ABC):
             A copy with guarded ``text`` and no stale ``matched_text`` nor the
             graph relationships read from the withheld text.
         """
-        guarded = {**doc, "text": text}
-        guarded.pop("matched_text", None)
-        guarded.pop("graph_relations", None)
-        if not preserve_guarded_citation:
-            guarded.pop("_guarded_citation_text", None)
-        return guarded
+        return guarded_copy(doc, text, preserve_guarded_citation=preserve_guarded_citation)
 
     EMBEDDED_WITHHELD_ERROR = (
         "Retrieved sources were withheld by a content policy and this "
@@ -2146,7 +2195,7 @@ class BaseAgent(ABC):
         ``<document index>``, ``[n]`` citations and the sources list still
         agree. Verdicts are cached per text for the run, so the token-shed loop
         and a search tool returning the same chunk never score it twice. The
-        search tools call this on their hits (``retrieval_screen``).
+        search tools' hits go through this first (``_screen_tool_hits``).
 
         The name of the source a document came from (``source_name``) is any
         owner's text and reaches the prompt as ``<knowledge>``, so it is scored
@@ -2329,6 +2378,42 @@ class BaseAgent(ABC):
         screened = self._screen_retrieval_citations(screened)
         self.retrieved_docs = screened
         return sum(1 for before, after in zip(docs, screened) if after is not before)
+
+    def _screen_tool_hits(self, docs: List[Dict]) -> List[Dict]:
+        """Screen a search tool's hits as this turn's documents are screened; the tools' ``retrieval_screen``.
+
+        Each hit is withheld or stripped of a blocked name or field by the
+        item-level controls (``_screen_docs``), then read by the stage's
+        whole-text controls (``docsgpt.guardrails.hits.screen_hits``): the
+        local ones per hit (a block withholds that hit, a redaction masks it,
+        its citation snippet and labels included), the remote ones (the policy
+        judge) once over the call's hits. A prefetched document gets those from
+        the whole-text verdict on the formatted documents
+        (``_build_document_block``); a hit is never part of that text, so it is
+        screened here, before the tool formats it, records it for the sources
+        and numbers it. The rest of a tool's result (the graph's entities and
+        relationships, the notes) is screened by the executor
+        (``ToolExecutor._guardrail_tool_result``).
+
+        Args:
+            docs: The hits.
+
+        Returns:
+            The hits as they may reach the model, the client and the stored turn.
+        """
+        from docsgpt.guardrails import hits
+
+        screened = self._screen_docs(docs)
+        engine = self.guardrails
+        if engine is None:
+            return screened
+        screened = hits.screen_hits(engine, self._guardrail_cache, screened)
+        executor = getattr(self, "tool_executor", None)
+        if executor is not None:
+            executor.screened_hit_texts.update(
+                doc["text"] for doc in screened if isinstance(doc, dict) and isinstance(doc.get("text"), str)
+            )
+        return screened
 
     def _screen_retrieval_citations(self, docs: List[Dict]) -> List[Dict]:
         """Independently guard citation snippets before they can leave the server.

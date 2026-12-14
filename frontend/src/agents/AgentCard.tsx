@@ -178,7 +178,6 @@ export default function AgentCard({
             label: t('agents.form.buttons.delete'),
             onClick: () => setDeleteConfirmation('ACTIVE'),
             variant: 'destructive' as const,
-            separatorBefore: true,
           },
         ]
       : []),

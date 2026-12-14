@@ -36,7 +36,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional
 from urllib.parse import urlsplit
 
-from docsgpt.parser.upload_documents import upload_content_hashes, upload_original_paths
+from docsgpt.parser.upload_documents import recorded_original_paths, upload_content_hashes, upload_original_paths
 from docsgpt.storage.db.document_identity import (
     DocumentRecord,
     github_key,
@@ -144,7 +144,11 @@ def _upload_resolver(chunks: List[Mapping[str, Any]], source: Mapping[str, Any],
     stored = set(structure_files) | {
         meta["source"] for meta in chunks if isinstance(meta.get("source"), str) and meta["source"]
     }
-    originals = upload_original_paths(stored, source.get("sync_manifest"), source.get("file_name_map"))
+    # A file keeps the key the last ingest recorded on its entry, which its chunks hold.
+    originals = upload_original_paths(
+        stored, source.get("sync_manifest"), source.get("file_name_map"),
+        previous=recorded_original_paths(structure_files),
+    )
     hashes = upload_content_hashes(originals, structure_files)
 
     def resolve(metadata: Mapping[str, Any]) -> Optional[Identity]:

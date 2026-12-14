@@ -320,7 +320,6 @@ export default function InsightsSettingsBody({
                 ? setRemoving(row.topic)
                 : removeTopic(row.topic),
             variant: 'destructive',
-            separatorBefore: true,
           },
         ])}
       />

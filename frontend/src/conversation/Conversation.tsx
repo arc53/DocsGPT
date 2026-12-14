@@ -728,17 +728,12 @@ export default function Conversation() {
         {/* One docked slot: an artifact or an answer's sources. */}
         <SidePanel
           variant="docked"
+          surface="artifact"
           open={companion !== null}
           onOpenChange={(open) => {
             if (!open) setCompanion(null);
           }}
           onClosed={() => setCompanionPresent(false)}
-          expandable={
-            shownCompanion?.kind === 'artifact' ||
-            shownCompanion?.kind === 'artifacts'
-              ? 'artifact'
-              : undefined
-          }
         >
           {companionPanel}
         </SidePanel>

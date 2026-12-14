@@ -47,6 +47,18 @@ class TestSyncWrite:
         # The index's totals go with it: one chunk of "page body".
         assert (sent["chunk_count"], sent["byte_size"]) == (1, len("page body"))
 
+    def test_a_sync_queued_without_a_retriever_runs(
+        self, pg_conn, patch_worker_db, task_self, tmp_path, remote_pipeline,
+    ):
+        # A source has no retriever of its own to send; one queued before the upgrade still passes it.
+        src = SourcesRepository(pg_conn).create("Docs", user_id=USER, type="website", remote_data=SITE)
+        result = worker.sync(
+            task_self, {}, "Docs", USER, "website", "never", doc_id=str(src["id"]), directory=str(tmp_path),
+        )
+
+        assert result == {"status": "success"}
+        assert remote_pipeline.uploads[-1]["operation"] == "sync"
+
     def test_a_syncs_events_carry_its_task_id(
         self, pg_conn, patch_worker_db, task_self, tmp_path, remote_pipeline, published,
     ):

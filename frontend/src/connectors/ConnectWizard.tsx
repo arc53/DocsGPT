@@ -1368,7 +1368,7 @@ export default function ConnectWizard({
         storeCapabilities={storeCapabilities}
         availableModels={availableModels}
         decision={decision}
-        linksAvailable={sourceHasFileLinks(connector.key)}
+        linksAvailable={sourceHasFileLinks(connector.sync_ingestor)}
         // A drive or a bucket holds files that may be scans; a repo's code
         // or a feed's posts do not.
         sourceOcr={
@@ -1386,7 +1386,7 @@ export default function ConnectWizard({
         </Alert>
       )}
       {toolCount > 0 && activeConnectionId && (
-        <div className="flex flex-col gap-3">
+        <div>
           <CollapsibleTrigger
             open={toolsOpen}
             onOpenChange={setToolsOpen}
@@ -1398,7 +1398,12 @@ export default function ConnectWizard({
             })}
           </CollapsibleTrigger>
           <Collapsible open={toolsOpen} id={toolsId}>
-            <div className="flex flex-col gap-3">
+            <div className="flex flex-col gap-3 pt-3">
+              {tools.some((tool) => tool.actions.length > 0) && (
+                <p className="text-muted-foreground text-sm">
+                  {t('settings.connectors.wizard.permissionChanges')}
+                </p>
+              )}
               {tools.map((tool) => (
                 <ToolPermissions
                   key={tool.id}

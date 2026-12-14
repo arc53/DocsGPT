@@ -65,8 +65,9 @@ MAX_PRESCREEN_BATCHES = 20
 _FILTER_FIELDS = ("doc_ids", "name_contains", "path_prefix", "date_from", "date_to")
 
 # The allowlisted facts the model is shown with each chunk (D27), as the test returns them. The path (D54) is
-# prompt-only (``connectors.attribution.PROMPT_ONLY_KEYS``), so the test returns what it did before.
-_METADATA_FIELDS = tuple(key for key, _ in PROMPT_FIELDS if key != "path")
+# prompt-only (``connectors.attribution.PROMPT_ONLY_KEYS``), so the test returns what it did before. ``loc`` is
+# for the client alone: the parts the English ``location`` is worded from, which the tester words in its language.
+_METADATA_FIELDS = (*(key for key, _ in PROMPT_FIELDS if key != "path"), "loc")
 
 
 @sources_search_ns.route("/sources/<string:source_id>/search")
@@ -393,11 +394,12 @@ def _chunk(doc: dict, *, rank: Optional[int]) -> dict:
 
     Besides the text and score it carries the chunk's identity (``doc_id``,
     its document; ``chunk_key``, what a citation finds it by; ``source_id``),
-    the allowlisted ``metadata`` the model is shown with it (D27),
-    ``parent_expanded``: whether a parent window replaced the chunk that
-    matched (``matched_text``), ``name_match``: whether the automatic
-    name lookup found it (D48), and ``kind`` for an entry the hybrid
-    retriever added after the chunks (``excerpt``, ``catalogue``).
+    the allowlisted ``metadata`` the model is shown with it (D27) and the
+    ``loc`` its ``location`` is worded from, ``parent_expanded``: whether a
+    parent window replaced the chunk that matched (``matched_text``),
+    ``name_match``: whether the automatic name lookup found it (D48), and
+    ``kind`` for an entry the hybrid retriever added after the chunks
+    (``excerpt``, ``catalogue``).
 
     Args:
         doc: A retrieved doc.

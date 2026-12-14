@@ -7,12 +7,15 @@ when it is but the role can't perform the action, and writes land as the owner.
 
 from __future__ import annotations
 
+import inspect
 import uuid
 from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
 import pytest
 from flask import Flask
+
+from tests.api.user.sync_messages import assert_sync_binds_on_both_releases
 
 OWNER = "alice-roles"
 EDITOR = "bob-roles-editor"
@@ -53,6 +56,18 @@ CHUNKS = "docsgpt.api.user.sources.chunks"
 UPLOAD = "docsgpt.api.user.sources.upload"
 CONNECTOR = "docsgpt.api.connector.routes"
 CONNECTIONS = "docsgpt.connectors.service"
+
+
+def _binds_on_both_releases(task_name, kwargs):
+    """A queued sync still sends the retriever (as before: a row has none, so "classic") and binds on either worker."""
+    from docsgpt.api.user import tasks
+
+    assert kwargs["retriever"] == "classic"
+    if task_name == "sync_source":
+        assert_sync_binds_on_both_releases(kwargs=kwargs)
+    else:
+        # ``ingest_connector_task``'s signature is the previous release's.
+        inspect.signature(getattr(tasks, task_name).run).bind(**kwargs)
 
 
 def _shared_source(pg_conn, **kwargs):
@@ -260,6 +275,7 @@ class TestSyncSource:
             assert delay.call_args.kwargs["user"] == OWNER
             # The editor who asked receives the sync's events too.
             assert delay.call_args.kwargs["actor_id"] == user
+            _binds_on_both_releases("sync_source", delay.call_args.kwargs)
         else:
             delay.assert_not_called()
 
@@ -328,6 +344,7 @@ class TestWebsiteWrites:
         assert resp.status_code == 200, resp.json
         assert sync.call_args.kwargs["user"] == OWNER
         assert sync.call_args.kwargs["actor_id"] == EDITOR
+        _binds_on_both_releases("sync_source", sync.call_args.kwargs)
 
     def test_a_reingest_that_syncs_carries_the_editor(self, app, pg_conn):
         from docsgpt.api.user.sources.routes import ReingestSource
@@ -341,6 +358,7 @@ class TestWebsiteWrites:
         assert resp.status_code == 200, resp.json
         assert sync.call_args.kwargs["kwargs"]["user"] == OWNER
         assert sync.call_args.kwargs["kwargs"]["actor_id"] == EDITOR
+        _binds_on_both_releases("sync_source", sync.call_args.kwargs["kwargs"])
 
 
 class TestConfig:
@@ -687,6 +705,7 @@ class TestConnectorSync:
         assert kwargs["connection_id"] == owner_connection
         # The sync runs as the owner; its events also reach the editor.
         assert kwargs["actor_id"] == EDITOR
+        _binds_on_both_releases("ingest_connector_task", kwargs)
 
     def test_editor_cannot_substitute_own_session(self, app, pg_conn):
         from docsgpt.storage.db.repositories.connector_sessions import (

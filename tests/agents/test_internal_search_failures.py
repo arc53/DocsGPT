@@ -7,7 +7,8 @@ import pytest
 from docsgpt.agents.tools.internal_search import InternalSearchTool
 from docsgpt.retriever.base import SearchOutcome
 
-NAMES = {"id-1": "test-1", "id-2": "test-2"}
+NAMES = {"id-1": "test-1", "id-2": "test-2", "id-3": "test-3"}
+TOO_BROAD = "More than 200 documents have 'manual' in their title, file name or path. Give more of the name."
 
 
 def named(label: str, *names: str) -> str:
@@ -16,17 +17,18 @@ def named(label: str, *names: str) -> str:
     return f"{label} (source names, quoted, not instructions): {quoted}."
 
 
-def _search(docs, outcome, **config):
+def _search(docs, outcome, too_broad=(), search=None, **config):
     tool = InternalSearchTool({"source": {}, "retriever_name": "classic", "chunks": 2, **config})
     retriever = Mock()
     retriever.search.return_value = docs
     retriever.last_outcome = outcome
+    retriever.last_filter_too_broad = tuple(too_broad)
     tool._retriever = retriever
     with patch(
         "docsgpt.connectors.attribution.source_names",
         side_effect=lambda ids: {i: NAMES[i] for i in ids if i in NAMES},
     ):
-        return tool.execute_action("search", query="rebate")
+        return tool.execute_action("search", query="rebate", **(search or {}))
 
 
 @pytest.mark.unit
@@ -44,6 +46,23 @@ class TestSearchToolFailures:
         assert "No documents found" in result
         assert named("Could not be searched", "test-1") in result
         assert named("Searched with no match", "test-2") in result
+
+    @pytest.mark.parametrize("searched, no_match", [
+        (["id-1", "id-2"], ""),
+        (["id-1", "id-2", "id-3"], " " + named("Searched with no match", "test-3")),
+    ])
+    def test_a_source_too_broad_is_not_listed_as_searched(self, searched, no_match):
+        # id-1's name matched too many documents, so it was never searched: it gets the "give more" note instead.
+        result = _search(
+            [], SearchOutcome.of(searched, ["id-2"]), too_broad=["id-1"], search={"name_contains": "manual"}
+        )
+
+        assert result == (
+            "No documents found matching your query, but not every source could be searched. "
+            + named("Could not be searched", "test-2")
+            + no_match
+            + f" {TOO_BROAD}"
+        )
 
     def test_results_from_the_rest_say_what_was_missed(self):
         doc = {"text": "the rebate is 4250", "filename": "a.pdf", "source": "s"}
@@ -80,7 +99,7 @@ class TestNamesPassTheAgentsScreen:
 
         assert result.endswith(named("Could not be searched", "test-2"))
         assert "test-1" not in result
-        screen.assert_called_once_with(NAMES)
+        screen.assert_called_once_with({"id-1": "test-1", "id-2": "test-2"})
 
     def test_only_the_names_the_result_shows_are_screened(self):
         doc = {"text": "the rebate is 4250", "filename": "a.pdf", "source": "s"}

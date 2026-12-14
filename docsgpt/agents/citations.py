@@ -57,7 +57,12 @@ def same_citation(key: Tuple[Any, ...], other: Tuple[Any, ...]) -> bool:
     Equal keys do. So do two that differ only in that one has a ``doc_id``
     and the other none: a source stored before documents had ids (a turn
     paused before the upgrade and resumed after it) is the passage a search
-    now finds with its id, and keeps its number.
+    now finds with its id, and keeps its number. And two of one document
+    (the same ``doc_id``) that differ only in ``source``: a page's
+    ``source`` is its address while its source shows links and its path
+    while it hides them (``connectors.attribution.linkless_source``), so a
+    turn paused on one side of the switch and resumed on the other keeps
+    the page's number.
 
     Args:
         key: A citation key.
@@ -68,11 +73,26 @@ def same_citation(key: Tuple[Any, ...], other: Tuple[Any, ...]) -> bool:
     """
     if key == other:
         return True
+    if key[1] is not None and key[1] == other[1]:
+        return key[:2] + key[3:] == other[:2] + other[3:]
     return (key[1] is None) != (other[1] is None) and key[:1] + key[2:] == other[:1] + other[2:]
+
+
+def _withheld(doc: Any) -> bool:
+    """Whether a retrieval control withheld this chunk's text (``"withheld": "policy"``)."""
+    return isinstance(doc, dict) and bool(doc.get("withheld"))
 
 
 def register_citation(registry: Optional[List[Dict]], doc: Dict) -> Optional[int]:
     """Add ``doc`` to the registry if new and return its 1-based number.
+
+    A chunk a retrieval control withheld in one search (``withheld``) and
+    returned as is by a later one takes the later copy's place in the
+    registry, under the same number; a withheld copy never replaces one
+    returned as is. Only the registry changes: a prefetched document keeps its
+    own copy in the answer's sources (``_collect_internal_sources`` lists the
+    turn's documents first), and a ``tool_result`` control that withholds the
+    later search's result from the model leaves this copy in place.
 
     Args:
         registry: The answer's shared source list, or ``None`` when the tool
@@ -88,6 +108,8 @@ def register_citation(registry: Optional[List[Dict]], doc: Dict) -> Optional[int
     key = citation_key(doc)
     for index, existing in enumerate(registry):
         if same_citation(citation_key(existing), key):
+            if _withheld(existing) and isinstance(doc, dict) and not _withheld(doc):
+                registry[index] = doc
             return index + 1
     registry.append(doc)
     return len(registry)

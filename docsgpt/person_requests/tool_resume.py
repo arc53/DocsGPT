@@ -533,7 +533,7 @@ def _record(state: dict, outcome: dict, *, on_record: Optional[Callable[[Connect
     Args:
         state: The pause's saved state.
         outcome: The rest's outcome, or :func:`_ended`'s.
-        on_record: Run in the transaction that writes a scheduled run's row.
+        on_record: Run in the transaction that records the run's outcome.
 
     Returns:
         False when a one-time task's chat turn is still due (its append failed); True otherwise.
@@ -560,17 +560,19 @@ def _record(state: dict, outcome: dict, *, on_record: Optional[Callable[[Connect
             "the paused run of agent %s ended without going on: %s", state.get("agent_id"), ended.get("reason")
         )
     elif state.get("trigger") == "api" and state.get("conversation_id"):
-        _append_to_conversation(state, outcome)
+        _append_to_conversation(state, outcome, on_record=on_record)
     return True
 
 
 def _deliver(pause_id: str, state: dict, outcome: dict) -> bool:
     """Record the rest (or the run's end) where the run's trigger keeps it, once; never raises.
 
-    A scheduled run's row and the pause's ``recorded`` flag commit together.
-    A pause already ``recorded`` (an earlier try wrote the row, then failed
-    after) adds nothing again: only a one-time task's chat turn whose append
-    failed is appended.
+    A scheduled run's row or an API conversation's continuation message
+    commits together with the pause's ``recorded`` flag.
+
+    A pause already ``recorded`` (an earlier try wrote the outcome, then
+    failed after) adds nothing again: only a one-time task's chat turn
+    whose append failed is appended.
 
     Args:
         pause_id: The pause the outcome is kept on.
@@ -595,10 +597,10 @@ def _deliver(pause_id: str, state: dict, outcome: dict) -> bool:
 
 
 def _recorded(pause_id: str) -> Callable[[Connection, bool], None]:
-    """The step that flags the pause ``recorded`` where its scheduled run's row is written.
+    """The step that flags the pause ``recorded`` where its outcome is written.
 
-    Raises ``_PauseTaken`` when the pause is gone or already flagged (delivered meanwhile), so the row is not
-    written twice.
+    Raises ``_PauseTaken`` when the pause is gone or already flagged
+    (delivered meanwhile), so the outcome is not recorded twice.
     """
 
     def step(conn: Connection, chat: bool) -> None:
@@ -608,7 +610,12 @@ def _recorded(pause_id: str) -> Callable[[Connection, bool], None]:
     return step
 
 
-def _append_to_conversation(state: dict, outcome: dict) -> None:
+def _append_to_conversation(
+    state: dict,
+    outcome: dict,
+    *,
+    on_record: Optional[Callable[[Connection, bool], None]] = None,
+) -> None:
     """The rest of a key's run, as a new message in the conversation it started (nobody is told)."""
     import uuid
 
@@ -620,6 +627,9 @@ def _append_to_conversation(state: dict, outcome: dict) -> None:
         verdict = (decided.get(str(call.get("call_id"))) or {}).get("decision") or "denied"
         lines.append(f"{call.get('action_name') or call.get('name')}: {verdict}")
     with db_session() as conn:
+        if on_record is not None:
+            on_record(conn, False)
+
         ConversationsRepository(conn).append_message(
             str(state["conversation_id"]),
             {

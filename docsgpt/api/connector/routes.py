@@ -835,9 +835,8 @@ class ConnectorSync(Resource):
             # sync pauses the source again if it fails the same way.
             resume_paused_sync(str(source["id"]), owner_id)
             # The sync runs as the owner; its events also reach the caller
-            # (a team editor isn't the owner). The retriever goes as stored:
-            # the worker keeps a NULL one rather than defaulting it.
-            task = ingest_connector_task.delay(**{**task_kwargs, "retriever": source.get('retriever', 'classic')})
+            # (a team editor isn't the owner).
+            task = ingest_connector_task.delay(**task_kwargs)
 
             return make_response(
                 jsonify({

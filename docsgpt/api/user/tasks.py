@@ -239,7 +239,7 @@ def reingest_source_task(self, source_id, user, idempotency_key=None, actor_id=N
 def reembed_wiki_page(
     self, source_id, path, content_hash, user, idempotency_key=None,
 ):
-    resp = reembed_wiki_page_worker(self, source_id, path, content_hash, user)
+    resp = reembed_wiki_page_worker(self, source_id, path, content_hash, user, idempotency_key=idempotency_key)
     return resp
 
 
@@ -378,8 +378,10 @@ def sync_source(
     user,
     loader,
     sync_frequency,
-    retriever,
-    doc_id,
+    # Unused: a source has no retriever. Senders still pass it so a worker on the previous
+    # release, which requires it, binds the message; they can stop a release after this one.
+    retriever="classic",
+    doc_id=None,
     connection_id=None,
     actor_id=None,
     idempotency_key=None,

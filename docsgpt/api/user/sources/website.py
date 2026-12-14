@@ -577,7 +577,7 @@ class AddWebsitePages(Resource):
                     user=ra.owner_id,
                     loader="website",
                     sync_frequency=doc.get("sync_frequency") or "never",
-                    retriever=doc.get("retriever") or "classic",
+                    retriever="classic",
                     doc_id=source_id,
                     actor_id=user,
                 )

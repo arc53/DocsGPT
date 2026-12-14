@@ -49,7 +49,7 @@ _AUTHOR_MAX = 200
 
 def labels_from_metadata(
     metadata: Dict[str, Any], text: str, fallback_source: str
-) -> Dict[str, str]:
+) -> Dict[str, Any]:
     """Derive a chunk's citation labels from its metadata.
 
     Used by every retriever and the search tools so citation labels stay
@@ -65,7 +65,10 @@ def labels_from_metadata(
     stamped before document identity) and ``chunk_key`` (see :func:`chunk_key`).
     The allowlisted facts the model and the citation see (D27) follow when the
     chunk knows them: ``date`` (origin date, ``YYYY-MM-DD``), ``author`` and
-    ``location`` (``p. 3``, ``§ Setup › Install``, ``12:04–12:51``). So does
+    ``location`` (``p. 3``, ``§ Setup › Install``, ``12:04–12:51``), with
+    ``loc`` beside it: the parts the English location is worded from
+    (:func:`locator_of`), for a client to word in its own language; the model
+    never sees it (:data:`PROMPT_FIELDS`). So does
     ``path``, the document's path in its source (:func:`document_path`), which
     only the model sees (D54; ``connectors.attribution.PROMPT_ONLY_KEYS``).
     Retrieval drops the raw metadata after this point, so anything a citation
@@ -78,7 +81,7 @@ def labels_from_metadata(
 
     Returns:
         dict: ``title``, ``source``, ``filename``, ``source_id``, ``chunk_key``,
-        and ``doc_id``, ``path``, ``date``, ``author``, ``location`` when known.
+        and ``doc_id``, ``path``, ``date``, ``author``, ``location`` and ``loc`` when known.
     """
     metadata = metadata if isinstance(metadata, dict) else {}
 
@@ -96,11 +99,13 @@ def labels_from_metadata(
     doc_id = document_id_of(metadata)
     if doc_id:
         labels["doc_id"] = doc_id
+    locator = locator_of(metadata)
     for key, value in (
         ("path", document_path(metadata)),
         ("date", origin_date(metadata)),
         ("author", author_of(metadata)),
-        ("location", location_of(metadata)),
+        ("location", location_text(locator)),
+        ("loc", locator),
     ):
         if value:
             labels[key] = value
@@ -129,8 +134,9 @@ def document_id_of(metadata: Dict[str, Any]) -> Optional[str]:
 
 
 #: Where an upload's chunks used to say their file was stored: the upload
-#: folder (and the indexes beside it) of the oldest installs, relative to the app.
-_STORAGE_ROOTS = ("inputs", "indexes", "application")
+#: folder (and the indexes beside it) of the oldest installs, relative to the
+#: app (``inputs/<user>/<job>/<file>``), or the same under ``application/``.
+_STORAGE_ROOTS = ("inputs", "indexes")
 
 #: The first folder of an absolute path that is a machine's, not a source's: a
 #: worker's temp directory (``/tmp``, macOS ``/var/folders``) or an install's
@@ -144,13 +150,33 @@ _SYSTEM_ROOTS = frozenset({
 _DRIVE = re.compile(r"^[A-Za-z]:[\\/]")
 
 
+def _legacy_upload_path(parts: List[str]) -> bool:
+    """Whether a relative path's parts have the old upload folder's layout (:data:`_STORAGE_ROOTS`).
+
+    The folder, then at least a user and a job folder above the file
+    (``inputs/<user>/<job>/<file>``), at the top or under ``application/``. A
+    shorter path under a folder of that name is an upload's own folder.
+
+    Args:
+        parts: The normalised path, split on ``/``.
+
+    Returns:
+        bool: True for the old storage layout.
+    """
+    if parts[0] in _STORAGE_ROOTS:
+        return len(parts) >= 4
+    return parts[0] == "application" and len(parts) >= 5 and parts[1] in _STORAGE_ROOTS
+
+
 def _stored_folder(source: Any) -> str:
     """The folder ``source`` names, when it is where a worker stored the file rather than a path in the source.
 
     A path on a drive, under a machine's folder (:data:`_SYSTEM_ROOTS`), or
-    under the old upload folder (:data:`_STORAGE_ROOTS`) is a storage
-    location. Any other path is the file's place in its source, and an
-    address or ``s3://`` key is no folder.
+    in the old upload folder's layout (:func:`_legacy_upload_path`) is a
+    storage location. Any other path is the file's place in its source, and
+    an address or ``s3://`` key is no folder. A wiki page's ``source`` is its
+    tree path, which this cannot tell from a machine path (``/data/…``): a
+    caller with the chunk's metadata skips wiki pages first.
 
     Args:
         source: A chunk's ``source``.
@@ -162,9 +188,9 @@ def _stored_folder(source: Any) -> str:
         return ""
     raw = source.strip()
     stored = normalize_relative_path(raw)
-    first = stored.split("/", 1)[0]
+    parts = stored.split("/")
     absolute = raw.startswith(("/", "\\"))
-    if not (_DRIVE.match(raw) or (absolute and first.lower() in _SYSTEM_ROOTS) or first in _STORAGE_ROOTS):
+    if not (_DRIVE.match(raw) or (absolute and parts[0].lower() in _SYSTEM_ROOTS) or _legacy_upload_path(parts)):
         return ""
     return stored.rpartition("/")[0]
 
@@ -178,7 +204,8 @@ def document_path(metadata: Dict[str, Any]) -> Optional[str]:
     key (never with its bucket), a wiki page's tree path. A web address is no
     path, and neither is a path stamped from where an old upload was stored (a
     worker's temp directory, the upload folder with its user and job ids):
-    those are left out. A legacy chunk, stamped before identity, has none.
+    those are left out, never for a wiki page. A legacy chunk, stamped before
+    identity, has none.
 
     Args:
         metadata: The chunk's metadata.
@@ -192,6 +219,9 @@ def document_path(metadata: Dict[str, Any]) -> Optional[str]:
     path = _clean(normalize_relative_path(value))
     if not path:
         return None
+    if metadata.get("page_id") is not None:
+        # A wiki page: its ``source`` is the page's tree path, never where a file was stored.
+        return path
     stored = _stored_folder(metadata.get("source"))
     if stored and (path == stored or path.startswith(stored + "/")):
         return None
@@ -376,11 +406,92 @@ def _s3_key(metadata: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+#: The numeric parts of a chunk's ``loc`` its location is worded from.
+_LOC_NUMBERS = ("page_start", "page_end", "t_start", "t_end", "row_start", "row_end")
+
+
+def locator_of(metadata: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The parts :func:`location_of` words a chunk's location from, as data, for a client to word in its language.
+
+    Only what the location shows, each read as :func:`location_of` reads it:
+    the pages, time range and rows as finite, non-negative numbers, the
+    heading trail and the sheet name as one-line text, and an S3 object's
+    ``key``. Nothing else of the stored ``loc`` (writable through the chunk
+    API) is kept, so the client words exactly the location the server would.
+
+    Args:
+        metadata: The chunk's metadata.
+
+    Returns:
+        dict | None: e.g. ``{"key": "reports/q1.pdf", "page_start": 2}``;
+        ``None`` when the chunk has no location.
+    """
+    if not isinstance(metadata, dict):
+        return None
+    locator: Dict[str, Any] = {}
+    key = _s3_key(metadata)
+    if key:
+        locator["key"] = key
+    loc = metadata.get("loc")
+    if isinstance(loc, dict):
+        for name in _LOC_NUMBERS:
+            number = _number(loc.get(name))
+            if number is not None:
+                locator[name] = int(number) if number.is_integer() else number
+        headings = loc.get("heading_path")
+        if isinstance(headings, (list, tuple)):
+            names = [name for name in (_clean(item) for item in headings) if name]
+            if names:
+                locator["heading_path"] = names
+        sheet = _clean(loc.get("sheet"))
+        if sheet:
+            locator["sheet"] = sheet
+    return locator or None
+
+
+def location_text(locator: Any) -> Optional[str]:
+    """The English location a :func:`locator_of` locator words: the S3 key, pages, headings, a time range, a sheet.
+
+    Args:
+        locator: A locator; anything but a dict words nothing.
+
+    Returns:
+        str | None: e.g. ``p. 3``, ``pp. 3–5``, ``§ Setup › Install``,
+        ``12:04–12:51``, ``Q1, rows 2–40``; ``None`` when nothing is known.
+    """
+    if not isinstance(locator, dict):
+        return None
+    parts: List[str] = []
+    key = locator.get("key")
+    if isinstance(key, str) and key:
+        parts.append(key)
+    pages, many = _span(locator.get("page_start"), locator.get("page_end"), _whole)
+    if pages:
+        parts.append(f"pp. {pages}" if many else f"p. {pages}")
+    headings = locator.get("heading_path")
+    if isinstance(headings, (list, tuple)):
+        names = [name for name in (_clean(item) for item in headings) if name]
+        if names:
+            parts.append("§ " + " › ".join(names))
+    times, _ = _span(locator.get("t_start"), locator.get("t_end"), _clock)
+    if times:
+        parts.append(times)
+    sheet = _clean(locator.get("sheet"))
+    if sheet:
+        parts.append(sheet)
+    rows, many = _span(locator.get("row_start"), locator.get("row_end"), _whole)
+    if rows:
+        parts.append(f"rows {rows}" if many else f"row {rows}")
+    return ", ".join(parts) or None
+
+
 def location_of(metadata: Dict[str, Any]) -> Optional[str]:
     """Where in its document the chunk sits, from its ``loc`` (M05): pages, headings, a time range, a sheet.
 
     ``loc`` is read defensively: a missing or malformed one gives no location.
-    An S3 object has no link, so its key leads the location.
+    An S3 object has no link, so its key leads the location. The words are
+    English, for the model; a client words the same parts in its own language
+    from :func:`locator_of`.
 
     Args:
         metadata: The chunk's metadata.
@@ -389,32 +500,7 @@ def location_of(metadata: Dict[str, Any]) -> Optional[str]:
         str | None: e.g. ``p. 3``, ``pp. 3–5``, ``§ Setup › Install``,
         ``12:04–12:51``, ``Q1, rows 2–40``; ``None`` when nothing is known.
     """
-    if not isinstance(metadata, dict):
-        return None
-    parts: List[str] = []
-    key = _s3_key(metadata)
-    if key:
-        parts.append(key)
-    loc = metadata.get("loc")
-    if isinstance(loc, dict):
-        pages, many = _span(loc.get("page_start"), loc.get("page_end"), _whole)
-        if pages:
-            parts.append(f"pp. {pages}" if many else f"p. {pages}")
-        headings = loc.get("heading_path")
-        if isinstance(headings, (list, tuple)):
-            names = [name for name in (_clean(item) for item in headings) if name]
-            if names:
-                parts.append("§ " + " › ".join(names))
-        times, _ = _span(loc.get("t_start"), loc.get("t_end"), _clock)
-        if times:
-            parts.append(times)
-        sheet = _clean(loc.get("sheet"))
-        rows, many = _span(loc.get("row_start"), loc.get("row_end"), _whole)
-        if sheet:
-            parts.append(sheet)
-        if rows:
-            parts.append(f"rows {rows}" if many else f"row {rows}")
-    return ", ".join(parts) or None
+    return location_text(locator_of(metadata))
 
 
 def chunk_key(text: Any) -> str:
@@ -469,6 +555,16 @@ PROMPT_FIELDS: Tuple[Tuple[str, str], ...] = (
 #: folder or file name is the uploader's or upstream's, and a location's
 #: ancestor headings, sheet name or object key are not in the chunk's own text.
 SCREENED_FIELDS = ("title", "path", "author", "location")
+
+#: The labels a retrieval ``redact`` control masks on the document, for every
+#: reader: the document's names, the screened ones that are no location, and
+#: ``filename``, which repeats the title when the chunk names no file. Its
+#: location (``source``, ``url``, ``location``, ``loc``) is how a reader opens
+#: it and stays. ``path`` is prompt-only (``client_sources`` drops it) but is
+#: masked with the names: the prompt hides a path that repeats the title or file
+#: name (:func:`_prompt_path`), and masked alike it still does, where a raw path
+#: beside a masked title would come back into the header.
+REDACTED_FIELDS = (*(f for f in SCREENED_FIELDS if f != "location"), "filename")
 
 #: Prompt-only key listing the fields a retrieval control withheld from the
 #: prompt (the client keeps them; ``client_sources`` drops this key).

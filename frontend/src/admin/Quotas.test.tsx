@@ -8,9 +8,13 @@ vi.mock('react-i18next', () => ({
 }));
 
 const getQuotas = vi.fn();
+const deleteQuota = vi.fn();
 const searchTeams = vi.fn();
 vi.mock('../api/services/adminService', () => ({
-  default: { getQuotas: (...a: unknown[]) => getQuotas(...a) },
+  default: {
+    getQuotas: (...a: unknown[]) => getQuotas(...a),
+    deleteQuota: (...a: unknown[]) => deleteQuota(...a),
+  },
 }));
 vi.mock('../api/services/teamsService', () => ({
   default: { searchAdminTeams: (...a: unknown[]) => searchTeams(...a) },
@@ -61,6 +65,10 @@ describe('Quotas paging', () => {
 
   beforeEach(() => {
     getQuotas.mockReset();
+    deleteQuota.mockReset().mockResolvedValue({
+      ok: true,
+      json: async () => ({ success: true }),
+    });
     searchTeams.mockReset().mockResolvedValue({ teams: [] });
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -195,5 +203,45 @@ describe('Quotas paging', () => {
     )!;
     expect(add.className).toContain('h-9.5');
     expect(add.className).not.toContain('h-8');
+  });
+
+  // Remove deletes the quota only once its confirm is accepted.
+  it('asks before Remove deletes a quota', async () => {
+    getQuotas.mockResolvedValue(quotas(2, 1));
+    await render();
+    const buttons = (root: ParentNode = document.body) =>
+      Array.from(root.querySelectorAll<HTMLButtonElement>('button'));
+    const named = (label: string, root?: ParentNode) =>
+      buttons(root).filter((b) => b.textContent === label);
+    const confirmDialog = () =>
+      Array.from(document.querySelectorAll('[role="dialog"]')).find((d) =>
+        d.textContent?.includes('Remove this quota?'),
+      );
+    const openConfirm = async () => {
+      await act(async () => named('Remove')[0].click());
+      for (let i = 0; i < 3; i += 1) await act(async () => Promise.resolve());
+    };
+
+    await act(async () => named('Edit')[0].click());
+    expect(named('Remove')).toHaveLength(1);
+
+    await openConfirm();
+    expect(deleteQuota).not.toHaveBeenCalled();
+    expect(confirmDialog()).toBeDefined();
+
+    await act(async () => named('cancel', confirmDialog())[0].click());
+    for (let i = 0; i < 3; i += 1) await act(async () => Promise.resolve());
+    expect(confirmDialog()).toBeUndefined();
+    expect(deleteQuota).not.toHaveBeenCalled();
+
+    await openConfirm();
+    await act(async () => named('Remove', confirmDialog())[0].click());
+    for (let i = 0; i < 5; i += 1) await act(async () => Promise.resolve());
+    expect(deleteQuota).toHaveBeenCalledTimes(1);
+    expect(deleteQuota.mock.calls[0].slice(0, 3)).toEqual([
+      'team',
+      'team-0',
+      'all',
+    ]);
   });
 });

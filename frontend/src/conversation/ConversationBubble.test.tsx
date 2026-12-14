@@ -534,6 +534,16 @@ describe('ConversationBubble', () => {
     ) as HTMLButtonElement;
     expect(edit.dataset.size).toBe('icon-xs');
     expect(edit.dataset.shape).toBe('pill');
+    // Hidden by opacity, not visibility: Tab reaches it, focus and touch show it.
+    // The classes sit on its wrapper (IconButton owns its effects).
+    const reveal = edit.parentElement as HTMLElement;
+    expect(edit.classList.contains('invisible')).toBe(false);
+    expect(reveal.classList.contains('invisible')).toBe(false);
+    expect(reveal.classList.contains('opacity-0')).toBe(true);
+    expect(reveal.classList.contains('group-focus-within:opacity-100')).toBe(
+      true,
+    );
+    expect(reveal.classList.contains('pointer-coarse:opacity-100')).toBe(true);
     await act(async () => edit.click());
 
     const cancel = buttonByText(en.conversation.edit.cancel);

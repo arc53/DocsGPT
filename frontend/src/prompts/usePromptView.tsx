@@ -261,8 +261,8 @@ export function usePromptView({
    * Args:
    *   popped: Browser Back left the view's history entry.
    *   then: Where the host goes once the view is left (its panel closes,
-   *     another step opens): at once, or after the question's Save and
-   *     leave or Leave without saving; never when the user stays.
+   *     another step opens): at once, or after the question's Save or
+   *     Don't save; never when the user stays.
    */
   const leave = (popped = false, then?: () => void): boolean => {
     afterLeave.current = then ?? null;

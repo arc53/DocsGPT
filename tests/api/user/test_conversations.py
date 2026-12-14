@@ -431,6 +431,26 @@ class TestGetSingleConversationHappy:
         assert data["queries"][0]["prompt"] == "hi"
         assert data["queries"][0]["response"] == "hello"
 
+    def test_returns_the_conversation_name(self, app, pg_conn):
+        """A chat opened outside the sidebar's loaded page still gets its title."""
+        from docsgpt.api.user.conversations.routes import (
+            GetSingleConversation,
+        )
+
+        user = "user-get-name"
+        conv_id = _seed_conversation(pg_conn, user, name="Quarterly freight review")
+
+        with _patch_conversations_db(pg_conn), app.test_request_context(
+            f"/api/get_single_conversation?id={conv_id}"
+        ):
+            from flask import request
+
+            request.decoded_token = {"sub": user}
+            response = GetSingleConversation().get()
+
+        assert response.status_code == 200
+        assert response.json["name"] == "Quarterly freight review"
+
     def test_the_owner_reads_the_whole_request_record(self, app, pg_conn):
         from docsgpt.api.user.conversations.routes import (
             GetSingleConversation,

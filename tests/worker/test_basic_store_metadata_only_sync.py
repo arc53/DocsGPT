@@ -4,12 +4,14 @@ whose file only changed its metadata: the catalog and the manifest take the chan
 
 from __future__ import annotations
 
+import dataclasses
 import os
 
 import pytest
 
 from docsgpt import worker
 from docsgpt.parser import incremental
+from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
 from docsgpt.storage.db.repositories.sources import SourcesRepository
 from tests.worker.test_basic_store_contract import (  # noqa: F401 - fixtures
     _by_path,
@@ -22,7 +24,7 @@ from tests.worker.test_incremental_sync import _rewrites, remote  # noqa: F401 -
 
 @pytest.mark.unit
 def test_a_connector_record_without_facts_gains_them_in_the_manifest_without_embedding(
-    drive_sync, client, pg_conn,  # noqa: F811
+    drive_sync, client, pg_conn, monkeypatch,  # noqa: F811
 ):
     loader, store, sync = drive_sync
     for f in loader.files.values():
@@ -31,11 +33,12 @@ def test_a_connector_record_without_facts_gains_them_in_the_manifest_without_emb
     before = _by_path(store)
     changed = os.path.join("Docs", "doc2.md")
 
-    # Records as a release before facts stored them.
+    # Records as a release before facts stored them; this release's listing names each file's author.
     source_id = store.source_id
     raw = dict(SourcesRepository(pg_conn).get_remote_files(source_id))
     raw["files"] = {fid: {k: v for k, v in rec.items() if k != "facts"} for fid, rec in raw["files"].items()}
     assert worker._save_source_sync_state(source_id, remote_files=raw)
+    _list_authors(loader, monkeypatch, {fid: "Ada Lovelace" for fid in loader.files})
     loader.files["id2"].update(version="v2", text="# Doc 2\n\nrewritten " * 20)
     client.embedded.clear()
 
@@ -47,11 +50,54 @@ def test_a_connector_record_without_facts_gains_them_in_the_manifest_without_emb
     assert result.get("files_metadata_updated") == 4
     files = SourcesRepository(pg_conn).get_remote_files(source_id)["files"]
     assert all(rec.get("facts") not in (None, incremental.NO_FACTS_TAG) for rec in files.values())
+    # The catalog takes them too, the unchanged files' rows keeping where they are.
+    rows = SourceDocumentsRepository(pg_conn).list_for_source(source_id)
+    assert len(rows) == 5, "catalog lost a row"
+    assert all(row["author"] == "Ada Lovelace" for row in rows), "catalog did not take the new author"
+    assert sorted(row["path"] for row in rows) == sorted(f["path"].replace(os.sep, "/") for f in loader.files.values())
 
     # Recorded: the next sync plans nothing for them.
     client.embedded.clear()
     again = sync()
     assert client.embedded == [] and not again.get("files_metadata_updated")
+
+
+@pytest.mark.unit
+def test_a_connector_files_new_facts_alone_reach_its_catalog_row_without_embedding(
+    drive_sync, client, pg_conn, monkeypatch,  # noqa: F811
+):
+    loader, store, sync = drive_sync
+    sync()
+    before = _by_path(store)
+    source_id = store.source_id
+    rows = {row["doc_key"]: row for row in SourceDocumentsRepository(pg_conn).list_for_source(source_id)}
+    _list_authors(loader, monkeypatch, {"id2": "Ada Lovelace"})
+    client.embedded.clear()
+
+    result = sync()
+
+    assert client.embedded == [] and _by_path(store) == before
+    assert result.get("files_metadata_updated") == 1
+    after = {row["doc_key"]: row for row in SourceDocumentsRepository(pg_conn).list_for_source(source_id)}
+    assert {key: row["author"] for key, row in after.items() if row["author"]} == {
+        next(key for key, row in rows.items() if row["upstream_id"] == "id2"): "Ada Lovelace",
+    }
+    # Only the fact changed: where the row is, its hash and its index time stay.
+    for key, row in after.items():
+        for column in ("id", "path", "filename", "title", "url", "content_hash", "indexed_at"):
+            assert row[column] == rows[key][column], (key, column)
+
+
+def _list_authors(loader, monkeypatch, authors):
+    """Have the loader's listing name each file's author from ``authors`` (file id -> name)."""
+    listed = loader.list_selection
+
+    def list_selection(source_config):
+        listing = listed(source_config)
+        entries = [dataclasses.replace(entry, author=authors.get(entry.id)) for entry in listing.entries]
+        return dataclasses.replace(listing, entries=entries)
+
+    monkeypatch.setattr(loader, "list_selection", list_selection)
 
 
 @pytest.mark.unit

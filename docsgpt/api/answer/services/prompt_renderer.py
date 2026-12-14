@@ -1,5 +1,5 @@
 import logging
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from docsgpt.retriever.base import quote_source_name
 from docsgpt.retriever.graph_relations import GRAPH_RELATIONS_KEY, format_graph_relations
@@ -89,29 +89,96 @@ def format_docs_for_prompt(docs: Optional[list]) -> Optional[str]:
     """
     if not docs:
         return None
-    parts = []
-    lists = []
-    i = 0
-    for doc in docs:
+    return _DOCUMENT_SEPARATOR.join(
+        "\n".join(_entry_parts(index, doc)) for index, doc in ((index, docs[pos]) for pos, index in _layout(docs))
+    )
+
+
+_DOCUMENT_SEPARATOR = "\n\n"
+
+
+def _layout(docs: list) -> List[Tuple[int, Optional[int]]]:
+    """The order ``format_docs_for_prompt`` renders ``docs`` in: the documents, numbered, then the file lists.
+
+    Args:
+        docs: The retrieved entries.
+
+    Returns:
+        list: ``(position, index)`` per entry, ``position`` in ``docs`` and
+        ``index`` the document's 1-based number, ``None`` for a file list.
+    """
+    numbered: List[Tuple[int, Optional[int]]] = []
+    lists: List[Tuple[int, Optional[int]]] = []
+    for position, doc in enumerate(docs):
         if is_file_list(doc):
-            knowledge = quote_source_name(doc.get("source_name"))
-            head = f"<knowledge>{knowledge}</knowledge>\n" if knowledge else ""
-            lists.append(f"<file_list>\n{head}<content>\n{doc.get('text', '')}\n</content>\n</file_list>")
-            continue
-        i += 1
-        lines = [f'<document index="{i}">']
-        knowledge = quote_source_name(doc.get("source_name"))
+            lists.append((position, None))
+        else:
+            numbered.append((position, len(numbered) + 1))
+    return numbered + lists
+
+
+def _entry_parts(index: Optional[int], doc: Dict[str, Any]) -> Tuple[str, str]:
+    """One entry's block in ``format_docs_for_prompt``, split before ``<content>``, without the line break there.
+
+    Args:
+        index: The document's 1-based number, ``None`` for a file list.
+        doc: The retrieved entry.
+
+    Returns:
+        tuple: ``(head, body)``: the opening tag and the labels, then the
+        content, the relations and the closing tag.
+    """
+    knowledge = quote_source_name(doc.get("source_name"))
+    content = f"<content>\n{doc.get('text', '')}\n</content>"
+    if index is None:
+        head = ["<file_list>"]
         if knowledge:
-            lines.append(f"<knowledge>{knowledge}</knowledge>")
-        for name, value in prompt_fields(doc):
-            lines.append(f"<{name}>{quote_source_name(value)}</{name}>")
-        lines.append(f"<content>\n{doc.get('text', '')}\n</content>")
-        relations = format_graph_relations(doc.get(GRAPH_RELATIONS_KEY))
-        if relations:
-            lines.append(f"<relations>\n{relations}\n</relations>")
-        lines.append("</document>")
-        parts.append("\n".join(lines))
-    return "\n\n".join(parts + lists)
+            head.append(f"<knowledge>{knowledge}</knowledge>")
+        return "\n".join(head), f"{content}\n</file_list>"
+    head = [f'<document index="{index}">']
+    if knowledge:
+        head.append(f"<knowledge>{knowledge}</knowledge>")
+    for name, value in prompt_fields(doc):
+        head.append(f"<{name}>{quote_source_name(value)}</{name}>")
+    body = [content]
+    relations = format_graph_relations(doc.get(GRAPH_RELATIONS_KEY))
+    if relations:
+        body.append(f"<relations>\n{relations}\n</relations>")
+    body.append("</document>")
+    return "\n".join(head), "\n".join(body)
+
+
+def relabeled_heads(scanned: Optional[list], docs: Optional[list]) -> Optional[List[Tuple[int, int, str]]]:
+    """Where ``docs`` label their documents otherwise than ``scanned`` did, in ``format_docs_for_prompt(scanned)``.
+
+    For the documents a retrieval verdict was given on (``scanned``) and the
+    same documents once their labels were masked (``docs``): each entry's
+    head (its opening tag and labels) as ``docs`` render it, at the offsets
+    the head of ``scanned`` holds in their prompt text, file lists included.
+    Only the heads are compared; the content, relations and closing tag are
+    left to the text the verdict masked.
+
+    Args:
+        scanned: The documents as they were rendered for the scan.
+        docs: The same documents, in the same order, after the verdict.
+
+    Returns:
+        list: ``(start, end, head)`` per entry whose head changed, in prompt
+        order; ``None`` when the two are not the same number of documents.
+    """
+    scanned, docs = list(scanned or ()), list(docs or ())
+    if len(scanned) != len(docs):
+        return None
+    swaps: List[Tuple[int, int, str]] = []
+    offset = 0
+    for position, index in _layout(scanned):
+        before, after = scanned[position], docs[position]
+        head, body = _entry_parts(index, before)
+        new_head = _entry_parts(index, after)[0] if after is not before else head
+        if new_head != head:
+            swaps.append((offset, offset + len(head), new_head))
+        offset += len(head) + 1 + len(body) + len(_DOCUMENT_SEPARATOR)
+    return swaps
 
 
 def resolve_prompt_skeleton(

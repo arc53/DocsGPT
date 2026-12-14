@@ -485,6 +485,84 @@ describe('ConnectWizard', () => {
     expect(body.dataset.state).toBe('open');
   });
 
+  it('explains immediate permission saving once inside the Tools disclosure', async () => {
+    service.createConnection.mockResolvedValue({
+      success: true,
+      connection: { id: 'conn-1' },
+    });
+    setupOk([], [TELEGRAM_TOOL, { ...TELEGRAM_TOOL, id: 'tool-2' }]);
+    await render(base);
+    await connectWithKey('123:abc');
+    const toggle = button('settings.connectors.wizard.toolsHeading:2')!;
+    const hints = Array.from(document.body.querySelectorAll('p')).filter(
+      (el) => el.textContent === 'settings.connectors.wizard.permissionChanges',
+    );
+    expect(hints).toHaveLength(1);
+    const hint = hints[0];
+    const panel = document.getElementById(
+      toggle.getAttribute('aria-controls')!,
+    )!;
+    expect(hint.closest('[inert]')).toBe(panel);
+    await act(async () => toggle.click());
+    expect(hint.closest('[inert]')).toBeNull();
+    expect(
+      hint.compareDocumentPosition(panel.querySelector('[data-access]')!) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    await act(async () => toggle.click());
+    expect(hint.closest('[inert]')).toBe(panel);
+    expect(service.setToolPermissions).not.toHaveBeenCalled();
+  });
+
+  it('skips the permission hint when none of the tools have actions', async () => {
+    service.createConnection.mockResolvedValue({
+      success: true,
+      connection: { id: 'conn-1' },
+    });
+    setupOk([], [{ ...TELEGRAM_TOOL, actions: [] }]);
+    await render(base);
+    await connectWithKey('123:abc');
+    expect(document.body.textContent).not.toContain(
+      'settings.connectors.wizard.permissionChanges',
+    );
+    expect(button('settings.connectors.wizard.tryInChat')).toBeDefined();
+  });
+
+  it('lets separate tools save independently even when the second reply arrives first', async () => {
+    service.createConnection.mockResolvedValue({
+      success: true,
+      connection: { id: 'conn-1' },
+    });
+    const second = { ...TELEGRAM_TOOL, id: 'tool-2' };
+    setupOk([], [TELEGRAM_TOOL, second]);
+    const first = Promise.withResolvers<unknown>();
+    service.setToolPermissions
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce({
+        success: true,
+        tool: {
+          ...second,
+          actions: [{ ...second.actions[0], permission: 'off' }],
+        },
+      });
+    await render(base);
+    await connectWithKey('123:abc');
+    await act(async () =>
+      button('settings.connectors.wizard.toolsHeading:2')!.click(),
+    );
+    const choices = document.body.querySelectorAll<HTMLButtonElement>(
+      '[data-permission="off"]',
+    );
+    await act(async () => choices[0].click());
+    await act(async () => choices[1].click());
+    expect(
+      service.setToolPermissions.mock.calls.map((call) => call[1]),
+    ).toEqual(['tool-1', 'tool-2']);
+    await act(async () => first.resolve({ success: false }));
+    expect(choices[0].dataset.state).toBe('off');
+    expect(choices[1].dataset.state).toBe('on');
+  });
+
   it('names the account when the user gives it a name', async () => {
     service.createConnection.mockResolvedValue({
       success: true,
@@ -1922,6 +2000,17 @@ describe('ConnectWizard', () => {
       expect(document.body.textContent).toContain('pick-team');
       // Syncing is why it opened: no question about it.
       expect(knowledgeSwitch()).toBeNull();
+    });
+
+    it('offers the file-link switch by the ingest the preset syncs with, on', async () => {
+      await render(linear, vi.fn(), {
+        mode: 'sync',
+        connectionId: 'conn-lin',
+      });
+      await click('settings.connectors.wizard.retrievalSettings');
+      const links = document.body.querySelector('#retrieval-show-links');
+      expect(links).not.toBeNull();
+      expect(links!.getAttribute('aria-checked')).toBe('true');
     });
   });
 });

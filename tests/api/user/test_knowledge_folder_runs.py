@@ -90,7 +90,7 @@ class TestAgentRuns:
         _agent(pg_conn, knowledge_folder_ids=[folder])
         seen = {}
 
-        def _search_sources(query, source_ids, chunks):
+        def _search_sources(query, source_ids, chunks, origins=None):
             seen["ids"] = source_ids
             return []
 
@@ -410,7 +410,7 @@ class TestBorrowedSourcesStayInside:
         _agent(pg_conn, knowledge_folder_ids=[folder])
         seen = {}
 
-        def _search_sources(query, source_ids, chunks):
+        def _search_sources(query, source_ids, chunks, origins=None):
             seen["ids"] = source_ids
             return []
 

@@ -212,6 +212,7 @@ export default function CreateAccessTokenModal({
 
   return (
     <Modal
+      longForm
       open={open}
       onOpenChange={(o) => !o && handleClose()}
       title={t('settings.accessTokens.create.title')}

@@ -2,6 +2,8 @@ import { workspaceHeader } from '../../workspace/requestWorkspace';
 import apiClient, { throttledApiClient } from '../client';
 import endpoints from '../endpoints';
 
+type ToolCreateOptions = { idempotencyKey: string; signal: AbortSignal };
+
 const userService = {
   getConfig: (): Promise<any> =>
     throttledApiClient.get(endpoints.USER.CONFIG, null),
@@ -363,12 +365,33 @@ const userService = {
     token: string | null,
   ): Promise<Response> =>
     apiClient.put(endpoints.USER.WIKI_SETTINGS(sourceId), data, token),
-  getAvailableTools: (token: string | null): Promise<any> =>
-    apiClient.get(endpoints.USER.GET_AVAILABLE_TOOLS, token),
-  getUserTools: (token: string | null): Promise<any> =>
-    apiClient.get(endpoints.USER.GET_USER_TOOLS, token),
-  createTool: (data: any, token: string | null): Promise<any> =>
-    apiClient.post(endpoints.USER.CREATE_TOOL, data, token),
+  getAvailableTools: (
+    token: string | null,
+    signal?: AbortSignal,
+  ): Promise<Response> =>
+    apiClient.get(endpoints.USER.GET_AVAILABLE_TOOLS, token, {}, signal),
+  getUserTools: (
+    token: string | null,
+    options?: ToolCreateOptions,
+  ): Promise<Response> =>
+    apiClient.get(
+      endpoints.USER.GET_USER_TOOLS,
+      token,
+      options ? { 'Idempotency-Key': options.idempotencyKey } : {},
+      options?.signal,
+    ),
+  createTool: (
+    data: unknown,
+    token: string | null,
+    options?: ToolCreateOptions,
+  ): Promise<Response> =>
+    apiClient.post(
+      endpoints.USER.CREATE_TOOL,
+      data,
+      token,
+      options ? { 'Idempotency-Key': options.idempotencyKey } : {},
+      options?.signal,
+    ),
   updateToolStatus: (data: any, token: string | null): Promise<any> =>
     apiClient.post(endpoints.USER.UPDATE_TOOL_STATUS, data, token),
   updateTool: (data: any, token: string | null): Promise<any> =>

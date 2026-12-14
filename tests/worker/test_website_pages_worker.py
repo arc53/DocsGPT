@@ -7,11 +7,17 @@ import pytest
 from docsgpt import worker
 from docsgpt.api.user import tasks
 from docsgpt.core.settings import settings
+from docsgpt.parser import incremental
 from docsgpt.parser.remote import web_loader
+from docsgpt.parser.remote.page_content import document_key
+from docsgpt.parser.remote.remote_documents import remote_identity
 from docsgpt.parser.schema.base import Document
+from docsgpt.storage.db.document_identity import DocumentRecord, url_key
+from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
 from docsgpt.storage.db.repositories.sources import SourcesRepository
 from docsgpt.vectorstore import vector_creator
 from docsgpt.vectorstore.index_lock import SourceBusy
+from tests.api.user.sync_messages import assert_sync_binds_on_both_releases
 
 USER = "u-pages"
 EDITOR = "editor-1"
@@ -81,13 +87,19 @@ class FakeStore:
         self.log.append(("batch", len(texts)))
         return BaseVectorStore.add_chunks(self, texts, metadatas)
 
-    def chunk_ids_by_source_paths(self, paths):
+    def chunk_ids_by_source_paths(self, paths, manual=True):
         wanted = set(paths)
-        return [cid for cid, c in self.chunks.items() if c["metadata"].get("source") in wanted]
+        return [
+            cid for cid, c in self.chunks.items()
+            if c["metadata"].get("source") in wanted and (manual or c["metadata"].get("chunk_origin") != "manual")
+        ]
 
-    def chunk_ids_by_file_paths(self, paths):
+    def chunk_ids_by_file_paths(self, paths, manual=True):
         wanted = set(paths)
-        return [cid for cid, c in self.chunks.items() if c["metadata"].get("file_path") in wanted]
+        return [
+            cid for cid, c in self.chunks.items()
+            if c["metadata"].get("file_path") in wanted and (manual or c["metadata"].get("chunk_origin") != "manual")
+        ]
 
     def get_chunks(self):
         return [{"doc_id": cid, "text": c["text"], "metadata": dict(c["metadata"])} for cid, c in self.chunks.items()]
@@ -185,14 +197,20 @@ def _unlist(pg_conn, source, *urls):
 
 
 def _redirecting_loader(monkeypatch, pipeline, redirects):
-    """``WebLoader.load_data`` following ``redirects`` (asked address to final one), as the loader notes them."""
+    """``WebLoader.load_data`` following ``redirects`` (asked address to final one), as the loader notes them.
+
+    Each page carries the identity of the address it answered from, as a fetched page does.
+    """
 
     def load(self, inputs):
         pipeline["fetch_calls"].append((list(inputs), self.keep_links))
         docs = []
         for url in inputs:
             final = redirects.get(url, url)
-            extra = {"source": final, "title": "T", **({"requested_urls": [url]} if final != url else {})}
+            extra = {
+                "source": final, "title": "T", **remote_identity(url_key, final, url=final),
+                **({"requested_urls": [url]} if final != url else {}),
+            }
             docs.append(Document(f"text of {final}", extra_info=extra))
         return docs
 
@@ -426,6 +444,19 @@ class TestRefreshPage:
         assert leaf["title"] == "Title a"
         assert leaf["fetched_at"] != OLD
 
+    def test_a_chunk_added_by_hand_under_the_pages_address_stays(
+        self, pg_conn, patch_worker_db, task_self, source, pipeline,
+    ):
+        # Refreshing a page replaces what was fetched, never a chunk someone added (D23).
+        store = pipeline["store"]
+        manual = store.seed("Added by hand", "https://docs.x.io/a", "a.md")
+        store.chunks[manual]["metadata"]["chunk_origin"] = "manual"
+        pipeline["pages"]["https://docs.x.io/a"] = "New A"
+
+        run(task_self, source, "refresh", file_path="a.md", url="https://docs.x.io/a")
+
+        assert sorted(store.texts_for("https://docs.x.io/a")) == ["Added by hand", "New A"]
+
     def test_a_failed_fetch_keeps_the_old_content(self, pg_conn, patch_worker_db, task_self, source, pipeline):
         with pytest.raises(ValueError):
             run(task_self, source, "refresh", file_path="a.md", url="https://docs.x.io/a")
@@ -506,6 +537,32 @@ class TestRemovePages:
         assert all(payload["task_id"] == "remove-1" for _, payload in pipeline["events"])
         assert pipeline["events"][-1][1]["operation"] == "remove_pages"
         assert pipeline["fetch_calls"] == []
+
+    def test_the_tokens_keep_the_chunks_added_by_hand(self, pg_conn, patch_worker_db, task_self, two_pages, pipeline):
+        SourcesRepository(pg_conn).set_metadata_key(
+            str(two_pages["id"]), USER, "manual_chunks", [{"source": "Docs", "tokens": 6}, {"source": "Docs"}],
+        )
+        run(task_self, two_pages, "remove", pages=[B])
+
+        assert _source_row(pg_conn, two_pages)["tokens"] == 40 + 6
+
+    def test_a_chunk_added_by_hand_to_the_page_stays_and_is_listed_as_added_by_hand(
+        self, pg_conn, patch_worker_db, task_self, two_pages, pipeline,
+    ):
+        # Removing a page deletes what was fetched, never a chunk someone added (D23), as a sync does.
+        from docsgpt.api.user.sources.chunks import unattached_manual_chunks
+
+        store = pipeline["store"]
+        manual = store.seed("Added by hand", "https://docs.x.io/guide/b", "guide/b.md")
+        store.chunks[manual]["metadata"]["chunk_origin"] = "manual"
+
+        run(task_self, two_pages, "remove", pages=[B])
+
+        assert store.texts_for("https://docs.x.io/guide/b") == ["Added by hand"]
+        tree = _tree(pg_conn, two_pages)
+        assert tree == {"a.md": _leaf("https://docs.x.io/a", 40)}
+        # Its page gone, the file tree shows it under "Added by hand".
+        assert [chunk["doc_id"] for chunk in unattached_manual_chunks(store.get_chunks(), tree)] == [manual]
 
     def test_a_folder_goes_in_one_delete(self, pg_conn, patch_worker_db, task_self, two_pages, pipeline):
         store = pipeline["store"]
@@ -629,6 +686,20 @@ class TestRemoveByAddress:
         assert store.texts_for("https://docs.x.io/keep.html") == ["other page"]
         assert list(_tree(pg_conn, src)) == ["keep.md"]
 
+    @pytest.mark.parametrize("resolved", ["", "https://docs.x.io/old.html"])
+    def test_a_chunk_added_by_hand_to_a_legacy_leaf_stays(self, pg_conn, patch_worker_db, task_self, pipeline, resolved):
+        store = pipeline["store"]
+        store.chunks.clear()
+        store.seed("legacy page", "https://docs.x.io/old.html", "old.md")
+        manual = store.seed("Added by hand", resolved or "Docs", "old.md")
+        store.chunks[manual]["metadata"]["chunk_origin"] = "manual"
+        src = _website(pg_conn, {"old.md": dict(LEGACY)}, "https://docs.x.io/", type="crawler")
+
+        run(task_self, src, "remove", pages=[{"path": "old.md", "url": resolved, "requested_urls": []}])
+
+        assert [chunk["text"] for chunk in store.chunks.values()] == ["Added by hand"]
+        assert _tree(pg_conn, src) == {}
+
     def test_a_resolved_address_never_takes_a_leaf_that_has_one(self, pg_conn, patch_worker_db, task_self, pipeline):
         # Only a leaf without an address falls back to its path.
         src = _website(pg_conn, {"a.md": _leaf("https://docs.x.io/a", 40)}, {"entries": []})
@@ -703,6 +774,42 @@ class TestADeleteThatFailsQuietly:
         assert store.texts_for("https://docs.x.io/guide/b") == ["B one"]
         assert "b.md" in _tree(pg_conn, two_pages)["guide"]
         assert pipeline["events"][-1][0] == "source.ingest.failed"
+
+    def test_a_refresh_whose_old_copy_stays_stores_the_pages_record_as_pending(
+        self, pg_conn, patch_worker_db, task_self, source, pipeline, monkeypatch,
+    ):
+        # The tree lists the new copy, but the old one is still searchable
+        # beside it: the next sync must redo the page, not keep it by its hash.
+        store = SwallowingStore()
+        store.seed("old A", "https://docs.x.io/a", "a.md")
+        store.fail_ids = set(store.chunks)
+        self._use(monkeypatch, store)
+        record = {"text_sha": "old-text", "meta_sha": "old-meta", "tokens": 40}
+        SourcesRepository(pg_conn).update(
+            str(source["id"]), USER, {"remote_files": incremental.build_manifest("content", "k", {"a.md": record})},
+        )
+        pipeline["pages"]["https://docs.x.io/a"] = "New A"
+
+        run(task_self, source, "refresh", file_path="a.md", url="https://docs.x.io/a")
+
+        assert sorted(store.texts_for("https://docs.x.io/a")) == ["New A", "old A"]
+        stored = SourcesRepository(pg_conn).get_remote_files(str(source["id"]))["files"]["a.md"]
+        assert stored["text_sha"] is None
+        assert stored["tokens"] == _tree(pg_conn, source)["a.md"]["token_count"]
+
+    def test_a_refresh_whose_old_copy_goes_stores_the_new_copys_record(
+        self, pg_conn, patch_worker_db, task_self, source, pipeline,
+    ):
+        record = {"text_sha": "old-text", "meta_sha": "old-meta", "tokens": 40}
+        SourcesRepository(pg_conn).update(
+            str(source["id"]), USER, {"remote_files": incremental.build_manifest("content", "k", {"a.md": record})},
+        )
+        pipeline["pages"]["https://docs.x.io/a"] = "New A"
+
+        run(task_self, source, "refresh", file_path="a.md", url="https://docs.x.io/a")
+
+        stored = SourcesRepository(pg_conn).get_remote_files(str(source["id"]))["files"]["a.md"]
+        assert stored["text_sha"] not in (None, "old-text")
 
     def test_ids_already_gone_are_not_a_failure(self, pg_conn, patch_worker_db, task_self, two_pages, pipeline):
         # FAISS and pgvector skip an id that isn't there; one deleted meanwhile is as good as deleted.
@@ -843,6 +950,139 @@ class TestTheTreeAndTheChunksAgree:
         store = pipeline["store"]
         assert store.texts_for("https://docs.x.io/a") == []
         assert store.texts_for("https://docs.x.io/new-a") == ["text of https://docs.x.io/new-a"]
+
+    @pytest.mark.parametrize("final", ["https://docs.x.io/guide/b", "https://docs.x.io/guide/b/"])
+    def test_a_refresh_that_redirects_onto_another_stored_page_leaves_nothing_of_its_entry(
+        self, pg_conn, patch_worker_db, task_self, two_pages, pipeline, monkeypatch, final,
+    ):
+        # ``a`` now leads to ``guide/b``, or to an address variant of it: the
+        # page goes on a.md, and guide/b.md's entry, row and chunks all go.
+        source_id = str(two_pages["id"])
+        catalog = SourceDocumentsRepository(pg_conn)
+        catalog.upsert(source_id, [
+            DocumentRecord(doc_key=document_key(page["url"]), path=page["path"], url=page["url"]) for page in (A, B)
+        ])
+        _redirecting_loader(monkeypatch, pipeline, {"https://docs.x.io/a": final})
+
+        run(task_self, two_pages, "refresh", file_path="a.md", url="https://docs.x.io/a")
+
+        assert list(_tree(pg_conn, two_pages)) == ["a.md"]
+        assert [row["path"] for row in catalog.list_for_source(source_id)] == ["a.md"]
+        assert [c["text"] for c in pipeline["store"].chunks.values()] == [f"text of {final}"]
+
+
+class SyncableStore(SwallowingStore):
+    """A ``SwallowingStore`` the incremental sync can delete from one chunk at a time."""
+
+    def delete_chunk(self, chunk_id):
+        if chunk_id in self.fail_ids or self.chunks.pop(chunk_id, None) is None:
+            raise RuntimeError(f"could not delete {chunk_id}")
+
+
+@pytest.mark.unit
+class TestARedirectMergeWhoseOldCopyStays:
+    """``a`` now redirects to ``b``, stored at a path its address doesn't give it (``b-2.md``).
+
+    The merge puts the page on a.md and drops b-2.md's entry; when b-2.md's old
+    chunks can't be found or deleted, the next sync must still take them out.
+    """
+
+    B_URL = "https://docs.x.io/b"
+
+    @pytest.fixture
+    def merged(self, pg_conn, pipeline, monkeypatch):
+        store = SyncableStore()
+        monkeypatch.setattr(vector_creator.VectorCreator, "create_vectorstore", lambda *a, **k: store)
+        monkeypatch.setattr(worker.ChunkerCreator, "create_chunker", lambda *a, **k: ParagraphChunker())
+        store.seed("old A", "https://docs.x.io/a", "a.md")
+        old_b = store.seed("old B", self.B_URL, "b-2.md")
+        src = _website(
+            pg_conn, {"a.md": _leaf("https://docs.x.io/a", 4), "b-2.md": _leaf(self.B_URL, 4)},
+            _listing("https://docs.x.io/a", self.B_URL), tokens="8",
+        )
+        record = {"text_sha": "old-text", "meta_sha": "old-meta", "tokens": 4}
+        SourcesRepository(pg_conn).update(str(src["id"]), USER, {
+            "remote_files": incremental.build_manifest("content", "k", {"a.md": record, "b-2.md": record}),
+        })
+        return {"source": src, "store": store, "old_b": old_b}
+
+    def _manifest(self, pg_conn, source):
+        return SourcesRepository(pg_conn).get_remote_files(str(source["id"]))["files"]
+
+    def _next_sync(self, pg_conn, source, final):
+        """The next scheduled sync's incremental pass: it loads the page at the path its address gives it."""
+        from types import SimpleNamespace
+
+        from docsgpt.parser.remote.base import url_to_virtual_path
+
+        path = url_to_virtual_path(final)
+        docs = [SimpleNamespace(page_content="B now", metadata={"source": final, "file_path": path, "title": "T"})]
+        return worker._sync_remote_changes(
+            MagicMock(), user=USER, actor_id=None, name_job="Docs", loader="website", source_id=str(source["id"]),
+            docs=docs, content_files=worker._content_files(docs), key="k", cfg=MagicMock(), tokens=2,
+            directory_structure={path: _leaf(final, 2)}, connection_id=None,
+            remote_loader=SimpleNamespace(report={}, fetch_failed={}, gone=set()), fetched_at=OLD,
+        )
+
+    def test_a_failed_delete_leaves_the_old_copys_path_pending_and_the_next_sync_takes_it_out(
+        self, pg_conn, patch_worker_db, task_self, merged, pipeline, monkeypatch,
+    ):
+        store, src = merged["store"], merged["source"]
+        store.fail_ids = {merged["old_b"]}
+        _redirecting_loader(monkeypatch, pipeline, {"https://docs.x.io/a": self.B_URL})
+
+        run(task_self, src, "refresh", file_path="a.md", url="https://docs.x.io/a")
+
+        assert list(_tree(pg_conn, src)) == ["a.md"]
+        assert "old B" in [c["text"] for c in store.chunks.values()]
+        pending = self._manifest(pg_conn, src)
+
+        store.fail_ids = set()
+        self._next_sync(pg_conn, src, self.B_URL)
+
+        assert sorted(c["text"] for c in store.chunks.values()) == ["B now"]
+        assert "b-2.md" not in self._manifest(pg_conn, src)
+        assert pending["b-2.md"]["text_sha"] is None and pending["a.md"]["text_sha"] is None
+
+    def test_a_failed_listing_of_the_old_entry_leaves_its_path_pending_and_the_next_sync_takes_it_out(
+        self, pg_conn, patch_worker_db, task_self, merged, pipeline, monkeypatch,
+    ):
+        # ``a`` leads to an address variant of ``b``: b-2.md's chunks are found
+        # only by its own address, and that listing fails.
+        store, src = merged["store"], merged["source"]
+        final = self.B_URL + "/"
+        real_list = store.chunk_ids_by_source_paths
+
+        def listing_down_for_the_old_entry(paths, manual=True):
+            if list(paths) == [self.B_URL]:
+                raise RuntimeError("store unavailable")
+            return real_list(paths, manual)
+
+        store.chunk_ids_by_source_paths = listing_down_for_the_old_entry
+        _redirecting_loader(monkeypatch, pipeline, {"https://docs.x.io/a": final})
+
+        run(task_self, src, "refresh", file_path="a.md", url="https://docs.x.io/a")
+
+        assert "old B" in [c["text"] for c in store.chunks.values()]
+        pending = self._manifest(pg_conn, src)
+
+        store.chunk_ids_by_source_paths = real_list
+        self._next_sync(pg_conn, src, final)
+
+        assert sorted(c["text"] for c in store.chunks.values()) == ["B now"]
+        assert pending["b-2.md"]["text_sha"] is None
+
+    def test_a_merge_whose_old_copy_goes_marks_nothing_pending(
+        self, pg_conn, patch_worker_db, task_self, merged, pipeline, monkeypatch,
+    ):
+        store, src = merged["store"], merged["source"]
+        _redirecting_loader(monkeypatch, pipeline, {"https://docs.x.io/a": self.B_URL})
+
+        run(task_self, src, "refresh", file_path="a.md", url="https://docs.x.io/a")
+
+        assert [c["text"] for c in store.chunks.values()] == [f"text of {self.B_URL}"]
+        files = self._manifest(pg_conn, src)
+        assert list(files) == ["a.md"] and files["a.md"]["text_sha"] not in (None, "old-text")
 
 
 @pytest.mark.unit
@@ -1146,6 +1386,9 @@ class TestTheCapHolds:
         assert kwargs["user"] == USER and kwargs["actor_id"] == EDITOR
         assert kwargs["sync_frequency"] == "weekly"
         assert [e["url"] for e in kwargs["source_data"]["entries"]] == ["https://docs.x.io/", "https://docs.x.io/p0"]
+        # A source row has no retriever; one is still sent, which a worker not upgraded yet requires.
+        assert kwargs["retriever"] == "classic"
+        assert_sync_binds_on_both_releases(kwargs=kwargs)
         kind, payload = pipeline["events"][-1]
         assert kind == "source.ingest.completed"
         assert payload["mode"] == "sync" and payload["sync_task_id"] == "sync-1" and payload["pages"] == 0
@@ -1553,6 +1796,51 @@ class TestAGraphSource:
 
         assert graph["store"].deleted == [(str(source["id"]), ["old-1"])]
         assert "a.md" in _tree(pg_conn, source)
+
+    def test_a_refresh_whose_old_copy_stays_in_part_drops_only_the_deleted_chunks_from_the_graph(
+        self, pg_conn, patch_worker_db, task_self, source, pipeline, graph,
+    ):
+        _make_graph(pg_conn, source)
+        store = pipeline["store"]
+        real_delete = store.delete_chunks
+
+        def delete_one(chunk_ids):
+            real_delete(list(chunk_ids)[:1])
+            return 1
+
+        store.delete_chunks = delete_one
+        pipeline["pages"]["https://docs.x.io/a"] = "New A"
+        _refresh_a(task_self, source)
+
+        assert "old-2" in store.chunks
+        assert graph["store"].deleted == [(str(source["id"]), ["old-1"])]
+
+    def test_a_refresh_whose_store_cannot_be_listed_after_a_failed_delete_keeps_the_graph(
+        self, pg_conn, patch_worker_db, task_self, source, pipeline, graph,
+    ):
+        _make_graph(pg_conn, source)
+        store = pipeline["store"]
+        real_delete = store.delete_chunks
+        real_list = store.chunk_ids_by_source_paths
+        listings = []
+
+        def delete_one(chunk_ids):
+            real_delete(list(chunk_ids)[:1])
+            return 1
+
+        def list_until_the_delete(paths, **kwargs):
+            # The listing before the change works; every one after the delete fails.
+            listings.append(paths)
+            if len(listings) > 1:
+                raise ConnectionError("vector store unavailable")
+            return real_list(paths, **kwargs)
+
+        store.delete_chunks = delete_one
+        store.chunk_ids_by_source_paths = list_until_the_delete
+        pipeline["pages"]["https://docs.x.io/a"] = "New A"
+        _refresh_a(task_self, source)
+
+        assert graph["store"].deleted == []
 
     def test_a_faiss_removal_whose_save_fails_keeps_the_graph(
         self, pg_conn, patch_worker_db, task_self, source, pipeline, graph, monkeypatch,

@@ -1,3 +1,6 @@
+import type { TFunction } from 'i18next';
+
+import { labelLocation } from '../chunkUtils';
 import {
   normalizeEdgeLabel,
   type FoldedGraphTypes,
@@ -198,18 +201,23 @@ export function chunkFileName(
 /**
  * What a chunk tile or a citation is named by: its document's title (the
  * file name for a chunk the API sent no title for), then where in the
- * document it sits, joined by " · ".
+ * document it sits (in the UI language, `labelLocation`), joined by " · ".
  *
  * @param item A chunk or a citation.
+ * @param t The translate function.
  * @returns The label, or '' when nothing names it.
  */
-export function chunkDocumentLabel(item: {
-  document_title?: string | null;
-  location?: string | null;
-  metadata?: Record<string, unknown>;
-}): string {
+export function chunkDocumentLabel(
+  item: {
+    document_title?: string | null;
+    location?: string | null;
+    loc?: Record<string, unknown> | null;
+    metadata?: Record<string, unknown>;
+  },
+  t?: TFunction,
+): string {
   const title = pickString(item.document_title) || chunkFileName(item.metadata);
-  return [title, pickString(item.location)].filter(Boolean).join(' · ');
+  return [title, labelLocation(item, t)].filter(Boolean).join(' · ');
 }
 
 /**

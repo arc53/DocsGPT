@@ -62,6 +62,9 @@ interface MoreDeleted {
   paged: boolean;
 }
 
+// A next page refused because the wiki no longer holds its cursor's page.
+const GONE = Symbol('cursor gone');
+
 const NO_MORE: MoreDeleted = {
   next: null,
   loading: false,
@@ -173,7 +176,8 @@ export default function WikiHistoryPanel({
   });
   const [listAttempt, setListAttempt] = useState(0);
   const [more, setMore] = useState<MoreDeleted>(NO_MORE);
-  // Bumped by each first load, so an older page that lands after a reopen is dropped.
+  // Bumped by each first load and each close, so an older page that lands
+  // after a close or a reopen is dropped.
   const listGeneration = useRef(0);
   const [selected, setSelected] = useState<WikiRevisionNode | null>(null);
   const [lastViewed, setLastViewed] = useState<string | null>(null);
@@ -182,6 +186,16 @@ export default function WikiHistoryPanel({
   const [confirming, setConfirming] = useState(false);
   // A restore was refused because the page changed since it was read.
   const [changedNotice, setChangedNotice] = useState(false);
+  // Said above the Deleted pages list once it is read again: a restore was
+  // refused (another page took its path, or it was restored meanwhile), or
+  // the next page was refused because the list changed under its cursor.
+  const [deletedNotice, setDeletedNotice] = useState<
+    'deletedConflictNotice' | 'deletedListChangedNotice' | null
+  >(null);
+  // The list was read again after a refused next page; a second refusal before
+  // a page loads shows the error instead, so a list that keeps changing (or a
+  // server that refuses every cursor) cannot start it over and over.
+  const restartedAfterGone = useRef(false);
   // Bumped to read the list again after a refusal, keeping the version open.
   const [listRefresh, setListRefresh] = useState(0);
   const keepSelection = useRef(false);
@@ -195,13 +209,20 @@ export default function WikiHistoryPanel({
 
   useEffect(() => {
     // Reset as it opens, not as it closes, so the panel keeps its content
-    // while it slides out.
-    if (!open) return;
+    // while it slides out. Closing ends the list's generation, so a next page
+    // that lands while it is closed is dropped and cannot carry its selection
+    // or notice into the next open.
+    if (!open) {
+      listGeneration.current += 1;
+      return;
+    }
     if (!keepSelection.current) {
       setSelected(null);
       setLastViewed(null);
       setConfirming(false);
       setChangedNotice(false);
+      setDeletedNotice(null);
+      restartedAfterGone.current = false;
     }
     keepSelection.current = false;
     let cancelled = false;
@@ -257,11 +278,24 @@ export default function WikiHistoryPanel({
         tokenRef.current,
       )
       .then((response) => {
+        if (response.status === 409 && !restartedAfterGone.current) {
+          return GONE;
+        }
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         return response.json();
       })
       .then((data) => {
         if (generation !== listGeneration.current) return;
+        // The wiki no longer holds the page the cursor names (it was restored
+        // and its tombstone pruned): read the list again from the start.
+        if (data === GONE) {
+          restartedAfterGone.current = true;
+          setDeletedNotice('deletedListChangedNotice');
+          keepSelection.current = true;
+          setListRefresh((n) => n + 1);
+          return;
+        }
+        restartedAfterGone.current = false;
         const batch: WikiRevisionNode[] = data?.pages ?? [];
         setList((current) => {
           if (current.state !== 'ready') return current;
@@ -354,6 +388,7 @@ export default function WikiHistoryPanel({
     versionTitle !== (page?.title?.trim() || null);
 
   const openRevision = (revision: WikiRevisionNode) => {
+    setDeletedNotice(null);
     setSelected(revision);
     setLastViewed(revision.id);
   };
@@ -382,17 +417,23 @@ export default function WikiHistoryPanel({
         return;
       }
     }
+    // A deleted page refused: back to the list, read again, and say why
+    // above it; nothing was written.
+    if (outcome.status === 'conflict' && mode === 'deleted') {
+      setDeletedNotice('deletedConflictNotice');
+      setConfirming(false);
+      setSelected(null);
+      keepSelection.current = true;
+      setListRefresh((n) => n + 1);
+      return;
+    }
     if (outcome.status !== 'restored') throw outcome.status;
     if (outcome.page) onRestored(outcome.page);
     onOpenChange(false);
   };
 
   const restoreError = (reason: unknown) => {
-    if (reason === 'conflict') {
-      return mode === 'deleted'
-        ? t(`${KEY}.conflictDeleted`)
-        : t(`${KEY}.conflict`);
-    }
+    if (reason === 'conflict') return t(`${KEY}.conflict`);
     if (reason === 'forbidden') return t('settings.sources.wiki.forbidden');
     return t('common.actionFailed');
   };
@@ -702,7 +743,22 @@ export default function WikiHistoryPanel({
       <SidePanel open={open} onOpenChange={onOpenChange}>
         {selected ? versionHeader(selected) : listHeader}
         <PanelBody>
-          {selected ? renderVersion(selected) : renderList()}
+          {selected ? (
+            renderVersion(selected)
+          ) : (
+            <>
+              {/* Said once the list is read again: while it loads that is not
+                  yet so, and beside a failed read it is not so at all. */}
+              {deletedNotice && list.state === 'ready' ? (
+                <Alert variant="warning">
+                  <AlertDescription>
+                    {t(`${KEY}.${deletedNotice}`)}
+                  </AlertDescription>
+                </Alert>
+              ) : null}
+              {renderList()}
+            </>
+          )}
         </PanelBody>
         {canRestore ? (
           <PanelFooter>

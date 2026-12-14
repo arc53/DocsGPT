@@ -8,7 +8,13 @@ import {
   Unplug,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { useDispatch, useSelector } from 'react-redux';
@@ -37,6 +43,7 @@ import { Switch } from '../components/ui/switch';
 import { PanelBody, PanelHeader, SidePanel } from '../components/ui/side-panel';
 import { ToggleGroup, ToggleGroupItem } from '../components/ui/toggle-group';
 import { Spinner } from '../components/ui/spinner';
+import { StatusTag } from '../components/ui/status-mark';
 import { showActionToast } from '../notifications/actionToastSlice';
 import type { SSEEvent } from '../notifications/notificationsSlice';
 import ConfirmationModal from '../modals/ConfirmationModal';
@@ -611,7 +618,6 @@ function AccountRow({
     label: t('settings.connectors.detail.remove'),
     onClick: () => onRemove(detail),
     variant: 'destructive',
-    separatorBefore: true,
   });
 
   return (
@@ -675,6 +681,49 @@ function AccountRow({
   );
 }
 
+/** As on the source card, include a schedule only when it has one. */
+function lastSyncText(t: TFunction, source: ConnectionSource) {
+  if (!source.last_sync) return;
+  const when =
+    formatRelative(source.last_sync) ?? formatDateTime(source.last_sync);
+  return source.sync_frequency && source.sync_frequency !== 'never'
+    ? t('settings.sources.website.synced', {
+        frequency: t(
+          `settings.sources.syncFrequency.${source.sync_frequency}`,
+          {
+            defaultValue: source.sync_frequency,
+          },
+        ),
+        when,
+        interpolation: { escapeValue: false },
+      })
+    : t('settings.connectors.detail.lastSync', {
+        when,
+        interpolation: { escapeValue: false },
+      });
+}
+
+/** Status below the source name leaves the whole row width for the name. */
+function SyncDescription({
+  status,
+  text,
+}: {
+  status: ReactNode;
+  text?: string;
+}) {
+  if (!status && !text) return null;
+  return (
+    <span className="flex flex-wrap items-center gap-1">
+      {status}
+      {text && (
+        <span className="truncate" title={text}>
+          {text}
+        </span>
+      )}
+    </span>
+  );
+}
+
 /** The shown account's knowledge and tools, under the service's account list. */
 function AccountContent({
   connector,
@@ -712,22 +761,27 @@ function AccountContent({
   // only whoever connected it browses it to choose what to sync.
   const canManage = view.can(detail, 'manage');
   const canSyncNow = view.can(detail, 'sync');
-  const canPick = view.can(detail, 'pick');
+  const connected = detail.status === 'connected';
+  const canPick = connected && view.can(detail, 'pick');
   const canAddTools =
     canManage &&
     recreatesTools(connector) &&
     detail.tools.length === 0 &&
-    detail.status === 'connected';
+    connected;
   const canSync = connector.setup.sync !== 'off' && !!connector.sync_ingestor;
-  const connected = detail.status === 'connected';
   // An Admin who didn't connect it learns who can choose what it syncs.
+  const ownerName = detail.connected_by?.label || detail.connected_by?.user_id;
   const pickerOwner =
-    canManage && !canPick && connected && detail.connected_by
+    canManage &&
+    !canPick &&
+    connected &&
+    ownerName &&
+    detail.connected_by?.user_id !== view.me
       ? t('settings.connectors.team.pickerOwnerOnly', {
-          name: detail.connected_by.label || detail.connected_by.user_id,
+          name: ownerName,
           interpolation: { escapeValue: false },
         })
-      : '';
+      : undefined;
   const hasSources =
     detail.sources.length + indexing.length + failedFirst.length > 0;
   const isMcp = detail.tools.some((tool) => tool.name === 'mcp_tool');
@@ -783,9 +837,9 @@ function AccountContent({
             as="h4"
             size="xs"
             title={t('settings.connectors.detail.sources')}
-            description={pickerOwner || undefined}
+            description={hasSources ? pickerOwner : undefined}
             actions={
-              canPick && connected && hasSources ? (
+              canPick && hasSources ? (
                 <Button
                   type="button"
                   variant="link"
@@ -804,12 +858,16 @@ function AccountContent({
               size="sm"
               illustration="none"
               title={t('settings.connectors.detail.noSources')}
-              description={t('settings.connectors.detail.noSourcesHint', {
-                name: connectorName(t, connector),
-                interpolation: { escapeValue: false },
-              })}
+              description={
+                canPick
+                  ? t('settings.connectors.detail.noSourcesHint', {
+                      name: connectorName(t, connector),
+                      interpolation: { escapeValue: false },
+                    })
+                  : pickerOwner
+              }
               action={
-                canPick && connected ? (
+                canPick ? (
                   <Button
                     type="button"
                     variant="outline"
@@ -832,37 +890,39 @@ function AccountContent({
                   <ListRow
                     key={sync.id}
                     title={sync.name}
-                    description={t(
-                      'settings.connectors.detail.firstSyncStarted',
-                      {
-                        time: formatRelative(sync.startedAt) ?? '',
-                        interpolation: { escapeValue: false },
-                      },
-                    )}
-                    trailing={
-                      failed ? (
-                        <>
-                          <Badge variant="destructive">
-                            {t('settings.sources.ingestFailed')}
-                          </Badge>
-                          <IconButton
-                            variant="ghost-on-accent"
-                            size="icon-xs"
-                            icon={X}
-                            label={t(
-                              'settings.connectors.detail.dismissFailedSync',
-                              {
-                                name: sync.name,
-                                interpolation: { escapeValue: false },
-                              },
-                            )}
-                            onClick={() => dispatch(syncForgotten([sync.id]))}
+                    description={
+                      <SyncDescription
+                        status={
+                          <StatusTag
+                            level={failed ? 'danger' : 'progress'}
+                            label={
+                              failed
+                                ? t('settings.sources.ingestFailed')
+                                : t('settings.connectors.detail.indexing')
+                            }
                           />
-                        </>
-                      ) : (
-                        <Badge variant="neutral">
-                          {t('settings.connectors.detail.indexing')}
-                        </Badge>
+                        }
+                        text={t('settings.connectors.detail.firstSyncStarted', {
+                          time: formatRelative(sync.startedAt) ?? '',
+                          interpolation: { escapeValue: false },
+                        })}
+                      />
+                    }
+                    trailing={
+                      failed && (
+                        <IconButton
+                          variant="ghost-on-accent"
+                          size="icon-xs"
+                          icon={X}
+                          label={t(
+                            'settings.connectors.detail.dismissFailedSync',
+                            {
+                              name: sync.name,
+                              interpolation: { escapeValue: false },
+                            },
+                          )}
+                          onClick={() => dispatch(syncForgotten([sync.id]))}
+                        />
                       )
                     }
                   />
@@ -885,37 +945,21 @@ function AccountContent({
                         {source.name}
                       </button>
                     }
-                    // Worded as on the source's card: "Weekly · synced 2 days
-                    // ago", or just when it last synced off a schedule.
                     description={
-                      !source.last_sync
-                        ? undefined
-                        : source.sync_frequency &&
-                            source.sync_frequency !== 'never'
-                          ? t('settings.sources.website.synced', {
-                              frequency: t(
-                                `settings.sources.syncFrequency.${source.sync_frequency}`,
-                                { defaultValue: source.sync_frequency },
-                              ),
-                              when:
-                                formatRelative(source.last_sync) ??
-                                formatDateTime(source.last_sync),
-                              interpolation: { escapeValue: false },
-                            })
-                          : t('settings.connectors.detail.lastSync', {
-                              when:
-                                formatRelative(source.last_sync) ??
-                                formatDateTime(source.last_sync),
-                              interpolation: { escapeValue: false },
-                            })
+                      <SyncDescription
+                        status={
+                          source.sync_state === 'paused_reconnect' && (
+                            <StatusTag
+                              level="warning"
+                              label={t('settings.connectors.detail.paused')}
+                            />
+                          )
+                        }
+                        text={lastSyncText(t, source)}
+                      />
                     }
                     trailing={
                       <div className="relative z-10 flex shrink-0 items-center gap-2">
-                        {source.sync_state === 'paused_reconnect' && (
-                          <Badge variant="warning">
-                            {t('settings.connectors.detail.paused')}
-                          </Badge>
-                        )}
                         {syncingIds.includes(source.id) && (
                           <Spinner
                             size="xs"

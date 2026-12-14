@@ -93,8 +93,7 @@ class TestRepositoryFactsOnHeldFiles:
         self, remote_world, github_repo, monkeypatch, archive,
     ):
         """The licence is then unknown, not removed: a file whose blob did not change is neither read nor rewritten."""
-        if not archive:
-            monkeypatch.setattr(settings, "GITHUB_INGEST_MAX_ARCHIVE_BYTES", 0)
+        monkeypatch.setattr(settings, "GITHUB_INGEST_MAX_ARCHIVE_BYTES", 1 << 20 if archive else 0)
         lookup = _repository_lookup(monkeypatch, github_repo, "MIT")
         github_repo.update({"README.md": NOTES, "docs/guide.md": CHAPTER})
         remote_world.ingest("github", GITHUB_REPO)
@@ -112,6 +111,9 @@ class TestRepositoryFactsOnHeldFiles:
             assert [url.rsplit("/contents/", 1)[1].split("?")[0] for url in github_repo.downloads()] == [
                 "docs/guide.md",
             ]
+        else:
+            downloads = github_repo.downloads()
+            assert downloads and all("/tarball/" in url for url in downloads)
 
     @pytest.mark.parametrize("archive", [False, True], ids=["per-file", "archive"])
     def test_a_licence_changed_during_a_lookup_outage_arrives_once_github_is_back(

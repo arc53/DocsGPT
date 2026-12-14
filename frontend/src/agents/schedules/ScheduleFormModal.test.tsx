@@ -5,8 +5,12 @@ vi.mock('../../hooks', () => ({
   useMediaQuery: () => ({ isMobile: false, isDesktop: true }),
 }));
 
+const ui = vi.hoisted(() => ({ language: 'en' }));
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({
+    t: (key: string) => key,
+    i18n: { language: ui.language },
+  }),
 }));
 
 // A plain input stands in for the time picker so a test can change the time.
@@ -413,5 +417,60 @@ describe('ScheduleFormModal pickers', () => {
     ).not.toBeNull();
     const dialog = document.body.querySelector('[role="dialog"]');
     expect(dialog?.getAttribute('aria-hidden')).toBe('true');
+  });
+});
+
+describe('ScheduleFormModal date picker', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    ui.language = 'en';
+    await act(async () => root.unmount());
+    container.remove();
+  });
+
+  it("shows the calendar's months, weekdays and labels in the UI language", async () => {
+    ui.language = 'de';
+    const once = {
+      ...saved,
+      trigger_type: 'once',
+      cron: null,
+      run_at: '2099-03-10T09:00:00Z',
+    } as unknown as Schedule;
+    await act(async () => {
+      root.render(
+        <ScheduleFormModal
+          open
+          initial={once}
+          approvalTools={[]}
+          onClose={() => undefined}
+          onSubmit={() => undefined}
+        />,
+      );
+    });
+    const trigger = document.body.querySelector<HTMLButtonElement>(
+      'button[aria-label="agents.schedules.modal.pickDate"]',
+    )!;
+    await act(async () => {
+      trigger.dispatchEvent(
+        new PointerEvent('pointerdown', { bubbles: true, button: 0 }),
+      );
+      trigger.click();
+    });
+    expect(
+      document.body.querySelector('select[aria-label="Monat auswählen"]'),
+    ).not.toBeNull();
+    const weekdays = Array.from(
+      document.body.querySelectorAll('th[scope="col"]'),
+    ).map((th) => th.textContent);
+    // Monday first, as German weeks start.
+    expect(weekdays[0]).toBe('Mo');
   });
 });

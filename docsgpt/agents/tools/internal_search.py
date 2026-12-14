@@ -40,8 +40,23 @@ _FILE_KEYS = ("type", "size_bytes", "token_count")
 
 
 def _is_file(value) -> bool:
-    """Whether a ``directory_structure`` entry is a file: a plain value, or a dict of file metadata."""
-    return not isinstance(value, dict) or any(key in value for key in _FILE_KEYS)
+    """Whether a ``directory_structure`` entry is a file: a plain value, or a dict of file metadata.
+
+    A dict is file metadata when it has at least one of ``_FILE_KEYS`` and
+    each one it has holds a plain value. A folder may be named ``type`` (or
+    the other keys); its value is then a dict, so the folder holding it stays
+    a folder.
+
+    Args:
+        value: The entry's value in the tree.
+
+    Returns:
+        bool: True for a file, False for a folder.
+    """
+    if not isinstance(value, dict):
+        return True
+    present = [value[key] for key in _FILE_KEYS if key in value]
+    return bool(present) and all(item is None or isinstance(item, (str, int, float)) for item in present)
 
 
 def _parse_offset(value) -> int:
@@ -459,9 +474,15 @@ class InternalSearchTool(Tool):
         outcome = getattr(retriever, "last_outcome", None)
         failed = outcome.failed if isinstance(outcome, SearchOutcome) else ()
         note = _filter_note(document_filter, getattr(retriever, "last_filter_after", ()))
+        documents, too_broad = _filter_reports(retriever)
+        # A source whose name matched too many documents was not searched, so
+        # it is never "searched with no match": the too-broad note covers it.
+        no_match = () if docs or not failed else tuple(
+            source_id for source_id in outcome.answered if source_id not in too_broad
+        )
         # Only the names the result lists: the failed sources, plus the ones
         # searched with no match when nothing came back.
-        names = self._source_names(failed if docs else outcome.searched) if failed else {}
+        names = self._source_names((*failed, *no_match)) if failed else {}
         if not docs and failed and not outcome.answered:
             # Every source failed: nothing was looked at, so "no documents
             # found" would be a false claim about them.
@@ -470,13 +491,16 @@ class InternalSearchTool(Tool):
                 "so this is not a sign that nothing matches." + _named("Could not be searched", failed, names)
             )
         if not docs and failed:
+            too_broad_note = (
+                f" {_too_broad_message(document_filter)}" if document_filter.name_contains and too_broad else ""
+            )
             return (
                 "No documents found matching your query, but not every source could be searched."
                 + _named("Could not be searched", failed, names)
-                + _named("Searched with no match", outcome.answered, names)
+                + _named("Searched with no match", no_match, names)
                 + note
+                + too_broad_note
             )
-        documents, too_broad = _filter_reports(retriever)
         if not docs:
             # A name says which of its three ends it met (D47); when that is
             # not known, the messages below say what they always did.

@@ -63,7 +63,7 @@ async def _search_docs(key, workspace=None):
         headers[WORKSPACE_HEADER.lower()] = workspace
     searched = []
 
-    def _fake_search(query, source_ids, chunks):
+    def _fake_search(query, source_ids, chunks, origins=None):
         searched.extend(source_ids)
         return []
 

@@ -289,3 +289,172 @@ def test_chat_stream_length_stop_with_only_reasoning_falls_back():
     llm._fallback_llm = StubLLM(model_id="backup")
     chunks = list(stream(llm, lambda: llm._raw_gen_stream(llm, model="m", messages=MESSAGES)))
     assert chunks == [{"type": "thought", "thought": "thinking"}, "backup answer"]
+
+
+# ── the output a caller wants, mapped through the model that answers ────────
+
+
+class _Recorder(BaseLLM):
+    """Records the kwargs each raw call receives; a provider that sends no limit unless told to."""
+
+    def __init__(self, fail=False, **kwargs):
+        super().__init__(**kwargs)
+        self.fail = fail
+        self.calls = []
+
+    def _raw_gen(self, baseself, model, messages, stream, tools=None, **kwargs):
+        self.calls.append(kwargs)
+        if self.fail:
+            raise RuntimeError("provider down")
+        return "answer"
+
+    def _raw_gen_stream(self, baseself, model, messages, stream, tools=None, **kwargs):
+        self.calls.append(kwargs)
+        if self.fail:
+            raise RuntimeError("provider down")
+        yield "answer"
+
+
+class _Limited(_Recorder):
+    """A provider that applies a default output limit, as Anthropic does."""
+
+    default_max_tokens = 4096
+
+
+@pytest.fixture
+def _no_llm_cache(monkeypatch):
+    from docsgpt.core.settings import settings
+
+    monkeypatch.setattr(settings, "LLM_CACHE_ENABLED", False)
+
+
+def _call(llm, streaming, **kwargs):
+    if streaming:
+        return "".join(llm.gen_stream(model=llm.model_id, messages=MESSAGES, **kwargs))
+    return llm.gen(model=llm.model_id, messages=MESSAGES, **kwargs)
+
+
+@pytest.mark.unit
+@pytest.mark.usefixtures("_no_llm_cache")
+@pytest.mark.parametrize("streaming", [False, True])
+class TestTheOutputAsked:
+    def test_a_limited_fallback_behind_an_unlimited_primary_gets_its_own_limit(self, streaming):
+        primary = _Recorder(fail=True, model_id="primary")
+        primary._fallback_llm = fallback = _Limited(model_id="backup")
+
+        assert _call(primary, streaming, _output_tokens_wanted=9000) == "answer"
+
+        assert "max_tokens" not in primary.calls[0]
+        assert fallback.calls[0]["max_tokens"] == 9000
+
+    def test_an_unlimited_fallback_behind_a_limited_primary_gets_none(self, streaming):
+        primary = _Limited(fail=True, model_id="primary")
+        primary._fallback_llm = fallback = _Recorder(model_id="backup")
+
+        assert _call(primary, streaming, _output_tokens_wanted=9000) == "answer"
+
+        assert primary.calls[0]["max_tokens"] == 9000
+        assert "max_tokens" not in fallback.calls[0]
+
+    def test_the_fallback_model_cap_lowers_its_limit(self, streaming):
+        primary = _Limited(fail=True, model_id="primary")
+        primary._fallback_llm = fallback = _Limited(
+            model_id="backup", capabilities=ModelCapabilities(max_output_tokens=4000)
+        )
+
+        _call(primary, streaming, _output_tokens_wanted=9000)
+
+        assert [primary.calls[0]["max_tokens"], fallback.calls[0]["max_tokens"]] == [9000, 4000]
+
+    def test_the_wish_replaces_a_max_tokens_passed_with_it(self, streaming):
+        primary = _Recorder(model_id="primary")
+
+        _call(primary, streaming, max_tokens=123, _output_tokens_wanted=9000)
+
+        assert "max_tokens" not in primary.calls[0]
+
+    def test_without_a_wish_max_tokens_reaches_both_models_as_passed(self, streaming):
+        primary = _Limited(fail=True, model_id="primary")
+        primary._fallback_llm = fallback = _Recorder(model_id="backup")
+
+        _call(primary, streaming, max_tokens=123)
+
+        assert [primary.calls[0]["max_tokens"], fallback.calls[0]["max_tokens"]] == [123, 123]
+
+    def test_the_wish_never_reaches_a_raw_call(self, streaming):
+        primary = _Limited(fail=True, model_id="primary")
+        primary._fallback_llm = fallback = _Recorder(model_id="backup")
+
+        _call(primary, streaming, _output_tokens_wanted=9000)
+
+        assert all("_output_tokens_wanted" not in call for call in primary.calls + fallback.calls)
+
+
+class _RecordingCompletions:
+    """``chat.completions`` stand-in that keeps every request, failing them all when ``fail`` is set."""
+
+    def __init__(self, fail=False):
+        self.fail = fail
+        self.sent = []
+
+    def create(self, **kwargs):
+        self.sent.append(kwargs)
+        if self.fail:
+            raise RuntimeError("provider down")
+        if kwargs.get("stream"):
+            delta = types.SimpleNamespace(content="ok", reasoning_content=None, tool_calls=None)
+            line = types.SimpleNamespace(choices=[types.SimpleNamespace(delta=delta, finish_reason="stop")], usage=None)
+            return iter([line])
+        message = types.SimpleNamespace(content="ok", tool_calls=None)
+        return types.SimpleNamespace(choices=[types.SimpleNamespace(message=message)], usage=None)
+
+
+def _openai_recording(fail=False):
+    from docsgpt.llm.openai import OpenAILLM
+
+    llm = OpenAILLM(api_key="sk-test", model_id="gpt-4o-mini")
+    llm.client = types.SimpleNamespace(chat=types.SimpleNamespace(completions=_RecordingCompletions(fail=fail)))
+    return llm
+
+
+@pytest.mark.unit
+@pytest.mark.usefixtures("_no_llm_cache")
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("primary_fails", [False, True])
+def test_the_wish_never_reaches_the_openai_sdk(streaming, primary_fails):
+    """The chat completions adapter forwards unknown kwargs verbatim: the private one must be gone by then."""
+    primary = _openai_recording(fail=primary_fails)
+    primary._fallback_llm = fallback = _openai_recording()
+
+    assert _call(primary, streaming, _output_tokens_wanted=9000) == "ok"
+
+    sent = primary.client.chat.completions.sent + fallback.client.chat.completions.sent
+    assert len(sent) == (2 if primary_fails else 1)
+    for request in sent:
+        assert "_output_tokens_wanted" not in request
+        assert "max_tokens" not in request and "max_completion_tokens" not in request
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("streaming", [False, True])
+def test_the_usage_wrappers_drop_the_wish(streaming):
+    """A call that reaches the usage decorators without going through the fallback orchestrator."""
+    from docsgpt.usage import gen_token_usage, stream_token_usage
+
+    received = []
+
+    def raw(self, model, messages, stream, tools, **kwargs):
+        received.append(kwargs)
+        return "answer"
+
+    def raw_stream(self, model, messages, stream, tools, **kwargs):
+        received.append(kwargs)
+        yield "answer"
+
+    llm = _Recorder(model_id="m")
+    if streaming:
+        list(stream_token_usage(raw_stream)(llm, "m", MESSAGES, True, None, _output_tokens_wanted=9000, top_p=1))
+    else:
+        gen_token_usage(raw)(llm, "m", MESSAGES, False, None, _output_tokens_wanted=9000, top_p=1)
+
+    assert received == [{"top_p": 1}]

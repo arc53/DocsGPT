@@ -1609,3 +1609,90 @@ def test_record_responses_metadata_omits_unreported_cache_bins(monkeypatch):
         ),
     ))
     assert "prompt_tokens_details" not in llm._last_usage
+
+
+def _failed_then(*tail):
+    """A stream that reports ``response.failed`` without an error object, then ``tail``.
+
+    Azure sends a failure this way: the reason follows in a separate
+    ``error`` event. An item of ``tail`` that is an exception is raised, as
+    the SDK raises one for an ``error`` event whose data nests the error.
+    """
+
+    def stream():
+        yield _ns(type="response.created", response=_ns(id="resp_failed", status="in_progress", error=None))
+        yield _ns(type="response.failed", response=_ns(id="resp_failed", status="failed", error=None))
+        for item in tail:
+            if isinstance(item, BaseException):
+                raise item
+            yield item
+
+    return stream()
+
+
+def _sdk_stream_error(message, code):
+    import httpx
+    from openai import APIError
+
+    body = {"type": "invalid_request_error", "code": code, "message": message, "param": "input"}
+    return APIError(message, httpx.Request("POST", "https://example.test/v1/responses"), body=body)
+
+
+@pytest.mark.unit
+def test_stream_failed_without_error_reads_the_following_sdk_error(monkeypatch):
+    llm = _make_llm(monkeypatch, _responses_caps())
+    message = "The request was rejected."
+    llm.client.responses.create = MagicMock(
+        return_value=_failed_then(_sdk_stream_error(message, "invalid_request"))
+    )
+    with pytest.raises(RuntimeError, match="The request was rejected") as caught:
+        list(llm._responses_gen_stream("gpt-5.5", [{"role": "user", "content": "hi"}], tools=None))
+    assert "unknown error" not in str(caught.value)
+    assert caught.value.code == "invalid_request"
+    assert caught.value.param == "input"
+
+
+@pytest.mark.unit
+def test_stream_failed_without_error_reads_the_following_error_event(monkeypatch):
+    llm = _make_llm(monkeypatch, _responses_caps())
+    event = _ns(type="error", code="server_error", message="The model had an internal error.", param=None)
+    llm.client.responses.create = MagicMock(return_value=_failed_then(event))
+    with pytest.raises(RuntimeError, match="The model had an internal error") as caught:
+        list(llm._responses_gen_stream("gpt-5.5", [{"role": "user", "content": "hi"}], tools=None))
+    assert caught.value.code == "server_error"
+
+
+@pytest.mark.unit
+def test_stream_failed_without_any_error_names_the_response(monkeypatch):
+    llm = _make_llm(monkeypatch, _responses_caps())
+    llm.client.responses.create = MagicMock(return_value=_failed_then())
+    with pytest.raises(RuntimeError, match="unknown error") as caught:
+        list(llm._responses_gen_stream("gpt-5.5", [{"role": "user", "content": "hi"}], tools=None))
+    assert "resp_failed" in str(caught.value)
+
+
+@pytest.mark.unit
+def test_stream_failed_with_error_object_keeps_its_code(monkeypatch):
+    llm = _make_llm(monkeypatch, _responses_caps())
+    error = _ns(code="rate_limit_exceeded", message="Too many requests.")
+    llm.client.responses.create = MagicMock(
+        return_value=[_ns(type="response.failed", response=_ns(id="resp_x", status="failed", error=error))]
+    )
+    with pytest.raises(RuntimeError, match="Responses API failed: Too many requests") as caught:
+        list(llm._responses_gen_stream("gpt-5.5", [{"role": "user", "content": "hi"}], tools=None))
+    assert caught.value.code == "rate_limit_exceeded"
+
+
+@pytest.mark.unit
+def test_stream_sdk_error_without_failed_event_propagates_unchanged(monkeypatch):
+    from openai import APIError
+
+    llm = _make_llm(monkeypatch, _responses_caps())
+
+    def stream():
+        yield _ns(type="response.output_text.delta", delta="partial")
+        raise _sdk_stream_error("boom", "server_error")
+
+    llm.client.responses.create = MagicMock(return_value=stream())
+    with pytest.raises(APIError, match="boom"):
+        list(llm._responses_gen_stream("gpt-5.5", [{"role": "user", "content": "hi"}], tools=None))

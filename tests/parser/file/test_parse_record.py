@@ -448,11 +448,11 @@ class TestDocumentProperties:
 def test_a_parser_whose_output_changed_misses_only_its_own_stored_parses():
     from docsgpt.parser.parse_cache import parser_key
 
-    class OldExcelParser(ExcelParser):
-        parse_version = 1
-
-    assert parser_key(ExcelParser()) != parser_key(OldExcelParser())
-    assert '"parse_version"' not in str(parser_key(PDFParser()))
+    excel_before, pdf_before = parser_key(ExcelParser()), parser_key(PDFParser())
+    with patch.object(ExcelParser, "parse_version", ExcelParser.parse_version + 1):
+        excel_after, pdf_after = parser_key(ExcelParser()), parser_key(PDFParser())
+    assert excel_after != excel_before
+    assert pdf_after == pdf_before
 
 
 @pytest.mark.unit

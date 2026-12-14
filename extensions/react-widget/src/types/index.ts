@@ -52,7 +52,12 @@ export interface Query {
   error?: string;
   /** Set when `error` is the widget's own message, shown in the current locale. */
   errorKey?: 'connectionError' | 'interrupted';
-  sources?: { title: string; text: string; source: string }[];
+  /**
+   * `source` is a web page's address or a file's path in the library; `url`
+   * is the document's own link (a synced file's in its service), sent while
+   * the source shows links.
+   */
+  sources?: { title: string; text: string; source: string; url?: string }[];
   conversationId?: string | null;
   title?: string | null;
   /** Accumulated from thought events. */
@@ -227,6 +232,8 @@ export interface Result {
   text: string;
   title: string;
   source: string;
+  /** The document's own link, sent while its source shows links. */
+  url?: string;
 }
 
 /** How a question reached the chat. */

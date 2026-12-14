@@ -357,13 +357,18 @@ class TestRemovingTheHandAddedChunks:
         assert _mark(pg_conn, src, user) is None
 
     def test_a_delete_that_falls_short_keeps_the_mark_of_the_chunks_left(self, app, pg_conn):
+        from docsgpt.api.user.sources.chunks import ManualChunksLeft
+
         user = "u-mark-remove-short"
         src = _source(pg_conn, user)
         SourcesRepository(pg_conn).set_metadata_key(str(src["id"]), user, "manual_chunks", True)
         store = _Store([_manual("m1", "a.md"), _manual("m2", "gone.md")])
         store.delete_chunks = lambda ids: int(store.delete_chunk("m1"))
 
-        assert self._remove(app, pg_conn, user, src, store) == 1
+        with pytest.raises(ManualChunksLeft) as short:
+            self._remove(app, pg_conn, user, src, store)
+
+        assert (short.value.removed, short.value.left) == (1, 1)
 
         assert set(store.chunks) == {"m2"}
         assert _mark(pg_conn, src, user) == [{"source": "gone.md"}]

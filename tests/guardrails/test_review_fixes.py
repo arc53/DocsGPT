@@ -65,9 +65,9 @@ def _count_evaluations(engine):
     calls = []
     real = engine.evaluate
 
-    def counting(text, stage, controls=None):
+    def counting(text, stage, controls=None, **kwargs):
         calls.append({"stage": stage, "text": text, "controls": controls})
-        return real(text, stage, controls)
+        return real(text, stage, controls, **kwargs)
 
     engine.evaluate = counting
     return calls
@@ -361,8 +361,11 @@ class TestPerDocumentRescanIsBounded:
         calls = _count_evaluations(agent.guardrails)
         agent._build_document_block()
 
+        # Each document's text, then each distinct title (``redact_labels``).
         per_doc = [c for c in calls if c["controls"] is not None]
-        assert len(per_doc) == 3, "one pass per document, not one stage run per document"
+        assert [c["text"] for c in per_doc] == [d["text"] for d in self._docs(3)] + ["d0", "d1", "d2"], (
+            "one pass per document and label, not one stage run per document"
+        )
         for call in per_doc:
             assert [c.check for c in call["controls"]] == ["secrets"]
 

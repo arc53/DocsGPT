@@ -2,7 +2,7 @@
 title: Per-Source Configuration
 sidebarTitle: 🎛️ Per-Source Configuration
 description: Tune how each knowledge source is chunked at ingest time and retrieved at query time — chunking strategy, retriever, exposure, top-k, relevance, LLM screening, review of chunks flagged for prompt injection, defaults for new sources and more.
-lastUpdated: 2026-10-24
+lastUpdated: 2026-12-08
 ---
 
 import Image from 'next/image'
@@ -92,7 +92,7 @@ A source reads scanned pages and images with [OCR](/Sources/ocr) when the deploy
 | `auto` (default) | Scanned pages and images are read with OCR when the deployment has it on. A config that leaves `parsing` out means this, and the API leaves it out of a source's config while it is the default. |
 | `off` | No OCR runs for the source. Files are read from the text they already hold; an image, a scanned PDF and the scanned pages of a mixed PDF are left out. |
 
-In the UI this is the **Read scanned pages and images** switch, in the source's settings and in **Advanced settings** of the upload and connector forms. Where OCR is billed to your usage the switch says so; where the deployment has OCR off it is not shown.
+In the UI this is the **Read scanned pages and images** switch, in the source's settings and in **Advanced settings** of the upload and connector forms. Where OCR is billed to your usage the switch says so; where the deployment has OCR off it is not shown. A Website source doesn't show it either: it skips the PDFs and images its pages link to.
 
 - The files left out are not failures. The source shows how many there are, and the API lists them as `ocr_skipped` with the reason `off`.
 - Turning it off parses nothing again and keeps the text OCR already extracted.
@@ -112,6 +112,7 @@ Retrieval decides which chunks are pulled in to answer a question. These setting
     "chunks": 6,
     "score_threshold": null,
     "rephrase_query": true,
+    "show_links": true,
     "prescreen": null,
     "reranker": null,
     "graph": {
@@ -133,12 +134,15 @@ Retrieval decides which chunks are pulled in to answer a question. These setting
 | `chunks` | `6` | Final number of chunks (top-k) returned to the answer. Range 1–500. Set here, it **overrides** whatever a request asks for. |
 | `score_threshold` | `null` | Minimum similarity score, shown as **Similarity threshold** in the **Filtering** group: it filters on the retriever's own similarity, not on the relevance model's score. Honored wherever the scores are cosine similarity: on the vector stores with cosine scores, on a FAISS index of unit-length vectors (see [Vector Stores](/Deploying/Vector-Stores#capabilities)) and by the `graphrag` retriever. The other stores and the `hybrid` retriever ignore it, and the source settings hide it there unless one is set, which stays shown with a note so you can clear it; the config API returns a `warnings` entry when you set it on one of those. |
 | `rephrase_query` | `true` | Whether to run a query-rephrasing side-call before retrieval. |
+| `show_links` | `true` | **Link to the original files**. On, citations and the model get each document's link. Off, they get no address: no `url`, and a chunk whose `source` is its web address (a page from a Website source, a GitHub file, a Reddit post, a Linear issue) carries the document's path in the source there instead, or its title when it was stored without one. This covers an answer's sources, the [Search API](/API/agent-api#search-api) and the widgets. Answers given before a change keep the sources they were given with. |
 | `prescreen` | `null` | Optional LLM screening (see below). `null` = off. A source sets this or `reranker`, never both. |
 | `graph` | see [GraphRAG](/Sources/GraphRAG#graph-retrieval-settings) | How the `graphrag` retriever walks the graph: `seed_strategy`, `passage_nodes`, `blend_vector`. Ignored by the other retrievers. |
 | `reranker` | `null` | This source's [relevance](#relevance): `null` is off, `{"type": "decision", ...}` scores its chunks with the decision model while the operator has enabled it. A source sets this or `prescreen`, never both. |
 | `excerpts` | `true` | `hybrid` retriever only: add up to four short windows of the top documents after the chunks (see [Excerpt windows](#excerpt-windows)). |
 | `catalogue` | `true` | `hybrid` retriever only: answer a question that asks for a list with the list of files whose names match it (see [File list for list questions](#file-list-for-list-questions)). |
 | `name_pattern` | `null` | `hybrid` retriever and `list_documents`: how this source's file names are built, as a regular expression with named groups, at most 300 characters. See [File list for list questions](#file-list-for-list-questions). |
+
+In the UI, `show_links` is the **Link to the original files** switch, in the source's settings and in **Advanced settings** of the forms that add it. It shows for the sources whose documents have a link of their own: a Website source (and the older web sources), GitHub, Reddit, Linear, Google Drive, SharePoint and Confluence. The link is the web page, the repository file, the post or issue, or the file in the service it was synced from; opening it may still need access there. An upload, an S3 bucket and a wiki have no such link, so they don't show the switch.
 
 ### Who wins: source config or the request?
 
@@ -231,7 +235,7 @@ A product code or a document's name is often only in its title, file name or fol
 `name_contains` narrows a search to the documents whose title, file name or path contains every word of the value, in any order:
 
 - The three fields count as one text, so two words may be in different fields (a folder and a title), but one word is never found across two fields.
-- Case is ignored, and so are the separators space, `-`, `_`, `.`, `/` and `\`, on both sides: `X-1241241` finds `X1241241`, and `x1241241` finds `X1241241.pdf`. `%` is an ordinary character.
+- Case is ignored, and so are the separators space, `-`, `_`, `.`, `/` and `\`, on both sides: `X-1241241` finds `X1241241`, and `x1241241` finds `X1241241.pdf`. `%` is an ordinary character. On a database whose `LC_CTYPE` is `C`, letters outside A to Z keep their case in the stored names: `ÉCOLE` and `École` find `ÉCOLE.pdf`, but `école` does not.
 - It is a substring match: `X1241241` also finds `X12412410`. Each result names its document's title and its path in the source, so the model sees which is which.
 - At most 200 characters and 8 words. A word with no letter or digit is dropped, and a value with nothing left is an error, not a match for every document.
 - A name that more than 200 documents of a source match picks no document, so that source is not searched and the caller is asked for more of the name; the other sources are searched as usual. The count comes from the source's document list, so a source indexed before documents had ids has no such limit and is filtered after the search, as above.
@@ -255,9 +259,9 @@ It does not run, and the search is exactly what it is without it, when:
 - the source's document list does not cover every chunk, as for a source indexed before documents had ids;
 - the question has no code-like term. No document list is read then.
 
-It works in the `classic` retriever, in `hybrid` for a source whose [keyword index](#how-hybrid-ranks) is not complete yet, and in `graphrag` only for a source that falls back to classic search; the graph ranking does not use it. Known limits: a code written with a space (`X 1241241`) is two terms and finds nothing; a code joined to other letters in the name (`X1241241v2`) is not a whole code; and a name with no digit never triggers it, so pass such a name with `name_contains`. [Pre-screening](#pre-screening-llm-screening) and [relevance](#relevance), both off by default, judge the passage text only, so they can still drop or move down a passage found by name when its text does not mention the code.
+It works in the `classic` retriever, in `hybrid` for a source whose [keyword index](#how-hybrid-ranks) is not complete yet, and in `graphrag` only for a source that falls back to classic search; the graph ranking does not use it. The [search API](/API/agent-api#search-api) (`POST /api/search`, which the search widget and the MCP server's `search_docs` tool call) runs it too, on the search query and whatever the source's retriever: in each source's results the named documents' passages come first, at most half of that source's share. Known limits: a code written with a space (`X 1241241`) is two terms and finds nothing; a code joined to other letters in the name (`X1241241v2`) is not a whole code; and a name with no digit never triggers it, so pass such a name with `name_contains`. [Pre-screening](#pre-screening-llm-screening) and [relevance](#relevance), both off by default, judge the passage text only, so they can still drop or move down a passage found by name when its text does not mention the code.
 
-`RETRIEVAL_NAME_LOOKUP_ENABLED` (default `true`) in `.env` turns the lookup off for the instance.
+Set `RETRIEVAL_NAME_LOOKUP_ENABLED=false` in `.env` to turn the lookup off for the instance (default `true`).
 
 ### Pre-screening (LLM screening)
 

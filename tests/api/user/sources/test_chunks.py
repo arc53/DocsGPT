@@ -93,6 +93,13 @@ class TestChunkMatchesPath:
         ({"source": "https://reddit.com/r/x/comments/1", "title": "A post"}, "A post"),
         # A hand-added chunk tied to a document by its id alone names it by the document's path.
         ({"path": "guide/a.md", "chunk_origin": "manual"}, "guide/a.md"),
+        # Where an old upload was stored ends with its tree path, stamped with that storage path or not.
+        ({"source": "inputs/local/u1/job/report.pdf", "path": "inputs/local/u1/job/report.pdf", "doc_id": "x"},
+         "report.pdf"),
+        ({"source": "/tmp/abc/report.pdf"}, "report.pdf"),
+        ({"source": "/tmp/abc/report.pdf", "path": "tmp/abc/report.pdf", "doc_id": "x"}, "report.pdf"),
+        # An older wiki chunk names its page with a leading slash.
+        ({"source": "/guides/x.md", "file_path": "guides/x.md"}, "guides/x.md"),
     ])
     def test_matches(self, metadata, path):
         from docsgpt.api.user.sources.chunks import _chunk_matches_path
@@ -106,10 +113,43 @@ class TestChunkMatchesPath:
         ({"source": "docs/readme.md", "title": "Readme"}, "Readme"),
         ({"source": "s3://bkt/docs/a.pdf", "key": "docs/a.pdf", "title": "Report"}, "Report"),
         ({"source": "https://x.io/a", "file_path": "a.md", "title": "A"}, "A"),
+        ({"source": "/guides/x.md", "file_path": "guides/x.md"}, "x.md"),
+        # A file with a relative path is that file only, never a same-named one at the root.
+        ({"path": "guides/setup.md", "filename": "setup.md", "doc_id": "x", "chunk_origin": "manual"}, "setup.md"),
+        ({"path": "guides/setup.md", "source": "guides/setup.md", "doc_id": "x"}, "setup.md"),
+        # A GitHub repository's root README.md is not docs/README.md, whose address ends with it.
+        ({"source": "https://github.com/o/r/blob/main/docs/README.md", "file_path": "docs/README.md",
+          "path": "docs/README.md", "doc_id": "x"}, "README.md"),
+        # An S3 bucket's root a.pdf is not docs/a.pdf.
+        ({"source": "s3://bkt/docs/a.pdf", "key": "docs/a.pdf", "path": "docs/a.pdf"}, "a.pdf"),
+        ({"source": "s3://bkt/docs/a.pdf", "key": "docs/a.pdf"}, "a.pdf"),
     ])
     def test_rejects(self, metadata, path):
         from docsgpt.api.user.sources.chunks import _chunk_matches_path
         assert not _chunk_matches_path(metadata, path)
+
+    def test_a_wiki_page_under_a_folder_that_looks_like_old_storage_is_that_page_only(self):
+        """A wiki page's tree path can have the old upload folder's layout; it is the page's path, not storage."""
+        from docsgpt.api.user.sources.chunks import _chunk_matches_path
+
+        page = "inputs/team/notes/plan.md"
+        metadata = {"source": page, "file_path": page, "path": page, "doc_id": "x", "page_id": "p1"}
+        assert _chunk_matches_path(metadata, page)
+        assert not _chunk_matches_path(metadata, "plan.md")
+        assert not _chunk_matches_path(metadata, "notes/plan.md")
+
+    def test_a_hand_added_chunk_of_a_nested_file_is_not_attached_to_a_root_file_of_its_name(self):
+        """The file tree's "Added by hand" group matches as the chunk listing does."""
+        from docsgpt.api.user.sources.chunks import manual_chunk_counts, unattached_manual_chunks
+
+        tree = {"README.md": {"type": "text/markdown"}, "a.pdf": {"type": "application/pdf"}}
+        readme = {"source": "https://github.com/o/r/blob/main/docs/README.md", "file_path": "docs/README.md",
+                  "path": "docs/README.md", "chunk_origin": "manual"}
+        legacy = {"source": "inputs/local/u1/job/a.pdf", "path": "inputs/local/u1/job/a.pdf", "chunk_origin": "manual"}
+        chunks = [{"text": "r", "metadata": readme}, {"text": "l", "metadata": legacy}]
+
+        assert unattached_manual_chunks(chunks, tree) == [chunks[0]]
+        assert manual_chunk_counts([readme, legacy], tree)["unattached"] == 1
 
 
 def test_parent_text_is_cleared_from_siblings_after_chunk_change_or_delete():
@@ -1142,6 +1182,36 @@ class TestAddChunk:
             response = AddChunk().post()
         assert response.status_code == 201
         assert response.json["chunk_id"] == "chunk-id-1"
+
+    @pytest.mark.parametrize(
+        "fields",
+        [{"type": "wiki"}, {"config": {"kind": "wiki"}}],
+        ids=["wiki-type", "converted-wiki-config"],
+    )
+    def test_a_wiki_source_refuses_the_add_and_writes_nothing(self, app, pg_conn, fields):
+        """A wiki's chunks are cut from its pages, and a page's next re-embed purges a chunk at its path."""
+        from docsgpt.api.user.sources.chunks import AddChunk
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-add-wiki"
+        repo = SourcesRepository(pg_conn)
+        src = repo.create("wiki", user_id=user, **fields)
+        fake_store = MagicMock()
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.sources.chunks.get_vector_store", return_value=fake_store,
+        ), app.test_request_context(
+            "/api/add_chunk", method="POST",
+            json={"id": str(src["id"]), "text": "by hand", "metadata": {"source": "index.md"}},
+        ):
+            from flask import request
+            request.decoded_token = {"sub": user}
+            response = AddChunk().post()
+
+        assert response.status_code == 409
+        assert response.json["code"] == "wiki"
+        assert "wiki page" in response.json["error"]
+        fake_store.add_chunk.assert_not_called()
+        assert "manual_chunks" not in (repo.get(str(src["id"]), user).get("metadata") or {})
 
     def test_null_metadata_is_read_as_empty(self, app, pg_conn):
         from docsgpt.api.user.sources.chunks import AddChunk
@@ -2495,6 +2565,7 @@ class TestChunkByKeyProvenance:
         response, _ = _get_by_key(app, pg_conn, src["id"], "u-prov", store=self._store(self.TEXT, metadata))
         assert response.json["labels"] == {
             "location": "p. 14, § 7 Liability › 7.2 Limitation of liability",
+            "loc": {"page_start": 14, "heading_path": ["7 Liability", "7.2 Limitation of liability"]},
             "date": "2026-03-18",
             "author": "Halvorsen Logistik AS",
         }

@@ -69,7 +69,7 @@ class TestDeletedPagesAfter:
         assert response.status_code == 400
 
     @pytest.mark.parametrize("foreign", [True, False])
-    def test_an_after_this_wiki_does_not_hold_lists_nothing(self, app, pg_conn, foreign):
+    def test_an_after_this_wiki_does_not_hold_is_409_not_the_end_of_the_list(self, app, pg_conn, foreign):
         owner = "u-del-after-other"
         sid, _ = _wiki_with_page(pg_conn, owner)
         other, _ = _wiki_with_page(pg_conn, owner)
@@ -78,6 +78,26 @@ class TestDeletedPagesAfter:
         response, _ = _call(app, pg_conn, owner, f"/api/sources/{other}/wiki/deleted")
         after = response.json["pages"][0]["id"] if foreign else str(uuid.uuid4())
         response, _ = _call(app, pg_conn, owner, f"/api/sources/{sid}/wiki/deleted?after={after}")
-        assert response.status_code == 200
-        assert response.json["pages"] == []
-        assert response.json["has_more"] is False
+        assert response.status_code == 409
+        assert response.json["success"] is False
+        assert "pages" not in response.json
+
+    def test_an_after_whose_tombstone_was_pruned_since_is_409_not_the_end_of_the_list(self, app, pg_conn, monkeypatch):
+        import docsgpt.storage.db.repositories.wiki_pages as wiki_pages
+
+        monkeypatch.setattr(wiki_pages, "WIKI_REVISIONS_KEPT", 2)
+        owner = "u-del-after-pruned"
+        sid, _ = _wiki_with_page(pg_conn, owner)
+        pages, edit = _delete_pages(pg_conn, sid, owner, 3)
+        response, _ = _call(app, pg_conn, owner, f"/api/sources/{sid}/wiki/deleted?limit=1")
+        assert response.json["has_more"] is True
+        [last] = response.json["pages"]
+        # The page is brought back and edited until its tombstone is pruned from its history.
+        restored = pages.restore(sid, last["id"], edit, expected_version=0)
+        for n in range(2):
+            pages.upsert(sid, restored["path"], f"edit {n}", edit=edit)
+
+        response, _ = _call(app, pg_conn, owner, f"/api/sources/{sid}/wiki/deleted?limit=1&after={last['id']}")
+        assert response.status_code == 409
+        assert response.json["success"] is False
+        assert "pages" not in response.json

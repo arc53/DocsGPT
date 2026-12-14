@@ -137,7 +137,7 @@ Both work the same way inside:
 
 - The first row is **Ask the AI**. Selecting it, or pressing Enter, opens the chat with the query already asked.
 - The arrow keys move between rows, and Enter opens the highlighted one.
-- A result from a web page shows its title and the matching lines, and opens the page in a new tab.
+- A result from a web page shows its title and the matching lines, and opens the page in a new tab. So does a result from a file synced from a service such as Google Drive, SharePoint or Confluence, which opens the file there, while its source's **Link to the original files** is on.
 - A result from an uploaded file shows the same, but is not a link, because a visitor has no way to open a file from your library.
 
 ---
@@ -146,6 +146,7 @@ Both work the same way inside:
 
 *   **Full Customization:** Every property listed in the table can be customized. Override the defaults to create a Search Bar Widget that perfectly matches your branding and application context.
 *   **API Key Handling:** The search bar needs the API key of a published agent; `/api/search` rejects requests without one. See [Agent API keys](/API/agent-keys). If you leave `apiKey` out, the search bar falls back to a built-in key for a public DocsGPT demo agent: on DocsGPT Cloud it searches that demo agent's knowledge instead of yours, and on a self-hosted instance the key is invalid and searches fail. `apiHost` for DocsGPT Cloud is `https://gptcloud.arc53.com`.
+*   **Guardrails:** The agent's `retrieval` [guardrails](/Agents/guardrails) run on every search, so a passage a control withholds does not show in the results. A `policy` control adds a model call to each search as the user types, counted against the agent's usage limits; once they are used up, searches are refused until they reset.
 
 ## Explore and Customize Further
 

@@ -60,10 +60,11 @@ interface DocumentDetailsPanelProps {
   fetchFailure?: FetchFailure;
 }
 
+// Each lookup's result keeps the document it was for (`of`).
 type Loaded =
   | { status: 'loading' }
-  | { status: 'failed' }
-  | ({ status: 'ready' } & SourceDocumentResponse);
+  | { status: 'failed'; of: string }
+  | ({ status: 'ready'; of: string } & SourceDocumentResponse);
 
 /** One `DescriptionList` group under a sub-heading; nothing when it has no rows. */
 function Section({ title, rows }: { title: string; rows: ReactNode[] }) {
@@ -100,9 +101,16 @@ export default function DocumentDetailsPanel({
 }: DocumentDetailsPanelProps) {
   const { t } = useTranslation();
   const token = useSelector(selectToken);
-  const [loaded, setLoaded] = useState<Loaded>({ status: 'loading' });
+  const [stored, setLoaded] = useState<Loaded>({ status: 'loading' });
   // Bumped by Retry to run the lookup again.
   const [attempt, setAttempt] = useState(0);
+  // The panel stays open as the reader moves to another document: until
+  // its lookup is back, the last one's result is not this one's.
+  const of = JSON.stringify([sourceId, path, docId ?? null]);
+  const loaded: Loaded =
+    stored.status !== 'loading' && stored.of !== of
+      ? { status: 'loading' }
+      : stored;
 
   useEffect(() => {
     if (!open || !path) return;
@@ -114,22 +122,23 @@ export default function DocumentDetailsPanel({
         const data = await response.json().catch(() => null);
         if (!live) return;
         if (!response.ok || !data?.success) {
-          setLoaded({ status: 'failed' });
+          setLoaded({ status: 'failed', of });
           return;
         }
         setLoaded({
           status: 'ready',
+          of,
           document: data.document ?? null,
           unavailable: data.unavailable === true,
           shared_path: data.shared_path === true,
           fetch_failure: data.fetch_failure ?? null,
         });
       })
-      .catch(() => live && setLoaded({ status: 'failed' }));
+      .catch(() => live && setLoaded({ status: 'failed', of }));
     return () => {
       live = false;
     };
-  }, [open, sourceId, path, docId, token, attempt]);
+  }, [open, sourceId, path, docId, token, attempt, of]);
 
   const ready = loaded.status === 'ready' ? loaded : null;
   const doc = ready?.document ?? null;

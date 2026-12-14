@@ -39,14 +39,16 @@ NAMED_ID = "11111111-1111-1111-1111-111111111111"
 @pytest.mark.unit
 class TestTerms:
     def test_a_code_is_read_without_its_punctuation(self):
-        assert code_terms("How do I set up X1241241?") == ("x1241241",)
-        assert code_terms('Is ("KD-4410-B"), the right part?') == ("kd4410b",)
+        # The case is kept for the catalog, which lowers a term as the database does.
+        assert code_terms("How do I set up X1241241?") == ("X1241241",)
+        assert code_terms('Is ("KD-4410-B"), the right part?') == ("KD4410B",)
         assert code_terms("x-1241241 / X_1241241.") == ("x1241241",)
+        assert code_terms("Was ist im ÄRA-2024 Bericht?") == ("ÄRA2024",)
 
     def test_years_and_voltages_are_code_like(self):
         # The rule keeps them; the whole-code check and the 5-document limit decide.
         assert code_terms("What changed in 2019?") == ("2019",)
-        assert code_terms("Does it run on 230V or 24V?") == ("230v", "24v")
+        assert code_terms("Does it run on 230V or 24V?") == ("230V", "24V")
 
     def test_short_or_digitless_words_are_not(self):
         assert code_terms("version 3.5 of the pump") == ()
@@ -55,14 +57,15 @@ class TestTerms:
         assert code_terms(None, "", 42) == ()
 
     def test_duplicates_count_once_and_five_terms_at_most(self):
-        assert code_terms("X1241241 or x-1241241 or X1241241?") == ("x1241241",)
+        # In any case, as first written.
+        assert code_terms("X1241241 or x-1241241 or X1241241?") == ("X1241241",)
         terms = code_terms("A100 B200 C300 D400 E500 F600")
         assert len(terms) == MAX_LOOKUP_TERMS == 5
-        assert terms == ("a100", "b200", "c300", "d400", "e500")
+        assert terms == ("A100", "B200", "C300", "D400", "E500")
 
     def test_the_search_query_and_the_question_are_both_read(self):
-        assert code_terms("setting up the A100", "and the B200?") == ("a100", "b200")
-        assert code_terms("A100 reset", "how do I reset A100") == ("a100",)
+        assert code_terms("setting up the A100", "and the B200?") == ("A100", "B200")
+        assert code_terms("A100 reset", "how do I reset a100") == ("A100",)
 
 
 @pytest.mark.unit
@@ -72,6 +75,7 @@ class TestWholeCode:
     ])
     def test_a_whole_code_matches(self, field):
         assert is_whole_code("x1241241", field)
+        assert is_whole_code("X1241241", field)
 
     @pytest.mark.parametrize("field", ["X12412410 Manual", "X1241241v2.pdf", "AX1241241", "X12412", "", None])
     def test_a_longer_or_shorter_code_does_not(self, field):
@@ -118,6 +122,15 @@ class TestCombine:
         combined, _ = lead_with_name_hits([_hit("same", "a.md")], [_hit("same", "b.md")], src_k=4)
 
         assert [doc.metadata["source"] for doc in combined] == ["a.md", "b.md"]
+
+    def test_the_same_text_of_another_document_without_a_source_is_no_duplicate(self):
+        # Only a chunk added through the API can lack ``source``; its document id tells the two apart.
+        first = {"text": "same", "metadata": {"doc_id": "11111111-1111-1111-1111-111111111111"}}
+        second = {"text": "same", "metadata": {"doc_id": "22222222-2222-2222-2222-222222222222"}}
+
+        combined, _ = lead_with_name_hits([first], [second, dict(first)], src_k=4)
+
+        assert combined == [first, second]
 
     def test_scored_and_dict_hits_combine(self):
         names = [({"text": "n0", "metadata": {"source": "a"}}, 0.9)]
@@ -297,7 +310,7 @@ def _rag(cls=ClassicRAG, question="How do I set up X1241241?", chunks=4):
 def _searching(store, named=frozenset({NAMED_ID})):
     with patch("docsgpt.retriever.classic_rag.VectorCreator.create_vectorstore", return_value=store), patch(
         "docsgpt.retriever.classic_rag.num_tokens_from_string", return_value=10,
-    ), patch("docsgpt.retriever.classic_rag.named_documents", return_value=named) as lookup:
+    ), patch("docsgpt.retriever.name_lookup.named_documents", return_value=named) as lookup:
         yield lookup
 
 
@@ -312,7 +325,7 @@ class TestInTheRetriever:
         with _searching(store) as lookup:
             docs = _rag().search()
 
-        lookup.assert_called_once_with("src", ("x1241241",))
+        lookup.assert_called_once_with("src", ("X1241241",))
         assert _texts(docs) == [
             ("named 0", True), ("named 1", True), ("usual 0", False), ("usual 1", False),
         ]
@@ -461,11 +474,11 @@ class TestInTheRetriever:
         )
         create = "docsgpt.retriever.classic_rag.VectorCreator.create_vectorstore"
         with patch(create, side_effect=lambda _t, sid, _k: stores[sid]), patch("docsgpt.retriever.classic_rag.num_tokens_from_string", return_value=10), patch(
-            "docsgpt.retriever.classic_rag.named_documents", return_value=frozenset({NAMED_ID}),
+            "docsgpt.retriever.name_lookup.named_documents", return_value=frozenset({NAMED_ID}),
         ) as lookup:
             docs = rag.search()
 
-        lookup.assert_called_once_with("a", ("x1241241",))
+        lookup.assert_called_once_with("a", ("X1241241",))
         assert _texts(docs) == [("named 0", True), ("usual 0", False), ("usual 0", False), ("usual 1", False)]
 
 

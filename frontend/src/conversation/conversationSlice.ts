@@ -191,6 +191,7 @@ const initialState: ConversationState = {
   queries: [],
   status: 'idle',
   conversationId: null,
+  conversationName: null,
 };
 
 const API_STREAMING = envVar('VITE_API_STREAMING') === 'true';
@@ -406,6 +407,11 @@ export const loadConversation = createAsyncThunk<
     conversationSlice.actions.updateConversationId({
       query: { conversationId: id },
     }),
+  );
+  dispatch(
+    conversationSlice.actions.setConversationName(
+      typeof data.name === 'string' ? data.name : null,
+    ),
   );
 
   // Only tail the trailing message; earlier in-flight rows are rare.
@@ -1568,13 +1574,21 @@ export const conversationSlice = createSlice({
       state,
       action: PayloadAction<{ query: Partial<Query> }>,
     ) {
-      state.conversationId = action.payload.query.conversationId ?? null;
+      const id = action.payload.query.conversationId ?? null;
+      if (id !== state.conversationId) state.conversationName = null;
+      state.conversationId = id;
       state.status = 'idle';
     },
     // Sets id without touching status; used mid-stream where the
     // status-flipping updateConversationId would drop later chunks.
     setConversationId(state, action: PayloadAction<string | null>) {
+      if (action.payload !== state.conversationId)
+        state.conversationName = null;
       state.conversationId = action.payload;
+    },
+    /** The open chat's name, from its load. */
+    setConversationName(state, action: PayloadAction<string | null>) {
+      state.conversationName = action.payload;
     },
     updateThought(
       state,
@@ -1944,11 +1958,18 @@ export const conversationSlice = createSlice({
       state.queries = initialState.queries;
       state.status = initialState.status;
       state.conversationId = initialState.conversationId;
+      state.conversationName = initialState.conversationName;
       handleAbort();
     },
   },
   extraReducers(builder) {
     builder
+      // A rename from the sidebar or the phone top bar: the open chat's
+      // stored name follows, for a chat the sidebar's page doesn't hold.
+      .addCase(renameConversation, (state, action) => {
+        if (action.payload.id === state.conversationId)
+          state.conversationName = action.payload.name;
+      })
       // The open chat belongs to the old workspace: close it, as New chat
       // does. Its answer keeps being written on the server.
       .addCase(switchWorkspace, (state) => {
@@ -2020,6 +2041,10 @@ export const conversationSlice = createSlice({
 export const selectQueries = (state: RootState) => state.conversation.queries;
 
 export const selectStatus = (state: RootState) => state.conversation.status;
+
+/** The open chat's name from its load; null for a new chat. */
+export const selectConversationName = (state: RootState) =>
+  state.conversation.conversationName ?? null;
 
 const NO_CALLS: ToolCallsType[] = [];
 

@@ -170,6 +170,65 @@ class TestACutOffAnswer:
         ] * 2
 
 
+def _down(*args, **kwargs):
+    raise RuntimeError("primary down")
+
+
+@pytest.mark.unit
+class TestAFallback:
+    """The limit is mapped through the model that answers, not copied from the primary's request."""
+
+    def test_an_anthropic_fallback_behind_an_openai_primary_gets_the_limit_and_the_retry(self):
+        from docsgpt.llm.openai import OpenAILLM
+
+        primary = OpenAILLM(api_key="sk-test", model_id="gpt-4o-mini")
+        primary._raw_gen = _down
+        fallback, messages = _anthropic([(CUT, "max_tokens"), (GOOD, "end_turn")])
+        primary._fallback_llm = fallback
+
+        parsed = extraction._extract_chunk(primary, "Ada wrote code.", "c1")
+
+        assert parsed["entities"][0]["name"] == "Ada"
+        assert [r["max_tokens"] for r in messages.requests] == [
+            extraction.EXTRACTION_MAX_TOKENS,
+            extraction.EXTRACTION_RETRY_MAX_TOKENS,
+        ]
+
+    def test_an_openai_fallback_behind_an_anthropic_primary_gets_no_limit(self):
+        from docsgpt.llm.openai import OpenAILLM
+
+        primary, _ = _anthropic([])
+        primary.anthropic = types.SimpleNamespace(messages=types.SimpleNamespace(create=_down))
+        fallback = OpenAILLM(api_key="sk-test", model_id="gpt-4o-mini")
+        sent = []
+
+        def create(**kwargs):
+            sent.append(kwargs)
+            message = types.SimpleNamespace(content=GOOD, tool_calls=None)
+            return types.SimpleNamespace(choices=[types.SimpleNamespace(message=message)], usage=None)
+
+        fallback.client = types.SimpleNamespace(
+            chat=types.SimpleNamespace(completions=types.SimpleNamespace(create=create))
+        )
+        primary._fallback_llm = fallback
+
+        assert extraction._extract_chunk(primary, "Ada wrote code.", "c1") is not None
+
+        assert len(sent) == 1
+        assert not {"max_tokens", "max_completion_tokens", "_output_tokens_wanted"} & set(sent[0])
+
+    def test_a_cut_off_fallback_that_cannot_answer_longer_is_not_asked_again(self):
+        from docsgpt.llm.openai import OpenAILLM
+
+        primary = OpenAILLM(api_key="sk-test", model_id="gpt-4o-mini")
+        primary._raw_gen = _down
+        fallback, messages = _anthropic([(CUT, "max_tokens")], capabilities=ModelCapabilities(max_output_tokens=4096))
+        primary._fallback_llm = fallback
+
+        assert extraction._extract_chunk(primary, "Ada wrote code.", "c1") is None
+        assert [r["max_tokens"] for r in messages.requests] == [4096]
+
+
 @pytest.mark.unit
 def test_the_prompt_asks_for_short_quotes_and_compact_json():
     prompt = extraction._SYSTEM_PROMPT.lower()

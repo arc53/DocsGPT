@@ -603,6 +603,9 @@ class TestPayloadConnectionTest:
         call_args = rp.call_args
         assert call_args.kwargs["headers"]["Authorization"] == "Bearer sk-mistral-test"
         assert call_args.kwargs["json"]["model"] == "mistral-large-latest"
+        # A reasoning model can take well over 5 s to answer even one token.
+        assert call_args.kwargs["timeout"] == 20
+        assert call_args.kwargs["allow_redirects"] is False
 
     def test_payload_test_uses_responses_protocol(self, app, pg_conn):
         from docsgpt.api.user.models.routes import (

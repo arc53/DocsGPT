@@ -215,3 +215,32 @@ class Relocation:
             **{name: facts.get(name) for name in
                ("media_type", "version", "origin_created_at", "origin_modified_at", "author")},
         )
+
+    def facts_record(self, row: Optional[Mapping[str, Any]]) -> Optional[DocumentRecord]:
+        """The file's catalog row when only its listed facts changed and its chunks were left as they were.
+
+        A store that would embed every chunk to rewrite them keeps the facts
+        for the file's next embed, so the row keeps its own place, name and
+        link (what its chunks still carry) and takes the listing's facts.
+
+        Args:
+            row: The file's current catalog row (``connector_key`` of the entry).
+
+        Returns:
+            The record for ``SourceDocumentsRepository.relocate``; ``None``
+            without a row (the stamp pass writes it from the chunks) or when
+            the index holds an older version than the listed one.
+        """
+        if not row or not self.facts:
+            return None
+        facts = connector_facts(self.entry)
+        return DocumentRecord(
+            doc_key=row["doc_key"],
+            path=row.get("path"),
+            filename=row.get("filename"),
+            title=row.get("title"),
+            url=row.get("url"),
+            upstream_id=self.entry.id,
+            **{name: facts.get(name) for name in
+               ("media_type", "version", "origin_created_at", "origin_modified_at", "author")},
+        )

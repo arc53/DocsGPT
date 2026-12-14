@@ -170,7 +170,6 @@ export default function usePromptActions({
         label: t('settings.prompts.delete'),
         onClick: () => setPromptToDelete(prompt),
         variant: 'destructive',
-        separatorBefore: true,
       });
     return options;
   };

@@ -275,7 +275,7 @@ def load_rows(
             where.append("id = ANY(CAST(:doc_ids AS uuid[]))")
             params["doc_ids"] = sorted(flt.doc_ids)
         if flt.name_contains:
-            where.append(name_clause(flt.name_words, params))
+            where.append(name_clause(flt.name_terms, params))
         if flt.path_prefix:
             escaped = flt.path_prefix.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             where.append("lower(path) LIKE :pattern ESCAPE '\\'")

@@ -3,7 +3,8 @@
 import math
 import re
 import uuid
-from typing import Any, Dict, List, Optional
+from contextlib import nullcontext
+from typing import Any, Dict, List, Mapping, Optional
 
 from flask import current_app, jsonify, make_response, request
 from flask_restx import fields, Namespace, Resource
@@ -17,7 +18,16 @@ from docsgpt.core.settings import settings
 from docsgpt.guardrails import injection_scoring
 from docsgpt.guardrails.checks.model_injection import FLAG_THRESHOLD, THRESHOLD
 from docsgpt.parser import incremental
-from docsgpt.retriever.labels import DATE_KEYS, author_of, chunk_key, document_id_of, location_of, origin_date
+from docsgpt.retriever.labels import (
+    DATE_KEYS,
+    _stored_folder,
+    author_of,
+    chunk_key,
+    document_id_of,
+    location_text,
+    locator_of,
+    origin_date,
+)
 from docsgpt.storage.db.document_identity import (
     _FILE_FIELDS,
     CHUNK_ORIGIN_FIELD,
@@ -25,6 +35,7 @@ from docsgpt.storage.db.document_identity import (
     _keyed_by_title,
     is_manual_chunk,
     manual_chunk_entry,
+    normalize_relative_path,
 )
 from docsgpt.storage.db.repositories.source_documents import SourceDocumentsRepository
 from docsgpt.storage.db.repositories.sources import AllowlistFull, SourcesRepository
@@ -75,6 +86,38 @@ def _resolve_source(doc_id: str, user: str, action: str = "use") -> dict:
 
 #: The code of a chunk write refused because the source's index was built by another embedding model.
 MODEL_MISMATCH = "embedding_model_mismatch"
+#: The code of a chunk add refused because the source is a wiki, as a sync of one is refused.
+WIKI_SOURCE = "wiki"
+
+
+def _is_wiki_source(doc: dict) -> bool:
+    """Whether a source row is a wiki: made as one, or converted into one (its config's ``kind``)."""
+    return doc.get("type") == "wiki" or SourceConfig.parse(doc.get("config")).kind == "wiki"
+
+
+def _wiki_add_refusal(doc: dict):
+    """The 409 for a chunk added by hand to a wiki source, or ``None`` for any other source.
+
+    A wiki's chunks are cut from its pages: a page's change purges the
+    chunks at its path and embeds the page again, and a model rebuild
+    re-embeds the pages only. A chunk added by hand would answer success
+    and then be deleted, or be left out of the rebuild in the old model's
+    space. Its text belongs in a page, which the wiki page route writes.
+
+    Args:
+        doc: The source row.
+
+    Returns:
+        Optional[Response]: The refusal (code ``wiki``), or ``None``.
+    """
+    if not _is_wiki_source(doc):
+        return None
+    return error_response(
+        "A wiki's chunks are made from its pages and are replaced when a page changes, so chunks can't be added "
+        "to a wiki by hand. Add the text to a wiki page instead (PUT /api/sources/<source_id>/wiki/page).",
+        409,
+        code=WIKI_SOURCE,
+    )
 
 
 def _model_refusal(doc: dict):
@@ -85,7 +128,8 @@ def _model_refusal(doc: dict):
     be assumed loadable after a switch: the source has to be re-ingested.
     A wiki can't be: its first page edit re-embeds every page, as
     ``docsgpt reembed`` does. A delete embeds nothing and is not refused; a
-    wiki page edit takes its own route.
+    wiki page edit takes its own route, and an add to a wiki is refused
+    before this (:func:`_wiki_add_refusal`).
 
     Args:
         doc: The source row.
@@ -96,7 +140,7 @@ def _model_refusal(doc: dict):
     built_with = source_model(doc)
     if same_model(built_with, settings.EMBEDDINGS_NAME):
         return None
-    if doc.get("type") == "wiki" or SourceConfig.parse(doc.get("config")).kind == "wiki":
+    if _is_wiki_source(doc):
         remedy = "To re-embed it with the current model, edit one of its pages or run docsgpt reembed."
     else:
         remedy = "Re-ingest it to edit its chunks."
@@ -229,15 +273,7 @@ def tree_file_paths(structure: Any, prefix: str = "") -> set:
 
 def _attached(metadata: dict, tree_paths: set) -> bool:
     """Whether a chunk names a file the tree still holds, matched as ``_chunk_matches_path`` matches one."""
-    for name in _FILE_FIELDS:
-        value = metadata.get(name)
-        if not isinstance(value, str) or not value:
-            continue
-        parts = value.split("/")
-        if any("/".join(parts[i:]) in tree_paths for i in range(len(parts))):
-            return True
-    title = metadata.get("title")
-    return _keyed_by_title(metadata) and isinstance(title, str) and title in tree_paths
+    return any(path in tree_paths for path in _named_paths(metadata))
 
 
 def unattached_manual_chunks(chunks: List[dict], structure: Any) -> List[dict]:
@@ -322,7 +358,21 @@ def write_manual_mark(doc: dict, entries: List[dict]) -> None:
         current_app.logger.warning(f"Could not update the manual-chunks mark of source {doc.get('id')}: {err}")
 
 
-def remove_manual_chunks(doc: dict) -> int:
+class ManualChunksLeft(Exception):
+    """A removal of the chunks added by hand that deleted fewer than it listed: the rest stay, in the mark.
+
+    Attributes:
+        removed: How many went, counted as :func:`remove_manual_chunks` counts them.
+        left: How many the index still holds.
+    """
+
+    def __init__(self, removed: int, left: int):
+        super().__init__(f"{left} chunk(s) added by hand could not be removed ({removed} were)")
+        self.removed = removed
+        self.left = left
+
+
+def remove_manual_chunks(doc: dict, lock_held: bool = False) -> int:
     """Delete every chunk added by hand to a source (D23: a re-ingest asked to), under its index lock.
 
     They go in one ``delete_chunks`` call; when it deletes fewer than
@@ -335,16 +385,20 @@ def remove_manual_chunks(doc: dict) -> int:
 
     Args:
         doc: The source row.
+        lock_held: The caller holds the source's edit lock already (the
+            reingest route, which looks up and claims its key under the same hold).
 
     Returns:
         How many chunks were deleted: those of the index, and those only
         such a rebuild carried, each counted once.
 
     Raises:
-        SourceBusy: A sync or another edit holds the source.
+        SourceBusy: A sync or another edit holds the source (not raised with ``lock_held``).
+        ManualChunksLeft: The store deleted fewer than listed; raised once
+            the counts, graph links and mark are written for those that went.
         Exception: Whatever listing, deleting or writing that record raised.
     """
-    with edit_lock(str(doc["id"])):
+    with nullcontext() if lock_held else edit_lock(str(doc["id"])):
         store = get_vector_store(str(doc["id"]))
         # A listing that fails raises: read as "no chunks", it would remove none and clear the mark.
         manual = incremental.manual_chunks(store)
@@ -361,6 +415,8 @@ def remove_manual_chunks(doc: dict) -> int:
             _delete_graph_chunk(doc, str(chunk["doc_id"]))
         # Still under the lock: a chunk added right after it releases sets the mark again.
         write_manual_mark(doc, manual_chunk_entries(left))
+    if left:
+        raise ManualChunksLeft(len(gone) + len(only_carried), len(left))
     return len(gone) + len(only_carried)
 
 
@@ -411,6 +467,34 @@ def _forget_carried_manual_chunks(doc: dict, chunks: Optional[List[Any]] = None)
         if gone:
             repo.update(source_id, row.get("user_id"), {"remote_files": {**record, "manual": kept}})
     return gone
+
+
+def _carry_manual_chunks_back(doc: dict, chunks: List[dict]) -> None:
+    """Put entries :func:`_forget_carried_manual_chunks` took out back in the record, for an edit that failed.
+
+    Best effort, never raises: the edit answers 500 either way. The caller
+    still holds the source's edit lock, so the rebuild cannot have finished
+    since; a record of another kind is left alone all the same.
+
+    Args:
+        doc: The source row.
+        chunks: The record's entries taken out, as that helper returned them.
+    """
+    source_id = str(doc["id"])
+    try:
+        with db_session() as conn:
+            repo = SourcesRepository(conn)
+            row = repo.get_for_update(source_id)
+            record = incremental._manifest_object(repo.get_remote_files(source_id)) if row else None
+            if record is None or record.get("kind") != incremental.REBUILD_CARRY_KIND:
+                return
+            kept = [c for c in record.get("manual") or [] if isinstance(c, dict)]
+            repo.update(source_id, row.get("user_id"), {"remote_files": {**record, "manual": [*kept, *chunks]}})
+    except Exception as err:  # noqa: BLE001 - the edit has failed already
+        current_app.logger.error(
+            f"Could not put {len(chunks)} chunk(s) added by hand back in what a failed rebuild of source "
+            f"{source_id} carries, which loses them if the edit lost them from the index: {err}"
+        )
 
 
 def _adjust_counts(doc: dict, text_added: str = "", text_removed: str = "", chunks: int = 0) -> None:
@@ -581,34 +665,80 @@ def _with_token_counts(chunks: list) -> list:
     return chunks
 
 
-def _path_ends_with(value: str, path: str) -> bool:
-    """Return whether ``value`` is ``path`` or ends with it at a ``/`` boundary.
+def _named_paths(metadata: Mapping) -> Dict[str, int]:
+    """The tree paths a chunk names, each with how closely: lower is closer.
 
-    A bare ``endswith`` let a root ``setup.md`` also claim the chunks of
-    ``guides/setup.md`` (and ``a.md`` those of ``data.md``).
+    0: its ``source`` is the path (an upload's chunk names the stored file, as
+    the tree does). 1: another file field (``path``, ``file_path``) is the
+    path, or a field is once normalised (an older wiki chunk's ``/guide/a.md``),
+    or its ``key`` is, or a remote chunk's title is. 2: a field only ends with
+    it at a ``/`` boundary, which is taken only from a value that cannot be a
+    path in the source:
+
+    - where a worker stored the file (``retriever.labels._stored_folder``):
+      the old upload folder's layout, a temp or data directory; never for a
+      wiki page, whose tree path can look like one;
+    - the ``source`` of a chunk with no relative ``path`` or ``file_path``
+      (stamped before document identity);
+    - a link ``source`` of a chunk with no ``path``, ``file_path`` or ``key``.
+
+    A file with a relative path is that file only: a root ``README.md`` never
+    claims ``docs/README.md`` through its GitHub address, nor an S3 root
+    ``a.pdf`` the key ``docs/a.pdf``.
+
+    Args:
+        metadata: The chunk's stored metadata, or a ``manual_chunks`` entry.
+
+    Returns:
+        dict: Each path the chunk names, with its closeness.
     """
-    return bool(value) and (value == path or value.endswith(f"/{path}"))
+    named: Dict[str, int] = {}
+
+    def note(path: Any, rank: int) -> None:
+        if isinstance(path, str) and path and rank < named.get(path, 3):
+            named[path] = rank
+
+    relative = any(
+        isinstance(metadata.get(name), str) and metadata[name] and "://" not in metadata[name]
+        for name in ("path", "file_path")
+    )
+    wiki_page = metadata.get("page_id") is not None
+    for name in _FILE_FIELDS:
+        value = metadata.get(name)
+        if not isinstance(value, str) or not value:
+            continue
+        note(value, 0 if name == "source" else 1)
+        if "://" in value:
+            ends = name == "source" and not (relative or metadata.get("key"))
+        else:
+            note(normalize_relative_path(value), 1)
+            stored = not wiki_page and bool(_stored_folder(value))
+            ends = stored or (name == "source" and not relative)
+        if ends:
+            parts = value.split("/")
+            for start in range(1, len(parts)):
+                note("/".join(parts[start:]), 2)
+    note(metadata.get("key"), 1)
+    if _keyed_by_title(metadata):
+        note(metadata.get("title"), 1)
+    return named
 
 
 def _chunk_matches_path(metadata: dict, path: str) -> bool:
-    """Return whether a chunk belongs to the tree file at ``path``.
+    """Return whether a chunk belongs to the tree file at ``path``, as :func:`_named_paths` names files.
 
     Args:
         metadata: The chunk's stored metadata.
         path: The file's key path in the source's ``directory_structure``.
 
     Returns:
-        True when the chunk's document ``path``, ``source`` or ``file_path``
-        names that file, or when the worker could only have keyed it by
-        title: a remote ingest (web page, Reddit post) whose chunks carry no
-        ``file_path`` or ``key`` (see ``remote_worker``). Sources ingested that
-        way stay browsable without a re-ingest.
+        True when the chunk's document ``path``, ``source``, ``file_path`` or
+        ``key`` names that file, or when the worker could only have keyed it
+        by title: a remote ingest (web page, Reddit post) whose chunks carry
+        no ``file_path`` or ``key`` (see ``remote_worker``). Sources ingested
+        that way stay browsable without a re-ingest.
     """
-    for name in _FILE_FIELDS:
-        value = metadata.get(name)
-        if isinstance(value, str) and _path_ends_with(value, path):
-            return True
-    return _keyed_by_title(metadata) and metadata.get("title") == path
+    return path in _named_paths(metadata)
 
 
 def _injection_level(p) -> str | None:
@@ -819,11 +949,13 @@ def _citation_source(doc: dict, access: dict) -> dict:
 
 
 def _citation_labels(metadata: dict) -> dict:
-    """The current chunk's provenance, as retrieval labels it: ``location``, ``date`` (origin) and ``author``.
+    """The current chunk's provenance, as retrieval labels it: ``location`` and its ``loc``, ``date`` and ``author``.
 
     Derived with the retriever's own label functions, so the reader shows what a
     citation made today would carry, and allowlisted: nothing else of the stored
-    metadata is read here.
+    metadata is read here. ``loc`` holds the parts the English ``location`` is
+    worded from (``retriever.labels.locator_of``), which the reader words in
+    the UI language.
 
     Args:
         metadata: The chunk's stored metadata.
@@ -831,7 +963,13 @@ def _citation_labels(metadata: dict) -> dict:
     Returns:
         dict: The labels the chunk knows; an unknown one is left out.
     """
-    labels = {"location": location_of(metadata), "date": origin_date(metadata), "author": author_of(metadata)}
+    locator = locator_of(metadata)
+    labels = {
+        "location": location_text(locator),
+        "loc": locator,
+        "date": origin_date(metadata),
+        "author": author_of(metadata),
+    }
     return {name: value for name, value in labels.items() if value}
 
 
@@ -907,7 +1045,8 @@ class ChunkByKey(Resource):
             "neither the key nor the excerpt): the chunk's facts are then not the "
             "cited passage's. ``indexed_at`` is when the chunk's "
             "document's current revision was indexed (null for a chunk without a "
-            "document), and ``labels`` the chunk's current location, origin date "
+            "document), and ``labels`` the chunk's current location (``location``, "
+            "in English, and ``loc``, the parts it is worded from), origin date "
             "and author."
         ),
         params={
@@ -1012,7 +1151,8 @@ class AddChunk(Resource):
     )
     @api.doc(
         description="Adds a new chunk to the document. 400 when ``metadata`` is not an object or its title or "
-        "file fields are not text." + _BUSY_NOTE + _MODEL_NOTE,
+        "file fields are not text. 409 (code wiki) on a wiki source, whose chunks are made from its pages: "
+        "write the text to a page with PUT /api/sources/{source_id}/wiki/page." + _BUSY_NOTE + _MODEL_NOTE,
     )
     def post(self):
         decoded_token = request.decoded_token
@@ -1042,7 +1182,9 @@ class AddChunk(Resource):
         except Exception as e:
             current_app.logger.error(f"Error resolving source: {e}", exc_info=True)
             return make_response(jsonify({"error": "Invalid doc_id"}), 400)
-        refusal = _model_refusal(doc)
+        refusal = _wiki_add_refusal(doc)
+        if refusal is None:
+            refusal = _model_refusal(doc)
         if refusal is not None:
             return refusal
         try:
@@ -1114,6 +1256,11 @@ class DeleteChunk(Resource):
                     chunks = store.get_chunks() or []
                 target = next((c for c in chunks if c.get("doc_id") == chunk_id), None)
                 if target is not None:
+                    manual = is_manual_chunk(target.get("metadata"))
+                    if manual:
+                        # First, and raising: deleted while a failed rebuild in place still carries it, the
+                        # rebuild's retry would embed it again. Until the delete, the index still holds it.
+                        _forget_carried_manual_chunks(doc, [target])
                     # Clear siblings before deleting the source of their parent
                     # window. If clearing fails, the original chunk still
                     # exists and the parent remains valid wherever it remains.
@@ -1125,16 +1272,9 @@ class DeleteChunk(Resource):
                     # row and retries the idempotent graph cleanup below.
                     if deleted:
                         _adjust_counts(doc, text_removed=target.get("text") or "", chunks=-1)
-                        if is_manual_chunk(target.get("metadata")):
+                        if manual:
                             # The listing is the whole index: the mark is written from it, dropped with the last.
                             write_manual_mark(doc, manual_chunk_entries([c for c in chunks if c is not target]))
-                            try:
-                                _forget_carried_manual_chunks(doc, [target])
-                            except Exception as err:  # noqa: BLE001 - the chunk is deleted
-                                current_app.logger.warning(
-                                    f"Could not take chunk {chunk_id} out of what a failed rebuild of source "
-                                    f"{doc.get('id')} carries, which may bring it back: {err}"
-                                )
                         _delete_graph_chunk(doc, chunk_id)
                 else:
                     deleted = False
@@ -1285,6 +1425,10 @@ def _update_chunk(
     changed text drops the chunk's place in the old text
     (``loc``, ``char_start``, ``char_end``).
 
+    A chunk added by hand is first taken out of what a failed rebuild in
+    place carries (``_forget_carried_manual_chunks``); when the store's
+    update then fails, it is put back (``_carry_manual_chunks_back``).
+
     Args:
         doc: The source row.
         chunk_id: The chunk.
@@ -1296,6 +1440,10 @@ def _update_chunk(
         Response: 200 with the chunk's (possibly new) id, 404 when it is
         gone, 400 for metadata that can't be applied or the store refuses,
         500 when the store fails.
+
+    Raises:
+        Exception: The record of a failed rebuild could not be read or
+            written; nothing was changed.
     """
     edit = _metadata_edit(metadata)
     if edit is None:
@@ -1324,6 +1472,11 @@ def _update_chunk(
         new_metadata.pop("parent_text", None)
     else:
         parent_text = None
+    manual = is_manual_chunk(existing_chunk.get("metadata"))
+    # First, and raising (the caller answers 500, nothing changed): the edited chunk is in the index, where a
+    # failed rebuild in place's retry finds it, so the old self that rebuild carries must go or come back.
+    forgotten = _forget_carried_manual_chunks(doc, [existing_chunk]) if manual else []
+    updated = False
     try:
         # In place where the store supports it (same id, same list
         # position); the base fallback re-adds under a new id.
@@ -1332,19 +1485,12 @@ def _update_chunk(
             # edited chunk unchanged so no stale parent can expose removed text.
             _drop_sibling_parent_text(store, chunks, existing_chunk, doc, exclude_id=chunk_id)
         new_chunk_id = store.update_chunk(chunk_id, new_text, new_metadata)
-        if is_manual_chunk(existing_chunk.get("metadata")):
+        updated = True
+        if manual:
             # Its entry follows the edit: the tokens of a new text, the title a chunk known by its title has.
             write_manual_mark(doc, manual_chunk_entries([
                 {"text": new_text, "metadata": new_metadata} if c is existing_chunk else c for c in chunks
             ]))
-            # The edited chunk is in the index, where a failed rebuild's retry finds it: its old self must go.
-            try:
-                _forget_carried_manual_chunks(doc, [existing_chunk])
-            except Exception as err:  # noqa: BLE001 - the chunk is updated
-                current_app.logger.warning(
-                    f"Could not take chunk {chunk_id} out of what a failed rebuild of source {doc.get('id')} "
-                    f"carries, which may bring its old text back: {err}"
-                )
         if text_changed:
             _adjust_counts(doc, text_added=new_text, text_removed=existing_chunk.get("text") or "")
             _touch_document_indexed_at(doc, new_metadata)
@@ -1378,6 +1524,10 @@ def _update_chunk(
         return make_response(
             jsonify({"error": "Failed to update chunk - addition failed"}), 500
         )
+    finally:
+        if forgotten and not updated:
+            # A store that edits by deleting and adding again may have lost the chunk: the record keeps it.
+            _carry_manual_chunks_back(doc, forgotten)
 
 
 def _drop_sibling_parent_text(

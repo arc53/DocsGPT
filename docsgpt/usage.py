@@ -341,6 +341,9 @@ def gen_token_usage(func):
     def wrapper(self, model, messages, stream, tools, **kwargs):
         usage_attachments = kwargs.pop("_usage_attachments", None)
         dispatch = kwargs.pop("_attachment_dispatch", None)
+        # ``BaseLLM._execute_with_fallback`` maps it to ``max_tokens``; a call
+        # that bypasses it must still never hand it to a provider SDK.
+        kwargs.pop("_output_tokens_wanted", None)
         call_usage = {"prompt_tokens": 0, "generated_tokens": 0}
         call_usage["prompt_tokens"] += _count_call_prompt(
             messages, tools, usage_attachments, dispatch, kwargs
@@ -397,6 +400,9 @@ def stream_token_usage(func):
     def wrapper(self, model, messages, stream, tools, **kwargs):
         usage_attachments = kwargs.pop("_usage_attachments", None)
         dispatch = kwargs.pop("_attachment_dispatch", None)
+        # ``BaseLLM._execute_with_fallback`` maps it to ``max_tokens``; a call
+        # that bypasses it must still never hand it to a provider SDK.
+        kwargs.pop("_output_tokens_wanted", None)
         call_usage = {"prompt_tokens": 0, "generated_tokens": 0}
         call_usage["prompt_tokens"] += _count_call_prompt(
             messages, tools, usage_attachments, dispatch, kwargs
