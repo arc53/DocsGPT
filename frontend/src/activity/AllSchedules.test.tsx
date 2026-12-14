@@ -157,7 +157,7 @@ describe('AllSchedules', () => {
     await render('/activity/schedules?schedule=s2');
     const runsToggle = (id: string, label: string) =>
       container.querySelector(
-        `[data-schedule-id="${id}"] button[aria-label="agents.schedules.${label}"]`,
+        `[data-schedule-id="${id}"] button[aria-label$="agents.schedules.${label}"]`,
       );
     expect(runsToggle('s2', 'hideRuns')?.getAttribute('aria-expanded')).toBe(
       'true',

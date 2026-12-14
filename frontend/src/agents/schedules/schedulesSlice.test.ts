@@ -739,3 +739,50 @@ describe('schedulesSlice cross-agent list', () => {
     expect(state.all?.map((s) => s.id)).toEqual(['sched-1']);
   });
 });
+
+it('keeps pause details across concurrent loads and clears them on resume and completion', () => {
+  const agent = { agentId: 'agent-1', token: null };
+  let state = reducer(
+    seedWithSchedule(),
+    loadSchedulesForAgent.pending('one', agent),
+  );
+  state = reducer(state, loadAllSchedules.pending('all', { token: null }));
+  const event = (type: string) =>
+    sseEventReceived({
+      id: 'event',
+      ts: '2026-05-19T12:09:00Z',
+      type,
+      payload: { schedule_id: 'sched-1', consecutive_failure_count: 7 },
+    });
+  state = reducer(state, event('schedule.autopaused'));
+  state = reducer(
+    state,
+    loadAllSchedules.fulfilled([sampleSchedule()], 'all', { token: null }),
+  );
+  state = reducer(
+    state,
+    loadSchedulesForAgent.fulfilled(
+      { agentId: agent.agentId, schedules: [sampleSchedule()] },
+      'one',
+      agent,
+    ),
+  );
+  for (const s of [state.byAgent[agent.agentId][0], state.all?.[0]])
+    expect(s).toMatchObject({
+      status: 'paused',
+      autopaused: true,
+      consecutive_failure_count: 7,
+    });
+  for (const type of [
+    'schedule.resumed',
+    'schedule.completed',
+    'schedule.cancelled',
+  ]) {
+    const next = reducer(state, event(type));
+    for (const s of [next.byAgent[agent.agentId][0], next.all?.[0]])
+      expect(s).toMatchObject({
+        autopaused: false,
+        consecutive_failure_count: 0,
+      });
+  }
+});

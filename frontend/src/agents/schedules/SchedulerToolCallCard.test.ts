@@ -81,7 +81,7 @@ describe('SchedulerToolCallCard', () => {
     expect(html).not.toContain('“');
     expect(html).not.toContain('italic');
     expect(html).toContain('pl-7');
-    expect(html).toContain('data-variant="destructive-outline"');
+    expect(html).toContain('data-variant="ghost-destructive"');
     expect(html).toContain('>Cancel<');
     expect(html).not.toContain('mt-2');
   });
@@ -139,14 +139,14 @@ describe('SchedulerToolCallCard', () => {
     });
   });
 
-  it('shows a spinner, not the calendar icon, while pending', () => {
+  it('keeps the task icon beside a pending tag', () => {
     const html = render({
       actionName: 'schedule_task',
       result: scheduled,
       status: 'pending',
     });
-    expect(html).toContain('data-slot="spinner"');
-    expect(html).not.toContain('lucide-calendar-clock');
+    expect(html).toContain('data-status-level="progress"');
+    expect(html).toContain('lucide-calendar-clock');
     expect(html).toContain('Scheduling…');
   });
 
@@ -167,6 +167,7 @@ describe('SchedulerToolCallCard', () => {
     });
     expect(html).toContain('lucide-circle-alert');
     expect(html).toContain('>Cancel failed<');
+    expect(html).toContain('data-slot="alert"');
     expect(html).toContain('>not found<');
   });
 
@@ -176,7 +177,8 @@ describe('SchedulerToolCallCard', () => {
       result: { task_id: 't1', status: 'cancelled' },
     });
     expect(html).toContain('lucide-calendar-x-2');
-    expect(html).toContain('Scheduled task cancelled.');
+    expect(html).toContain('>Cancelled<');
+    expect(html).toContain('data-status-level="neutral"');
   });
 
   it('lists pending tasks on a Card', () => {

@@ -3,9 +3,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import i18n from '../../locale/i18n';
 
+import { formatStatusLabel } from './scheduleStatusLevel';
 import ScheduleStatusBadge, {
-  formatStatusLabel,
-  getStatusVariant,
   type ScheduleStatusBadgeStatus,
 } from './StatusBadge';
 
@@ -25,7 +24,7 @@ const CASES: Case[] = [
   {
     status: 'paused',
     label: 'Paused',
-    variant: 'warning',
+    variant: 'neutral',
   },
   {
     status: 'completed',
@@ -61,7 +60,7 @@ const CASES: Case[] = [
   {
     status: 'pending',
     label: 'Pending',
-    variant: 'neutral',
+    variant: 'info',
   },
   {
     status: 'timeout',
@@ -78,7 +77,7 @@ describe('ScheduleStatusBadge', () => {
         <ScheduleStatusBadge status={status} />,
       );
       expect(html).toContain(label);
-      expect(html).toContain(`data-status="${status}"`);
+
       expect(html).toContain('data-slot="badge"');
       expect(html).toContain(`data-variant="${variant}"`);
     },
@@ -102,11 +101,18 @@ describe('formatStatusLabel', () => {
   });
 });
 
-describe('getStatusVariant', () => {
-  it('returns neutral for an unknown status', () => {
-    // @ts-expect-error -- exercising the runtime fallback for unknown values
-    expect(getStatusVariant('unknown')).toBe('neutral');
-  });
+it.each([
+  [1, 'Paused after 1 failure'],
+  [7, 'Paused after 7 failures'],
+] as const)('uses the reported failure count %i', (count, label) => {
+  const html = renderToStaticMarkup(
+    <ScheduleStatusBadge
+      status="paused"
+      context={{ autopaused: true, consecutive_failure_count: count }}
+    />,
+  );
+  expect(html).toContain(label);
+  expect(html).toContain('data-status-level="danger"');
 });
 
 describe('ScheduleStatusBadge locale', () => {

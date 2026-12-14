@@ -1,9 +1,10 @@
+import { ModalActions } from '@/components/ui/modal';
+import { PickerButton } from '@/components/ui/button';
 import { CalendarIcon } from 'lucide-react';
 import { useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import { Button } from '@/components/ui/button';
 import { Calendar } from '@/components/ui/calendar';
 import { calendarLocale } from '@/components/ui/calendar-locale';
 import { Card } from '@/components/ui/card';
@@ -298,18 +299,18 @@ export default function ScheduleFormModal({
           : t('agents.schedules.modal.create')
       }
       footer={
-        <Button
-          type="button"
-          size="lg"
-          shape="pill"
-          loading={submitting}
+        <ModalActions
+          cancelLabel={t('actions.cancel')}
+          onCancel={onClose}
+          submitLabel={
+            isEdit
+              ? t('agents.schedules.modal.save')
+              : t('agents.schedules.modal.create')
+          }
+          onSubmit={submit}
+          pending={submitting}
           disabled={submitDisabled}
-          onClick={submit}
-        >
-          {isEdit
-            ? t('agents.schedules.modal.save')
-            : t('agents.schedules.modal.create')}
-        </Button>
+        />
       }
     >
       <div className="flex flex-col gap-5">
@@ -672,17 +673,16 @@ function DatePicker({ value, onChange, placeholder }: DatePickerProps) {
     // `modal`: it opens inside the schedule Modal (see multi-select.tsx).
     <Popover open={open} onOpenChange={setOpen} modal>
       <PopoverTrigger asChild>
-        <Button
+        <PickerButton
+          place="form"
           type="button"
-          variant="combobox"
-          size="field"
           aria-label={placeholder}
           data-placeholder={value ? undefined : ''}
           className="justify-start"
         >
           <CalendarIcon className="opacity-70" />
           {value ? formatDateLabel(value) : placeholder}
-        </Button>
+        </PickerButton>
       </PopoverTrigger>
       <PopoverContent className="w-auto p-0" align="start">
         <Calendar

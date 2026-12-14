@@ -45,13 +45,13 @@ describe('AgendaList day headings', () => {
     container.remove();
   });
 
-  const render = (lang: string) => {
+  const render = (lang: string, events: ScheduleEvent[] = [slot]) => {
     language.current = lang;
     act(() =>
       root.render(
         <AgendaList
           days={[DAY]}
-          events={[slot]}
+          events={events}
           monitors={[]}
           now={new Date(2026, 9, 1).getTime()}
           onSelectEvent={vi.fn()}
@@ -62,6 +62,25 @@ describe('AgendaList day headings', () => {
     );
     return container.textContent ?? '';
   };
+
+  it('uses skip context while keeping planned slots as timing icons', () => {
+    render('en', [
+      slot,
+      { ...slot, schedule_id: 's2', state: 'skipped', error_type: 'overlap' },
+      {
+        ...slot,
+        schedule_id: 's3',
+        state: 'skipped',
+        error_type: 'payer_left',
+      },
+    ]);
+    const levels = Array.from(
+      container.querySelectorAll<HTMLElement>('[data-status-level]'),
+      (node) => node.dataset.statusLevel,
+    );
+    expect(levels.sort()).toEqual(['neutral', 'warning']);
+    expect(container.querySelector('svg.lucide-repeat')).not.toBeNull();
+  });
 
   it("names the month in the reader's language", () => {
     // The weekday was localized and the month always English ("Mo. 12 Oct").

@@ -250,7 +250,7 @@ export default function AllSchedules() {
   };
 
   const newButton = (
-    <Button type="button" size="field" shape="pill" onClick={openCreate}>
+    <Button place="chrome" type="button" onClick={openCreate}>
       <Plus />
       {t('agents.schedules.newRecurring')}
     </Button>
@@ -309,12 +309,7 @@ export default function AllSchedules() {
                           {t('teamAccess.editor')}
                         </Badge>
                       )}
-                      <Button
-                        variant="link"
-                        size="sm"
-                        className="-mr-3"
-                        asChild
-                      >
+                      <Button variant="link" size="inline" asChild>
                         <Link to={agentSchedulesPath(group.agentId)}>
                           {t('activity.schedules.agentSchedules')}
                           <ArrowRight aria-hidden className="size-3" />

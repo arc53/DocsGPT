@@ -181,6 +181,9 @@ describe('BackgroundJobCard', () => {
 
   it('shows a running job with its elapsed time and a Cancel button', async () => {
     await render();
+    expect(
+      container.querySelector('[data-status-level="progress"]'),
+    ).not.toBeNull();
     expect(service.getJob).toHaveBeenCalledWith('j1', 'tok');
     expect(container.textContent).toContain(
       'backgroundJobs.card.status.working',

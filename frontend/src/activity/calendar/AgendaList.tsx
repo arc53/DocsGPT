@@ -1,7 +1,7 @@
 import { Clock, RefreshCw, Repeat } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
-import { Badge } from '@/components/ui/badge';
+import CalendarStatus from './CalendarStatus';
 import { Card } from '@/components/ui/card';
 import { EmptyState } from '@/components/ui/empty-state';
 import { ListRow, ListRows } from '@/components/ui/list-row';
@@ -23,20 +23,18 @@ import {
 } from './layout';
 import { eventTitle, syncSummary } from './labels';
 import MonitorChips from './MonitorChips';
-import type { CalendarEvent, EventState, MonitorRange } from './types';
+import type { CalendarEvent, MonitorRange } from './types';
 
-const BADGE: Partial<
-  Record<EventState, 'success' | 'destructive' | 'info' | 'warning' | 'neutral'>
-> = {
-  success: 'success',
-  failed: 'destructive',
-  timeout: 'destructive',
-  running: 'info',
-  pending: 'info',
-  skipped: 'neutral',
-  paused: 'neutral',
-  missed: 'warning',
-};
+function blockStatus({ events }: FrequentBlock) {
+  const state = blockState(events);
+  if (state === 'planned') return null;
+  // A day of skipped slots is neutral only if every skip was an overlap.
+  const event =
+    state === 'skipped'
+      ? (events.find((slot) => slot.error_type !== 'overlap') ?? events[0])
+      : { state };
+  return <CalendarStatus event={event} />;
+}
 
 export type AgendaListProps = {
   days: Date[];
@@ -95,13 +93,6 @@ export default function AgendaList({
     });
   };
 
-  const stateBadge = (state: EventState) =>
-    BADGE[state] ? (
-      <Badge variant={BADGE[state]}>
-        {t(`activity.calendar.state.${state}`)}
-      </Badge>
-    ) : null;
-
   return (
     <div className="flex flex-col gap-6">
       <MonitorChips monitors={monitors} onSelectMonitor={onSelectMonitor} />
@@ -153,19 +144,18 @@ export default function AgendaList({
                               aria-hidden
                               className="text-muted-foreground size-3.5"
                             />
+                          ) : row.event.state !== 'planned' ? (
+                            <CalendarStatus event={row.event} />
+                          ) : row.event.trigger_type === 'once' ? (
+                            <Clock
+                              aria-hidden
+                              className="text-muted-foreground size-3.5"
+                            />
                           ) : (
-                            (stateBadge(row.event.state) ??
-                            (row.event.trigger_type === 'once' ? (
-                              <Clock
-                                aria-hidden
-                                className="text-muted-foreground size-3.5"
-                              />
-                            ) : (
-                              <Repeat
-                                aria-hidden
-                                className="text-muted-foreground size-3.5"
-                              />
-                            )))
+                            <Repeat
+                              aria-hidden
+                              className="text-muted-foreground size-3.5"
+                            />
                           )
                         }
                       >
@@ -186,7 +176,7 @@ export default function AgendaList({
                         }
                         title={row.block.name ?? ''}
                         description={doneLabel(row.block)}
-                        trailing={stateBadge(blockState(row.block.events))}
+                        trailing={blockStatus(row.block)}
                       >
                         <button
                           type="button"

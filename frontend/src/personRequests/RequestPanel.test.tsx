@@ -181,7 +181,7 @@ describe('RequestPanel', () => {
     expect(panel().querySelector('dl')).toBeNull();
     // The first answer is the primary one, placed last.
     expect(buttons().map((b) => b.textContent)).toEqual(['Reject', 'Approve']);
-    expect(buttons()[1].dataset.variant).toBe('default');
+    expect(buttons()[1].dataset.variant).toBe('outline');
     expect(buttons()[0].dataset.variant).toBe('outline');
   });
 
@@ -502,7 +502,7 @@ describe('RequestPanel', () => {
     expect(list.textContent).not.toContain('{}');
   });
 
-  it('fits four answers, the first one primary and last', async () => {
+  it('stacks four outlined answers in their authored order', async () => {
     service.get.mockResolvedValue({
       ...OPEN,
       answers: [
@@ -514,15 +514,15 @@ describe('RequestPanel', () => {
     });
     await render();
     expect(buttons().map((b) => b.textContent)).toEqual([
-      'Reject',
-      'Offer a voucher',
-      'Refund half',
       'Refund in full',
+      'Refund half',
+      'Offer a voucher',
+      'Reject',
     ]);
     expect(
       panel().querySelector('[data-slot="panel-footer"]')?.className.split(' '),
-    ).toContain('flex-wrap');
-    expect(buttons()[3].dataset.variant).toBe('default');
+    ).toContain('flex-col');
+    expect(buttons()[3].dataset.variant).toBe('outline');
   });
 
   it('says a request expired or was cancelled, with no buttons', async () => {
@@ -533,6 +533,17 @@ describe('RequestPanel', () => {
       you: { ...OPEN.you, can_answer: false },
     });
     await render();
+    expect(
+      panel().querySelector(
+        '[data-slot="panel-header"] [data-status-level="warning"]',
+      )?.textContent,
+    ).toBe('Expired');
+    expect(
+      panel()
+        .querySelector('[data-slot="alert"]')
+        ?.getAttribute('data-variant'),
+    ).toBe('warning');
+
     expect(text()).toContain('Nobody answered in time');
     expect(buttons()).toHaveLength(0);
 
@@ -646,7 +657,7 @@ describe('RequestPanel', () => {
     );
   });
 
-  it('lets the starter who is asked answer or cancel, Cancel a quiet link apart from the answers', async () => {
+  it('lets the starter who is asked answer or cancel, Cancel a destructive button apart from the answers', async () => {
     const asStarter = {
       ...OPEN,
       starter: { user_id: 'dana', label: 'dana@meridian.test' },
@@ -673,8 +684,8 @@ describe('RequestPanel', () => {
       'Approve',
     ]);
     const cancel = button('Cancel request');
-    expect(cancel.dataset.variant).toBe('link');
-    expect(button('Approve').dataset.variant).toBe('default');
+    expect(cancel.dataset.variant).toBe('ghost-destructive');
+    expect(button('Approve').dataset.variant).toBe('outline');
     await act(async () => cancel.click());
     const dialog = Array.from(
       document.querySelectorAll<HTMLElement>('[role="dialog"]'),

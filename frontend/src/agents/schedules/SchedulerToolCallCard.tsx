@@ -1,12 +1,13 @@
+import { ACTIONS } from '@/components/ui/actions';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
 
-import { CalendarClock, CalendarX2, CircleAlert } from 'lucide-react';
+import { CalendarClock, CalendarX2 } from 'lucide-react';
 
 import { Button } from '../../components/ui/button';
 import { Card } from '../../components/ui/card';
-import { Spinner } from '../../components/ui/spinner';
 import { selectToken } from '../../preferences/preferenceSlice';
 import type { AppDispatch, RootState } from '../../store';
 import { formatTimestamp } from '../../utils/dateTimeUtils';
@@ -63,6 +64,7 @@ export default function SchedulerToolCallCard({
   const dispatch = useDispatch<AppDispatch>();
   const token = useSelector(selectToken);
   const [cancelled, setCancelled] = useState<boolean>(false);
+  const [cancelFailed, setCancelFailed] = useState(false);
   const parsed = parseResult(result);
   const taskId =
     parsed && typeof parsed.task_id === 'string' ? parsed.task_id : null;
@@ -111,12 +113,13 @@ export default function SchedulerToolCallCard({
 
   const cancel = async () => {
     if (!taskId) return;
+    setCancelFailed(false);
     setCancelled(true);
     try {
       await dispatch(deleteSchedule({ id: taskId, token })).unwrap();
-    } catch (err) {
+    } catch {
       setCancelled(false);
-      console.error(err);
+      setCancelFailed(true);
     }
   };
 
@@ -126,28 +129,25 @@ export default function SchedulerToolCallCard({
     const cancelError = extractToolError(result);
     if (cancelError) {
       return (
-        <Card>
-          <div className="flex items-start gap-3">
-            <CircleAlert className="text-destructive mt-0.5 size-4 shrink-0" />
-            <div className="flex min-w-0 flex-1 flex-col">
-              <p className="text-destructive font-semibold">
-                {t('agents.schedules.toolCard.cancelFailed')}
-              </p>
-              <p className="text-muted-foreground">{cancelError}</p>
-            </div>
-          </div>
-        </Card>
+        <Alert variant="destructive">
+          <AlertTitle>{t('agents.schedules.toolCard.cancelFailed')}</AlertTitle>
+          <AlertDescription>{cancelError}</AlertDescription>
+        </Alert>
       );
     }
     return (
       <Card>
-        <div className="flex items-start gap-3">
-          <CalendarX2 className="text-muted-foreground mt-0.5 size-4 shrink-0" />
-          <div className="flex min-w-0 flex-1 flex-col">
-            <p className="font-semibold">
-              {t('agents.schedules.toolCard.taskCancelled')}
-            </p>
-          </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <CalendarX2
+            className="text-muted-foreground size-4 shrink-0"
+            aria-hidden
+          />
+          <span className="font-semibold">
+            {t('agents.schedules.toolCard.scheduled')}
+          </span>
+          <ScheduleStatusBadge
+            status={status === 'pending' ? 'pending' : 'cancelled'}
+          />
         </div>
       </Card>
     );
@@ -188,56 +188,67 @@ export default function SchedulerToolCallCard({
   const schedulingError = error || extractToolError(result);
   if (schedulingError) {
     return (
-      <Card>
-        <div className="flex items-start gap-3">
-          <CircleAlert className="text-destructive mt-0.5 size-4 shrink-0" />
-          <div className="flex min-w-0 flex-1 flex-col">
-            <p className="text-destructive font-semibold">
-              {t('agents.schedules.toolCard.schedulingFailed')}
-            </p>
-            <p className="text-muted-foreground">{schedulingError}</p>
-          </div>
-        </div>
-      </Card>
+      <Alert variant="destructive">
+        <AlertTitle>
+          {t('agents.schedules.toolCard.schedulingFailed')}
+        </AlertTitle>
+        <AlertDescription>{schedulingError}</AlertDescription>
+      </Alert>
     );
   }
 
-  const iconClass = 'text-muted-foreground mt-0.5 size-4 shrink-0';
+  const pending = status === 'pending';
+  const taskStatus = cancelled
+    ? 'cancelled'
+    : pending
+      ? 'pending'
+      : (schedule?.status ?? 'active');
+  const Icon = taskStatus === 'cancelled' ? CalendarX2 : CalendarClock;
   return (
     <Card>
       <div className="flex items-start gap-3">
-        {status === 'pending' ? (
-          <Spinner size="xs" className="text-muted-foreground mt-0.5" />
-        ) : cancelled ? (
-          <CalendarX2 className={iconClass} />
-        ) : (
-          <CalendarClock className={iconClass} />
-        )}
+        <Icon
+          aria-hidden
+          className="text-muted-foreground mt-0.5 size-4 shrink-0"
+        />
         <div className="flex min-w-0 flex-1 flex-col">
-          <p className="font-semibold">
-            {status === 'pending'
-              ? t('agents.schedules.toolCard.scheduling')
-              : t('agents.schedules.toolCard.scheduled')}
-          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-semibold">
+              {t('agents.schedules.toolCard.scheduled')}
+            </span>
+            <ScheduleStatusBadge
+              status={taskStatus}
+              label={
+                pending ? t('agents.schedules.toolCard.scheduling') : undefined
+              }
+              context={schedule}
+            />
+          </div>
           {runAt && (
             <span className="text-muted-foreground text-xs">
               {formatTimestamp(runAt)}
             </span>
           )}
         </div>
-        {taskId && !cancelled && cancellable && (
+        {taskId && !pending && !cancelled && cancellable && (
           <Button
+            place="row"
             type="button"
-            variant="destructive-outline"
-            size="xs"
-            shape="pill"
+            variant="ghost-destructive"
             onClick={cancel}
           >
+            <ACTIONS.cancelJob.icon />
             {t('agents.schedules.cancel')}
           </Button>
         )}
-        {cancelled && <ScheduleStatusBadge status="cancelled" />}
       </div>
+      {cancelFailed && (
+        <Alert variant="destructive">
+          <AlertDescription>
+            {t('agents.schedules.toolCard.cancelFailed')}
+          </AlertDescription>
+        </Alert>
+      )}
       {instruction && (
         <p className="text-muted-foreground pl-7">{instruction}</p>
       )}

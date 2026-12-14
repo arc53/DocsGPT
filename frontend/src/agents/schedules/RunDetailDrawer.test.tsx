@@ -114,9 +114,7 @@ describe('RunDetailDrawer', () => {
     );
   });
 
-  // The title is the default SheetTitle; the Error heading is a destructive
-  // xs sub-heading.
-  it('uses the default sheet title and an xs destructive error heading', async () => {
+  it('uses the default sheet title and a destructive alert', async () => {
     await act(async () =>
       root.render(<RunDetailDrawer run={run} onClose={vi.fn()} />),
     );
@@ -125,11 +123,9 @@ describe('RunDetailDrawer', () => {
       expect.arrayContaining(['text-xl', 'leading-tight', 'font-semibold']),
     );
     expect(title.className).not.toContain('text-lg');
-    const error = content()!.querySelector('h3')!;
+    const error = content()!.querySelector('[data-slot="alert"]')!;
     expect(error.textContent).toBe('Error');
-    expect(error.className.split(' ')).toEqual(
-      expect.arrayContaining(['text-destructive', 'text-sm', 'font-semibold']),
-    );
+    expect(error.getAttribute('data-variant')).toBe('destructive');
   });
 
   it('titles the error by its label and shows the reason', async () => {
@@ -146,7 +142,9 @@ describe('RunDetailDrawer', () => {
         />,
       ),
     );
-    const [error] = Array.from(content()!.querySelectorAll('h3'));
+    const [error] = Array.from(
+      content()!.querySelectorAll('[data-slot="alert"]'),
+    );
     expect(error.textContent).toBe("Error (the agent can't do this task)");
     expect(content()!.querySelector('pre')!.textContent).toBe(
       'Step 1 (open the site): no browser tool',
@@ -169,7 +167,10 @@ describe('RunDetailDrawer', () => {
         />,
       ),
     );
-    const [heading] = Array.from(content()!.querySelectorAll('h3'));
+    const [heading] = Array.from(
+      content()!.querySelectorAll('[data-slot="alert"]'),
+    );
+    expect(heading.getAttribute('data-variant')).toBe('warning');
     expect(heading.textContent).toBe(
       'Skipped (its payer was out of allowance)',
     );
@@ -189,11 +190,33 @@ describe('RunDetailDrawer', () => {
         />,
       ),
     );
-    const [heading] = Array.from(content()!.querySelectorAll('h3'));
+    const [heading] = Array.from(
+      content()!.querySelectorAll('[data-slot="alert"]'),
+    );
     expect(heading.textContent).toBe('Error (its payer was out of allowance)');
     expect(content()!.querySelector('pre')!.textContent).toBe(
       'Token quota exceeded for the payer',
     );
+  });
+
+  it('keeps an overlap neutral without a failure alert', async () => {
+    await act(async () =>
+      root.render(
+        <RunDetailDrawer
+          run={{
+            ...run,
+            status: 'skipped',
+            error_type: 'overlap',
+            error: null,
+          }}
+          onClose={vi.fn()}
+        />,
+      ),
+    );
+    expect(
+      content()!.querySelector('[data-status-level="neutral"]'),
+    ).not.toBeNull();
+    expect(content()!.querySelector('[data-slot="alert"]')).toBeNull();
   });
 
   it('closes from the X', async () => {

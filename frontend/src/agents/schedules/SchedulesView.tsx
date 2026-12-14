@@ -194,12 +194,12 @@ export default function SchedulesView() {
 
   const newScheduleButton = (
     <div className="flex flex-wrap gap-2">
-      <Button variant="outline" size="field" shape="pill" asChild>
+      <Button place="chrome" variant="outline" asChild>
         <Link to={ACTIVITY_SCHEDULES_PATH}>
           {t('agents.schedules.allSchedules')}
         </Link>
       </Button>
-      <Button type="button" size="field" shape="pill" onClick={openCreate}>
+      <Button place="chrome" type="button" onClick={openCreate}>
         <Plus />
         {t('agents.schedules.newRecurring')}
       </Button>
@@ -215,10 +215,9 @@ export default function SchedulesView() {
           title={t(emptyKey)}
           action={
             <Button
+              place="row"
               type="button"
               variant="outline"
-              size="sm"
-              shape="pill"
               onClick={openCreate}
             >
               <Plus />
