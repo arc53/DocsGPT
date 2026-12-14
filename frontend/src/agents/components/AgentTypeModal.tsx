@@ -1,4 +1,4 @@
-import { ArrowRight, Bot, WandSparkles, Workflow } from 'lucide-react';
+import { ArrowRight, Bot, Workflow } from 'lucide-react';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
@@ -170,7 +170,6 @@ export default function AgentTypeModal({
             disabled={!described}
             onClick={build}
           >
-            <WandSparkles />
             {t('drafter.build')}
           </Button>
         </>

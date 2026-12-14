@@ -112,6 +112,12 @@ describe('ArtifactPanel', () => {
         </SidePanel>,
       );
     });
+    const header = container.querySelector('[data-slot="panel-header"]')!;
+    expect(header.querySelector('[role="combobox"]')).not.toBeNull();
+    expect(
+      header.querySelector('[aria-label="components.artifact.download"]'),
+    ).not.toBeNull();
+    expect(header.contains(restore()!)).toBe(true);
     // Restore shows only while an older version is selected.
     expect(restore()).toBeDefined();
 

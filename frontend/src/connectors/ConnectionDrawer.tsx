@@ -854,6 +854,7 @@ function AccountContent({
                     variant="outline"
                     onClick={() => onSyncMore(detail)}
                   >
+                    <ACTIONS.syncNow.icon />
                     {t('settings.connectors.syncContent')}
                   </Button>
                 ) : undefined

@@ -254,7 +254,9 @@ describe('ConnectWizard for a team', () => {
     document.body.querySelector('[data-slot="modal-header"] h2')?.textContent;
   const button = (label: string) =>
     Array.from(
-      document.body.querySelectorAll<HTMLButtonElement>('button'),
+      document.body.querySelectorAll<HTMLButtonElement>(
+        'button, a[data-variant=link]',
+      ),
     ).find((b) => b.textContent?.trim() === label);
   const click = async (label: string) => {
     const target = button(label);
@@ -377,7 +379,7 @@ describe('ConnectWizard for a team', () => {
     await render(drive, {}, { reloaded: [teamDrive({ can_pick: false })] });
     await click('settings.connectors.wizard.signIn(Google Drive)');
     expect(title()).toBe('settings.connectors.wizard.doneTitle(Google Drive)');
-    expect(button('settings.connectors.syncContent')).toBeUndefined();
+    expect(button('actions.syncNow')).toBeUndefined();
     expect(document.querySelector('[data-testid="google-picker"]')).toBe(null);
   });
 
@@ -502,7 +504,10 @@ describe('ConnectWizard for a team', () => {
       expect(text()).toContain('settings.connectors.wizard.doneSummaryNone');
       expect(text()).toContain('settings.connectors.wizard.toolsHeading');
       // Nothing to sync from a server, so it never offers to.
-      expect(button('settings.connectors.syncContent')).toBeUndefined();
+      expect(button('actions.syncNow')).toBeUndefined();
+      expect(
+        button('settings.connectors.wizard.tryInChat')?.getAttribute('href'),
+      ).toBe('/c/new');
       await click('settings.connectors.wizard.tryInChat');
       expect(onClose).toHaveBeenCalledWith(true, []);
     });

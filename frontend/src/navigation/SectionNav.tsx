@@ -1,9 +1,8 @@
+import { SidebarButton } from '@/components/ui/button';
 import { ArrowLeft } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
 import { Link } from 'react-router-dom';
-
-import { Button } from '@/components/ui/button';
 
 import ConnectionHealthDot from '../connectors/ConnectionHealthDot';
 import { selectConnectorsEnabled } from '../connectors/connectorsSlice';
@@ -54,9 +53,9 @@ export default function SectionNav({
     const isActive = item.key === activeItemKey;
     const Icon = item.icon;
     return (
-      <Button
+      <SidebarButton
         key={item.key}
-        variant="sidebar-item"
+
         asChild
         className="mx-4 my-1 flex"
       >
@@ -77,15 +76,15 @@ export default function SectionNav({
           <span className="truncate">{t(item.labelKey)}</span>
           {item.path === '/settings/connectors' && <ConnectionHealthDot />}
         </Link>
-      </Button>
+      </SidebarButton>
     );
   };
 
   return (
     <div className="flex h-full flex-col">
-      <Button
+      <SidebarButton
         type="button"
-        variant="sidebar-item"
+
         onClick={onBack}
         className="mx-4 mt-4 flex shrink-0"
       >
@@ -94,7 +93,7 @@ export default function SectionNav({
           aria-hidden
         />
         <span className="truncate">{backLabel}</span>
-      </Button>
+      </SidebarButton>
       <p
         className="text-foreground mt-6 ml-8 shrink-0 truncate pr-4 text-sm font-semibold"
         title={sectionTitle}

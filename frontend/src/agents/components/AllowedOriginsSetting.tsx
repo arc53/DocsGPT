@@ -1,3 +1,4 @@
+import { ACTIONS } from '@/components/ui/actions';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -189,6 +190,7 @@ export default function AllowedOriginsSetting({
                 onClick={add}
                 disabled={!editable || !draft.trim()}
               >
+                <ACTIONS.add.icon />
                 {t('agents.form.advanced.origins.add')}
               </Button>
             </div>

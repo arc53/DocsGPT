@@ -193,9 +193,10 @@ export default function WaitingToast() {
         <ToastTitle>{t('activity.marks.needsYou')}</ToastTitle>
         <ToastActions>
           <Button
+            place="row"
             type="button"
             variant="ghost-muted"
-            size="icon-sm"
+
             onClick={() => dispatch(dismissWaiting(shown.map(dismissKey)))}
             aria-label={t('notifications.dismiss')}
           >
@@ -217,9 +218,9 @@ export default function WaitingToast() {
               meta={meta(item)}
             >
               <Button
+                place="row"
                 type="button"
-                size="xs"
-                shape="pill"
+
                 aria-describedby={labelId}
                 onClick={() => review(item)}
               >

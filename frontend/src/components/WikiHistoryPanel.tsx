@@ -763,12 +763,11 @@ export default function WikiHistoryPanel({
         {canRestore ? (
           <PanelFooter>
             <Button
+              place="footer"
               type="button"
-              shape="pill"
-              size="lg"
+
               onClick={() => setConfirming(true)}
             >
-              <RotateCcw />
               {t(`${KEY}.restore`)}
             </Button>
           </PanelFooter>

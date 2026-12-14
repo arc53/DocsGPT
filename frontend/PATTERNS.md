@@ -55,7 +55,7 @@ An agent's pages (Overview and Schedules, then the Monitoring group: Analytics, 
 `agents/components/AgentPageToolbar` on top of `PageToolbar`, under
 `SectionShell`'s title (the tab's name, or "New agent" through SectionShell's
 `title` prop). Its props: `name` (the agent, first in a muted byline),
-`status` (a Badge beside the name, Overview's Published / Draft), `meta` (the
+`status` (a StatusTag beside the name, Overview's Published / Draft), `meta` (the
 page's context after a middle dot, "Last used" on every page of a saved agent),
 `actions` (the page's buttons on the right, at most three; on Analytics and Insights the window select, and Insights' Settings beside it),
 `menu` (the agent's ⋯, last in the row after the actions, as a source view's
@@ -89,27 +89,18 @@ toolbar. The three Monitoring pages have their own section (see Monitoring pages
 
 Buttons:
 
-- One variant and size per role on the agent pages (Overview, Schedules,
-  Analytics, Insights, Logs, the workflow builder's toolbar): the page's primary action is
-  `default field pill` (Publish, Save, New schedule; Save draft for a role
-  that can't publish), a secondary action `outline field pill` (the workflow
-  builder's Save draft and Preview), Cancel `ghost field pill`, and
-  page-level actions go in the `ActionMenu` (`size="toolbar"`)
-  last in the toolbar row, through `AgentPageToolbar menu`, on Overview
-  only (and the workflow's phone Overview, `MobileBlocker`; Schedules and
-  the Monitoring pages keep to their own actions). Overview's row is Cancel
-  (only while there are changes), the drafter's wand (`WandButton`: Build,
-  Improve or Resume, icon-only on a phone) and the main button, then the ⋯.
+- Use `AgentPageToolbar bar` on Overview. Dirty Discard restores the
+  saved form in place and is disabled during a save. Navigation still asks
+  before leaving. The wand collapses to an icon and only its glyph has the
+  brand colour. Publish or Save keeps its label and natural width. Save draft
+  takes its place for a role without permission to publish.
   The ⋯ leads with Save draft (a draft, for a role that can publish) and
   Preview, in every state (a draft's preview only says "Publish to
   preview"), so the wand keeps its slot in the row; then Access
   details, Share with team (each only when the role allows it, see DESIGN.md
   › Access and roles) and Move to team…; each item has its icon (`Save`,
   `Eye`, `Link`, `Users`), and the ⋯ isn't drawn with no
-  items. So the row never holds more than three buttons and the ⋯, and fits a
-  phone, where the main one stretches across it (`flex-1 @2xl:flex-none`;
-  `PageToolbar`'s action slot spans the row while it stacks, below the
-  toolbar's own `@2xl` width, the ⋯ at its end). The workflow builder's toolbar keeps its ⋯ at the row's end too, holding Edit details, Access
+  items. The workflow builder's toolbar keeps its ⋯ at the row's end too, holding Edit details, Access
   details, Share with team and Delete (see Workflow builder). Delete is the
   agent ⋯'s last item on both, a `destructive` item after a rule
   (`ActionMenu` draws it) that opens the confirm. The menu comes from
@@ -144,7 +135,7 @@ variant="subtle" padding="sm"`, `tone="destructive"` while the control
   FormField).
 - A schedule is `agents/schedules/ScheduleRow`: `subtle`, `padding="none"`,
   with its run log flush under it; a chevron `IconButton ghost-muted
-icon-xs` toggles the runs.
+icon-sm` toggles the runs.
 
 ## Monitoring pages: Analytics, Insights, Logs
 
@@ -495,7 +486,7 @@ that order into blocks:
 - **Step group** (`conversation/StepGroup`): three or more tool calls in a row
   are one step row in the Sources row's shape: the lucide `Wrench` (the
   composer's Tools icon), "Tools" (`settings.tools.label`'s word), the call
-  count in `text-muted-foreground/70 font-normal`, and the red "N failed" when
+  count in `text-muted-foreground/70 font-normal`, and a danger glyph and muted "N failed" when
   any failed. It opens a `Collapsible` list of 28px rows on a
   1px `bg-border` rule through the icon centres. A row is a framed-row
   `<button aria-expanded aria-controls>` (see DESIGN.md › Disclosure) whose
@@ -520,6 +511,10 @@ that order into blocks:
   text as `title`. The backend stores a call whose result reports failure
   (`status: error`, an `error` key, or an HTTP `status_code` of 400 or more) as
   `error`, and its Response shows the result in the destructive tone.
+- The running call has a named spinner and shimmering text. A failed call
+  has a danger mark, a muted failure word and a hint with the first useful
+  error line. Its disclosure still has the full result. Calls that succeeded
+  or did not run keep the kind icon.
 - Icons in the column are one muted weight (`StepIcon`): a tool whose bundled
   icon is a brand mark in its own colours, or that has none, draws a lucide
   stand-in (wiki `BookOpen`, Brave and DuckDuckGo `Search`, Telegram `Send`,
@@ -764,7 +759,7 @@ The toolbar is `AgentPageHeader` on `bg-background` with a `border-b`. Its
 current crumb is the agent's `Avatar` (circle, 20px image, the robot when
 there is none), the name (`truncate`, `max-w-[32ch]`, the current crumb's cap) and a muted
 `ChevronDown` in a `ghost sm` Button, the phone top bar's title recipe; it
-opens the workflow details. The status Badge follows (`success` Published,
+opens the workflow details. A StatusTag follows (`success` Published,
 `neutral` Draft until the first save), then the tabs. On the right: "Unsaved
 changes" as muted `text-sm` meta while there are any; Save draft until the
 workflow is published (`outline`, or the `default` main button for a role
@@ -773,6 +768,10 @@ published (`default`, for a role that may); and the
 ⋯ (`ActionMenu size="toolbar"`): Edit details first (the same drawer, for
 anyone who doesn't try the name), then Access details, Share with team and
 Delete once the workflow is saved, each only when the role allows it.
+`ActionBar` collapses routed tabs to a picker with the same icons and
+leave guard. Save draft goes directly into the menu before Preview moves.
+The preview minimap and execution cards keep the step glyph in a leading
+column and the error in muted text. Only failure tints a card.
 
 The workflow details are a modal `SidePanel size="default"`
 (`components/WorkflowDetailsSheet.tsx`, see DESIGN.md › Side panels) with the classic
@@ -1026,7 +1025,7 @@ interactive `ui://` view, such as Excalidraw's canvas) is the same
 `ToolCallCard`, with the view as its body: the step's icon and label, a state
 Badge (`neutral` Loading, `success` Interactive, `destructive` Failed, `info`
 Needs approval while the view asks to run a tool) and Reload as a
-`ghost-muted icon-xs pill` in the actions row. The view is a sandboxed iframe
+`ghost-muted icon-sm pill` in the actions row. The view is a sandboxed iframe
 on the sandbox origin, never the app's, at the height it reports (capped at
 1200px and `70svh`), hidden under a `LoadingState fill="parent"` until it
 starts. A tool the view calls that needs approval asks in the card as the
@@ -1067,7 +1066,8 @@ A Now row's leading icon is the `Avatar variant="icon" size="sm"
 shape="square"` tile; in Needs you a waiting row's tile is `Avatar
 variant="warning"` and a failed one's `variant="destructive"`, the same 32px
 square in Badge's status tints (`activity/Now.tsx` `KindIcon`; DESIGN.md ›
-Avatar). Running rows end in an `info` Badge.
+Avatar). The Running heading covers the whole group. Use a warning for a
+request the reader can answer and progress while waiting on someone else.
 
 Calendar events take their look from `calendar/layout.ts`, never inline
 classes: `STATE_CLASS` per run state and `SYNC_CLASS` for a knowledge sync,

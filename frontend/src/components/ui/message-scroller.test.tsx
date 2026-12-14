@@ -47,6 +47,8 @@ describe('MessageScrollerButton', () => {
       '[data-slot="message-scroller-button"]',
     );
     expect(button).not.toBeNull();
+    expect(button?.getAttribute('data-variant')).toBe('outline');
+    expect(button?.getAttribute('data-shape')).toBe('pill');
     return button as HTMLElement;
   }
 

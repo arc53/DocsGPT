@@ -1,3 +1,4 @@
+import { ActionButton } from '@/components/ui/actions';
 import CatalogKindFilter from '../components/KindFilter';
 import { Folder as FolderIcon, FolderOpen } from 'lucide-react';
 import React from 'react';
@@ -547,7 +548,16 @@ export default function Prompts() {
             icon={FolderOpen}
             title={t('folders.emptyTitle')}
             description={t('settings.prompts.folders.emptyHint')}
-            action={canCreate ? addPrompt : undefined}
+            action={
+              canCreate ? (
+                <ActionButton
+                  verb="add"
+                  place="row"
+                  onClick={detail.add}
+                  label={t('settings.prompts.addPrompt')}
+                />
+              ) : undefined
+            }
           />
         ) : (
           <EmptyState

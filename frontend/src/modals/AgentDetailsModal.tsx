@@ -157,6 +157,7 @@ function OutsidePayer({
               className="shrink-0"
               onClick={openTakeOver}
             >
+              <ACTIONS.takeOver.icon />
               {takeOverLabel}
             </Button>
           ) : null}
@@ -421,7 +422,7 @@ export default function AgentDetailsModal({
                     </a>
                     <CopyButton
                       textToCopy={`${baseURL}/shared/agent/${sharedToken}`}
-                      size="xs"
+
                       className="shrink-0"
                     />
                   </p>
@@ -454,7 +455,7 @@ export default function AgentDetailsModal({
                 title={t('modals.agentDetails.apiKey')}
                 actions={
                   apiKey && !apiKey.includes('...') ? (
-                    <Button place="row" asChild variant="outline">
+                    <Button size="inline" asChild variant="link">
                       <a
                         href={`https://widget.docsgpt.cloud/?api-key=${apiKey}`}
                         target="_blank"
@@ -538,7 +539,7 @@ export default function AgentDetailsModal({
                     </a>
                     <CopyButton
                       textToCopy={webhookUrl}
-                      size="xs"
+
                       className="shrink-0"
                     />
                   </p>

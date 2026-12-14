@@ -184,7 +184,7 @@ export default function SpeakButton({ text }: { text: string }) {
             ? t('conversation.stopSpeaking', 'Stop speaking')
             : t('conversation.speak')
       }
-      variant={isSpeaking || isLoading ? 'secondary' : 'ghost-muted'}
+      pressed={isSpeaking || isLoading}
 
       className="cursor-pointer"
       onClick={handleSpeakClick}

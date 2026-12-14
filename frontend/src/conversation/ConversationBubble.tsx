@@ -455,7 +455,7 @@ const ConversationBubble = forwardRef<
     bubble = (
       <div
         ref={ref}
-        className={cn('flex flex-wrap self-start', className, 'group flex-col')}
+        className={cn('flex min-w-0 max-w-full flex-wrap self-start', className, 'group flex-col')}
       >
         {!showSources
           ? null

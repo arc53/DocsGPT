@@ -67,9 +67,10 @@ function ShareToast({
         <ToastTitle wrap>{title}</ToastTitle>
         <ToastActions>
           <Button
+            place="row"
             type="button"
             variant="ghost-muted"
-            size="icon-sm"
+
             onClick={() => onDismiss(id)}
             aria-label={dismissLabel}
           >

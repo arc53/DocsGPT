@@ -48,9 +48,10 @@ export default function ActionToast() {
         <ToastTitle wrap>{toast.message}</ToastTitle>
         <ToastActions>
           <Button
+            place="row"
             type="button"
             variant="ghost-muted"
-            size="icon-sm"
+
             onClick={() => dispatch(dismissActionToast(toast.id))}
             aria-label={t('notifications.dismiss')}
           >

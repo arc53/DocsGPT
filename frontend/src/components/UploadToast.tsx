@@ -83,9 +83,10 @@ export default function UploadToast() {
         <ToastTitle>{headerLabel}</ToastTitle>
         <ToastActions>
           <Button
+            place="row"
             type="button"
             variant="ghost-muted"
-            size="icon-sm"
+
             onClick={() => setCollapsed((prev) => !prev)}
             aria-expanded={!collapsed}
             aria-controls={rowsId}
@@ -103,9 +104,10 @@ export default function UploadToast() {
             />
           </Button>
           <Button
+            place="row"
             type="button"
             variant="ghost-muted"
-            size="icon-sm"
+
             onClick={dismissAll}
             aria-label={t('modals.uploadDoc.progress.dismiss')}
           >

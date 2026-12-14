@@ -164,7 +164,7 @@ export function useTopicSuggestions({
         data-drafter-entry=""
         onClick={start}
       >
-        <WandSparkles />
+        <WandSparkles className="text-primary" />
         {t('drafter.topics.suggest')}
       </Button>
     ) : null;

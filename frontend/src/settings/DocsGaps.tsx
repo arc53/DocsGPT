@@ -1,9 +1,9 @@
+import { ACTIONS } from '@/components/ui/actions';
 import {
   ArrowDown,
   ArrowRight,
   ArrowUp,
   ChevronRight,
-  Download,
   Minus,
   WandSparkles,
 } from 'lucide-react';
@@ -335,13 +335,13 @@ export default function DocsGaps({
             </ToggleGroup>
             {state.status === 'ready' && rows.length > 0 && (
               <Button
+                place="chrome"
                 type="button"
                 variant="outline"
-                size="field"
-                shape="pill"
+
                 onClick={exportCsv}
               >
-                <Download />
+                <ACTIONS.download.icon />
                 {t('settings.analytics.gaps.export')}
               </Button>
             )}
@@ -547,7 +547,7 @@ export default function DocsGaps({
             >
               {improvable && (
                 <div>
-                  <Button variant="outline" size="sm" shape="pill" asChild>
+                  <Button place="row" variant="outline" asChild>
                     <Link
                       to={improvePath(openIndex as number)}
                       onClick={() => setOpenIndex(null)}

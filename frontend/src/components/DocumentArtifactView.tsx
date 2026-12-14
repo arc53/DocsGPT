@@ -218,11 +218,17 @@ export default function DocumentArtifactView({
   artifact,
   initialVersion,
   onRefresh,
+  renderPanel,
 }: {
   artifact: DocumentArtifact;
   /** The version to show first (a card's); the current one when unset or gone. */
   initialVersion?: number;
   onRefresh: () => void;
+  renderPanel?: (
+    body: ReactNode,
+    picker: ReactNode,
+    actions: ReactNode,
+  ) => ReactNode;
 }) {
   const { t } = useTranslation();
   const token = useSelector(selectToken);
@@ -387,54 +393,63 @@ export default function DocumentArtifactView({
     );
   };
 
-  return (
-    <div className="flex h-full w-full flex-col gap-3 overflow-hidden">
-      <div className="flex flex-wrap items-center gap-2">
-        <Select
-          value={String(selectedVersion)}
-          onValueChange={(v) => setSelectedVersion(Number(v))}
-        >
-          <SelectTrigger size="sm" className="w-auto">
-            <History className="size-3.5" />
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {versionsDesc.map((v) => (
-              <SelectItem key={v.version} value={String(v.version)}>
-                {v.version === artifact.current_version
-                  ? t('components.artifact.versionCurrent', {
-                      version: v.version,
-                    })
-                  : t('components.artifact.version', { version: v.version })}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+  const picker = (
+    <Select
+      value={String(selectedVersion)}
+      onValueChange={(v) => setSelectedVersion(Number(v))}
+    >
+      <SelectTrigger size="sm" className="w-auto">
+        <History className="size-3.5" />
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {versionsDesc.map((v) => (
+          <SelectItem key={v.version} value={String(v.version)}>
+            {v.version === artifact.current_version
+              ? t('components.artifact.versionCurrent', {
+                  version: v.version,
+                })
+              : t('components.artifact.version', { version: v.version })}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+  const actions = (
+    <>
+      <IconButton
+        place="row"
+        variant="ghost-muted"
+        label={t('components.artifact.download')}
+        icon={ACTIONS.download.icon}
+        loading={downloading}
+        onClick={handleDownload}
+      />
 
-        <IconButton
-          place="row"
-          variant="ghost-muted"
-          label={t('components.artifact.download')}
-          icon={ACTIONS.download.icon}
-          loading={downloading}
-          onClick={handleDownload}
+      {!isCurrent && (
+        <ActionMenu
+          size="panel"
+          disabled={restoring}
+          triggerLabel={t('components.artifact.restore')}
+          options={[
+            {
+              icon: ACTIONS.reset.icon,
+              label: t('components.artifact.restore'),
+              onClick: () => setRestoreOpen(true),
+            },
+          ]}
         />
-
-        {!isCurrent && (
-          <ActionMenu
-            size="panel"
-            disabled={restoring}
-            triggerLabel={t('components.artifact.restore')}
-            options={[
-              {
-                icon: ACTIONS.reset.icon,
-                label: t('components.artifact.restore'),
-                onClick: () => setRestoreOpen(true),
-              },
-            ]}
-          />
-        )}
-      </div>
+      )}
+    </>
+  );
+  const body = (
+    <div className="flex h-full w-full flex-col gap-3 overflow-hidden">
+      {!renderPanel && (
+        <div className="flex flex-wrap items-center gap-2">
+          {picker}
+          {actions}
+        </div>
+      )}
       <ConfirmationModal
         message={t('components.artifact.restoreConfirm')}
         modalState={restoreOpen ? 'ACTIVE' : 'INACTIVE'}
@@ -452,4 +467,5 @@ export default function DocumentArtifactView({
       <div className="min-h-0 flex-1 overflow-hidden">{renderPreview()}</div>
     </div>
   );
+  return renderPanel ? renderPanel(body, picker, actions) : body;
 }

@@ -54,16 +54,7 @@ const baseSyntaxRules = [
   ...cardSurfaceSelectors,
 ];
 
-const appFiles = [
-  'src/conversation/!(ConversationTile).tsx',
-  'src/components/{message-input/**,MessageInput.tsx,DocumentArtifactView.tsx,MermaidRenderer.tsx,ArtifactPanel.tsx,QuestionCards.tsx}',
-  'src/modals/ImportAgentModal.tsx',
-  'src/components/{KindFilter,PageToolbar,FilterSelect,Chunks,sourcePickerItems,toolPickerItems,FileTree,WebsiteTree,ConnectorTree,FilePicker,GoogleDrivePicker,ConnectorAuth}.tsx',
-  'src/components/{folders,graph,tree}/**',
-  'src/settings/{Tools,ToolParameters,ToolActions,Prompts,Sources,sourceDetails,TestRetrievalModal,SourceDetailsPanel,CustomModels,Connectors,RemoteDeviceConfig}.tsx',
-  'src/{connectors,upload}/**',
-  'src/agents/AgentsList.tsx',
-];
+const appFiles = ['src/**/*.{ts,tsx}'];
 const dialogImports = [
   {
     group: ['**/components/ui/dialog'],
@@ -348,6 +339,41 @@ export default [
       ],
     },
   },
+  // A calendar entry, connector capability or billable sync is a kind.
+  // Wiki revisions use their channel icons independently of the action menu.
+  ...[
+    {
+      files: [
+        'src/activity/Now.tsx',
+        'src/activity/calendar/{AgendaList,WeekGrid,MonthGrid}.tsx',
+        'src/teams/page/UsageTab.tsx',
+        'src/connectors/ConnectorCard.tsx',
+      ],
+      kinds: ['RefreshCw'],
+    },
+    {
+      files: ['src/components/WikiHistoryPanel.tsx'],
+      kinds: ['Pencil', 'RotateCcw', 'ArrowRightLeft', 'Trash2'],
+    },
+  ].map(({ files, kinds }) => ({
+    files,
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: dialogImports,
+          paths: [
+            {
+              ...verbImports,
+              importNames: verbImports.importNames.filter(
+                (name) => !kinds.includes(name),
+              ),
+            },
+          ],
+        },
+      ],
+    },
+  })),
   {
     // The design-system components define the styles; they are not restyled.
     files: ['src/components/ui/**'],

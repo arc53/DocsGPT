@@ -167,6 +167,11 @@ describe('button contract', () => {
     ['<IconButton size="icon-sm"/>', '<IconButton place="row"/>'],
     ['<Button place="chrome" size="sm"/>', '<Button place="chrome"/>'],
     ['<Button/>', '<Button place="form"/>'],
+    ['<Button size="text"/>', '<Button variant="link" size={"text"}/>'],
+    [
+      '<Button place="row" size={small ? "sm" : "text"}/>',
+      '<Button place="row"/>',
+    ],
     [
       '<Button place="row" variant={ok ? "secondary" : "outline"}/>',
       '<Button place="row" variant="outline"/>',
@@ -188,13 +193,13 @@ describe('button contract', () => {
     expect(lintWith(buttonSelectors, good)).toEqual([]);
   });
 
-  it('reserves verb icons but allows calendar sync kinds', () => {
+  it('reserves verb icons by default', () => {
     const check = (icon: string) =>
       linter.verify(`import { ${icon} } from 'lucide-react';`, {
         rules: { 'no-restricted-imports': ['error', { paths: [verbImports] }] },
       });
     expect(check('Trash2')).toHaveLength(1);
-    expect(check('RefreshCw')).toEqual([]);
+    expect(check('RefreshCw')).toHaveLength(1);
   });
 });
 
@@ -224,5 +229,18 @@ it('keeps app guards together and out of internal components, gallery and tests'
         verbImports,
       );
     }
+  }
+});
+
+it('restricts the non-action sync exemption to kind renderers and preserves other verb guards', async () => {
+  const lint = new ESLint();
+  for (const path of [
+    'src/activity/calendar/WeekGrid.tsx',
+    'src/settings/Tools.tsx',
+  ]) {
+    const config = await lint.calculateConfigForFile(path);
+    const names = config.rules['no-restricted-imports'][1].paths[0].importNames;
+    expect(names.includes('RefreshCw')).toBe(path.endsWith('Tools.tsx'));
+    expect(names).toContain('Trash2');
   }
 });

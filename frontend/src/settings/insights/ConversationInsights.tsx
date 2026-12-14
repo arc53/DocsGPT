@@ -202,10 +202,10 @@ export default function ConversationInsights({
           canEditAgent &&
           onTurnOn && (
             <Button
+              place="chrome"
               type="button"
               variant="outline"
-              size="field"
-              shape="pill"
+
               onClick={onTurnOn}
             >
               {t('settings.analytics.insights.off.turnOn')}
@@ -655,10 +655,10 @@ function TopicsPanel({
         )}
         action={
           <Button
+            place="chrome"
             type="button"
             variant="outline"
-            size="field"
-            shape="pill"
+
             onClick={onSetUp}
           >
             {t('settings.analytics.insights.panels.noTopics.action')}

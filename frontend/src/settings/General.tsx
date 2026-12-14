@@ -152,10 +152,10 @@ export default function General() {
             className="min-w-0 flex-1"
           />
           <Button
+            place="chrome"
             type="button"
             variant="destructive-outline"
-            size="field"
-            shape="pill"
+
             className="shrink-0"
             onClick={() => dispatch(setModalStateDeleteConv('ACTIVE'))}
           >

@@ -1,3 +1,5 @@
+import { ActionButton } from '@/components/ui/actions';
+import { serviceStatus } from '@/connectors/connectionStatus';
 import KindFilter from '../components/KindFilter';
 import { ACTIONS } from '@/components/ui/actions';
 import {
@@ -755,8 +757,7 @@ export default function Tools() {
     if (isConnectionPaused(connection))
       return (
         <StatusTag
-          level="warning"
-          label={t('settings.connectors.status.paused')}
+          {...serviceStatus(t, 'paused')!}
           hint={connectionPauseText(t, connection, {
             teamName,
             me,
@@ -771,19 +772,9 @@ export default function Tools() {
         ? mcpStatuses[tool.id]
         : undefined;
     if (connectionNeedsSignIn(connection) || mcpStatus === 'needs_auth')
-      return (
-        <StatusTag
-          level="warning"
-          label={t('settings.connectors.status.needsReconnecting')}
-        />
-      );
+      return <StatusTag {...serviceStatus(t, 'reconnect')!} />;
     if (mcpStatus === 'connected')
-      return (
-        <StatusTag
-          level="success"
-          label={t('settings.connectors.status.connected')}
-        />
-      );
+      return <StatusTag {...serviceStatus(t, 'connected')!} />;
     return null;
   };
 
@@ -1095,15 +1086,12 @@ export default function Tools() {
                 action={
                   canCreate ? (
                     <div className="flex flex-wrap justify-center gap-2">
-                      <Button
+                      <ActionButton
+                        verb="add"
                         place="row"
-                        variant="outline"
-                        type="button"
                         onClick={() => setAddToolModalState('ACTIVE')}
-                      >
-                        <ACTIONS.add.icon aria-hidden />
-                        {t('settings.tools.addTool')}
-                      </Button>
+                        label={t('settings.tools.addTool')}
+                      />
                       {/* A team's accounts are its Admins' to connect. */}
                       {!connectorsEnabled || (inTeam && !isTeamAdmin) ? null : (
                         <Button
@@ -1114,6 +1102,7 @@ export default function Tools() {
                             navigate('/settings/connectors?capability=tools')
                           }
                         >
+                          <ACTIONS.reconnect.icon />
                           {t('settings.tools.connectService')}
                         </Button>
                       )}
@@ -1130,7 +1119,16 @@ export default function Tools() {
                   icon={FolderOpen}
                   title={t('folders.emptyTitle')}
                   description={t('settings.tools.folders.emptyHint')}
-                  action={canCreate ? addToolButton : undefined}
+                  action={
+                    canCreate ? (
+                      <ActionButton
+                        verb="add"
+                        place="row"
+                        onClick={() => setAddToolModalState('ACTIVE')}
+                        label={t('settings.tools.addTool')}
+                      />
+                    ) : undefined
+                  }
                 />
               ) : (
                 <EmptyState

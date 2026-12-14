@@ -60,10 +60,11 @@ export default function SectionRail({
       className="animate-in fade-in flex flex-col items-center gap-2 duration-200 motion-reduce:animate-none"
     >
       <IconButton
+        place="chrome"
         label={backLabel}
         side="right"
         variant="ghost-muted"
-        size="icon"
+
         onClick={onBack}
       >
         <ArrowLeft aria-hidden />

@@ -1,3 +1,4 @@
+import { ACTIONS } from '@/components/ui/actions';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 
@@ -220,6 +221,7 @@ export default function ResourceStatusNotice({
                     })}
                     onClick={() => onReconnect(item)}
                   >
+                    <ACTIONS.reconnect.icon />
                     {t('settings.connectors.status.reconnect')}
                   </Button>
                 )}
@@ -235,6 +237,7 @@ export default function ResourceStatusNotice({
                     })}
                     onClick={() => onTakeOver(item)}
                   >
+                    <ACTIONS.takeOver.icon />
                     {t('agents.form.sponsors.takeOver')}
                   </Button>
                 )}
@@ -242,14 +245,14 @@ export default function ResourceStatusNotice({
                   <Button
                     place="row"
                     type="button"
-                    variant="outline"
-
+                    variant="ghost-destructive"
                     aria-label={t('agents.form.resourceStates.removeLabel', {
                       ...plain,
                       name,
                     })}
                     onClick={() => onRemove(item)}
                   >
+                    <ACTIONS.remove.icon />
                     {t('agents.form.resourceStates.remove')}
                   </Button>
                 )}

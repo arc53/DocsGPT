@@ -13,7 +13,6 @@ const buttonVariantOptions = {
   // size, not the base, so size="text" can inherit it. Every other size
   // sets font-sans, so a button never inherits font-mono.
   size: {
-    xs: "h-7 gap-1 px-2 text-xs font-sans font-medium has-[>svg,>[data-slot=button-label]>svg]:px-1.5 [&_svg:not([class*='size-'])]:size-3.5",
     sm: 'h-8 gap-1.5 px-3 text-sm font-sans font-medium has-[>svg,>[data-slot=button-label]>svg]:px-2.5',
     default:
       'h-9 px-4 py-2 text-sm font-sans font-medium has-[>svg,>[data-slot=button-label]>svg]:px-3',
@@ -22,7 +21,6 @@ const buttonVariantOptions = {
     // SelectTrigger field, for pickers and buttons that sit among fields.
     field:
       'h-9.5 px-4 text-sm font-sans font-medium has-[>svg,>[data-slot=button-label]>svg]:px-3',
-    'icon-xs': 'size-7 text-sm font-sans font-medium',
     'icon-sm': 'size-8 text-sm font-sans font-medium',
     icon: "size-9 text-sm font-sans font-medium [&_svg:not([class*='size-'])]:size-5",
     // A framed icon button among 38px fields or chrome pills (place sets it).
@@ -43,11 +41,8 @@ const buttonVariantOptions = {
   },
   variant: {
     default: 'bg-primary text-primary-foreground hover:bg-primary/90',
-    secondary: 'bg-secondary text-secondary-foreground hover:bg-secondary/80',
     outline:
       'border bg-background shadow-xs hover:bg-accent hover:text-accent-foreground dark:bg-input/30 dark:hover:bg-input/50',
-    'outline-primary':
-      'border border-primary text-primary bg-transparent hover:bg-primary hover:text-primary-foreground',
     ghost: 'hover:bg-accent hover:text-accent-foreground',
     'ghost-muted':
       'text-muted-foreground hover:bg-accent hover:text-foreground',
@@ -134,7 +129,7 @@ const buttonVariants = cva(
       // An icon-only remove (a row's trash) stays muted until hover.
       {
         variant: 'ghost-destructive',
-        size: ['icon-xs', 'icon-sm', 'icon', 'icon-field'],
+        size: ['icon-sm', 'icon', 'icon-field'],
         class: 'text-muted-foreground',
       },
       // A combobox is a field: 16px text on phones (like Input, so the row
@@ -273,4 +268,16 @@ export function PickerButton(
   >,
 ) {
   return <Button {...props} variant="combobox" />;
+}
+
+/** Standard 36px sidebar row. The active link supplies aria-current. */
+export function SidebarButton(
+  props: Omit<
+    React.ComponentProps<typeof Button>,
+    'variant' | 'size' | 'shape' | 'place'
+  >,
+) {
+  return (
+    <Button {...props} variant="sidebar-item" size="default" shape="pill" />
+  );
 }

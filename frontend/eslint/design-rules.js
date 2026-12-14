@@ -123,7 +123,7 @@ export const statusSelectors = [
 const button = 'JSXOpeningElement[name.name="Button"]';
 const control = 'JSXOpeningElement[name.name=/^(Button|IconButton)$/]';
 const linkSize =
-  'JSXAttribute[name.name="size"]:has(Literal[value=/^(inline|text)$/])';
+  'JSXAttribute[name.name="size"]:matches([value.value=/^(inline|text)$/],[value.expression.value=/^(inline|text)$/])';
 const linkVariant =
   'JSXAttribute[name.name="variant"]:has(Literal[value="link"])';
 const tinted =
@@ -150,7 +150,7 @@ export const buttonSelectors = [
       'Choose Main (default), Secondary (outline), Quiet (ghost) or Link. See DESIGN.md for destructive variants.',
   },
   {
-    selector: `${button}:has(${linkVariant}):not(:has(${linkSize}))`,
+    selector: `:matches(${button}:has(${linkVariant}):not(:has(${linkSize})), ${button}:has(${linkSize}):not(:has(${linkVariant})))`,
     message: 'Links need size="inline" or size="text".',
   },
   {
@@ -166,6 +166,9 @@ export const verbImports = {
   name: 'lucide-react',
   importNames: [
     'Trash2',
+    'Pencil',
+    'RotateCcw',
+    'RefreshCw',
     'PlugZap',
     'Undo2',
     'CircleX',

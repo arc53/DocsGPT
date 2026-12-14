@@ -335,8 +335,9 @@ export function MultiSelectPopover({
             // Off the tab order like the box: ArrowRight opens the
             // highlighted row, so Tab still runs search → footer.
             <IconButton
+              place="row"
               variant="ghost-muted"
-              size="icon-xs"
+
               tabIndex={-1}
               data-slot="row-opener"
               label={item.openLabel ?? ''}

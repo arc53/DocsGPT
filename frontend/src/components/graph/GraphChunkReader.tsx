@@ -1,4 +1,4 @@
-import { ACTIONS } from '@/components/ui/actions';
+import { ArrowRight } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
@@ -257,20 +257,20 @@ export default function GraphChunkReader({
         <PanelFooter>
           {showOpenInFiles ? (
             <Button
-              place="footer"
+              size="inline"
               type="button"
-              variant="outline"
+              variant="link"
               onClick={() => {
                 close();
                 onOpenInFiles?.(path);
               }}
             >
               {t('settings.sources.graphrag.view.openInFiles')}
+              <ArrowRight />
             </Button>
           ) : null}
           {canEdit ? (
             <Button place="footer" type="button" onClick={startEdit}>
-              <ACTIONS.edit.icon />
               {t('modals.chunk.edit')}
             </Button>
           ) : null}

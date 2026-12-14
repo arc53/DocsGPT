@@ -307,7 +307,7 @@ type ModalExtra =
       /** Why it is off: a tooltip while `disabled`. */
       disabledReason?: string;
     }
-  | { kind: 'link'; label: string; to: string }
+  | { kind: 'link'; label: string; to: string; onNavigate?: () => void }
   | { kind: 'note'; text: string };
 
 type ModalActionsProps = {
@@ -342,7 +342,22 @@ function ModalExtraNode({ extra }: { extra: ModalExtra }) {
   if (extra.kind === 'link')
     return (
       <Button variant="link" size="inline" asChild>
-        <Link to={extra.to}>
+        <Link
+          to={extra.to}
+          onClick={(event) => {
+            if (
+              !extra.onNavigate ||
+              event.button !== 0 ||
+              event.metaKey ||
+              event.ctrlKey ||
+              event.shiftKey ||
+              event.altKey
+            )
+              return;
+            event.preventDefault();
+            extra.onNavigate();
+          }}
+        >
           {extra.label}
           <ArrowRight aria-hidden="true" />
         </Link>

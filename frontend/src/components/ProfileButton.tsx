@@ -54,10 +54,10 @@ export default function ProfileButton({
         {/* inline + pill: the avatar sets the size and the Button brings
             only the round focus ring; ghost's hover fill sits under it. */}
         <Button
+          place="row"
           type="button"
           variant="ghost"
-          size="inline"
-          shape="pill"
+
           aria-label={t('auth.account')}
         >
           {renderAvatar(size)}

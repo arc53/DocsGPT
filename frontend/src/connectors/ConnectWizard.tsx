@@ -1,3 +1,4 @@
+import { ACTIONS } from '@/components/ui/actions';
 import { nanoid } from '@reduxjs/toolkit';
 import { Database, Plug } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
@@ -1421,56 +1422,43 @@ export default function ConnectWizard({
   /**
    * The summary's footer follows what happened: a reconnect ends on Done; a
    * new source opens in Knowledge; tools are tried in chat; with nothing
-   * synced and no tools, Sync content starts the sync step in place.
+   * synced and no tools, Sync now starts the sync step in place.
    */
   const renderDoneFooter = () => {
-    const done = (
-      <Button
-        place="footer"
-        type="button"
-        variant="default"
-        onClick={finish}
-      >
-        {t('settings.connectors.wizard.done')}
-      </Button>
-    );
-    if (mode === 'reconnect') return done;
-    const next =
-      sources.length > 0
+    const done = {
+      cancelLabel: t('settings.connectors.wizard.done'),
+      onCancel: finish,
+    };
+    if (mode === 'reconnect') return <ModalActions {...done} />;
+    const first = sources[0];
+    const next = first
+      ? {
+          label: t('settings.connectors.openInKnowledge'),
+          to: knowledgeLink({ sourceId: first.id }),
+          onNavigate: openInKnowledge,
+        }
+      : toolCount > 0
         ? {
-            label: t('settings.connectors.openInKnowledge'),
-            onSubmit: openInKnowledge,
+            label: t('settings.connectors.wizard.tryInChat'),
+            to: '/c/new',
+            onNavigate: tryInChat,
           }
-        : toolCount > 0
-          ? {
-              label: t('settings.connectors.wizard.tryInChat'),
-              onSubmit: tryInChat,
-            }
-          : null;
+        : null;
     if (next)
-      return (
-        <ModalActions
-          cancelLabel={t('settings.connectors.wizard.done')}
-          onCancel={finish}
-          submitLabel={next.label}
-          onSubmit={next.onSubmit}
-        />
-      );
+      return <ModalActions {...done} extra={{ kind: 'link', ...next }} />;
     if (canSync && activeConnectionId)
       return (
-        <>
-          <Button
-            place="footer"
-            type="button"
-            variant="outline"
-            onClick={syncContent}
-          >
-            {t('settings.connectors.syncContent')}
-          </Button>
-          {done}
-        </>
+        <ModalActions
+          {...done}
+          extra={{
+            kind: 'action',
+            label: t('actions.syncNow'),
+            icon: ACTIONS.syncNow.icon,
+            onClick: syncContent,
+          }}
+        />
       );
-    return done;
+    return <ModalActions {...done} />;
   };
 
   // The service is in every title, and the setup title stays put while the

@@ -1,12 +1,11 @@
+import { ACTIONS } from '@/components/ui/actions';
 import {
   Bot,
   Check,
   ChevronDown,
   PanelLeft,
-  Pencil,
   Share,
   SquarePen,
-  Trash2,
   X,
   type LucideIcon,
 } from 'lucide-react';
@@ -112,7 +111,7 @@ export default function MobileTopBar({
       },
       {
         key: 'rename',
-        icon: Pencil,
+        icon: ACTIONS.edit.icon,
         label: t('convTile.rename'),
         onSelect: () => {
           setDraftName(title ?? '');
@@ -121,7 +120,7 @@ export default function MobileTopBar({
       },
       {
         key: 'delete',
-        icon: Trash2,
+        icon: ACTIONS.delete.icon,
         label: t('convTile.delete'),
         onSelect: () => setDeleteModalState('ACTIVE'),
         destructive: true,
@@ -165,17 +164,19 @@ export default function MobileTopBar({
             }}
           />
           <IconButton
+            place="row"
             label={t('convTile.save')}
             icon={Check}
             variant="ghost-on-accent"
-            size="icon-xs"
+
             onClick={saveName}
           />
           <IconButton
+            place="row"
             label={t('cancel')}
             icon={X}
             variant="ghost-on-accent"
-            size="icon-xs"
+
             onClick={() => setIsEditing(false)}
           />
         </div>
@@ -207,9 +208,10 @@ export default function MobileTopBar({
         }))}
         trigger={
           <Button
+            place="row"
             type="button"
             variant="ghost"
-            size="sm"
+
             data-testid="mobile-title"
             // Button is shrink-0; shrink lets it narrow to its slot so the
             // name truncates instead of running under New Chat.
@@ -230,10 +232,11 @@ export default function MobileTopBar({
     <>
       <div className="bg-background relative z-10 flex h-14 w-full items-center gap-1 px-2 lg:hidden">
         <IconButton
+          place="chrome"
           label={t('navigation.openSidebar')}
           side="bottom"
           variant="ghost-muted"
-          size="icon"
+
           icon={PanelLeft}
           onClick={onOpenSidebar}
         />
@@ -241,10 +244,11 @@ export default function MobileTopBar({
         <div className="flex shrink-0 items-center gap-1 pr-1">
           {onNewChat && (
             <IconButton
+              place="chrome"
               label={t('newChat')}
               side="bottom"
               variant="ghost-muted"
-              size="icon"
+
               icon={SquarePen}
               onClick={onNewChat}
             />

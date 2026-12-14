@@ -1,4 +1,6 @@
-import { Check, Pencil, Share, Trash2, X } from 'lucide-react';
+import { SidebarButton } from '@/components/ui/button';
+import { ACTIONS } from '@/components/ui/actions';
+import { Check, Share, X } from 'lucide-react';
 import {
   SyntheticEvent,
   useCallback,
@@ -13,7 +15,6 @@ import { selectConversationId } from '../preferences/preferenceSlice';
 import { ActiveState } from '../models/misc';
 import { ShareConversationModal } from '../modals/ShareConversationModal';
 import { useTranslation } from 'react-i18next';
-import { Button } from '../components/ui/button';
 import { IconButton } from '../components/ui/icon-button';
 import { Input } from '../components/ui/input';
 import { cn } from '../lib/utils';
@@ -128,12 +129,12 @@ export default function ConversationTile({
       },
     },
     {
-      icon: Pencil,
+      icon: ACTIONS.edit.icon,
       label: t('convTile.rename'),
       onClick: handleEditConversation,
     },
     {
-      icon: Trash2,
+      icon: ACTIONS.delete.icon,
       label: t('convTile.delete'),
       onClick: () => {
         setDeleteModalState('ACTIVE');
@@ -172,8 +173,7 @@ export default function ConversationTile({
             />
           </div>
         ) : (
-          <Button
-            variant="sidebar-item"
+          <SidebarButton
             asChild
             /* eslint-disable shadcn/no-restyle -- the link and its menu
                button are siblings, so the row keeps its fill while the
@@ -211,7 +211,7 @@ export default function ConversationTile({
                 <ConversationMark conversationId={conversation.id} />
               </span>
             </Link>
-          </Button>
+          </SidebarButton>
         )}
         {/* Always mounted so Tab reaches every row's menu; opacity hides it
             until hover or focus, and a touch screen (no hover) always shows
