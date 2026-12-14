@@ -126,8 +126,10 @@ const linkSize =
   'JSXAttribute[name.name="size"]:matches([value.value=/^(inline|text)$/],[value.expression.value=/^(inline|text)$/])';
 const linkVariant =
   'JSXAttribute[name.name="variant"]:has(Literal[value="link"])';
+const allowedVariants =
+  '/^(default|outline|ghost|ghost-muted|ghost-on-accent|ghost-destructive|ghost-destructive-on-accent|link|destructive|destructive-outline)$/';
 const tinted =
-  'JSXElement:matches([openingElement.name.name="Alert"],[openingElement.name.name="Card"]:has(JSXOpeningElement[name.name="Card"] > JSXAttribute[name.name="tone"][value.value="destructive"]))';
+  'JSXElement:matches([openingElement.name.name="Alert"],[openingElement.name.name="Card"]:has(JSXOpeningElement[name.name="Card"] > JSXAttribute[name.name="tone"]:has(Literal[value="destructive"], TemplateElement[value.cooked="destructive"])))';
 
 export const buttonSelectors = [
   {
@@ -145,7 +147,7 @@ export const buttonSelectors = [
       'Name the place (chrome, row or form). Use ModalActions for footers.',
   },
   {
-    selector: `${control} > JSXAttribute[name.name="variant"] Literal:not([value=/^(default|outline|ghost|ghost-muted|ghost-on-accent|ghost-destructive|ghost-destructive-on-accent|link|destructive|destructive-outline)$/])`,
+    selector: `${control} > JSXAttribute[name.name="variant"]:has(Literal:not([value=${allowedVariants}]), TemplateLiteral[expressions.length=0] > TemplateElement:not([value.cooked=${allowedVariants}]))`,
     message:
       'Choose Main (default), Secondary (outline), Quiet (ghost) or Link. See DESIGN.md for destructive variants.',
   },
@@ -165,20 +167,26 @@ export const buttonSelectors = [
 export const verbImports = {
   name: 'lucide-react',
   importNames: [
+    // Lucide exports each glyph by its name, NameIcon and LucideName.
+    // Include the older names that still resolve to the same glyph.
+    'Trash',
     'Trash2',
     'Pencil',
     'RotateCcw',
     'RefreshCw',
     'PlugZap',
+    'PlugZap2',
     'Undo2',
     'CircleX',
+    'XCircle',
     'CircleStop',
+    'StopCircle',
     'FolderPlus',
     'UserPlus',
     'BookmarkPlus',
     'SearchCheck',
     'ArrowRightLeft',
     'MessageSquareReply',
-  ],
+  ].flatMap((name) => [name, `${name}Icon`, `Lucide${name}`]),
   message: 'Take action icons from ACTIONS in @/components/ui/actions.',
 };

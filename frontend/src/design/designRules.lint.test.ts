@@ -163,43 +163,81 @@ describe('status rules lint', () => {
 
 describe('button contract', () => {
   it.each([
-    ['<Button place="row" shape="pill"/>', '<Button place="row"/>'],
-    ['<IconButton size="icon-sm"/>', '<IconButton place="row"/>'],
-    ['<Button place="chrome" size="sm"/>', '<Button place="chrome"/>'],
-    ['<Button/>', '<Button place="form"/>'],
-    ['<Button size="text"/>', '<Button variant="link" size={"text"}/>'],
+    [1, '<Button place="row" shape="pill"/>', '<Button place="row"/>'],
+    [2, '<IconButton size="icon-sm"/>', '<IconButton place="row"/>'],
+    [2, '<Button place="chrome" size="sm"/>', '<Button place="chrome"/>'],
+    [3, '<Button/>', '<Button place="form"/>'],
+    [5, '<Button size="text"/>', '<Button variant="link" size={"text"}/>'],
     [
+      2,
       '<Button place="row" size={small ? "sm" : "text"}/>',
       '<Button place="row"/>',
     ],
     [
+      4,
       '<Button place="row" variant={ok ? "secondary" : "outline"}/>',
       '<Button place="row" variant="outline"/>',
     ],
     [
+      4,
+      '<Button place="row" variant={`combobox`}/>',
+      '<Button place="row" variant={`outline`}/>',
+    ],
+    [
+      5,
       '<Button variant="link" place="row"/>',
       '<Button variant="link" size="text"/>',
     ],
     [
+      6,
       '<Alert><Button variant="link" size="inline"/></Alert>',
       '<Alert><Button variant="link" tone="current" size="inline"/></Alert>',
     ],
     [
+      6,
       '<Card tone="destructive"><Button place="row"/></Card>',
       '<Card tone="destructive"><Button variant="destructive-outline" place="row"/></Card>',
     ],
-  ])('rejects %s and accepts %s', (bad, good) => {
-    expect(lintWith(buttonSelectors, bad)).toHaveLength(1);
+    [
+      6,
+      '<Card tone={broken ? "destructive" : "default"}><Button place="row"/></Card>',
+      '<Card tone={broken ? "destructive" : "default"}><Button variant="destructive-outline" place="row"/></Card>',
+    ],
+  ] as const)('L%i rejects %s and accepts %s', (rule, bad, good) => {
+    expect(lintWith(buttonSelectors, bad)).toEqual([
+      buttonSelectors[rule - 1].message,
+    ]);
     expect(lintWith(buttonSelectors, good)).toEqual([]);
   });
 
-  it('reserves verb icons by default', () => {
-    const check = (icon: string) =>
-      linter.verify(`import { ${icon} } from 'lucide-react';`, {
-        rules: { 'no-restricted-imports': ['error', { paths: [verbImports] }] },
-      });
-    expect(check('Trash2')).toHaveLength(1);
-    expect(check('RefreshCw')).toHaveLength(1);
+  const check = (icon: string) =>
+    linter.verify(`import { ${icon} } from 'lucide-react';`, {
+      rules: { 'no-restricted-imports': ['error', { paths: [verbImports] }] },
+    });
+
+  it.each([
+    'Trash2',
+    'RefreshCw',
+    'Trash2Icon',
+    'LucideTrash2',
+    'PencilIcon',
+    'RefreshCwIcon',
+    'XCircle',
+    'StopCircle',
+    'LucideXCircle',
+    'StopCircleIcon',
+    'Trash',
+    'PlugZap2',
+  ])('L7 reserves %s for actions', (name) => {
+    expect(check(name)).toMatchObject([
+      {
+        ruleId: 'no-restricted-imports',
+        message: expect.stringContaining(verbImports.message),
+      },
+    ]);
+  });
+  it('L7 allows unrelated icons', () => {
+    expect(check('CalendarIcon')).toEqual([]);
   });
 });
 
