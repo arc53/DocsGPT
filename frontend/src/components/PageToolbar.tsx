@@ -39,7 +39,7 @@ export default function PageToolbar({
         className={
           stack
             ? 'mb-6 flex flex-col items-start gap-3 @2xl:flex-row @2xl:items-center @2xl:justify-between'
-            : 'mb-6 flex min-h-9.5 flex-wrap items-center justify-between gap-3'
+            : 'relative mb-6 flex min-h-9.5 flex-wrap items-center justify-between gap-3 @max-xs:gap-2'
         }
       >
         {introInRow ? (
@@ -51,10 +51,18 @@ export default function PageToolbar({
             className={
               stack
                 ? 'w-full max-w-md min-w-0'
-                : 'w-full max-w-md min-w-0 grow basis-24'
+                : '@container/search max-w-md min-w-9.5 grow basis-9.5'
             }
           >
-            {search}
+            {stack ? (
+              search
+            ) : (
+              // With a long Add label, keep the search icon in the row.
+              // Focusing that same input opens it over the row until blur.
+              <div className="@max-[6rem]/search:focus-within:bg-background @max-[6rem]/search:focus-within:absolute @max-[6rem]/search:focus-within:inset-x-0 @max-[6rem]/search:focus-within:top-0 @max-[6rem]/search:focus-within:z-10">
+                {search}
+              </div>
+            )}
           </div>
         ) : null}
         {/* A lone action stays right-aligned at its natural width. */}
