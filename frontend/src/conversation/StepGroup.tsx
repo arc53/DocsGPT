@@ -52,6 +52,14 @@ function toolFailure(call: ToolCallsType): string {
   );
 }
 
+/** A pretty-printed result can begin with several lines of punctuation. */
+function failureHint(call: ToolCallsType): string | undefined {
+  return toolFailure(call)
+    .split('\n')
+    .map((line) => line.trim())
+    .find((line) => /[^{}[\],\s]/.test(line));
+}
+
 /**
  * A step's 16px muted icon. ToolIcon renders nothing for a tool with no
  * bundled icon, so a dot stands in via ``only:block`` to keep the row aligned.
@@ -71,14 +79,11 @@ export function StepIcon({
       <StatusMark
         level="danger"
         label={t('conversation.inlineSteps.failed')}
-        hint={toolFailure(call)
-          .split('\n')
-          .map((line) => line.trim())
-          .find((line) => line && line !== '{' && line !== '{}')}
+        hint={failureHint(call)}
         focusable={!!wiki}
       />
     );
-  if (pulse || isToolCallRunning(call))
+  if (pulse)
     return (
       <StatusGlyph
         level="progress"
@@ -175,7 +180,11 @@ export function ToolCallDetail({
               isLive ? 'shimmer-text' : 'text-muted-foreground',
             )}
           >
-            {t('conversation.inlineSteps.running')}
+            {t(
+              isLive
+                ? 'conversation.inlineSteps.running'
+                : 'conversation.workflow.stopped',
+            )}
           </p>
         )}
         {toolCall.status === 'error' && (
@@ -375,7 +384,7 @@ export default function StepGroup({
   const calls = entries.flatMap((entry) =>
     entry.kind === 'call' ? [entry.call] : [],
   );
-  const failed = calls.filter((call) => call.status === 'error').length;
+  const failures = calls.filter((call) => call.status === 'error');
   const showWindow = isLive && userOpen === null;
   const isOpen = userOpen ?? false;
   const expanded = isOpen || showWindow;
@@ -401,23 +410,17 @@ export default function StepGroup({
         <span className="text-muted-foreground/70 font-normal">
           {calls.length}
         </span>
-        {failed > 0 && (
+        {failures.length > 0 && (
           <StatusMark
             level="danger"
             label={t('conversation.inlineSteps.failed')}
-            hint={
-              calls
-                .filter((c) => c.status === 'error')
-                .map(toolFailure)
-                .find(Boolean)
-                ?.split('\n')[0]
-            }
+            hint={failures.map(failureHint).find(Boolean)}
             focusable={false}
           />
         )}
-        {failed > 0 && (
+        {failures.length > 0 && (
           <span className="text-muted-foreground shrink-0 text-xs">
-            {t('conversation.stepGroup.failed', { count: failed })}
+            {t('conversation.stepGroup.failed', { count: failures.length })}
           </span>
         )}
         <ChevronDown

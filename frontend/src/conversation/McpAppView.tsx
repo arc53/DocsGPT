@@ -114,9 +114,11 @@ function sandboxSrc(resource: McpAppResource): string {
 export default function McpAppView({
   toolCall,
   fallback,
+  isLive,
   messageId,
 }: {
   toolCall: ToolCallsType;
+  isLive?: boolean;
   fallback: ReactNode;
   /** The message the call belongs to, to read a saved call's result back. */
   messageId?: string;
@@ -356,7 +358,7 @@ export default function McpAppView({
     >
       <div className="animate-in fade-in my-2 mr-5 ml-6 min-w-0 duration-200 motion-reduce:animate-none">
         <ToolCallCard
-          icon={<StepIcon call={toolCall} />}
+          icon={<StepIcon call={toolCall} pulse={isLive} />}
           title={label}
           meta={
             approval ? (

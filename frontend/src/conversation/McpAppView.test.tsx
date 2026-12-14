@@ -119,6 +119,19 @@ const render = async (toolCall = call, messageId?: string) => {
 };
 
 describe('McpAppView', () => {
+  it('keeps a saved pending call out of the running state', async () => {
+    readMcpAppView.mockResolvedValue(VIEW);
+    await render({ ...saved, status: 'pending' });
+    expect(
+      container.querySelector('[data-testid="mcp-app-view"]'),
+    ).toBeTruthy();
+    expect(
+      container.querySelector(
+        '[data-slot="status-glyph"][data-level="progress"]',
+      ),
+    ).toBeNull();
+  });
+
   it('reads the view through the call’s tool row', async () => {
     readMcpAppView.mockResolvedValue(null);
     await render();

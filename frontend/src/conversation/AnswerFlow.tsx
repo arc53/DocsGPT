@@ -201,6 +201,7 @@ export default function AnswerFlow({
             <McpAppView
               key={`app-${call.call_id}`}
               toolCall={call}
+              isLive={isLiveCall(call)}
               messageId={messageId}
               fallback={
                 <InlineToolCallChip toolCall={call} isLive={isLiveCall(call)} />

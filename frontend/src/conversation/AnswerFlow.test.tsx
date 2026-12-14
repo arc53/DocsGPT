@@ -5,7 +5,7 @@ import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { I18nextProvider, initReactI18next } from 'react-i18next';
 import { Provider } from 'react-redux';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import en from '../locale/en.json';
 import { AnswerSegment } from './answerSegments';
@@ -307,6 +307,24 @@ describe('AnswerFlow activity indicator', () => {
     { kind: 'tool', call_id: 'c1' },
   ];
 
+  it.each([1, 3])(
+    'stops showing progress when the stream ends with a pending call (%i calls)',
+    (count) => {
+      const toolCalls = Array.from({ length: count }, (_, i) =>
+        search({
+          call_id: String(i),
+          status: i === count - 1 ? 'pending' : 'completed',
+        }),
+      );
+      expect(render({ toolCalls, isStreaming: true })).toContain(
+        'data-level="progress"',
+      );
+      expect(render({ toolCalls, isStreaming: false })).not.toContain(
+        'data-level="progress"',
+      );
+    },
+  );
+
   it('shows the status line once every step has settled', () => {
     const html = render({
       thought: 'reasoning here',
@@ -449,6 +467,49 @@ describe('AnswerFlow step groups', () => {
     });
     expect(settled).not.toContain('h-21');
     expect(settled).toContain('aria-expanded="false"');
+  });
+
+  it('uses a meaningful line of the failed result in the group hint', async () => {
+    vi.useFakeTimers();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      const failed = todo('b', {
+        status: 'error',
+        result: { status_code: 401, message: 'Unauthorized' },
+      });
+      await act(async () => {
+        root.render(
+          <I18nextProvider i18n={testI18n}>
+            <AnswerFlow
+              toolCalls={[todo('a'), failed, todo('c')]}
+              renderApproval={() => null}
+              renderWikiWrite={() => null}
+            />
+          </I18nextProvider>,
+        );
+      });
+      const header = container.querySelector('button[aria-expanded]')!;
+      const mark = header.querySelector('[data-slot="status-mark"]')!;
+      await act(async () => {
+        mark.dispatchEvent(
+          new PointerEvent('pointermove', {
+            bubbles: true,
+            pointerType: 'mouse',
+          }),
+        );
+        vi.advanceTimersByTime(800);
+      });
+      expect(
+        document.body.querySelector('[data-slot="tooltip-content"]')
+          ?.textContent,
+      ).toContain('401');
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+      vi.useRealTimers();
+    }
   });
 
   it('shows the result of a call that failed in-band', () => {
