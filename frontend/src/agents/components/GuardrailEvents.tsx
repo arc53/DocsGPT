@@ -1,5 +1,4 @@
-import { StatusTag } from '@/components/ui/status-mark';
-import { StatusGlyph } from '@/components/ui/status-mark';
+import { StatusGlyph, StatusTag } from '@/components/ui/status-mark';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
@@ -74,6 +73,12 @@ export function parseItemRef(ref?: string | null): ItemRef | null {
   const attachment = /^attachment:(.+)$/.exec(ref ?? '');
   return attachment ? { kind: 'attachment', id: attachment[1] } : null;
 }
+
+const ACTION_TONE = {
+  block: 'destructive',
+  redact: 'info',
+  flag: 'warning',
+} as const;
 
 type Props = { agentId?: string };
 
@@ -200,18 +205,21 @@ export default function GuardrailEvents({ agentId }: Props) {
           value={totals?.blocked ?? 0}
           loading={loading}
           data-testid="guardrail-stat-blocked"
+          valueTone={ACTION_TONE.block}
         />
         <StatCard
           label={t('agents.guardrailEvents.redacted')}
           value={totals?.redacted ?? 0}
           loading={loading}
           data-testid="guardrail-stat-redacted"
+          valueTone={ACTION_TONE.redact}
         />
         <StatCard
           label={t('agents.guardrailEvents.flagged')}
           value={totals?.flagged ?? 0}
           loading={loading}
           data-testid="guardrail-stat-flagged"
+          valueTone={ACTION_TONE.flag}
         />
         <StatCard
           label={
@@ -363,7 +371,7 @@ export default function GuardrailEvents({ agentId }: Props) {
                           label={t('agents.guardrailEvents.notEvaluated')}
                         />
                       ) : (
-                        <Badge variant="neutral">
+                        <Badge variant={ACTION_TONE[event.action]}>
                           {t(ACTION_KEYS[event.action] ?? event.action)}
                         </Badge>
                       )}

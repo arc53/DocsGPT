@@ -111,15 +111,15 @@ describe('GuardrailEvents tones', () => {
         '[data-testid="guardrail-events-rows"] [data-slot="badge"]',
       ),
     ).map((b) => b.getAttribute('data-variant'));
-    expect(variants).toEqual(['neutral', 'neutral', 'neutral', 'destructive']);
+    expect(variants).toEqual(['destructive', 'info', 'warning', 'destructive']);
   });
 
   it('colours the stat tiles to match', () => {
     const tone = (id: string) =>
       container.querySelector(`[data-testid="${id}"] p:last-child`)?.className;
-    expect(tone('guardrail-stat-blocked')).not.toContain('text-destructive');
-    expect(tone('guardrail-stat-redacted')).not.toContain('text-info');
-    expect(tone('guardrail-stat-flagged')).not.toContain('text-warning');
+    expect(tone('guardrail-stat-blocked')).toContain('text-destructive');
+    expect(tone('guardrail-stat-redacted')).toContain('text-info');
+    expect(tone('guardrail-stat-flagged')).toContain('text-warning');
     expect(tone('guardrail-stat-not-evaluated')).toContain('text-destructive');
     expect(
       container.querySelector(
