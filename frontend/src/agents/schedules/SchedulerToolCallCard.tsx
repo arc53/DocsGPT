@@ -8,6 +8,7 @@ import { CalendarClock, CalendarX2 } from 'lucide-react';
 
 import { Button } from '../../components/ui/button';
 import { Card } from '../../components/ui/card';
+import { StatusTag } from '../../components/ui/status-mark';
 import { selectToken } from '../../preferences/preferenceSlice';
 import type { AppDispatch, RootState } from '../../store';
 import { formatTimestamp } from '../../utils/dateTimeUtils';
@@ -16,7 +17,9 @@ import {
   loadSchedulesForAgent,
   selectScheduleById,
 } from './schedulesSlice';
-import ScheduleStatusBadge from './StatusBadge';
+import ScheduleStatusBadge, {
+  type ScheduleStatusBadgeStatus,
+} from './StatusBadge';
 
 export type SchedulerToolCallCardProps = {
   /** Outcome JSON the scheduler tool returned (action result). */
@@ -25,6 +28,8 @@ export type SchedulerToolCallCardProps = {
   actionName: string;
   /** Status of this tool call (pending → completed). */
   status?: string;
+  error?: string;
+  isLive?: boolean;
   /** Agent id, for live-refresh of the cancel action. */
   agentId?: string;
 };
@@ -58,6 +63,8 @@ export default function SchedulerToolCallCard({
   result,
   actionName,
   status,
+  error,
+  isLive = true,
   agentId,
 }: SchedulerToolCallCardProps) {
   const { t } = useTranslation();
@@ -76,8 +83,9 @@ export default function SchedulerToolCallCard({
     parsed && typeof parsed.instruction === 'string'
       ? parsed.instruction
       : null;
-  const error =
-    parsed && typeof parsed.error === 'string' ? parsed.error : null;
+  const cancelling = actionName.startsWith('cancel_scheduled_task');
+  const listing = actionName.startsWith('list_scheduled_tasks');
+  const pending = status === 'pending';
   const runAtMs = runAt ? Date.parse(runAt) : NaN;
   const [due, setDue] = useState<boolean>(() => runAtMs <= Date.now());
 
@@ -103,13 +111,13 @@ export default function SchedulerToolCallCard({
   }, [runAtMs]);
   const cancellable = schedule
     ? schedule.status === 'active' || schedule.status === 'paused'
-    : !due;
+    : !Number.isNaN(runAtMs) && !due;
 
   // Agent-bound chats prime the Schedules tab cache; agentless chats have
   // no per-agent listing, so skip the fetch.
   useEffect(() => {
-    if (agentId) dispatch(loadSchedulesForAgent({ agentId, token }));
-  }, [dispatch, agentId, token]);
+    if (agentId && taskId) dispatch(loadSchedulesForAgent({ agentId, token }));
+  }, [dispatch, agentId, token, taskId]);
 
   const cancel = async () => {
     if (!taskId) return;
@@ -123,37 +131,55 @@ export default function SchedulerToolCallCard({
     }
   };
 
-  if (actionName.startsWith('cancel_scheduled_task')) {
-    // The tool returns a plain "Error: …" string when the cancel fails
-    // (not found, already terminal, invalid id). Don't claim success.
-    const cancelError = extractToolError(result);
-    if (cancelError) {
-      return (
-        <Alert variant="destructive">
-          <AlertTitle>{t('agents.schedules.toolCard.cancelFailed')}</AlertTitle>
-          <AlertDescription>{cancelError}</AlertDescription>
-        </Alert>
-      );
-    }
+  if (status === 'denied' || status === 'skipped' || (pending && !isLive)) {
     return (
       <Card>
         <div className="flex flex-wrap items-center gap-2">
-          <CalendarX2
+          <CalendarClock
             className="text-muted-foreground size-4 shrink-0"
             aria-hidden
           />
           <span className="font-semibold">
             {t('agents.schedules.toolCard.scheduled')}
           </span>
-          <ScheduleStatusBadge
-            status={status === 'pending' ? 'pending' : 'cancelled'}
-          />
+          {status === 'pending' ? (
+            <StatusTag
+              level="neutral"
+              label={t('conversation.workflow.stopped')}
+            />
+          ) : (
+            <ScheduleStatusBadge status={status} />
+          )}
         </div>
       </Card>
     );
   }
 
-  if (actionName.startsWith('list_scheduled_tasks')) {
+  // Tool validation failures can arrive as successful calls returning
+  // "Error: …". Executor errors have a status but no required prefix.
+  const message =
+    error ||
+    (typeof parsed?.error === 'string' && parsed.error) ||
+    extractToolError(result);
+  if (status === 'error' || message) {
+    const detail = message || (typeof result === 'string' && result);
+    return (
+      <Alert variant="destructive">
+        <AlertTitle>
+          {t(
+            cancelling
+              ? 'agents.schedules.toolCard.cancelFailed'
+              : listing
+                ? 'agents.schedules.loadFailed'
+                : 'agents.schedules.toolCard.schedulingFailed',
+          )}
+        </AlertTitle>
+        {detail && <AlertDescription>{detail}</AlertDescription>}
+      </Alert>
+    );
+  }
+
+  if (listing && !pending) {
     const tasks = Array.isArray(parsed?.tasks)
       ? (parsed?.tasks as Array<Record<string, unknown>>)
       : [];
@@ -183,26 +209,14 @@ export default function SchedulerToolCallCard({
     );
   }
 
-  // ``error`` may be JSON-shaped (``{"error": "…"}``) or a plain
-  // ``"Error: …"`` string returned by the tool on validation failures.
-  const schedulingError = error || extractToolError(result);
-  if (schedulingError) {
-    return (
-      <Alert variant="destructive">
-        <AlertTitle>
-          {t('agents.schedules.toolCard.schedulingFailed')}
-        </AlertTitle>
-        <AlertDescription>{schedulingError}</AlertDescription>
-      </Alert>
-    );
-  }
-
-  const pending = status === 'pending';
-  const taskStatus = cancelled
-    ? 'cancelled'
-    : pending
-      ? 'pending'
-      : (schedule?.status ?? 'active');
+  // A past run time is not evidence that a task is still active. In the
+  // absence of a fresh list, only infer Active for a future task.
+  let taskStatus: ScheduleStatusBadgeStatus | undefined;
+  if (pending) taskStatus = 'pending';
+  else if (cancelled || (cancelling && parsed?.status === 'cancelled'))
+    taskStatus = 'cancelled';
+  else if (!cancelling && taskId)
+    taskStatus = schedule?.status ?? (cancellable ? 'active' : undefined);
   const Icon = taskStatus === 'cancelled' ? CalendarX2 : CalendarClock;
   return (
     <Card>
@@ -216,13 +230,17 @@ export default function SchedulerToolCallCard({
             <span className="font-semibold">
               {t('agents.schedules.toolCard.scheduled')}
             </span>
-            <ScheduleStatusBadge
-              status={taskStatus}
-              label={
-                pending ? t('agents.schedules.toolCard.scheduling') : undefined
-              }
-              context={schedule}
-            />
+            {taskStatus && (
+              <ScheduleStatusBadge
+                status={taskStatus}
+                label={
+                  pending && !listing && !cancelling
+                    ? t('agents.schedules.toolCard.scheduling')
+                    : undefined
+                }
+                context={schedule}
+              />
+            )}
           </div>
           {runAt && (
             <span className="text-muted-foreground text-xs">
@@ -230,7 +248,7 @@ export default function SchedulerToolCallCard({
             </span>
           )}
         </div>
-        {taskId && !pending && !cancelled && cancellable && (
+        {(taskStatus === 'active' || taskStatus === 'paused') && (
           <Button
             place="row"
             type="button"

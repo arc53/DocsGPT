@@ -82,6 +82,7 @@ describe('SchedulerToolCallCard', () => {
     expect(html).not.toContain('italic');
     expect(html).toContain('pl-7');
     expect(html).toContain('data-variant="ghost-destructive"');
+    expect(html).toContain('>Active<');
     expect(html).toContain('>Cancel<');
     expect(html).not.toContain('mt-2');
   });
@@ -92,6 +93,7 @@ describe('SchedulerToolCallCard', () => {
       result: { ...scheduled, resolved_run_at: '2020-01-01T09:00:00Z' },
     });
     expect(html).toContain('>Scheduled task<');
+    expect(html).not.toContain('>Active<');
     expect(html).not.toContain('>Cancel<');
   });
 
@@ -190,5 +192,69 @@ describe('SchedulerToolCallCard', () => {
     expect(html).toContain('1 pending scheduled task');
     expect(html).toContain('Send the weekly report');
     expect(html).not.toContain('mt-2');
+  });
+
+  it.each(['schedule_task', 'cancel_scheduled_task', 'list_scheduled_tasks'])(
+    'reports an executor failure for %s even without an Error prefix',
+    (actionName) => {
+      const result = 'Tool call arguments must be a JSON object, got list.';
+      const html = render({ actionName, status: 'error', result });
+      expect(html).toContain('data-slot="alert"');
+      expect(html).toContain(result);
+      expect(html).not.toContain('data-slot="badge"');
+      expect(html).not.toContain('pending scheduled tasks');
+    },
+  );
+
+  it('shows a replayed error even without a result', () => {
+    const html = render({
+      actionName: 'schedule_task',
+      status: 'error',
+      error: 'Unavailable',
+    });
+    expect(html).toContain('>Scheduling failed<');
+    expect(html).toContain('>Unavailable<');
+  });
+
+  it.each(['schedule_task', 'cancel_scheduled_task'])(
+    'does not treat a denied %s as a success',
+    (actionName) => {
+      const html = render({
+        actionName,
+        status: 'denied',
+        result: 'The user denied the tool call.',
+      });
+      expect(html).toContain('>Denied<');
+      expect(html).not.toContain('>Active<');
+      expect(html).not.toContain('>Cancelled<');
+    },
+  );
+
+  it.each(['schedule_task', 'cancel_scheduled_task'])(
+    'shows no success for %s without a task result',
+    (actionName) => {
+      const html = render({ actionName, status: 'completed' });
+      expect(html).not.toContain('>Active<');
+      expect(html).not.toContain('>Cancelled<');
+    },
+  );
+
+  it('drops the progress tag if the answer stops', () => {
+    const html = render({
+      actionName: 'schedule_task',
+      status: 'pending',
+      isLive: false,
+    });
+    expect(html).toContain('>Stopped<');
+    expect(html).not.toContain('data-status-level="progress"');
+  });
+
+  it('reads a cancelled task from the stored JSON result', () => {
+    const html = render({
+      actionName: 'cancel_scheduled_task',
+      status: 'completed',
+      result: JSON.stringify({ task_id: 't1', status: 'cancelled' }),
+    });
+    expect(html).toContain('>Cancelled<');
   });
 });
