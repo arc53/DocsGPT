@@ -255,6 +255,21 @@ class TestHistory:
         assert topic["first_seen"] < datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=30)
 
 
+class TestHistoryDays:
+    @pytest.mark.parametrize(
+        ("weeks", "window", "retention", "expected"),
+        [(8, 28, 90, 63), (2, 28, 90, 28), (2, 28, 20, 20), (8, 90, 365, 90)],
+    )
+    def test_the_horizon_covers_the_trend_and_the_grouping_window_within_retention(
+        self, monkeypatch, weeks, window, retention, expected
+    ):
+        """Questions inside the grouping's window are embedded even when the trend reads fewer weeks."""
+        monkeypatch.setattr(settings, "ANALYTICS_TREND_WEEKS", weeks)
+        monkeypatch.setattr(settings, "ANALYTICS_DISCOVERY_WINDOW_DAYS", window)
+        monkeypatch.setattr(settings, "ANALYTICS_RETENTION_DAYS", retention)
+        assert discover.history_days() == expected
+
+
 class TestReviewFixes:
     def test_a_question_rewritten_in_place_is_embedded_again(self, db, embedder, names):
         agent = _agent(db, topics=TOPICS)

@@ -74,7 +74,9 @@ export default function ShareBars({
               aria-hidden="true"
               className="flex flex-wrap items-center gap-1.5 text-xs wrap-break-word sm:w-40 sm:shrink-0"
             >
-              {row.label}
+              <span className="max-w-full min-w-0 wrap-anywhere">
+                {row.label}
+              </span>
               {row.trend && (
                 <StatusTag
                   level={TOPIC_STATUS_LEVEL[row.trend] ?? 'neutral'}

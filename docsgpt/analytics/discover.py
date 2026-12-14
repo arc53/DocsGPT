@@ -93,8 +93,10 @@ def enabled() -> bool:
 
 
 def history_days() -> int:
-    """How far back questions are embedded: the trend's weeks and the week itself, within retention."""
-    return min((settings.ANALYTICS_TREND_WEEKS + 1) * 7, settings.ANALYTICS_RETENTION_DAYS)
+    """How far back questions are embedded: the grouping's window or the trend's weeks and the week itself, whichever
+    is longer, within retention."""
+    trend = (settings.ANALYTICS_TREND_WEEKS + 1) * 7
+    return min(max(trend, settings.ANALYTICS_DISCOVERY_WINDOW_DAYS), settings.ANALYTICS_RETENTION_DAYS)
 
 
 @dataclass
