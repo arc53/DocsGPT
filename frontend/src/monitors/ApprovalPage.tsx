@@ -202,6 +202,7 @@ export default function ApprovalPage() {
             {view.options.map((option) => (
               <Button
                 place="row"
+                className="h-auto min-h-8 max-w-full"
                 key={option}
                 type="button"
                 variant="outline"
@@ -209,7 +210,7 @@ export default function ApprovalPage() {
                 disabled={pending !== null}
                 onClick={() => void decide(option)}
               >
-                <span className="wrap-anywhere whitespace-normal">
+                <span className="py-1 wrap-anywhere whitespace-normal">
                   {label(option)}
                 </span>
               </Button>
