@@ -370,8 +370,10 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
     models: [],
     default_model_id: '',
   });
-  const [imageFile, setImageFile] = useState<File | null>(null);
-  const [avatarKey, setAvatarKey] = useState(0);
+  const [avatar, setAvatar] = useState<{ file: File | null; key: number }>({
+    file: null,
+    key: 0,
+  });
   const [rawUserTools, setRawUserTools] = useState<UserToolType[]>([]);
   // What the tool rows are drawn from beside the tools themselves.
   const [toolContext, setToolContext] = useState<{
@@ -471,7 +473,7 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
     baseline,
   } = useBuilderDirtyState<AgentSavePayload>(savePayload, {
     ready: mode === 'new',
-    extras: imageFile !== null || takeovers.length > 0,
+    extras: avatar.file !== null || takeovers.length > 0,
   });
   const tokenLimitSwitchId = useId();
   const requestLimitSwitchId = useId();
@@ -746,9 +748,17 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
   const handleUpload = useCallback((files: File[]) => {
     if (files && files.length > 0) {
       const file = files[0];
-      setImageFile(file);
+      setAvatar((current) => ({ ...current, file }));
     }
   }, []);
+
+  const clearAvatar = () => {
+    // Remount FileUpload to drop its preview and any pending FileReader result.
+    // A save in flight must leave a newer selection and its preview intact.
+    setAvatar((current) =>
+      current === avatar ? { file: null, key: current.key + 1 } : current,
+    );
+  };
 
   const navigateBackToAgents = useCallback(() => {
     const targetPath = validatedFolderId
@@ -1805,7 +1815,7 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
       agent.allow_system_prompt_override ? 'True' : 'False',
     );
 
-    if (imageFile) formData.append('image', imageFile);
+    if (avatar.file) formData.append('image', avatar.file);
 
     if (agent.tools && agent.tools.length > 0)
       formData.append('tools', JSON.stringify(agent.tools));
@@ -1853,7 +1863,7 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
       initialAgentRef.current = { ...agent, ...saved, config: savedConfig };
       // What was sent is saved: the avatar went with it.
       markSaved(saving);
-      setImageFile(null);
+      if (avatar.file) clearAvatar();
       drafted.clear(savedValues);
       // What is on the agent now is what the tool picker keeps rows for.
       setAttachedTools(selectedTools);
@@ -2217,9 +2227,7 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
     setSelectedFolderIds(fields.folders);
     setSelectedModelIds(new Set(fields.models));
     setSelectedTools(attachedTools);
-    setImageFile(null);
-    // Drop FileUpload's local preview and any pending FileReader result.
-    setAvatarKey((key) => key + 1);
+    clearAvatar();
     if (promptDraft) promptView.dropDraft();
     setSubmitError(null);
     setRefusedModelIds([]);
@@ -2587,12 +2595,12 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
               From sm: the avatar spans both rows beside the fields. */}
                 <div className="grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-5 sm:items-start">
                   <FileUpload
-                    key={avatarKey}
+                    key={avatar.key}
                     showPreview
                     size="tile"
                     currentImage={agent.image || undefined}
                     onUpload={handleUpload}
-                    onRemove={() => setImageFile(null)}
+                    onRemove={clearAvatar}
                     uploadText={t('agents.form.labels.avatar')}
                     className="sm:row-span-2"
                   />

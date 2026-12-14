@@ -1104,10 +1104,14 @@ describe('NewAgent form', () => {
     expect(asked()).toBe(false);
   });
 
-  const pickAvatar = async () => {
+  const avatarPreview = () =>
+    container
+      .querySelector('img[alt="components.fileUpload.preview"]')
+      ?.getAttribute('src');
+  const pickAvatar = async (name = 'a.png') => {
     const input =
       container.querySelector<HTMLInputElement>('input[type="file"]')!;
-    const file = new File(['x'], 'a.png', { type: 'image/png' });
+    const file = new File([name], name, { type: 'image/png' });
     Object.defineProperty(input, 'files', {
       value: [file],
       configurable: true,
@@ -1118,6 +1122,7 @@ describe('NewAgent form', () => {
     // Dropzone accepts the file asynchronously, then FileReader loads it.
     await vi.waitFor(async () => {
       await act(async () => new Promise((resolve) => setTimeout(resolve, 5)));
+      expect(avatarPreview()).toBe(`data:image/png;base64,${btoa(name)}`);
       expect(removeAvatar()).not.toBeNull();
     });
     return file;
@@ -1131,15 +1136,47 @@ describe('NewAgent form', () => {
     await click(buttonByText('actions.discard'));
     expect(buttonByText('actions.discard')).toBeUndefined();
     expect(removeAvatar()).toBeNull();
-    expect(
-      container
-        .querySelector('img[alt="components.fileUpload.preview"]')
-        ?.getAttribute('src'),
-    ).toBe('/img/saved.png');
+    expect(avatarPreview()).toBe('/img/saved.png');
     await typeName('Renamed');
     await click(buttonByText('agents.form.buttons.save'));
     expect(mocks.updateAgent.mock.calls.at(-1)![1].get('image')).toBeNull();
   });
+
+  it.each(['save', 'discard'])(
+    'keeps an avatar picked while saving until the next %s',
+    async (nextAction) => {
+      const pending = Promise.withResolvers<unknown>();
+      mocks.updateAgent.mockReturnValueOnce(pending.promise);
+      await renderEdit({});
+      const first = await pickAvatar();
+      await click(buttonByText('agents.form.buttons.save'));
+      expect(mocks.updateAgent.mock.calls.at(-1)![1].get('image')).toBe(first);
+      const second = await pickAvatar('b.png');
+      const secondPreview = avatarPreview();
+
+      await act(async () =>
+        pending.resolve(jsonResponse({ image: '/img/a.png' })),
+      );
+      expect(avatarPreview()).toBe(secondPreview);
+      expect(buttonByText('actions.discard')).toBeDefined();
+
+      if (nextAction === 'save') {
+        mocks.updateAgent.mockReturnValueOnce(
+          jsonResponse({ image: '/img/b.png' }),
+        );
+        await click(buttonByText('agents.form.buttons.save'));
+        expect(mocks.updateAgent.mock.calls.at(-1)![1].get('image')).toBe(
+          second,
+        );
+        expect(avatarPreview()).toBe('/img/b.png');
+      } else {
+        await click(buttonByText('actions.discard'));
+        expect(avatarPreview()).toBe('/img/a.png');
+      }
+      expect(removeAvatar()).toBeNull();
+      expect(buttonByText('actions.discard')).toBeUndefined();
+    },
+  );
 
   it('uploads a picked avatar once, not again with the next draft save', async () => {
     mocks.createAgent.mockImplementationOnce(() =>
