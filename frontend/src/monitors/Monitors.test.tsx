@@ -193,6 +193,12 @@ describe('Monitors page', () => {
     ]);
     await render();
     await chooseSecret(container, 'exposeSecret');
+    expect(document.body.textContent).toContain(
+      'monitors.linkCard.exposeTitle',
+    );
+    expect(document.body.textContent).toContain(
+      'monitors.linkCard.exposeDescription',
+    );
     expect(service.setExposure).not.toHaveBeenCalled();
     expect(
       document.querySelector(

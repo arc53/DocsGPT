@@ -286,7 +286,8 @@ function SignedControls({
       )}
       {confirming && (
         <ConfirmationModal
-          message={t('monitors.linkCard.exposeSecret')}
+          message={t('monitors.linkCard.exposeTitle')}
+          description={t('monitors.linkCard.exposeDescription')}
           modalState="ACTIVE"
           setModalState={(state) => setConfirming(state === 'ACTIVE')}
           handleSubmit={() => changeExposure(true)}

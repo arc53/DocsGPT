@@ -1,6 +1,6 @@
 {
   "actionButtons": {
-    "openNewChat": "Open New Chat",
+    "openNewChat": "Open new chat",
     "share": "Share"
   },
   "actions": {
@@ -545,7 +545,7 @@
         "moreActions": "More actions",
         "publish": "Publish",
         "save": "Save",
-        "saveDraft": "Save Draft",
+        "saveDraft": "Save draft",
         "schedules": "Schedules"
       },
       "byline": {
@@ -2093,7 +2093,7 @@
         "continue": "Continue with {{step}}.",
         "continueStep": "Continue: {{step}}",
         "describePlaceholder": "Describe the agent…",
-        "done": "That's every part. Nothing about the agent is saved yet: Publish, then try it in Preview, or Save Draft to come back later.",
+        "done": "That's every part. Nothing about the agent is saved yet: Publish, then try it in Preview, or Save draft to come back later.",
         "doneBlocked": "That's every part, but Publish stays off until the agent has {{missing}}. Nothing about the agent is saved yet.",
         "filledAtOnce_one": "{{count}} filled at once",
         "filledAtOnce_other": "{{count}} filled at once",
@@ -3002,9 +3002,11 @@
       "copyUrl": "Copy link",
       "expires": "Expires {{date}}",
       "exposeConfirm": "Show it to the assistant",
+      "exposeDescription": "Its tool calls still use the reference and still ask for your approval. Turn this on only if the assistant must read the value itself.",
       "exposeFailed": "Couldn't change that. Try again.",
       "exposeSecret": "Show to assistant",
-      "exposeWarning": "The assistant will see the raw secret when it lists its monitors, so the secret is sent to the model provider. Its tool calls still use the reference and still ask for your approval. Turn this on only if the assistant must read the value itself.",
+      "exposeTitle": "Show this secret to the assistant?",
+      "exposeWarning": "The assistant will see the raw secret when it lists its monitors, so the secret is sent to the model provider.",
       "exposedNote": "The assistant can see this secret.",
       "hideSecret": "Hide secret",
       "revealFailed": "Couldn't load the secret. Try again.",
@@ -3083,7 +3085,7 @@
       "x": "Follow us on X"
     }
   },
-  "newChat": "New Chat",
+  "newChat": "New chat",
   "none": "None",
   "notification": {
     "ariaLabel": "Notification",
