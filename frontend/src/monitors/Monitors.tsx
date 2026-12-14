@@ -1,7 +1,7 @@
 import { StatusTag } from '@/components/ui/status-mark';
 import { ACTIONS } from '@/components/ui/actions';
 import { MessageSquare, Pause, Play } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
 import { Link, useNavigate } from 'react-router-dom';
@@ -79,6 +79,7 @@ export default function Monitors() {
   const token = useSelector(selectToken);
   const monitors = ordered(useSelector(selectMonitors));
   const { loaded, loading, error } = useSelector(selectMonitorsState);
+  const page = useRef<HTMLDivElement>(null);
   const [toCancel, setToCancel] = useState<Monitor | null>(null);
   const [cancelState, setCancelState] = useState<ActiveState>('INACTIVE');
   const [actionError, setActionError] = useState<string | null>(null);
@@ -95,6 +96,19 @@ export default function Monitors() {
     if (actOnMonitor.rejected.match(result)) {
       setActionError(t('monitors.actionError'));
     }
+  };
+
+  // Ending a signed webhook unmounts its secret controls, including the
+  // original menu trigger. Find the replacement in the visible layout.
+  const cancelFocus = () => {
+    const rows = Array.from(
+      page.current?.querySelectorAll<HTMLElement>('[data-cancel-target]') ?? [],
+    );
+    const row =
+      rows.find((element) => element.getClientRects().length) ?? rows[0];
+    return (
+      row?.querySelector<HTMLElement>('button[aria-haspopup="menu"]') ?? row
+    );
   };
 
   const cancel = async () => {
@@ -260,6 +274,10 @@ export default function Monitors() {
 
   const row = (monitor: Monitor, layout: 'table' | 'card') => {
     const link = liveSignedLink(monitor);
+    const cancelTarget =
+      monitor.monitor_id === toCancel?.monitor_id
+        ? { 'data-cancel-target': '', tabIndex: -1 }
+        : {};
     return (
       <SecretControls
         key={monitor.monitor_id}
@@ -279,7 +297,7 @@ export default function Monitors() {
             />
           );
           return layout === 'table' ? (
-            <TableRow data-status={monitor.status}>
+            <TableRow data-status={monitor.status} {...cancelTarget}>
               <TableCell className="max-w-[min(30vw,320px)]">
                 {heading}
               </TableCell>
@@ -300,7 +318,7 @@ export default function Monitors() {
             </TableRow>
           ) : (
             <Card variant="filled" asChild>
-              <li data-status={monitor.status}>
+              <li data-status={monitor.status} {...cancelTarget}>
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0 flex-1">
                     {heading}
@@ -381,7 +399,7 @@ export default function Monitors() {
   }
 
   return (
-    <div className="@container flex min-w-0 flex-col">
+    <div ref={page} className="@container flex min-w-0 flex-col">
       <PageToolbar intro={t('monitors.subtitle')} divider>
         {actionError && (
           <Alert variant="destructive" className="mb-6">
@@ -398,6 +416,7 @@ export default function Monitors() {
         description={t('monitors.cancelConsequence')}
         modalState={cancelState}
         setModalState={setCancelState}
+        focusFallback={cancelFocus}
         handleSubmit={cancel}
         submitLabel={t('monitors.cancel')}
         error={t('monitors.actionError')}

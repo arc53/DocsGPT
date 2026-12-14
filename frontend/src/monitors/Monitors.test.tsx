@@ -387,6 +387,37 @@ describe('Monitors page', () => {
     expect(service.list).toHaveBeenCalledTimes(2);
   });
 
+  it('returns keyboard focus to the signed webhook menu after cancellation', async () => {
+    const monitor = sampleMonitor({
+      source_type: 'webhook',
+      links: [webhookLink()],
+    });
+    service.list.mockResolvedValue([monitor]);
+    service.act.mockResolvedValue({
+      ...monitor,
+      status: 'cancelled',
+      links: [],
+    });
+    await render();
+    const menu = await openMonitorMenu(container);
+    await act(async () =>
+      menu.find((item) => item.textContent === 'monitors.cancel')!.click(),
+    );
+    const submit = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+    ).find((b) => b.textContent === 'monitors.cancel')!;
+    vi.useFakeTimers();
+    try {
+      await act(async () => submit.click());
+      await act(async () => vi.advanceTimersByTimeAsync(0));
+      expect(document.activeElement).toBe(
+        container.querySelector('tbody button[aria-label="monitors.menu"]'),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   // Cancel stops the monitor; the row stays, so it is not a delete glyph.
   it('gives Cancel monitor the stop glyph, not a trash can', async () => {
     service.list.mockResolvedValue([sampleMonitor()]);

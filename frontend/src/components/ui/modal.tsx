@@ -74,6 +74,8 @@ export type ModalProps = {
    * and focuses its container to keep the keyboard down.
    */
   onOpenAutoFocus?: (event: Event) => void;
+  /** Where focus returns if the original trigger unmounts while open. */
+  focusFallback?: () => HTMLElement | null | undefined;
 };
 
 const Modal = React.forwardRef<HTMLDivElement, ModalProps>(function Modal(
@@ -96,6 +98,7 @@ const Modal = React.forwardRef<HTMLDivElement, ModalProps>(function Modal(
     mobileVariant = 'sheet',
     longForm = false,
     onOpenAutoFocus,
+    focusFallback,
   },
   ref,
 ) {
@@ -112,6 +115,8 @@ const Modal = React.forwardRef<HTMLDivElement, ModalProps>(function Modal(
   const shouldShowCloseButton = showCloseButton && !isPerformingTask;
   const focusReturn = useFocusReturn(
     isMobileSheet ? focusSheet : onOpenAutoFocus,
+    undefined,
+    focusFallback,
   );
 
   // Keep the outside-click and swipe lock while the task runs. Escape
