@@ -76,7 +76,7 @@ export function PermissionRow({
   title: ReactNode;
   /** The raw action name, shown on hover of the truncated title. */
   name?: string;
-  /** Beside the title (a "1 fixed" count). */
+  /** Below the title (a "1 fixed" count). */
   badge?: ReactNode;
   description?: string;
   control?: ReactNode;
@@ -93,8 +93,8 @@ export function PermissionRow({
             <p className="text-foreground truncate text-sm" title={name}>
               {title}
             </p>
-            {badge}
           </div>
+          {badge && <div className="mt-1 flex flex-wrap gap-1">{badge}</div>}
           {description && (
             <p className="text-muted-foreground line-clamp-2 text-xs">
               {description}

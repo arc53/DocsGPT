@@ -1,3 +1,4 @@
+import CatalogKindFilter from '../components/KindFilter';
 import { Folder as FolderIcon, FolderOpen } from 'lucide-react';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
@@ -31,7 +32,6 @@ import { ActionMenu } from '../components/ui/dropdown-menu';
 import { EmptyState } from '../components/ui/empty-state';
 import { RadioGroup, RadioGroupItem } from '../components/ui/radio-group';
 import { SectionHeader } from '../components/ui/section-header';
-import { ToggleGroup, ToggleGroupItem } from '../components/ui/toggle-group';
 import SectionShell from '../navigation/SectionShell';
 import { promptDrafterMode } from '../drafter/promptDraft';
 import { useDrafterConfig } from '../drafter/useDrafterConfig';
@@ -433,7 +433,7 @@ export default function Prompts() {
   const folderPending = inFolder && !folder;
   const foldersFailed = page.list.failed && !page.list.loaded;
   const addPrompt = (
-    <Button type="button" size="field" shape="pill" onClick={detail.add}>
+    <Button place="chrome" type="button" onClick={detail.add}>
       {t('settings.prompts.addPrompt')}
     </Button>
   );
@@ -460,6 +460,7 @@ export default function Prompts() {
         </div>
       )}
       <PageToolbar
+        stack={false}
         search={
           <SearchInput
             maxLength={256}
@@ -480,7 +481,7 @@ export default function Prompts() {
         // Below Editor in a team nothing can be added here.
         action={
           canCreate ? (
-            <div className="flex w-full items-center gap-2 *:flex-1 sm:w-auto sm:*:flex-none">
+            <div className="flex items-center gap-2">
               <NewFolderButton
                 atDepthLimit={!canCreateIn(tree, folderId)}
                 onClick={page.newFolder}
@@ -492,28 +493,22 @@ export default function Prompts() {
         divider
       >
         {!loading && !loadFailed && inReach.length > 0 ? (
-          <div className="mb-6 flex flex-wrap items-center gap-3 empty:hidden">
+          <div className="mb-6 flex items-center gap-3 overflow-clip py-1 empty:hidden">
             {kinds.length > 0 ? (
-              <ToggleGroup
-                type="single"
+              <CatalogKindFilter
                 value={kind}
-                onValueChange={(value) => value && setKind(value as KindFilter)}
-                aria-label={t('settings.prompts.kindFilterLabel')}
-              >
-                {kinds.map((key) => (
-                  <ToggleGroupItem
-                    key={key}
-                    value={key}
-                    count={kindCounts[key]}
-                  >
-                    {key === 'all'
-                      ? t('settings.prompts.filters.all')
-                      : key === 'shared'
-                        ? t('settings.prompts.kinds.shared')
-                        : sectionTitle(key)}
-                  </ToggleGroupItem>
-                ))}
-              </ToggleGroup>
+                onValueChange={setKind}
+                values={kinds}
+                counts={kindCounts}
+                labelOf={(key) =>
+                  key === 'all'
+                    ? t('settings.prompts.filters.all')
+                    : key === 'shared'
+                      ? t('settings.prompts.kinds.shared')
+                      : sectionTitle(key)
+                }
+                ariaLabel={t('settings.prompts.kindFilterLabel')}
+              />
             ) : null}
             <FilterSelect
               value={usage}

@@ -14,6 +14,7 @@
     "reconnect": "Reconnect",
     "remove": "Remove",
     "retry": "Retry",
+    "save": "Save",
     "syncNow": "Sync now",
     "takeOver": "Take over"
   },
@@ -4733,7 +4734,7 @@
       "deleteUsedBy_other": "Used by {{usage}}, which lose this source. Its files and chunks are deleted too. This can't be undone.",
       "deleteWarning": "Delete \"{{name}}\"?",
       "deleting": "Deleting…",
-      "deletingTitle": "Deleting...",
+      "deletingTitle": "Deleting…",
       "details": {
         "action": "Details",
         "addDescription": "Add one",
@@ -4938,6 +4939,7 @@
           "otherTypesMore_other": "{{formatted}} more",
           "quote": "“{{quote}}”",
           "rebuildForEvidence": "Rebuild to get evidence for each fact",
+          "rebuildMissing": "Rebuild the graph to extract missing chunks and restore evidence for older facts.",
           "relatedTo": "related to",
           "relationshipCount_one": "{{formatted}} relationship",
           "relationshipCount_other": "{{formatted}} relationships",
@@ -4968,6 +4970,7 @@
         }
       },
       "ingestFailed": "Indexing failed",
+      "ingestFailedNotice": "This source couldn’t be indexed. Add its files again, or remove it.",
       "ingestProcessing": "Indexing…",
       "injection": {
         "flaggedNotice": "This chunk reads like a prompt injection (score {{percent}}%). Agents that screen retrieved sources flag it, or leave it out of their answers.",
@@ -5140,6 +5143,7 @@
       "size": "Size",
       "staleHint": "Couldn't fetch since {{when}}. Last error: {{error}}",
       "status": {
+        "ocrSkipped": "OCR skipped",
         "ocrSkippedBudgetHint": "The rest is indexed. These files are read again once the quota resets or is raised.",
         "ocrSkippedBudget_one": "OCR skipped on {{files}} file: your usage quota is used up.",
         "ocrSkippedBudget_other": "OCR skipped on {{files}} files: your usage quota is used up.",
@@ -5150,7 +5154,8 @@
         "ocrSkippedOff_one": "OCR is off: {{files}} file with scanned pages was not read in full.",
         "ocrSkippedOff_other": "OCR is off: {{files}} files with scanned pages were not read in full.",
         "partial": "Partial: {{indexed}} of {{total}} files indexed, limit {{limit}} tokens.",
-        "partialHint": "Split the folder into smaller sources, pick a subfolder or remove duplicates to index the rest."
+        "partialHint": "Split the folder into smaller sources, pick a subfolder or remove duplicates to index the rest.",
+        "partlyIndexed": "Partly indexed"
       },
       "subtitle": "Content DocsGPT can search and cite: uploads, websites, wikis and content synced from your connections.",
       "syncConfirmation": "Sync \"{{sourceName}}\"?",
@@ -5257,7 +5262,7 @@
       "type": "Type",
       "uploadNew": "Upload new",
       "uploading": "Uploading…",
-      "uploadingFilesTitle": "Uploading files...",
+      "uploadingFilesTitle": "Uploading files…",
       "viaConnection": "via {{name}}",
       "viaConnectionFiles_one": "via {{name}} · {{files}} file",
       "viaConnectionFiles_other": "via {{name}} · {{files}} files",

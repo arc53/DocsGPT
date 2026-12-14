@@ -1,12 +1,11 @@
+import KindFilter from '../components/KindFilter';
+import { ACTIONS } from '@/components/ui/actions';
 import {
   Eye,
   Folder as FolderIcon,
   FolderInput,
   FolderOpen,
-  Pencil,
   Plug,
-  RefreshCw,
-  Trash2,
   UserRound,
   Users,
 } from 'lucide-react';
@@ -44,7 +43,6 @@ import { SectionHeader } from '../components/ui/section-header';
 import { Switch } from '../components/ui/switch';
 import { EmptyState } from '../components/ui/empty-state';
 import { LoadingState } from '../components/ui/loading-state';
-import { ToggleGroup, ToggleGroupItem } from '../components/ui/toggle-group';
 import ConnectorIcon from '../connectors/ConnectorIcon';
 import ConnectorTile from '../connectors/ConnectorTile';
 import {
@@ -352,7 +350,7 @@ export default function Tools() {
       connectionNeedsSignIn(connection)
     )
       options.push({
-        icon: RefreshCw,
+        icon: ACTIONS.reconnect.icon,
         label: t('settings.connectors.status.reconnect'),
         onClick: () =>
           reconnect(connection, tool.name === 'mcp_tool' ? tool.id : undefined),
@@ -365,7 +363,7 @@ export default function Tools() {
       options.push(
         canEdit
           ? {
-              icon: Pencil,
+              icon: ACTIONS.edit.icon,
               label: t('settings.tools.edit'),
               onClick: () => setSelectedTool(tool),
               variant: 'default',
@@ -389,7 +387,7 @@ export default function Tools() {
       !isSharedOAuthMcp(tool)
     ) {
       options.push({
-        icon: RefreshCw,
+        icon: ACTIONS.syncNow.icon,
         label: t('settings.tools.reconnect'),
         onClick: () => handleReconnect(tool),
         variant: 'default',
@@ -423,7 +421,7 @@ export default function Tools() {
     }
     if (can(tool, 'delete')) {
       options.push({
-        icon: Trash2,
+        icon: ACTIONS.delete.icon,
         label: pairedDeviceId(tool)
           ? t('settings.devices.revoke')
           : t('settings.tools.delete'),
@@ -937,9 +935,8 @@ export default function Tools() {
   const foldersFailed = page.list.failed && !page.list.loaded;
   const addToolButton = (
     <Button
+      place="chrome"
       type="button"
-      size="field"
-      shape="pill"
       onClick={() => setAddToolModalState('ACTIVE')}
     >
       {t('settings.tools.addTool')}
@@ -948,7 +945,7 @@ export default function Tools() {
 
   if (newApiTool) {
     const cancel = (
-      <Button variant="ghost" size="sm" shape="pill" onClick={clearLaunch}>
+      <Button place="row" variant="ghost" onClick={clearLaunch}>
         {t('settings.tools.cancel')}
       </Button>
     );
@@ -1013,6 +1010,7 @@ export default function Tools() {
               </div>
             )}
             <PageToolbar
+              stack={false}
               search={
                 <SearchInput
                   maxLength={256}
@@ -1033,7 +1031,7 @@ export default function Tools() {
               // Below Editor in a team nothing can be added here.
               action={
                 canCreate ? (
-                  <div className="flex w-full items-center gap-2 *:flex-1 sm:w-auto sm:*:flex-none">
+                  <div className="flex items-center gap-2">
                     <NewFolderButton
                       atDepthLimit={!canCreateIn(tree, folderId)}
                       onClick={page.newFolder}
@@ -1047,26 +1045,16 @@ export default function Tools() {
               {/* A picked filter stays drawn while the search empties the
                   list, so it can still be seen and changed. */}
               {!loading && !loadFailed && inReach.length > 0 ? (
-                <div className="mb-6 flex flex-wrap items-center gap-3 empty:hidden">
+                <div className="mb-6 flex items-center gap-3 overflow-clip py-1 empty:hidden">
                   {kinds.length > 0 ? (
-                    <ToggleGroup
-                      type="single"
+                    <KindFilter
                       value={kind}
-                      onValueChange={(value) =>
-                        value && setKind(value as ToolKindFilter)
-                      }
-                      aria-label={t('settings.tools.kindFilterLabel')}
-                    >
-                      {kinds.map((key) => (
-                        <ToggleGroupItem
-                          key={key}
-                          value={key}
-                          count={kindCounts[key]}
-                        >
-                          {toolKindLabel(t, key)}
-                        </ToggleGroupItem>
-                      ))}
-                    </ToggleGroup>
+                      onValueChange={setKind}
+                      values={kinds}
+                      counts={kindCounts}
+                      labelOf={(key) => toolKindLabel(t, key)}
+                      ariaLabel={t('settings.tools.kindFilterLabel')}
+                    />
                   ) : null}
                   <FilterSelect
                     value={usage}
@@ -1108,18 +1096,20 @@ export default function Tools() {
                   canCreate ? (
                     <div className="flex flex-wrap justify-center gap-2">
                       <Button
+                        place="row"
+                        variant="outline"
                         type="button"
-                        shape="pill"
                         onClick={() => setAddToolModalState('ACTIVE')}
                       >
+                        <ACTIONS.add.icon aria-hidden />
                         {t('settings.tools.addTool')}
                       </Button>
                       {/* A team's accounts are its Admins' to connect. */}
                       {!connectorsEnabled || (inTeam && !isTeamAdmin) ? null : (
                         <Button
+                          place="row"
                           type="button"
                           variant="outline"
-                          shape="pill"
                           onClick={() =>
                             navigate('/settings/connectors?capability=tools')
                           }

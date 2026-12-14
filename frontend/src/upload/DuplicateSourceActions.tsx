@@ -84,12 +84,12 @@ export default function DuplicateSourceActions({
 
   return (
     <div className="flex flex-wrap gap-2" data-duplicate-source={source.id}>
-      <Button type="button" size="sm" variant="outline" onClick={open}>
+      <Button place="row" type="button" variant="outline" onClick={open}>
         {t('settings.sources.duplicate.open')}
       </Button>
       <Button
+        place="row"
         type="button"
-        size="sm"
         variant="outline"
         disabled={syncing}
         onClick={() => void sync()}

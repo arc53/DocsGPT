@@ -1,4 +1,4 @@
-import { Trash2 } from 'lucide-react';
+import { ACTIONS } from '@/components/ui/actions';
 import React from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import { useSelector, useStore } from 'react-redux';
@@ -438,7 +438,7 @@ function DeviceEditor({
           ? [
               {
                 label: t('settings.devices.revoke'),
-                icon: Trash2,
+                icon: ACTIONS.delete.icon,
                 variant: 'destructive',
                 onClick: () => setRevokeState('ACTIVE'),
               },

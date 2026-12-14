@@ -1,4 +1,5 @@
-import { ExternalLink, Globe, RefreshCw, Trash2 } from 'lucide-react';
+import { ACTIONS } from '@/components/ui/actions';
+import { ExternalLink, Globe } from 'lucide-react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
@@ -458,7 +459,7 @@ const WebsiteTree: React.FC<WebsiteTreeProps> = ({
     const busy = !!status;
     if (url) {
       options.push({
-        icon: RefreshCw,
+        icon: ACTIONS.syncNow.icon,
         label: tr('refreshPage'),
         disabled: busy,
         onClick: () =>
@@ -470,7 +471,7 @@ const WebsiteTree: React.FC<WebsiteTreeProps> = ({
       });
     }
     options.push({
-      icon: Trash2,
+      icon: ACTIONS.delete.icon,
       label: tr('removeFromSource'),
       onClick: () => askRemove(name, isFile, node),
       disabled: busy,
@@ -484,9 +485,8 @@ const WebsiteTree: React.FC<WebsiteTreeProps> = ({
       {embedded ? null : headerAction}
       {canEdit && !status ? (
         <Button
+          place="chrome"
           type="button"
-          size="field"
-          shape="pill"
           onClick={() => setAddOpen(true)}
         >
           {tr('addPages')}

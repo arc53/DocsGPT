@@ -350,9 +350,7 @@ describe('TestRetrievalModal notices', () => {
   const saveButton = () =>
     Array.from(
       document.body.querySelectorAll<HTMLButtonElement>('button'),
-    ).find(
-      (b) => b.textContent === 'settings.sources.testRetrieval.saveToSource',
-    );
+    ).find((b) => b.textContent === 'actions.save');
 
   it('re-runs the test with the strictness picked in the settings', async () => {
     okRun();

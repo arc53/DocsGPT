@@ -54,7 +54,13 @@ const baseSyntaxRules = [
   ...cardSurfaceSelectors,
 ];
 
-const appFiles = ['src/components/folders/folderWorkspace.ts'];
+const appFiles = [
+  'src/components/{KindFilter,PageToolbar,FilterSelect,Chunks,sourcePickerItems,toolPickerItems,FileTree,WebsiteTree,ConnectorTree,FilePicker,GoogleDrivePicker,ConnectorAuth}.tsx',
+  'src/components/{folders,graph,tree}/**',
+  'src/settings/{Tools,ToolParameters,ToolActions,Prompts,Sources,sourceDetails,TestRetrievalModal,SourceDetailsPanel,CustomModels,Connectors,RemoteDeviceConfig}.tsx',
+  'src/{connectors,upload}/**',
+  'src/agents/AgentsList.tsx',
+];
 const dialogImports = [
   {
     group: ['**/components/ui/dialog'],

@@ -8,7 +8,7 @@ import {
   SelectValue,
 } from './ui/select';
 
-type FilterSelectProps<T extends string> = {
+export type FilterSelectProps<T extends string> = {
   value: T;
   onValueChange: (value: T) => void;
   /** The filter's values, the default ("Any use") first. */
@@ -18,6 +18,7 @@ type FilterSelectProps<T extends string> = {
   labelOf: (value: T) => string;
   /** Names the filter for screen readers ("Filter by use"). */
   ariaLabel: string;
+  alwaysCount?: boolean;
 };
 
 /**
@@ -36,6 +37,7 @@ export default function FilterSelect<T extends string>({
   counts,
   labelOf,
   ariaLabel,
+  alwaysCount,
 }: FilterSelectProps<T>) {
   const shown = shownFilters(values, value, counts);
   if (shown.length === 0) return null;
@@ -43,14 +45,14 @@ export default function FilterSelect<T extends string>({
   return (
     <Select value={value} onValueChange={(next) => onValueChange(next as T)}>
       <SelectTrigger
-        className="min-w-[125px]"
+        className="max-w-full min-w-0"
         size="field"
         shape="pill"
         aria-label={ariaLabel}
       >
         <SelectValue>
           {labelOf(value)}
-          {!isDefault ? (
+          {alwaysCount || !isDefault ? (
             <span className="text-muted-foreground tabular-nums">
               {formatCount(counts[value])}
             </span>

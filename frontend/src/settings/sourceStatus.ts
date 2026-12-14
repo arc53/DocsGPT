@@ -90,3 +90,15 @@ export function sourceStatusLine(
   }
   return null;
 }
+
+export function sourceWarning(t: TFunction, status: SourceStatus) {
+  return {
+    level: 'warning' as const,
+    label: t(
+      status.kind === 'partial'
+        ? 'settings.sources.status.partlyIndexed'
+        : 'settings.sources.status.ocrSkipped',
+    ),
+    hint: [status.text, status.hint].filter(Boolean).join(' '),
+  };
+}

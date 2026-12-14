@@ -1,7 +1,7 @@
 import React, { useCallback, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
-import { Check, Cloud, RefreshCw } from 'lucide-react';
+import { Check, Cloud } from 'lucide-react';
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -240,9 +240,8 @@ const ConnectorTree: React.FC<ConnectorTreeProps> = ({
       {embedded ? null : headerAction}
       {canEdit && canSync ? (
         <Button
+          place="chrome"
           type="button"
-          size="field"
-          shape="pill"
           onClick={() => setSyncConfirmationModal('ACTIVE')}
           disabled={isSyncing}
         >
@@ -252,9 +251,7 @@ const ConnectorTree: React.FC<ConnectorTreeProps> = ({
             // The busy state shows its percentage, so it keeps the label and
             // draws the app's ring spinner at icon size (DESIGN.md, Button).
             <Spinner size="xs" label={t('settings.sources.syncing')} />
-          ) : (
-            <RefreshCw />
-          )}
+          ) : null}
           {isSyncing
             ? `${syncProgress}%`
             : syncDone

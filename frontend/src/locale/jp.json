@@ -14,6 +14,7 @@
     "reconnect": "再接続",
     "remove": "削除",
     "retry": "再試行",
+    "save": "保存",
     "syncNow": "今すぐ同期",
     "takeOver": "引き継ぐ"
   },
@@ -4668,7 +4669,7 @@
       "deleteUsedBy_other": "{{usage}}が使用しており、それらはこのソースを使えなくなります。ファイルとチャンクも削除されます。この操作は元に戻せません。",
       "deleteWarning": "「{{name}}」を削除しますか？",
       "deleting": "削除中…",
-      "deletingTitle": "削除中...",
+      "deletingTitle": "削除中…",
       "details": {
         "action": "詳細",
         "addDescription": "追加する",
@@ -4873,6 +4874,7 @@
           "otherTypesMore_other": "他{{formatted}}件",
           "quote": "「{{quote}}」",
           "rebuildForEvidence": "再構築すると各事実の根拠を取得できます",
+          "rebuildMissing": "グラフを再構築して未処理のチャンクを抽出し、過去の事実の根拠を復元してください。",
           "relatedTo": "関連",
           "relationshipCount_one": "{{formatted}}件の関係",
           "relationshipCount_other": "{{formatted}}件の関係",
@@ -4903,6 +4905,7 @@
         }
       },
       "ingestFailed": "インデックス作成に失敗しました",
+      "ingestFailedNotice": "このソースをインデックスに登録できませんでした。ファイルを再度追加するか、ソースを削除してください。",
       "ingestProcessing": "インデックス作成中...",
       "injection": {
         "flaggedNotice": "このチャンクはプロンプトインジェクションのように見えます（スコア {{percent}}%）。取得したソースを検査するエージェントは、これにフラグを立てるか、回答から除外します。",
@@ -5075,6 +5078,7 @@
       "size": "サイズ",
       "staleHint": "{{when}}から取得できません。最後のエラー: {{error}}",
       "status": {
+        "ocrSkipped": "OCR をスキップ",
         "ocrSkippedBudgetHint": "残りはインデックス済みです。利用枠がリセットまたは引き上げられると、これらのファイルを再度読み取ります。",
         "ocrSkippedBudget_one": "{{files}} 件のファイルで OCR をスキップしました：利用枠を使い切っています。",
         "ocrSkippedBudget_other": "{{files}} 件のファイルで OCR をスキップしました：利用枠を使い切っています。",
@@ -5085,7 +5089,8 @@
         "ocrSkippedOff_one": "OCR はオフです：スキャンされたページを含む {{files}} 件のファイルは一部のみ読み取りました。",
         "ocrSkippedOff_other": "OCR はオフです：スキャンされたページを含む {{files}} 件のファイルは一部のみ読み取りました。",
         "partial": "一部のみ：{{total}} 件中 {{indexed}} 件のファイルをインデックス済み、上限 {{limit}} トークン。",
-        "partialHint": "残りをインデックスするには、フォルダをより小さいソースに分割するか、サブフォルダを選ぶか、重複を削除してください。"
+        "partialHint": "残りをインデックスするには、フォルダをより小さいソースに分割するか、サブフォルダを選ぶか、重複を削除してください。",
+        "partlyIndexed": "一部のみインデックス済み"
       },
       "subtitle": "DocsGPT が検索・引用できるコンテンツ：アップロード、ウェブサイト、Wiki、接続から同期したコンテンツ。",
       "syncConfirmation": "「{{sourceName}}」を同期しますか？",
@@ -5191,7 +5196,7 @@
       "type": "タイプ",
       "uploadNew": "新規アップロード",
       "uploading": "アップロード中…",
-      "uploadingFilesTitle": "ファイルをアップロード中...",
+      "uploadingFilesTitle": "ファイルをアップロード中…",
       "viaConnection": "{{name}} 経由",
       "viaConnectionFiles_one": "{{name}} 経由 · {{files}} ファイル",
       "viaConnectionFiles_other": "{{name}} 経由 · {{files}} ファイル",

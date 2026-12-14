@@ -1,8 +1,8 @@
+import { ACTIONS } from '@/components/ui/actions';
 import React, { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
 import userService from '../api/services/userService';
-import { Trash2 } from 'lucide-react';
 import { SOURCE_FILE_TREE_ACCEPT_ATTR } from '../constants/fileUpload';
 import ConfirmationModal from '../modals/ConfirmationModal';
 import { showActionToast } from '../notifications/actionToastSlice';
@@ -261,7 +261,7 @@ const FileTree: React.FC<FileTreeProps> = ({
     return [
       defaultViewOption,
       {
-        icon: Trash2,
+        icon: ACTIONS.delete.icon,
         label: t('settings.sources.delete'),
         onClick: () => confirmDeleteItem(name, isFile),
         variant: 'destructive',
@@ -281,7 +281,7 @@ const FileTree: React.FC<FileTreeProps> = ({
     <>
       {embedded ? null : headerAction}
       {canEdit && !isProcessing ? (
-        <Button type="button" size="field" shape="pill" onClick={handleAddFile}>
+        <Button place="chrome" type="button" onClick={handleAddFile}>
           {t('settings.sources.addFile')}
         </Button>
       ) : null}

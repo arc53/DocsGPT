@@ -39,7 +39,7 @@ export default function PageToolbar({
         className={
           stack
             ? 'mb-6 flex flex-col items-start gap-3 @2xl:flex-row @2xl:items-center @2xl:justify-between'
-            : 'mb-6 flex min-h-9.5 items-center justify-between gap-3'
+            : 'mb-6 flex min-h-9.5 flex-wrap items-center justify-between gap-3'
         }
       >
         {introInRow ? (
@@ -47,12 +47,25 @@ export default function PageToolbar({
             {intro}
           </p>
         ) : search ? (
-          <div className="w-full max-w-md">{search}</div>
+          <div
+            className={
+              stack
+                ? 'w-full max-w-md min-w-0'
+                : 'w-full max-w-md min-w-0 grow basis-24'
+            }
+          >
+            {search}
+          </div>
         ) : null}
-        {/* Spans the stacked row on a narrow page, so a caller can stretch
-            its main button; hugs its buttons once the row fits. */}
+        {/* A lone action stays right-aligned at its natural width. */}
         {action ? (
-          <div className={stack ? 'w-full shrink-0 @2xl:w-auto' : 'shrink-0'}>
+          <div
+            className={
+              stack
+                ? 'ml-auto flex max-w-full shrink-0 justify-end'
+                : 'ml-auto shrink-0'
+            }
+          >
             {action}
           </div>
         ) : null}

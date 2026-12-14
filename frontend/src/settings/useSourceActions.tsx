@@ -1,13 +1,12 @@
+import { ACTIONS } from '@/components/ui/actions';
 import {
   BookOpen,
   Eye,
   FolderInput,
   Info,
   Network,
-  RefreshCw,
   Search,
   SlidersHorizontal,
-  Trash2,
   Users,
 } from 'lucide-react';
 import { type ReactNode, useState } from 'react';
@@ -312,7 +311,7 @@ export function useSourceActions({
 
     if (canEdit && doc.ingestStatus === 'failed') {
       options.push({
-        icon: RefreshCw,
+        icon: ACTIONS.syncNow.icon,
         label: t('settings.sources.reingest'),
         onClick: () => void reingest(doc),
       });
@@ -325,7 +324,7 @@ export function useSourceActions({
       (card || !syncNowIsPrimary(doc))
     ) {
       options.push({
-        icon: RefreshCw,
+        icon: ACTIONS.syncNow.icon,
         label: t('settings.sources.syncNow'),
         onClick: () => void syncNow(doc),
         disabled: doc.id === syncingId,
@@ -403,7 +402,7 @@ export function useSourceActions({
 
     if (can(doc, 'delete')) {
       options.push({
-        icon: Trash2,
+        icon: ACTIONS.delete.icon,
         label: card
           ? t('settings.sources.delete')
           : t('settings.sources.deleteSource'),

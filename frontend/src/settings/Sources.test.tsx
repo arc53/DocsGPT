@@ -687,7 +687,9 @@ describe('Sources access', () => {
     // The state is a warning Badge, not a control.
     const badge = Array.from(
       container.querySelectorAll('[data-slot="badge"]'),
-    ).find((b) => b.textContent === 'settings.connectors.status.reconnect')!;
+    ).find(
+      (b) => b.textContent === 'settings.connectors.status.needsReconnecting',
+    )!;
     expect(badge.getAttribute('data-variant')).toBe('warning');
     expect(badge.hasAttribute('tabindex')).toBe(false);
     expect(container.textContent).not.toContain(

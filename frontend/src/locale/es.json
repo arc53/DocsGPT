@@ -14,6 +14,7 @@
     "reconnect": "Reconectar",
     "remove": "Quitar",
     "retry": "Reintentar",
+    "save": "Guardar",
     "syncNow": "Sincronizar ahora",
     "takeOver": "Asumir"
   },
@@ -4886,7 +4887,7 @@
       "deleteUsedBy_other": "La usan {{usage}}, que la perderán. También se eliminan sus archivos y fragmentos. No se puede deshacer.",
       "deleteWarning": "¿Eliminar \"{{name}}\"?",
       "deleting": "Eliminando…",
-      "deletingTitle": "Eliminando...",
+      "deletingTitle": "Eliminando…",
       "details": {
         "action": "Detalles",
         "addDescription": "Añadir una",
@@ -5115,6 +5116,7 @@
           "otherTypesMore_other": "{{formatted}} más",
           "quote": "«{{quote}}»",
           "rebuildForEvidence": "Reconstruye para obtener evidencia de cada hecho",
+          "rebuildMissing": "Reconstruye el grafo para extraer los fragmentos pendientes y recuperar las pruebas de hechos anteriores.",
           "relatedTo": "relacionada con",
           "relationshipCount_many": "{{formatted}} relaciones",
           "relationshipCount_one": "{{formatted}} relación",
@@ -5147,6 +5149,7 @@
         }
       },
       "ingestFailed": "Error de indexación",
+      "ingestFailedNotice": "No se pudo indexar esta fuente. Vuelve a añadir sus archivos o elimínala.",
       "ingestProcessing": "Indexando...",
       "injection": {
         "flaggedNotice": "Este fragmento parece una inyección de prompt (puntuación {{percent}} %). Los agentes que revisan las fuentes recuperadas lo marcan o lo dejan fuera de sus respuestas.",
@@ -5322,6 +5325,7 @@
       "size": "Tamaño",
       "staleHint": "No se pudo obtener desde {{when}}. Último error: {{error}}",
       "status": {
+        "ocrSkipped": "OCR omitido",
         "ocrSkippedBudgetHint": "El resto está indexado. Estos archivos se leen de nuevo cuando la cuota se restablezca o se amplíe.",
         "ocrSkippedBudget_many": "OCR omitido en {{files}} archivos: tu cuota de uso está agotada.",
         "ocrSkippedBudget_one": "OCR omitido en {{files}} archivo: tu cuota de uso está agotada.",
@@ -5335,7 +5339,8 @@
         "ocrSkippedOff_one": "OCR desactivado: {{files}} archivo con páginas escaneadas no se leyó completo.",
         "ocrSkippedOff_other": "OCR desactivado: {{files}} archivos con páginas escaneadas no se leyeron completos.",
         "partial": "Parcial: {{indexed}} de {{total}} archivos indexados, límite {{limit}} tokens.",
-        "partialHint": "Divide la carpeta en fuentes más pequeñas, elige una subcarpeta o elimina duplicados para indexar el resto."
+        "partialHint": "Divide la carpeta en fuentes más pequeñas, elige una subcarpeta o elimina duplicados para indexar el resto.",
+        "partlyIndexed": "Indexación parcial"
       },
       "subtitle": "Contenido que DocsGPT puede buscar y citar: archivos subidos, sitios web, wikis y contenido sincronizado desde tus conexiones.",
       "syncConfirmation": "¿Sincronizar \"{{sourceName}}\"?",
@@ -5443,7 +5448,7 @@
       "type": "Tipo",
       "uploadNew": "Subir nuevo",
       "uploading": "Subiendo…",
-      "uploadingFilesTitle": "Subiendo archivos...",
+      "uploadingFilesTitle": "Subiendo archivos…",
       "viaConnection": "mediante {{name}}",
       "viaConnectionFiles_many": "mediante {{name}} · {{files}} archivos",
       "viaConnectionFiles_one": "mediante {{name}} · {{files}} archivo",

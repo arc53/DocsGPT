@@ -1,3 +1,4 @@
+import { ACTIONS } from '@/components/ui/actions';
 import {
   useCallback,
   useEffect,
@@ -174,11 +175,11 @@ export default function LinearPicker({
         action={
           error === 'reconnect' && onReconnect ? (
             <Button
+              place="row"
               variant="outline"
-              size="sm"
-              shape="pill"
               onClick={onReconnect}
             >
+              <ACTIONS.reconnect.icon aria-hidden />
               {t('settings.connectors.status.reconnect')}
             </Button>
           ) : undefined

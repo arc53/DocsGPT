@@ -166,6 +166,7 @@ function Button({
   variant = 'default',
   place,
   size: sizeProp,
+  iconOnly,
   shape: shapeProp,
   tone,
   asChild = false,
@@ -183,6 +184,8 @@ function Button({
      * `shape` wins.
      */
     place?: ButtonPlace;
+    /** A framed secondary whose label collapsed in a narrow toolbar. */
+    iconOnly?: boolean;
     /**
      * Disables the button and draws a 16px spinner over its label. The label
      * stays in the layout (invisible), so the width doesn't jump. A link
@@ -192,7 +195,11 @@ function Button({
     loading?: boolean;
   }) {
   const Comp = asChild ? Slot.Root : 'button';
-  const size = sizeProp ?? (place ? buttonPlaces[place].size : 'default');
+  const size = iconOnly
+    ? place === 'row'
+      ? 'icon-sm'
+      : 'icon-field'
+    : (sizeProp ?? (place ? buttonPlaces[place].size : 'default'));
   const shape = shapeProp ?? (place ? buttonPlaces[place].shape : 'default');
   const linkSized = size === 'text' || size === 'inline';
 
@@ -257,3 +264,13 @@ export {
   buttonVariants,
 };
 export type { ButtonPlace };
+
+/** Field-style trigger for a custom picker that opens a sheet or popover. */
+export function PickerButton(
+  props: Omit<
+    React.ComponentProps<typeof Button>,
+    'variant' | 'size' | 'shape'
+  >,
+) {
+  return <Button {...props} variant="combobox" />;
+}

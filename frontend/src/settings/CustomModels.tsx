@@ -1,13 +1,5 @@
-import {
-  Copy,
-  Globe,
-  Pencil,
-  Power,
-  PowerOff,
-  Tag,
-  Trash2,
-  UserRound,
-} from 'lucide-react';
+import { ACTIONS } from '@/components/ui/actions';
+import { Copy, Globe, Power, PowerOff, Tag, UserRound } from 'lucide-react';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
@@ -265,7 +257,7 @@ export default function CustomModels() {
     if (!modelCan(model, 'manage')) return [];
     const options: MenuOption[] = [
       {
-        icon: Pencil,
+        icon: ACTIONS.edit.icon,
         label: t('settings.customModels.actions.edit'),
         onClick: () => openEditModal(model),
         variant: 'default',
@@ -289,7 +281,7 @@ export default function CustomModels() {
         variant: 'default',
       });
     options.push({
-      icon: Trash2,
+      icon: ACTIONS.delete.icon,
       label: t('settings.customModels.actions.delete'),
       onClick: () => requestDelete(model),
       variant: 'destructive',
@@ -346,9 +338,8 @@ export default function CustomModels() {
           action={
             canAdd ? (
               <Button
+                place="chrome"
                 type="button"
-                size="field"
-                shape="pill"
                 onClick={openAddModal}
               >
                 {t('settings.customModels.addModel')}

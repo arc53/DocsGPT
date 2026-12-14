@@ -1426,10 +1426,9 @@ export default function ConnectWizard({
   const renderDoneFooter = () => {
     const done = (
       <Button
+        place="footer"
         type="button"
         variant="default"
-        size="lg"
-        shape="pill"
         onClick={finish}
       >
         {t('settings.connectors.wizard.done')}
@@ -1461,10 +1460,9 @@ export default function ConnectWizard({
       return (
         <>
           <Button
+            place="footer"
             type="button"
             variant="outline"
-            size="lg"
-            shape="pill"
             onClick={syncContent}
           >
             {t('settings.connectors.syncContent')}
@@ -1592,9 +1590,8 @@ export default function ConnectWizard({
     ) : step === 'setup' ? (
       // The account exists: nothing to skip, one submit named by what it does.
       <Button
+        place="footer"
         type="button"
-        size="lg"
-        shape="pill"
         onClick={addSource}
         loading={pending}
         disabled={!canAddSource}

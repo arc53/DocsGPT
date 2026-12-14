@@ -14,6 +14,7 @@
     "reconnect": "Reconnecter",
     "remove": "Retirer",
     "retry": "Réessayer",
+    "save": "Enregistrer",
     "syncNow": "Synchroniser maintenant",
     "takeOver": "Reprendre"
   },
@@ -5115,6 +5116,7 @@
           "otherTypesMore_other": "{{formatted}} de plus",
           "quote": "« {{quote}} »",
           "rebuildForEvidence": "Reconstruisez pour obtenir une preuve de chaque fait",
+          "rebuildMissing": "Reconstruisez le graphe pour extraire les segments manquants et restaurer les preuves des faits anciens.",
           "relatedTo": "lié à",
           "relationshipCount_many": "{{formatted}} relations",
           "relationshipCount_one": "{{formatted}} relation",
@@ -5147,6 +5149,7 @@
         }
       },
       "ingestFailed": "Échec de l’indexation",
+      "ingestFailedNotice": "Impossible d’indexer cette source. Ajoutez à nouveau ses fichiers ou supprimez-la.",
       "ingestProcessing": "Indexation…",
       "injection": {
         "flaggedNotice": "Ce fragment ressemble à une injection de prompt (score {{percent}} %). Les agents qui contrôlent les sources récupérées le signalent ou l’écartent de leurs réponses.",
@@ -5322,6 +5325,7 @@
       "size": "Taille",
       "staleHint": "Récupération impossible depuis le {{when}}. Dernière erreur : {{error}}",
       "status": {
+        "ocrSkipped": "OCR ignoré",
         "ocrSkippedBudgetHint": "Le reste est indexé. Ces fichiers seront relus quand le quota sera réinitialisé ou augmenté.",
         "ocrSkippedBudget_many": "OCR ignoré sur {{files}} fichiers : votre quota d’utilisation est épuisé.",
         "ocrSkippedBudget_one": "OCR ignoré sur {{files}} fichier : votre quota d’utilisation est épuisé.",
@@ -5335,7 +5339,8 @@
         "ocrSkippedOff_one": "OCR désactivé : {{files}} fichier contenant des pages numérisées n’a pas été lu en entier.",
         "ocrSkippedOff_other": "OCR désactivé : {{files}} fichiers contenant des pages numérisées n’ont pas été lus en entier.",
         "partial": "Partiel : {{indexed}} fichiers indexés sur {{total}}, limite {{limit}} jetons.",
-        "partialHint": "Divisez le dossier en sources plus petites, choisissez un sous-dossier ou supprimez les doublons pour indexer le reste."
+        "partialHint": "Divisez le dossier en sources plus petites, choisissez un sous-dossier ou supprimez les doublons pour indexer le reste.",
+        "partlyIndexed": "Indexation partielle"
       },
       "subtitle": "Contenu que DocsGPT peut rechercher et citer : imports, sites web, wikis et contenu synchronisé depuis vos connexions.",
       "syncConfirmation": "Synchroniser « {{sourceName}} » ?",

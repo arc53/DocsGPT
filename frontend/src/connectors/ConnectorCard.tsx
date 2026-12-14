@@ -88,15 +88,17 @@ export function ConnectorStateBadge({
       );
     case 'needs_setup':
       return (
-        <Badge variant="neutral">
-          {t('settings.connectors.status.needsAdminSetup')}
-        </Badge>
+        <StatusTag
+          level="neutral"
+          label={t('settings.connectors.status.needsAdminSetup')}
+        />
       );
     case 'disabled':
       return (
-        <Badge variant="neutral">
-          {t('settings.connectors.status.disabledByAdmin')}
-        </Badge>
+        <StatusTag
+          level="neutral"
+          label={t('settings.connectors.status.disabledByAdmin')}
+        />
       );
     default:
       return null;

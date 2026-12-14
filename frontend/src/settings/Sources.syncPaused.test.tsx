@@ -172,6 +172,14 @@ const mount = async (doc: Doc) => {
   await act(async () => undefined);
 };
 
+async function hint(selector = '[data-sync-paused]') {
+  const tag = card()?.querySelector<HTMLElement>(
+    selector + ' [data-status-level]',
+  );
+  expect(tag?.tabIndex).toBe(0);
+  await act(async () => tag?.focus());
+  return document.querySelector('[role="tooltip"]')?.textContent;
+}
 const card = () =>
   container
     .querySelector<HTMLElement>('button[aria-label="Carrier onboarding pack"]')
@@ -181,8 +189,9 @@ describe('a team source whose scheduled sync nobody can pay for', () => {
   it('says so on its card, in the warning tone', async () => {
     await mount(teamDoc({ reason: 'sync_no_payer', since: null }));
     const line = card()?.querySelector('[data-sync-paused]');
-    expect(line?.textContent).toBe('settings.sources.syncPaused.noPayer');
-    expect(line?.className).toContain('text-warning');
+    expect(line?.textContent).toBe('settings.connectors.detail.paused');
+    expect(await hint()).toBe('settings.sources.syncPaused.noPayer');
+    expect(line?.querySelector('[data-status-level=warning]')).toBeTruthy();
   });
 
   it('adds since when', async () => {
@@ -192,16 +201,14 @@ describe('a team source whose scheduled sync nobody can pay for', () => {
         since: `${THIS_YEAR}-11-12T08:00:00Z`,
       }),
     );
-    expect(card()?.querySelector('[data-sync-paused]')?.textContent).toMatch(
+    expect(await hint()).toMatch(
       /^settings\.sources\.syncPaused\.noPayerSince\(date=.+\)$/,
     );
   });
 
   it('words a reason it does not know plainly', async () => {
     await mount(teamDoc({ reason: 'sync_something_else', since: null }));
-    expect(card()?.querySelector('[data-sync-paused]')?.textContent).toBe(
-      'settings.sources.syncPaused.other',
-    );
+    expect(await hint()).toBe('settings.sources.syncPaused.other');
   });
 
   it('says nothing when the sync runs', async () => {
@@ -228,8 +235,6 @@ describe('a team source whose scheduled sync nobody can pay for', () => {
 // A team source that syncs through an account connected for the team: why
 // it doesn't sync, naming whoever connected it.
 describe('a team source whose team account is paused', () => {
-  const line = () => card()?.querySelector('[data-sync-paused]')?.textContent;
-
   it('says no sync runs while whoever connected it is gone', async () => {
     await mount(
       teamDoc({
@@ -239,7 +244,7 @@ describe('a team source whose team account is paused', () => {
         connection_id: 'team-conn',
       }),
     );
-    expect(line()).toBe(
+    expect(await hint()).toBe(
       'settings.sources.syncPaused.account(reason=payer.common.pause.payerLeftTeam(name=Lena,team=Operations))',
     );
   });
@@ -253,7 +258,7 @@ describe('a team source whose team account is paused', () => {
         connection_id: 'team-conn',
       }),
     );
-    expect(line()).toMatch(
+    expect(await hint()).toMatch(
       /^settings\.sources\.syncPaused\.scheduled\(reason=payer\.common\.pause\.outOfAllowance\(name=Lena,date=.+\)\)$/,
     );
   });
@@ -267,7 +272,7 @@ describe('a team source whose team account is paused', () => {
         connection_id: 'gone',
       }),
     );
-    expect(line()).toBe(
+    expect(await hint()).toBe(
       'settings.sources.syncPaused.account(reason=payer.common.pause.ownerInactive)',
     );
   });
@@ -295,7 +300,7 @@ describe('a source that paused itself, is partly indexed, or had OCR skipped', (
         detail: { tokens: 84_100_000, limit: 20_000_000 },
       }),
     );
-    expect(card()?.querySelector('[data-sync-paused]')?.textContent).toBe(
+    expect(await hint()).toBe(
       'settings.sources.syncPaused.tooBigEstimated(tokens=84M,limit=20M)',
     );
   });
@@ -303,11 +308,11 @@ describe('a source that paused itself, is partly indexed, or had OCR skipped', (
   it('says how much of a partly indexed source is in', async () => {
     await mount({ ...teamDoc(null), ingest_limit: PARTIAL });
     expect(status()?.getAttribute('data-source-status')).toBe('partial');
-    expect(status()?.textContent).toBe(
+    expect(await hint('[data-source-status]')).toContain(
       'settings.sources.status.partial(indexed=3,120,total=4,048,limit=20M)',
     );
-    expect(status()?.className).toContain('text-warning');
-    expect(status()?.getAttribute('title')).toBe(
+    expect(status()?.querySelector('[data-status-level=warning]')).toBeTruthy();
+    expect(await hint('[data-source-status]')).toContain(
       'settings.sources.status.partialHint',
     );
   });
@@ -315,7 +320,7 @@ describe('a source that paused itself, is partly indexed, or had OCR skipped', (
   it('counts the files whose OCR was skipped', async () => {
     await mount({ ...teamDoc(null), ocr_skipped: SKIPPED });
     expect(status()?.getAttribute('data-source-status')).toBe('ocrSkipped');
-    expect(status()?.textContent).toBe(
+    expect(await hint('[data-source-status]')).toContain(
       'settings.sources.status.ocrSkippedBudget(count=214,files=214)',
     );
   });
@@ -330,10 +335,11 @@ describe('a source that paused itself, is partly indexed, or had OCR skipped', (
       ingest_limit: PARTIAL,
       ocr_skipped: SKIPPED,
     });
-    expect(card()?.querySelector('[data-sync-paused]')?.textContent).toBe(
+    expect(await hint()).toBe(
       'settings.sources.syncPaused.repeatedFailures(count=3)',
     );
     expect(status()).toBeNull();
+    expect(card()?.querySelector('[data-status-level=danger]')).toBeTruthy();
 
     await mount({
       ...teamDoc(null),

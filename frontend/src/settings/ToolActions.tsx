@@ -1,4 +1,5 @@
-import { ChevronRight, Trash2 } from 'lucide-react';
+import { ACTIONS } from '@/components/ui/actions';
+import { ChevronRight } from 'lucide-react';
 import { useId, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -230,7 +231,7 @@ export default function ToolActions<
                               name,
                               interpolation: { escapeValue: false },
                             })}
-                            icon={Trash2}
+                            icon={ACTIONS.delete.icon}
                             variant="ghost-destructive-on-accent"
                             place="row"
                             onClick={() => onDelete(key)}

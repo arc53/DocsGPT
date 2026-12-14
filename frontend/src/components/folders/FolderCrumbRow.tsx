@@ -163,13 +163,7 @@ export default function FolderCrumbRow({
           {others.map((entry) => {
             const Icon = KIND_ICONS[entry.kind];
             return (
-              <Button
-                key={entry.kind}
-                asChild
-                variant="outline"
-                size="xs"
-                shape="pill"
-              >
+              <Button place="row" key={entry.kind} asChild variant="outline">
                 <Link to={folderPagePath(entry.kind, open.id)}>
                   <Icon className="text-muted-foreground" aria-hidden="true" />
                   {folderCount(t, entry.kind, entry.count)}

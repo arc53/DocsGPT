@@ -14,6 +14,7 @@
     "reconnect": "重新连接",
     "remove": "移除",
     "retry": "重试",
+    "save": "保存",
     "syncNow": "立即同步",
     "takeOver": "接管"
   },
@@ -4664,7 +4665,7 @@
       "deleteUsedBy_other": "有 {{usage}}在使用，删除后它们将失去此来源。其文件和分块也会一并删除。此操作无法撤销。",
       "deleteWarning": "删除“{{name}}”？",
       "deleting": "正在删除…",
-      "deletingTitle": "正在删除...",
+      "deletingTitle": "正在删除…",
       "details": {
         "action": "详情",
         "addDescription": "添加",
@@ -4869,6 +4870,7 @@
           "otherTypesMore_other": "另外 {{formatted}} 个",
           "quote": "“{{quote}}”",
           "rebuildForEvidence": "重新构建以获取每个事实的依据",
+          "rebuildMissing": "请重建图谱以提取缺失的片段并恢复旧事实的依据。",
           "relatedTo": "相关",
           "relationshipCount_one": "{{formatted}} 个关系",
           "relationshipCount_other": "{{formatted}} 个关系",
@@ -4899,6 +4901,7 @@
         }
       },
       "ingestFailed": "索引失败",
+      "ingestFailedNotice": "无法为此来源建立索引。请重新添加其文件或移除此来源。",
       "ingestProcessing": "索引中...",
       "injection": {
         "flaggedNotice": "此文本块看起来像提示词注入（分数 {{percent}}%）。检查检索来源的智能体会标记它，或在回答中略去它。",
@@ -5071,6 +5074,7 @@
       "size": "大小",
       "staleHint": "自 {{when}} 起无法获取。最后的错误：{{error}}",
       "status": {
+        "ocrSkipped": "已跳过 OCR",
         "ocrSkippedBudgetHint": "其余部分已索引。配额重置或提高后会重新读取这些文件。",
         "ocrSkippedBudget_one": "已跳过 {{files}} 个文件的 OCR：您的使用配额已用完。",
         "ocrSkippedBudget_other": "已跳过 {{files}} 个文件的 OCR：您的使用配额已用完。",
@@ -5081,7 +5085,8 @@
         "ocrSkippedOff_one": "OCR 已关闭：{{files}} 个含扫描页面的文件未完整读取。",
         "ocrSkippedOff_other": "OCR 已关闭：{{files}} 个含扫描页面的文件未完整读取。",
         "partial": "部分索引：已索引 {{total}} 个文件中的 {{indexed}} 个，上限 {{limit}} 个令牌。",
-        "partialHint": "将文件夹拆分为更小的来源、选择子文件夹或删除重复文件，以索引其余部分。"
+        "partialHint": "将文件夹拆分为更小的来源、选择子文件夹或删除重复文件，以索引其余部分。",
+        "partlyIndexed": "部分已索引"
       },
       "subtitle": "DocsGPT 可以搜索和引用的内容：上传的文件、网站、Wiki，以及从连接同步的内容。",
       "syncConfirmation": "同步“{{sourceName}}”？",
@@ -5187,7 +5192,7 @@
       "type": "类型",
       "uploadNew": "上传新文档",
       "uploading": "正在上传…",
-      "uploadingFilesTitle": "正在上传文件...",
+      "uploadingFilesTitle": "正在上传文件…",
       "viaConnection": "通过 {{name}}",
       "viaConnectionFiles_one": "通过 {{name}} · {{files}} 个文件",
       "viaConnectionFiles_other": "通过 {{name}} · {{files}} 个文件",

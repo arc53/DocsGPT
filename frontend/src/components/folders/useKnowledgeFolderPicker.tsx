@@ -103,8 +103,8 @@ export function PickerFolderCrumb({
       className="flex h-9 min-w-0 items-center gap-1 border-b px-2"
     >
       <IconButton
+        place="row"
         variant="ghost"
-        size="icon-xs"
         label={t('folders.picker.back')}
         icon={ChevronLeft}
         onClick={() => onNavigate(parent)}

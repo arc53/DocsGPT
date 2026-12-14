@@ -14,6 +14,7 @@
     "reconnect": "重新連線",
     "remove": "移除",
     "retry": "重試",
+    "save": "儲存",
     "syncNow": "立即同步",
     "takeOver": "接手"
   },
@@ -4668,7 +4669,7 @@
       "deleteUsedBy_other": "有 {{usage}}正在使用，刪除後它們將失去此來源。其檔案與區塊也會一併刪除。此操作無法復原。",
       "deleteWarning": "要刪除「{{name}}」嗎？",
       "deleting": "正在刪除…",
-      "deletingTitle": "正在刪除...",
+      "deletingTitle": "正在刪除…",
       "details": {
         "action": "詳情",
         "addDescription": "新增",
@@ -4873,6 +4874,7 @@
           "otherTypesMore_other": "另外 {{formatted}} 個",
           "quote": "「{{quote}}」",
           "rebuildForEvidence": "重新建構以取得每個事實的依據",
+          "rebuildMissing": "請重建圖譜以擷取缺失的片段並還原舊事實的依據。",
           "relatedTo": "相關",
           "relationshipCount_one": "{{formatted}} 個關係",
           "relationshipCount_other": "{{formatted}} 個關係",
@@ -4903,6 +4905,7 @@
         }
       },
       "ingestFailed": "索引失敗",
+      "ingestFailedNotice": "無法為此來源建立索引。請重新加入其檔案或移除此來源。",
       "ingestProcessing": "索引中...",
       "injection": {
         "flaggedNotice": "此文本塊看起來像提示詞注入（分數 {{percent}}%）。檢查檢索來源的代理會標記它，或在回答中略去它。",
@@ -5075,6 +5078,7 @@
       "size": "大小",
       "staleHint": "自 {{when}} 起無法擷取。最後的錯誤：{{error}}",
       "status": {
+        "ocrSkipped": "已略過 OCR",
         "ocrSkippedBudgetHint": "其餘部分已索引。配額重設或提高後會重新讀取這些檔案。",
         "ocrSkippedBudget_one": "已略過 {{files}} 個檔案的 OCR：您的使用配額已用完。",
         "ocrSkippedBudget_other": "已略過 {{files}} 個檔案的 OCR：您的使用配額已用完。",
@@ -5085,7 +5089,8 @@
         "ocrSkippedOff_one": "OCR 已關閉：{{files}} 個含掃描頁面的檔案未完整讀取。",
         "ocrSkippedOff_other": "OCR 已關閉：{{files}} 個含掃描頁面的檔案未完整讀取。",
         "partial": "部分索引：已索引 {{total}} 個檔案中的 {{indexed}} 個，上限 {{limit}} 個令牌。",
-        "partialHint": "將資料夾拆分為較小的來源、選擇子資料夾或刪除重複檔案，以索引其餘部分。"
+        "partialHint": "將資料夾拆分為較小的來源、選擇子資料夾或刪除重複檔案，以索引其餘部分。",
+        "partlyIndexed": "部分已索引"
       },
       "subtitle": "DocsGPT 可以搜尋和引用的內容：上傳的檔案、網站、Wiki，以及從連線同步的內容。",
       "syncConfirmation": "要同步「{{sourceName}}」嗎？",
@@ -5191,7 +5196,7 @@
       "type": "類型",
       "uploadNew": "上傳新文件",
       "uploading": "正在上傳…",
-      "uploadingFilesTitle": "正在上傳檔案...",
+      "uploadingFilesTitle": "正在上傳檔案…",
       "viaConnection": "透過 {{name}}",
       "viaConnectionFiles_one": "透過 {{name}} · {{files}} 個檔案",
       "viaConnectionFiles_other": "透過 {{name}} · {{files}} 個檔案",

@@ -1,3 +1,4 @@
+import { StatusTag } from '@/components/ui/status-mark';
 import { createPortal } from 'react-dom';
 import React, {
   useCallback,
@@ -987,8 +988,8 @@ const TreeBrowser: React.FC<TreeBrowserProps> = ({
 
   const headerActions = (
     <>
-      {statusLabel && (
-        <div className="text-muted-foreground text-sm">{statusLabel}</div>
+      {embedded && statusLabel && (
+        <StatusTag level="progress" label={statusLabel} />
       )}
       {topRightAction}
     </>
@@ -1008,7 +1009,16 @@ const TreeBrowser: React.FC<TreeBrowserProps> = ({
         }
         parents={embedded ? [] : undefined}
         segments={embedded ? rest : treeCrumbs}
-        badge={embedded ? undefined : badge}
+        badge={
+          embedded ? undefined : (
+            <>
+              {badge}
+              {statusLabel && (
+                <StatusTag level="progress" label={statusLabel} />
+              )}
+            </>
+          )
+        }
         byline={byline}
         actions={headerActions}
         menu={embedded ? undefined : headerMenu}

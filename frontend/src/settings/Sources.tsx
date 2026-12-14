@@ -1,11 +1,14 @@
+import { sourceWarning } from '@/settings/sourceStatus';
+import { syncPauseLevel } from '@/settings/sourceSyncPause';
+import { SourceHeaderStatus } from '@/components/tree/folderTrail';
+import { StatusTag } from '@/components/ui/status-mark';
+import { ACTIONS } from '@/components/ui/actions';
 import {
   Cloud,
   Folder as FolderIcon,
   FolderOpen,
   HardDrive,
   Network,
-  RefreshCw,
-  TriangleAlert,
   X,
 } from 'lucide-react';
 import type { TFunction } from 'i18next';
@@ -46,7 +49,6 @@ import RoleMeta, { showsRole } from '../components/RoleMeta';
 import SearchInput from '../components/SearchInput';
 import SkeletonLoader from '../components/SkeletonLoader';
 import { Alert, AlertAction, AlertDescription } from '../components/ui/alert';
-import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import {
   Card,
@@ -982,12 +984,12 @@ export default function Sources({
   // (drawn by the view: Add file, Add pages, Sync now), then the source's ⋯.
   const testRetrievalAction = documentToView ? (
     <Button
+      place="chrome"
       type="button"
       variant="outline"
-      shape="pill"
-      size="field"
       onClick={() => actions.openTestRetrieval(documentToView)}
     >
+      <ACTIONS.testRetrieval.icon aria-hidden />
       {t('settings.sources.testRetrieval.action')}
     </Button>
   ) : null;
@@ -1179,8 +1181,8 @@ export default function Sources({
         {failed && (
           <div className="absolute top-5 right-6 z-10">
             <IconButton
+              place="row"
               variant="ghost-on-accent"
-              size="icon-xs"
               icon={X}
               label={t('settings.connectors.detail.dismissFailedSync', {
                 name: sync.name,
@@ -1220,7 +1222,7 @@ export default function Sources({
         </div>
         <CardFooter className="w-full">
           <MetaLine>
-            <MetaItem icon={<RefreshCw />}>
+            <MetaItem icon={<ACTIONS.syncNow.icon />}>
               {t('settings.connectors.detail.firstSyncStarted', {
                 time: formatRelative(sync.startedAt) ?? '',
                 interpolation: { escapeValue: false },
@@ -1307,48 +1309,40 @@ export default function Sources({
             {line}
           </CardDescription>
         ) : null}
-        {syncPaused ? (
-          <p
-            data-sync-paused
-            className="text-warning flex items-start gap-1.5 text-xs"
-          >
-            <TriangleAlert
-              className="mt-0.5 size-3.5 shrink-0"
-              aria-hidden="true"
-            />
-            {syncPaused}
-          </p>
-        ) : status ? (
-          <p
-            data-source-status={status.kind}
-            title={status.hint}
-            className="text-warning flex items-start gap-1.5 text-xs"
-          >
-            <TriangleAlert
-              className="mt-0.5 size-3.5 shrink-0"
-              aria-hidden="true"
-            />
-            {status.text}
-          </p>
-        ) : null}
-        {/* Pills are states only: the sign-in, the ingest, a graph build. */}
-        {signIn || ingest || building ? (
-          <div className="flex flex-wrap gap-1">
-            {signIn ? (
-              <Badge variant="warning">
-                {t('settings.connectors.status.reconnect')}
-              </Badge>
-            ) : null}
-            {ingest ? <IngestBadge status={ingest} /> : null}
-            {building ? (
-              <Badge variant="neutral">
-                <Network aria-hidden="true" />
-                {buildingPct !== null
-                  ? t('settings.sources.graphrag.buildingPct', {
-                      pct: buildingPct,
-                    })
-                  : t('settings.sources.graphrag.building')}
-              </Badge>
+        {ingest || syncPaused || status || signIn || building ? (
+          <div className="relative flex flex-wrap gap-1">
+            {ingest === 'failed' ? (
+              <IngestBadge status={ingest} />
+            ) : syncPaused ? (
+              <span data-sync-paused>
+                <StatusTag
+                  level={syncPauseLevel(document)}
+                  label={t('settings.connectors.detail.paused')}
+                  hint={syncPaused}
+                />
+              </span>
+            ) : signIn ? (
+              <StatusTag
+                level="warning"
+                label={t('settings.connectors.status.needsReconnecting')}
+              />
+            ) : status ? (
+              <span data-source-status={status.kind}>
+                <StatusTag {...sourceWarning(t, status)} />
+              </span>
+            ) : ingest ? (
+              <IngestBadge status={ingest} />
+            ) : building ? (
+              <StatusTag
+                level="progress"
+                label={
+                  buildingPct !== null
+                    ? t('settings.sources.graphrag.buildingPct', {
+                        pct: buildingPct,
+                      })
+                    : t('settings.sources.graphrag.building')
+                }
+              />
             ) : null}
           </div>
         ) : null}
@@ -1393,13 +1387,13 @@ export default function Sources({
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button
+                  place="row"
                   type="button"
                   variant="outline"
-                  size="sm"
-                  shape="pill"
                   className="relative z-10 ml-auto"
                   onClick={() => reconnect(connection)}
                 >
+                  <ACTIONS.reconnect.icon aria-hidden />
                   {t('settings.connectors.status.reconnect')}
                 </Button>
               </TooltipTrigger>
@@ -1420,22 +1414,27 @@ export default function Sources({
     'grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4';
   // Add knowledge, wherever it shows: Personal, or Editor and up in a team.
   const addButton = canCreate ? (
-    <Button type="button" shape="pill" onClick={() => setModalState('ACTIVE')}>
+    <Button
+      place="row"
+      variant="outline"
+      type="button"
+      onClick={() => setModalState('ACTIVE')}
+    >
+      <ACTIONS.add.icon aria-hidden />
       {t('settings.sources.addSource')}
     </Button>
   ) : undefined;
   // New folder and Add knowledge, here or inside the open folder; on a
   // phone the two share the row. Neither is drawn below Editor in a team.
   const toolbarAction = canCreate ? (
-    <div className="flex w-full items-center gap-2 *:flex-1 sm:w-auto sm:*:flex-none">
+    <div className="flex items-center gap-2">
       <NewFolderButton
         atDepthLimit={!canCreateIn(tree, folderId)}
         onClick={() => setNewFolderOpen(true)}
       />
       <Button
+        place="chrome"
         type="button"
-        size="field"
-        shape="pill"
         onClick={() => setModalState('ACTIVE')}
       >
         {t('settings.sources.addSource')}
@@ -1483,8 +1482,16 @@ export default function Sources({
     shownFolders.length === 0 &&
     sharedDocs.length === 0;
 
+  const viewIngest = documentToView ? ingestState(documentToView) : null;
   const viewSyncPaused = documentToView
-    ? syncPausedText(t, documentToView, pauseOptions)
+    ? syncPausedText(t, documentToView, pauseOptions) ||
+      (isConnectionPaused(viewConnection)
+        ? connectionPauseText(t, viewConnection, {
+            teamName,
+            me: pauseOptions.me,
+            language: pauseOptions.language,
+          })
+        : '')
     : '';
   // Indexed, but not whole: shown when the sync isn't paused (the worse state).
   const viewStatus = viewSyncPaused
@@ -1495,131 +1502,172 @@ export default function Sources({
 
   return documentToView ? (
     <SourceFolderTrail.Provider value={folderCrumbs}>
-      <div className="flex flex-col">
-        {viewSyncPaused ? (
-          <Alert variant="warning" role="note" className="mb-4">
-            <AlertDescription>
-              <p>{viewSyncPaused}</p>
-            </AlertDescription>
-          </Alert>
-        ) : viewStatus ? (
-          <Alert
-            variant="warning"
-            role="note"
-            className="mb-4"
-            data-source-status={viewStatus.kind}
-          >
-            <AlertDescription>
-              <p>
-                {viewStatus.text}
-                {viewStatus.hint ? ` ${viewStatus.hint}` : ''}
-              </p>
-            </AlertDescription>
-          </Alert>
-        ) : null}
-        {documentToView.filesFailed ? (
-          <Alert variant="warning" role="note" className="mb-4">
-            <AlertDescription>
-              <p>
-                {t('settings.sources.filesFailed', {
-                  count: documentToView.filesFailed,
-                })}{' '}
-                {viewCanEdit && canSyncSource(documentToView) ? (
-                  <AlertAction
-                    onClick={() => void actions.syncNow(documentToView)}
-                  >
-                    {t('settings.sources.retryFailedFiles')}
-                  </AlertAction>
-                ) : null}
-              </p>
-            </AlertDescription>
-          </Alert>
-        ) : null}
-        {viewOcrUsage ? (
-          <p className="text-muted-foreground mb-4 text-sm">{viewOcrUsage}</p>
-        ) : null}
-        {isWikiSource(documentToView) ? (
-          <WikiViewer
-            docId={documentToView.id || ''}
-            sourceName={documentToView.name}
-            canEdit={viewCanEdit}
-            onBackToDocuments={leaveToRoot}
-            headerAction={testRetrievalAction}
-            headerMenu={viewMenu}
-            initialPath={link?.wikiPage}
-          />
-        ) : isGraphSource(documentToView) ? (
-          <GraphSourceView
-            // One view per source: another source's waits and state never
-            // carry over.
-            key={documentToView.id}
-            {...viewProps}
-            {...websiteProps}
-            sourceType={documentToView.type}
-            synced={viewSynced}
-            canSync={canSyncSource(documentToView)}
-            isNested={!!documentToView.isNested}
-            website={documentToView.website}
-          />
-        ) : documentToView.isNested ? (
-          documentToView.website ? (
-            <WebsiteTree
+      <SourceHeaderStatus.Provider
+        value={
+          viewIngest === 'failed' ? (
+            <IngestBadge status={viewIngest} />
+          ) : viewSyncPaused ? (
+            <StatusTag
+              level={syncPauseLevel(documentToView)}
+              label={t('settings.connectors.detail.paused')}
+            />
+          ) : connectionNeedsSignIn(viewConnection) ? (
+            <StatusTag
+              level="warning"
+              label={t('settings.connectors.status.needsReconnecting')}
+            />
+          ) : viewStatus ? (
+            <StatusTag
+              level="warning"
+              label={sourceWarning(t, viewStatus).label}
+            />
+          ) : viewIngest ? (
+            <IngestBadge status={viewIngest} />
+          ) : null
+        }
+      >
+        <div className="flex flex-col">
+          {viewIngest === 'failed' ? (
+            <Alert variant="destructive" className="mb-4">
+              <AlertDescription>
+                {t('settings.sources.ingestFailedNotice')}
+              </AlertDescription>
+            </Alert>
+          ) : viewSyncPaused ? (
+            <Alert
+              variant={
+                syncPauseLevel(documentToView) === 'danger'
+                  ? 'destructive'
+                  : 'warning'
+              }
+              className="mb-4"
+            >
+              <AlertDescription>
+                <p>{viewSyncPaused}</p>
+              </AlertDescription>
+            </Alert>
+          ) : viewStatus ? (
+            <Alert
+              variant="warning"
+              role="note"
+              className="mb-4"
+              data-source-status={viewStatus.kind}
+            >
+              <AlertDescription>
+                <p>
+                  {viewStatus.text}
+                  {viewStatus.hint ? ` ${viewStatus.hint}` : ''}
+                </p>
+              </AlertDescription>
+            </Alert>
+          ) : null}
+          {documentToView.filesFailed ? (
+            <Alert variant="warning" role="note" className="mb-4">
+              <AlertDescription>
+                <p>
+                  {t('settings.sources.filesFailed', {
+                    count: documentToView.filesFailed,
+                  })}{' '}
+                  {viewCanEdit && canSyncSource(documentToView) ? (
+                    <AlertAction
+                      onClick={() => void actions.syncNow(documentToView)}
+                    >
+                      {t('settings.sources.retryFailedFiles')}
+                    </AlertAction>
+                  ) : null}
+                </p>
+              </AlertDescription>
+            </Alert>
+          ) : null}
+          {viewOcrUsage ? (
+            <p className="text-muted-foreground mb-4 text-sm">{viewOcrUsage}</p>
+          ) : null}
+          {isWikiSource(documentToView) ? (
+            <WikiViewer
+              docId={documentToView.id || ''}
+              sourceName={documentToView.name}
+              canEdit={viewCanEdit}
+              onBackToDocuments={leaveToRoot}
+              headerAction={testRetrievalAction}
+              headerMenu={viewMenu}
+              initialPath={link?.wikiPage}
+            />
+          ) : isGraphSource(documentToView) ? (
+            <GraphSourceView
+              // One view per source: another source's waits and state never
+              // carry over.
               key={documentToView.id}
-              {...treeProps}
+              {...viewProps}
               {...websiteProps}
-              hosts={documentToView.website.hosts}
-            />
-          ) : viewSynced ? (
-            // Synced from a connection or on a schedule, whatever its stored
-            // type (an S3 or GitHub source is typed by its loader): Sync now,
-            // no Add file, since a sync replaces the files.
-            <ConnectorTree
-              // One tree per source, as above: a link to another source
-              // must not hand it the last one's reads or state.
-              key={documentToView.id}
-              {...treeProps}
               sourceType={documentToView.type}
-              connection={viewConnection}
+              synced={viewSynced}
               canSync={canSyncSource(documentToView)}
-              syncFrequency={documentToView.syncFrequency}
-              syncedAt={lastSyncedAt(documentToView)}
+              isNested={!!documentToView.isNested}
+              website={documentToView.website}
             />
+          ) : documentToView.isNested ? (
+            documentToView.website ? (
+              <WebsiteTree
+                key={documentToView.id}
+                {...treeProps}
+                {...websiteProps}
+                hosts={documentToView.website.hosts}
+              />
+            ) : viewSynced ? (
+              // Synced from a connection or on a schedule, whatever its stored
+              // type (an S3 or GitHub source is typed by its loader): Sync now,
+              // no Add file, since a sync replaces the files.
+              <ConnectorTree
+                // One tree per source, as above: a link to another source
+                // must not hand it the last one's reads or state.
+                key={documentToView.id}
+                {...treeProps}
+                sourceType={documentToView.type}
+                connection={viewConnection}
+                canSync={canSyncSource(documentToView)}
+                syncFrequency={documentToView.syncFrequency}
+                syncedAt={lastSyncedAt(documentToView)}
+              />
+            ) : (
+              <FileTree key={documentToView.id} {...treeProps} />
+            )
           ) : (
-            <FileTree key={documentToView.id} {...treeProps} />
-          )
-        ) : (
-          <Chunks
-            documentId={documentToView.id || ''}
-            documentName={documentToView.name}
-            canEdit={viewCanEdit}
-            handleGoBack={leaveToRoot}
-            headerAction={
-              <>
-                {testRetrievalAction}
-                {/* A flat synced source has no tree to sync from: the
-                  button starts the sync and toasts. */}
-                {viewCanEdit &&
+            <Chunks
+              documentId={documentToView.id || ''}
+              documentName={documentToView.name}
+              secondaryAdd={
                 syncNowIsPrimary(documentToView) &&
-                canSyncSource(documentToView) ? (
-                  <Button
-                    type="button"
-                    shape="pill"
-                    size="field"
-                    onClick={() => void actions.syncNow(documentToView)}
-                  >
-                    {t('settings.sources.syncNow')}
-                  </Button>
-                ) : null}
-              </>
-            }
-            headerMenu={viewMenu}
-            linkedChunk={link?.chunk}
-            onOpenDocument={documentDetails.open}
-          />
-        )}
-        {documentDetails.panel}
-        {actions.modals}
-      </div>
+                canSyncSource(documentToView)
+              }
+              canEdit={viewCanEdit}
+              handleGoBack={leaveToRoot}
+              headerAction={
+                <>
+                  {testRetrievalAction}
+                  {/* A flat synced source has no tree to sync from: the
+                  button starts the sync and toasts. */}
+                  {viewCanEdit &&
+                  syncNowIsPrimary(documentToView) &&
+                  canSyncSource(documentToView) ? (
+                    <Button
+                      place="chrome"
+                      type="button"
+                      onClick={() => void actions.syncNow(documentToView)}
+                    >
+                      {t('settings.sources.syncNow')}
+                    </Button>
+                  ) : null}
+                </>
+              }
+              headerMenu={viewMenu}
+              linkedChunk={link?.chunk}
+              onOpenDocument={documentDetails.open}
+            />
+          )}
+          {documentDetails.panel}
+          {actions.modals}
+        </div>
+      </SourceHeaderStatus.Provider>
     </SourceFolderTrail.Provider>
   ) : (
     <div className="flex w-full max-w-full flex-col">
@@ -1722,9 +1770,9 @@ export default function Sources({
                 }
                 action={
                   <Button
+                    place="row"
                     type="button"
                     variant="outline"
-                    shape="pill"
                     onClick={() => {
                       carriedSearch.current = searchTerm;
                       openFolder(null);

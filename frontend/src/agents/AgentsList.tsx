@@ -1,3 +1,4 @@
+import { ACTIONS } from '@/components/ui/actions';
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowRight, FolderOpen } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -365,18 +366,17 @@ function UserSectionButtons({
         onClick={() => onNewFolder(folderId)}
       />
       <Button
+        place="chrome"
         type="button"
         variant="outline"
-        size="field"
-        shape="pill"
         onClick={onImport}
       >
+        <ACTIONS.import.icon aria-hidden />
         {t('agents.importAgent')}
       </Button>
       <Button
+        place="chrome"
         type="button"
-        size="field"
-        shape="pill"
         onClick={() => onNewAgent(folderId)}
       >
         {t('agents.newAgent')}
@@ -533,10 +533,12 @@ function AgentFolderView({
           action={
             canCreate ? (
               <Button
+                variant="outline"
+                place="row"
                 type="button"
-                shape="pill"
                 onClick={() => onNewAgent(folderId)}
               >
+                <ACTIONS.add.icon aria-hidden />
                 {t('agents.newAgent')}
               </Button>
             ) : undefined
@@ -705,7 +707,13 @@ function AgentSection({
         title={t(`${copy}.emptyState`)}
         action={
           offerNewAgent ? (
-            <Button type="button" shape="pill" onClick={() => onNewAgent(null)}>
+            <Button
+              variant="outline"
+              place="row"
+              type="button"
+              onClick={() => onNewAgent(null)}
+            >
+              <ACTIONS.add.icon aria-hidden />
               {t('agents.newAgent')}
             </Button>
           ) : undefined
@@ -809,10 +817,12 @@ function AgentSection({
                 action={
                   offerNewAgent ? (
                     <Button
+                      variant="outline"
+                      place="row"
                       type="button"
-                      shape="pill"
                       onClick={() => onNewAgent(null)}
                     >
+                      <ACTIONS.add.icon aria-hidden />
                       {t('agents.newAgent')}
                     </Button>
                   ) : undefined

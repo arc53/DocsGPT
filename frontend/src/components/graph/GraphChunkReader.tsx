@@ -1,4 +1,4 @@
-import { Pencil } from 'lucide-react';
+import { ACTIONS } from '@/components/ui/actions';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
@@ -257,10 +257,9 @@ export default function GraphChunkReader({
         <PanelFooter>
           {showOpenInFiles ? (
             <Button
+              place="footer"
               type="button"
               variant="outline"
-              size="lg"
-              shape="pill"
               onClick={() => {
                 close();
                 onOpenInFiles?.(path);
@@ -270,8 +269,8 @@ export default function GraphChunkReader({
             </Button>
           ) : null}
           {canEdit ? (
-            <Button type="button" size="lg" shape="pill" onClick={startEdit}>
-              <Pencil />
+            <Button place="footer" type="button" onClick={startEdit}>
+              <ACTIONS.edit.icon />
               {t('modals.chunk.edit')}
             </Button>
           ) : null}

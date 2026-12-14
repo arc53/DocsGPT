@@ -14,6 +14,7 @@
     "reconnect": "Neu verbinden",
     "remove": "Entfernen",
     "retry": "Erneut versuchen",
+    "save": "Speichern",
     "syncNow": "Jetzt synchronisieren",
     "takeOver": "Übernehmen"
   },
@@ -4712,7 +4713,7 @@
       "deleteUsedBy_other": "Verwendet in: {{usage}}. Sie haben diese Quelle danach nicht mehr. Ihre Dateien und Abschnitte werden ebenfalls gelöscht. Dies kann nicht rückgängig gemacht werden.",
       "deleteWarning": "\"{{name}}\" löschen?",
       "deleting": "Wird gelöscht…",
-      "deletingTitle": "Wird gelöscht...",
+      "deletingTitle": "Wird gelöscht…",
       "details": {
         "action": "Details",
         "addDescription": "Hinzufügen",
@@ -4917,6 +4918,7 @@
           "otherTypesMore_other": "{{formatted}} weitere",
           "quote": "„{{quote}}“",
           "rebuildForEvidence": "Neu aufbauen, um für jede Aussage Belege zu erhalten",
+          "rebuildMissing": "Erstelle den Graphen neu, um fehlende Abschnitte zu extrahieren und Belege für ältere Fakten wiederherzustellen.",
           "relatedTo": "verbunden mit",
           "relationshipCount_one": "{{formatted}} Beziehung",
           "relationshipCount_other": "{{formatted}} Beziehungen",
@@ -4947,6 +4949,7 @@
         }
       },
       "ingestFailed": "Indexierung fehlgeschlagen",
+      "ingestFailedNotice": "Diese Quelle konnte nicht indexiert werden. Füge ihre Dateien erneut hinzu oder entferne die Quelle.",
       "ingestProcessing": "Indexierung...",
       "injection": {
         "flaggedNotice": "Dieser Chunk liest sich wie eine Prompt-Injection (Wert {{percent}} %). Agenten, die abgerufene Quellen prüfen, markieren ihn oder lassen ihn in ihren Antworten weg.",
@@ -5119,6 +5122,7 @@
       "size": "Größe",
       "staleHint": "Seit {{when}} nicht abrufbar. Letzter Fehler: {{error}}",
       "status": {
+        "ocrSkipped": "OCR übersprungen",
         "ocrSkippedBudgetHint": "Der Rest ist indexiert. Diese Dateien werden erneut gelesen, sobald das Kontingent zurückgesetzt oder erhöht wird.",
         "ocrSkippedBudget_one": "OCR für {{files}} Datei übersprungen: Dein Nutzungskontingent ist aufgebraucht.",
         "ocrSkippedBudget_other": "OCR für {{files}} Dateien übersprungen: Dein Nutzungskontingent ist aufgebraucht.",
@@ -5129,7 +5133,8 @@
         "ocrSkippedOff_one": "OCR ist aus: {{files}} Datei mit gescannten Seiten wurde nicht vollständig gelesen.",
         "ocrSkippedOff_other": "OCR ist aus: {{files}} Dateien mit gescannten Seiten wurden nicht vollständig gelesen.",
         "partial": "Teilweise: {{indexed}} von {{total}} Dateien indexiert, Limit {{limit}} Tokens.",
-        "partialHint": "Teile den Ordner in kleinere Quellen auf, wähle einen Unterordner oder entferne Duplikate, um den Rest zu indexieren."
+        "partialHint": "Teile den Ordner in kleinere Quellen auf, wähle einen Unterordner oder entferne Duplikate, um den Rest zu indexieren.",
+        "partlyIndexed": "Teilweise indexiert"
       },
       "subtitle": "Inhalte, die DocsGPT durchsuchen und zitieren kann: Uploads, Websites, Wikis und aus deinen Verbindungen synchronisierte Inhalte.",
       "syncConfirmation": "\"{{sourceName}}\" synchronisieren?",
@@ -5236,7 +5241,7 @@
       "type": "Typ",
       "uploadNew": "Neu hochladen",
       "uploading": "Wird hochgeladen…",
-      "uploadingFilesTitle": "Dateien werden hochgeladen...",
+      "uploadingFilesTitle": "Dateien werden hochgeladen…",
       "viaConnection": "über {{name}}",
       "viaConnectionFiles_one": "über {{name}} · {{files}} Datei",
       "viaConnectionFiles_other": "über {{name}} · {{files}} Dateien",

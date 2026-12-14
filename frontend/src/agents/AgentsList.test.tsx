@@ -218,7 +218,10 @@ describe('AgentsList empties', () => {
     const empty = empties().find((el) =>
       el.textContent?.includes('agents.sections.user.emptyState'),
     );
-    expectTextOnlySm(empty);
+    expect(empty?.dataset.size).toBe('sm');
+    expect(
+      empty?.querySelector('button[data-variant=outline] .lucide-plus'),
+    ).toBeTruthy();
     const button = empty?.querySelector('button');
     expect(button?.textContent).toBe('agents.newAgent');
     expect(button?.className).not.toContain('ml-2');
@@ -229,7 +232,10 @@ describe('AgentsList empties', () => {
     const empty = empties().find((el) =>
       el.textContent?.includes('agents.sections.user.emptyState'),
     );
-    expectTextOnlySm(empty);
+    expect(empty?.dataset.size).toBe('sm');
+    expect(
+      empty?.querySelector('button[data-variant=outline] .lucide-plus'),
+    ).toBeTruthy();
     expect(empty?.querySelector('button')?.textContent).toBe('agents.newAgent');
   });
 

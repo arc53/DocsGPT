@@ -149,19 +149,17 @@ export default function SourceEditSheet({
         </Tabs>
         <PanelFooter>
           <Button
+            place="footer"
             type="button"
             variant="ghost"
-            size="lg"
-            shape="pill"
             onClick={requestClose}
             disabled={saving}
           >
             {t('settings.sources.editor.cancel')}
           </Button>
           <Button
+            place="footer"
             type="button"
-            size="lg"
-            shape="pill"
             disabled={!dirty || !value.trim()}
             loading={saving}
             onClick={onSave}

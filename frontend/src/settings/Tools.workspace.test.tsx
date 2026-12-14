@@ -369,7 +369,11 @@ describe('Tools page in a workspace', () => {
       team.querySelector('[role="switch"]')?.getAttribute('aria-checked'),
     ).toBe('false');
     expect(button('settings.tools.addTool')).toBeDefined();
-    expect(button('folders.newFolder')).toBeDefined();
+    expect(
+      button('folders.newFolder')?.querySelector('.lucide-folder-plus'),
+    ).not.toBeNull();
+    expect(button('folders.newFolder')?.dataset.place).toBe('chrome');
+    expect(button('settings.tools.addTool')?.querySelector('svg')).toBeNull();
     // Connected services are personal: no "Connect a service" in a team.
     expect(button('settings.tools.connectService')).toBeUndefined();
   });
