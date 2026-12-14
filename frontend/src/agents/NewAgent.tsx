@@ -371,6 +371,7 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
     default_model_id: '',
   });
   const [imageFile, setImageFile] = useState<File | null>(null);
+  const [avatarKey, setAvatarKey] = useState(0);
   const [rawUserTools, setRawUserTools] = useState<UserToolType[]>([]);
   // What the tool rows are drawn from beside the tools themselves.
   const [toolContext, setToolContext] = useState<{
@@ -2211,9 +2212,15 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
     }));
     setJsonSchemaText(json_schema);
     setJsonSchemaValid(true);
+    // The Knowledge picker owns the selections the next request will send.
+    setSelectedSourceIds(new Set(selectedSourceIdsFromAgent(fields)));
+    setSelectedFolderIds(fields.folders);
     setSelectedModelIds(new Set(fields.models));
     setSelectedTools(attachedTools);
     setImageFile(null);
+    // Drop FileUpload's local preview and any pending FileReader result.
+    setAvatarKey((key) => key + 1);
+    if (promptDraft) promptView.dropDraft();
     setSubmitError(null);
     setRefusedModelIds([]);
     takeovers.forEach(undoTakeover);
@@ -2480,7 +2487,7 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
   };
 
   const headerActions: BarItem[] = [];
-  if (hasChanges)
+  if (hasChanges || promptDraft)
     headerActions.push({
       look: 'quiet',
       icon: ACTIONS.discard.icon,
@@ -2580,6 +2587,7 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
               From sm: the avatar spans both rows beside the fields. */}
                 <div className="grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-5 sm:items-start">
                   <FileUpload
+                    key={avatarKey}
                     showPreview
                     size="tile"
                     currentImage={agent.image || undefined}

@@ -78,7 +78,6 @@ const mocks = vi.hoisted(() => {
     reconnect: vi.fn(),
     signInOptions: null as null | { onNavigate?: (to: string) => void },
     toolsCalls: [] as number[],
-    fileUploadProps: null as null | { onUpload: (files: File[]) => void },
     addToolProps: null as null | {
       modalState: string;
       onToolsCreated: (ids: string[]) => void;
@@ -372,12 +371,6 @@ vi.mock('../navigation/SectionPills', () => ({
 vi.mock('../navigation/SectionPageHeader', () => ({
   CurrentSectionHeader: ({ title }: { title?: React.ReactNode }) =>
     title ? <h1>{title}</h1> : null,
-}));
-vi.mock('../components/FileUpload', () => ({
-  FileUpload: (props: { onUpload: (files: File[]) => void }) => {
-    mocks.fileUploadProps = props;
-    return null;
-  },
 }));
 vi.mock('../components/SourcesPopoverFooter', () => ({ default: () => null }));
 vi.mock('../components/ToolIcon', () => ({ default: () => null }));
@@ -1111,6 +1104,43 @@ describe('NewAgent form', () => {
     expect(asked()).toBe(false);
   });
 
+  const pickAvatar = async () => {
+    const input =
+      container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const file = new File(['x'], 'a.png', { type: 'image/png' });
+    Object.defineProperty(input, 'files', {
+      value: [file],
+      configurable: true,
+    });
+    await act(async () => {
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    // Dropzone accepts the file asynchronously, then FileReader loads it.
+    await vi.waitFor(async () => {
+      await act(async () => new Promise((resolve) => setTimeout(resolve, 5)));
+      expect(removeAvatar()).not.toBeNull();
+    });
+    return file;
+  };
+  const removeAvatar = () =>
+    container.querySelector('[aria-label="components.fileUpload.remove"]');
+
+  it('Discard restores the saved avatar and leaves no upload to remove or save', async () => {
+    await renderEdit({ image: '/img/saved.png' });
+    await pickAvatar();
+    await click(buttonByText('actions.discard'));
+    expect(buttonByText('actions.discard')).toBeUndefined();
+    expect(removeAvatar()).toBeNull();
+    expect(
+      container
+        .querySelector('img[alt="components.fileUpload.preview"]')
+        ?.getAttribute('src'),
+    ).toBe('/img/saved.png');
+    await typeName('Renamed');
+    await click(buttonByText('agents.form.buttons.save'));
+    expect(mocks.updateAgent.mock.calls.at(-1)![1].get('image')).toBeNull();
+  });
+
   it('uploads a picked avatar once, not again with the next draft save', async () => {
     mocks.createAgent.mockImplementationOnce(() =>
       jsonResponse({ id: 'agent-9', image: '/img/a.png' }),
@@ -1118,8 +1148,7 @@ describe('NewAgent form', () => {
     mocks.updateAgent.mockImplementation(() => jsonResponse({ id: 'agent-9' }));
     await render();
     await typeName('Support bot');
-    const file = new File(['x'], 'a.png', { type: 'image/png' });
-    await act(async () => mocks.fileUploadProps!.onUpload([file]));
+    const file = await pickAvatar();
     const saveDraft = () =>
       pickMenuItem(container, 'agents.form.buttons.saveDraft');
     await saveDraft();
@@ -1286,6 +1315,78 @@ describe('NewAgent form', () => {
     );
     expect(nameInput(container).value).toBe('Renamed');
   });
+
+  it.each([
+    {
+      label: 'folder',
+      saved: { folders: ['ops'] },
+      change: ['folder:ops'],
+      title: 'Ops',
+    },
+    {
+      label: 'source',
+      saved: { source: 's1' },
+      change: ['s1'],
+      title: 'Handbook',
+    },
+    {
+      label: 'multiple sources',
+      saved: { sources: ['s1', 's2'] },
+      change: ['s2'],
+      title: 'Handbook, Policies',
+    },
+    {
+      label: 'empty selection',
+      saved: {},
+      change: ['s1', 'folder:ops'],
+      title: '',
+    },
+  ])(
+    'Discard restores the saved Knowledge $label in the picker and the next save',
+    async ({ saved, change, title }) => {
+      const withFolders = mockState as typeof mockState & { folders?: unknown };
+      withFolders.folders = {
+        tree: {
+          items: [{ id: 'ops', name: 'Ops', parent_id: null }],
+          loaded: true,
+        },
+      };
+      mockState.preference.sourceDocs = [
+        { id: 's1', name: 'Handbook' },
+        { id: 's2', name: 'Policies' },
+      ] as never[];
+      try {
+        await renderEdit(saved);
+        const selection = () =>
+          container
+            .querySelector(
+              '[data-title="conversation.sources.knowledge"] [role="combobox"] span',
+            )
+            ?.getAttribute('title');
+        expect(selection()).toBe(title);
+        for (const id of change) {
+          await click(
+            container.querySelector<HTMLButtonElement>(
+              `[data-toggle="${id}"]`,
+            )!,
+          );
+        }
+        expect(selection()).not.toBe(title);
+        await click(buttonByText('actions.discard'));
+        expect(selection()).toBe(title);
+        expect(buttonByText('actions.discard')).toBeUndefined();
+        await typeName('Renamed');
+        await click(buttonByText('agents.form.buttons.save'));
+        const form = mocks.updateAgent.mock.calls.at(-1)![1];
+        expect(form.get('source')).toBe(saved.source ?? '');
+        expect(form.get('sources')).toBe(JSON.stringify(saved.sources ?? []));
+        expect(form.get('folders')).toBe(JSON.stringify(saved.folders ?? []));
+      } finally {
+        delete withFolders.folders;
+        mockState.preference.sourceDocs = [];
+      }
+    },
+  );
 
   it('saves the knowledge folders it was opened with', async () => {
     await renderEdit({
@@ -3859,6 +3960,25 @@ describe('NewAgent drafter', () => {
         prompt_id: 'default',
         prompt_draft: null,
       });
+    });
+
+    it('Discard clears a parked prompt and allows leaving the agent', async () => {
+      stream.scripts = [writes()];
+      await render();
+      await ask('A shipping agent');
+      await click(crumb());
+      expect(parked()).toBeDefined();
+      await click(buttonByText('actions.discard')!);
+      expect(parked()).toBeUndefined();
+      expect(buttonByText('actions.discard')).toBeUndefined();
+      await click(
+        container.querySelector<HTMLAnchorElement>(
+          '[data-title="settings.tools.label"] [data-testid="picker-footer"] a',
+        )!,
+      );
+      expect(
+        container.querySelector('[data-testid="confirm-delete"]'),
+      ).toBeNull();
     });
 
     it('keeps a parked prompt and its conversation through Publish', async () => {
