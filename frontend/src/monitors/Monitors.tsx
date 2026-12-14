@@ -1,12 +1,13 @@
-import { CircleStop, MessageSquare, Pause, Play } from 'lucide-react';
+import { StatusTag } from '@/components/ui/status-mark';
+import { ACTIONS } from '@/components/ui/actions';
+import { MessageSquare, Pause, Play } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 
 import PageToolbar from '@/components/PageToolbar';
 import { Alert } from '@/components/ui/alert';
-import { Badge } from '@/components/ui/badge';
 import { Card } from '@/components/ui/card';
 import {
   DescriptionItem,
@@ -41,16 +42,9 @@ import {
   selectMonitors,
   selectMonitorsState,
 } from './monitorsSlice';
-import { MonitorSecretControls } from './SecretControls';
+import { liveSignedLink, SecretControls } from './SecretControls';
+import { monitorStatus } from './monitorStatus';
 import type { Monitor, MonitorStatus } from './types';
-
-const STATUS_VARIANT: Record<MonitorStatus, 'success' | 'warning' | 'neutral'> =
-  {
-    active: 'success',
-    paused: 'warning',
-    completed: 'neutral',
-    cancelled: 'neutral',
-  };
 
 const LIVE: ReadonlySet<MonitorStatus> = new Set(['active', 'paused']);
 
@@ -70,15 +64,6 @@ const ordered = (monitors: Monitor[]) => [
   ...monitors.filter((m) => LIVE.has(m.status)),
   ...monitors.filter((m) => !LIVE.has(m.status)),
 ];
-
-export function MonitorStatusBadge({ status }: { status: MonitorStatus }) {
-  const { t } = useTranslation();
-  return (
-    <Badge variant={STATUS_VARIANT[status] ?? 'neutral'} data-status={status}>
-      {t(`monitors.status.${status}`)}
-    </Badge>
-  );
-}
 
 /**
  * Settings → Monitors: what each monitor watches, how often, when it last
@@ -144,6 +129,8 @@ export default function Monitors() {
 
   /** The paused or finished reason, as a status line; nothing for a running monitor. */
   const statusLine = (monitor: Monitor): string | null => {
+    const { reasonKey } = monitorStatus(monitor.status, monitor.paused_kind);
+    if (reasonKey) return t(reasonKey);
     const reason = monitor.paused_reason;
     if (!reason) return null;
     if (monitor.status === 'paused') {
@@ -162,7 +149,10 @@ export default function Monitors() {
         });
   };
 
-  const menu = (monitor: Monitor): MenuOption[] => {
+  const menu = (
+    monitor: Monitor,
+    secretOptions: MenuOption[],
+  ): MenuOption[] => {
     const options: MenuOption[] = [];
     if (monitor.conversation_id) {
       options.push({
@@ -171,6 +161,7 @@ export default function Monitors() {
         onClick: () => navigate(`/c/${monitor.conversation_id}`),
       });
     }
+    options.push(...secretOptions);
     if (monitor.status === 'active') {
       options.push({
         icon: Pause,
@@ -187,7 +178,7 @@ export default function Monitors() {
     }
     if (LIVE.has(monitor.status)) {
       options.push({
-        icon: CircleStop,
+        icon: ACTIONS.cancelMonitor.icon,
         label: t('monitors.cancel'),
         variant: 'destructive',
         onClick: () => {
@@ -199,16 +190,28 @@ export default function Monitors() {
     return options;
   };
 
-  const title = (monitor: Monitor) => (
+  const title = (monitor: Monitor, panel: React.ReactNode) => (
     <div className="flex min-w-0 flex-col gap-0.5">
       <p
         className="text-foreground truncate text-sm font-medium"
         title={monitor.description}
       >
-        {monitor.description || t('monitors.untitled')}
+        {monitor.conversation_id ? (
+          <Link
+            to={`/c/${monitor.conversation_id}`}
+            className="hover:underline focus-visible:underline"
+          >
+            {monitor.description || t('monitors.untitled')}
+          </Link>
+        ) : (
+          monitor.description || t('monitors.untitled')
+        )}
       </p>
       <p className="text-muted-foreground truncate text-xs">
         {sourceLabel(monitor)}
+        {liveSignedLink(monitor)?.has_secret && (
+          <> · {t('monitors.linkCard.signingSecretSet')}</>
+        )}
         {monitor.target ? (
           <>
             {' · '}
@@ -238,12 +241,12 @@ export default function Monitors() {
           })}
         </p>
       )}
-      <MonitorSecretControls monitor={monitor} />
+      {panel}
     </div>
   );
 
-  const actions = (monitor: Monitor) => {
-    const options = menu(monitor);
+  const actions = (monitor: Monitor, secretOptions: MenuOption[]) => {
+    const options = menu(monitor, secretOptions);
     return options.length ? (
       <ActionMenu
         options={options}
@@ -255,6 +258,77 @@ export default function Monitors() {
     ) : null;
   };
 
+  const row = (monitor: Monitor, layout: 'table' | 'card') => {
+    const link = liveSignedLink(monitor);
+    return (
+      <SecretControls
+        key={monitor.monitor_id}
+        monitorId={monitor.monitor_id}
+        signature={link?.signature}
+        hasSecret={link?.has_secret}
+        exposed={link?.secret_exposed}
+        place="settings"
+      >
+        {(options, panel) => {
+          const heading = title(monitor, panel);
+          const trigger = actions(monitor, options);
+          const tag = (
+            <StatusTag
+              level={monitorStatus(monitor.status, monitor.paused_kind).level}
+              label={t(`monitors.status.${monitor.status}`)}
+            />
+          );
+          return layout === 'table' ? (
+            <TableRow data-status={monitor.status}>
+              <TableCell className="max-w-[min(30vw,320px)]">
+                {heading}
+              </TableCell>
+              <TableCell>{tag}</TableCell>
+              <TableCell className="text-muted-foreground">
+                {cadence(monitor)}
+              </TableCell>
+              <TableCell className="text-muted-foreground">
+                {lastChecked(monitor)}
+              </TableCell>
+              <TableCell className="text-muted-foreground whitespace-nowrap tabular-nums">
+                {wakes(monitor)}
+              </TableCell>
+              <TableCell className="text-muted-foreground">
+                {expires(monitor)}
+              </TableCell>
+              <TableCell align="right">{trigger}</TableCell>
+            </TableRow>
+          ) : (
+            <Card variant="filled" asChild>
+              <li data-status={monitor.status}>
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    {heading}
+                    <div className="mt-1">{tag}</div>
+                  </div>
+                  {trigger}
+                </div>
+                <DescriptionList layout="justified" size="sm">
+                  <DescriptionItem label={t('monitors.columns.interval')}>
+                    {cadence(monitor)}
+                  </DescriptionItem>
+                  <DescriptionItem label={t('monitors.columns.lastChecked')}>
+                    {lastChecked(monitor)}
+                  </DescriptionItem>
+                  <DescriptionItem label={t('monitors.columns.wakesLeft')}>
+                    {wakes(monitor)}
+                  </DescriptionItem>
+                  <DescriptionItem label={t('monitors.columns.expires')}>
+                    {expires(monitor)}
+                  </DescriptionItem>
+                </DescriptionList>
+              </li>
+            </Card>
+          );
+        }}
+      </SecretControls>
+    );
+  };
   let body: React.ReactNode;
   if (loading && !loaded) {
     body = <LoadingState fill="block" />;
@@ -277,7 +351,7 @@ export default function Monitors() {
   } else {
     body = (
       <>
-        <TableContainer className="hidden lg:block">
+        <TableContainer className="hidden @min-[920px]:block">
           <Table>
             <TableHead>
               <TableRow>
@@ -295,67 +369,19 @@ export default function Monitors() {
               </TableRow>
             </TableHead>
             <TableBody>
-              {monitors.map((monitor) => (
-                <TableRow key={monitor.monitor_id} data-status={monitor.status}>
-                  <TableCell className="max-w-[320px]">
-                    {title(monitor)}
-                  </TableCell>
-                  <TableCell>
-                    <MonitorStatusBadge status={monitor.status} />
-                  </TableCell>
-                  <TableCell className="text-muted-foreground whitespace-nowrap">
-                    {cadence(monitor)}
-                  </TableCell>
-                  <TableCell className="text-muted-foreground whitespace-nowrap">
-                    {lastChecked(monitor)}
-                  </TableCell>
-                  <TableCell className="text-muted-foreground whitespace-nowrap tabular-nums">
-                    {wakes(monitor)}
-                  </TableCell>
-                  <TableCell className="text-muted-foreground whitespace-nowrap">
-                    {expires(monitor)}
-                  </TableCell>
-                  <TableCell align="right">{actions(monitor)}</TableCell>
-                </TableRow>
-              ))}
+              {monitors.map((monitor) => row(monitor, 'table'))}
             </TableBody>
           </Table>
         </TableContainer>
-        <ul className="flex flex-col gap-4 lg:hidden">
-          {monitors.map((monitor) => (
-            <Card key={monitor.monitor_id} variant="filled" asChild>
-              <li data-status={monitor.status}>
-                <div className="flex items-start justify-between gap-3">
-                  {title(monitor)}
-                  <div className="flex shrink-0 items-center gap-2">
-                    <MonitorStatusBadge status={monitor.status} />
-                    {actions(monitor)}
-                  </div>
-                </div>
-                <DescriptionList layout="justified" size="sm">
-                  <DescriptionItem label={t('monitors.columns.interval')}>
-                    {cadence(monitor)}
-                  </DescriptionItem>
-                  <DescriptionItem label={t('monitors.columns.lastChecked')}>
-                    {lastChecked(monitor)}
-                  </DescriptionItem>
-                  <DescriptionItem label={t('monitors.columns.wakesLeft')}>
-                    {wakes(monitor)}
-                  </DescriptionItem>
-                  <DescriptionItem label={t('monitors.columns.expires')}>
-                    {expires(monitor)}
-                  </DescriptionItem>
-                </DescriptionList>
-              </li>
-            </Card>
-          ))}
+        <ul className="flex flex-col gap-4 @min-[920px]:hidden">
+          {monitors.map((monitor) => row(monitor, 'card'))}
         </ul>
       </>
     );
   }
 
   return (
-    <div className="flex flex-col">
+    <div className="@container flex min-w-0 flex-col">
       <PageToolbar intro={t('monitors.subtitle')} divider>
         {actionError && (
           <Alert variant="destructive" className="mb-6">

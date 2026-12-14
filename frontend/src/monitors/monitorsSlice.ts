@@ -20,10 +20,17 @@ export type MonitorsState = {
   loaded: boolean;
   loading: boolean;
   error: string | null;
+  /** Partial updates received while the current list request was in flight. */
+  loadingList?: {
+    requestId: string;
+    changes: Record<string, Partial<Monitor>>;
+  };
+  lastEventAt?: Record<string, number>;
 };
 
 const initialState: MonitorsState = {
   byId: {},
+  lastEventAt: {},
   order: [],
   loaded: false,
   loading: false,
@@ -44,10 +51,45 @@ export const actOnMonitor = createAsyncThunk<
   monitorsService.act(id, action, token),
 );
 
-const upsert = (state: MonitorsState, monitor: Monitor) => {
-  if (!state.byId[monitor.monitor_id]) state.order.unshift(monitor.monitor_id);
-  state.byId[monitor.monitor_id] = monitor;
-};
+const terminal = (status: Monitor['status']) =>
+  status === 'completed' || status === 'cancelled';
+
+function upsert(
+  state: MonitorsState,
+  monitor: Monitor,
+  changes: Partial<Monitor> = monitor,
+) {
+  const id = monitor.monitor_id;
+  if (!state.byId[id]) state.order.unshift(id);
+  state.byId[id] = monitor;
+  if (state.loadingList) {
+    state.loadingList.changes[id] = {
+      ...state.loadingList.changes[id],
+      ...changes,
+    };
+  }
+}
+
+/** Carry sparse updates within a state but never carry a pause into another state. */
+function eventChanges(
+  payload: MonitorUpdatedPayload,
+  known?: Monitor,
+): Partial<Monitor> {
+  const changes: Partial<Monitor> = {
+    status: payload.status,
+    wakes_left: payload.wakes_left,
+    last_checked_at: payload.last_checked_at,
+  };
+  if (payload.check_count !== undefined)
+    changes.check_count = payload.check_count;
+  if (payload.last_error !== undefined) changes.last_error = payload.last_error;
+  if (payload.paused_reason !== undefined || known?.status !== payload.status)
+    changes.paused_reason = payload.paused_reason ?? null;
+  if (payload.status !== 'paused') changes.paused_kind = null;
+  else if (payload.paused_kind !== undefined || known?.status !== 'paused')
+    changes.paused_kind = payload.paused_kind ?? null;
+  return changes;
+}
 
 /** A monitor the list hasn't loaded yet, known only from its event. */
 const fromEvent = (payload: MonitorUpdatedPayload): Monitor => ({
@@ -73,35 +115,92 @@ const fromEvent = (payload: MonitorUpdatedPayload): Monitor => ({
   wakes_left: payload.wakes_left,
   last_error: payload.last_error ?? null,
   paused_reason: payload.paused_reason ?? null,
+  paused_kind:
+    payload.status === 'paused' ? (payload.paused_kind ?? null) : null,
   approval_required: false,
 });
 
 const monitorsSlice = createSlice({
   name: 'monitors',
   initialState,
-  reducers: {},
+  reducers: {
+    // Only metadata belongs in Redux. A revealed secret never leaves its panel.
+    linkSecretChanged(
+      state,
+      action: PayloadAction<{ monitorId: string; exposed?: boolean }>,
+    ) {
+      const { monitorId, exposed } = action.payload;
+      const monitor = state.byId[monitorId];
+      const link = monitor?.links?.find(
+        (l) => l.kind === 'webhook' && (l.state ?? 'live') === 'live',
+      );
+      if (!link) return;
+      if (exposed === undefined) link.has_secret = true;
+      else link.secret_exposed = exposed;
+      if (state.loadingList)
+        state.loadingList.changes[monitorId] = {
+          ...state.loadingList.changes[monitorId],
+          links: monitor.links,
+        };
+    },
+  },
   extraReducers: (builder) => {
     builder
-      .addCase(loadMonitors.pending, (state) => {
+      .addCase(loadMonitors.pending, (state, action) => {
         state.loading = true;
         state.error = null;
+        state.loadingList = { requestId: action.meta.requestId, changes: {} };
       })
       .addCase(loadMonitors.fulfilled, (state, action) => {
+        const pending = state.loadingList;
+        if (pending?.requestId !== action.meta.requestId) return;
         state.loading = false;
         state.loaded = true;
-        state.byId = {};
-        state.order = [];
+        state.loadingList = undefined;
+        const byId: Record<string, Monitor> = {};
+        const order: string[] = [];
         for (const monitor of action.payload) {
-          state.byId[monitor.monitor_id] = monitor;
-          state.order.push(monitor.monitor_id);
+          const id = monitor.monitor_id;
+          const changes = pending.changes[id];
+          const current =
+            changes && !terminal(monitor.status)
+              ? { ...monitor, ...changes }
+              : monitor;
+          byId[id] = {
+            ...current,
+            paused_kind:
+              current.status === 'paused'
+                ? (current.paused_kind ?? null)
+                : null,
+          };
+          order.push(id);
         }
+        // The event may describe a monitor created since this request began.
+        for (const id of Object.keys(pending.changes)) {
+          if (!byId[id] && state.byId[id]) {
+            byId[id] = state.byId[id];
+            order.unshift(id);
+          }
+        }
+        state.byId = byId;
+        state.order = order;
       })
       .addCase(loadMonitors.rejected, (state, action) => {
+        if (state.loadingList?.requestId !== action.meta.requestId) return;
+        state.loadingList = undefined;
         state.loading = false;
         state.error = action.error.message ?? 'error';
       })
       .addCase(actOnMonitor.fulfilled, (state, action) => {
-        upsert(state, action.payload);
+        const monitor = action.payload;
+        const known = state.byId[monitor.monitor_id];
+        if (known && terminal(known.status) && monitor.status !== known.status)
+          return;
+        upsert(state, {
+          ...monitor,
+          paused_kind:
+            monitor.status === 'paused' ? (monitor.paused_kind ?? null) : null,
+        });
       })
       .addMatcher(
         (action) => action.type === sseEventReceived.type,
@@ -111,24 +210,32 @@ const monitorsSlice = createSlice({
             MonitorUpdatedPayload | undefined;
           if (!payload?.monitor_id) return;
           const known = state.byId[payload.monitor_id];
-          if (!known) {
-            upsert(state, fromEvent(payload));
-            return;
+          const time = Date.parse(action.payload.ts ?? '');
+          if (time < (state.lastEventAt?.[payload.monitor_id] ?? 0)) return;
+          if (known) {
+            if (terminal(known.status) && known.status !== payload.status)
+              return;
+            if (
+              !terminal(payload.status) &&
+              payload.check_count !== undefined &&
+              payload.check_count < known.check_count
+            )
+              return;
           }
-          known.status = payload.status;
-          known.wakes_left = payload.wakes_left;
-          known.last_checked_at = payload.last_checked_at;
-          if (payload.check_count !== undefined)
-            known.check_count = payload.check_count;
-          if (payload.last_error !== undefined)
-            known.last_error = payload.last_error;
-          if (payload.paused_reason !== undefined)
-            known.paused_reason = payload.paused_reason;
+          if (Number.isFinite(time))
+            (state.lastEventAt ??= {})[payload.monitor_id] = time;
+          const changes = eventChanges(payload, known);
+          upsert(
+            state,
+            known ? { ...known, ...changes } : fromEvent(payload),
+            changes,
+          );
         },
       );
   },
 });
 
+export const { linkSecretChanged } = monitorsSlice.actions;
 export default monitorsSlice.reducer;
 
 /** Stores built for a single component in tests may have no monitors slice. */
