@@ -2126,6 +2126,8 @@ describe('NewAgent form', () => {
       'agents.form.sections.preview',
     ]);
     const preview = items[1];
+    expect(items[0].querySelector('.lucide-save')).not.toBeNull();
+    expect(preview.querySelector('.lucide-eye')).not.toBeNull();
     await click(preview);
     const sheet = document.querySelector('[data-slot="sheet-content"]')!;
     expect(sheet.textContent).toContain('agents.form.preview.publishTitle');
@@ -2852,6 +2854,7 @@ describe('NewAgent drafter', () => {
     ).toBe(false);
     const items = await openToolbarMenu(container);
     expect(items[0].textContent).toBe('agents.form.sections.preview');
+    expect(items[0].querySelector('.lucide-eye')).not.toBeNull();
   });
 
   describe('opened from the New agent modal', () => {

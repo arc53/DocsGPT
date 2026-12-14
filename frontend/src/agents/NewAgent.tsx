@@ -11,8 +11,6 @@ import {
   MessageCircleWarning,
   MessageSquare,
   PencilLine,
-  Play,
-  Save,
   Scissors,
   ScanSearch,
   ShieldCheck,
@@ -2430,7 +2428,7 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
     return ((await response.json()) as Agent).config;
   }, [agent.id, token]);
 
-  // Save Draft (a draft) and Preview lead the ⋯, so the row keeps Cancel,
+  // Save draft and Preview lead the ⋯, so the row keeps Discard,
   // the wand and the main button at every width (PATTERNS.md › Agent pages).
   const agentMenu = useAgentMenu({
     agent,
@@ -2441,7 +2439,7 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
         ? [
             {
               label: t('agents.form.buttons.saveDraft'),
-              icon: Save,
+              icon: ACTIONS.saveDraft.icon,
               disabled: isDraftBlocked || publishLoading || draftLoading,
               onClick: () => void saveAgent('draft'),
             },
@@ -2449,7 +2447,7 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
         : []),
       {
         label: t('agents.form.sections.preview'),
-        icon: Play,
+        icon: ACTIONS.preview.icon,
         onClick: () => setPreviewOpen(true),
       },
     ],

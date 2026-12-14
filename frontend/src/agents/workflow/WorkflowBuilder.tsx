@@ -3,7 +3,7 @@ import { ACTIONS } from '@/components/ui/actions';
 import 'reactflow/dist/style.css';
 
 import isEqual from 'lodash/isEqual';
-import { Eye, Save, Bot, Link, Users } from 'lucide-react';
+import { Bot, Link, Users } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
@@ -2814,7 +2814,7 @@ function WorkflowBuilderInner() {
                         ...(canSubmit
                           ? {
                               look: 'secondary' as const,
-                              icon: Save,
+                              icon: ACTIONS.saveDraft.icon,
                               firstInto: 'menu' as const,
                             }
                           : { look: 'main' as const }),
@@ -2828,7 +2828,7 @@ function WorkflowBuilderInner() {
                   : []),
                 {
                   look: 'secondary',
-                  icon: Eye,
+                  icon: ACTIONS.preview.icon,
                   label: t('agents.form.sections.preview'),
                   onClick: () => {
                     const validationErrors = validateWorkflow();
