@@ -265,7 +265,7 @@ export default function WebsiteSettingsFields({
                     <IconButton
                       place="row"
                       variant="ghost-destructive"
-                      icon={ACTIONS.delete.icon}
+                      icon={ACTIONS.remove.icon}
                       label={tr('removeFromList', {
                         address: pageAddress(entry.url),
                         interpolation: { escapeValue: false },

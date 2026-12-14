@@ -5,7 +5,6 @@ import {
   FolderInput,
   Info,
   Network,
-  Search,
   SlidersHorizontal,
   Users,
 } from 'lucide-react';
@@ -352,7 +351,7 @@ export function useSourceActions({
 
     if (card && doc.id) {
       options.push({
-        icon: Search,
+        icon: ACTIONS.testRetrieval.icon,
         label: t('settings.sources.testRetrieval.action'),
         onClick: () => openTestRetrieval(doc),
       });

@@ -560,6 +560,7 @@ describe('Sources access', () => {
   ])('the card menu of %s', async (_, fields, expected, eye) => {
     await render(doc(fields));
     expect(await menuItems()).toEqual(expected);
+    expect(menuIcon(TEST)).toContain('lucide-search-check');
     if (eye !== null)
       expect(
         menuIcon(eye ? VIEW_CONFIG : EDIT_CONFIG).includes('lucide-eye'),

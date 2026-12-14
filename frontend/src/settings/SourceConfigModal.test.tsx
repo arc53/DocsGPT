@@ -1013,6 +1013,7 @@ describe('SourceConfigModal first section, by kind', () => {
           .getAttribute('aria-label')
           ?.startsWith('settings.sources.website.removeFromList'),
       );
+    expect(removeButtons()[1].querySelector('.lucide-x')).not.toBeNull();
     await act(async () => removeButtons()[1].click());
     // The last entry left can't be removed.
     expect(removeButtons().every((b) => b.disabled)).toBe(true);
