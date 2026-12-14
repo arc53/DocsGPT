@@ -119,3 +119,63 @@ export const statusSelectors = [
       'A state is `<StatusTag level>`. A kind takes its variant from its own table (`getMethodBadgeVariant`, `actionTone`). See DESIGN.md "Status marks".',
   },
 ];
+
+const button = 'JSXOpeningElement[name.name="Button"]';
+const control = 'JSXOpeningElement[name.name=/^(Button|IconButton)$/]';
+const linkSize =
+  'JSXAttribute[name.name="size"]:has(Literal[value=/^(inline|text)$/])';
+const linkVariant =
+  'JSXAttribute[name.name="variant"]:has(Literal[value="link"])';
+const tinted =
+  'JSXElement:matches([openingElement.name.name="Alert"],[openingElement.name.name="Card"]:has(JSXOpeningElement[name.name="Card"] > JSXAttribute[name.name="tone"][value.value="destructive"]))';
+
+export const buttonSelectors = [
+  {
+    selector: `${control} > JSXAttribute[name.name="shape"]`,
+    message:
+      'The place sets the shape. Use place="chrome", "form", "footer" or "row".',
+  },
+  {
+    selector: `:matches(${button} > JSXAttribute[name.name="size"]:not(${linkSize}), JSXOpeningElement[name.name="IconButton"] > JSXAttribute[name.name="size"])`,
+    message: 'Use place for size. Only links take size="inline" or "text".',
+  },
+  {
+    selector: `${button}:not(:has(JSXAttribute[name.name="place"],${linkSize}))`,
+    message:
+      'Name the place (chrome, row or form). Use ModalActions for footers.',
+  },
+  {
+    selector: `${control} > JSXAttribute[name.name="variant"] Literal:not([value=/^(default|outline|ghost|ghost-muted|ghost-on-accent|ghost-destructive|ghost-destructive-on-accent|link|destructive|destructive-outline)$/])`,
+    message:
+      'Choose Main (default), Secondary (outline), Quiet (ghost) or Link. See DESIGN.md for destructive variants.',
+  },
+  {
+    selector: `${button}:has(${linkVariant}):not(:has(${linkSize}))`,
+    message: 'Links need size="inline" or size="text".',
+  },
+  {
+    selector: `${tinted} ${button}:matches(:not(:has(JSXAttribute[name.name="variant"])),:has(JSXAttribute[name.name="variant"] Literal[value=/^(default|outline|destructive)$/]),:has(${linkVariant}):not(:has(JSXAttribute[name.name="tone"][value.value="current"])))`,
+    message:
+      'Use AlertAction or a link with tone="current" on tinted surfaces. A danger card uses destructive-outline.',
+  },
+];
+
+// RefreshCw identifies calendar sync events. Wiki revision kinds use
+// Pencil and RotateCcw. Actions still take those glyphs from ACTIONS.
+export const verbImports = {
+  name: 'lucide-react',
+  importNames: [
+    'Trash2',
+    'PlugZap',
+    'Undo2',
+    'CircleX',
+    'CircleStop',
+    'FolderPlus',
+    'UserPlus',
+    'BookmarkPlus',
+    'SearchCheck',
+    'ArrowRightLeft',
+    'MessageSquareReply',
+  ],
+  message: 'Take action icons from ACTIONS in @/components/ui/actions.',
+};

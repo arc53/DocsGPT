@@ -1,8 +1,10 @@
 // @vitest-environment node
 import tsParser from '@typescript-eslint/parser';
-import { Linter } from 'eslint';
+import { ESLint, Linter } from 'eslint';
 
 import {
+  buttonSelectors,
+  verbImports,
   everywhereSelectors,
   pageSelectors,
   statusSelectors,
@@ -157,4 +159,70 @@ describe('status rules lint', () => {
   ])('allows %s', (_name, code) => {
     expect(lintStatus(code)).toEqual([]);
   });
+});
+
+describe('button contract', () => {
+  it.each([
+    ['<Button place="row" shape="pill"/>', '<Button place="row"/>'],
+    ['<IconButton size="icon-sm"/>', '<IconButton place="row"/>'],
+    ['<Button place="chrome" size="sm"/>', '<Button place="chrome"/>'],
+    ['<Button/>', '<Button place="form"/>'],
+    [
+      '<Button place="row" variant={ok ? "secondary" : "outline"}/>',
+      '<Button place="row" variant="outline"/>',
+    ],
+    [
+      '<Button variant="link" place="row"/>',
+      '<Button variant="link" size="text"/>',
+    ],
+    [
+      '<Alert><Button variant="link" size="inline"/></Alert>',
+      '<Alert><Button variant="link" tone="current" size="inline"/></Alert>',
+    ],
+    [
+      '<Card tone="destructive"><Button place="row"/></Card>',
+      '<Card tone="destructive"><Button variant="destructive-outline" place="row"/></Card>',
+    ],
+  ])('rejects %s and accepts %s', (bad, good) => {
+    expect(lintWith(buttonSelectors, bad)).toHaveLength(1);
+    expect(lintWith(buttonSelectors, good)).toEqual([]);
+  });
+
+  it('reserves verb icons but allows calendar sync kinds', () => {
+    const check = (icon: string) =>
+      linter.verify(`import { ${icon} } from 'lucide-react';`, {
+        rules: { 'no-restricted-imports': ['error', { paths: [verbImports] }] },
+      });
+    expect(check('Trash2')).toHaveLength(1);
+    expect(check('RefreshCw')).toEqual([]);
+  });
+});
+
+it('keeps app guards together and out of internal components, gallery and tests', async () => {
+  const eslint = new ESLint();
+  for (const [path, app] of [
+    ['src/components/folders/folderWorkspace.ts', true],
+    ['src/components/ui/button.tsx', false],
+    ['src/design/sections/ButtonSection.tsx', false],
+    ['src/settings/Tools.workspace.test.tsx', false],
+  ] as const) {
+    const config = await eslint.calculateConfigForFile(path);
+    const [severity, ...selectors] = config.rules['no-restricted-syntax'];
+    expect(severity).toBe(2);
+    for (const rule of [...buttonSelectors, ...statusSelectors]) {
+      expect(
+        selectors.some(
+          (entry: { selector: string }) => entry.selector === rule.selector,
+        ),
+      ).toBe(app);
+    }
+    if (app) {
+      expect(selectors).toEqual(
+        expect.arrayContaining([...everywhereSelectors, ...pageSelectors]),
+      );
+      expect(config.rules['no-restricted-imports'][1].paths).toContainEqual(
+        verbImports,
+      );
+    }
+  }
 });

@@ -10,6 +10,8 @@ import { createRequire } from 'node:module';
 
 import { cardSurfaceSelectors } from './eslint/card-surfaces.js';
 import {
+  verbImports,
+  buttonSelectors,
   everywhereSelectors,
   pageSelectors,
   statusSelectors,
@@ -52,13 +54,13 @@ const baseSyntaxRules = [
   ...cardSurfaceSelectors,
 ];
 
-// The status rules (statusSelectors, DESIGN.md "Status marks") roll out one
-// area at a time: each area's commit adds its directories here as globs
-// under src/ ('src/monitors/**'), and the last one folds statusSelectors into
-// the main block. ESLint rejects a block whose `files` is empty, so while the
-// list is empty the block below is left out.
-const statusLintFiles = [];
-
+const appFiles = ['src/components/folders/folderWorkspace.ts'];
+const dialogImports = [
+  {
+    group: ['**/components/ui/dialog'],
+    message: 'Use Modal from @/components/ui/modal.',
+  },
+];
 export default [
   {
     ignores: [
@@ -122,13 +124,7 @@ export default [
       'no-restricted-imports': [
         'error',
         {
-          patterns: [
-            {
-              group: ['**/components/ui/dialog'],
-              message:
-                'Use <Modal> from @/components/ui/modal; the Dialog primitive is internal to ui/.',
-            },
-          ],
+          patterns: dialogImports,
         },
       ],
       // DESIGN.md rules a selector can check: viewport heights, focus return
@@ -151,16 +147,8 @@ export default [
               pattern: '^Button$',
               allow: ['layout'],
               message: {
-                shape:
-                  '"{{className}}" is not allowed on <Button>: use shape="pill" for round buttons. Other shapes need a new variant in {{file}}.',
-                spacing:
-                  '"{{className}}" is not allowed on <Button>: use a size ({{sizes}}). shape="pill" already widens the padding; put space around the button on the parent (gap) or as margin here.',
-                color:
-                  '"{{className}}" is not allowed on <Button>: use a variant ({{variants}}). Primary buttons already have white text; muted icon buttons are variant="ghost-muted"; bordered brand buttons are variant="outline-primary".',
-                typography:
-                  '"{{className}}" is not allowed on <Button>: size="xs" gives text-xs; the default size is text-sm. Add a size in {{file}} only if the design explicitly calls for one.',
                 default:
-                  '"{{className}}" is not allowed on <Button>: {{category}} belongs to the component. Use a variant ({{variants}}), a size ({{sizes}}) or a shape (default, pill). See DESIGN.md.',
+                  'Use place to choose the size, shape and typography of a Button. Use a variant for the look and parent gap for spacing. See DESIGN.md.',
               },
             },
             {
@@ -306,7 +294,7 @@ export default [
         'error',
         {
           message:
-            '"{{className}}" uses the raw Tailwind palette. Map it to a token from {{file}}: grey text -> text-foreground or text-muted-foreground; grey borders -> border-border; grey fills -> bg-muted, bg-accent or bg-card; red -> destructive; green -> success; amber, yellow and orange -> warning; blue -> info; purple -> primary. Soft badge or alert fills use bg-<token>/10 and a single class replaces the light+dark pair. Status pills should be <Badge variant="...">.',
+            '"{{className}}" uses the raw Tailwind palette. Map it to a token from {{file}}: grey text -> text-foreground or text-muted-foreground; grey borders -> border-border; grey fills -> bg-muted, bg-accent or bg-card; red -> destructive; green -> success; amber, yellow and orange -> warning; blue -> info; purple -> primary. Soft badge or alert fills use bg-<token>/10 and a single class replaces the light+dark pair. Use StatusTag for states.',
         },
       ],
       'shadcn/no-arbitrary-values': [
@@ -329,26 +317,28 @@ export default [
       },
     },
   },
-  // The areas already moved to the status rules. `no-restricted-syntax`
-  // options replace each other across blocks, so this restates every
-  // selector of the main block. It sits before the ui/ and test-file blocks,
-  // so those still win in a listed directory.
-  ...(statusLintFiles.length > 0
-    ? [
-        {
-          files: statusLintFiles,
-          rules: {
-            'no-restricted-syntax': [
-              'error',
-              ...baseSyntaxRules,
-              ...everywhereSelectors,
-              ...pageSelectors,
-              ...statusSelectors,
-            ],
-          },
-        },
-      ]
-    : []),
+  {
+    files: appFiles,
+    ignores: [
+      'src/components/ui/**',
+      'src/design/**',
+      'src/**/*.test.{ts,tsx}',
+    ],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        ...baseSyntaxRules,
+        ...everywhereSelectors,
+        ...pageSelectors,
+        ...buttonSelectors,
+        ...statusSelectors,
+      ],
+      'no-restricted-imports': [
+        'error',
+        { patterns: dialogImports, paths: [verbImports] },
+      ],
+    },
+  },
   {
     // The design-system components define the styles; they are not restyled.
     files: ['src/components/ui/**'],
