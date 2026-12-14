@@ -126,6 +126,19 @@ describe('WorkflowRunProgress', () => {
     expect(container.textContent).toContain('model timed out');
   });
 
+  it('names the failed step for keyboard users when the header is compact', () => {
+    render({ steps: [step(1, 'completed'), step(2, 'failed')] });
+    const description = header().getAttribute('aria-describedby');
+    expect(document.getElementById(description!)?.textContent).toBe(
+      'Step title 2',
+    );
+    const mark = header().querySelector('[data-level="danger"]');
+    expect(mark?.getAttribute('aria-label')).toBe('failed');
+    expect(mark?.hasAttribute('tabindex')).toBe(false);
+    render(finished);
+    expect(header().hasAttribute('aria-describedby')).toBe(false);
+  });
+
   // Stop ends the stream with a step still marked running.
   it('shows a step a stop cut short as unfinished, not working', () => {
     render(running);

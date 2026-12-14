@@ -64,39 +64,41 @@ export default function ResearchProgress({
       : t('conversation.research.title');
 
   return (
-    <div className="mb-4 flex w-full flex-col flex-wrap items-start self-start lg:flex-nowrap">
+    <div className="mb-4 flex w-full min-w-0 flex-col">
       {/* Header row — matches Reasoning / Sources pattern */}
-      <div className="my-2 flex flex-row items-center gap-3">
+      <div className="my-2 flex items-start gap-3">
         <Avatar
           src={ResearchIcon}
           alt={t('conversation.research.title')}
-          className="h-[26px] w-[30px]"
+          className="mt-[3px] h-[26px] w-[30px] shrink-0"
           imgClassName="h-full w-full object-fill"
         />
-        <Button
-          place="row"
-          type="button"
-          variant="ghost"
-
-          className="-ml-2.5"
-          onClick={() => setIsExpanded(!isExpanded)}
-        >
-          <p className="text-sm font-semibold">
-            {isExpanded ? t('conversation.research.title') : summaryText}
-          </p>
-          <ChevronDown
-            className={cn(
-              'text-muted-foreground transition-transform duration-200',
-              isExpanded && 'rotate-180',
-            )}
-          />
-        </Button>
-        {status && <StatusText status={status} elapsed={elapsed_seconds} />}
+        <div className="flex min-w-0 flex-wrap items-center gap-x-3">
+          <Button
+            place="row"
+            type="button"
+            variant="ghost"
+            aria-expanded={isExpanded}
+            className="-ml-2.5 max-w-full"
+            onClick={() => setIsExpanded(!isExpanded)}
+          >
+            <span className="truncate text-sm font-semibold">
+              {isExpanded ? t('conversation.research.title') : summaryText}
+            </span>
+            <ChevronDown
+              className={cn(
+                'text-muted-foreground transition-transform duration-200',
+                isExpanded && 'rotate-180',
+              )}
+            />
+          </Button>
+          {status && <StatusText status={status} elapsed={elapsed_seconds} />}
+        </div>
       </div>
 
       {/* Expanded: vertical timeline of steps */}
       {isExpanded && plan && plan.length > 0 && (
-        <div className="animate-in fade-in mr-5 ml-[42px] max-w-[90vw] duration-160 ease-out motion-reduce:animate-none md:max-w-[70vw] lg:max-w-[50vw]">
+        <div className="animate-in fade-in mr-5 ml-[42px] min-w-0 duration-160 ease-out motion-reduce:animate-none md:max-w-[70vw] lg:max-w-[50vw]">
           <div className="flex flex-col">
             {plan.map((step, i) => {
               const isLast = i === plan.length - 1;
@@ -125,7 +127,7 @@ export default function ResearchProgress({
                     {!isLast && <div className="bg-border mt-1 w-px flex-1" />}
                   </div>
                   {/* Step content */}
-                  <div className="pb-3">
+                  <div className="min-w-0 pb-3 wrap-anywhere">
                     <p
                       className={cn(
                         'text-sm',
