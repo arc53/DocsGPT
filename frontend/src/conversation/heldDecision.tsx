@@ -1,3 +1,4 @@
+import { ACTIONS } from '@/components/ui/actions';
 import { StatusTag } from '@/components/ui/status-mark';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
@@ -72,6 +73,7 @@ export function UndoDecisionButton({ callId }: { callId: string }) {
 
       onClick={() => dispatch(setToolDecision({ callId, decision: null }))}
     >
+      <ACTIONS.undo.icon aria-hidden />
       {t('conversation.toolApproval.undo')}
     </Button>
   );

@@ -253,7 +253,7 @@ export default function MobileTopBar({
               onClick={onNewChat}
             />
           )}
-          <ProfileButton size="xs" />
+          <ProfileButton />
         </div>
         {/* Replaces a border: the content dissolves under the bar. */}
         <div

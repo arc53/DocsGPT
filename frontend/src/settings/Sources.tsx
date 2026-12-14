@@ -1778,6 +1778,7 @@ export default function Sources({
                       openFolder(null);
                     }}
                   >
+                    <ACTIONS.search.icon aria-hidden />
                     {t('settings.sources.folders.searchAll')}
                   </Button>
                 }

@@ -456,22 +456,22 @@ none. Menu items always have an icon, and an icon-only button is always an
 
 One glyph per verb:
 
-| Verb             | Glyph        | Verb                       | Glyph                             |
-| ---------------- | ------------ | -------------------------- | --------------------------------- |
-| Add, Generate    | `Plus`       | Save as prompt             | `BookmarkPlus`                    |
-| New folder       | `FolderPlus` | Discard, Don't save, Reset | `Undo2`                           |
-| Add member       | `UserPlus`   | Test retrieval             | `SearchCheck`                     |
-| Import           | `Upload`     | Review                     | `MessageSquareReply`              |
-| Export, Download | `Download`   | View trace                 | `Activity`                        |
-| Sync now         | `RefreshCw`  | Take over                  | `Wallet`                          |
-| Reconnect, Test  | `PlugZap`    | Transfer                   | `ArrowRightLeft`                  |
-| Retry            | `RotateCcw`  | Version picker             | `History`                         |
-| Edit             | `Pencil`     | Filter picker              | `ListFilter`                      |
-| Preview          | `Eye`        | Settings                   | `Settings2`                       |
-| Run              | `Play`       | Improve (the drafter)      | `WandSparkles`, in `text-primary` |
-| Stop a chat      | `Square`     | Delete something stored    | `Trash2`                          |
-| Save draft       | `Save`       | Remove from a row          | `X`                               |
-| Cancel a job     | `CircleX`    | Cancel a monitor           | `CircleStop`                      |
+| Verb             | Glyph        | Verb                             | Glyph                             |
+| ---------------- | ------------ | -------------------------------- | --------------------------------- |
+| Add, Generate    | `Plus`       | Save as prompt                   | `BookmarkPlus`                    |
+| New folder       | `FolderPlus` | Discard, Don't save, Reset, Undo | `Undo2`                           |
+| Add member       | `UserPlus`   | Search, Test retrieval           | `Search`, `SearchCheck`           |
+| Import           | `Upload`     | Review                           | `MessageSquareReply`              |
+| Export, Download | `Download`   | View trace                       | `Activity`                        |
+| Sync now         | `RefreshCw`  | Take over                        | `Wallet`                          |
+| Reconnect, Test  | `PlugZap`    | Transfer                         | `ArrowRightLeft`                  |
+| Retry            | `RotateCcw`  | Version picker                   | `History`                         |
+| Edit             | `Pencil`     | Filter picker                    | `ListFilter`                      |
+| Preview, Show    | `Eye`        | Settings, Configure              | `Settings2`                       |
+| Run              | `Play`       | Improve (the drafter)            | `WandSparkles`, in `text-primary` |
+| Stop a chat      | `Square`     | Delete something stored          | `Trash2`                          |
+| Save draft       | `Save`       | Remove from a row                | `X`                               |
+| Cancel a job     | `CircleX`    | Cancel a monitor                 | `CircleStop`                      |
 
 The list lives in code as `ACTIONS` (`ui/actions.tsx`): one entry per verb
 with its `icon`, its `look` (`main`, `secondary` or `quiet`), a `tint` of

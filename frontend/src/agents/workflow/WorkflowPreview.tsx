@@ -1,3 +1,4 @@
+import { ACTIONS } from '@/components/ui/actions';
 import { InlineMessage } from '@/components/ui/inline-message';
 import { StatusGlyph } from '@/components/ui/status-mark';
 import { ChevronDown, Circle, type LucideIcon, Workflow } from 'lucide-react';
@@ -430,6 +431,7 @@ export function ExecutionDetails({
                     loading={load === 'loading'}
                     onClick={() => loadFullStep(step.stepIndex as number)}
                   >
+                    <ACTIONS.preview.icon aria-hidden />
                     {t('agents.workflow.preview.showFullOutput')}
                   </Button>
                   {load === 'pending' && (

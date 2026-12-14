@@ -860,6 +860,7 @@ function CheckCard({
                       )
                     }
                   >
+                    <ACTIONS.settings.icon aria-hidden />
                     {t('agents.form.guardrails.configure')}
                   </Button>
                 )}

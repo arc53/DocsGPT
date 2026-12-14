@@ -1,3 +1,4 @@
+import { ACTIONS } from '@/components/ui/actions';
 import { type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -202,12 +203,13 @@ export default function ConversationInsights({
           canEditAgent &&
           onTurnOn && (
             <Button
-              place="chrome"
+              place="row"
               type="button"
               variant="outline"
 
               onClick={onTurnOn}
             >
+              <ACTIONS.settings.icon aria-hidden />
               {t('settings.analytics.insights.off.turnOn')}
             </Button>
           )
@@ -655,12 +657,13 @@ function TopicsPanel({
         )}
         action={
           <Button
-            place="chrome"
+            place="row"
             type="button"
             variant="outline"
 
             onClick={onSetUp}
           >
+            <ACTIONS.settings.icon aria-hidden />
             {t('settings.analytics.insights.panels.noTopics.action')}
           </Button>
         }

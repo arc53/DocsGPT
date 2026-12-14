@@ -461,6 +461,7 @@ export default function InsightsSettingsBody({
 
               onClick={showHidden}
             >
+              <ACTIONS.preview.icon aria-hidden />
               {k('empty.showFolders')}
             </Button>
           ) : undefined

@@ -149,7 +149,6 @@ export default function TeamDetail() {
                 <Button
                   place="row"
                   type="button"
-                  variant="outline"
                   onClick={() => navigate(TEAMS_ROOT)}
                 >
                   {t('settings.teams.detail.backToTeams')}
