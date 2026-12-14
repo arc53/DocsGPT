@@ -1,7 +1,7 @@
 """Topic discovery: group an agent's questions into topics nobody had to name first, and keep them week to week.
 
 A beat task every ``ANALYTICS_DISCOVERY_SECONDS`` on the analytics queue, under its own Redis lock, while
-``DECISION_ANALYTICS_ENABLED`` and ``ANALYTICS_DISCOVERY_ENABLED`` are on and migration 0076 found pgvector. It
+``DECISION_ANALYTICS_ENABLED`` and ``ANALYTICS_DISCOVERY_ENABLED`` are on and migration 0077 found pgvector. It
 reads what the sweep labelled, so it adds no decision-model call, and it loads ``ANALYTICS_DISCOVERY_MODEL``
 (granite) in the worker only for the run. One run:
 

@@ -16,8 +16,8 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import text
 
-_PREVIOUS = "0075_device_settings_revision"
-_MIGRATION = importlib.import_module("docsgpt.alembic.versions.0076_discovered_topics")
+_PREVIOUS = "0076_monitor_paused_kind"
+_MIGRATION = importlib.import_module("docsgpt.alembic.versions.0077_discovered_topics")
 _TABLES = ("discovered_topics", "discovered_questions", "discovery_runs")
 
 
@@ -125,4 +125,4 @@ def test_a_server_without_pgvector_upgrades_without_the_tables(pg_engine, caplog
 
 def test_the_upgrade_notes_name_the_extension_statement():
     notes = Path(__file__).resolve().parents[3] / "docs" / "content" / "upgrading.mdx"
-    assert "0076_discovered_topics" in notes.read_text(encoding="utf-8")
+    assert "0077_discovered_topics" in notes.read_text(encoding="utf-8")

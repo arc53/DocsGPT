@@ -102,7 +102,7 @@ def unavailable_reason(conn: Connection, agent: Optional[dict]) -> Optional[str]
     """Why an agent has no discovered topics to show, or None when discovery runs for it.
 
     Returns:
-        ``disabled`` (the operator's switch, or analytics off for the instance), ``no_pgvector`` (migration 0076
+        ``disabled`` (the operator's switch, or analytics off for the instance), ``no_pgvector`` (migration 0077
         found no pgvector), ``agent_off`` (the agent's own analytics switch), or None.
     """
     from docsgpt.analytics.discover import enabled

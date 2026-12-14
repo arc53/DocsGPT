@@ -1,12 +1,12 @@
 import type { CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
+import { StatusTag } from '@/components/ui/status-mark';
 import { cn } from '@/lib/utils';
 
 import { EMPTY_VALUE } from '../../utils/dateTimeUtils';
-import { formatShare, type BarRow } from './format';
+import { formatShare, TOPIC_STATUS_LEVEL, type BarRow } from './format';
 
 type ShareBarsProps = {
   /** In display order; the caller sorts and puts catch-all rows last. */
@@ -76,9 +76,10 @@ export default function ShareBars({
             >
               {row.label}
               {row.trend && (
-                <Badge variant={row.trend === 'rising' ? 'warning' : 'neutral'}>
-                  {t(`settings.analytics.discovered.status.${row.trend}`)}
-                </Badge>
+                <StatusTag
+                  level={TOPIC_STATUS_LEVEL[row.trend] ?? 'neutral'}
+                  label={t(`settings.analytics.discovered.status.${row.trend}`)}
+                />
               )}
             </span>
             <span

@@ -6,6 +6,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
+import { StatusTag } from '@/components/ui/status-mark';
 import { Button } from '@/components/ui/button';
 import { Card, CardDescription, CardTitle } from '@/components/ui/card';
 import {
@@ -38,14 +39,9 @@ import {
   formatDateTime,
 } from '../../utils/dateTimeUtils';
 import { revealElement } from '../logsLinks';
-import type { DiscoveredTopic, DiscoveredTopicStatus } from '../types';
-import { formatShare } from './format';
+import type { DiscoveredTopic } from '../types';
+import { formatShare, TOPIC_STATUS_LEVEL } from './format';
 import type { useDiscoveredTopics } from './useDiscoveredTopics';
-
-/** The badge of each status; a steady topic has none. */
-const STATUS_BADGE: Partial<
-  Record<DiscoveredTopicStatus, 'info' | 'warning' | 'neutral'>
-> = { new: 'info', rising: 'warning', falling: 'neutral' };
 
 /** Why a promotion was refused, by the server's code. */
 type PromoteError = 'topic_limit' | 'name_taken' | 'stale_write' | 'failed';
@@ -158,11 +154,11 @@ export default function DiscoveredTopics({
   };
 
   const statusBadge = (row: DiscoveredTopic) => {
-    const variant = STATUS_BADGE[row.status];
+    const level = TOPIC_STATUS_LEVEL[row.status];
     return (
       <span className="inline-flex flex-wrap gap-1">
-        {variant && (
-          <Badge variant={variant}>{t(k(`status.${row.status}`))}</Badge>
+        {level && (
+          <StatusTag level={level} label={t(k(`status.${row.status}`))} />
         )}
         {row.promoted_topic_id && (
           <Badge variant="outline">{t(k('promoted'))}</Badge>
@@ -406,8 +402,7 @@ export default function DiscoveredTopics({
                         <Button
                           type="button"
                           variant="outline"
-                          size="sm"
-                          shape="pill"
+                          place="row"
                           disabled={promoting === open.id || !open.name}
                           onClick={() => promote(open)}
                         >

@@ -10,8 +10,10 @@ import {
   formatCount,
   intlLocale,
 } from '../../utils/dateTimeUtils';
+import type { StatusLevel } from '@/components/ui/status-level';
 import type {
   ConversationInsights,
+  DiscoveredTopicStatus,
   InsightBucketUnit,
   InsightLabelTotals,
   InsightSeriesBucket,
@@ -22,6 +24,11 @@ import type {
  * most of 0–100%, so any number would read as a finding when it is noise.
  */
 export const MIN_SAMPLE = 10;
+
+/** The tag level of a topic's status; a steady topic has no tag. */
+export const TOPIC_STATUS_LEVEL: Partial<
+  Record<DiscoveredTopicStatus, StatusLevel>
+> = { new: 'info', rising: 'warning', falling: 'neutral' };
 
 export type InsightsFetchStatus = 'loading' | 'error' | 'ready';
 

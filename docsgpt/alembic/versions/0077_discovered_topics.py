@@ -1,4 +1,4 @@
-"""0076 discovered topics — Insights groups an agent's questions into topics nobody had to name first.
+"""0077 discovered topics — Insights groups an agent's questions into topics nobody had to name first.
 
 The analytics discovery task (``docsgpt/analytics/discover.py``) embeds each real user question of an agent with
 analytics on, groups similar ones every few days and keeps each group's id from one grouping to the next:
@@ -21,20 +21,20 @@ The tables need the ``vector`` extension. The migration creates it unless it is 
 an extension kept in another schema (a managed service's ``extensions``) is used where it is. When it cannot be
 created (the server has no pgvector, or the role may not), the upgrade goes on without the tables and logs a warning:
 discovered topics stay off, and the rest of Insights works. To add them later, install pgvector, then
-``alembic downgrade 0075_device_settings_revision`` and ``upgrade head`` (the downgrade only drops these tables).
+``alembic downgrade 0076_monitor_paused_kind`` and ``upgrade head`` (the downgrade only drops these tables).
 
 Idempotent both ways; downgrade drops the tables and leaves the extension, which the pgvector store may use.
 
-Revision ID: 0076_discovered_topics
-Revises: 0075_device_settings_revision
+Revision ID: 0077_discovered_topics
+Revises: 0076_monitor_paused_kind
 """
 
 import logging
 
 from alembic import op
 
-revision = "0076_discovered_topics"
-down_revision = "0075_device_settings_revision"
+revision = "0077_discovered_topics"
+down_revision = "0076_monitor_paused_kind"
 branch_labels = None
 depends_on = None
 
@@ -63,7 +63,7 @@ def _skip(reason: str) -> None:
     logger.warning(
         "Not creating the discovered topics tables: %s. Insights works without them, but does not group an "
         "agent's questions into discovered topics. To add them, install pgvector on the PostgreSQL server, then "
-        "run: alembic downgrade 0075_device_settings_revision; alembic upgrade head.",
+        "run: alembic downgrade 0076_monitor_paused_kind; alembic upgrade head.",
         reason,
     )
 

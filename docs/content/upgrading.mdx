@@ -474,7 +474,7 @@ The index must be written exactly like this, or searches don't use it.
 
 #### Insights discovers topics, which needs pgvector
 
-Migration `0076_discovered_topics` enables the `vector` extension (pgvector) in the DocsGPT database and adds
+Migration `0077_discovered_topics` enables the `vector` extension (pgvector) in the DocsGPT database and adds
 three tables, so Insights can group an agent's questions into
 [discovered topics](/Using/analytics-and-logs#discovered-topics). `arc53/docsgpt-postgres`, the image the Compose files and the
 Kubernetes manifests run, ships pgvector, and so do most managed services. Discovery embeds questions with granite
@@ -486,7 +486,7 @@ still succeeds without the tables and logs a warning. Insights works as before, 
 add them later, install pgvector on the server, then run, from the `docsgpt` directory:
 
 ```bash
-alembic downgrade 0075_device_settings_revision
+alembic downgrade 0076_monitor_paused_kind
 alembic upgrade head
 ```
 

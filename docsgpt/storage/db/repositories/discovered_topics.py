@@ -1,6 +1,6 @@
 """Repository for topic discovery: ``discovered_questions``, ``discovered_topics`` and ``discovery_runs``.
 
-The tables need pgvector (migration 0076 leaves them out without it), so every caller checks :meth:`available`
+The tables need pgvector (migration 0077 leaves them out without it), so every caller checks :meth:`available`
 first. Vectors go in as pgvector's text form (``'[0.1,0.2]'``) cast to the column's own type, read from the catalog
 so an extension kept in another schema works, and come back as ``real[]``; no psycopg type registration is needed.
 The similarity maths runs in numpy (``docsgpt.analytics.discovery``). Rows hold message ids, not text: the
@@ -69,7 +69,7 @@ class DiscoveredTopicsRepository:
     # ---- schema ------------------------------------------------------------------------------------------------
 
     def available(self) -> bool:
-        """Whether migration 0076 created the tables (it does only where pgvector is)."""
+        """Whether migration 0077 created the tables (it does only where pgvector is)."""
         return bool(self._conn.execute(text("SELECT to_regclass('discovered_questions') IS NOT NULL")).scalar())
 
     def _vector_type(self) -> str:
