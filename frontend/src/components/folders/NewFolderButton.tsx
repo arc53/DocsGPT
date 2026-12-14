@@ -12,6 +12,7 @@ type NewFolderButtonProps = {
   /** The folder open here is already 3 levels deep: no folder fits inside. */
   atDepthLimit?: boolean;
   compact?: boolean;
+  measuring?: boolean;
 };
 
 /**
@@ -25,11 +26,21 @@ export default function NewFolderButton({
   onClick,
   atDepthLimit = false,
   compact,
+  measuring,
 }: NewFolderButtonProps) {
   const { t } = useTranslation();
   const canEdit = useSelector(selectCanEditFolders);
   if (!canEdit) return null;
   const label = t('folders.newFolder');
+  if (measuring)
+    return (
+      <Button asChild place="chrome" variant="outline" iconOnly={compact}>
+        <span>
+          <ACTIONS.newFolder.icon aria-hidden />
+          {!compact && label}
+        </span>
+      </Button>
+    );
   const button = (
     <FolderAction
       compact={compact}

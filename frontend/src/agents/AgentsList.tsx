@@ -1,3 +1,4 @@
+import { ActionBar } from '@/components/ui/action-bar';
 import { ACTIONS } from '@/components/ui/actions';
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowRight, FolderOpen } from 'lucide-react';
@@ -360,28 +361,34 @@ function UserSectionButtons({
   const canCreate = useSelector(selectCanCreate);
   if (!canCreate) return null;
   return (
-    <>
-      <NewFolderButton
-        atDepthLimit={atDepthLimit}
-        onClick={() => onNewFolder(folderId)}
-      />
-      <Button
-        place="chrome"
-        type="button"
-        variant="outline"
-        onClick={onImport}
-      >
-        <ACTIONS.import.icon aria-hidden />
-        {t('agents.importAgent')}
-      </Button>
-      <Button
-        place="chrome"
-        type="button"
-        onClick={() => onNewAgent(folderId)}
-      >
-        {t('agents.newAgent')}
-      </Button>
-    </>
+    <ActionBar
+      place="chrome"
+      menuLabel={t('agents.form.buttons.moreActions')}
+      items={[
+        {
+          render: (form, { measuring }) => (
+            <NewFolderButton
+              compact={form === 'icon'}
+              measuring={measuring}
+              atDepthLimit={atDepthLimit}
+              onClick={() => onNewFolder(folderId)}
+            />
+          ),
+        },
+        {
+          look: 'secondary',
+          priority: 1,
+          icon: ACTIONS.import.icon,
+          label: t('agents.importAgent'),
+          onClick: onImport,
+        },
+        {
+          look: 'main',
+          label: t('agents.newAgent'),
+          onClick: () => onNewAgent(folderId),
+        },
+      ]}
+    />
   );
 }
 
@@ -725,7 +732,7 @@ function AgentSection({
   return (
     <div className="mt-8 flex flex-col gap-4" data-agent-section={config.id}>
       <div className="flex w-full flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex flex-col gap-2">
+        <div className="flex min-w-0 flex-col gap-2 sm:flex-1">
           <div className="flex items-baseline gap-3">
             <h2 className="text-foreground text-lg font-semibold">{title}</h2>
             {moreThanCap && (
@@ -748,7 +755,7 @@ function AgentSection({
           </p>
         </div>
         {isUser && (
-          <div className="flex items-center gap-2">
+          <div className="min-w-0 sm:flex-1">
             <UserSectionButtons
               folderId={null}
               onNewFolder={onNewFolder}
