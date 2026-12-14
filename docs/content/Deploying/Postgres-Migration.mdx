@@ -48,12 +48,17 @@ uvicorn docsgpt.asgi:asgi_app --host 0.0.0.0 --port 7091
 The URI a provider gives you usually names a database that already exists
 (`postgres` on Prisma Postgres, for example). DocsGPT runs in it as is, so
 you only need to change the name if you want a separate `docsgpt` database.
-`AUTO_CREATE_DB` creates that database on a direct connection. Behind a
-connection pooler, check that it can: on Prisma Postgres the pooled host
-(`pooled.db.prisma.io`) answers a missing database with a generic connection
-error, so startup fails instead of creating it. Run the first boot, or
-`docsgpt migrate`, against the direct host (`db.prisma.io`) once; after that
-either host works.
+`AUTO_CREATE_DB` can create that database on a direct connection if the role
+has the `CREATEDB` privilege (see [How auto-bootstrap works](#how-auto-bootstrap-works)).
+
+If the provider gives you both a pooled and a direct host, run every migration
+against the direct host. Migrations and the libc check that runs before them
+take session-level advisory locks, which a transaction-mode pooler doesn't
+hold reliably. On Prisma Postgres that means `db.prisma.io` rather than
+`pooled.db.prisma.io`. To serve the app through the pooler, set
+`AUTO_MIGRATE=false` on the app and run one of the
+[migration commands](#production-hardening) with `POSTGRES_URI` pointing at
+the direct host before each rollout.
 
 ### Bare-metal Postgres
 
