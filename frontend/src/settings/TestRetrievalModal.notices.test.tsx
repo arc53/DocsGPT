@@ -459,6 +459,27 @@ describe('TestRetrievalModal notices', () => {
     expect(saveButton()).toBeUndefined();
   });
 
+  it('keeps the status above a stacked phone footer and a single desktop action row', () => {
+    renderWith(doc({ retrieval: { chunks: 4 } }));
+    setChunks('8');
+
+    const status = footer()!.querySelector('[role="status"]')!;
+    const row = saveButton()!.parentElement!;
+    expect(status.nextElementSibling).toBe(row);
+    expect(row.classList.contains('flex-col')).toBe(true);
+    expect(row.classList.contains('sm:flex-row')).toBe(true);
+    expect(
+      Array.from(
+        row.querySelectorAll('button'),
+        (button) => button.textContent,
+      ),
+    ).toEqual([
+      'settings.sources.testRetrieval.reset',
+      'actions.cancel',
+      'actions.save',
+    ]);
+  });
+
   it('enables Save only once the shown result ran with the changed settings', async () => {
     okRun();
     renderWith(doc({ retrieval: { chunks: 4 } }));

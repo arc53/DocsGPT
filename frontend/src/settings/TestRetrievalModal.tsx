@@ -709,7 +709,11 @@ export default function TestRetrievalModal({
             <p role="status" className="text-muted-foreground mb-2 text-sm">
               {testedShown ? tr('unsavedChanges') : tr('runToSave')}
             </p>
-            {footer}
+            {/* The status wraps ModalActions, so its buttons need their own
+                flex row and the same phone stack as a direct modal footer. */}
+            <div className="flex flex-col gap-3 sm:flex-row sm:justify-end">
+              {footer}
+            </div>
           </div>
         ) : undefined
       }
@@ -733,7 +737,6 @@ export default function TestRetrievalModal({
             type="button"
             disabled={!canRun}
             onClick={() => handleRun()}
-
             loading={running}
             className="shrink-0"
           >
