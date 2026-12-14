@@ -15,7 +15,7 @@ import { cn } from '@/lib/utils';
 import { buildAgentSection, getVisibleGroups } from '../navigation/sections';
 import { selectAnalyticsEnabled } from '../preferences/preferenceSlice';
 import { type AccessFields } from '../utils/accessUtils';
-import { OwnerInactiveBadge } from './OwnerInactiveNotice';
+import { useOwnerInactiveBadge } from './OwnerInactiveNotice';
 import { AGENTS_MANAGE_ROOT } from './paths';
 
 type AgentPageHeaderProps = {
@@ -61,6 +61,7 @@ export default function AgentPageHeader({
 }: AgentPageHeaderProps) {
   const { t } = useTranslation();
   const analyticsEnabled = useSelector(selectAnalyticsEnabled);
+  const ownerBadge = useOwnerInactiveBadge();
 
   // The builder only edits workflows, so Overview is the builder's path.
   const visibleTabs = agentId
@@ -102,7 +103,7 @@ export default function AgentPageHeader({
             <ChevronDown className="text-muted-foreground" aria-hidden />
           </Button>
           {status}
-          <OwnerInactiveBadge />
+          {ownerBadge}
         </div>
       }
       views={

@@ -54,34 +54,19 @@ export default function AgentPageToolbar({
   intro,
   children,
 }: AgentPageToolbarProps) {
-  if (bar)
-    return (
-      <div className="border-border mb-6 border-b pb-4">
-        <ActionBar
-          place="chrome"
-          start={
-            <div className="text-muted-foreground flex min-w-0 items-center gap-2 text-sm">
-              {intro ?? (
-                <>
-                  <ActionBarTitle>{name ?? ''}</ActionBarTitle>
-                  {status}
-                  {meta && (
-                    <span className="hidden truncate lg:block">{meta}</span>
-                  )}
-                </>
-              )}
-            </div>
-          }
-          {...bar}
-        />
-        <OwnerInactiveNotice className="mt-4" />
-        {children}
-      </div>
-    );
   const byline = intro ?? (
-    <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
-      {name ? <span className="wrap-break-word">{name}</span> : null}
-      {status}
+    <span className="inline-flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+      {bar ? (
+        <span className="inline-flex min-w-0 items-center gap-2">
+          <ActionBarTitle>{name ?? ''}</ActionBarTitle>
+          {status}
+        </span>
+      ) : (
+        <>
+          {name ? <span className="wrap-break-word">{name}</span> : null}
+          {status}
+        </>
+      )}
       {meta ? (
         status ? (
           // With a status badge the first line is full on a phone: the meta
@@ -102,6 +87,22 @@ export default function AgentPageToolbar({
     </span>
   );
 
+  if (bar)
+    return (
+      <div className="border-border mb-6 border-b pb-4">
+        <ActionBar
+          place="chrome"
+          start={
+            <div className="text-muted-foreground flex min-w-0 items-center text-sm">
+              {byline}
+            </div>
+          }
+          {...bar}
+        />
+        <OwnerInactiveNotice className="mt-4" />
+        {children}
+      </div>
+    );
   // The buttons fill the stacked row on a narrow page (the main one stretches),
   // with the ⋯ at its end.
   const action =

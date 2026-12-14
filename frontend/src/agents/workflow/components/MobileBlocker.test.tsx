@@ -62,6 +62,16 @@ describe('MobileBlocker', () => {
     expect(html).toContain('agents.workflow.mobileBlocker.title');
   });
 
+  it('shows Last used inside the phone layout', () => {
+    const html = render(
+      workflow({ last_used_at: '2026-09-08T17:11:00Z' }),
+      agentEditPath('wf1', true),
+    );
+    const meta = html.match(/<span class="([^"]*)">agents\.logs\.lastUsedAt/);
+    expect(meta).not.toBeNull();
+    expect(meta![1].split(' ')).not.toContain('hidden');
+  });
+
   // The same tabs, in the same order, as the agent sidebar; Overview is
   // this page, so it has no link.
   it("links the agent's other pages in the sidebar's order", () => {
