@@ -64,7 +64,7 @@ const CASES: Case[] = [
   },
   {
     status: 'timeout',
-    label: 'Timeout',
+    label: 'Timed out',
     variant: 'destructive',
   },
 ];
@@ -82,6 +82,13 @@ describe('ScheduleStatusBadge', () => {
       expect(html).toContain(`data-variant="${variant}"`);
     },
   );
+
+  it('uses the same timeout label in History', () => {
+    const html = renderToStaticMarkup(
+      <ScheduleStatusBadge status="timeout" context={{ history: true }} />,
+    );
+    expect(html).toContain('>Timed out<');
+  });
 
   it('passes through an extra className', () => {
     const html = renderToStaticMarkup(

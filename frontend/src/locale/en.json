@@ -1008,7 +1008,7 @@
         "running": "Running",
         "skipped": "Skipped",
         "success": "Success",
-        "timeout": "Timeout"
+        "timeout": "Timed out"
       },
       "title": "Agent Schedules",
       "toolCard": {
