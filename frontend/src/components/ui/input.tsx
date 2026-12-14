@@ -173,7 +173,8 @@ function Input(inputProps: InputProps) {
           'text-muted-foreground pointer-events-none absolute -top-2.5 left-3 max-w-[calc(100%-24px)] overflow-hidden px-2 text-xs text-ellipsis whitespace-nowrap transition-all select-none',
           LABEL_RESTING_CLASSES[size ?? 'default'],
           leftIcon
-            ? 'peer-placeholder-shown:left-8'
+            ? // Leave 12px on the right when the icon moves the resting label to 32px.
+              'peer-placeholder-shown:left-8 peer-[:placeholder-shown:not(:focus)]:max-w-[calc(100%-44px)]'
             : 'peer-placeholder-shown:left-3',
           'peer-focus:-top-2.5 peer-focus:left-3 peer-focus:text-xs @max-[6rem]/search:peer-not-focus:sr-only',
           LABEL_SURFACE_CLASSES[labelSurface],
