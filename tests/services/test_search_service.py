@@ -785,8 +785,39 @@ class TestSearchHonoursTheLinkSwitch:
         stores = {"a": _make_store(_make_embedder(), [{"text": "The passage.", "metadata": dict(metadata)}])}
         with _links({"a": {"show_links": show_links}}):
             [hit] = _run_search_sources("q", ["a"], 5, stores)
-        expected = metadata["source"] if show_links else metadata["path"]
-        assert hit == {"text": "The passage.", "title": metadata["title"], "source": expected}
+        if show_links:
+            expected = {"source": metadata["source"], "url": metadata["url"]}
+        else:
+            expected = {"source": metadata["path"]}
+        assert hit == {"text": "The passage.", "title": metadata["title"], **expected}
+
+    @pytest.mark.parametrize("show_links", [True, False])
+    def test_a_synced_files_link_is_its_url_while_on(self, show_links):
+        # A connector file's ``source`` is its path; its link in its service is in ``url``.
+        doc = {
+            "source": "Reports/plan.pdf", "url": "https://files.example.com/d/abc123/view",
+            "path": "Reports/plan.pdf", "title": "plan.pdf",
+        }
+        stores = {"a": _make_store(_make_embedder(), [{"text": "The passage.", "metadata": doc}])}
+        with _links({"a": {"show_links": show_links}}):
+            [hit] = _run_search_sources("q", ["a"], 5, stores)
+        expected = {"url": doc["url"]} if show_links else {}
+        assert hit == {"text": "The passage.", "title": "plan.pdf", "source": "Reports/plan.pdf", **expected}
+
+    def test_a_source_that_cannot_be_looked_up_gives_no_link(self):
+        doc = {"source": "Reports/plan.pdf", "url": "https://files.example.com/d/abc123/view"}
+        stores = {"a": _make_store(_make_embedder(), [{"text": "The passage.", "metadata": doc}])}
+        with _links({}):
+            [hit] = _run_search_sources("q", ["a"], 5, stores)
+        assert "url" not in hit and hit["source"] == "Reports/plan.pdf"
+
+    def test_a_link_that_is_no_web_address_is_left_out(self):
+        doc = {"source": "Reports/plan.pdf", "url": "javascript:alert(1)"}
+        stores = {"a": _make_store(_make_embedder(), [{"text": "The passage.", "metadata": doc}])}
+        with _links({"a": {"show_links": True}}) as lookup:
+            [hit] = _run_search_sources("q", ["a"], 5, stores)
+        assert "url" not in hit
+        lookup.assert_not_called()
 
     def test_a_page_without_a_path_is_named_by_its_title(self):
         page = {"source": "https://docs.example.com/install", "title": "Install guide"}
@@ -803,8 +834,9 @@ class TestSearchHonoursTheLinkSwitch:
         }
         with _links({"on": {"show_links": True}, "off": {"show_links": False}}) as lookup:
             results = _run_search_sources("q", ["on", "off"], 4, stores)
-        assert [(r["text"], r["source"]) for r in results] == [
-            ("on", "https://docs.example.com/install"), ("off", "install.md"),
+        assert [(r["text"], r["source"], r.get("url")) for r in results] == [
+            ("on", "https://docs.example.com/install", "https://docs.example.com/install"),
+            ("off", "install.md", None),
         ]
         # One lookup for the whole search.
         assert lookup.call_count == 1

@@ -481,11 +481,12 @@ The response is a JSON list, empty when the agent has no sources:
 
 ```json
 [
-  {"text": "To reset your password, open Settings...", "title": "account.md", "source": "..."}
+  {"text": "To reset your password, open Settings...", "title": "account.md", "source": "..."},
+  {"text": "Plans renew on the first...", "title": "Billing", "source": "Policies/Billing.docx", "url": "https://..."}
 ]
 ```
 
-`source` is the web address of a page from a Website source, a GitHub file, a Reddit post or a Linear issue, and the document's path for a file. When the source's **Link to the original files** is off, it is the document's path for those too (its title for a page stored without one), so no address is returned.
+`source` is the web address of a page from a Website source, a GitHub file, a Reddit post or a Linear issue, and the document's path for a file. `url` is the document's link while the source's **Link to the original files** is on: the page's web address, or a synced file's link in the service it came from (Google Drive, SharePoint, Confluence). A result whose document has no link of its own, such as an uploaded file, has no `url`. When the switch is off there is no `url`, and `source` is the document's path for web documents too (its title for a page stored without one), so no address is returned.
 
 The agent's `retrieval` [guardrails](/Agents/guardrails) run on the results: a passage a control withholds is left out, and a redaction masks a passage's text and title, not its `source`.
 

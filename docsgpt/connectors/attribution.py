@@ -264,22 +264,3 @@ class ConnectorLabelCache:
             if source:
                 labels["source"] = source
         return labels
-
-    def hidden_link_source(self, source_id: Optional[str], metadata: Optional[dict]) -> Optional[str]:
-        """The ``source`` a chunk carries in place of its address while ``source_id`` hides links.
-
-        For a caller that labels chunks without the rest of :meth:`for_source`
-        (``/api/search``). The source is looked up only for a
-        chunk whose ``source`` is an address.
-
-        Args:
-            source_id: The source the chunk was retrieved from.
-            metadata: The chunk's metadata.
-
-        Returns:
-            str | None: :func:`linkless_source`'s value, or ``None`` to keep ``source``.
-        """
-        source = linkless_source(metadata)
-        if source is None or not source_id or self._found(source_id).get("show_links"):
-            return None
-        return source

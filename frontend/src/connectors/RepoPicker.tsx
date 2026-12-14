@@ -189,7 +189,7 @@ export default function RepoPicker({
         <EmptyState
           size="xs"
           illustration="none"
-          title={t('settings.connectors.noMatches')}
+          title={t('settings.connectors.github.noMatches')}
         />
       ) : (
         <Card variant="outline" padding="none" className="overflow-hidden">

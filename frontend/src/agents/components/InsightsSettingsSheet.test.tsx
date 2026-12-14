@@ -282,6 +282,10 @@ describe('InsightsSettingsSheet', () => {
 
     it('lets Escape close it once no save is out', async () => {
       const { onOpenChange } = await render(classic());
+      // jsdom counts the open auto-focus on the X as keyboard focus, which
+      // opens its tooltip, and Escape would close that first. A panel opened
+      // by a click shows none.
+      await act(async () => (document.activeElement as HTMLElement).blur());
       await act(async () => {
         document.dispatchEvent(
           new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),

@@ -201,6 +201,8 @@ export type ParameterGroupType = {
       // A saved secret header / query value: the server sends `value: ""`
       // and this flag; an empty value on save keeps the stored one.
       has_value?: boolean;
+      // Input only. The original key of a masked secret renamed in this draft.
+      renamed_from?: string;
     };
   };
 };

@@ -755,11 +755,6 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
     navigate(targetPath);
   }, [navigate, validatedFolderId]);
 
-  const handleCancel = () => {
-    if (selectedAgent) dispatch(setSelectedAgent(null));
-    navigateBackToAgents();
-  };
-
   // Fresh sponsor details and run state after a save or a reconnect,
   // without touching unsaved fields.
   const refreshSponsors = useCallback(
@@ -884,6 +879,12 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
   const drafterConfig = useDrafterConfig();
   const { isMobile } = useMediaQuery();
   const [drafterOpen, setDrafterOpen] = useState(false);
+  const pageRef = useRef<HTMLDivElement>(null);
+  // A full docked drawer makes its page inert, whether expanded by hand
+  // or filling a narrow host. Keep a drawer beside the form in place.
+  const revealPage = () => {
+    if (isMobile || pageRef.current?.inert) setDrafterOpen(false);
+  };
   // Every template, opened from the drawer's Browse all templates.
   const [templatesOpen, setTemplatesOpen] = useState(false);
   // Bumped by the drawer's Turn on Insights: the form's Insights section
@@ -1425,7 +1426,10 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
           shape="pill"
           onClick={() => {
             // Not while it asks about the prompt's unsaved text.
-            if (promptView.leave()) scrollToDrafted();
+            if (promptView.leave()) {
+              revealPage();
+              scrollToDrafted();
+            }
           }}
         >
           {t('drafter.agent.showInAgent')}
@@ -1449,7 +1453,13 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
             <>
               <PromptReviewActions
                 review={review}
-                actions={promptReview}
+                actions={{
+                  ...promptReview,
+                  reviewOneByOne: () => {
+                    revealPage();
+                    promptReview.reviewOneByOne();
+                  },
+                }}
                 keepFocus={keepFocus}
               />
               {showInAgent}
@@ -1502,7 +1512,10 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
             type="button"
             size="sm"
             shape="pill"
-            onClick={promptView.reopenDraft}
+            onClick={() => {
+              revealPage();
+              promptView.reopenDraft();
+            }}
           >
             {t('drafter.agent.prompt.open')}
           </Button>
@@ -1645,12 +1658,12 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
 
   /**
    * Bring a part of the form that keeps Publish off into view and focus its
-   * field (the invalid one in a section). A phone's sheet closes first.
+   * field (the invalid one in a section). A drawer covering it closes first.
    */
   const goToBlocker = (blocker: PublishBlocker) => {
     const advanced = ADVANCED_BLOCKERS.includes(blocker);
     if (advanced) setIsAdvancedSectionExpanded(true);
-    if (isMobile) setDrafterOpen(false);
+    revealPage();
     const find = () => {
       const part = advanced
         ? document.getElementById(advancedSectionId)
@@ -2197,6 +2210,14 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
   const leaveGuard = useLeaveGuard(
     hasChanges || promptDraft !== null || promptView.dirty,
   );
+  // The header's Cancel asks too; Delete's exit (onDeleted) stays unguarded.
+  const handleCancel = () => {
+    leaveGuard.leaveTo(agentsListPath(validatedFolderId), {
+      beforeLeave: () => {
+        if (selectedAgent) dispatch(setSelectedAgent(null));
+      },
+    });
+  };
   // A broken connection signs in again in place, or on its connector page,
   // which is an exit like any other.
   const signInAgain = useSignInAgain({
@@ -2346,8 +2367,7 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
     !buildable && agentGaps && !agentGaps.available ? agentGaps.reason : null;
   const turnOnInsights = () => {
     if (promptViewOpen && !promptView.leave()) return;
-    // A phone's sheet covers the form the section is on.
-    if (isMobile) setDrafterOpen(false);
+    revealPage();
     setInsightsOpenSignal((signal) => signal + 1);
   };
   // Under the featured rows, while there are more templates than those.
@@ -2468,6 +2488,9 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
           variant="ghost"
           size="field"
           shape="pill"
+          // Held while a save is out: its prompt would outlive the save and
+          // still say the changes are lost.
+          disabled={publishLoading || draftLoading}
           onClick={handleCancel}
         >
           {t('agents.form.buttons.cancel')}
@@ -2519,7 +2542,7 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
   return (
     // The drafter's docked panel sits beside the page's scroller, not in it.
     <div className="relative flex h-full overflow-hidden">
-      <div className="h-full min-w-0 flex-1">
+      <div ref={pageRef} className="h-full min-w-0 flex-1">
         <SectionShell
           title={effectiveMode === 'new' ? t('agents.newAgent') : undefined}
         >

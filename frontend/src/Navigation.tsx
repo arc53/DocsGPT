@@ -40,6 +40,7 @@ import {
   type ConversationAgentFields,
   handleAbort,
   loadConversation,
+  selectConversationName,
   selectQueries,
   setConversation,
   updateConversationId,
@@ -119,6 +120,7 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
   const queries = useSelector(selectQueries);
   const conversations = useSelector(selectConversations);
   const conversationId = useSelector(selectConversationId);
+  const conversationName = useSelector(selectConversationName);
   const modalStateDeleteConv = useSelector(selectModalStateDeleteConv);
   const agents = useSelector(selectAgents);
   const sharedAgents = useSelector(selectSharedAgents);
@@ -411,7 +413,9 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
 
   // What the phone top bar names: the open chat, else the agent a new chat
   // is with. A plain new chat and every section (settings, admin, agent
-  // pages) have none; sections carry their own page heading.
+  // pages) have none; sections carry their own page heading. A chat past the
+  // sidebar's loaded page (opened from a link or search) takes the name its
+  // load returned.
   const currentConversation = conversationId
     ? conversations?.data?.find((c) => c.id === conversationId)
     : undefined;
@@ -419,7 +423,7 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
   const canEditSelectedAgent = canOpenAgentEditor(selectedAgent, agents);
   const mobileTitle = routeSection
     ? undefined
-    : (currentConversation?.name ?? selectedAgent?.name);
+    : (currentConversation?.name ?? conversationName ?? selectedAgent?.name);
 
   return (
     <>
@@ -933,7 +937,7 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
             ? (selectedAgent.image ?? '')
             : undefined
         }
-        conversationId={routeSection ? null : currentConversation?.id}
+        conversationId={routeSection ? null : conversationId}
         onRename={updateConversationName}
         onDelete={handleDeleteConversation}
         editAgentPath={

@@ -475,7 +475,6 @@ const WebsiteTree: React.FC<WebsiteTreeProps> = ({
       onClick: () => askRemove(name, isFile, node),
       disabled: busy,
       variant: 'destructive',
-      separatorBefore: true,
     });
     return options;
   };

@@ -66,6 +66,12 @@ export const toolInChat = (tool: {
 export const canAddToolToOwn = (tool: AccessFields): boolean =>
   isOwner(tool) || can(tool, 'use_in_own');
 
+/** Mirrors holds_owner_rights. A personal share can also have ownership "team". */
+export const canFixToolValues = (tool: AccessFields): boolean =>
+  isOwner(tool) ||
+  ((tool.origin === 'team' || tool.workspace?.kind === 'team') &&
+    can(tool, 'edit_credentials'));
+
 /**
  * A team-shared MCP server that signs in with OAuth. Its connection (URL,
  * auth, sign-in) is the owner's alone, since the tokens are the owner's

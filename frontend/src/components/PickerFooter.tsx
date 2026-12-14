@@ -44,10 +44,11 @@ export default function PickerFooter({
         </Link>
       </Button>
       {actionLabel && onAction ? (
+        // A picker's footer is a footer: lg, as a modal's.
         <Button
           type="button"
           variant="outline-primary"
-          shape="pill"
+          place="footer"
           onClick={onAction}
         >
           {actionLabel}

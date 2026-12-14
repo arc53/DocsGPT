@@ -470,6 +470,19 @@ describe('GuardrailsSection', () => {
     expect(setup.dataset.tone).toBe('destructive');
   });
 
+  // Audit 8: on the red needs-setup panel Remove takes the tinted surface's
+  // own look (destructive-outline), not red text on the red tint; a
+  // configured panel keeps the labelled ghost-destructive.
+  it('draws Remove as destructive-outline on a needs-setup panel', async () => {
+    await render();
+    const setup = q('guardrail-remove-policy-input')!;
+    expect(setup.dataset.variant).toBe('destructive-outline');
+    expect(setup.dataset.size).toBe('xs');
+    const ready = q('guardrail-remove-pii-input')!;
+    expect(ready.dataset.variant).toBe('ghost-destructive');
+    expect(ready.dataset.size).toBe('xs');
+  });
+
   it('puts the stage settings fields on the background surface', async () => {
     await render({
       value: {

@@ -59,7 +59,8 @@ export function PromptEditReview({
     box.scrollIntoView?.({ block: 'nearest' });
   }, [proposal]);
 
-  // One by one: bring the current change into view, and its Accept to hand.
+  // Follow each step and each explicit jump from the drawer, including
+  // a return to the same change.
   useEffect(() => {
     if (!current) return;
     textRef.current
@@ -70,7 +71,7 @@ export function PromptEditReview({
         `[data-change-id="${current}"] [data-action="accept"]`,
       )
       ?.focus();
-  }, [current]);
+  }, [current, review.focusRequest]);
 
   // The words a change shares with what it replaces stay plain, before its
   // number; only what goes is struck and only what comes is added.

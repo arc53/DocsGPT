@@ -135,7 +135,6 @@ export function useAgentMenu({
             label: t('agents.form.buttons.delete'),
             icon: Trash2,
             variant: 'destructive' as const,
-            separatorBefore: true,
             onClick: () => setDeleteState('ACTIVE'),
           },
         ]

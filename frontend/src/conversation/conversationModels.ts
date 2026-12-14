@@ -48,6 +48,11 @@ export interface ConversationState {
   queries: Query[];
   status: Status;
   conversationId: string | null;
+  /**
+   * The open chat's name, as its load returned it: the title for a chat the
+   * sidebar's loaded page doesn't hold. Dropped when the chat changes.
+   */
+  conversationName?: string | null;
 }
 
 export interface Answer {

@@ -1137,7 +1137,7 @@ function Log({
         {opened && (
           <div className="bg-secondary rounded-b-xl px-4 py-3">
             {(log.trace || improvePath) && (
-              <div className="flex flex-wrap items-center gap-2 px-2 pb-3">
+              <div className="flex flex-wrap items-center gap-2 px-2 pb-3 font-sans">
                 {log.trace && (
                   <Button
                     variant="outline"

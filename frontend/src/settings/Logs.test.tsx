@@ -166,6 +166,38 @@ describe('Logs rows', () => {
     const card = response.closest('[data-slot="card"]')!;
     expect(card.getAttribute('data-variant')).toBe('subtle');
   });
+
+  // The list is monospace; the open row's buttons are UI, so back to sans.
+  it('sets the open row buttons in sans, not the log monospace', async () => {
+    getLogs.mockResolvedValue({
+      ok: true,
+      json: () =>
+        Promise.resolve({
+          logs: [
+            {
+              ...log,
+              trace: {
+                ref: 'trace-1',
+                count: 1,
+                duration_ms: 1200,
+                summary: { llm_calls: 1 },
+              },
+            },
+          ],
+          has_more: false,
+        }),
+    });
+    await act(async () => root.render(<Logs key="traced" />));
+    const toggle = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button[aria-expanded]'),
+    ).find((el) => el.textContent?.includes('[stream_answer]'))!;
+    await act(async () => toggle.click());
+    const view = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent === 'settings.logs.trace.view',
+    )!;
+    expect(view).toBeDefined();
+    expect(view.parentElement!.className.split(' ')).toContain('font-sans');
+  });
 });
 
 describe('Logs load failure', () => {

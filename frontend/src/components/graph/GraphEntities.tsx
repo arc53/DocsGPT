@@ -301,7 +301,7 @@ export default function GraphEntities({
         </div>
         <SidePanel
           variant="docked"
-          expandable="graph-node"
+          surface="graph-node"
           open={!!panel}
           onOpenChange={(open) => {
             if (!open) setSelected(null);

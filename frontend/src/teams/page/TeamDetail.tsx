@@ -13,6 +13,7 @@ import { Avatar } from '../../components/ui/avatar';
 import { Button } from '../../components/ui/button';
 import { EmptyState } from '../../components/ui/empty-state';
 import { NavTab } from '../../components/ui/tabs';
+import { useLeaveGuard } from '../../hooks/useLeaveGuard';
 import DetailBreadcrumb from '../../navigation/DetailBreadcrumb';
 import SectionShell from '../../navigation/SectionShell';
 import { showActionToast } from '../../notifications/actionToastSlice';
@@ -59,6 +60,29 @@ export default function TeamDetail() {
   // The caller's role as the grants answer says it: fresher than the list's.
   const [liveRole, setLiveRole] = useState<TeamRole | null>(null);
   const [grantsSettled, setGrantsSettled] = useState(false);
+  // The Settings tab's unsaved name or description; the page's own exits
+  // (the crumb, the tab links) ask before dropping it, offering Save while
+  // the tab can save it (not with a blank name).
+  const [settingsDirty, setSettingsDirty] = useState(false);
+  const [settingsSave, setSettingsSave] = useState<{
+    save: () => Promise<void>;
+  } | null>(null);
+  const onSettingsLeaveSave = useCallback(
+    (save: (() => Promise<void>) | null) =>
+      setSettingsSave(save ? { save } : null),
+    [],
+  );
+  const leaveGuard = useLeaveGuard(
+    settingsDirty,
+    settingsSave && {
+      onSave: settingsSave.save,
+      name: team?.name,
+      error: (reason) =>
+        reason instanceof Error && reason.message
+          ? reason.message
+          : t('settings.teams.updateFailed'),
+    },
+  );
 
   useEffect(() => {
     dispatch(loadTeams({ token }));
@@ -163,7 +187,7 @@ export default function TeamDetail() {
           <DetailBreadcrumb
             parentLabel={t('settings.teams.label')}
             currentLabel={team.name}
-            onParentClick={() => navigate(TEAMS_ROOT)}
+            onParentClick={() => leaveGuard.leaveTo(TEAMS_ROOT)}
           />
         </div>
 
@@ -215,7 +239,10 @@ export default function TeamDetail() {
               {entry.key === current.key ? (
                 <span>{t(entry.labelKey)}</span>
               ) : (
-                <Link to={teamPath(team.id, entry.key)}>
+                <Link
+                  to={teamPath(team.id, entry.key)}
+                  onClick={leaveGuard.onNavigate()}
+                >
                   {t(entry.labelKey)}
                 </Link>
               )}
@@ -240,8 +267,16 @@ export default function TeamDetail() {
           />
         )}
         {current.key === 'usage' && <UsageTab team={team} role={role} />}
-        {current.key === 'settings' && <SettingsTab team={team} role={role} />}
+        {current.key === 'settings' && (
+          <SettingsTab
+            team={team}
+            role={role}
+            onDirtyChange={setSettingsDirty}
+            onLeaveSave={onSettingsLeaveSave}
+          />
+        )}
       </div>
+      {leaveGuard.dialog}
     </SectionShell>
   );
 }

@@ -3,6 +3,20 @@
     "openNewChat": "Abrir nuevo chat",
     "share": "Compartir"
   },
+  "actions": {
+    "cancel": "Cancelar",
+    "close": "Cerrar",
+    "copy": "Copiar",
+    "discard": "Descartar",
+    "done": "Listo",
+    "download": "Descargar",
+    "edit": "Editar",
+    "reconnect": "Reconectar",
+    "remove": "Quitar",
+    "retry": "Reintentar",
+    "syncNow": "Sincronizar ahora",
+    "takeOver": "Asumir"
+  },
   "activity": {
     "calendar": {
       "agentFilter": "Agente",
@@ -611,11 +625,6 @@
         "name": "Nombre",
         "sources": "Conocimiento"
       },
-      "leave": {
-        "description": "Se perderán los cambios que hiciste aquí.",
-        "submit": "Salir",
-        "title": "¿Salir sin guardar?"
-      },
       "modelsPopup": {
         "noOptionsMessage": "No hay modelos disponibles",
         "searchPlaceholder": "Buscar modelos...",
@@ -1154,15 +1163,25 @@
       },
       "builder": {
         "addAssignment": "Añadir asignación",
+        "addBranch": "Añadir rama",
         "addCondition": "Añadir condición",
         "advancedSettings": "Configuración avanzada",
         "agentTypePlaceholder": "Selecciona el tipo de agente",
         "aiAgent": "Agente de IA",
+        "aiInput": "Entrada",
+        "aiInputPlaceholder": "Vacío usa el mensaje del usuario. Usa {{example}} para otro contenido",
+        "aiInstructions": "Pregunta",
+        "aiInstructionsPlaceholder": "Opcional, p. ej. ¿Qué equipo debe atender este ticket?",
+        "aiIntro": "El modelo de decisión (arc-decide) lee la entrada y elige la rama que mejor encaja. Nombra y describe cada rama; Si no se ejecuta cuando ninguna encaja.",
+        "aiOutputHint": "Guarda la rama elegida, su confianza y la probabilidad de cada rama.",
         "approvalToolWarning": "Algunas acciones de {{tools}} están en «Preguntar antes», y un paso del flujo de trabajo aún no puede esperar una aprobación: la ejecución se detiene si este paso usa una. Cambia esas acciones a «Permitir» en los ajustes de la herramienta.",
         "askPersonHint": "Pausar para una aprobación o una respuesta",
         "assignValue": "Asignar valor",
         "assignment": "Asignación {{index}}",
+        "branchDescription": "Descripción",
+        "branchDescriptionPlaceholder": "Qué corresponde a esta rama",
         "branchName": "Nombre de la rama",
+        "branchNamePlaceholder": "p. ej. Facturación",
         "cannotDeleteStart": "No se puede eliminar el nodo de inicio",
         "caseNamePlaceholder": "Nombre del caso (opcional)",
         "celHint": "Usa Common Expression Language para crear una expresión personalizada. Haz referencia al estado por su nombre sin llaves (<code>query</code>), no <code>{{braced}}</code>.",
@@ -1238,7 +1257,10 @@
         "loopResultVariableHint": "La variable cuyo valor es el resultado de cada elemento. Si se deja vacía, se usa la salida del último nodo ejecutado.",
         "message": "Mensaje",
         "messageHint": "Lo que este paso envía al agente. Déjalo vacío para enviar el mensaje del usuario.",
+        "minConfidence": "Confianza mínima",
+        "minConfidenceHint": "De 0 a 1. Por debajo, se ejecuta Si no. 0 desactiva el umbral; Si no se sigue ejecutando cuando ninguna rama encaja.",
         "modeAdvanced": "Avanzado",
+        "modeAi": "IA",
         "modeSimple": "Simple",
         "modelNoStructuredOutput": "El modelo seleccionado no admite salida estructurada.",
         "modelPlaceholder": "Selecciona un modelo",
@@ -1319,7 +1341,9 @@
       },
       "nodes": {
         "agent": "Agente",
+        "aiDecision": "Decisión con IA",
         "askPerson": "Preguntar a una persona",
+        "branch": "Rama {{index}}",
         "code": "Código",
         "condition": "Si / Si no",
         "else": "Si no",
@@ -1382,6 +1406,7 @@
       "redo": "Rehacer",
       "redoHint": "Rehacer (Ctrl+Mayús+Z)",
       "removeAssignment": "Eliminar asignación {{index}}",
+      "removeBranch": "Eliminar rama {{index}}",
       "removeCondition": "Eliminar condición {{index}}",
       "retry": {
         "attempts": "Intentos máx.",
@@ -1421,6 +1446,13 @@
         "agentPrompt": "El agente «{{name}}» necesita un prompt: escribe uno o elige un prompt guardado",
         "agentSchema": "Esquema JSON del agente «{{name}}»: {{error}}",
         "agentStructuredOutput": "El modelo seleccionado para el agente «{{name}}» no admite salida estructurada",
+        "aiBranchNoConnection": "En la decisión con IA «{{name}}», la rama «{{handle}}» tiene nombre pero no una conexión de rama",
+        "aiBranchNoName": "En la decisión con IA «{{name}}», la rama «{{handle}}» tiene una conexión de rama pero no un nombre",
+        "aiDuplicateName": "La decisión con IA «{{name}}» tiene más de una rama llamada «{{branch}}»",
+        "aiMinConfidence": "La confianza mínima de la decisión con IA «{{name}}» debe ser un número de 0 a 1",
+        "aiNeedsBranch": "La decisión con IA «{{name}}» debe tener al menos una rama con nombre",
+        "aiReservedName": "La decisión con IA «{{name}}» no puede llamar a una rama «{{branch}}»: Si no recoge lo que no encaja en ninguna rama",
+        "aiTooManyBranches": "La decisión con IA «{{name}}» puede tener como máximo {{max}} ramas",
         "askPerson": {
           "answerConnections": "La respuesta «{{answer}}» de «{{name}}» tiene más de una conexión: deja solo una",
           "answerHandle": "«{{name}}» tiene una respuesta que no se puede conectar: quítala y vuelve a añadirla",
@@ -1651,6 +1683,16 @@
     },
     "profile": {
       "avatarAlt": "Avatar del usuario"
+    },
+    "unsavedChanges": {
+      "dontSave": "No guardar",
+      "leave": "Salir",
+      "leaveDescription": "Se perderán los cambios que hiciste aquí.",
+      "leaveTitle": "¿Salir sin guardar?",
+      "save": "Guardar",
+      "saveDescription": "Si no guardas, se perderán tus cambios.",
+      "saveDescriptionNamed": "Si no guardas, se perderán tus cambios en \"{{name}}\".",
+      "saveTitle": "¿Guardar los cambios antes de salir?"
     }
   },
   "convTile": {
@@ -1825,6 +1867,8 @@
       "title": "Investigación"
     },
     "retry": "Reintentar",
+    "scrollToEnd": "Desplazarse al final",
+    "scrollToStart": "Desplazarse al inicio",
     "selectModel": "Seleccionar modelo",
     "send": "Enviar",
     "sources": {
@@ -2699,9 +2743,7 @@
     "addAction": {
       "actionNamePlaceholder": "Nombre de la acción",
       "addButton": "Agregar",
-      "formatHelp": "Usa solo letras, números, guiones bajos y guiones (p. ej., `get_data`, `send_report`, etc.)",
-      "invalidFormat": "Formato de nombre de función no válido. Usa solo letras, números, guiones bajos y guiones.",
-      "title": "Nueva acción"
+      "formatHelp": "Usa letras, números, guiones bajos o guiones."
     },
     "agentDetails": {
       "actionFailed": "No funcionó. Inténtalo de nuevo.",
@@ -3436,6 +3478,11 @@
     },
     "textAriaLabel": "Texto del prompt"
   },
+  "pwa": {
+    "chatScreenshot": "Una respuesta de DocsGPT con citas de dos documentos",
+    "description": "Asistente de IA privado de código abierto y plataforma RAG autoalojada que responde a tus preguntas con citas de tus propios documentos.",
+    "sourceScreenshot": "El fragmento original de una cita en modo oscuro"
+  },
   "questions": {
     "answeredInMessage": "Respondidas en tu mensaje",
     "justAnswer": "Solo responde",
@@ -3940,6 +3987,7 @@
         "mcp_clickup": "Busca, lee y actualiza tareas, documentos y listas de ClickUp, y añade comentarios.",
         "mcp_cloudflare": "Gestiona Workers, DNS, R2 y más a través de la API de Cloudflare.",
         "mcp_coingecko": "Consulta precios de criptomonedas en tiempo real, capitalizaciones de mercado, volúmenes, monedas en tendencia e historial de precios.",
+        "mcp_composio": "Accede a herramientas de múltiples aplicaciones a través de una única conexión.",
         "mcp_context7": "Consulta documentación actualizada y ejemplos de código de bibliotecas.",
         "mcp_drawio": "Crea diagramas de flujo y otros diagramas editables con draw.io.",
         "mcp_excalidraw": "Dibuja diagramas y obtén un enlace para editarlos en Excalidraw.",
@@ -4055,6 +4103,7 @@
         "chooseRepositories": "Elegir repositorios en GitHub",
         "loadFailed": "No se pudieron cargar tus repositorios.",
         "noAppRepositories": "DocsGPT aún no ve ningún repositorio. Elige en GitHub cuáles puede leer.",
+        "noMatches": "Ningún repositorio coincide con tu búsqueda.",
         "noTokenRepositories": "Este token no puede leer ningún repositorio. Dale acceso en GitHub y vuelve a conectar.",
         "rateLimited": "GitHub limita las solicitudes de esta cuenta hasta las {{time}}. Vuelve a intentarlo después.",
         "repositories": "Repositorios",
@@ -4082,7 +4131,10 @@
         "flagged": "Posible inyección de prompt",
         "notice_many": "Las descripciones de {{formatted}} acciones parecen contener instrucciones colocadas para la IA, una posible inyección de prompt. Revísalas en Personalizar antes de permitirlas.",
         "notice_one": "La descripción de {{formatted}} acción parece contener instrucciones colocadas para la IA, una posible inyección de prompt. Revísala en Personalizar antes de permitirla.",
-        "notice_other": "Las descripciones de {{formatted}} acciones parecen contener instrucciones colocadas para la IA, una posible inyección de prompt. Revísalas en Personalizar antes de permitirlas."
+        "notice_other": "Las descripciones de {{formatted}} acciones parecen contener instrucciones colocadas para la IA, una posible inyección de prompt. Revísalas en Personalizar antes de permitirlas.",
+        "readOnlyNotice_many": "Las descripciones de {{formatted}} acciones parecen contener instrucciones colocadas para la IA, una posible inyección de prompt.",
+        "readOnlyNotice_one": "La descripción de {{formatted}} acción parece contener instrucciones colocadas para la IA, una posible inyección de prompt.",
+        "readOnlyNotice_other": "Las descripciones de {{formatted}} acciones parecen contener instrucciones colocadas para la IA, una posible inyección de prompt."
       },
       "label": "Conectores",
       "linear": {
@@ -4124,7 +4176,14 @@
         "groupLabel": "Permiso para todo en {{group}}",
         "label": "Permiso para {{action}}",
         "off": "Desactivado",
-        "saveFailed": "No se pudo guardar el permiso. Inténtalo de nuevo."
+        "saveFailed": "No se pudo guardar el permiso. Inténtalo de nuevo.",
+        "summary": {
+          "always": "Todas permitidas",
+          "ask": "Preguntar antes de cada acción",
+          "off": "Todas desactivadas"
+        },
+        "viewActions": "Ver acciones",
+        "viewActionsFor": "Ver acciones de {{tool}} ({{group}})"
       },
       "publisher": {
         "built_in": "Integrado",
@@ -4181,12 +4240,17 @@
         "ownerShortShared": "La cuenta del propietario"
       },
       "status": {
+        "accountCount_many": "{{formatted}} cuentas",
+        "accountCount_one": "{{formatted}} cuenta",
+        "accountCount_other": "{{formatted}} cuentas",
         "connect": "Conectar",
         "connected": "Conectado",
         "connectedCount": "{{formatted}} conectadas",
+        "connectedOfTotal": "{{connected}} de {{formatted}} conectadas",
         "custom": "Personalizado",
         "disabledByAdmin": "Desactivado por el administrador",
         "needsAdminSetup": "Requiere configuración del administrador",
+        "needsReconnecting": "Necesita reconectarse",
         "paused": "En pausa",
         "reconnect": "Reconectar"
       },
@@ -4267,6 +4331,7 @@
         "methodOauth": "Iniciar sesión con {{name}}",
         "methodToken": "Usar un token de acceso",
         "openSignIn": "Abrir el inicio de sesión de {{name}}",
+        "permissionChanges": "Los cambios en los permisos se guardan de inmediato.",
         "rateLimited": "{{name}} limita las solicitudes de esta cuenta hasta las {{time}}. Vuelve a intentarlo después.",
         "reconnectTitle": "Reconectar {{name}}",
         "retrievalSettings": "Configuración avanzada de recuperación",
@@ -4417,7 +4482,7 @@
         "pickerGroup": "Modelos del equipo",
         "teamModel": "Modelo del equipo"
       },
-      "testConnection": "Probar conexión",
+      "test": "Probar",
       "testHintNew": "Completa URL base, ID de modelo y clave API para habilitar las pruebas de conexión.",
       "testSuccess": "Conexión correcta."
     },
@@ -4426,25 +4491,28 @@
       "approvalAsk": "Preguntar",
       "approvalAskDescription": "Aprueba cada comando antes de que se ejecute.",
       "approvalFull": "Acceso completo",
-      "approvalFullDescription": "Ejecuta todos los comandos sin preguntar, excepto la lista de denegación de seguridad.",
       "approvalMode": "Modo de aprobación",
-      "auditDecision": "Decisión",
+      "auditCommands": "Comandos recientes",
       "auditDuration": "Duración",
       "auditDurationValue": "{{value}} ms",
       "auditEmpty": "Aún no hay actividad.",
-      "auditExit": "Salida",
+      "auditError": "No se pudieron cargar los comandos recientes.",
+      "auditExit": "Salida {{value}}",
       "auditHide": "Ocultar comandos recientes",
       "auditLoading": "Cargando…",
       "auditShow": "Mostrar comandos recientes",
       "auditTitle": "Actividad reciente",
+      "cliVersion": "CLI {{version}}",
+      "confirmAsk": "El dispositivo tiene ahora acceso completo. Vuelve a guardar para cambiar a «Preguntar».",
       "connection": "Conexión",
-      "descriptionLabel": "Descripción (visible para el agente)",
+      "descriptionHint": "Visible para el agente",
+      "descriptionLabel": "Descripción",
       "descriptionPlaceholder": "¿Para qué es esta máquina?",
       "deviceIdLabel": "ID del dispositivo",
       "edit": "Editar",
       "empty": "No hay dispositivos emparejados.",
       "fallbackName": "dispositivo",
-      "fullAccessWarning": "Acceso completo: los agentes pueden ejecutar cualquier comando en esta máquina sin preguntar. La lista de denegación de seguridad sigue aplicándose.",
+      "fullAccessWarning": "Los agentes pueden ejecutar cualquier comando en esta máquina sin preguntar. La lista de denegación de seguridad sigue aplicándose.",
       "hostLabel": "Host",
       "identity": "Identidad",
       "label": "Dispositivos",
@@ -4453,7 +4521,7 @@
       "loadError": "No se pudo cargar este dispositivo.",
       "nameLabel": "Nombre del dispositivo",
       "offline": "Desconectado",
-      "offlineHint": "No conectado. Ejecuta `docsgpt-cli host` en la máquina para ponerla en línea.",
+      "offlineHint": "No conectado. Ejecuta <code>{{command}}</code> en la máquina para ponerla en línea.",
       "online": "En línea",
       "pair": "Emparejar un dispositivo",
       "pairing": {
@@ -4462,7 +4530,6 @@
         "descriptionPlaceholder": "Visible para el agente para que pueda elegir el dispositivo correcto.",
         "expired": "Este código ha caducado. Genera uno nuevo para emparejar el dispositivo.",
         "formSubtitle": "Define un nombre, una descripción y un modo de aprobación para el nuevo dispositivo.",
-        "fullAccessWarning": "Acceso completo: los agentes pueden ejecutar cualquier comando en esta máquina sin preguntar. La lista de denegación de seguridad sigue aplicándose.",
         "installLink": "¿No tienes docsgpt-cli? Instálalo",
         "nameLabel": "Nombre del dispositivo (opcional)",
         "namePlaceholder": "p. ej. edge-server",
@@ -4473,11 +4540,14 @@
         "title": "Emparejar una máquina remota",
         "waitingForCli": "Esperando a que la CLI canjee el código…"
       },
+      "refreshConflict": "La configuración ha cambiado. Vuelve a cargarla antes de guardar.",
       "revoke": "Revocar",
       "revokeConsequence": "La CLI de este dispositivo se desconecta y se elimina el emparejamiento. Vuelve a emparejarlo para reconectarlo.",
       "revokeWarning": "¿Revocar \"{{name}}\"?",
-      "seen": "visto {{time}}",
-      "subtitle": "Empareja máquinas remotas que los agentes pueden controlar mediante comandos de shell."
+      "saveError": "No se pudieron guardar los cambios en «{{name}}».",
+      "seen": "{{status}} · visto {{time}}",
+      "subtitle": "Empareja máquinas remotas que los agentes pueden controlar mediante comandos de shell.",
+      "switchToAsk": "Cambiar a «Preguntar»"
     },
     "general": {
       "dark": "Oscuro",
@@ -4739,7 +4809,6 @@
         "shared": "Compartidos"
       },
       "label": "Prompts",
-      "leaveWithoutSaving": "Salir sin guardar",
       "loadError": "No se pudieron cargar tus prompts.",
       "loadPromptError": "No se pudo cargar este prompt.",
       "manage": "Ir a Prompts",
@@ -4749,14 +4818,12 @@
         "default": "Responde a partir de tus documentos y los cita. Si no cubren la pregunta, lo dice y responde con conocimiento general.",
         "strict": "Responde solo a partir de tus documentos, herramientas y el chat. Dice qué falta en lugar de suponer."
       },
-      "saveAndLeave": "Guardar y salir",
       "saveAsCopy": "Guardar como copia",
       "saveBlocked": {
         "content": "Escribe el texto del prompt para guardarlo.",
         "name": "Ponle un nombre al prompt para guardarlo.",
         "review": "Termina antes la revisión: «Aceptar todo» o «Descartar» en el panel."
       },
-      "saveCopyAndLeave": "Guardar como copia y salir",
       "saveFailed": "No se pudo guardar este prompt.",
       "searchPlaceholder": "Buscar prompts…",
       "sections": {
@@ -4769,7 +4836,6 @@
       "select": "Selecciona un prompt",
       "shareWithTeam": "Compartir",
       "subtitle": "Los prompts del sistema indican al modelo cómo responder. El que elijas se usa en los chats sin agente; los agentes eligen el suyo.",
-      "unsavedChanges": "Tienes cambios sin guardar que se perderán si sales sin guardar.",
       "useInChats": "Usar {{name}} en los chats",
       "view": "Ver",
       "viewNamed": "Ver {{name}}"
@@ -4965,8 +5031,6 @@
       "editConfig": "Configuración",
       "editor": {
         "cancel": "Cancelar",
-        "discard": "Descartar",
-        "discardMessage": "¿Descartar los cambios sin guardar?",
         "preview": "Vista previa",
         "previewEmpty": "Aún no hay nada que mostrar.",
         "write": "Escribir"
@@ -6187,10 +6251,16 @@
       "actions": "Acciones",
       "add": "Añadir",
       "addAction": "Agregar acción",
+      "addChecked": "Ya revisé Herramientas",
+      "addEarlier": "La herramienta se añadió con la configuración anterior. Vuelve a enviar la solicitud para crear otra herramienta.",
       "addNew": "Añadir Nuevo",
+      "addParameter": "Añadir un parámetro a {{section}}",
       "addProperty": "Agregar propiedad",
       "addTool": "Añadir herramienta",
+      "addUnconfirmed": "No se pudo confirmar si se añadió la herramienta. Revisa Herramientas antes de volver a intentarlo.",
+      "adding": "Añadiendo herramienta…",
       "authentication": "Autenticación",
+      "availableLoadFailed": "No se pudieron cargar las herramientas integradas.",
       "body": "Cuerpo",
       "bodyContentType": "Tipo de contenido del cuerpo",
       "bodyTypeHint": {
@@ -6210,8 +6280,10 @@
       "configureToolAria": "Configurar {{toolName}}",
       "connectService": "Conectar un servicio",
       "customName": "Nombre Personalizado",
+      "customNameHint": "Deja el campo en blanco para usar «{{name}}».",
       "customNamePlaceholder": "Ingresa un nombre personalizado (opcional)",
       "delete": "Eliminar",
+      "deleteAction": "Eliminar la acción «{{name}}»",
       "deleteActionConsequence": "Se elimina cuando guardes la herramienta.",
       "deleteActionWarning": "¿Eliminar \"{{name}}\"?",
       "deleteConsequence": "También se eliminan su configuración y sus acciones. No se puede deshacer.",
@@ -6228,6 +6300,7 @@
       "fieldType": "Tipo de campo",
       "fileFailed": "La herramienta se añadió, pero no se pudo poner en esta carpeta.",
       "filledBy": "Completado por",
+      "filteredGroup": "Se muestran {{shown}} de {{total}}. Los cambios del grupo se aplican a las {{total}} acciones.",
       "filters": {
         "all": "Todas"
       },
@@ -6245,7 +6318,6 @@
       "inMyChats": "En mis chats",
       "kindFilterLabel": "Filtrar por tipo",
       "label": "Herramientas",
-      "leaveWithoutSaving": "Salir sin guardar",
       "loadError": "No se pudieron cargar tus herramientas.",
       "manageInConnectors": "Gestionar en Conectores",
       "manageTools": "Ir a Herramientas",
@@ -6315,8 +6387,8 @@
           "teamOnceHint": "Todo el equipo usa la cuenta con la que inicias sesión. Pasa a ser la conexión del equipo, conectada por ti.",
           "whoSignsIn": "Quién inicia sesión"
         },
+        "test": "Probar",
         "testBeforeSave": "Prueba la conexión antes de guardar.",
-        "testConnection": "Probar conexión",
         "timeout": "Tiempo de espera (segundos)",
         "username": "Nombre de usuario"
       },
@@ -6327,14 +6399,23 @@
       "noToolsFound": "No se encontraron herramientas",
       "noToolsYet": "Aún no hay herramientas",
       "off": "Desactivada",
+      "openApiLoadFailed": "No se pudo cargar el editor de herramientas OpenAPI.",
       "pageRange_many": "{{from}}–{{to}} de {{formatted}} herramientas",
       "pageRange_one": "{{from}}–{{to}} de {{formatted}} herramienta",
       "pageRange_other": "{{from}}–{{to}} de {{formatted}} herramientas",
+      "parameterAlreadyExists": "Ya hay un parámetro con este nombre en esta sección.",
+      "parameterField": "{{section}}, {{field}} de {{name}}",
+      "parameterTypes": {
+        "integer": "Entero",
+        "string": "Cadena"
+      },
+      "parameters": "Parámetros",
       "propertyName": "Nueva clave de propiedad",
       "queryParameters": "Parámetros de Consulta",
       "reconnect": "Reconectar",
+      "removeParameter": "Eliminar {{name}} de {{section}}",
+      "renameParameter": "Cambiar el nombre de {{name}} en {{section}}",
       "save": "Guardar",
-      "saveAndLeave": "Guardar y salir",
       "saveFailed": "No se pudo guardar la configuración de la herramienta",
       "savedSecretPlaceholder": "Guardado · introduce un valor nuevo para reemplazarlo",
       "searchActions": "Buscar acciones...",
@@ -6367,7 +6448,7 @@
       "triggerLabel_one": "Herramientas, {{formatted}} seleccionada",
       "triggerLabel_other": "Herramientas, {{formatted}} seleccionadas",
       "type": "Tipo",
-      "unsavedChanges": "Tienes cambios sin guardar que se perderán si sales sin guardar.",
+      "unsavedChanges": "Cambios sin guardar",
       "url": "URL",
       "urlPlaceholder": "Ingresa url",
       "useInMyChatsAria": "Usar {{toolName}} en mis chats",
@@ -6412,7 +6493,8 @@
     "back": "Atrás",
     "close": "Cerrar",
     "collapse": "Reducir",
-    "expand": "Ampliar"
+    "expand": "Ampliar",
+    "resize": "Cambiar el tamaño del panel"
   },
   "sourceDocs": "Fuente",
   "tagline": "DocsGPT utiliza GenAI, por favor revisa información crítica utilizando fuentes.",

@@ -57,7 +57,7 @@ describe('RunDetailDrawer', () => {
     expect(panel.dataset.side).toBe('right');
     expect(panel.getAttribute('role')).toBe('dialog');
     expect(panel.className.split(' ')).toEqual(
-      expect.arrayContaining(['bg-background', 'sm:max-w-120']),
+      expect.arrayContaining(['bg-background', 'w-full', 'lg:max-w-120']),
     );
     expect(panel.querySelector('[data-slot="sheet-title"]')!.textContent).toBe(
       'Run details',

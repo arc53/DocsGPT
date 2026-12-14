@@ -53,8 +53,6 @@ describe('confirm dialog copy', () => {
   it('gives every destructive confirm a description', () => {
     const missing = confirms
       .filter(({ tag }) => tag.includes('variant="destructive"'))
-      // The unsaved-edits discard has nothing more to say.
-      .filter(({ tag }) => !tag.includes('editor.discardMessage'))
       .filter(({ tag }) => !/\bdescription=/.test(tag))
       .map(({ file }) => file);
     expect(missing).toEqual([]);
@@ -103,7 +101,8 @@ describe('confirm dialog copy', () => {
     'workspace.chat.deleteAll.confirm',
     'modals.chunk.deleteConfirmation',
     'agents.workflow.builder.deleteConfirmUnnamed',
-    'agents.form.leave.title',
+    'components.unsavedChanges.leaveTitle',
+    'components.unsavedChanges.saveTitle',
   ])('%s is a short question with no warning in it', (key) => {
     const value = String(get(key));
     expect(value).toMatch(/^[A-Z][^.?]*\?$/);

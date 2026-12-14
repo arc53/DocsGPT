@@ -1264,6 +1264,19 @@ class OpenAILLM(BaseLLM):
                 reasoning_text = self._extract_reasoning_text(delta)
                 if reasoning_text:
                     yield {"type": "thought", "thought": reasoning_text}
+                    # Already emitted as a thought. A choice forwarded for
+                    # its tool calls is parsed again, so leaving the same
+                    # reasoning on the delta records it twice for
+                    # DeepSeek-style providers. Drop it the way content is
+                    # dropped below.
+                    for key in (
+                        "reasoning_content",
+                        "reasoning",
+                        "thinking",
+                        "thinking_content",
+                    ):
+                        if getattr(delta, key, None) is not None:
+                            setattr(delta, key, None)
 
                 content = getattr(delta, "content", None)
                 finish_reason = getattr(choice, "finish_reason", None)
@@ -1292,7 +1305,11 @@ class OpenAILLM(BaseLLM):
                     delta.content = content = None
                 if isinstance(content, str) and content:
                     yield content
-                    continue
+                    # Some providers (vLLM, Gemini's OpenAI-compatible
+                    # endpoint) send the last text delta together with the
+                    # finish reason or tool calls, so the chunk still has to
+                    # go through the handling below.
+                    delta.content = content = None
 
                 has_tool_calls = bool(getattr(delta, "tool_calls", None))
 

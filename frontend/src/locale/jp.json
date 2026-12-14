@@ -3,6 +3,20 @@
     "openNewChat": "新しいチャットを開く",
     "share": "共有"
   },
+  "actions": {
+    "cancel": "キャンセル",
+    "close": "閉じる",
+    "copy": "コピー",
+    "discard": "破棄",
+    "done": "完了",
+    "download": "ダウンロード",
+    "edit": "編集",
+    "reconnect": "再接続",
+    "remove": "削除",
+    "retry": "再試行",
+    "syncNow": "今すぐ同期",
+    "takeOver": "引き継ぐ"
+  },
   "activity": {
     "calendar": {
       "agentFilter": "エージェント",
@@ -590,11 +604,6 @@
         "name": "名前",
         "sources": "ナレッジ"
       },
-      "leave": {
-        "description": "ここで行った変更は失われます。",
-        "submit": "離れる",
-        "title": "保存せずに離れますか?"
-      },
       "modelsPopup": {
         "noOptionsMessage": "利用可能なモデルがありません",
         "searchPlaceholder": "モデルを検索...",
@@ -1118,15 +1127,25 @@
       },
       "builder": {
         "addAssignment": "割り当てを追加",
+        "addBranch": "分岐を追加",
         "addCondition": "条件を追加",
         "advancedSettings": "詳細設定",
         "agentTypePlaceholder": "エージェントの種類を選択",
         "aiAgent": "AI エージェント",
+        "aiInput": "入力",
+        "aiInputPlaceholder": "空欄の場合はユーザーのメッセージを使います。別の内容には {{example}} を使用します",
+        "aiInstructions": "質問",
+        "aiInstructionsPlaceholder": "任意 (例: このチケットはどのチームが対応すべきですか?)",
+        "aiIntro": "判定モデル (arc-decide) が入力を読み、最も合う分岐を選びます。各分岐に名前と説明を付けてください。どれにも合わない場合は Else が実行されます。",
+        "aiOutputHint": "選ばれた分岐、その確信度、各分岐の確率が入ります。",
         "approvalToolWarning": "{{tools}} の一部のアクションが「事前に確認」に設定されていますが、ワークフローのステップはまだ承認を待てません。このステップがそのアクションを使うと実行が止まります。ツールの設定でそれらのアクションを「許可」にしてください。",
         "askPersonHint": "承認や回答を待つために一時停止",
         "assignValue": "値を割り当て",
         "assignment": "割り当て {{index}}",
+        "branchDescription": "説明",
+        "branchDescriptionPlaceholder": "この分岐に当てはまる内容",
         "branchName": "分岐名",
+        "branchNamePlaceholder": "例: 請求",
         "cannotDeleteStart": "開始ノードは削除できません",
         "caseNamePlaceholder": "ケース名（任意）",
         "celHint": "Common Expression Language でカスタム式を作成します。状態は名前だけで参照します（<code>query</code>）。<code>{{braced}}</code> ではありません。",
@@ -1196,7 +1215,10 @@
         "loopResultVariableHint": "各項目の結果となる値を持つ変数。空の場合は最後に実行されたノードの出力を使用します。",
         "message": "メッセージ",
         "messageHint": "このステップがエージェントに送る内容です。空のままにするとユーザーのメッセージを送ります。",
+        "minConfidence": "最低確信度",
+        "minConfidenceHint": "0 から 1。これを下回ると Else が実行されます。0 ならしきい値は無効ですが、どの分岐にも合わない場合は Else が実行されます。",
         "modeAdvanced": "詳細",
+        "modeAi": "AI",
         "modeSimple": "シンプル",
         "modelNoStructuredOutput": "選択したモデルは構造化出力に対応していません。",
         "modelPlaceholder": "モデルを選択",
@@ -1277,7 +1299,9 @@
       },
       "nodes": {
         "agent": "エージェント",
+        "aiDecision": "AI 判定",
         "askPerson": "人に確認",
+        "branch": "分岐 {{index}}",
         "code": "コード",
         "condition": "If / Else",
         "else": "Else",
@@ -1331,6 +1355,7 @@
       "redo": "やり直す",
       "redoHint": "やり直す (Ctrl+Shift+Z)",
       "removeAssignment": "割り当て {{index}} を削除",
+      "removeBranch": "分岐 {{index}} を削除",
       "removeCondition": "条件 {{index}} を削除",
       "retry": {
         "attempts": "最大試行回数",
@@ -1370,6 +1395,13 @@
         "agentPrompt": "エージェント「{{name}}」にはプロンプトが必要です。書くか、保存済みのプロンプトを選んでください",
         "agentSchema": "エージェント「{{name}}」の JSON スキーマ: {{error}}",
         "agentStructuredOutput": "エージェント「{{name}}」で選択したモデルは構造化出力に対応していません",
+        "aiBranchNoConnection": "AI 判定「{{name}}」の分岐「{{handle}}」には名前がありますが、分岐の接続がありません",
+        "aiBranchNoName": "AI 判定「{{name}}」の分岐「{{handle}}」には分岐の接続がありますが、名前がありません",
+        "aiDuplicateName": "AI 判定「{{name}}」に「{{branch}}」という名前の分岐が複数あります",
+        "aiMinConfidence": "AI 判定「{{name}}」の最低確信度は 0 から 1 の数値にしてください",
+        "aiNeedsBranch": "AI 判定「{{name}}」には名前の付いた分岐が少なくとも 1 つ必要です",
+        "aiReservedName": "AI 判定「{{name}}」では分岐を「{{branch}}」と名付けられません。どの分岐にも合わないものは Else が受け取ります",
+        "aiTooManyBranches": "AI 判定「{{name}}」の分岐は最大 {{max}} 個です",
         "askPerson": {
           "answerConnections": "「{{name}}」の回答「{{answer}}」に接続が複数あります。1 つだけ残してください",
           "answerHandle": "「{{name}}」に接続できない回答があります。削除してから追加し直してください",
@@ -1598,6 +1630,16 @@
     },
     "profile": {
       "avatarAlt": "ユーザーのアバター"
+    },
+    "unsavedChanges": {
+      "dontSave": "保存しない",
+      "leave": "離れる",
+      "leaveDescription": "ここで行った変更は失われます。",
+      "leaveTitle": "保存せずに離れますか?",
+      "save": "保存",
+      "saveDescription": "保存しない場合、変更は失われます。",
+      "saveDescriptionNamed": "保存しない場合、「{{name}}」への変更は失われます。",
+      "saveTitle": "離れる前に変更を保存しますか?"
     }
   },
   "convTile": {
@@ -1763,6 +1805,8 @@
       "title": "リサーチ"
     },
     "retry": "再試行",
+    "scrollToEnd": "末尾までスクロール",
+    "scrollToStart": "先頭までスクロール",
     "selectModel": "モデルを選択",
     "send": "送信",
     "sources": {
@@ -2563,9 +2607,7 @@
     "addAction": {
       "actionNamePlaceholder": "アクション名",
       "addButton": "追加",
-      "formatHelp": "英字、数字、アンダースコア、ハイフンのみを使用してください（例: `get_data`、`send_report` など）",
-      "invalidFormat": "関数名の形式が無効です。英字、数字、アンダースコア、ハイフンのみを使用してください。",
-      "title": "新しいアクション"
+      "formatHelp": "英字、数字、アンダースコア、ハイフンを使用してください。"
     },
     "agentDetails": {
       "actionFailed": "うまくいきませんでした。もう一度お試しください。",
@@ -3278,6 +3320,11 @@
     },
     "textAriaLabel": "プロンプトテキスト"
   },
+  "pwa": {
+    "chatScreenshot": "2 つの文書を引用した DocsGPT の回答",
+    "description": "オープンソースのプライベート AI アシスタントとセルフホスト型の RAG プラットフォーム。お手持ちの文書をもとに、出典を示して回答します。",
+    "sourceScreenshot": "ダークモードで表示された引用元の原文"
+  },
   "questions": {
     "answeredInMessage": "メッセージで回答済み",
     "justAnswer": "そのまま回答",
@@ -3760,6 +3807,7 @@
         "mcp_clickup": "ClickUp のタスク、ドキュメント、リストを検索、閲覧、更新し、コメントを追加します。",
         "mcp_cloudflare": "Cloudflare API を通じて Workers、DNS、R2 などを管理します。",
         "mcp_coingecko": "暗号資産のリアルタイム価格、時価総額、取引量、トレンドのコイン、価格履歴を調べます。",
+        "mcp_composio": "1つの接続で複数のアプリのツールにアクセスできます。",
         "mcp_context7": "ライブラリの最新ドキュメントとコード例を参照します。",
         "mcp_drawio": "draw.io で編集可能なフローチャートやその他の図を作成します。",
         "mcp_excalidraw": "図を描き、Excalidraw で編集できるリンクを取得します。",
@@ -3873,6 +3921,7 @@
         "chooseRepositories": "GitHub でリポジトリを選択",
         "loadFailed": "リポジトリを読み込めませんでした。",
         "noAppRepositories": "DocsGPT からはまだリポジトリが見えません。読み取りを許可するリポジトリを GitHub で選択してください。",
+        "noMatches": "検索に一致するリポジトリはありません。",
         "noTokenRepositories": "このトークンで読み取れるリポジトリがありません。GitHub でアクセス権を付与してから再接続してください。",
         "rateLimited": "GitHub はこのアカウントからのリクエストを {{time}} まで制限しています。その後でもう一度お試しください。",
         "repositories": "リポジトリ",
@@ -3895,7 +3944,9 @@
       "injection": {
         "flagged": "プロンプトインジェクションの疑い",
         "notice_one": "{{formatted}} 件のアクションの説明に、AI 向けに仕込まれた指示のような記述があります（プロンプトインジェクションの疑い）。許可する前に「カスタマイズ」で確認してください。",
-        "notice_other": "{{formatted}} 件のアクションの説明に、AI 向けに仕込まれた指示のような記述があります（プロンプトインジェクションの疑い）。許可する前に「カスタマイズ」で確認してください。"
+        "notice_other": "{{formatted}} 件のアクションの説明に、AI 向けに仕込まれた指示のような記述があります（プロンプトインジェクションの疑い）。許可する前に「カスタマイズ」で確認してください。",
+        "readOnlyNotice_one": "{{formatted}} 件のアクションの説明に、AI 向けに仕込まれた指示のような記述があります（プロンプトインジェクションの疑い）。",
+        "readOnlyNotice_other": "{{formatted}} 件のアクションの説明に、AI 向けに仕込まれた指示のような記述があります（プロンプトインジェクションの疑い）。"
       },
       "label": "コネクタ",
       "linear": {
@@ -3935,7 +3986,14 @@
         "groupLabel": "{{group}} すべての権限",
         "label": "{{action}} の権限",
         "off": "オフ",
-        "saveFailed": "権限を保存できませんでした。もう一度お試しください。"
+        "saveFailed": "権限を保存できませんでした。もう一度お試しください。",
+        "summary": {
+          "always": "すべて許可",
+          "ask": "すべて事前に確認",
+          "off": "すべてオフ"
+        },
+        "viewActions": "アクションを表示",
+        "viewActionsFor": "{{tool}}（{{group}}）のアクションを表示"
       },
       "publisher": {
         "built_in": "組み込み",
@@ -3988,12 +4046,15 @@
         "ownerShortShared": "オーナーのアカウント"
       },
       "status": {
+        "accountCount_other": "{{formatted}} アカウント",
         "connect": "接続",
         "connected": "接続済み",
         "connectedCount": "{{formatted}} 件接続済み",
+        "connectedOfTotal": "{{formatted}} 件中 {{connected}} 件接続済み",
         "custom": "カスタム",
         "disabledByAdmin": "管理者により無効",
         "needsAdminSetup": "管理者の設定が必要",
+        "needsReconnecting": "再接続が必要",
         "paused": "一時停止中",
         "reconnect": "再接続"
       },
@@ -4072,6 +4133,7 @@
         "methodOauth": "{{name}} でサインイン",
         "methodToken": "アクセストークンを使用",
         "openSignIn": "{{name}} のサインインを開く",
+        "permissionChanges": "権限の変更はすぐに保存されます。",
         "rateLimited": "{{name}} はこのアカウントからのリクエストを {{time}} まで制限しています。その後でもう一度お試しください。",
         "reconnectTitle": "{{name}} に再接続",
         "retrievalSettings": "検索の詳細設定",
@@ -4219,7 +4281,7 @@
         "pickerGroup": "チームのモデル",
         "teamModel": "チームのモデル"
       },
-      "testConnection": "接続をテスト",
+      "test": "テスト",
       "testHintNew": "接続テストを有効にするには、ベース URL、モデル ID、API キーを入力してください。",
       "testSuccess": "接続に成功しました。"
     },
@@ -4228,25 +4290,28 @@
       "approvalAsk": "毎回確認",
       "approvalAskDescription": "実行前にすべてのコマンドを承認します。",
       "approvalFull": "フルアクセス",
-      "approvalFullDescription": "安全のための拒否リストを除き、すべてのコマンドを確認なしで実行します。",
       "approvalMode": "承認モード",
-      "auditDecision": "判定",
+      "auditCommands": "最近のコマンド",
       "auditDuration": "所要時間",
       "auditDurationValue": "{{value}} ミリ秒",
       "auditEmpty": "アクティビティはまだありません。",
-      "auditExit": "終了コード",
+      "auditError": "最近のコマンドを読み込めませんでした。",
+      "auditExit": "終了コード {{value}}",
       "auditHide": "最近のコマンドを非表示",
       "auditLoading": "読み込み中…",
       "auditShow": "最近のコマンドを表示",
       "auditTitle": "最近のアクティビティ",
+      "cliVersion": "CLI {{version}}",
+      "confirmAsk": "このデバイスは現在「フルアクセス」に設定されています。「毎回確認」に切り替えるには、もう一度保存してください。",
       "connection": "接続",
-      "descriptionLabel": "説明（エージェントに表示されます）",
+      "descriptionHint": "エージェントに表示されます",
+      "descriptionLabel": "説明",
       "descriptionPlaceholder": "このマシンの用途は？",
       "deviceIdLabel": "デバイスID",
       "edit": "編集",
       "empty": "ペアリング済みのデバイスはありません。",
       "fallbackName": "デバイス",
-      "fullAccessWarning": "フルアクセス: エージェントは確認なしでこのマシン上の任意のコマンドを実行できます。安全のための拒否リストは引き続き適用されます。",
+      "fullAccessWarning": "エージェントは確認なしでこのマシン上の任意のコマンドを実行できます。安全のための拒否リストは引き続き適用されます。",
       "hostLabel": "ホスト",
       "identity": "識別情報",
       "label": "デバイス",
@@ -4255,7 +4320,7 @@
       "loadError": "このデバイスを読み込めませんでした。",
       "nameLabel": "デバイス名",
       "offline": "オフライン",
-      "offlineHint": "接続されていません。マシン上で `docsgpt-cli host` を実行してオンラインにしてください。",
+      "offlineHint": "接続されていません。マシン上で <code>{{command}}</code> を実行してオンラインにしてください。",
       "online": "オンライン",
       "pair": "デバイスをペアリング",
       "pairing": {
@@ -4264,7 +4329,6 @@
         "descriptionPlaceholder": "エージェントが適切なデバイスを選べるように表示されます。",
         "expired": "このコードは期限切れです。新しいコードを生成してデバイスをペアリングしてください。",
         "formSubtitle": "新しいデバイスの名前、説明、承認モードを設定します。",
-        "fullAccessWarning": "フルアクセス: エージェントは確認なしでこのマシン上の任意のコマンドを実行できます。安全のための拒否リストは引き続き適用されます。",
         "installLink": "docsgpt-cliがない場合はインストール",
         "nameLabel": "デバイス名（任意）",
         "namePlaceholder": "例: edge-server",
@@ -4275,11 +4339,14 @@
         "title": "リモートマシンをペアリング",
         "waitingForCli": "CLIがコードを使用するのを待機中…"
       },
+      "refreshConflict": "設定が変更されました。保存する前に、もう一度最新の設定を読み込んでください。",
       "revoke": "取り消し",
       "revokeConsequence": "このデバイスの CLI は切断され、ペアリングが解除されます。再接続するには、もう一度ペアリングしてください。",
       "revokeWarning": "「{{name}}」を取り消しますか？",
-      "seen": "{{time}}に確認",
-      "subtitle": "エージェントがシェルコマンドで操作できるリモートマシンをペアリングします。"
+      "saveError": "「{{name}}」の変更を保存できませんでした。",
+      "seen": "{{status}} · {{time}}に確認",
+      "subtitle": "エージェントがシェルコマンドで操作できるリモートマシンをペアリングします。",
+      "switchToAsk": "「毎回確認」に切り替える"
     },
     "general": {
       "dark": "ダーク",
@@ -4530,7 +4597,6 @@
         "shared": "共有"
       },
       "label": "プロンプト",
-      "leaveWithoutSaving": "保存せずに離れる",
       "loadError": "プロンプトを読み込めませんでした。",
       "loadPromptError": "このプロンプトを読み込めませんでした。",
       "manage": "プロンプトへ移動",
@@ -4540,14 +4606,12 @@
         "default": "ドキュメントをもとに回答し、出典を示します。ドキュメントで答えられない場合はその旨を伝え、一般的な知識で回答します。",
         "strict": "ドキュメント、ツール、チャットの内容だけから回答します。推測せず、足りない情報を伝えます。"
       },
-      "saveAndLeave": "保存して離れる",
       "saveAsCopy": "コピーとして保存",
       "saveBlocked": {
         "content": "保存するにはプロンプトの本文を入力してください。",
         "name": "保存するにはプロンプトに名前を付けてください。",
         "review": "先にレビューを終えてください。パネルで「すべて採用」または「破棄」を選びます。"
       },
-      "saveCopyAndLeave": "コピーとして保存して移動",
       "saveFailed": "このプロンプトを保存できませんでした。",
       "searchPlaceholder": "プロンプトを検索…",
       "sections": {
@@ -4560,7 +4624,6 @@
       "select": "プロンプトを選択",
       "shareWithTeam": "共有",
       "subtitle": "システムプロンプトは、モデルの回答方法を指示します。選んだプロンプトはエージェントを使わないチャットで使われ、エージェントはそれぞれ独自のものを選びます。",
-      "unsavedChanges": "保存されていない変更があります。保存せずに離れると失われます。",
       "useInChats": "{{name}} をチャットで使用",
       "view": "表示",
       "viewNamed": "{{name}} を表示"
@@ -4743,8 +4806,6 @@
       "editConfig": "設定",
       "editor": {
         "cancel": "キャンセル",
-        "discard": "破棄",
-        "discardMessage": "保存されていない変更を破棄しますか?",
         "preview": "プレビュー",
         "previewEmpty": "プレビューする内容がまだありません。",
         "write": "編集"
@@ -5900,10 +5961,16 @@
       "actions": "アクション",
       "add": "追加",
       "addAction": "アクションを追加",
+      "addChecked": "ツール一覧を確認しました",
+      "addEarlier": "以前の設定でツールが追加されました。別のツールを作成するには、もう一度送信してください。",
       "addNew": "新規追加",
+      "addParameter": "{{section}}にパラメーターを追加",
       "addProperty": "プロパティを追加",
       "addTool": "ツールを追加",
+      "addUnconfirmed": "ツールが追加されたか確認できませんでした。再試行する前にツール一覧を確認してください。",
+      "adding": "ツールを追加中…",
       "authentication": "認証",
+      "availableLoadFailed": "組み込みツールを読み込めませんでした。",
       "body": "ボディ",
       "bodyContentType": "ボディのコンテンツタイプ",
       "bodyTypeHint": {
@@ -5923,8 +5990,10 @@
       "configureToolAria": "{{toolName}}を設定",
       "connectService": "サービスを接続",
       "customName": "カスタム名",
+      "customNameHint": "空欄の場合は「{{name}}」を使用します。",
       "customNamePlaceholder": "カスタム名を入力（任意）",
       "delete": "削除",
+      "deleteAction": "アクション「{{name}}」を削除",
       "deleteActionConsequence": "ツールを保存すると削除されます。",
       "deleteActionWarning": "「{{name}}」を削除しますか？",
       "deleteConsequence": "設定とアクションも削除されます。この操作は元に戻せません。",
@@ -5940,6 +6009,7 @@
       "fieldType": "フィールドタイプ",
       "fileFailed": "ツールは追加されましたが、このフォルダーには入れられませんでした。",
       "filledBy": "入力元",
+      "filteredGroup": "{{total}} 件中 {{shown}} 件を表示しています。グループの変更は全 {{total}} 件に適用されます。",
       "filters": {
         "all": "すべて"
       },
@@ -5957,7 +6027,6 @@
       "inMyChats": "自分のチャットで使用",
       "kindFilterLabel": "種類で絞り込む",
       "label": "ツール",
-      "leaveWithoutSaving": "保存せずに離れる",
       "loadError": "ツールを読み込めませんでした。",
       "manageInConnectors": "コネクタで管理",
       "manageTools": "ツールへ移動",
@@ -6026,8 +6095,8 @@
           "teamOnceHint": "チームの全員が、あなたがサインインしたアカウントを使います。あなたが接続した、チームの接続になります。",
           "whoSignsIn": "サインインする人"
         },
+        "test": "テスト",
         "testBeforeSave": "保存する前に接続をテストしてください。",
-        "testConnection": "接続をテスト",
         "timeout": "タイムアウト（秒）",
         "username": "ユーザー名"
       },
@@ -6038,13 +6107,22 @@
       "noToolsFound": "ツールが見つかりません",
       "noToolsYet": "ツールはまだありません",
       "off": "オフ",
+      "openApiLoadFailed": "OpenAPI ツールエディターを読み込めませんでした。",
       "pageRange_one": "ツール {{formatted}}件中 {{from}}–{{to}}件",
       "pageRange_other": "ツール {{formatted}}件中 {{from}}–{{to}}件",
+      "parameterAlreadyExists": "このセクションには同じ名前のパラメーターが既にあります。",
+      "parameterField": "{{section}}、{{name}} の{{field}}",
+      "parameterTypes": {
+        "integer": "整数",
+        "string": "文字列"
+      },
+      "parameters": "パラメーター",
       "propertyName": "新しいプロパティキー",
       "queryParameters": "クエリパラメータ",
       "reconnect": "再接続",
+      "removeParameter": "{{section}}から {{name}} を削除",
+      "renameParameter": "{{section}}の {{name}} の名前を変更",
       "save": "保存",
-      "saveAndLeave": "保存して離れる",
       "saveFailed": "ツール設定の保存に失敗しました",
       "savedSecretPlaceholder": "保存済み · 置き換えるには新しい値を入力",
       "searchActions": "アクションを検索...",
@@ -6076,7 +6154,7 @@
       "triggerLabel_one": "ツール、{{formatted}} 件選択中",
       "triggerLabel_other": "ツール、{{formatted}} 件選択中",
       "type": "タイプ",
-      "unsavedChanges": "保存されていない変更があります。保存せずに離れると失われます。",
+      "unsavedChanges": "未保存の変更",
       "url": "URL",
       "urlPlaceholder": "URLを入力",
       "useInMyChatsAria": "{{toolName}} を自分のチャットで使用",
@@ -6116,7 +6194,8 @@
     "back": "戻る",
     "close": "閉じる",
     "collapse": "縮小",
-    "expand": "拡大"
+    "expand": "拡大",
+    "resize": "パネルのサイズを変更"
   },
   "sourceDocs": "ソース",
   "tagline": "DocsGPTはGenAIを使用しています。重要な情報はソースで確認してください。",

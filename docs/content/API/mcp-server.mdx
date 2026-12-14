@@ -25,6 +25,7 @@ This is the opposite direction from [MCP tools](/Tools/mcp-tools), where a DocsG
 - `text`: the passage.
 - `title`: the file or page title.
 - `source`: where the passage came from, such as a file name or URL.
+- `url`: the document's link (a web page's address, or a synced file's link in its service), present only while its source's **Link to the original files** is on and the document has one.
 
 An agent with no sources returns an empty list. Each search is recorded as a trace for the agent's owner, like a call to the [Search API](/API/agent-api#search-api). The agent's `retrieval` guardrails run on the results as they do there: a passage a control withholds is left out. When a `policy` control would call a model and the payer's allowance or the agent's token limit is used up, the tool raises a permission error with that limit's message, as it does for a paused agent.
 

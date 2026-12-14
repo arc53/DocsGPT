@@ -288,6 +288,7 @@ export default function ScheduleFormModal({
 
   return (
     <Modal
+      longForm
       open={open}
       onOpenChange={(o) => !o && onClose()}
       hideTitle

@@ -69,6 +69,11 @@ models_ns = Namespace("models", description="Available models", path="/api")
 _CONTEXT_WINDOW_MIN = 1_000
 _CONTEXT_WINDOW_MAX = 10_000_000
 
+# Seconds "Test connection" waits on a silent endpoint (connecting, or between
+# bytes of the reply; a socket timeout, not a total deadline). A reasoning
+# model can take well over 5 s to return even a one-token reply.
+_CONNECTION_TEST_TIMEOUT = 20
+
 
 def _user_id_or_401():
     decoded_token = request.decoded_token
@@ -784,7 +789,7 @@ def _run_connection_test(
             url,
             json=payload,
             headers=headers,
-            timeout=5,
+            timeout=_CONNECTION_TEST_TIMEOUT,
             allow_redirects=False,
         )
     except UnsafeUserUrlError as e:
@@ -825,7 +830,7 @@ class UserModelTestPayloadResource(Resource):
             "base_url / api_key) without saving. Used by the UI's 'Test "
             "connection' button so the user can validate before they "
             "Save. Uses the selected API protocol with the same SSRF guard "
-            "and 5s timeout as the by-id variant."
+            "and 20s inactivity timeout as the by-id variant."
         )
     )
     def post(self):
@@ -870,7 +875,8 @@ class UserModelTestResource(Resource):
             "base_url / upstream_model_id / encrypted api_key, but "
             "any of those can be overridden via the request body so "
             "the UI can test in-flight edits before saving. Used by "
-            "the 'Test connection' button in edit mode."
+            "the 'Test connection' button in edit mode. Gives up when "
+            "the endpoint stays silent for 20s."
         )
     )
     def post(self, model_id):

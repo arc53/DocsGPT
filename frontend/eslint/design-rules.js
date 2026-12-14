@@ -90,3 +90,32 @@ export const pageSelectors = [
       'A link is <Button variant="link" size="inline" asChild> around the <a>, never a raw <a> styled as a link. See DESIGN.md "Button".',
   })),
 ];
+
+// DESIGN.md "Status marks": a status is said once, by the parts that draw
+// the level's colour and glyph. Rolled out one directory at a time (see
+// eslint.config.js), so app code only, like pageSelectors.
+const STATUS_TEXT =
+  '/(^|[\\s:])text-(warning|destructive|success|info)(\\u002f\\d+)?(\\s|$)/';
+const STATUS_VARIANT = '/^(success|warning|destructive|info)$/';
+
+/** @type {{ selector: string, message: string }[]} */
+export const statusSelectors = [
+  // S1: a coloured sentence. Any string in a <p>, <span> or <div>'s
+  // className, cn() and templates included; one report per element. Icons
+  // and class maps are left alone on purpose: stat tiles, trend arrows and
+  // thumbs are not statuses. `(\s|$)` after the token leaves
+  // text-*-foreground and text-destructive-text (a red action label) out.
+  {
+    selector: `JSXOpeningElement[name.name=/^(p|span|div)$/] > JSXAttribute[name.name="className"]:has(Literal[value=${STATUS_TEXT}], TemplateElement[value.raw=${STATUS_TEXT}])`,
+    message:
+      'A status is said once. A message is an Alert, or `InlineMessage` where there is no room; a state is a `StatusTag`, `StatusMark` or `StatusGlyph`; a reason beside it is `text-muted-foreground`. See DESIGN.md "Status marks".',
+  },
+  // S2: a coloured Badge as a state. A literal variant, written as a string
+  // attribute or anywhere in the expression (a ternary's branches); one
+  // report per Badge.
+  {
+    selector: `JSXOpeningElement[name.name="Badge"] > JSXAttribute[name.name="variant"]:has(Literal[value=${STATUS_VARIANT}])`,
+    message:
+      'A state is `<StatusTag level>`. A kind takes its variant from its own table (`getMethodBadgeVariant`, `actionTone`). See DESIGN.md "Status marks".',
+  },
+];

@@ -474,6 +474,7 @@ export default function ImportAgentModal({
 
   return (
     <Modal
+      longForm={Boolean(plan && !warnings)}
       open={modalState === 'ACTIVE'}
       onOpenChange={(o) => !o && handleClose()}
       title={t('modals.importAgent.title')}

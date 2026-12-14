@@ -71,6 +71,24 @@ const messages = () =>
   container.querySelector<HTMLElement>('[data-testid="messages"]')!;
 
 describe('Conversation docked companion', () => {
+  it('opens sources at the remembered artifact width', async () => {
+    const key = 'docsgpt-side-panel:artifact';
+    localStorage.setItem(key, JSON.stringify({ w: 575, full: false }));
+    try {
+      await act(async () => root.render(<Conversation />));
+      await act(async () => messages().click());
+      const panel = container.querySelector<HTMLElement>(
+        '[data-slot="side-panel"]',
+      )!;
+      expect(panel.dataset.width).toBe('575');
+      expect(
+        panel.querySelector('[aria-label="sidePanel.expand"]'),
+      ).not.toBeNull();
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
   it('keeps the split layout until the panel has shrunk out', async () => {
     await act(async () => root.render(<Conversation />));
     expect(messages().dataset.split).toBe('false');

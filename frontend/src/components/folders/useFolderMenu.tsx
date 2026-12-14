@@ -116,7 +116,6 @@ export function useFolderMenu(
         label: t('folders.delete'),
         onClick: () => setDialog({ mode: 'delete', folder }),
         variant: 'destructive',
-        separatorBefore: true,
       },
     ];
   };

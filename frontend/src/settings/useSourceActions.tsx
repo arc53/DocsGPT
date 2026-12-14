@@ -409,7 +409,6 @@ export function useSourceActions({
           : t('settings.sources.deleteSource'),
         onClick: () => setToDelete(doc),
         variant: 'destructive',
-        separatorBefore: true,
       });
     }
 

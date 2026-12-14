@@ -137,6 +137,7 @@ import {
 } from './nodeResources';
 import {
   type AgentNodeConfig,
+  aiDecisionErrors,
   findFreePosition,
   NO_ESCAPE,
   normalizeConditionCases,
@@ -436,6 +437,15 @@ function WorkflowBuilderInner() {
   const justSavedWorkflowId = useRef<string | null>(null);
 
   const reactFlowWrapper = useRef<HTMLDivElement>(null);
+  const paletteRef = useRef<HTMLDivElement>(null);
+  const [canvasCovered, setCanvasCovered] = useState(false);
+  const handleCanvasCover = useCallback((panel: HTMLElement | null) => {
+    // The palette sits outside the panel host. Move focus before its
+    // buttons become disabled on a snap or a change of host width.
+    if (panel && paletteRef.current?.contains(document.activeElement))
+      panel.focus({ preventScroll: true });
+    setCanvasCovered(!!panel);
+  }, []);
 
   const [selectedNode, setSelectedNode] = useState<Node | null>(null);
   const [workflowName, setWorkflowName] = useState('New Workflow');
@@ -1041,9 +1051,9 @@ function WorkflowBuilderInner() {
   }, [selectedNode, deleteLeaving]);
 
   // Clone the open node beside itself and open the copy, once the open
-  // node lets go. The copy waits for the render after that: Save and leave
-  // puts the prompt view's text on the node just before it lets go, so the
-  // copy holds it.
+  // node lets go. The copy waits for the render after that: the leave
+  // dialog's Save puts the prompt view's text on the node just before it
+  // lets go, so the copy holds it.
   const [duplicateOf, setDuplicateOf] = useState<string | null>(null);
   const handleDuplicateNode = useCallback(() => {
     if (!selectedNode || selectedNode.type === 'start') return;
@@ -1199,17 +1209,27 @@ function WorkflowBuilderInner() {
     if (!openNodeId || !canvas || typeof ResizeObserver === 'undefined') {
       return;
     }
-    const reveal = () => {
-      const node = reactFlowInstance.getNode(openNodeId);
-      if (!node?.positionAbsolute) return;
+    const host = canvas.parentElement;
+    const getPanel = () => host?.querySelector('[data-slot="side-panel"]');
+    const visibleCanvas = () => {
       const rect = canvas.getBoundingClientRect();
       // At full width the panel lies over the canvas instead of beside it.
-      const panel = canvas.parentElement?.querySelector(
-        '[data-slot="side-panel"]',
-      );
+      const panel = getPanel();
       const right = panel
         ? Math.min(rect.right, panel.getBoundingClientRect().left)
         : rect.right;
+      return { width: right - rect.left, height: rect.height };
+    };
+    let settledWidth: number | undefined;
+    const reveal = () => {
+      if (host?.hasAttribute('data-resizing-panel')) return;
+      // A click or cancelled drag also fires panelresizeend. Preserve the
+      // user's pan if the canvas ends up with the same visible width.
+      const visible = visibleCanvas();
+      if (visible.width === settledWidth) return;
+      settledWidth = visible.width;
+      const node = reactFlowInstance.getNode(openNodeId);
+      if (!node?.positionAbsolute) return;
       const next = panToReveal(
         reactFlowInstance.getViewport(),
         {
@@ -1217,7 +1237,7 @@ function WorkflowBuilderInner() {
           width: node.width ?? 0,
           height: node.height ?? 0,
         },
-        { width: right - rect.left, height: rect.height },
+        visible,
       );
       if (!next) return;
       const reduced =
@@ -1227,20 +1247,26 @@ function WorkflowBuilderInner() {
         duration: reduced ? 0 : REVEAL_PAN_MS,
       });
     };
-    // The first report is the width the node opened at, not a change.
-    let width: number | null = null;
     let timer: number | undefined;
-    const observer = new ResizeObserver(([entry]) => {
-      const nextWidth = entry.contentRect.width;
-      const changed = width !== null && nextWidth !== width;
-      width = nextWidth;
-      if (!changed) return;
-      // The panel's width animates: wait for its last frame.
+    const scheduleReveal = () => {
+      // A pause mid-drag isn't the end. On release allow the snap to settle.
       window.clearTimeout(timer);
+      if (host?.hasAttribute('data-resizing-panel')) return;
+      if (settledWidth === undefined) {
+        settledWidth = visibleCanvas().width;
+        return;
+      }
       timer = window.setTimeout(reveal, REVEAL_SETTLE_MS);
-    });
+    };
+    // A full panel reserves its collapsed width. Only the panel changes
+    // width as it uncovers the canvas.
+    const observer = new ResizeObserver(scheduleReveal);
     observer.observe(canvas);
+    const panel = getPanel();
+    if (panel) observer.observe(panel);
+    host?.addEventListener('panelresizeend', scheduleReveal);
     return () => {
+      host?.removeEventListener('panelresizeend', scheduleReveal);
       observer.disconnect();
       window.clearTimeout(timer);
     };
@@ -1385,6 +1411,7 @@ function WorkflowBuilderInner() {
         isCanvasTarget(e.target)
       ) {
         e.preventDefault();
+        if (canvasCovered) return;
         deleteLeaving(
           nodes.filter((n) => n.selected || n.id === selectedNode?.id),
           edges.filter((edge) => edge.selected),
@@ -1404,6 +1431,7 @@ function WorkflowBuilderInner() {
     edges,
     selectedNode,
     deleteLeaving,
+    canvasCovered,
     undo,
     redo,
     showPreview,
@@ -1916,16 +1944,29 @@ function WorkflowBuilderInner() {
     conditionNodes.forEach((node) => {
       const conditionTitle = node.data?.title || node.id;
       const conditionMode = node.data?.config?.mode || 'simple';
+      const isAi = conditionMode === 'ai';
       const cases = (node.data?.config?.cases || []) as ConditionCase[];
-      if (
-        !cases.length ||
-        !cases.some((c: ConditionCase) => Boolean((c.expression || '').trim()))
-      ) {
+      // A rule case is set by its expression; an AI decision's branch by its name.
+      const caseFilled = (c: ConditionCase) =>
+        Boolean(((isAi ? c.name : c.expression) || '').trim());
+      if (!cases.length || !cases.some(caseFilled)) {
         errors.push(
-          t('agents.workflow.validation.conditionNeedsCase', {
-            ...NO_ESCAPE,
-            name: conditionTitle,
-          }),
+          t(
+            isAi
+              ? 'agents.workflow.validation.aiNeedsBranch'
+              : 'agents.workflow.validation.conditionNeedsCase',
+            { ...NO_ESCAPE, name: conditionTitle },
+          ),
+        );
+      }
+      if (isAi) {
+        errors.push(
+          ...aiDecisionErrors(
+            t,
+            conditionTitle,
+            cases,
+            node.data?.config?.min_confidence,
+          ),
         );
       }
 
@@ -2021,24 +2062,26 @@ function WorkflowBuilderInner() {
         const handle = (conditionCase.sourceHandle || '').trim();
         if (!handle) return;
 
-        const hasExpression = Boolean((conditionCase.expression || '').trim());
+        const hasExpression = caseFilled(conditionCase);
         const hasOutgoing = Boolean(outgoingByHandle.get(handle)?.length);
         if (hasExpression && !hasOutgoing) {
           errors.push(
-            t('agents.workflow.validation.caseNoConnection', {
-              ...NO_ESCAPE,
-              name: conditionTitle,
-              handle,
-            }),
+            t(
+              isAi
+                ? 'agents.workflow.validation.aiBranchNoConnection'
+                : 'agents.workflow.validation.caseNoConnection',
+              { ...NO_ESCAPE, name: conditionTitle, handle },
+            ),
           );
         }
         if (!hasExpression && hasOutgoing) {
           errors.push(
-            t('agents.workflow.validation.caseNoExpression', {
-              ...NO_ESCAPE,
-              name: conditionTitle,
-              handle,
-            }),
+            t(
+              isAi
+                ? 'agents.workflow.validation.aiBranchNoName'
+                : 'agents.workflow.validation.caseNoExpression',
+              { ...NO_ESCAPE, name: conditionTitle, handle },
+            ),
           );
         }
         if (conditionMode === 'simple' && hasExpression) {
@@ -2135,7 +2178,10 @@ function WorkflowBuilderInner() {
       errors.push(t('agents.workflow.validation.retryDefaults'));
     }
     nodes
-      .filter((n) => n.type === 'agent' || n.type === 'code')
+      .filter(
+        (n) =>
+          n.type === 'agent' || n.type === 'code' || n.type === 'condition',
+      )
       .forEach((node) => {
         if (!isValidRetryConfig(node.data?.config?.retry)) {
           errors.push(
@@ -2878,218 +2924,228 @@ function WorkflowBuilderInner() {
 
         <div className="relative flex min-h-0 flex-1 overflow-hidden">
           <NodePalette
+            ref={paletteRef}
+            disabled={canvasCovered}
             onAdd={handleAddNodeFromPalette}
             onDragStart={handleNodeDragStart}
           />
 
-          <div
-            ref={reactFlowWrapper}
-            className="bg-muted relative min-w-0 flex-1"
-          >
-            {showResourceNotice && (
-              <FloatingResourceNotice
-                stoppedCount={stoppedResources.length}
-                // The publish errors float over the same corner; they win.
-                hidden={publishErrors.length > 0 && !showDetails}
-              >
-                {(close) => (
-                  <ResourceStatusNotice
-                    agent={resourceNoticeAgent}
-                    stopped={stoppedResources}
-                    resolveName={resolveResourceName}
-                    readerId={readerId}
-                    takeovers={takeovers}
-                    onTakeOver={(item) => void takeOverResource(item)}
-                    onUndoTakeover={sponsoredSave.undoTakeover}
-                    onRemove={removeResource}
-                    onReconnect={reconnectResource}
-                    onClose={close}
-                  />
-                )}
-              </FloatingResourceNotice>
-            )}
-            {loadFailed ? (
-              // Never an editable empty canvas: saving it would replace the
-              // graph that didn't load.
-              <div className="flex h-full items-center justify-center px-6">
-                <EmptyState
-                  tone="destructive"
-                  illustration="none"
-                  title={t('agents.workflow.builder.loadFailedTitle')}
-                  description={t(
-                    'agents.workflow.builder.loadFailedDescription',
+          {/* Only the canvas and its panel share the resizable width. */}
+          <div className="relative flex min-w-0 flex-1">
+            <div
+              ref={reactFlowWrapper}
+              className="bg-muted relative min-w-0 flex-1"
+            >
+              {showResourceNotice && (
+                <FloatingResourceNotice
+                  stoppedCount={stoppedResources.length}
+                  // The publish errors float over the same corner; they win.
+                  hidden={publishErrors.length > 0 && !showDetails}
+                >
+                  {(close) => (
+                    <ResourceStatusNotice
+                      agent={resourceNoticeAgent}
+                      stopped={stoppedResources}
+                      resolveName={resolveResourceName}
+                      readerId={readerId}
+                      takeovers={takeovers}
+                      onTakeOver={(item) => void takeOverResource(item)}
+                      onUndoTakeover={sponsoredSave.undoTakeover}
+                      onRemove={removeResource}
+                      onReconnect={reconnectResource}
+                      onClose={close}
+                    />
                   )}
-                  onRetry={() => {
-                    setLoadFailed(false);
-                    setLoadAttempt((attempt) => attempt + 1);
-                  }}
-                />
-              </div>
-            ) : (
-              <WorkflowModelsContext.Provider value={modelNames}>
-                <WorkflowPromptNamesContext.Provider value={promptNames}>
-                  <WorkflowDeletedResourcesContext.Provider
-                    value={deletedResources}
-                  >
-                    <AskPersonWorkspaceContext.Provider value={askWorkspace}>
-                      <ReactFlow
-                        nodes={nodes}
-                        edges={edges}
-                        onNodesChange={onNodesChange}
-                        onEdgesChange={onEdgesChange}
-                        onConnect={onConnect}
-                        onEdgeClick={onEdgeClick}
-                        onDrop={onDrop}
-                        onDragOver={onDragOver}
-                        onNodeClick={handleNodeClick}
-                        onPaneClick={handlePaneClick}
-                        onNodeDragStart={snapshotBeforeCanvasChange}
-                        onSelectionDragStart={snapshotBeforeCanvasChange}
-                        nodeTypes={nodeTypes}
-                        nodeDragThreshold={1}
-                        deleteKeyCode={null}
-                        proOptions={{ hideAttribution: true }}
-                        fitView
-                      >
-                        <Background />
-                        <CanvasControls
-                          onUndo={undo}
-                          onRedo={redo}
-                          canUndo={canUndo}
-                          canRedo={canRedo}
-                        />
-                      </ReactFlow>
-                    </AskPersonWorkspaceContext.Provider>
-                  </WorkflowDeletedResourcesContext.Provider>
-                </WorkflowPromptNamesContext.Provider>
-              </WorkflowModelsContext.Provider>
-            )}
-          </div>
+                </FloatingResourceNotice>
+              )}
+              {loadFailed ? (
+                // Never an editable empty canvas: saving it would replace the
+                // graph that didn't load.
+                <div className="flex h-full items-center justify-center px-6">
+                  <EmptyState
+                    tone="destructive"
+                    illustration="none"
+                    title={t('agents.workflow.builder.loadFailedTitle')}
+                    description={t(
+                      'agents.workflow.builder.loadFailedDescription',
+                    )}
+                    onRetry={() => {
+                      setLoadFailed(false);
+                      setLoadAttempt((attempt) => attempt + 1);
+                    }}
+                  />
+                </div>
+              ) : (
+                <WorkflowModelsContext.Provider value={modelNames}>
+                  <WorkflowPromptNamesContext.Provider value={promptNames}>
+                    <WorkflowDeletedResourcesContext.Provider
+                      value={deletedResources}
+                    >
+                      <AskPersonWorkspaceContext.Provider value={askWorkspace}>
+                        <ReactFlow
+                          nodes={nodes}
+                          edges={edges}
+                          onNodesChange={onNodesChange}
+                          onEdgesChange={onEdgesChange}
+                          onConnect={onConnect}
+                          onEdgeClick={onEdgeClick}
+                          onDrop={onDrop}
+                          onDragOver={onDragOver}
+                          onNodeClick={handleNodeClick}
+                          onPaneClick={handlePaneClick}
+                          onNodeDragStart={snapshotBeforeCanvasChange}
+                          onSelectionDragStart={snapshotBeforeCanvasChange}
+                          nodeTypes={nodeTypes}
+                          nodeDragThreshold={1}
+                          deleteKeyCode={null}
+                          proOptions={{ hideAttribution: true }}
+                          fitView
+                        >
+                          <Background />
+                          <CanvasControls
+                            onUndo={undo}
+                            onRedo={redo}
+                            canUndo={canUndo}
+                            canRedo={canRedo}
+                          />
+                        </ReactFlow>
+                      </AskPersonWorkspaceContext.Provider>
+                    </WorkflowDeletedResourcesContext.Provider>
+                  </WorkflowPromptNamesContext.Provider>
+                </WorkflowModelsContext.Provider>
+              )}
+            </div>
 
-          {showNodeConfig && selectedNode && (
-            <NodePanel
-              node={selectedNode}
-              subview={selectedNode.type === 'agent' && nodePromptOpen}
-              onClose={() => leaveOpenNode(() => setShowNodeConfig(false))}
-              onDuplicate={handleDuplicateNode}
-              onDelete={handleDeleteNode}
-              onUpdate={handleUpdateNodeData}
-              lead={
-                selectedNode.type === 'agent' ? (
-                  <StartFromAgent
-                    config={selectedNode.data.config || {}}
-                    requested={copyFromAgentFor === selectedNode.id}
-                    onRequestedChange={(requested) =>
-                      setCopyFromAgentFor(requested ? selectedNode.id : null)
-                    }
-                    availableTools={availableTools}
+            {showNodeConfig && selectedNode && (
+              <NodePanel
+                node={selectedNode}
+                onCoverChange={handleCanvasCover}
+                subview={selectedNode.type === 'agent' && nodePromptOpen}
+                onClose={() => leaveOpenNode(() => setShowNodeConfig(false))}
+                onDuplicate={handleDuplicateNode}
+                onDelete={handleDeleteNode}
+                onUpdate={handleUpdateNodeData}
+                lead={
+                  selectedNode.type === 'agent' ? (
+                    <StartFromAgent
+                      config={selectedNode.data.config || {}}
+                      requested={copyFromAgentFor === selectedNode.id}
+                      onRequestedChange={(requested) =>
+                        setCopyFromAgentFor(requested ? selectedNode.id : null)
+                      }
+                      availableTools={availableTools}
+                      availableModels={availableModels}
+                      holderWorkspace={
+                        (currentAgent as { workspace?: ItemWorkspace })
+                          .workspace
+                      }
+                      onCopy={handleCopyFromAgent}
+                    />
+                  ) : undefined
+                }
+                menuOptions={
+                  selectedNode.type === 'agent' && !nodePromptOpen
+                    ? [
+                        {
+                          label: t('agents.workflow.builder.fromAgent.menu'),
+                          icon: Bot,
+                          onClick: () => setCopyFromAgentFor(selectedNode.id),
+                        },
+                      ]
+                    : undefined
+                }
+              >
+                {selectedNode.type === 'agent' && (
+                  <AgentPanel
+                    node={selectedNode}
+                    onUpdate={handleUpdateNodeData}
+                    nodes={nodes}
+                    edges={edges}
                     availableModels={availableModels}
+                    modelsFromOwner={ownerModels !== null}
+                    availableTools={availableTools}
+                    attachedTools={nodeRefNames.tools}
+                    attachedSources={nodeRefNames.sources}
+                    attachedFolders={nodeRefNames.folders}
+                    documentOptions={selectedAgentDocumentOptions}
+                    jsonSchemaText={selectedAgentJsonSchemaText}
+                    jsonSchemaError={selectedAgentJsonSchemaError}
+                    modelSupportsStructuredOutput={
+                      selectedAgentModelSupportsStructuredOutput
+                    }
+                    onJsonSchemaChange={handleAgentJsonSchemaChange}
+                    retryDefaults={retryDefaults}
+                    onReloadTools={loadTools}
+                    onNavigateAway={leaveGuard.onNavigate()}
+                    onLeaveTo={leaveGuard.leaveTo}
+                    onReconnect={(connection, mcpToolId) =>
+                      signInAgain.reconnect(connection, mcpToolId)
+                    }
                     holderWorkspace={
                       (currentAgent as { workspace?: ItemWorkspace }).workspace
                     }
-                    onCopy={handleCopyFromAgent}
+                    holderFolderId={currentAgent.folder_id ?? folderId}
+                    attachedPrompts={nodeRefNames.prompts}
+                    promptAddedBy={promptAddedBy}
+                    onPromptViewChange={setNodePromptOpen}
+                    onPromptDirtyChange={setNodePromptDirty}
+                    leaveRef={nodeLeaveRef}
+                    agentId={effectiveAgentId || undefined}
                   />
-                ) : undefined
-              }
-              menuOptions={
-                selectedNode.type === 'agent' && !nodePromptOpen
-                  ? [
-                      {
-                        label: t('agents.workflow.builder.fromAgent.menu'),
-                        icon: Bot,
-                        onClick: () => setCopyFromAgentFor(selectedNode.id),
-                      },
-                    ]
-                  : undefined
-              }
-            >
-              {selectedNode.type === 'agent' && (
-                <AgentPanel
-                  node={selectedNode}
-                  onUpdate={handleUpdateNodeData}
-                  nodes={nodes}
-                  edges={edges}
-                  availableModels={availableModels}
-                  modelsFromOwner={ownerModels !== null}
-                  availableTools={availableTools}
-                  attachedTools={nodeRefNames.tools}
-                  attachedSources={nodeRefNames.sources}
-                  attachedFolders={nodeRefNames.folders}
-                  documentOptions={selectedAgentDocumentOptions}
-                  jsonSchemaText={selectedAgentJsonSchemaText}
-                  jsonSchemaError={selectedAgentJsonSchemaError}
-                  modelSupportsStructuredOutput={
-                    selectedAgentModelSupportsStructuredOutput
-                  }
-                  onJsonSchemaChange={handleAgentJsonSchemaChange}
-                  retryDefaults={retryDefaults}
-                  onReloadTools={loadTools}
-                  onNavigateAway={leaveGuard.onNavigate()}
-                  onLeaveTo={leaveGuard.leaveTo}
-                  onReconnect={(connection, mcpToolId) =>
-                    signInAgain.reconnect(connection, mcpToolId)
-                  }
-                  holderWorkspace={
-                    (currentAgent as { workspace?: ItemWorkspace }).workspace
-                  }
-                  holderFolderId={currentAgent.folder_id ?? folderId}
-                  attachedPrompts={nodeRefNames.prompts}
-                  promptAddedBy={promptAddedBy}
-                  onPromptViewChange={setNodePromptOpen}
-                  onPromptDirtyChange={setNodePromptDirty}
-                  leaveRef={nodeLeaveRef}
-                  agentId={effectiveAgentId || undefined}
-                />
-              )}
-              {selectedNode.type === 'note' && (
-                <NotePanel
-                  node={selectedNode}
-                  onUpdate={handleUpdateNodeData}
-                />
-              )}
-              {selectedNode.type === 'state' && (
-                <StatePanel
-                  node={selectedNode}
-                  onUpdate={handleUpdateNodeData}
-                />
-              )}
-              {selectedNode.type === 'condition' && (
-                <ConditionPanel
-                  node={selectedNode}
-                  onUpdate={handleUpdateNodeData}
-                  onRemoveBranch={handleRemoveConditionBranch}
-                />
-              )}
-              {selectedNode.type === 'ask_person' && (
-                <AskPersonPanel
-                  node={selectedNode}
-                  onUpdate={handleUpdateNodeData}
-                  nodes={nodes}
-                  edges={edges}
-                  workspace={askWorkspace}
-                  onRemoveBranch={handleRemoveConditionBranch}
-                  savedFieldKeys={savedFieldKeys[selectedNode.id]}
-                />
-              )}
-              {selectedNode.type === 'loop' && (
-                <LoopPanel
-                  node={selectedNode}
-                  onUpdate={handleUpdateNodeData}
-                />
-              )}
-              {selectedNode.type === 'code' && (
-                <CodePanel
-                  node={selectedNode}
-                  onUpdate={handleUpdateNodeData}
-                  documentOptions={selectedCodeDocumentOptions}
-                  jsonSchemaText={selectedCodeJsonSchemaText}
-                  jsonSchemaError={selectedCodeJsonSchemaError}
-                  onJsonSchemaChange={handleCodeJsonSchemaChange}
-                  retryDefaults={retryDefaults}
-                />
-              )}
-            </NodePanel>
-          )}
+                )}
+                {selectedNode.type === 'note' && (
+                  <NotePanel
+                    node={selectedNode}
+                    onUpdate={handleUpdateNodeData}
+                  />
+                )}
+                {selectedNode.type === 'state' && (
+                  <StatePanel
+                    node={selectedNode}
+                    onUpdate={handleUpdateNodeData}
+                  />
+                )}
+                {selectedNode.type === 'condition' && (
+                  <ConditionPanel
+                    node={selectedNode}
+                    onUpdate={handleUpdateNodeData}
+                    onRemoveBranch={handleRemoveConditionBranch}
+                    nodes={nodes}
+                    edges={edges}
+                    retryDefaults={retryDefaults}
+                  />
+                )}
+                {selectedNode.type === 'ask_person' && (
+                  <AskPersonPanel
+                    node={selectedNode}
+                    onUpdate={handleUpdateNodeData}
+                    nodes={nodes}
+                    edges={edges}
+                    workspace={askWorkspace}
+                    onRemoveBranch={handleRemoveConditionBranch}
+                    savedFieldKeys={savedFieldKeys[selectedNode.id]}
+                  />
+                )}
+                {selectedNode.type === 'loop' && (
+                  <LoopPanel
+                    node={selectedNode}
+                    onUpdate={handleUpdateNodeData}
+                  />
+                )}
+                {selectedNode.type === 'code' && (
+                  <CodePanel
+                    node={selectedNode}
+                    onUpdate={handleUpdateNodeData}
+                    documentOptions={selectedCodeDocumentOptions}
+                    jsonSchemaText={selectedCodeJsonSchemaText}
+                    jsonSchemaError={selectedCodeJsonSchemaError}
+                    onJsonSchemaChange={handleCodeJsonSchemaChange}
+                    retryDefaults={retryDefaults}
+                  />
+                )}
+              </NodePanel>
+            )}
+          </div>
         </div>
 
         <WorkflowDetailsSheet

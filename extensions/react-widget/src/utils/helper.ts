@@ -182,6 +182,21 @@ export const processMarkdownString = (
 export const isWebSource = (source: string) => /^https?:\/\//i.test(source);
 
 /**
+ * Where a source or search result opens: its `url` (the document's own link,
+ * such as a synced file's in its service), else its `source` when that is a
+ * web address. Only http(s) addresses count, so a library path or any other
+ * scheme gives `undefined`: not a link.
+ */
+export const sourceHref = (source: {
+  source: string;
+  url?: string;
+}): string | undefined => {
+  if (typeof source.url === 'string' && isWebSource(source.url))
+    return source.url;
+  return isWebSource(source.source) ? source.source : undefined;
+};
+
+/**
  * A source's name for display: its title, else the last part of its URL or
  * library path (a file name, never the whole path), else the raw value.
  */

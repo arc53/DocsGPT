@@ -31,8 +31,9 @@ its own);
 it draws the title and
 starts the content 32px below it, so pages carry no root `mt-*`. The block
 under the title is `components/PageToolbar`: `intro`, then the page `search`
-(left, `max-w-md`) and the page `action` (right, `Button size="field"
-shape="pill"`, text only: no `Plus`, a dropdown keeps its `ChevronDown`), then `children` (notices that belong to the action, such as
+(left, `max-w-md`) and the page `action` (right, `Button
+place="chrome"`; its icons follow DESIGN.md › Button › Which icon: the Main is text-only, any other
+action has its verb's leading glyph, and a dropdown keeps its `ChevronDown`), then `children` (notices that belong to the action, such as
 a limit warning), then `divider` (a `Separator`). With no `search` the intro
 moves into the row's left slot (`max-w-2xl`) beside the action. The toolbar
 is a container (`@container`) and the row stacks while it is narrower than
@@ -71,14 +72,15 @@ field grid, then Advanced, Guardrails and Insights. Schedules shows a
 `StatCard` row, Recurring / One-time as `ui/tabs`, and
 each schedule as a `ScheduleRow` (see Agent pages).
 
-A detail page inside a list section (an open team, tool, prompt or remote device)
-swaps the list's `PageToolbar` for a crumb row at the 38px field height
-(`min-h-9.5`): `DetailBreadcrumb` on the left; on the right the page's
-buttons (`field` pills: the tool's Save) and the object's ⋯ (`ActionMenu
-size="toolbar"`) last, as a source view's `PathHeader` ends with its `menu`.
-An open tool's ⋯ is its tile's menu less Edit / View (`getMenuOptions(tool,
-true)` in `settings/Tools`, whose dialogs serve both); a device's holds
-Revoke. A delete or revoke is the ⋯'s last item, `destructive` after a rule.
+Tools and paired devices replace the list toolbar with an `ActionBar`
+at `place="chrome"`. The Tools crumb goes through the leave guard. The
+current crumb pairs `ToolIcon` with the saved name in `ActionBarTitle`.
+The bar shows Unsaved changes and one text-only Save for an editable
+draft. Save disappears for readers. An object's menu comes last when it
+has choices. Tools passes the tile's options without Edit or View
+(`getMenuOptions(tool, true)`). A device offers Revoke, with the same
+named confirmation and affected agents as its tile. Teams and Prompts
+still use `DetailBreadcrumb`.
 
 ## Agent pages
 
@@ -89,29 +91,41 @@ Buttons:
 
 - One variant and size per role on the agent pages (Overview, Schedules,
   Analytics, Insights, Logs, the workflow builder's toolbar): the page's primary action is
-  `default field pill` (Publish, Save, New schedule), a secondary action
-  `outline field pill` (Save draft, Preview with `Play` first), Cancel `ghost
-field pill`, and page-level actions go in the `ActionMenu` (`size="toolbar"`)
+  `default field pill` (Publish, Save, New schedule; Save draft for a role
+  that can't publish), a secondary action `outline field pill` (the workflow
+  builder's Save draft and Preview), Cancel `ghost field pill`, and
+  page-level actions go in the `ActionMenu` (`size="toolbar"`)
   last in the toolbar row, through `AgentPageToolbar menu`, on Overview
   only (and the workflow's phone Overview, `MobileBlocker`; Schedules and
-  the Monitoring pages keep to their own actions): Access details and
-  Share with team (each only when the role allows
-  it, see DESIGN.md › Access and roles), and Preview until the agent is
-  published (before that the preview only says "Publish to preview"); each
-  item has its icon (`Link`, `Users`, `Play`), and the ⋯ isn't drawn with no
+  the Monitoring pages keep to their own actions). Overview's row is Cancel
+  (only while there are changes), the drafter's wand (`WandButton`: Build,
+  Improve or Resume, icon-only on a phone) and the main button, then the ⋯.
+  The ⋯ leads with Save draft (a draft, for a role that can publish) and
+  Preview, in every state (a draft's preview only says "Publish to
+  preview"), so the wand keeps its slot in the row; then Access
+  details, Share with team (each only when the role allows it, see DESIGN.md
+  › Access and roles) and Move to team…; each item has its icon (`Save`,
+  `Eye`, `Link`, `Users`), and the ⋯ isn't drawn with no
   items. So the row never holds more than three buttons and the ⋯, and fits a
   phone, where the main one stretches across it (`flex-1 @2xl:flex-none`;
   `PageToolbar`'s action slot spans the row while it stacks, below the
   toolbar's own `@2xl` width, the ⋯ at its end). The workflow builder's toolbar keeps its ⋯ at the row's end too, holding Edit details, Access
   details, Share with team and Delete (see Workflow builder). Delete is the
   agent ⋯'s last item on both, a `destructive` item after a rule
-  (`separatorBefore`) that opens the confirm. The menu comes from
+  (`ActionMenu` draws it) that opens the confirm. The menu comes from
   `agents/hooks/useAgentMenu`, which also draws the dialogs; Overview adds
   Preview first and opens its own Access details. The row itself is
   `agents/components/AgentPageToolbar` (see Page chrome). A row's common
   action is `outline sm pill` (a schedule's Run now or Resume) with its other
   actions in the row's `ActionMenu`; a delete there is a `destructive` item
   that opens the confirm modal.
+
+The form's pickers are `combobox field`, each labelled by a `FormField`. The
+Prompt picker is a `Combobox` with the pickers' `title`, row lines, kind
+track and phone sheet, whose footer goes to Prompts or adds one, like the
+tool and knowledge pickers (see DESIGN.md › Combobox). It takes one column,
+as Default model does, with nothing under it: a row's Edit or View opens a
+prompt, and the agent's Improve changes the one it uses.
 
 Cards (the recipes by role in DESIGN.md › Card surfaces, applied here):
 
@@ -379,8 +393,9 @@ a chat".
 
 ## Chat composer
 
-- The composer controls under the chat field (Attach, Voice, Tools,
-  Sources) are `outline sm pill`. Their icons are `size-3.5 sm:size-4`
+- The composer controls under the chat field, in this order (Knowledge,
+  Tools, Voice where speech-to-text is on, Attach), are `outline sm pill`;
+  Send, or Stop while an answer streams, ends the row. Their icons are `size-3.5 sm:size-4`
   with no margin; the size's `gap-1.5` spaces them, and the label span keeps
   `text-xs sm:text-sm` so the row still fits on a phone.
 - Tools and Knowledge show what is on without opening the picker. Tools
@@ -603,7 +618,7 @@ wiki, a knowledge graph) is one shell:
   each opening its level, the last one current. A wiki's open page is not a
   crumb: its crumbs stop at the source, and the page is marked in the
   navigator and named by its path in the reader's meta. Up one level is
-  a crumb, as on the Tools and Teams detail pages (`DetailBreadcrumb`); the
+  a crumb, as on the Tools and Teams detail pages; the
   phone's `SectionBackLink` above the title is the only arrow, and it leaves
   the section. Crumbs never take `text-primary`; parents are muted like any
   crumb, and the Breadcrumb primitive keeps the row on one line. A tree embedded in another source view (a graph
@@ -631,7 +646,7 @@ wiki, a knowledge graph) is one shell:
   WebsiteTree and Add pages, with Sync now in its ⋯.
 - **Source menu** (the card's ⋯ and the view's): View, Reingest (a failed
   ingest only), Sync now, Settings, Test retrieval, Convert to wiki, Share with
-  team, then Delete after a rule (`separatorBefore`); never more than that, and
+  team, then Delete after a rule (`ActionMenu`'s own); never more than that, and
   no per-value rows (the schedule is a field in Settings). Settings is one
   dialog, `SourceConfigModal`: its first section depends on the kind (a
   website's pages, skips, Keep links and schedule; a synced source's "Keep up
@@ -721,7 +736,7 @@ pill`) and Save (`default lg pill`, off until the draft or a field changes, and 
   builder's `CanvasControls` strip without React Flow or Undo / Redo; change
   the two together. Type colours come from `graph/GraphTypeDot`
   (`GraphTypeDot`, `GraphTypeBadge`, `GraphSeriesDot`), never a hand-picked
-  hue; the node panel is a docked `SidePanel expandable="graph-node"` inside
+  hue; the node panel is a docked `SidePanel surface="graph-node"` inside
   the Card (which is `relative`), open only while a node is selected (see DESIGN.md › Side
   panels): the entity's name, its type Badge as the description, "Show in
   graph" under the title on the Entities tab. The Entities tab is
@@ -751,7 +766,10 @@ there is none), the name (`truncate`, `max-w-[32ch]`, the current crumb's cap) a
 `ChevronDown` in a `ghost sm` Button, the phone top bar's title recipe; it
 opens the workflow details. The status Badge follows (`success` Published,
 `neutral` Draft until the first save), then the tabs. On the right: "Unsaved
-changes" as muted `text-sm` meta while there are any, Preview, Save, and the
+changes" as muted `text-sm` meta while there are any; Save draft until the
+workflow is published (`outline`, or the `default` main button for a role
+that can't publish); Preview (`outline`, `Eye` first); Publish, or Save once
+published (`default`, for a role that may); and the
 ⋯ (`ActionMenu size="toolbar"`): Edit details first (the same drawer, for
 anyone who doesn't try the name), then Access details, Share with team and
 Delete once the workflow is saved, each only when the role allows it.
@@ -804,11 +822,11 @@ ring-warning/50`). Node meta is translated and muted; an output variable is
   `Separator`, Zoom out, the zoom level, Zoom in and Fit view, each
   `ghost-muted icon-sm pill` with a top tooltip. React Flow's own
   `<Controls />` and attribution are not shown.
-- **Node settings** are a docked `SidePanel expandable="workflow-node"` at
+- **Node settings** are a docked `SidePanel surface="workflow-node"` at
   the canvas's right edge (`panels/NodePanel.tsx`), under the builder header
   (see DESIGN.md › Side panels). The header's `leading` is the type's `size-8 rounded-md`
   icon square; the description is the type's name, then the id in `font-mono
-text-xs` with a `CopyButton`; `actions` is an `ActionMenu size="toolbar"`
+text-xs` with a `CopyButton`; `actions` is an `ActionMenu size="panel"`
   (Duplicate, Delete node; none on Start; an AI Agent step leads with Copy
   from agent…). Start and End have no Title field:
   their body is one muted `text-sm` line saying what the node does. Its fields pass
@@ -822,8 +840,8 @@ size="xs" as="h3"`: Knowledge and behaviour (Knowledge, Tools, Prompt),
   form's `PromptPicker` led by "Write a prompt for this step" (the step's own
   text, in the Message's variables editor, with Save as prompt) and with a
   preview card under it; a saved prompt opens in the panel's body
-  (`usePromptView`, a crumb back to the step), widened to half
-  (`atLeast`), warning who else a change reaches. Leaving that view with
+  (`usePromptView`, a crumb back to the step), with a temporary half-width minimum
+  (`atLeast="half"`), warning who else a change reaches. Leaving that view with
   unsaved text asks first (`usePromptView`'s question), from its crumb and
   also when the panel closes (X, Escape, the canvas) or another node opens
   (`AgentPanel leaveRef`, `leave(false, then)`). A step with no prompt, knowledge, tools or schema opens with "Start
@@ -844,43 +862,69 @@ size="xs" as="h4"`. In an If / Else case's Simple mode, the operator Select
 
 ## Connectors (`connectors/`, `conversation/ToolCallCard`)
 
-One tile, `connectors/ConnectorTile`, draws a service everywhere: the
-Connectors catalog, the Tools page and Add a tool's picker. A header row (a
-24px icon, the `CardTitle` truncating, a ⋮ `ActionMenu` in `CardAction` only
-on a tile that isn't itself a button), a `CardDescription size="xs"
-line-clamp-2`, a badge row that hides when empty (the state first: `success`
-Connected, `warning` Reconnect, `neutral` Needs admin setup / Disabled by
-admin; then the capability badges, `neutral`), and `CardFooter` meta (the
-account line, the Tools switch). No fixed heights. An available service has
-no badge and no footer: the whole tile is its Connect, and an action drawn in
-the footer would read like the account line there. A custom entry has no
-state. On a page the tile is `filled lg`; in a modal it is
-`outline interactive lg`. A connected tool's header shows its service's icon.
+The Connectors catalog, Tools grid and Add a tool picker use
+`connectors/ConnectorTile`. The catalog and picker share `ConnectorCard`.
+Capabilities belong in the meta line. Connected uses a success tag that
+drops out under the Connected heading. Needs reconnecting and Paused use
+warning tags. A paused account's hint explains why.
 
-The Connectors page filters by state, not by category: All, Connected (a
-working account) and Disconnected (an account that needs signing in again or
-was disconnected), DESIGN.md's (ToggleGroup) filter-by-kind track (`sm`, the
-page size) with each state's `count`, kept in the
-address (`?filter=`). A state with nothing in it isn't offered; with only All
-left there is no row. A narrowed list (`?capability=sync|tools`) is a removable
-`default` Badge beside the track (`onRemove` clears it; see DESIGN.md › Badge). Search finds a service by
-name.
+**Accounts.** Match accounts inside the current workspace. The catalog
+folds a service's parts into its card. The picker uses each service's own
+key and passes team accounts explicitly, including an empty list. Use
+`connected_count` and `connection_count` together. When using complete
+account rows, count only `connected` as working. Keep the single account
+label and team byline. With several accounts show “1 of 2 connected”,
+“2 connected” when all work, or the account total alone when the working
+count is unknown.
 
-One broken connection has one word everywhere: **Reconnect**
-(`settings.connectors.status.reconnect`), the `warning` Badge for the state
-and the label of the action. "Needs sign-in" is one rule,
-`connectionNeedsSignIn` (`reconnect_needed` or `error`); a `disconnected`
-account is the user's own choice and isn't flagged.
+**Filters.** The capability track offers All, Knowledge and Tools
+(`?capability=sync|tools`). The status select offers Any status, Needs
+sign-in, Connected and Not connected (`?status=reconnect|connected|available`).
+Each count includes search and the other filter. Search matches names
+and descriptions, including a service's parts. A service needing attention
+comes first, even if another of its accounts works. Connected and Available
+follow.
 
-The Tools page groups its grid like the composer's picker
-(`settings/toolGroups.ts`): `SectionHeader size="sm"` for Built-in, one group
-per connected service with its icon, then Custom; a group may continue onto
-the next page under a repeated header. Add a tool lists "From a service", then
-a Custom section (MCP server, OpenAPI / REST) whose tiles launch in place, and
-its footer is Cancel only. A tool's config tables (`settings/ToolConfig`:
-headers, query parameters, an action's properties) fix the Name column with
-`TableHeader width="14rem"`; their edit rows size the fields with flex and
-the column widths, never `min-w-[…]` pins (see DESIGN.md › Table). Add knowledge is one view: the upload and web
+**Tools and Add a tool.** The Tools grid and composer share `groupTools`
+in `settings/toolGroups.ts`. Included and Added come first, followed by
+one group per connected service, then Custom. Add a tool has its own
+order of From a service, Built-in and Custom. Its `SearchInput` filters
+eligible display names. An empty result keeps the search and any permitted
+Browse all link. The tiles start the next step, so the picker has no footer.
+A failed load offers a retry alongside the choices still available. Failed
+creation keeps the form and its input.
+
+**Tool editor.** The subtle settings card holds a stacking Custom name
+`SettingRow` and any applicable authentication fields. A new API tool,
+its imported or added actions and all permission edits share one draft.
+Save in the header or leave dialog persists it. A failure keeps the draft.
+Import Spec and Add action are secondary chrome actions in the Actions bar,
+including for an empty draft. An explicit duplicate name stays editable in
+the dialog. Import adds suffixes to resolve collisions.
+
+`ToolActions` shows search from two actions across the tool. Each read or
+write group uses its size before filtering. A single action gets a row
+select and a heading without a count. Larger groups use `PermissionGroup`.
+Show the match count and explain the full scope when filtering hides rows.
+Bulk changes include every member of that group. A row's permission and
+delete controls sit beside its disclosure. The action editor can open
+independently of Customize.
+
+`ToolParameters` reflows one set of fields using CSS container queries.
+The wide table has a 14rem key column and a 40px removal column where
+applicable. On narrow surfaces each row stacks with visible labels. Keep
+the column headings accessible and the focused field mounted on resize.
+Parameter names are unique within each section after trimming. Built-in
+names and types stay read-only.
+
+**Paired devices.** Identity and Access edit the draft. The approval
+field explains the selected mode. Connection shows the latest saved mode,
+including a warning tag for Full access, until the server acknowledges
+a change. Recent activity loads on first expansion and keeps its rows
+across folds. Show Denied only for an explicit denial in the decision
+or error. Dispatch alone says nothing about approval.
+
+Add knowledge is one view: the upload and web
 tiles, then "From a service" (see DESIGN.md › OptionCard) and "Browse all connectors"
 (`settings.connectors.browseAll`, 12px `ArrowRight`) under the tiles.
 
@@ -905,33 +949,31 @@ A part (Jira & Confluence inside Confluence) is a sibling section with the
 parent's header row and Connect size. It shows `LoadingState` until the
 connections list and this connector's details have loaded, never "No account"
 with a Connect meanwhile. The account ⋯ is Rename, Disconnect, then Remove
-after a separator (`separatorBefore`); both confirmations name the account,
+after a separator (`ActionMenu`'s own); both confirmations name the account,
 say what the account actually has and are async submits (see DESIGN.md ›
 Modal, not Dialog). Disconnect's submit is primary; only
 Remove is destructive. "In my chats" stays as in DESIGN.md › Switch.
 
-The drawer's "Knowledge from this connection": with nothing synced, an
-`EmptyState size="sm"` with an outline "Sync content"; with sources, the header
-link "Sync more content". Each source row opens the source in Knowledge
-through a stretched button, its description worded as the source's card
-("Weekly · synced 2 days ago"), and its ⋯ is Sync now (connected and not
-paused only; a row `Spinner xs` and a disabled item while it starts) and Open
-in Knowledge. Syncs this session started show first as neutral "Indexing"
-rows ("First sync started …") until the server lists the source
-(`connectorsSlice.startedSyncs`).
+The selected account controls Knowledge guidance. Offer Sync content
+only for a connected account when `view.can(detail, 'pick')` allows it.
+When another Admin must pick, show the known owner's guidance once, in
+the empty description or above populated rows. A pending or failed first
+sync counts as a row. Check Sync now separately from picking content
+and managing the connection.
 
-Per-action permissions are `connectors/PermissionGroup` everywhere (the
-drawer's ToolPermissions, an agent's API write allowlist, the Tools page
-editor): a `SectionHeader size="xs"`, the group's name with its action tally as
-`count` (the API write allowlist's "2 of 5 allowed"), whose `actions` hold one
-`ToggleGroup xs`, Allow / Ask first / Off / **Customize**
-(Allow / Off / Customize where nobody can approve: the API, the widget, a
-public link). Customize is pressed while the rows disagree and is the fold:
-rows (`PermissionRow`: the action title, a muted `line-clamp-2` description,
-a `PermissionSelect` `Select sm w-32`) show only under it. There is no
-"Customize each of N" or "Show all" link. Who fills a parameter is always
-"Let AI decide / Always use"; "Parameters" is `ActionParametersToggle` (an
-inline `CollapsibleTrigger`, named "Parameters for {action}").
+Editable connector permissions use `PermissionGroup` even for one action.
+Allow, Ask first and Off set the group. Customize opens the individual
+choices, and mixed groups start open. A reader can inspect action names,
+descriptions, warnings and permissions through View actions. Equal groups
+show a summary. Mixed groups start open with a permission on each row.
+Keep credentials, fixed values and mutation controls out of this view.
+The agent API allowlist keeps Allow, Off and Customize because there is
+no person to approve an API request.
+
+Connector permission changes save immediately and roll back on refusal.
+The wizard explains this once inside Tools when there are editable actions.
+`ActionParameters` has its own controls. Save submits a new fixed value.
+Switching a fixed parameter back to Let AI decide applies immediately.
 
 The connect wizard (`ConnectWizard`) is a `size="lg"` Modal on every step,
 with the connector's icon tile in `leading` (`Avatar size="xl" shape="square"

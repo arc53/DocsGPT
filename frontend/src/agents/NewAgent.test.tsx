@@ -382,6 +382,7 @@ vi.mock('../components/SourcesPopoverFooter', () => ({ default: () => null }));
 vi.mock('../components/ToolIcon', () => ({ default: () => null }));
 
 import NewAgent from './NewAgent';
+import { agentsListPath } from './paths';
 
 // The router's navigate and the location's state, for browser Back.
 const probe = {
@@ -1021,6 +1022,50 @@ describe('NewAgent form', () => {
     await typeName('Support bot');
     await click(goToTools());
     expect(asked()).toBe(true);
+  });
+
+  it('asks before the header Cancel leaves unsaved changes', async () => {
+    const where = { pathname: '' };
+    function PathProbe() {
+      where.pathname = useLocation().pathname;
+      return null;
+    }
+    await mountForm(root, 'new', { after: <PathProbe /> });
+    await typeName('Support bot');
+    await click(buttonByText('agents.form.buttons.cancel'));
+    expect(asked()).toBe(true);
+    expect(where.pathname).toBe('/');
+    await click(
+      container.querySelector<HTMLElement>('[data-testid="confirm-delete"]')!,
+    );
+    expect(where.pathname).toBe(agentsListPath());
+  });
+
+  // Asked mid-save, the prompt would still say the changes are lost once the
+  // save has kept them.
+  it('holds the header Cancel while a save is out', async () => {
+    let answer: (value: {
+      ok: boolean;
+      json: () => Promise<unknown>;
+    }) => void = () => undefined;
+    mocks.createAgent.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    );
+    await render();
+    await typeName('Support bot');
+    expect(buttonByText('agents.form.buttons.cancel').disabled).toBe(false);
+    await pickMenuItem(container, 'agents.form.buttons.saveDraft');
+    expect(buttonByText('agents.form.buttons.cancel').disabled).toBe(true);
+    await click(buttonByText('agents.form.buttons.cancel'));
+    expect(asked()).toBe(false);
+    await act(async () =>
+      answer({ ok: true, json: () => Promise.resolve({ id: 'agent-9' }) }),
+    );
+    expect(buttonByText('agents.form.buttons.cancel')).toBeUndefined();
+    expect(asked()).toBe(false);
   });
 
   it("takes the instance's default model with no uncontrolled Select warning", async () => {
@@ -2634,6 +2679,7 @@ describe('NewAgent drafter', () => {
     await act(async () => root.unmount());
     container.remove();
     drafter.config = null;
+    localStorage.removeItem('docsgpt-side-panel:drafter');
     stream.reset();
     drafter.gaps = null;
     drafter.gapsCalls = [];
@@ -3292,6 +3338,29 @@ describe('NewAgent drafter', () => {
     await type(nameInput(container), 'Shipping help');
     expect(doneLine().querySelector('[data-slot="alert"]')).toBeNull();
     expect(doneLine().textContent).toBe('drafter.agent.build.done');
+  });
+
+  it('uncovers the missing field when the drawer fills a narrow desktop host', async () => {
+    stream.scripts = [
+      [
+        proposal(
+          { description: 'Helps with shipping' },
+          { steps: ['basics', 'knowledge', 'prompt', 'safety'] },
+        ),
+        { type: 'end' },
+      ],
+    ];
+    await render();
+    Object.defineProperty(container.firstElementChild!, 'clientWidth', {
+      value: 720,
+    });
+    await ask('Shipping agent');
+    await click(next()!);
+    expect(panel()!.dataset.width).toBe('full');
+    await click(buttonByText('drafter.agent.build.goTo', panel()!)!);
+    await act(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+    expect(panel()).toBeNull();
+    expect(document.activeElement).toBe(nameInput(container));
   });
 
   it('reads an agent as unchanged once its drafted guardrails are undone', async () => {
@@ -4552,6 +4621,26 @@ describe('NewAgent drafter', () => {
     ];
     const review = () =>
       view()?.querySelector<HTMLElement>('[data-slot="prompt-review"]') ?? null;
+
+    it('uncovers the agent prompt for one-by-one review with a saved full drawer', async () => {
+      localStorage.setItem(
+        'docsgpt-side-panel:drafter',
+        JSON.stringify({ w: 480, full: true }),
+      );
+      await renderWithPrompt('p1');
+      stream.scripts = [
+        promptEdits([
+          { id: 'e1', find: 'Text', replace: 'Words', reason: 'Plainer.' },
+        ]),
+      ];
+      await ask('Make the prompt plainer');
+      expect(panel()!.dataset.width).toBe('full');
+      await click(buttonByText('drafter.prompt.reviewOneByOne', panel()!)!);
+      expect(panel()).toBeNull();
+      expect(document.activeElement).toBe(
+        review()!.querySelector('[data-change-id="e1"] [data-action="accept"]'),
+      );
+    });
 
     it("reviews changes to the agent's own prompt in its view, then saves it", async () => {
       await renderWithPrompt('p1');
