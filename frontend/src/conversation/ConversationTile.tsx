@@ -5,6 +5,7 @@ import {
   SyntheticEvent,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from 'react';
@@ -43,7 +44,8 @@ export default function ConversationTile({
   onSave,
 }: ConversationTileProps) {
   const conversationId = useSelector(selectConversationId);
-  const tileRef = useRef<HTMLInputElement>(null);
+  const tileRef = useRef<HTMLDivElement>(null);
+  const returnToMenu = useRef(false);
   const [isEdit, setIsEdit] = useState(false);
   const [conversationName, setConversationsName] = useState('');
   const [isOpen, setOpen] = useState<boolean>(false);
@@ -56,12 +58,22 @@ export default function ConversationTile({
     setConversationsName(conversation.name);
   }, [conversation.name]);
 
+  useLayoutEffect(() => {
+    if (!isEdit && returnToMenu.current) {
+      returnToMenu.current = false;
+      tileRef.current
+        ?.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')
+        ?.focus({ preventScroll: true });
+    }
+  }, [isEdit]);
+
   function handleEditConversation() {
     setIsEdit(true);
     setOpen(false);
   }
 
   function handleSaveConversation(changedConversation: ConversationProps) {
+    returnToMenu.current = true;
     if (
       changedConversation.name.trim().length &&
       changedConversation.name.trim() !== conversation.name.trim()
@@ -102,7 +114,8 @@ export default function ConversationTile({
     }
   }, [isOpen]);
 
-  function onClear() {
+  function onClear(restoreFocus = true) {
+    returnToMenu.current = restoreFocus;
     setConversationsName(conversation.name);
     setIsEdit(false);
   }
@@ -148,7 +161,7 @@ export default function ConversationTile({
     tileRef,
     () => {
       if (isEdit) {
-        onClear();
+        onClear(false);
       }
     },
     [isEdit],
@@ -164,6 +177,7 @@ export default function ConversationTile({
           <div className="bg-sidebar-accent flex h-9 items-center rounded-full pr-20 pl-3">
             <Input
               autoFocus
+              aria-label={t('convTile.rename')}
               type="text"
               variant="bare"
               className="w-full"

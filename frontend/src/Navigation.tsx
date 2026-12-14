@@ -1,5 +1,5 @@
 import { SidebarButton } from '@/components/ui/button';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
 import { Link, NavLink, useNavigate } from 'react-router-dom';
@@ -177,8 +177,21 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
       ? t(section.parentLabelKey)
       : t('navigation.backToApp');
 
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const railButton = useRef<HTMLButtonElement>(null);
+  const mobileButton = useRef<HTMLButtonElement>(null);
+  const focusToggle = useRef(false);
+  const toggleSidebar = () => {
+    focusToggle.current = true;
+    setNavOpen(!navOpen);
+  };
+
+  const closeNavOnMobile = () => {
+    if (isMobile && navOpen) toggleSidebar();
+  };
+
   const exitSectionFrom = (section: Section | null) => () => {
-    if (isMobile) setNavOpen(false);
+    closeNavOnMobile();
     goToLevel(section?.parentPath ?? lastAppPath.current ?? '/');
   };
 
@@ -186,10 +199,6 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
   const backLabel = activeSection
     ? backLabelFor(activeSection)
     : t('navigation.backToApp');
-
-  const closeNavOnMobile = () => {
-    if (isMobile) setNavOpen(false);
-  };
 
   const openManageAgents = () => {
     dispatch(setSelectedAgent(null));
@@ -202,27 +211,47 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
     useState<ActiveState>('INACTIVE');
   const [searchOpen, setSearchOpen] = useState(false);
 
-  const navRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    function handleClickOutside(event: MouseEvent) {
-      if (
-        navRef.current &&
-        !navRef.current.contains(event.target as Node) &&
-        isMobile &&
-        navOpen
-      ) {
-        setNavOpen(false);
+  // Opening unmounts the rail button and closing hides the sidebar button.
+  // Follow the user's toggle, without moving focus on mount or resize.
+  useLayoutEffect(() => {
+    if (!focusToggle.current) return;
+    focusToggle.current = false;
+    const next = navOpen ? closeButton : isMobile ? mobileButton : railButton;
+    next.current?.focus({ preventScroll: true });
+  }, [navOpen, isMobile]);
+
+  const handleSidebarKey = (event: React.KeyboardEvent<HTMLElement>) => {
+    // A portaled menu, dialog or rename field handles its own Escape.
+    if (
+      !isMobile ||
+      !navOpen ||
+      event.defaultPrevented ||
+      !event.currentTarget.contains(event.target as Node)
+    )
+      return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      toggleSidebar();
+    } else if (event.key === 'Tab') {
+      const controls = Array.from(
+        event.currentTarget.querySelectorAll<HTMLElement>(
+          'a[href],button:not(:disabled),input:not(:disabled),[tabindex="0"]',
+        ),
+      ).filter(
+        (node) =>
+          node.tabIndex >= 0 &&
+          !node.closest('[inert]') &&
+          node.getClientRects().length &&
+          getComputedStyle(node).visibility !== 'hidden',
+      );
+      const first = controls[0];
+      const last = controls[controls.length - 1];
+      if (event.target === (event.shiftKey ? first : last)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first)?.focus();
       }
     }
-
-    //event listener only for mobile/tablet when nav is open
-    if (isMobile && navOpen) {
-      document.addEventListener('mousedown', handleClickOutside);
-      return () => {
-        document.removeEventListener('mousedown', handleClickOutside);
-      };
-    }
-  }, [navOpen, isMobile, setNavOpen]);
+  };
 
   useEffect(() => {
     function handleSearchShortcut(event: KeyboardEvent) {
@@ -298,7 +327,7 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
   const handleAgentClick = (agent: Agent) => {
     resetConversation();
     dispatch(setSelectedAgent(agent));
-    if (isMobile) setNavOpen(!navOpen);
+    closeNavOnMobile();
     navigate(agent.id ? agentChatPath(agent.id) : '/c/new');
   };
 
@@ -433,23 +462,22 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
             'animate-in fade-in-0 fixed inset-0 z-20',
             overlayScrim,
           )}
-          onClick={() => setNavOpen(false)}
+          onClick={toggleSidebar}
         />
       )}
 
       {/* Icon rail (desktop only, when sidebar collapsed) */}
       {!navOpen && !isMobile && (
-        <div
-          ref={navRef}
-          className="bg-sidebar border-border scrollbar-overlay fixed top-0 left-0 z-10 hidden h-full w-14 flex-col items-center gap-2 overflow-x-hidden overflow-y-auto border-r py-3 lg:flex"
-        >
+        <nav className="bg-sidebar border-border scrollbar-overlay fixed top-0 left-0 z-10 hidden h-full w-14 flex-col items-center gap-2 overflow-x-hidden overflow-y-auto border-r py-3 lg:flex">
           <IconButton
             place="chrome"
+            ref={railButton}
+            aria-controls="app-sidebar"
+            aria-expanded={false}
             label={t('navigation.openSidebar')}
             side="right"
             variant="ghost-muted"
-
-            onClick={() => setNavOpen(true)}
+            onClick={toggleSidebar}
           >
             <PanelLeftOpen aria-hidden />
           </IconButton>
@@ -469,7 +497,6 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
                   label={t('newChat')}
                   side="right"
                   variant="ghost-muted"
-
                   onClick={() => newChat()}
                 >
                   <SquarePen aria-hidden />
@@ -481,7 +508,6 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
                 aria-describedby={RAIL_STATUS_ID}
                 side="right"
                 variant="ghost-muted"
-
                 className="relative"
                 onClick={() => goToLevel(ACTIVITY_ROOT)}
               >
@@ -494,7 +520,6 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
                 label={t('manageAgents')}
                 side="right"
                 variant="ghost-muted"
-
                 onClick={() => {
                   dispatch(setSelectedAgent(null));
                   goToLevel(AGENTS_MANAGE_ROOT);
@@ -508,7 +533,6 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
                   label={t('modals.searchConversations.searchPlaceholder')}
                   side="right"
                   variant="ghost-muted"
-
                   onClick={() => setSearchOpen(true)}
                 >
                   <Search aria-hidden />
@@ -520,7 +544,6 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
                   label={t('settings.label')}
                   side="right"
                   variant="ghost-muted"
-
                   onClick={() => goToLevel('/settings')}
                 >
                   <Settings aria-hidden />
@@ -528,9 +551,12 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
               </div>
             </>
           )}
-        </div>
+        </nav>
       )}
-      <div
+      <nav
+        id="app-sidebar"
+        inert={!navOpen}
+        onKeyDown={handleSidebarKey}
         className={cn(
           'bg-sidebar text-foreground fixed top-0 z-20 flex h-full w-72 flex-col border-r border-b-0 transition-[margin] duration-300 ease-in-out',
           !navOpen && '-ml-96 md:-ml-72',
@@ -542,16 +568,14 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
           }
         >
           <div className="min-w-0 flex-1">
-            <TeamSwitcher
-              onNavigate={() => {
-                if (isMobile) {
-                  setNavOpen(false);
-                }
-              }}
-            />
+            <TeamSwitcher onNavigate={closeNavOnMobile} />
           </div>
           <IconButton
             place="chrome"
+            ref={closeButton}
+            closesOnEscape={isMobile}
+            aria-controls="app-sidebar"
+            aria-expanded={navOpen}
             label={
               navOpen
                 ? t('navigation.closeSidebar')
@@ -559,11 +583,8 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
             }
             side="bottom"
             variant="ghost-muted"
-
             className="shrink-0"
-            onClick={() => {
-              setNavOpen(!navOpen);
-            }}
+            onClick={toggleSidebar}
           >
             {navOpen ? (
               <PanelLeftClose aria-hidden />
@@ -582,7 +603,7 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
                 to="/c/new"
                 onClick={(event) => {
                   if (event.metaKey || event.ctrlKey || event.shiftKey) return;
-                  if (isMobile) setNavOpen(false);
+                  closeNavOnMobile();
                   resetConversation();
                 }}
               >
@@ -638,7 +659,6 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
                       place="chrome"
                       label={t('manageAgents')}
                       variant="ghost-muted"
-
                       className="mr-1"
                       onClick={openManageAgents}
                     >
@@ -689,7 +709,7 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
                             </SidebarButton>
                             <div
                               className={cn(
-                                'absolute top-1 right-1.5 flex items-center',
+                                'absolute top-0.5 right-1.5 flex items-center',
                                 !isMobile &&
                                   'invisible group-focus-within:visible group-hover:visible',
                               )}
@@ -703,7 +723,6 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
                                 }
                                 icon={agent.pinned ? PinOff : Pin}
                                 variant="ghost-on-accent"
-
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   handleTogglePin(agent);
@@ -748,7 +767,6 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
                       place="chrome"
                       label={t('modals.searchConversations.searchPlaceholder')}
                       variant="ghost-muted"
-
                       onClick={() => setSearchOpen(true)}
                       className="mr-1"
                     >
@@ -761,11 +779,7 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
                         key={conversation.id}
                         conversation={conversation}
                         selectConversation={(id) => handleConversationClick(id)}
-                        onConversationClick={() => {
-                          if (isMobile) {
-                            setNavOpen(false);
-                          }
-                        }}
+                        onConversationClick={closeNavOnMobile}
                         onDeleteConversation={(id) =>
                           handleDeleteConversation(id)
                         }
@@ -895,7 +909,7 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
                   <IconButton
                     key={href}
                     asChild
-                    place="chrome"
+                    place="row"
                     variant="ghost-muted"
                     label={label}
                     hint={label + ' · ' + t('conversation.opensInNewTab')}
@@ -906,7 +920,7 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
                       rel="noopener noreferrer"
                       aria-description={t('conversation.opensInNewTab')}
                     >
-                      <Icon className="size-5" aria-hidden />
+                      <Icon aria-hidden />
                     </a>
                   </IconButton>
                 ))}
@@ -914,9 +928,11 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
             </div>
           </div>
         </div>
-      </div>
+      </nav>
       <MobileTopBar
-        onOpenSidebar={() => setNavOpen(true)}
+        sidebarOpen={navOpen}
+        sidebarButtonRef={mobileButton}
+        onOpenSidebar={toggleSidebar}
         onNewChat={routeSection ? undefined : newChat}
         title={mobileTitle}
         agentImage={
@@ -965,7 +981,7 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
           token={token}
           onSelectConversation={(id) => {
             handleConversationClick(id);
-            if (isMobile) setNavOpen(false);
+            closeNavOnMobile();
           }}
         />
       )}

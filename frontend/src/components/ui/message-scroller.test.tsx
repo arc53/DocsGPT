@@ -53,11 +53,14 @@ describe('MessageScrollerButton', () => {
   }
 
   it('names the jump to the newest message through t()', () => {
-    expect(renderButton().textContent).toBe('conversation.scrollToEnd');
+    const jump = renderButton();
+    expect(jump.getAttribute('aria-label')).toBe('conversation.scrollToEnd');
+    expect(jump.dataset.size).toBe('icon-sm');
+    expect(jump.hasAttribute('inert')).toBe(true);
   });
 
   it('names the jump to the oldest message through t()', () => {
-    expect(renderButton('start').textContent).toBe(
+    expect(renderButton('start').getAttribute('aria-label')).toBe(
       'conversation.scrollToStart',
     );
   });
