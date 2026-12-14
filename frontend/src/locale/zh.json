@@ -5132,6 +5132,7 @@
         "tooManyTokens": "同步已暂停：此来源的文本超过 {{limit}} 个令牌的上限。请将其拆分为更小的来源。"
       },
       "syncStarted": "正在同步 {{name}}…",
+      "syncedIngestFailedNotice": "同步时无法为此来源编制索引。",
       "syncing": "同步中...",
       "testRetrieval": {
         "action": "测试检索",

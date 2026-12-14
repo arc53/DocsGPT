@@ -5388,6 +5388,7 @@
         "tooManyTokens": "Synchronisation en pause : cette source contient plus de {{limit}} jetons de texte, le maximum pour une source. Divisez-la en sources plus petites."
       },
       "syncStarted": "Synchronisation de {{name}}…",
+      "syncedIngestFailedNotice": "Impossible d’indexer cette source lors de la synchronisation.",
       "syncing": "Synchronisation…",
       "testRetrieval": {
         "action": "Tester la récupération",

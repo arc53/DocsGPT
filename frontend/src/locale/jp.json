@@ -5136,6 +5136,7 @@
         "tooManyTokens": "同期は一時停止中です：このソースのテキストが上限の {{limit}} トークンを超えています。より小さいソースに分割してください。"
       },
       "syncStarted": "{{name}} を同期しています…",
+      "syncedIngestFailedNotice": "同期中にこのソースをインデックスに登録できませんでした。",
       "syncing": "同期中...",
       "testRetrieval": {
         "action": "検索テスト",

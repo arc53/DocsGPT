@@ -5202,6 +5202,7 @@
         "tooManyTokens": "Sync paused: this source has more than {{limit}} tokens of text, the most one source can hold. Split it into smaller sources."
       },
       "syncStarted": "Syncing {{name}}…",
+      "syncedIngestFailedNotice": "This source couldn’t be indexed during sync.",
       "syncing": "Syncing...",
       "testRetrieval": {
         "action": "Test retrieval",

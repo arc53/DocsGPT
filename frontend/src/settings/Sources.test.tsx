@@ -260,7 +260,8 @@ vi.mock('./EnableGraphRAGModal', () => ({
   },
 }));
 vi.mock('../teams/ShareToTeamModal', () => ({ default: () => null }));
-vi.mock('../connectors/SignInAgainNotice', () => ({
+vi.mock('../connectors/SignInAgainNotice', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../connectors/SignInAgainNotice')>()),
   useSignInAgain: () => ({ reconnect, modals: null }),
 }));
 vi.mock('../upload/Upload', () => ({

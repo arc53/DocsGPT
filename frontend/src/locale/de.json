@@ -5181,6 +5181,7 @@
         "tooManyTokens": "Synchronisierung pausiert: Diese Quelle hat mehr als {{limit}} Tokens Text, mehr als eine Quelle enthalten kann. Teile sie in kleinere Quellen auf."
       },
       "syncStarted": "{{name}} wird synchronisiert…",
+      "syncedIngestFailedNotice": "Diese Quelle konnte bei der Synchronisierung nicht indexiert werden.",
       "syncing": "Synchronisiere...",
       "testRetrieval": {
         "action": "Retrieval testen",

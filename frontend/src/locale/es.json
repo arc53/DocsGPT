@@ -5388,6 +5388,7 @@
         "tooManyTokens": "Sincronización en pausa: esta fuente tiene más de {{limit}} tokens de texto, el máximo que admite una fuente. Divídela en fuentes más pequeñas."
       },
       "syncStarted": "Sincronizando {{name}}…",
+      "syncedIngestFailedNotice": "No se pudo indexar esta fuente durante la sincronización.",
       "syncing": "Sincronizando...",
       "testRetrieval": {
         "action": "Probar recuperación",

@@ -162,11 +162,18 @@ export const ingestState = (doc: Doc): 'processing' | 'failed' | null =>
     : null;
 
 /** A source's ingest still running, or failed. */
-export function IngestBadge({ status }: { status: 'processing' | 'failed' }) {
+export function IngestBadge({
+  status,
+  hint,
+}: {
+  status: 'processing' | 'failed';
+  hint?: string;
+}) {
   const { t } = useTranslation();
   return (
     <StatusTag
       level={status === 'failed' ? 'danger' : 'progress'}
+      hint={hint}
       label={t(
         status === 'failed'
           ? 'settings.sources.ingestFailed'
