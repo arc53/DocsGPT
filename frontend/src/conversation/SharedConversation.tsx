@@ -210,10 +210,10 @@ export const SharedConversation = () => {
             </div>
           ) : (
             <Button
+              place="footer"
               type="button"
               onClick={() => navigate('/')}
-              size="lg"
-              shape="pill"
+
               className="mb-14 w-fit sm:mb-0"
             >
               {t('sharedConv.button')}

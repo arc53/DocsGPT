@@ -1652,6 +1652,7 @@
       },
       "preview": "Aperçu de l’artefact",
       "restore": "Restaurer",
+      "restoreConfirm": "Restaurer cette version ?",
       "restoreFailed": "Échec de la restauration",
       "todo": {
         "done": "Terminées : {{count}}",
@@ -2099,6 +2100,7 @@
       "attempts_other": "{{count}} tentatives",
       "loopItems": "{{done}} éléments sur {{total}}",
       "loopItemsFailed": "{{count}} en échec",
+      "notStarted": "Non commencé",
       "retrying": "Nouvelle tentative · tentative {{attempt}}",
       "retryingOf": "Nouvelle tentative · tentative {{attempt}} sur {{total}}",
       "step": "Étape {{step}}",
@@ -2106,6 +2108,7 @@
       "stepCount_one": "{{count}} étape",
       "stepCount_other": "{{count}} étapes",
       "stepOf": "Étape {{step}} sur {{total}}",
+      "stopped": "Arrêté",
       "title": "Workflow"
     }
   },
@@ -2817,6 +2820,8 @@
       "importError": "Échec de l’import",
       "invalidFileType": "Seuls les fichiers .yaml ou .yml sont pris en charge",
       "leaveUnattached": "Laisser non associé",
+      "matched": "Trouvé",
+      "missing": "Manquant",
       "modelCustom": "{{name}} : modèle personnalisé",
       "modelLeftOff": "{{name}} : pas encore un modèle de l’équipe, sera ignoré",
       "models": "Modèles",

@@ -1630,6 +1630,7 @@
       },
       "preview": "Artifact preview",
       "restore": "Restore",
+      "restoreConfirm": "Restore this version?",
       "restoreFailed": "Restore failed",
       "todo": {
         "done": "{{count}} done",
@@ -2067,12 +2068,14 @@
       "attempts_other": "{{count}} attempts",
       "loopItems": "{{done}} of {{total}} items",
       "loopItemsFailed": "{{count}} failed",
+      "notStarted": "Not started",
       "retrying": "Retrying · attempt {{attempt}}",
       "retryingOf": "Retrying · attempt {{attempt}} of {{total}}",
       "step": "Step {{step}}",
       "stepCount_one": "{{count}} step",
       "stepCount_other": "{{count}} steps",
       "stepOf": "Step {{step}} of {{total}}",
+      "stopped": "Stopped",
       "title": "Workflow"
     }
   },
@@ -2733,6 +2736,8 @@
       "importError": "Import failed",
       "invalidFileType": "Only .yaml or .yml files are supported",
       "leaveUnattached": "Leave unattached",
+      "matched": "Matched",
+      "missing": "Missing",
       "modelCustom": "{{name}}: custom model",
       "modelLeftOff": "{{name}}: not the team's model yet, will be left off",
       "models": "Models",

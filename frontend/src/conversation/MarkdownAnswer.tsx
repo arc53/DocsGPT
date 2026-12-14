@@ -187,10 +187,10 @@ export default function MarkdownAnswer({
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button
+                  place="row"
                   type="button"
-                  variant="secondary"
-                  size="xs"
-                  shape="pill"
+                  variant="outline"
+
                   onClick={() => onOpenSource?.(sourceIdx)}
                   className="mx-0.5 h-5 min-w-5"
                 >

@@ -1,4 +1,8 @@
-import { Download, FileText, History, RotateCcw } from 'lucide-react';
+import { IconButton } from '@/components/ui/icon-button';
+import { ActionMenu } from '@/components/ui/dropdown-menu';
+import ConfirmationModal from '../modals/ConfirmationModal';
+import { ACTIONS } from '@/components/ui/actions';
+import { FileText, History } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
@@ -23,7 +27,6 @@ import {
   type DocumentArtifact,
 } from './artifactViewUtils';
 import { Alert, AlertDescription } from './ui/alert';
-import { Button } from './ui/button';
 import { CodeBlock } from './ui/code-block';
 import { useArtifactBytes } from './useArtifactBytes';
 import {
@@ -137,16 +140,14 @@ function DownloadCard({
             <p className="text-muted-foreground text-xs">{formatBytes(size)}</p>
           )}
         </div>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={onDownload}
+        <IconButton
+          place="row"
+          variant="ghost-muted"
+          label={t('components.artifact.download')}
+          icon={ACTIONS.download.icon}
           loading={downloading}
-        >
-          <Download />
-          {t('components.artifact.download')}
-        </Button>
+          onClick={onDownload}
+        />
       </div>
     </div>
   );
@@ -304,6 +305,7 @@ export default function DocumentArtifactView({
     }
   };
 
+  const [restoreOpen, setRestoreOpen] = useState(false);
   const handleRestore = async () => {
     setActionError(null);
     setRestoring(true);
@@ -409,31 +411,38 @@ export default function DocumentArtifactView({
           </SelectContent>
         </Select>
 
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={handleDownload}
+        <IconButton
+          place="row"
+          variant="ghost-muted"
+          label={t('components.artifact.download')}
+          icon={ACTIONS.download.icon}
           loading={downloading}
-        >
-          <Download />
-          {t('components.artifact.download')}
-        </Button>
+          onClick={handleDownload}
+        />
 
         {!isCurrent && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={handleRestore}
-            loading={restoring}
-          >
-            <RotateCcw />
-            {t('components.artifact.restore')}
-          </Button>
+          <ActionMenu
+            size="panel"
+            disabled={restoring}
+            triggerLabel={t('components.artifact.restore')}
+            options={[
+              {
+                icon: ACTIONS.reset.icon,
+                label: t('components.artifact.restore'),
+                onClick: () => setRestoreOpen(true),
+              },
+            ]}
+          />
         )}
       </div>
-
+      <ConfirmationModal
+        message={t('components.artifact.restoreConfirm')}
+        modalState={restoreOpen ? 'ACTIVE' : 'INACTIVE'}
+        setModalState={(v) => setRestoreOpen(v === 'ACTIVE')}
+        submitLabel={t('components.artifact.restore')}
+        handleSubmit={handleRestore}
+        cancelLabel={t('actions.cancel')}
+      />
       {actionError && (
         <Alert variant="destructive">
           <AlertDescription>{actionError}</AlertDescription>

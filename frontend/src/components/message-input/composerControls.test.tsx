@@ -15,7 +15,7 @@ const iconClass = (html: string, icon: string): string => {
 const noop = () => undefined;
 
 describe('composer controls', () => {
-  it('sizes every control icon size-3.5 sm:size-4', () => {
+  it('sizes every control icon size-4', () => {
     const cases: Array<[string, string]> = [
       [renderToStaticMarkup(<AttachFileButton onChange={noop} />), 'paperclip'],
       [
@@ -49,8 +49,7 @@ describe('composer controls', () => {
     ];
     for (const [html, icon] of cases) {
       const classes = iconClass(html, icon).split(' ');
-      expect(classes, icon).toContain('size-3.5');
-      expect(classes, icon).toContain('sm:size-4');
+      expect(classes, icon).toContain('size-4');
     }
   });
 
@@ -72,7 +71,7 @@ describe('composer controls', () => {
 
     const none = render([]);
     expect(badge(none)).toBeNull();
-    expect(none).not.toContain('aria-label');
+    expect(none).toContain('aria-label="settings.tools.label"');
 
     const three = render(['a', 'b', 'c']);
     expect(badge(three)?.[1]).toBe('3');
@@ -104,7 +103,7 @@ describe('composer controls', () => {
     const one = render([doc('Q3 contracts')]);
     expect(badge(one)).toBeNull();
     expect(one).toContain('Q3 contracts');
-    expect(one).not.toContain('aria-label');
+    expect(one).toContain('aria-label="Q3 contracts"');
 
     const two = render([doc('Q3 contracts'), doc('Rate cards')]);
     expect(badge(two)?.[1]).toBe('2');

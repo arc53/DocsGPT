@@ -1600,6 +1600,7 @@
       },
       "preview": "アーティファクトのプレビュー",
       "restore": "復元",
+      "restoreConfirm": "このバージョンを復元しますか？",
       "restoreFailed": "復元に失敗しました",
       "todo": {
         "done": "{{count}} 件完了",
@@ -2030,11 +2031,13 @@
       "attempts_other": "{{count}} 回試行",
       "loopItems": "{{total}} 項目中 {{done}} 項目",
       "loopItemsFailed": "{{count}} 件失敗",
+      "notStarted": "未開始",
       "retrying": "再試行中 · {{attempt}} 回目",
       "retryingOf": "再試行中 · {{attempt}}/{{total}} 回目",
       "step": "ステップ {{step}}",
       "stepCount_other": "{{count}} ステップ",
       "stepOf": "ステップ {{step}}/{{total}}",
+      "stopped": "停止",
       "title": "ワークフロー"
     }
   },
@@ -2680,6 +2683,8 @@
       "importError": "インポートに失敗しました",
       "invalidFileType": ".yaml または .yml ファイルのみ対応しています",
       "leaveUnattached": "割り当てない",
+      "matched": "一致",
+      "missing": "不足",
       "modelCustom": "{{name}}: カスタムモデル",
       "modelLeftOff": "{{name}}: まだチームのモデルではないため、外されます",
       "models": "モデル",

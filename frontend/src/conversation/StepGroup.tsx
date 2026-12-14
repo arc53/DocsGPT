@@ -1,3 +1,6 @@
+import { ACTIONS } from '@/components/ui/actions';
+import { StatusGlyph } from '@/components/ui/status-mark';
+import { StatusMark } from '@/components/ui/status-mark';
 import {
   Bell,
   BookOpen,
@@ -39,6 +42,16 @@ const STEP_ICONS: Record<string, LucideIcon> = {
   postgres: Database,
 };
 
+function toolFailure(call: ToolCallsType): string {
+  if (call.status !== 'error') return '';
+  return (
+    call.error?.trim() ||
+    (typeof call.result === 'string'
+      ? call.result
+      : JSON.stringify(call.result ?? {}, null, 2))
+  );
+}
+
 /**
  * A step's 16px muted icon. ToolIcon renders nothing for a tool with no
  * bundled icon, so a dot stands in via ``only:block`` to keep the row aligned.
@@ -46,18 +59,41 @@ const STEP_ICONS: Record<string, LucideIcon> = {
 export function StepIcon({
   call,
   pulse,
+  wiki,
 }: {
   call: ToolCallsType;
   pulse?: boolean;
+  wiki?: boolean;
 }) {
+  const { t } = useTranslation();
+  if (call.status === 'error')
+    return (
+      <StatusMark
+        level="danger"
+        label={t('conversation.inlineSteps.failed')}
+        hint={toolFailure(call)
+          .split('\n')
+          .map((line) => line.trim())
+          .find((line) => line && line !== '{' && line !== '{}')}
+        focusable={!!wiki}
+      />
+    );
+  if (pulse || isToolCallRunning(call))
+    return (
+      <StatusGlyph
+        level="progress"
+        label={t('conversation.inlineSteps.running')}
+      />
+    );
+  if (wiki)
+    return (
+      <span className="text-muted-foreground">
+        <ACTIONS.edit.icon aria-hidden className="size-4" />
+      </span>
+    );
   const Stand = STEP_ICONS[call.tool_name];
   return (
-    <span
-      className={cn(
-        'flex size-4 shrink-0 items-center justify-center',
-        pulse && 'animate-pulse',
-      )}
-    >
+    <span className={cn('flex size-4 shrink-0 items-center justify-center')}>
       {call.connector_key ? (
         <ConnectorIcon
           icon={connectorIconKey(call.connector_key)}
@@ -110,15 +146,7 @@ export function ToolCallDetail({
   const isRunning = isToolCallRunning(toolCall);
   const args =
     scriptCode(toolCall) ?? JSON.stringify(shownArguments(toolCall), null, 2);
-  // A tool that reports failure in its result (a 401 in ``status_code``) has
-  // no ``error`` text; its result is what explains the failure.
-  const failure =
-    toolCall.status === 'error'
-      ? (toolCall.error ??
-        (typeof toolCall.result === 'string'
-          ? toolCall.result
-          : JSON.stringify(toolCall.result ?? {}, null, 2)))
-      : '';
+  const failure = toolFailure(toolCall);
   const result = JSON.stringify(toolCall.result ?? {}, null, 2);
 
   return (
@@ -230,7 +258,7 @@ function GroupCallRow({
           {label}
         </span>
         {toolCall.status === 'error' && (
-          <span className="text-destructive shrink-0 text-xs">
+          <span className="text-muted-foreground shrink-0 text-xs">
             {t('conversation.inlineSteps.failed')}
           </span>
         )}
@@ -355,9 +383,10 @@ export default function StepGroup({
   return (
     <div className="my-2 flex w-full flex-col">
       <Button
+        place="row"
         type="button"
         variant="ghost"
-        size="sm"
+
         onClick={() => setUserOpen(!expanded)}
         aria-expanded={expanded}
         aria-controls={bodyId}
@@ -374,7 +403,21 @@ export default function StepGroup({
           {calls.length}
         </span>
         {failed > 0 && (
-          <span className="text-destructive shrink-0 text-xs">
+          <StatusMark
+            level="danger"
+            label={t('conversation.inlineSteps.failed')}
+            hint={
+              calls
+                .filter((c) => c.status === 'error')
+                .map(toolFailure)
+                .find(Boolean)
+                ?.split('\n')[0]
+            }
+            focusable={false}
+          />
+        )}
+        {failed > 0 && (
+          <span className="text-muted-foreground shrink-0 text-xs">
             {t('conversation.stepGroup.failed', { count: failed })}
           </span>
         )}

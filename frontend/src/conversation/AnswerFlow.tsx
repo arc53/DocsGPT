@@ -262,11 +262,12 @@ function InlineThoughtChip({
   return (
     <div className="my-2 flex w-full flex-col">
       <Button
+        place="row"
         type="button"
         variant="ghost"
         onClick={() => setIsOpen(!isOpen)}
         aria-expanded={isOpen}
-        size="sm"
+
         // ml-3.5 plus size sm's own has-[>svg]:px-2.5 (the chevron is a direct
         // svg child) puts the icon on the answer's ml-6 text column.
         className="ml-3.5 w-fit max-w-full justify-start"
@@ -328,11 +329,12 @@ function InlineToolCallChip({
   return (
     <div className="my-2 flex w-full flex-col">
       <Button
+        place="row"
         type="button"
         variant="ghost"
         onClick={() => setIsOpen(!isOpen)}
         aria-expanded={isOpen}
-        size="sm"
+
         // ml-3.5 plus size sm's own has-[>svg]:px-2.5 (the chevron is a direct
         // svg child) puts the icon on the answer's ml-6 text column.
         className="ml-3.5 w-fit max-w-full justify-start"
@@ -348,7 +350,7 @@ function InlineToolCallChip({
           {label}
         </span>
         {toolCall.status === 'error' && (
-          <span className="text-destructive shrink-0 text-xs">
+          <span className="text-muted-foreground shrink-0 text-xs">
             {t('conversation.inlineSteps.failed')}
           </span>
         )}

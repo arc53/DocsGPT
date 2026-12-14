@@ -1600,6 +1600,7 @@
       },
       "preview": "Artifact 預覽",
       "restore": "還原",
+      "restoreConfirm": "還原此版本？",
       "restoreFailed": "還原失敗",
       "todo": {
         "done": "已完成 {{count}}",
@@ -2030,11 +2031,13 @@
       "attempts_other": "嘗試 {{count}} 次",
       "loopItems": "{{done}}/{{total}} 個項目",
       "loopItemsFailed": "{{count}} 個失敗",
+      "notStarted": "未開始",
       "retrying": "正在重試 · 第 {{attempt}} 次嘗試",
       "retryingOf": "正在重試 · 第 {{attempt}} 次嘗試，共 {{total}} 次",
       "step": "第 {{step}} 步",
       "stepCount_other": "{{count}} 步",
       "stepOf": "第 {{step}} 步，共 {{total}} 步",
+      "stopped": "已停止",
       "title": "工作流程"
     }
   },
@@ -2680,6 +2683,8 @@
       "importError": "匯入失敗",
       "invalidFileType": "僅支援 .yaml 或 .yml 檔案",
       "leaveUnattached": "暫不附加",
+      "matched": "已符合",
+      "missing": "缺少",
       "modelCustom": "{{name}}：自訂模型",
       "modelLeftOff": "{{name}}：還不是團隊的模型，將被略過",
       "models": "模型",

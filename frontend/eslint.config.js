@@ -55,6 +55,9 @@ const baseSyntaxRules = [
 ];
 
 const appFiles = [
+  'src/conversation/!(ConversationTile).tsx',
+  'src/components/{message-input/**,MessageInput.tsx,DocumentArtifactView.tsx,MermaidRenderer.tsx,ArtifactPanel.tsx,QuestionCards.tsx}',
+  'src/modals/ImportAgentModal.tsx',
   'src/components/{KindFilter,PageToolbar,FilterSelect,Chunks,sourcePickerItems,toolPickerItems,FileTree,WebsiteTree,ConnectorTree,FilePicker,GoogleDrivePicker,ConnectorAuth}.tsx',
   'src/components/{folders,graph,tree}/**',
   'src/settings/{Tools,ToolParameters,ToolActions,Prompts,Sources,sourceDetails,TestRetrievalModal,SourceDetailsPanel,CustomModels,Connectors,RemoteDeviceConfig}.tsx',

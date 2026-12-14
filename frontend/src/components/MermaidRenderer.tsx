@@ -1,8 +1,9 @@
+import { ACTIONS } from '@/components/ui/actions';
+import { Code } from 'lucide-react';
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import type { RenderResult } from 'mermaid';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
-import { ChevronDown } from 'lucide-react';
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
 import {
   oneLight,
@@ -16,7 +17,6 @@ import { Alert, AlertDescription } from './ui/alert';
 import { Button } from './ui/button';
 import { CodeFrame } from './ui/code-block';
 import { IconButton } from './ui/icon-button';
-import { ToggleChip } from './ui/toggle-chip';
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
 import { ActionMenu } from './ui/dropdown-menu';
 import { MermaidRendererProps } from './types';
@@ -305,12 +305,9 @@ const MermaidRenderer: React.FC<MermaidRendererProps> = ({
         <>
           {showDiagramOptions && (
             <ActionMenu
-              trigger={
-                <Button type="button" variant="ghost-muted" size="xs">
-                  {t('mermaid.download')}
-                  <ChevronDown aria-hidden="true" />
-                </Button>
-              }
+              icon={ACTIONS.download.icon}
+              triggerLabel={t('mermaid.download')}
+              size="panel"
               menuWidth="fixed"
               options={downloadOptions.map((option) => ({
                 label: option.label,
@@ -320,9 +317,13 @@ const MermaidRenderer: React.FC<MermaidRendererProps> = ({
           )}
 
           {showDiagramOptions && (
-            <ToggleChip pressed={showCode} onPressedChange={setShowCode}>
-              {t('mermaid.code')}
-            </ToggleChip>
+            <IconButton
+              place="row"
+              icon={Code}
+              pressed={showCode}
+              label={t('mermaid.code')}
+              onClick={() => setShowCode(!showCode)}
+            />
           )}
         </>
       }
@@ -365,10 +366,11 @@ const MermaidRenderer: React.FC<MermaidRendererProps> = ({
                 <>
                   <div className="absolute top-2 right-2 z-10 flex items-center gap-2 rounded-sm bg-black/70 px-2 py-1 text-xs text-white">
                     <IconButton
+                      place="row"
                       label={t('mermaid.decreaseZoom')}
                       side="bottom"
                       variant="ghost"
-                      size="icon-xs"
+
                       onClick={() =>
                         setZoomFactor((prev) => Math.max(1, prev - 0.5))
                       }
@@ -393,10 +395,11 @@ const MermaidRenderer: React.FC<MermaidRendererProps> = ({
                       <TooltipContent>{t('mermaid.resetZoom')}</TooltipContent>
                     </Tooltip>
                     <IconButton
+                      place="row"
                       label={t('mermaid.increaseZoom')}
                       side="bottom"
                       variant="ghost"
-                      size="icon-xs"
+
                       onClick={() =>
                         setZoomFactor((prev) => Math.min(6, prev + 0.5))
                       }

@@ -49,6 +49,34 @@ const render = (props: {
   );
 
 describe('AnswerFlow', () => {
+  it.each([1, 2, 3])(
+    'names failed calls and preserves the working code icon for %i calls',
+    (count) => {
+      const calls = Array.from({ length: count }, (_, i) =>
+        search({
+          call_id: String(i),
+          tool_name: 'code_executor',
+          action_name: 'run_code',
+          status: i === 2 ? 'completed' : 'error',
+          error: i === 2 ? undefined : 'Timed out',
+        }),
+      );
+      const root = document.createElement('div');
+      root.innerHTML = render({ toolCalls: calls });
+      const marks = root.querySelectorAll('[data-level=danger]');
+      expect(marks).toHaveLength(count === 3 ? 3 : count);
+      expect(
+        root.querySelector('.text-destructive.shrink-0.text-xs'),
+      ).toBeNull();
+      if (count === 3) {
+        const header = root.querySelector('button')!;
+        expect(header.textContent).toContain('Tools3');
+        expect(header.textContent).toContain('2 failed');
+        expect(header.querySelector('[data-level=danger]')).toBeTruthy();
+        expect(root.textContent?.match(/Ran code/g)).toHaveLength(3);
+      }
+    },
+  );
   it('shows the webhook link a monitor made as its link card, with Reveal secret when signed', () => {
     const store = configureStore({
       reducer: { preference: () => ({ token: null }) },

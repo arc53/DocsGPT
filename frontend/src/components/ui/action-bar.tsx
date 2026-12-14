@@ -353,6 +353,8 @@ const isMain = (item: BarItem): item is MainItem => item.look === 'main';
 const isRender = (item: BarItem): item is RenderItem => 'render' in item;
 
 type ActionBarProps = {
+  /** Keep composer tools at the start with a tighter gap on phones. */
+  composer?: boolean;
   /** `chrome` (a page toolbar or header) or `row` (a card's, a panel header's). */
   place: 'chrome' | 'row';
   /** The parent crumbs, as data, before `start`: one ‹ at step 7. */
@@ -383,6 +385,7 @@ type ActionBarProps = {
  * every part in full.
  */
 function ActionBar({
+  composer,
   place,
   crumbs = [],
   start,
@@ -698,7 +701,8 @@ function ActionBar({
       <div
         data-slot="action-bar-items"
         className={cn(
-          'ml-auto flex shrink-0 items-center gap-2',
+          'flex shrink-0 items-center',
+          composer ? 'gap-1 sm:gap-2' : 'ml-auto gap-2',
           // Nothing left to take: the actions wrap rather than overflow.
           forms.overflows && 'min-w-0 shrink flex-wrap justify-end',
         )}

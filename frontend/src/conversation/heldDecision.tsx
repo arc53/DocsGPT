@@ -1,7 +1,7 @@
+import { StatusTag } from '@/components/ui/status-mark';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
 
-import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import type { AppDispatch, RootState } from '../store';
 import { selectTurnToolCalls, setToolDecision } from './conversationSlice';
@@ -20,6 +20,7 @@ import type { ToolCallsType } from './types';
 export function useTurnApprovals(callId: string): {
   undecided: number;
   approvable: number;
+  lastApproval: boolean;
 } {
   const calls = useSelector((state: RootState) =>
     selectTurnToolCalls(state, callId),
@@ -29,6 +30,9 @@ export function useTurnApprovals(callId: string): {
   );
   return {
     undecided: undecided.length,
+    lastApproval:
+      undecided.filter((call) => !call.connection_required).at(-1)?.call_id ===
+      callId,
     approvable: undecided.filter((call) => !call.connection_required).length,
   };
 }
@@ -42,13 +46,14 @@ export function HeldDecisionBadge({
   const { t } = useTranslation();
   const approved = decision.decision === 'approved';
   return (
-    <Badge variant={approved ? 'success' : 'destructive'}>
-      {t(
+    <StatusTag
+      level={approved ? 'success' : 'neutral'}
+      label={t(
         approved
           ? 'conversation.toolApproval.state.approved'
           : 'conversation.toolApproval.state.denied',
       )}
-    </Badge>
+    />
   );
 }
 
@@ -61,10 +66,10 @@ export function UndoDecisionButton({ callId }: { callId: string }) {
   const dispatch = useDispatch<AppDispatch>();
   return (
     <Button
+      place="row"
       type="button"
       variant="ghost"
-      size="xs"
-      shape="pill"
+
       onClick={() => dispatch(setToolDecision({ callId, decision: null }))}
     >
       {t('conversation.toolApproval.undo')}

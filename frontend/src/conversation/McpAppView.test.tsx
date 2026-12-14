@@ -222,7 +222,7 @@ describe('McpAppView', () => {
     expect(container.textContent).toContain('{"id":"board-7"}');
     expect(container.querySelector('pre')).toBeNull();
     const details = container.querySelector<HTMLButtonElement>(
-      'button[aria-expanded]',
+      'button[aria-label="conversation.toolApproval.details"]',
     );
     await act(async () => details?.click());
     expect(container.querySelector('pre')?.textContent).toContain(
@@ -280,7 +280,16 @@ describe('McpAppView', () => {
       repeat = hosts[0].options.callTool('poll_job', { n: 2 });
     });
     await act(async () => {});
-    await act(async () => button('conversation.mcpApp.allowForView')?.click());
+    await act(async () => {
+      container
+        .querySelector('[data-slot=split-button] [aria-haspopup=menu]')!
+        .dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+        );
+    });
+    const item = document.querySelector<HTMLElement>('[role=menuitem]')!;
+    expect(item.textContent).toContain('conversation.mcpApp.allowForView');
+    await act(async () => item.click());
     // The waiting call of the same tool is covered too.
     await expect(first).resolves.toBeDefined();
     await expect(repeat).resolves.toBeDefined();

@@ -89,7 +89,7 @@ describe('WorkflowRunProgress', () => {
     expect(container.textContent).toContain('result 6');
     expect(
       container
-        .querySelector('[data-slot="spinner"]')
+        .querySelector('[data-level=progress]')
         ?.getAttribute('aria-label'),
     ).toBe('Running…');
   });

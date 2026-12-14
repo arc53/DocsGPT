@@ -1695,6 +1695,7 @@
       },
       "preview": "Предпросмотр артефакта",
       "restore": "Восстановить",
+      "restoreConfirm": "Восстановить эту версию?",
       "restoreFailed": "Не удалось восстановить",
       "todo": {
         "done": "Выполнено: {{count}}",
@@ -2152,6 +2153,7 @@
       "attempts_other": "{{count}} попыток",
       "loopItems": "{{done}} из {{total}} элементов",
       "loopItemsFailed": "С ошибкой: {{count}}",
+      "notStarted": "Не начато",
       "retrying": "Повтор · попытка {{attempt}}",
       "retryingOf": "Повтор · попытка {{attempt}} из {{total}}",
       "step": "Шаг {{step}}",
@@ -2160,6 +2162,7 @@
       "stepCount_one": "{{count}} шаг",
       "stepCount_other": "{{count}} шагов",
       "stepOf": "Шаг {{step}} из {{total}}",
+      "stopped": "Остановлено",
       "title": "Рабочий процесс"
     }
   },
@@ -2922,6 +2925,8 @@
       "importError": "Не удалось импортировать",
       "invalidFileType": "Поддерживаются только файлы .yaml и .yml",
       "leaveUnattached": "Не подключать",
+      "matched": "Найдено",
+      "missing": "Отсутствует",
       "modelCustom": "{{name}}: своя модель",
       "modelLeftOff": "{{name}}: пока не модель команды, будет пропущена",
       "models": "Модели",

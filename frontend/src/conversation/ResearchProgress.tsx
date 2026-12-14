@@ -1,3 +1,4 @@
+import { StatusGlyph } from '@/components/ui/status-mark';
 import { ChevronDown } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -5,25 +6,8 @@ import { useTranslation } from 'react-i18next';
 import ResearchIcon from '../assets/research.svg';
 import { Avatar } from '../components/ui/avatar';
 import { Button } from '../components/ui/button';
-import { Spinner } from '../components/ui/spinner';
 import { ResearchState } from './conversationModels';
 import { cn } from '@/lib/utils';
-
-const SmallCheck = () => (
-  <svg
-    className="text-success size-3"
-    fill="none"
-    viewBox="0 0 24 24"
-    stroke="currentColor"
-    strokeWidth={3}
-  >
-    <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-  </svg>
-);
-
-const SmallPending = () => (
-  <div className="border-muted-foreground size-2.5 rounded-full border" />
-);
 
 function StatusText({ status, elapsed }: { status: string; elapsed?: number }) {
   const { t } = useTranslation();
@@ -38,7 +22,7 @@ function StatusText({ status, elapsed }: { status: string; elapsed?: number }) {
     <span className="text-muted-foreground text-xs">
       {status === 'complete' ? (
         <>
-          <span className="text-success">{labels.complete}</span>
+          {labels.complete}
           {elapsed_str}
         </>
       ) : (
@@ -90,9 +74,10 @@ export default function ResearchProgress({
           imgClassName="h-full w-full object-fill"
         />
         <Button
+          place="row"
           type="button"
           variant="ghost"
-          size="sm"
+
           className="-ml-2.5"
           onClick={() => setIsExpanded(!isExpanded)}
         >
@@ -120,13 +105,22 @@ export default function ResearchProgress({
                   {/* Timeline: dot + vertical line */}
                   <div className="flex flex-col items-center pt-1">
                     <div className="flex size-4 flex-shrink-0 items-center justify-center">
-                      {step.status === 'complete' ? (
-                        <SmallCheck />
-                      ) : step.status === 'researching' ? (
-                        <Spinner size="xs" className="text-primary" />
-                      ) : (
-                        <SmallPending />
-                      )}
+                      <StatusGlyph
+                        level={
+                          step.status === 'complete'
+                            ? 'success'
+                            : step.status === 'researching'
+                              ? 'progress'
+                              : 'neutral'
+                        }
+                        label={t(
+                          step.status === 'complete'
+                            ? 'conversation.research.complete'
+                            : step.status === 'researching'
+                              ? 'conversation.research.researching'
+                              : 'conversation.workflow.notStarted',
+                        )}
+                      />
                     </div>
                     {!isLast && <div className="bg-border mt-1 w-px flex-1" />}
                   </div>
@@ -138,7 +132,7 @@ export default function ResearchProgress({
                         step.status === 'complete'
                           ? 'text-foreground'
                           : step.status === 'researching'
-                            ? 'text-primary font-medium'
+                            ? 'shimmer-text font-medium'
                             : 'text-muted-foreground',
                       )}
                     >

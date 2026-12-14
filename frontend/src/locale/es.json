@@ -1652,6 +1652,7 @@
       },
       "preview": "Vista previa del artefacto",
       "restore": "Restaurar",
+      "restoreConfirm": "¿Restaurar esta versión?",
       "restoreFailed": "Error al restaurar",
       "todo": {
         "done": "{{count}} hechas",
@@ -2099,6 +2100,7 @@
       "attempts_other": "{{count}} intentos",
       "loopItems": "{{done}} de {{total}} elementos",
       "loopItemsFailed": "{{count}} con error",
+      "notStarted": "Sin iniciar",
       "retrying": "Reintentando · intento {{attempt}}",
       "retryingOf": "Reintentando · intento {{attempt}} de {{total}}",
       "step": "Paso {{step}}",
@@ -2106,6 +2108,7 @@
       "stepCount_one": "{{count}} paso",
       "stepCount_other": "{{count}} pasos",
       "stepOf": "Paso {{step}} de {{total}}",
+      "stopped": "Detenido",
       "title": "Flujo de trabajo"
     }
   },
@@ -2817,6 +2820,8 @@
       "importError": "No se pudo importar",
       "invalidFileType": "Solo se admiten archivos .yaml o .yml",
       "leaveUnattached": "Dejar sin vincular",
+      "matched": "Coincide",
+      "missing": "Falta",
       "modelCustom": "{{name}}: modelo personalizado",
       "modelLeftOff": "{{name}}: aún no es un modelo del equipo, se omitirá",
       "models": "Modelos",

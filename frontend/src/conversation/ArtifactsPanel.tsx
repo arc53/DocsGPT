@@ -1,4 +1,4 @@
-import { Download } from 'lucide-react';
+import { ACTIONS } from '@/components/ui/actions';
 import { useTranslation } from 'react-i18next';
 
 import {
@@ -138,13 +138,13 @@ export default function ArtifactsPanel({
                         trailing={
                           item.downloadable ? (
                             <IconButton
+                              place="row"
                               label={t('conversation.artifacts.download', {
                                 title: item.title,
                               })}
-                              icon={Download}
+                              icon={ACTIONS.download.icon}
                               variant="ghost-muted"
-                              size="icon-sm"
-                              shape="pill"
+
                               loading={downloadingId === item.id}
                               onClick={() => download(item)}
                               className="relative z-10"

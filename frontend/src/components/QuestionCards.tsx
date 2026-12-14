@@ -484,9 +484,9 @@ export function QuestionCards({
       {active && (
         <div className="flex flex-wrap gap-2">
           <Button
+            place="row"
             type="button"
-            size="sm"
-            shape="pill"
+
             disabled={!message}
             onClick={submit}
           >
@@ -494,10 +494,10 @@ export function QuestionCards({
           </Button>
           {onSkip && (
             <Button
+              place="row"
               type="button"
               variant="ghost"
-              size="sm"
-              shape="pill"
+
               onClick={onSkip}
             >
               {skipLabel}
