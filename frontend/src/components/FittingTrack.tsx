@@ -23,24 +23,38 @@ export default function FittingTrack({
     const fit = () => {
       const next = row.scrollWidth > host.clientWidth;
       if (next !== compact) {
-        restore.current = host.contains(document.activeElement);
+        // Select puts the open listbox in a portal outside the row.
+        const menuId = pickerHost.current
+          ?.querySelector('[aria-expanded="true"][aria-controls]')
+          ?.getAttribute('aria-controls');
+        restore.current ||=
+          host.contains(document.activeElement) ||
+          Boolean(
+            menuId &&
+            document.getElementById(menuId)?.contains(document.activeElement),
+          );
         setCompact(next);
       }
     };
     const observer = new ResizeObserver(fit);
     observer.observe(row);
     observer.observe(host);
+    // Radix closes the portal on window resize before ResizeObserver runs.
+    // Capture its focus while the trigger still owns the listbox.
+    if (compact) window.addEventListener('resize', fit, true);
     fit();
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', fit, true);
+    };
   }, [compact]);
   useLayoutEffect(() => {
     if (!restore.current) return;
     restore.current = false;
     const next = compact
       ? pickerHost.current?.querySelector('button')
-      : track.current?.querySelector<HTMLElement>(
-          '[data-state=on],button[tabindex="0"]',
-        );
+      : (track.current?.querySelector<HTMLElement>('[data-state=on]') ??
+        track.current?.querySelector<HTMLElement>('button[tabindex="0"]'));
     next?.focus();
   }, [compact]);
   return (

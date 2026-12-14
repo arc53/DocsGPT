@@ -389,7 +389,7 @@ export default function Tools() {
       !isSharedOAuthMcp(tool)
     ) {
       options.push({
-        icon: ACTIONS.syncNow.icon,
+        icon: ACTIONS.reconnect.icon,
         label: t('settings.tools.reconnect'),
         onClick: () => handleReconnect(tool),
         variant: 'default',
@@ -1036,7 +1036,7 @@ export default function Tools() {
               {/* A picked filter stays drawn while the search empties the
                   list, so it can still be seen and changed. */}
               {!loading && !loadFailed && inReach.length > 0 ? (
-                <div className="mb-6 flex items-center gap-3 overflow-clip py-1 empty:hidden">
+                <div className="mb-6 grid auto-cols-[minmax(0,max-content)] grid-flow-col items-center gap-3 empty:hidden">
                   {kinds.length > 0 ? (
                     <KindFilter
                       value={kind}

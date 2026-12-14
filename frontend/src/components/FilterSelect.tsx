@@ -1,3 +1,5 @@
+import { ListFilter } from 'lucide-react';
+
 import { shownFilters } from '../hooks/useUrlFilter';
 import { formatCount } from '../utils/dateTimeUtils';
 import {
@@ -50,10 +52,11 @@ export default function FilterSelect<T extends string>({
         shape="pill"
         aria-label={ariaLabel}
       >
+        {alwaysCount && <ListFilter aria-hidden="true" />}
         <SelectValue>
-          {labelOf(value)}
+          <span className="truncate">{labelOf(value)}</span>
           {alwaysCount || !isDefault ? (
-            <span className="text-muted-foreground tabular-nums">
+            <span className="text-muted-foreground shrink-0 tabular-nums">
               {formatCount(counts[value])}
             </span>
           ) : null}
@@ -63,7 +66,7 @@ export default function FilterSelect<T extends string>({
         {shown.map((option) => (
           <SelectItem key={option} value={option}>
             {labelOf(option)}
-            <span className="text-muted-foreground tabular-nums">
+            <span className="text-muted-foreground shrink-0 tabular-nums">
               {formatCount(counts[option])}
             </span>
           </SelectItem>

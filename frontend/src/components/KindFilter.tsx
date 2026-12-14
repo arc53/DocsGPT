@@ -8,21 +8,19 @@ export default function KindFilter<T extends string>(
 ) {
   const { value, values, counts, labelOf, onValueChange, ariaLabel } = props;
   return (
-    <div className="min-w-28 flex-1">
-      <FittingTrack picker={<FilterSelect {...props} alwaysCount />}>
-        <ToggleGroup
-          type="single"
-          value={value}
-          onValueChange={(next) => next && onValueChange(next as T)}
-          aria-label={ariaLabel}
-        >
-          {values.map((key) => (
-            <ToggleGroupItem key={key} value={key} count={counts[key]}>
-              {labelOf(key)}
-            </ToggleGroupItem>
-          ))}
-        </ToggleGroup>
-      </FittingTrack>
-    </div>
+    <FittingTrack picker={<FilterSelect {...props} alwaysCount />}>
+      <ToggleGroup
+        type="single"
+        value={value}
+        onValueChange={(next) => next && onValueChange(next as T)}
+        aria-label={ariaLabel}
+      >
+        {values.map((key) => (
+          <ToggleGroupItem key={key} value={key} count={counts[key]}>
+            {labelOf(key)}
+          </ToggleGroupItem>
+        ))}
+      </ToggleGroup>
+    </FittingTrack>
   );
 }
