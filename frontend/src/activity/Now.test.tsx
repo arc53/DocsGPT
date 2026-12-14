@@ -519,6 +519,15 @@ describe('Now page', () => {
     expect(activity.stopMessage).toHaveBeenCalledWith('m1', 'tok');
   });
 
+  it('includes the schedule and failure count in the paused title button name', async () => {
+    await render();
+    const title = 'activity.now.pausedAfter:3:Prospect news scan';
+    const paused = button(title);
+    expect(paused.getAttribute('aria-label') ?? paused.textContent).toContain(
+      title,
+    );
+  });
+
   it('resumes a schedule paused after failures', async () => {
     await render();
     await act(async () => button('agents.schedules.resume').click());

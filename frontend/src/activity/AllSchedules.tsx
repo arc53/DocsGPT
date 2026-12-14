@@ -1,4 +1,4 @@
-import { ArrowRight, MessageSquare, Plus, Users } from 'lucide-react';
+import { ArrowRight, MessageSquare, Users } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
@@ -251,7 +251,6 @@ export default function AllSchedules() {
 
   const newButton = (
     <Button place="chrome" type="button" onClick={openCreate}>
-      <Plus />
       {t('agents.schedules.newRecurring')}
     </Button>
   );

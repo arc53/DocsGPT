@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
 import { Link, useParams } from 'react-router-dom';
 
-import { Plus } from 'lucide-react';
+import { ArrowRight } from 'lucide-react';
 
 import { Badge } from '@/components/ui/badge';
 import { EmptyState } from '@/components/ui/empty-state';
@@ -193,14 +193,14 @@ export default function SchedulesView() {
   const latestFailure = stats?.latest_failure;
 
   const newScheduleButton = (
-    <div className="flex flex-wrap gap-2">
-      <Button place="chrome" variant="outline" asChild>
+    <div className="flex flex-wrap items-center gap-3">
+      <Button variant="link" size="inline" asChild>
         <Link to={ACTIVITY_SCHEDULES_PATH}>
           {t('agents.schedules.allSchedules')}
+          <ArrowRight aria-hidden />
         </Link>
       </Button>
       <Button place="chrome" type="button" onClick={openCreate}>
-        <Plus />
         {t('agents.schedules.newRecurring')}
       </Button>
     </div>
@@ -220,7 +220,6 @@ export default function SchedulesView() {
               variant="outline"
               onClick={openCreate}
             >
-              <Plus />
               {t('agents.schedules.newRecurring')}
             </Button>
           }

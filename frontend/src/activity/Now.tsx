@@ -617,7 +617,7 @@ export default function Now() {
         <button
           type="button"
           className="block w-full cursor-pointer truncate text-left hover:underline"
-          aria-label={t('activity.now.viewRuns')}
+          title={t('activity.now.viewRuns')}
           onClick={() =>
             navigate(
               item.agent_id
