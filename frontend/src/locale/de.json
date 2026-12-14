@@ -560,7 +560,7 @@
         "flagThreshold": "Schwelle für Markierungen",
         "flagThresholdHint": "Ab diesem Wert wird der Text markiert und protokolliert, aber nichts blockiert (Standard 0,5).",
         "floorControl": "{{stage}}: {{action}} – von der Richtlinie der Instanz vorgeschrieben",
-        "floorNotice": "Diese Instanz schreibt {{count}} Kontrolle(n) vor, die immer gelten.",
+        "floorNotice": "Immer aktive, vorgeschriebene Kontrollen: {{count}}",
         "instanceDisabled": "Guardrails sind für diese Instanz ausgeschaltet, daher wird nichts von dem ausgeführt, was hier konfiguriert ist. Bitte deinen Administrator, GUARDRAILS_ENABLED zu setzen.",
         "itemLevelHint": "Blockieren hält nur die markierte Quelle oder Datei zurück.",
         "latencyHint": "Ungefähre zusätzliche Latenz, wenn diese Prüfung läuft",

@@ -67,11 +67,10 @@ export default function SourcesTrigger({
     <ComposerButton
       measuring={measuring}
       compact={compact && count < 2}
-
       type="button"
       variant="outline"
 
-      className="max-w-[130px] justify-start sm:max-w-[150px]"
+      className="max-w-[130px] sm:max-w-[150px]"
       label={
         count > 1
           ? t('conversation.sources.triggerLabel', {

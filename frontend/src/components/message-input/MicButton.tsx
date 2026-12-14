@@ -42,14 +42,12 @@ export default function MicButton({
     <ComposerButton
       measuring={measuring}
       compact={compact && recordingState !== 'transcribing'}
-
       type="button"
       variant={isRecording ? 'destructive-outline' : 'outline'}
 
       onClick={onClick}
       label={voiceButtonLabel}
       disabled={loading || recordingState === 'transcribing'}
-      className="justify-start"
     >
       {recordingState === 'transcribing' ? (
         <Spinner size="xs" label={t('conversation.voice.transcribingAudio')} />

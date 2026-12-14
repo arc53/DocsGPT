@@ -578,7 +578,7 @@
         "flagThreshold": "Umbral de marcado",
         "flagThresholdHint": "A partir de esta puntuación el texto se marca y se registra, pero no se bloquea nada (0,5 por defecto).",
         "floorControl": "{{stage}}: {{action}} — lo exige la política de la instancia",
-        "floorNotice": "Esta instancia exige {{count}} control(es), que siempre se aplican.",
+        "floorNotice": "Controles obligatorios que siempre se aplican: {{count}}",
         "instanceDisabled": "Las barreras de protección están desactivadas en esta instancia, así que nada de lo que configures aquí se ejecutará. Pide a tu administrador que configure GUARDRAILS_ENABLED.",
         "itemLevelHint": "Bloquear retiene solo la fuente o el archivo marcado.",
         "latencyHint": "Latencia añadida aproximada cuando se ejecuta esta comprobación",

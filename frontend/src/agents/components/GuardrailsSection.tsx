@@ -1,3 +1,4 @@
+import { ACTIONS } from '@/components/ui/actions';
 import { InlineMessage } from '@/components/ui/inline-message';
 import { StatusTag } from '@/components/ui/status-mark';
 import React from 'react';
@@ -517,10 +518,10 @@ export function GuardrailsEditor({
                   key={key(control.check, control.stage)}
                   tone="destructive"
                   padding="sm"
-                  className="flex-row items-center justify-between"
+                  className="flex-row flex-wrap items-center justify-between"
                   data-testid={`guardrail-orphan-${control.check}`}
                 >
-                  <p className="text-xs">
+                  <p className="min-w-0 text-xs wrap-anywhere">
                     {t('agents.form.guardrails.unknownCheck', {
                       check: control.check,
                     })}
@@ -528,11 +529,11 @@ export function GuardrailsEditor({
                   <Button
                     place="row"
                     type="button"
-                    variant="ghost-destructive-on-accent"
-
+                    variant="destructive-outline"
                     disabled={disabled}
                     onClick={() => removeControl(control.check, control.stage)}
                   >
+                    <ACTIONS.remove.icon aria-hidden="true" />
                     {t('agents.form.guardrails.remove')}
                   </Button>
                 </Card>
@@ -818,7 +819,7 @@ function CheckCard({
               <span className="text-xs font-medium">
                 {t(STAGE_KEYS[control.stage] ?? control.stage)}
               </span>
-              <div className="flex items-center gap-2">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <Select
                   value={control.action}
                   disabled={disabled}
@@ -852,7 +853,6 @@ function CheckCard({
                     place="row"
                     type="button"
                     variant="ghost"
-
                     data-testid={`guardrail-configure-${control.check}-${control.stage}`}
                     onClick={() =>
                       setOpenSettings(
@@ -876,6 +876,7 @@ function CheckCard({
                   data-testid={`guardrail-remove-${control.check}-${control.stage}`}
                   onClick={() => removeControl(control.check, control.stage)}
                 >
+                  <ACTIONS.remove.icon aria-hidden="true" />
                   {t('agents.form.guardrails.remove')}
                 </Button>
               </div>

@@ -380,14 +380,13 @@ describe('GuardrailsSection', () => {
     expect(pii?.settings.entities).toEqual(['EMAIL', 'PHONE']);
   });
 
-  it('renders remove actions as ghost-destructive sm buttons', async () => {
+  it('frames the destructive Remove action only on the tinted card', async () => {
     await render();
     const remove = q('guardrail-remove-pii-input');
     expect(remove?.dataset.variant).toBe('ghost-destructive');
     expect(remove?.dataset.size).toBe('sm');
     const orphan = q('guardrail-orphan-gone')?.querySelector('button');
-    // On the tinted orphan row the hover is a destructive tint, not grey.
-    expect(orphan?.dataset.variant).toBe('ghost-destructive-on-accent');
+    expect(orphan?.dataset.variant).toBe('destructive-outline');
     expect(orphan?.dataset.size).toBe('sm');
   });
 
@@ -484,6 +483,10 @@ describe('GuardrailsSection', () => {
     expect(setup.dataset.variant).toBe('destructive-outline');
     expect(setup.dataset.size).toBe('sm');
     const ready = q('guardrail-remove-pii-input')!;
+    for (const control of [setup, ready]) {
+      expect(control.querySelector('svg.lucide-x')).toBeTruthy();
+      expect(control.parentElement?.classList.contains('flex-wrap')).toBe(true);
+    }
     expect(ready.dataset.variant).toBe('ghost-destructive');
     expect(ready.dataset.size).toBe('sm');
   });

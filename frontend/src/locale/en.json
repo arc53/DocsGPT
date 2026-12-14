@@ -581,7 +581,7 @@
         "flagThreshold": "Flag threshold",
         "flagThresholdHint": "From this score the text is flagged and recorded, but nothing is blocked (default 0.5).",
         "floorControl": "{{stage}}: {{action}} — required by the instance policy",
-        "floorNotice": "{{count}} control(s) are required by this instance and always apply.",
+        "floorNotice": "Required controls that always apply: {{count}}",
         "instanceDisabled": "Guardrails are switched off for this instance, so nothing configured here will run. Ask your administrator to set GUARDRAILS_ENABLED.",
         "itemLevelHint": "Block withholds only the flagged source or file.",
         "latencyHint": "Approximate added latency when this check runs",

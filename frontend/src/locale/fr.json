@@ -578,7 +578,7 @@
         "flagThreshold": "Seuil de signalement",
         "flagThresholdHint": "À partir de ce score, le texte est signalé et enregistré, sans rien bloquer (0,5 par défaut).",
         "floorControl": "{{stage}} : {{action}} — requis par la politique de l’instance",
-        "floorNotice": "{{count}} contrôle(s) sont requis par cette instance et s’appliquent toujours.",
+        "floorNotice": "Contrôles obligatoires toujours appliqués : {{count}}",
         "instanceDisabled": "Les garde-fous sont désactivés sur cette instance : rien de ce qui est configuré ici ne s’exécutera. Demandez à votre administrateur de définir GUARDRAILS_ENABLED.",
         "itemLevelHint": "Bloquer retient uniquement la source ou le fichier signalé.",
         "latencyHint": "Latence ajoutée approximative lorsque cette vérification s’exécute",
