@@ -15,7 +15,7 @@ import {
 import { dayKey, sameDay, addDays } from './dates';
 import {
   blockCount,
-  blockState,
+  blockEvent,
   byDay,
   eventCount,
   layoutDay,
@@ -26,14 +26,8 @@ import MonitorChips from './MonitorChips';
 import type { CalendarEvent, MonitorRange } from './types';
 
 function blockStatus({ events }: FrequentBlock) {
-  const state = blockState(events);
-  if (state === 'planned') return null;
-  // A day of skipped slots is neutral only if every skip was an overlap.
-  const event =
-    state === 'skipped'
-      ? (events.find((slot) => slot.error_type !== 'overlap') ?? events[0])
-      : { state };
-  return <CalendarStatus event={event} />;
+  const event = blockEvent(events);
+  return event.state === 'planned' ? null : <CalendarStatus event={event} />;
 }
 
 export type AgendaListProps = {

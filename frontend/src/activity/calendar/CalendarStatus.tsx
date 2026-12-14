@@ -1,22 +1,13 @@
 import { useTranslation } from 'react-i18next';
-import { scheduleStatusLevel } from '@/agents/schedules/scheduleStatusLevel';
 import { StatusTag } from '@/components/ui/status-mark';
-import type { ScheduleEvent } from './types';
+import { calendarStatus, type CalendarStatusFields } from './labels';
 
 export default function CalendarStatus({
   event,
 }: {
-  event: Pick<ScheduleEvent, 'state' | 'error_type'>;
+  event: CalendarStatusFields;
 }) {
   const { t } = useTranslation();
-  const { state } = event;
-  const level =
-    state === 'missed'
-      ? 'warning'
-      : state === 'planned'
-        ? 'neutral'
-        : scheduleStatusLevel(state, event).level;
-  return (
-    <StatusTag level={level} label={t(`activity.calendar.state.${state}`)} />
-  );
+  const { level, label } = calendarStatus(event, t);
+  return <StatusTag level={level} label={label} />;
 }

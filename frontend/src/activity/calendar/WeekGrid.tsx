@@ -12,17 +12,16 @@ import {
 } from '../../utils/dateTimeUtils';
 import { addDays, dayKey, hourOf, sameDay, startOfDay } from './dates';
 import {
-  blockState,
+  blockEvent,
   byDay,
   eventClass,
   hourRange,
   layoutDay,
   SLOT_HOURS,
   blockCount,
-  STATE_CLASS,
   type FrequentBlock,
 } from './layout';
-import { eventTitle, syncSummary } from './labels';
+import { calendarStatus, eventTitle, syncSummary } from './labels';
 import type { CalendarEvent, MonitorRange } from './types';
 
 /** One hour's height in the grid, in px (the hour labels' `h-11`). */
@@ -197,7 +196,7 @@ export default function WeekGrid({
                 const detail =
                   event.kind === 'sync'
                     ? syncSummary(event, t)
-                    : t(`activity.calendar.state.${event.state}`);
+                    : calendarStatus(event, t).label;
                 return (
                   <button
                     key={`${event.schedule_id}:${event.at}`}
@@ -260,7 +259,7 @@ export default function WeekGrid({
                     onClick={() => onSelectBlock(block)}
                     className={cn(
                       focusRing,
-                      STATE_CLASS[blockState(block.events)],
+                      eventClass(blockEvent(block.events)),
                       'absolute top-(--top) right-(--right) flex h-(--h) w-(--w) items-center justify-center overflow-hidden rounded-md text-xs font-medium outline-none hover:brightness-95',
                     )}
                     style={
