@@ -289,7 +289,6 @@
       "reconnect": "{{name}} doit être reconnecté",
       "reconnectAction": "Reconnecter",
       "review": "Examiner",
-      "running": "En cours",
       "runningTitle": "En cours",
       "since": "depuis {{time}}",
       "stats": {
@@ -1028,8 +1027,7 @@
         "pendingCount_other": "{{count}} tâches planifiées en attente",
         "scheduled": "Tâche planifiée",
         "scheduling": "Planification…",
-        "schedulingFailed": "Échec de la planification",
-        "taskCancelled": "Tâche planifiée annulée."
+        "schedulingFailed": "Échec de la planification"
       },
       "trigger": {
         "cron": "Planifié",
@@ -2102,6 +2100,7 @@
       "attempts_many": "{{count}} tentatives",
       "attempts_one": "{{count}} tentative",
       "attempts_other": "{{count}} tentatives",
+      "failedAt": "Échec à l’étape « {{step}} »",
       "loopItems": "{{done}} éléments sur {{total}}",
       "loopItemsFailed": "{{count}} en échec",
       "notStarted": "Non commencé",
@@ -3217,7 +3216,6 @@
       "notice": "L’accès externe est en pause. {{reason}}",
       "noticeUnknown": "L’accès externe est en pause.",
       "paused": "En pause",
-      "pausedBecause": "En pause · {{reason}}",
       "takenOver": "Vous payez désormais l’utilisation externe de cet agent."
     },
     "common": {
@@ -3343,8 +3341,6 @@
       },
       "empty": "Personne n’a rien utilisé ici sur cette période.",
       "export": {
-        "action": "Exporter",
-        "description": "Un fichier avec chaque conversation de cet espace de travail : qui, quand, quel agent. Les conversations personnelles n’y figurent jamais. Chaque export est inscrit au journal d’audit.",
         "failed": "Impossible d’exporter les conversations. Veuillez réessayer.",
         "title": "Exporter les conversations"
       },
@@ -3595,7 +3591,6 @@
       "never": "Jamais",
       "regenerate": {
         "action": "Régénérer",
-        "aria": "Régénérer le jeton {{name}}",
         "done": {
           "subtitle": "Le nouveau secret de « {{name}} » est prêt. L’ancien ne fonctionne plus.",
           "title": "Jeton régénéré"
@@ -3625,7 +3620,6 @@
         "workflows_other": "{{count}} workflows"
       },
       "revoke": "Révoquer",
-      "revokeAria": "Révoquer le jeton {{name}}",
       "revokeConsequence": "Tout ce qui l’utilise encore cesse de fonctionner immédiatement. Cette action est irréversible.",
       "revokeError": "Échec de la révocation du jeton. Veuillez réessayer.",
       "revokeWarning": "Révoquer « {{name}} » ?",
@@ -6078,7 +6072,6 @@
       "selectTeamHint": "Sélectionnez une équipe pour gérer ses membres et ses ressources partagées.",
       "selectTeamTitle": "Aucune équipe sélectionnée",
       "settingsTab": {
-        "deleteHint": "Seule une équipe vide peut être supprimée. Déplacez ou supprimez d’abord ses agents, connaissances, outils, prompts et dossiers.",
         "details": "Détails"
       },
       "share": {

@@ -276,7 +276,6 @@
       "reconnect": "{{name}} 需要重新連線",
       "reconnectAction": "重新連線",
       "review": "查看",
-      "running": "執行中",
       "runningTitle": "執行中",
       "since": "自 {{time}} 起",
       "stats": {
@@ -993,8 +992,7 @@
         "pendingCount_other": "{{count}} 個待執行的排程工作",
         "scheduled": "排程工作",
         "scheduling": "正在排程…",
-        "schedulingFailed": "排程失敗",
-        "taskCancelled": "已取消排程工作。"
+        "schedulingFailed": "排程失敗"
       },
       "trigger": {
         "cron": "排程",
@@ -2031,6 +2029,7 @@
     },
     "workflow": {
       "attempts_other": "嘗試 {{count}} 次",
+      "failedAt": "在「{{step}}」步驟失敗",
       "loopItems": "{{done}}/{{total}} 個項目",
       "loopItemsFailed": "{{count}} 個失敗",
       "notStarted": "未開始",
@@ -3072,7 +3071,6 @@
       "notice": "外部存取已暫停。{{reason}}",
       "noticeUnknown": "外部存取已暫停。",
       "paused": "已暫停",
-      "pausedBecause": "已暫停 · {{reason}}",
       "takenOver": "現在由您為此代理的外部使用付費。"
     },
     "common": {
@@ -3195,8 +3193,6 @@
       },
       "empty": "此期間這裡沒有任何用量。",
       "export": {
-        "action": "匯出",
-        "description": "將此工作區的所有聊天匯出為一個檔案：誰、何時、哪個代理。個人聊天永遠不會包含在內。每次匯出都會寫入稽核記錄。",
         "failed": "無法匯出聊天。請再試一次。",
         "title": "匯出聊天"
       },
@@ -3433,7 +3429,6 @@
       "never": "從不",
       "regenerate": {
         "action": "重新產生",
-        "aria": "重新產生權杖 {{name}}",
         "done": {
           "subtitle": "「{{name}}」的新密鑰已就緒，舊密鑰已失效。",
           "title": "權杖已重新產生"
@@ -3458,7 +3453,6 @@
         "workflows_other": "{{count}} 個工作流程"
       },
       "revoke": "撤銷",
-      "revokeAria": "撤銷權杖 {{name}}",
       "revokeConsequence": "仍在使用它的任何項目都會立即停止運作。此操作無法復原。",
       "revokeError": "撤銷權杖失敗，請再試一次。",
       "revokeWarning": "要撤銷「{{name}}」嗎？",
@@ -4925,7 +4919,7 @@
       },
       "ingestFailed": "索引失敗",
       "ingestFailedNotice": "無法為此來源建立索引。請重新加入其檔案或移除此來源。",
-      "ingestProcessing": "索引中...",
+      "ingestProcessing": "索引中…",
       "injection": {
         "flaggedNotice": "此文本塊看起來像提示詞注入（分數 {{percent}}%）。檢查檢索來源的代理會標記它，或在回答中略去它。",
         "flaggedOnly": "僅顯示已標記",
@@ -5791,7 +5785,6 @@
       "selectTeamHint": "選擇團隊以管理其成員與共享資源。",
       "selectTeamTitle": "未選擇團隊",
       "settingsTab": {
-        "deleteHint": "只能刪除空的團隊。請先移動或刪除它的代理、知識、工具、提示和資料夾。",
         "details": "詳細資料"
       },
       "share": {

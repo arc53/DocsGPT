@@ -276,7 +276,6 @@
       "reconnect": "{{name}} needs reconnecting",
       "reconnectAction": "Reconnect",
       "review": "Review",
-      "running": "Running",
       "runningTitle": "Running",
       "since": "since {{time}}",
       "stats": {
@@ -1017,8 +1016,7 @@
         "pendingCount_other": "{{count}} pending scheduled tasks",
         "scheduled": "Scheduled task",
         "scheduling": "Scheduling…",
-        "schedulingFailed": "Scheduling failed",
-        "taskCancelled": "Scheduled task cancelled."
+        "schedulingFailed": "Scheduling failed"
       },
       "trigger": {
         "cron": "Scheduled",
@@ -2069,6 +2067,7 @@
     "workflow": {
       "attempts_one": "{{count}} attempt",
       "attempts_other": "{{count}} attempts",
+      "failedAt": "Failed at {{step}}",
       "loopItems": "{{done}} of {{total}} items",
       "loopItemsFailed": "{{count}} failed",
       "notStarted": "Not started",
@@ -3128,7 +3127,6 @@
       "notice": "Outside access is paused. {{reason}}",
       "noticeUnknown": "Outside access is paused.",
       "paused": "Paused",
-      "pausedBecause": "Paused · {{reason}}",
       "takenOver": "You pay for this agent's outside use now."
     },
     "common": {
@@ -3251,8 +3249,6 @@
       },
       "empty": "Nobody used anything here in this period.",
       "export": {
-        "action": "Export",
-        "description": "One file with every chat in this workspace: who, when, which agent. Personal chats are never included. Each export is written to the audit log.",
         "failed": "Couldn't export the chats. Please try again.",
         "title": "Export chats"
       },
@@ -3491,7 +3487,6 @@
       "never": "Never",
       "regenerate": {
         "action": "Regenerate",
-        "aria": "Regenerate token {{name}}",
         "done": {
           "subtitle": "The new secret for \"{{name}}\" is ready. The old one no longer works.",
           "title": "Token regenerated"
@@ -3516,7 +3511,6 @@
         "workflows_other": "{{count}} workflows"
       },
       "revoke": "Revoke",
-      "revokeAria": "Revoke token {{name}}",
       "revokeConsequence": "Anything still using it stops working immediately. This can't be undone.",
       "revokeError": "Failed to revoke the token. Please try again.",
       "revokeWarning": "Revoke \"{{name}}\"?",
@@ -5859,7 +5853,6 @@
       "selectTeamHint": "Select a team to manage its members and shared resources.",
       "selectTeamTitle": "No team selected",
       "settingsTab": {
-        "deleteHint": "Only an empty team can be deleted. Move or delete its agents, knowledge, tools, prompts and folders first.",
         "details": "Details"
       },
       "share": {

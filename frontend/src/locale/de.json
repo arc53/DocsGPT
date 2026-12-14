@@ -276,7 +276,6 @@
       "reconnect": "{{name}} muss neu verbunden werden",
       "reconnectAction": "Neu verbinden",
       "review": "Prüfen",
-      "running": "Läuft",
       "runningTitle": "Läuft",
       "since": "seit {{time}}",
       "stats": {
@@ -996,8 +995,7 @@
         "pendingCount_other": "{{count}} ausstehende geplante Aufgaben",
         "scheduled": "Geplante Aufgabe",
         "scheduling": "Wird geplant…",
-        "schedulingFailed": "Planung fehlgeschlagen",
-        "taskCancelled": "Geplante Aufgabe abgebrochen."
+        "schedulingFailed": "Planung fehlgeschlagen"
       },
       "trigger": {
         "cron": "Geplant",
@@ -2048,6 +2046,7 @@
     "workflow": {
       "attempts_one": "{{count}} Versuch",
       "attempts_other": "{{count}} Versuche",
+      "failedAt": "Fehler bei {{step}}",
       "loopItems": "{{done}} von {{total}} Elementen",
       "loopItemsFailed": "{{count}} fehlgeschlagen",
       "notStarted": "Nicht gestartet",
@@ -3107,7 +3106,6 @@
       "notice": "Der Zugriff von außen ist pausiert. {{reason}}",
       "noticeUnknown": "Der Zugriff von außen ist pausiert.",
       "paused": "Pausiert",
-      "pausedBecause": "Pausiert · {{reason}}",
       "takenOver": "Sie bezahlen jetzt die Nutzung dieses Agenten von außen."
     },
     "common": {
@@ -3230,8 +3228,6 @@
       },
       "empty": "In diesem Zeitraum wurde hier nichts genutzt.",
       "export": {
-        "action": "Exportieren",
-        "description": "Eine Datei mit jedem Chat in diesem Arbeitsbereich: wer, wann, welcher Agent. Persönliche Chats sind nie enthalten. Jeder Export wird im Audit-Log festgehalten.",
         "failed": "Die Chats konnten nicht exportiert werden. Bitte versuchen Sie es erneut.",
         "title": "Chats exportieren"
       },
@@ -3470,7 +3466,6 @@
       "never": "Nie",
       "regenerate": {
         "action": "Neu generieren",
-        "aria": "Token {{name}} neu generieren",
         "done": {
           "subtitle": "Das neue Geheimnis für \"{{name}}\" ist bereit. Das alte funktioniert nicht mehr.",
           "title": "Token neu generiert"
@@ -3495,7 +3490,6 @@
         "workflows_other": "{{count}} Workflows"
       },
       "revoke": "Widerrufen",
-      "revokeAria": "Token {{name}} widerrufen",
       "revokeConsequence": "Alles, was es noch verwendet, funktioniert sofort nicht mehr. Dies kann nicht rückgängig gemacht werden.",
       "revokeError": "Das Token konnte nicht widerrufen werden. Bitte versuche es erneut.",
       "revokeWarning": "\"{{name}}\" widerrufen?",
@@ -4970,7 +4964,7 @@
       },
       "ingestFailed": "Indexierung fehlgeschlagen",
       "ingestFailedNotice": "Diese Quelle konnte nicht indexiert werden. Füge ihre Dateien erneut hinzu oder entferne die Quelle.",
-      "ingestProcessing": "Indexierung...",
+      "ingestProcessing": "Indexierung…",
       "injection": {
         "flaggedNotice": "Dieser Chunk liest sich wie eine Prompt-Injection (Wert {{percent}} %). Agenten, die abgerufene Quellen prüfen, markieren ihn oder lassen ihn in ihren Antworten weg.",
         "flaggedOnly": "Nur markierte",
@@ -5838,7 +5832,6 @@
       "selectTeamHint": "Wähle ein Team aus, um seine Mitglieder und geteilten Ressourcen zu verwalten.",
       "selectTeamTitle": "Kein Team ausgewählt",
       "settingsTab": {
-        "deleteHint": "Nur ein leeres Team kann gelöscht werden. Verschiebe oder lösche zuerst seine Agenten, Wissensquellen, Werkzeuge, Prompts und Ordner.",
         "details": "Details"
       },
       "share": {

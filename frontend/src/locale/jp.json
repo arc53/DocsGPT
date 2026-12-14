@@ -276,7 +276,6 @@
       "reconnect": "{{name}} の再接続が必要です",
       "reconnectAction": "再接続",
       "review": "確認",
-      "running": "実行中",
       "runningTitle": "実行中",
       "since": "{{time}} から",
       "stats": {
@@ -993,8 +992,7 @@
         "pendingCount_other": "保留中の予約タスク {{count}} 件",
         "scheduled": "予約タスク",
         "scheduling": "スケジュール設定中…",
-        "schedulingFailed": "スケジュール設定に失敗しました",
-        "taskCancelled": "予約タスクをキャンセルしました。"
+        "schedulingFailed": "スケジュール設定に失敗しました"
       },
       "trigger": {
         "cron": "スケジュール",
@@ -2031,6 +2029,7 @@
     },
     "workflow": {
       "attempts_other": "{{count}} 回試行",
+      "failedAt": "「{{step}}」で失敗しました",
       "loopItems": "{{total}} 項目中 {{done}} 項目",
       "loopItemsFailed": "{{count}} 件失敗",
       "notStarted": "未開始",
@@ -3072,7 +3071,6 @@
       "notice": "外部からのアクセスは一時停止中です。{{reason}}",
       "noticeUnknown": "外部からのアクセスは一時停止中です。",
       "paused": "一時停止中",
-      "pausedBecause": "一時停止中 · {{reason}}",
       "takenOver": "このエージェントの外部からの利用は今後あなたが支払います。"
     },
     "common": {
@@ -3195,8 +3193,6 @@
       },
       "empty": "この期間、ここでは何も使われていません。",
       "export": {
-        "action": "エクスポート",
-        "description": "このワークスペースのすべてのチャットを 1 つのファイルにします（誰が、いつ、どのエージェントで）。個人のチャットは含まれません。エクスポートはすべて監査ログに記録されます。",
         "failed": "チャットをエクスポートできませんでした。もう一度お試しください。",
         "title": "チャットをエクスポート"
       },
@@ -3433,7 +3429,6 @@
       "never": "なし",
       "regenerate": {
         "action": "再生成",
-        "aria": "トークン {{name}} を再生成",
         "done": {
           "subtitle": "「{{name}}」の新しいシークレットの準備ができました。以前のものは使用できません。",
           "title": "トークンを再生成しました"
@@ -3458,7 +3453,6 @@
         "workflows_other": "ワークフロー{{count}}件"
       },
       "revoke": "取り消し",
-      "revokeAria": "トークン{{name}}を取り消す",
       "revokeConsequence": "まだ使用しているものはすぐに動作しなくなります。この操作は元に戻せません。",
       "revokeError": "トークンを取り消せませんでした。もう一度お試しください。",
       "revokeWarning": "「{{name}}」を取り消しますか？",
@@ -4925,7 +4919,7 @@
       },
       "ingestFailed": "インデックス作成に失敗しました",
       "ingestFailedNotice": "このソースをインデックスに登録できませんでした。ファイルを再度追加するか、ソースを削除してください。",
-      "ingestProcessing": "インデックス作成中...",
+      "ingestProcessing": "インデックス作成中…",
       "injection": {
         "flaggedNotice": "このチャンクはプロンプトインジェクションのように見えます（スコア {{percent}}%）。取得したソースを検査するエージェントは、これにフラグを立てるか、回答から除外します。",
         "flaggedOnly": "フラグ付きのみ",
@@ -5791,7 +5785,6 @@
       "selectTeamHint": "チームを選択して、メンバーと共有リソースを管理します。",
       "selectTeamTitle": "チームが選択されていません",
       "settingsTab": {
-        "deleteHint": "削除できるのは空のチームだけです。先にエージェント、ナレッジ、ツール、プロンプト、フォルダーを移動するか削除してください。",
         "details": "詳細"
       },
       "share": {

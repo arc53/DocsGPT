@@ -276,7 +276,6 @@
       "reconnect": "{{name}} 需要重新连接",
       "reconnectAction": "重新连接",
       "review": "查看",
-      "running": "运行中",
       "runningTitle": "运行中",
       "since": "自 {{time}} 起",
       "stats": {
@@ -993,8 +992,7 @@
         "pendingCount_other": "{{count}} 个待执行的计划任务",
         "scheduled": "计划任务",
         "scheduling": "正在计划…",
-        "schedulingFailed": "计划失败",
-        "taskCancelled": "已取消计划任务。"
+        "schedulingFailed": "计划失败"
       },
       "trigger": {
         "cron": "计划",
@@ -2031,6 +2029,7 @@
     },
     "workflow": {
       "attempts_other": "尝试 {{count}} 次",
+      "failedAt": "在“{{step}}”步骤失败",
       "loopItems": "{{done}}/{{total}} 项",
       "loopItemsFailed": "{{count}} 项失败",
       "notStarted": "未开始",
@@ -3070,7 +3069,6 @@
       "notice": "外部访问已暂停。{{reason}}",
       "noticeUnknown": "外部访问已暂停。",
       "paused": "已暂停",
-      "pausedBecause": "已暂停 · {{reason}}",
       "takenOver": "现在由您为此智能体的外部使用付费。"
     },
     "common": {
@@ -3193,8 +3191,6 @@
       },
       "empty": "此期间这里没有任何用量。",
       "export": {
-        "action": "导出",
-        "description": "将此工作区的所有聊天导出为一个文件：谁、何时、哪个智能体。个人聊天永远不包含在内。每次导出都会写入审计日志。",
         "failed": "无法导出聊天。请重试。",
         "title": "导出聊天"
       },
@@ -3431,7 +3427,6 @@
       "never": "从不",
       "regenerate": {
         "action": "重新生成",
-        "aria": "重新生成令牌 {{name}}",
         "done": {
           "subtitle": "“{{name}}”的新密钥已就绪，旧密钥已失效。",
           "title": "令牌已重新生成"
@@ -3456,7 +3451,6 @@
         "workflows_other": "{{count}} 个工作流"
       },
       "revoke": "撤销",
-      "revokeAria": "撤销令牌 {{name}}",
       "revokeConsequence": "仍在使用它的任何内容都会立即停止工作。此操作无法撤销。",
       "revokeError": "撤销令牌失败，请重试。",
       "revokeWarning": "撤销“{{name}}”？",
@@ -4921,7 +4915,7 @@
       },
       "ingestFailed": "索引失败",
       "ingestFailedNotice": "无法为此来源建立索引。请重新添加其文件或移除此来源。",
-      "ingestProcessing": "索引中...",
+      "ingestProcessing": "索引中…",
       "injection": {
         "flaggedNotice": "此文本块看起来像提示词注入（分数 {{percent}}%）。检查检索来源的智能体会标记它，或在回答中略去它。",
         "flaggedOnly": "仅显示已标记",
@@ -5787,7 +5781,6 @@
       "selectTeamHint": "选择一个团队以管理其成员和共享资源。",
       "selectTeamTitle": "未选择团队",
       "settingsTab": {
-        "deleteHint": "只能删除空团队。请先移动或删除其智能体、知识、工具、提示词和文件夹。",
         "details": "详情"
       },
       "share": {

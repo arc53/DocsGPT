@@ -289,7 +289,6 @@
       "reconnect": "{{name}} necesita reconectarse",
       "reconnectAction": "Reconectar",
       "review": "Revisar",
-      "running": "En curso",
       "runningTitle": "En curso",
       "since": "desde {{time}}",
       "stats": {
@@ -542,7 +541,7 @@
         "moreActions": "Más acciones",
         "publish": "Publicar",
         "save": "Guardar",
-        "saveDraft": "Guardar Borrador",
+        "saveDraft": "Guardar borrador",
         "schedules": "Programaciones"
       },
       "byline": {
@@ -1028,8 +1027,7 @@
         "pendingCount_other": "{{count}} tareas programadas pendientes",
         "scheduled": "Tarea programada",
         "scheduling": "Programando…",
-        "schedulingFailed": "No se pudo programar",
-        "taskCancelled": "Tarea programada cancelada."
+        "schedulingFailed": "No se pudo programar"
       },
       "trigger": {
         "cron": "Programada",
@@ -2102,6 +2100,7 @@
       "attempts_many": "{{count}} intentos",
       "attempts_one": "{{count}} intento",
       "attempts_other": "{{count}} intentos",
+      "failedAt": "Error en {{step}}",
       "loopItems": "{{done}} de {{total}} elementos",
       "loopItemsFailed": "{{count}} con error",
       "notStarted": "Sin iniciar",
@@ -3172,7 +3171,7 @@
       "x": "Síguenos en X"
     }
   },
-  "newChat": "Nuevo Chat",
+  "newChat": "Nuevo chat",
   "none": "Ninguno",
   "notification": {
     "ariaLabel": "Notificación",
@@ -3217,7 +3216,6 @@
       "notice": "El acceso externo está en pausa. {{reason}}",
       "noticeUnknown": "El acceso externo está en pausa.",
       "paused": "En pausa",
-      "pausedBecause": "En pausa · {{reason}}",
       "takenOver": "Ahora pagas el uso externo de este agente."
     },
     "common": {
@@ -3343,8 +3341,6 @@
       },
       "empty": "Nadie usó nada aquí en este periodo.",
       "export": {
-        "action": "Exportar",
-        "description": "Un archivo con todos los chats de este espacio de trabajo: quién, cuándo, qué agente. Los chats personales nunca se incluyen. Cada exportación queda en el registro de auditoría.",
         "failed": "No se pudieron exportar los chats. Inténtalo de nuevo.",
         "title": "Exportar chats"
       },
@@ -3595,7 +3591,6 @@
       "never": "Nunca",
       "regenerate": {
         "action": "Regenerar",
-        "aria": "Regenerar el token {{name}}",
         "done": {
           "subtitle": "El nuevo secreto de \"{{name}}\" está listo. El anterior ya no funciona.",
           "title": "Token regenerado"
@@ -3625,7 +3620,6 @@
         "workflows_other": "{{count}} flujos de trabajo"
       },
       "revoke": "Revocar",
-      "revokeAria": "Revocar el token {{name}}",
       "revokeConsequence": "Todo lo que aún lo use deja de funcionar de inmediato. No se puede deshacer.",
       "revokeError": "No se pudo revocar el token. Inténtalo de nuevo.",
       "revokeWarning": "¿Revocar \"{{name}}\"?",
@@ -5171,7 +5165,7 @@
       },
       "ingestFailed": "Error de indexación",
       "ingestFailedNotice": "No se pudo indexar esta fuente. Vuelve a añadir sus archivos o elimínala.",
-      "ingestProcessing": "Indexando...",
+      "ingestProcessing": "Indexando…",
       "injection": {
         "flaggedNotice": "Este fragmento parece una inyección de prompt (puntuación {{percent}} %). Los agentes que revisan las fuentes recuperadas lo marcan o lo dejan fuera de sus respuestas.",
         "flaggedOnly": "Solo marcados",
@@ -6078,7 +6072,6 @@
       "selectTeamHint": "Selecciona un equipo para gestionar sus miembros y recursos compartidos.",
       "selectTeamTitle": "Ningún equipo seleccionado",
       "settingsTab": {
-        "deleteHint": "Solo se puede eliminar un equipo vacío. Mueve o elimina primero sus agentes, conocimiento, herramientas, prompts y carpetas.",
         "details": "Detalles"
       },
       "share": {
