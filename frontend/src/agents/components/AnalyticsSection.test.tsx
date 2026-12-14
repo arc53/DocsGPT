@@ -87,7 +87,9 @@ describe('AnalyticsSection', () => {
   const section = () =>
     container.querySelector<HTMLElement>('[data-testid="analytics-section"]');
   const offBadge = () =>
-    container.querySelector('[data-testid="analytics-off-badge"]');
+    container.querySelector(
+      '[data-testid="analytics-section"] [data-status-level]',
+    );
 
   it('is titled Insights and holds the settings body', async () => {
     await render();
@@ -110,10 +112,11 @@ describe('AnalyticsSection', () => {
     expect(getTopicFolders).toHaveBeenCalledWith('a1', 'token');
   });
 
-  it('marks an agent with insights off by a neutral Off badge beside the title', async () => {
+  it('marks an agent with insights off by a neutral Off tag beside the title', async () => {
     await render({ initial: { ...DEFAULT_ANALYTICS, enabled: false } });
     const badge = offBadge()!;
     expect(badge.textContent).toBe('agents.form.analytics.off');
+    expect(badge.getAttribute('data-status-level')).toBe('neutral');
     expect(badge.getAttribute('data-variant')).toBe('neutral');
     // Beside the heading, not inside the toggle.
     expect(toggle().contains(badge)).toBe(false);

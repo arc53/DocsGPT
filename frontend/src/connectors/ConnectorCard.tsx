@@ -1,3 +1,4 @@
+import { serviceStatus } from '@/connectors/connectionStatus';
 import type { TFunction } from 'i18next';
 import type { ReactElement, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -61,46 +62,14 @@ export function ConnectorStateBadge({
   pauseHint?: string;
 }) {
   const { t } = useTranslation();
-  switch (connector.state) {
-    case 'connected':
-      return (
-        <StatusTag
-          level="success"
-          label={t('settings.connectors.status.connected')}
-        />
-      );
-    case 'reconnect':
-      return (
-        <StatusTag
-          level="warning"
-          label={t('settings.connectors.status.needsReconnecting')}
-        />
-      );
-    // A team's account nobody can use until an Admin reconnects it.
-    case 'paused':
-      return (
-        <StatusTag
-          level="warning"
-          label={t('settings.connectors.status.paused')}
-          hint={pauseHint}
-          focusable={false}
-        />
-      );
-    case 'needs_setup':
-      return (
-        <Badge variant="neutral">
-          {t('settings.connectors.status.needsAdminSetup')}
-        </Badge>
-      );
-    case 'disabled':
-      return (
-        <Badge variant="neutral">
-          {t('settings.connectors.status.disabledByAdmin')}
-        </Badge>
-      );
-    default:
-      return null;
-  }
+  const status = serviceStatus(t, connector.state);
+  return status ? (
+    <StatusTag
+      {...status}
+      hint={connector.state === 'paused' ? pauseHint : undefined}
+      focusable={false}
+    />
+  ) : null;
 }
 
 const CAPABILITY_ICONS: Record<

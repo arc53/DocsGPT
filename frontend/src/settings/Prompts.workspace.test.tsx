@@ -363,6 +363,19 @@ describe('Prompts page in a workspace', () => {
     expect(button('folders.newFolder')).toBeUndefined();
   });
 
+  it('keeps one main action above the secondary empty folder action', async () => {
+    await render(undefined, '/settings/prompts?folder=f-empty');
+    const actions = Array.from(container.querySelectorAll('button')).filter(
+      (b) => b.textContent?.trim() === 'settings.prompts.addPrompt',
+    );
+    expect(actions.map((b) => b.dataset.variant)).toEqual([
+      'default',
+      'outline',
+    ]);
+    expect(actions[1].dataset.size).toBe('sm');
+    expect(actions[1].querySelector('svg.lucide-plus')).not.toBeNull();
+  });
+
   it('inside a folder lists only the prompts filed there', async () => {
     await render(undefined, '/settings/prompts?folder=f-onboarding');
     expect(cardTitles()).toEqual(['Intake']);

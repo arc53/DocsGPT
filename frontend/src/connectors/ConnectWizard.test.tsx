@@ -379,7 +379,9 @@ describe('ConnectWizard', () => {
 
   const click = async (text: string) => {
     const button = Array.from(
-      document.body.querySelectorAll<HTMLButtonElement>('button'),
+      document.body.querySelectorAll<HTMLButtonElement>(
+        'button, a[data-variant=link]',
+      ),
     ).find((b) => b.textContent?.trim() === text);
     expect(button, `button ${text}`).toBeDefined();
     await act(async () => button!.click());
@@ -390,7 +392,9 @@ describe('ConnectWizard', () => {
 
   const button = (text: string) =>
     Array.from(
-      document.body.querySelectorAll<HTMLButtonElement>('button'),
+      document.body.querySelectorAll<HTMLButtonElement>(
+        'button, a[data-variant=link]',
+      ),
     ).find((b) => b.textContent?.trim() === text);
 
   const successAlert = () =>
@@ -415,7 +419,7 @@ describe('ConnectWizard', () => {
   const footer = () =>
     Array.from(
       document.body.querySelectorAll<HTMLButtonElement>(
-        '[data-slot="modal-footer"] button',
+        '[data-slot="modal-footer"] :is(button, a[data-variant=link])',
       ),
     ).map((b) => `${b.textContent?.trim()}:${b.dataset.variant}`);
 
@@ -1042,9 +1046,12 @@ describe('ConnectWizard', () => {
     await connectWithKey('t');
     // Tools on: Done and Try it in chat.
     expect(footer()).toEqual([
-      'settings.connectors.wizard.done:ghost',
-      'settings.connectors.wizard.tryInChat:default',
+      'settings.connectors.wizard.tryInChat:link',
+      'settings.connectors.wizard.done:default',
     ]);
+    expect(
+      button('settings.connectors.wizard.tryInChat')?.getAttribute('href'),
+    ).toBe('/c/new');
     await click('settings.connectors.wizard.tryInChat');
     expect(onClose).toHaveBeenCalled();
     expect(document.body.textContent).toContain('NEW_CHAT');
@@ -1073,6 +1080,9 @@ describe('ConnectWizard', () => {
       [{ id: 'old-chat-doc' }],
     );
     await connectWithKey('t');
+    expect(
+      button('settings.connectors.wizard.tryInChat')?.getAttribute('href'),
+    ).toBe('/c/new');
     await click('settings.connectors.wizard.tryInChat');
     expect(onNavigate).toHaveBeenCalledWith('/c/new', {
       beforeLeave: expect.any(Function),
@@ -1294,8 +1304,8 @@ describe('ConnectWizard', () => {
       await click('pick-folder');
       await click('modals.uploadDoc.train');
       expect(footer()).toEqual([
-        'settings.connectors.wizard.done:ghost',
-        'settings.connectors.openInKnowledge:default',
+        'settings.connectors.openInKnowledge:link',
+        'settings.connectors.wizard.done:default',
       ]);
       // The alert reports; it gives no directions.
       expect(successAlert()?.textContent).not.toContain(
@@ -1324,13 +1334,13 @@ describe('ConnectWizard', () => {
       await act(async () => justConnectCard().click());
       await click('settings.connectors.wizard.finishSetup');
       expect(footer()).toEqual([
-        'settings.connectors.syncContent:outline',
+        'actions.syncNow:ghost',
         'settings.connectors.wizard.done:default',
       ]);
       expect(successAlert()?.textContent).toContain(
         'settings.connectors.wizard.syncLater',
       );
-      await click('settings.connectors.syncContent');
+      await click('actions.syncNow');
       // The wizard's sync step, on the account it just connected.
       expect(title()).toBe('settings.connectors.wizard.chooseWhatToSyncFrom');
       expect(document.body.querySelector('[role="radiogroup"]')).toBeNull();
@@ -1358,7 +1368,7 @@ describe('ConnectWizard', () => {
       await act(async () => justConnectCard().click());
       await click('settings.connectors.wizard.finishSetup');
       expect(service.setup).not.toHaveBeenCalled();
-      await click('settings.connectors.syncContent');
+      await click('actions.syncNow');
       // The picker starts over, and so does what the wizard would sync.
       expect(button('modals.uploadDoc.train')?.disabled).toBe(true);
       await click('pick-file');

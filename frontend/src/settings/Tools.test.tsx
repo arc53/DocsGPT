@@ -3,6 +3,7 @@ import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 
+import { ACTIONS } from '../components/ui/actions';
 import type { MenuOption } from '../components/ui/dropdown-menu';
 
 // The store's slices the page reads; each test sets the connections it needs.
@@ -695,6 +696,7 @@ describe('Tools', () => {
     await render([ownTool]);
     await openTool('own');
     const mounts = toolConfigMounts.count;
+    expect(detailMenu()[0].icon).toBe(ACTIONS.reconnect.icon);
     expect(detailMenu().map(({ label }) => label)).toEqual([
       'settings.tools.reconnect',
       'settings.tools.shareWithTeam',

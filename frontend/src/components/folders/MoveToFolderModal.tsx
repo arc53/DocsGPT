@@ -282,8 +282,8 @@ export default function MoveToFolderModal({
                 {stateLabel(state)}
                 {openable && (
                   <IconButton
+                    place="row"
                     variant="ghost-on-accent"
-                    size="icon-xs"
                     // A disabled row takes no pointer events; its chevron
                     // still opens the folder (move into a subfolder of the
                     // current one).

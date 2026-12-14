@@ -14,6 +14,7 @@
     "reconnect": "重新连接",
     "remove": "移除",
     "retry": "重试",
+    "save": "保存",
     "syncNow": "立即同步",
     "takeOver": "接管"
   },
@@ -275,7 +276,6 @@
       "reconnect": "{{name}} 需要重新连接",
       "reconnectAction": "重新连接",
       "review": "查看",
-      "running": "运行中",
       "runningTitle": "运行中",
       "since": "自 {{time}} 起",
       "stats": {
@@ -876,7 +876,7 @@
           "warning": "每次运行此计划时，已勾选工具中需要批准的操作都会直接运行，不再询问。"
         },
         "at": "时间",
-        "create": "创建任务",
+        "create": "创建",
         "customTiming": "此计划使用自定义时间：{{pattern}}。更改下方的时间即可替换它。",
         "dayOfWeek": "星期",
         "days": {
@@ -974,6 +974,7 @@
       },
       "status": {
         "active": "活跃",
+        "autoPaused_other": "失败 {{count}} 次后已暂停",
         "cancelled": "已取消",
         "completed": "已完成",
         "failed": "失败",
@@ -991,8 +992,7 @@
         "pendingCount_other": "{{count}} 个待执行的计划任务",
         "scheduled": "计划任务",
         "scheduling": "正在计划…",
-        "schedulingFailed": "计划失败",
-        "taskCancelled": "已取消计划任务。"
+        "schedulingFailed": "计划失败"
       },
       "trigger": {
         "cron": "计划",
@@ -1599,6 +1599,7 @@
       },
       "preview": "工件预览",
       "restore": "恢复",
+      "restoreConfirm": "恢复此版本？",
       "restoreFailed": "恢复失败",
       "todo": {
         "done": "已完成 {{count}}",
@@ -1989,6 +1990,7 @@
       "wikiRead": "已阅读 Wiki 页面 {{path}}"
     },
     "voice": {
+      "fileFallback": "{{message}} 请改为选择或录制音频文件。",
       "finalizeFailed": "无法完成实时转写。",
       "insecure": "语音输入需要安全连接（HTTPS 或 localhost）。",
       "micBlocked": "麦克风访问被阻止。请允许麦克风权限后重试。",
@@ -2027,13 +2029,16 @@
     },
     "workflow": {
       "attempts_other": "尝试 {{count}} 次",
+      "failedAt": "在“{{step}}”步骤失败",
       "loopItems": "{{done}}/{{total}} 项",
       "loopItemsFailed": "{{count}} 项失败",
+      "notStarted": "未开始",
       "retrying": "正在重试 · 第 {{attempt}} 次尝试",
       "retryingOf": "正在重试 · 第 {{attempt}} 次尝试，共 {{total}} 次",
       "step": "第 {{step}} 步",
       "stepCount_other": "{{count}} 步",
       "stepOf": "第 {{step}} 步，共 {{total}} 步",
+      "stopped": "已停止",
       "title": "工作流"
     }
   },
@@ -2044,7 +2049,7 @@
         "allFilled": "所有步骤已填写",
         "changePlaceholder": "或告诉我要改什么…",
         "check": "检查{{step}}",
-        "checkForm": "先检查表单",
+        "checkForm": "检查表单",
         "continue": "继续：{{step}}。",
         "continueStep": "继续：{{step}}",
         "describePlaceholder": "描述这个智能体…",
@@ -2305,12 +2310,12 @@
         "worthALook": "值得一看"
       },
       "reviewLabel": "建议的修改",
-      "reviewOneByOne": "逐条查看",
+      "reviewOneByOne": "检查",
       "savePrompt": "保存提示词",
       "skipMessage": "就用你已知的信息起草吧。",
       "suggestions": {
         "clearer": "写得更清楚、更简短",
-        "review": "审阅一下",
+        "review": "检查",
         "reviewDescription": "服务对象、范围、转人工和语气，以及与 DocsGPT 自身指令冲突的地方",
         "unsure": "补充不知道答案时该怎么做"
       },
@@ -2431,7 +2436,7 @@
       "share": "占问题的 {{share}}",
       "similar": "与“{{name}}”相似。",
       "statusFailed": "无法检查是否可以根据对话建议主题。",
-      "suggest": "根据对话建议",
+      "suggest": "建议",
       "taken": "已是主题",
       "tooManyOnePick_other": "只能再添加 {{formatted}} 个用于归类问题的主题。添加前请取消勾选一些。",
       "tooManyOverlap_other": "只能再添加 {{formatted}} 个可重叠的主题。添加前请取消勾选一些。",
@@ -2624,6 +2629,7 @@
       },
       "generate": "生成",
       "learnMore": "了解更多",
+      "notGenerated": "尚未生成",
       "publicLink": "公开链接",
       "reset": "重置",
       "resetKey": "重置密钥",
@@ -2678,6 +2684,8 @@
       "importError": "导入失败",
       "invalidFileType": "仅支持 .yaml 或 .yml 文件",
       "leaveUnattached": "暂不关联",
+      "matched": "已匹配",
+      "missing": "缺失",
       "modelCustom": "{{name}}：自定义模型",
       "modelLeftOff": "{{name}}：还不是团队的模型，将被省略",
       "models": "模型",
@@ -2937,9 +2945,11 @@
       "copyUrl": "复制链接",
       "expires": "{{date}} 过期",
       "exposeConfirm": "向助手显示",
+      "exposeDescription": "它的工具调用仍使用引用，并仍会请求你的批准。只有在助手必须自己读取该值时才开启。",
       "exposeFailed": "无法更改。请重试。",
       "exposeSecret": "向助手显示",
-      "exposeWarning": "助手在列出其监控器时会看到原始密钥，因此密钥会发送给模型提供商。它的工具调用仍使用引用，并仍会请求你的批准。只有在助手必须自己读取该值时才开启。",
+      "exposeTitle": "向助手显示此密钥？",
+      "exposeWarning": "助手在列出其监控器时会看到原始密钥，因此密钥会发送给模型提供商。",
       "exposedNote": "助手可以看到此密钥。",
       "hideSecret": "隐藏密钥",
       "revealFailed": "无法加载密钥，请重试。",
@@ -2955,6 +2965,7 @@
       "setSecret": "设置签名密钥",
       "setSecretFailed": "无法保存签名密钥。请重试。",
       "setSecretInvalid": "这看起来不像此链接的签名密钥。{{reason}}",
+      "signingSecretSet": "已设置签名密钥",
       "state": {
         "active": "有效",
         "decided": "已决定",
@@ -2969,6 +2980,14 @@
     "onEvent": "发生时",
     "openConversation": "打开对话",
     "pause": "暂停",
+    "paused": {
+      "breaker": "因过于频繁地唤醒助手而暂停",
+      "budget": "因评估预算已用完而暂停",
+      "errors": "因多次出错而暂停",
+      "revoked": "因来源访问权限被撤销而暂停",
+      "unreachable": "因无法访问来源而暂停",
+      "user": "你已暂停此监控"
+    },
     "pausedBecause": "已暂停：{{reason}}",
     "resume": "恢复",
     "source": {
@@ -3050,7 +3069,6 @@
       "notice": "外部访问已暂停。{{reason}}",
       "noticeUnknown": "外部访问已暂停。",
       "paused": "已暂停",
-      "pausedBecause": "已暂停 · {{reason}}",
       "takenOver": "现在由您为此智能体的外部使用付费。"
     },
     "common": {
@@ -3173,8 +3191,6 @@
       },
       "empty": "此期间这里没有任何用量。",
       "export": {
-        "action": "导出",
-        "description": "将此工作区的所有聊天导出为一个文件：谁、何时、哪个智能体。个人聊天永远不包含在内。每次导出都会写入审计日志。",
         "failed": "无法导出聊天。请重试。",
         "title": "导出聊天"
       },
@@ -3337,6 +3353,7 @@
   "settings": {
     "accessTokens": {
       "actions": "操作",
+      "actionsFor": "令牌 {{name}} 的操作",
       "allResources": "所有资源",
       "create": {
         "allSelected": "全部（不限制）",
@@ -3360,11 +3377,11 @@
         "scopes": "权限范围",
         "scopesHint": "选择此令牌可以执行的操作。写入权限包含读取权限。",
         "searchResources": "搜索...",
-        "submit": "创建令牌",
+        "submit": "创建",
         "subtitle": "令牌将以您的身份操作，但仅限于您在此选择的权限范围和资源。",
         "title": "创建访问令牌"
       },
-      "createToken": "创建令牌",
+      "createToken": "新建令牌",
       "created": {
         "createTool": "为智能体创建工具",
         "done": "完成",
@@ -3410,7 +3427,6 @@
       "never": "从不",
       "regenerate": {
         "action": "重新生成",
-        "aria": "重新生成令牌 {{name}}",
         "done": {
           "subtitle": "“{{name}}”的新密钥已就绪，旧密钥已失效。",
           "title": "令牌已重新生成"
@@ -3435,7 +3451,6 @@
         "workflows_other": "{{count}} 个工作流"
       },
       "revoke": "撤销",
-      "revokeAria": "撤销令牌 {{name}}",
       "revokeConsequence": "仍在使用它的任何内容都会立即停止工作。此操作无法撤销。",
       "revokeError": "撤销令牌失败，请重试。",
       "revokeWarning": "撤销“{{name}}”？",
@@ -3793,7 +3808,6 @@
         "expired": "登录已过期。重新连接以继续使用此连接。",
         "failed": "无法加载此连接。",
         "firstSyncStarted": "首次同步已开始（{{time}}）",
-        "indexing": "正在索引",
         "keyEnding": "密钥 {{hint}}",
         "lastSync": "{{when}}已同步",
         "noAccounts": "尚未连接账号。",
@@ -4664,7 +4678,7 @@
       "deleteUsedBy_other": "有 {{usage}}在使用，删除后它们将失去此来源。其文件和分块也会一并删除。此操作无法撤销。",
       "deleteWarning": "删除“{{name}}”？",
       "deleting": "正在删除…",
-      "deletingTitle": "正在删除...",
+      "deletingTitle": "正在删除…",
       "details": {
         "action": "详情",
         "addDescription": "添加",
@@ -4869,6 +4883,7 @@
           "otherTypesMore_other": "另外 {{formatted}} 个",
           "quote": "“{{quote}}”",
           "rebuildForEvidence": "重新构建以获取每个事实的依据",
+          "rebuildMissing": "请重建图谱以提取缺失的片段并恢复旧事实的依据。",
           "relatedTo": "相关",
           "relationshipCount_one": "{{formatted}} 个关系",
           "relationshipCount_other": "{{formatted}} 个关系",
@@ -4899,7 +4914,8 @@
         }
       },
       "ingestFailed": "索引失败",
-      "ingestProcessing": "索引中...",
+      "ingestFailedNotice": "无法为此来源建立索引。请重新添加其文件或移除此来源。",
+      "ingestProcessing": "索引中…",
       "injection": {
         "flaggedNotice": "此文本块看起来像提示词注入（分数 {{percent}}%）。检查检索来源的智能体会标记它，或在回答中略去它。",
         "flaggedOnly": "仅显示已标记",
@@ -5071,6 +5087,7 @@
       "size": "大小",
       "staleHint": "自 {{when}} 起无法获取。最后的错误：{{error}}",
       "status": {
+        "ocrSkipped": "已跳过 OCR",
         "ocrSkippedBudgetHint": "其余部分已索引。配额重置或提高后会重新读取这些文件。",
         "ocrSkippedBudget_one": "已跳过 {{files}} 个文件的 OCR：您的使用配额已用完。",
         "ocrSkippedBudget_other": "已跳过 {{files}} 个文件的 OCR：您的使用配额已用完。",
@@ -5081,7 +5098,8 @@
         "ocrSkippedOff_one": "OCR 已关闭：{{files}} 个含扫描页面的文件未完整读取。",
         "ocrSkippedOff_other": "OCR 已关闭：{{files}} 个含扫描页面的文件未完整读取。",
         "partial": "部分索引：已索引 {{total}} 个文件中的 {{indexed}} 个，上限 {{limit}} 个令牌。",
-        "partialHint": "将文件夹拆分为更小的来源、选择子文件夹或删除重复文件，以索引其余部分。"
+        "partialHint": "将文件夹拆分为更小的来源、选择子文件夹或删除重复文件，以索引其余部分。",
+        "partlyIndexed": "部分已索引"
       },
       "subtitle": "DocsGPT 可以搜索和引用的内容：上传的文件、网站、Wiki，以及从连接同步的内容。",
       "syncConfirmation": "同步“{{sourceName}}”？",
@@ -5114,6 +5132,7 @@
         "tooManyTokens": "同步已暂停：此来源的文本超过 {{limit}} 个令牌的上限。请将其拆分为更小的来源。"
       },
       "syncStarted": "正在同步 {{name}}…",
+      "syncedIngestFailedNotice": "同步时无法为此来源编制索引。",
       "syncing": "同步中...",
       "testRetrieval": {
         "action": "测试检索",
@@ -5164,7 +5183,6 @@
         "resultSummary": "检索到 {{count}} 个文本块 · {{retriever}}",
         "run": "运行",
         "runToSave": "运行测试以保存这些设置。",
-        "saveToSource": "保存到来源",
         "scoreKinds": {
           "cosine_similarity": "相似度",
           "l2_distance": "距离",
@@ -5187,7 +5205,7 @@
       "type": "类型",
       "uploadNew": "上传新文档",
       "uploading": "正在上传…",
-      "uploadingFilesTitle": "正在上传文件...",
+      "uploadingFilesTitle": "正在上传文件…",
       "viaConnection": "通过 {{name}}",
       "viaConnectionFiles_one": "通过 {{name}} · {{files}} 个文件",
       "viaConnectionFiles_other": "通过 {{name}} · {{files}} 个文件",
@@ -5463,6 +5481,7 @@
           }
         }
       },
+      "actionsFor": "团队 {{name}} 的操作",
       "add": "添加",
       "addMember": "添加成员",
       "addMemberDescription": "通过邮箱邀请成员。对方必须至少登录过一次。",
@@ -5763,7 +5782,6 @@
       "selectTeamHint": "选择一个团队以管理其成员和共享资源。",
       "selectTeamTitle": "未选择团队",
       "settingsTab": {
-        "deleteHint": "只能删除空团队。请先移动或删除其智能体、知识、工具、提示词和文件夹。",
         "details": "详情"
       },
       "share": {

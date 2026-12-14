@@ -14,6 +14,7 @@
     "reconnect": "再接続",
     "remove": "削除",
     "retry": "再試行",
+    "save": "保存",
     "syncNow": "今すぐ同期",
     "takeOver": "引き継ぐ"
   },
@@ -275,7 +276,6 @@
       "reconnect": "{{name}} の再接続が必要です",
       "reconnectAction": "再接続",
       "review": "確認",
-      "running": "実行中",
       "runningTitle": "実行中",
       "since": "{{time}} から",
       "stats": {
@@ -876,7 +876,7 @@
           "warning": "チェックを入れたツールの承認が必要なアクションは、このスケジュールが実行されるたびに確認なしで実行されます。"
         },
         "at": "時刻",
-        "create": "タスクを作成",
+        "create": "作成",
         "customTiming": "このスケジュールはカスタムのタイミングで実行されます: {{pattern}}。下のタイミングを変更すると置き換わります。",
         "dayOfWeek": "曜日",
         "days": {
@@ -974,6 +974,7 @@
       },
       "status": {
         "active": "有効",
+        "autoPaused_other": "失敗が{{count}}回続いたため一時停止",
         "cancelled": "キャンセル済み",
         "completed": "完了",
         "failed": "失敗",
@@ -991,8 +992,7 @@
         "pendingCount_other": "保留中の予約タスク {{count}} 件",
         "scheduled": "予約タスク",
         "scheduling": "スケジュール設定中…",
-        "schedulingFailed": "スケジュール設定に失敗しました",
-        "taskCancelled": "予約タスクをキャンセルしました。"
+        "schedulingFailed": "スケジュール設定に失敗しました"
       },
       "trigger": {
         "cron": "スケジュール",
@@ -1599,6 +1599,7 @@
       },
       "preview": "アーティファクトのプレビュー",
       "restore": "復元",
+      "restoreConfirm": "このバージョンを復元しますか？",
       "restoreFailed": "復元に失敗しました",
       "todo": {
         "done": "{{count}} 件完了",
@@ -1989,6 +1990,7 @@
       "wikiRead": "Wiki ページ {{path}} を読み込み済み"
     },
     "voice": {
+      "fileFallback": "{{message}} 代わりに音声ファイルを選択するか録音してください。",
       "finalizeFailed": "ライブ文字起こしを完了できませんでした。",
       "insecure": "音声入力には安全な接続（HTTPS または localhost）が必要です。",
       "micBlocked": "マイクへのアクセスがブロックされました。マイクの使用を許可して、もう一度お試しください。",
@@ -2027,13 +2029,16 @@
     },
     "workflow": {
       "attempts_other": "{{count}} 回試行",
+      "failedAt": "「{{step}}」で失敗しました",
       "loopItems": "{{total}} 項目中 {{done}} 項目",
       "loopItemsFailed": "{{count}} 件失敗",
+      "notStarted": "未開始",
       "retrying": "再試行中 · {{attempt}} 回目",
       "retryingOf": "再試行中 · {{attempt}}/{{total}} 回目",
       "step": "ステップ {{step}}",
       "stepCount_other": "{{count}} ステップ",
       "stepOf": "ステップ {{step}}/{{total}}",
+      "stopped": "停止",
       "title": "ワークフロー"
     }
   },
@@ -2044,7 +2049,7 @@
         "allFilled": "すべてのステップを入力しました",
         "changePlaceholder": "または変更点を教えてください…",
         "check": "{{step}} を確認",
-        "checkForm": "先にフォームを確認",
+        "checkForm": "フォームを確認",
         "continue": "{{step}} に進んでください。",
         "continueStep": "続ける: {{step}}",
         "describePlaceholder": "エージェントについて説明…",
@@ -2305,12 +2310,12 @@
         "worthALook": "確認推奨"
       },
       "reviewLabel": "提案された変更",
-      "reviewOneByOne": "1 件ずつ確認",
+      "reviewOneByOne": "確認",
       "savePrompt": "プロンプトを保存",
       "skipMessage": "わかっている内容で下書きしてください。",
       "suggestions": {
         "clearer": "もっと明確で短くして",
-        "review": "レビューして",
+        "review": "確認",
         "reviewDescription": "対象、範囲、引き継ぎ、トーン、そして DocsGPT 自身の指示と矛盾する点",
         "unsure": "わからない時の対応を追加して"
       },
@@ -2431,7 +2436,7 @@
       "share": "質問の {{share}}",
       "similar": "「{{name}}」と似ています。",
       "statusFailed": "会話からの提案を使えるか確認できませんでした。",
-      "suggest": "会話から提案",
+      "suggest": "提案",
       "taken": "既存のトピック",
       "tooManyOnePick_other": "質問を分類するトピックはあと {{formatted}} 個しか追加できません。追加する前にいくつかのチェックを外してください。",
       "tooManyOverlap_other": "重複可のトピックはあと {{formatted}} 個しか追加できません。追加する前にいくつかのチェックを外してください。",
@@ -2625,6 +2630,7 @@
       },
       "generate": "生成",
       "learnMore": "詳細を見る",
+      "notGenerated": "未生成",
       "publicLink": "公開リンク",
       "reset": "リセット",
       "resetKey": "キーをリセット",
@@ -2679,6 +2685,8 @@
       "importError": "インポートに失敗しました",
       "invalidFileType": ".yaml または .yml ファイルのみ対応しています",
       "leaveUnattached": "割り当てない",
+      "matched": "一致",
+      "missing": "不足",
       "modelCustom": "{{name}}: カスタムモデル",
       "modelLeftOff": "{{name}}: まだチームのモデルではないため、外されます",
       "models": "モデル",
@@ -2938,9 +2946,11 @@
       "copyUrl": "リンクをコピー",
       "expires": "有効期限: {{date}}",
       "exposeConfirm": "アシスタントに表示する",
+      "exposeDescription": "ツール呼び出しでは引き続き参照が使われ、承認も求められます。アシスタント自身が値を読む必要がある場合にのみオンにしてください。",
       "exposeFailed": "変更できませんでした。もう一度お試しください。",
       "exposeSecret": "アシスタントに表示",
-      "exposeWarning": "アシスタントはモニター一覧を取得するときに生のシークレットを見るため、シークレットはモデルプロバイダーに送信されます。ツール呼び出しでは引き続き参照が使われ、承認も求められます。アシスタント自身が値を読む必要がある場合にのみオンにしてください。",
+      "exposeTitle": "このシークレットをアシスタントに表示しますか？",
+      "exposeWarning": "アシスタントはモニター一覧を取得するときに生のシークレットを見るため、シークレットはモデルプロバイダーに送信されます。",
       "exposedNote": "アシスタントはこのシークレットを見ることができます。",
       "hideSecret": "シークレットを隠す",
       "revealFailed": "シークレットを読み込めませんでした。もう一度お試しください。",
@@ -2956,6 +2966,7 @@
       "setSecret": "署名シークレットを設定",
       "setSecretFailed": "署名シークレットを保存できませんでした。もう一度お試しください。",
       "setSecretInvalid": "このリンクの署名シークレットではないようです。{{reason}}",
+      "signingSecretSet": "署名シークレットを設定済み",
       "state": {
         "active": "有効",
         "decided": "判断済み",
@@ -2970,6 +2981,14 @@
     "onEvent": "発生時",
     "openConversation": "会話を開く",
     "pause": "一時停止",
+    "paused": {
+      "breaker": "アシスタントの起動回数が多すぎるため一時停止しました",
+      "budget": "評価用の予算を使い切ったため一時停止しました",
+      "errors": "エラーが続いたため一時停止しました",
+      "revoked": "ソースへのアクセスが取り消されたため一時停止しました",
+      "unreachable": "ソースに接続できないため一時停止しました",
+      "user": "自分で一時停止しました"
+    },
     "pausedBecause": "一時停止中: {{reason}}",
     "resume": "再開",
     "source": {
@@ -3052,7 +3071,6 @@
       "notice": "外部からのアクセスは一時停止中です。{{reason}}",
       "noticeUnknown": "外部からのアクセスは一時停止中です。",
       "paused": "一時停止中",
-      "pausedBecause": "一時停止中 · {{reason}}",
       "takenOver": "このエージェントの外部からの利用は今後あなたが支払います。"
     },
     "common": {
@@ -3175,8 +3193,6 @@
       },
       "empty": "この期間、ここでは何も使われていません。",
       "export": {
-        "action": "エクスポート",
-        "description": "このワークスペースのすべてのチャットを 1 つのファイルにします（誰が、いつ、どのエージェントで）。個人のチャットは含まれません。エクスポートはすべて監査ログに記録されます。",
         "failed": "チャットをエクスポートできませんでした。もう一度お試しください。",
         "title": "チャットをエクスポート"
       },
@@ -3339,6 +3355,7 @@
   "settings": {
     "accessTokens": {
       "actions": "操作",
+      "actionsFor": "トークン「{{name}}」の操作",
       "allResources": "すべてのリソース",
       "create": {
         "allSelected": "すべて（制限なし）",
@@ -3362,11 +3379,11 @@
         "scopes": "スコープ",
         "scopesHint": "このトークンに許可する操作を選択します。書き込み権限には読み取り権限が含まれます。",
         "searchResources": "検索...",
-        "submit": "トークンを作成",
+        "submit": "作成",
         "subtitle": "トークンはあなたとして動作し、ここで選択したスコープとリソースに制限されます。",
         "title": "アクセストークンを作成"
       },
-      "createToken": "トークンを作成",
+      "createToken": "新しいトークン",
       "created": {
         "createTool": "エージェント用ツールを作成",
         "done": "完了",
@@ -3412,7 +3429,6 @@
       "never": "なし",
       "regenerate": {
         "action": "再生成",
-        "aria": "トークン {{name}} を再生成",
         "done": {
           "subtitle": "「{{name}}」の新しいシークレットの準備ができました。以前のものは使用できません。",
           "title": "トークンを再生成しました"
@@ -3437,7 +3453,6 @@
         "workflows_other": "ワークフロー{{count}}件"
       },
       "revoke": "取り消し",
-      "revokeAria": "トークン{{name}}を取り消す",
       "revokeConsequence": "まだ使用しているものはすぐに動作しなくなります。この操作は元に戻せません。",
       "revokeError": "トークンを取り消せませんでした。もう一度お試しください。",
       "revokeWarning": "「{{name}}」を取り消しますか？",
@@ -3795,7 +3810,6 @@
         "expired": "サインインの有効期限が切れました。この接続を使い続けるには再接続してください。",
         "failed": "この接続を読み込めませんでした。",
         "firstSyncStarted": "初回同期を開始（{{time}}）",
-        "indexing": "インデックス作成中",
         "keyEnding": "キー {{hint}}",
         "lastSync": "{{when}}に同期",
         "noAccounts": "まだアカウントが接続されていません。",
@@ -4668,7 +4682,7 @@
       "deleteUsedBy_other": "{{usage}}が使用しており、それらはこのソースを使えなくなります。ファイルとチャンクも削除されます。この操作は元に戻せません。",
       "deleteWarning": "「{{name}}」を削除しますか？",
       "deleting": "削除中…",
-      "deletingTitle": "削除中...",
+      "deletingTitle": "削除中…",
       "details": {
         "action": "詳細",
         "addDescription": "追加する",
@@ -4873,6 +4887,7 @@
           "otherTypesMore_other": "他{{formatted}}件",
           "quote": "「{{quote}}」",
           "rebuildForEvidence": "再構築すると各事実の根拠を取得できます",
+          "rebuildMissing": "グラフを再構築して未処理のチャンクを抽出し、過去の事実の根拠を復元してください。",
           "relatedTo": "関連",
           "relationshipCount_one": "{{formatted}}件の関係",
           "relationshipCount_other": "{{formatted}}件の関係",
@@ -4903,7 +4918,8 @@
         }
       },
       "ingestFailed": "インデックス作成に失敗しました",
-      "ingestProcessing": "インデックス作成中...",
+      "ingestFailedNotice": "このソースをインデックスに登録できませんでした。ファイルを再度追加するか、ソースを削除してください。",
+      "ingestProcessing": "インデックス作成中…",
       "injection": {
         "flaggedNotice": "このチャンクはプロンプトインジェクションのように見えます（スコア {{percent}}%）。取得したソースを検査するエージェントは、これにフラグを立てるか、回答から除外します。",
         "flaggedOnly": "フラグ付きのみ",
@@ -5075,6 +5091,7 @@
       "size": "サイズ",
       "staleHint": "{{when}}から取得できません。最後のエラー: {{error}}",
       "status": {
+        "ocrSkipped": "OCR をスキップ",
         "ocrSkippedBudgetHint": "残りはインデックス済みです。利用枠がリセットまたは引き上げられると、これらのファイルを再度読み取ります。",
         "ocrSkippedBudget_one": "{{files}} 件のファイルで OCR をスキップしました：利用枠を使い切っています。",
         "ocrSkippedBudget_other": "{{files}} 件のファイルで OCR をスキップしました：利用枠を使い切っています。",
@@ -5085,7 +5102,8 @@
         "ocrSkippedOff_one": "OCR はオフです：スキャンされたページを含む {{files}} 件のファイルは一部のみ読み取りました。",
         "ocrSkippedOff_other": "OCR はオフです：スキャンされたページを含む {{files}} 件のファイルは一部のみ読み取りました。",
         "partial": "一部のみ：{{total}} 件中 {{indexed}} 件のファイルをインデックス済み、上限 {{limit}} トークン。",
-        "partialHint": "残りをインデックスするには、フォルダをより小さいソースに分割するか、サブフォルダを選ぶか、重複を削除してください。"
+        "partialHint": "残りをインデックスするには、フォルダをより小さいソースに分割するか、サブフォルダを選ぶか、重複を削除してください。",
+        "partlyIndexed": "一部のみインデックス済み"
       },
       "subtitle": "DocsGPT が検索・引用できるコンテンツ：アップロード、ウェブサイト、Wiki、接続から同期したコンテンツ。",
       "syncConfirmation": "「{{sourceName}}」を同期しますか？",
@@ -5118,6 +5136,7 @@
         "tooManyTokens": "同期は一時停止中です：このソースのテキストが上限の {{limit}} トークンを超えています。より小さいソースに分割してください。"
       },
       "syncStarted": "{{name}} を同期しています…",
+      "syncedIngestFailedNotice": "同期中にこのソースをインデックスに登録できませんでした。",
       "syncing": "同期中...",
       "testRetrieval": {
         "action": "検索テスト",
@@ -5168,7 +5187,6 @@
         "resultSummary": "{{count}}件のチャンクを取得 · {{retriever}}",
         "run": "実行",
         "runToSave": "この設定を保存するには、テストを実行してください。",
-        "saveToSource": "ソースに保存",
         "scoreKinds": {
           "cosine_similarity": "類似度",
           "l2_distance": "距離",
@@ -5191,7 +5209,7 @@
       "type": "タイプ",
       "uploadNew": "新規アップロード",
       "uploading": "アップロード中…",
-      "uploadingFilesTitle": "ファイルをアップロード中...",
+      "uploadingFilesTitle": "ファイルをアップロード中…",
       "viaConnection": "{{name}} 経由",
       "viaConnectionFiles_one": "{{name}} 経由 · {{files}} ファイル",
       "viaConnectionFiles_other": "{{name}} 経由 · {{files}} ファイル",
@@ -5467,6 +5485,7 @@
           }
         }
       },
+      "actionsFor": "チーム「{{name}}」の操作",
       "add": "追加",
       "addMember": "メンバーを追加",
       "addMemberDescription": "メールアドレスで招待します。相手は少なくとも一度サインインしている必要があります。",
@@ -5767,7 +5786,6 @@
       "selectTeamHint": "チームを選択して、メンバーと共有リソースを管理します。",
       "selectTeamTitle": "チームが選択されていません",
       "settingsTab": {
-        "deleteHint": "削除できるのは空のチームだけです。先にエージェント、ナレッジ、ツール、プロンプト、フォルダーを移動するか削除してください。",
         "details": "詳細"
       },
       "share": {

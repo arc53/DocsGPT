@@ -97,7 +97,7 @@ describe('ArtifactPanel', () => {
     documentMock.mockResolvedValue({ ok: true, json: async () => doc });
     const restore = () =>
       Array.from(container.querySelectorAll('button')).find(
-        (b) => b.textContent === 'components.artifact.restore',
+        (b) => b.getAttribute('aria-label') === 'components.artifact.restore',
       );
 
     await act(async () => {
@@ -112,6 +112,12 @@ describe('ArtifactPanel', () => {
         </SidePanel>,
       );
     });
+    const header = container.querySelector('[data-slot="panel-header"]')!;
+    expect(header.querySelector('[role="combobox"]')).not.toBeNull();
+    expect(
+      header.querySelector('[aria-label="components.artifact.download"]'),
+    ).not.toBeNull();
+    expect(header.contains(restore()!)).toBe(true);
     // Restore shows only while an older version is selected.
     expect(restore()).toBeDefined();
 
@@ -155,7 +161,7 @@ describe('ArtifactPanel', () => {
     restoreMock.mockResolvedValue({ ok: true });
     const restore = () =>
       Array.from(container.querySelectorAll('button')).find(
-        (b) => b.textContent === 'components.artifact.restore',
+        (b) => b.getAttribute('aria-label') === 'components.artifact.restore',
       );
 
     await act(async () => {
@@ -170,7 +176,19 @@ describe('ArtifactPanel', () => {
         </SidePanel>,
       );
     });
-    await act(async () => restore()!.click());
+    await act(async () => {
+      restore()!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    await act(async () =>
+      document.querySelector<HTMLElement>('[role=menuitem]')!.click(),
+    );
+    expect(restoreMock).not.toHaveBeenCalled();
+    const confirm = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role=dialog] button'),
+    ).find((button) => button.textContent === 'components.artifact.restore');
+    await act(async () => confirm!.click());
     expect(restoreMock).toHaveBeenCalledWith('a1', 1, null);
     expect(documentMock).toHaveBeenCalledTimes(2);
     // v3 (the restored copy) is current and showing, so there is no Restore.

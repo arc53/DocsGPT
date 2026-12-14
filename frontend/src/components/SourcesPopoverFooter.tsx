@@ -1,3 +1,4 @@
+import { ACTIONS } from '@/components/ui/actions';
 import type { MouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -24,6 +25,7 @@ export default function SourcesPopoverFooter({
       to="/settings/knowledge"
       linkLabel={t('settings.sources.goToSources')}
       onNavigate={onNavigate}
+      actionIcon={ACTIONS.import.icon}
       actionLabel={t('settings.sources.uploadNew')}
       onAction={onUploadClick}
     />

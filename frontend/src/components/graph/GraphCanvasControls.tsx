@@ -27,9 +27,8 @@ export default function GraphCanvasControls({
   return (
     <div className="bg-card border-border absolute bottom-3 left-3 flex items-center gap-0.5 rounded-full border p-1">
       <IconButton
+        place="row"
         variant="ghost-muted"
-        size="icon-sm"
-        shape="pill"
         onClick={onZoomOut}
         label={t('agents.workflow.zoomOut')}
         icon={Minus}
@@ -38,17 +37,15 @@ export default function GraphCanvasControls({
         {Math.round(zoom * 100)}%
       </span>
       <IconButton
+        place="row"
         variant="ghost-muted"
-        size="icon-sm"
-        shape="pill"
         onClick={onZoomIn}
         label={t('agents.workflow.zoomIn')}
         icon={Plus}
       />
       <IconButton
+        place="row"
         variant="ghost-muted"
-        size="icon-sm"
-        shape="pill"
         onClick={onFit}
         label={t('agents.workflow.fitView')}
         icon={Maximize}

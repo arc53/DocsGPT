@@ -92,8 +92,8 @@ export const pageSelectors = [
 ];
 
 // DESIGN.md "Status marks": a status is said once, by the parts that draw
-// the level's colour and glyph. Rolled out one directory at a time (see
-// eslint.config.js), so app code only, like pageSelectors.
+// the level's colour and glyph. Applies to application code alongside
+// the page and button selectors in eslint.config.js.
 const STATUS_TEXT =
   '/(^|[\\s:])text-(warning|destructive|success|info)(\\u002f\\d+)?(\\s|$)/';
 const STATUS_VARIANT = '/^(success|warning|destructive|info)$/';
@@ -119,3 +119,74 @@ export const statusSelectors = [
       'A state is `<StatusTag level>`. A kind takes its variant from its own table (`getMethodBadgeVariant`, `actionTone`). See DESIGN.md "Status marks".',
   },
 ];
+
+const button = 'JSXOpeningElement[name.name="Button"]';
+const control = 'JSXOpeningElement[name.name=/^(Button|IconButton)$/]';
+const linkSize =
+  'JSXAttribute[name.name="size"]:matches([value.value=/^(inline|text)$/],[value.expression.value=/^(inline|text)$/])';
+const linkVariant =
+  'JSXAttribute[name.name="variant"]:has(Literal[value="link"])';
+const allowedVariants =
+  '/^(default|outline|ghost|ghost-muted|ghost-on-accent|ghost-destructive|ghost-destructive-on-accent|link|destructive|destructive-outline)$/';
+const tinted =
+  'JSXElement:matches([openingElement.name.name="Alert"],[openingElement.name.name="Card"]:has(JSXOpeningElement[name.name="Card"] > JSXAttribute[name.name="tone"]:has(Literal[value="destructive"], TemplateElement[value.cooked="destructive"])))';
+
+export const buttonSelectors = [
+  {
+    selector: `${control} > JSXAttribute[name.name="shape"]`,
+    message:
+      'The place sets the shape. Use place="chrome", "form", "footer" or "row".',
+  },
+  {
+    selector: `:matches(${button} > JSXAttribute[name.name="size"]:not(${linkSize}), JSXOpeningElement[name.name="IconButton"] > JSXAttribute[name.name="size"])`,
+    message: 'Use place for size. Only links take size="inline" or "text".',
+  },
+  {
+    selector: `${button}:not(:has(JSXAttribute[name.name="place"],${linkSize}))`,
+    message:
+      'Name the place (chrome, row or form). Use ModalActions for footers.',
+  },
+  {
+    selector: `${control} > JSXAttribute[name.name="variant"]:has(Literal:not([value=${allowedVariants}]), TemplateLiteral[expressions.length=0] > TemplateElement:not([value.cooked=${allowedVariants}]))`,
+    message:
+      'Choose Main (default), Secondary (outline), Quiet (ghost) or Link. See DESIGN.md for destructive variants.',
+  },
+  {
+    selector: `:matches(${button}:has(${linkVariant}):not(:has(${linkSize})), ${button}:has(${linkSize}):not(:has(${linkVariant})))`,
+    message: 'Links need size="inline" or size="text".',
+  },
+  {
+    selector: `${tinted} ${button}:matches(:not(:has(JSXAttribute[name.name="variant"])),:has(JSXAttribute[name.name="variant"] Literal[value=/^(default|outline|destructive)$/]),:has(${linkVariant}):not(:has(JSXAttribute[name.name="tone"][value.value="current"])))`,
+    message:
+      'Use AlertAction or a link with tone="current" on tinted surfaces. A danger card uses destructive-outline.',
+  },
+];
+
+// RefreshCw identifies calendar sync events. Wiki revision kinds use
+// Pencil and RotateCcw. Actions still take those glyphs from ACTIONS.
+export const verbImports = {
+  name: 'lucide-react',
+  importNames: [
+    // Lucide exports each glyph by its name, NameIcon and LucideName.
+    // Include the older names that still resolve to the same glyph.
+    'Trash',
+    'Trash2',
+    'Pencil',
+    'RotateCcw',
+    'RefreshCw',
+    'PlugZap',
+    'PlugZap2',
+    'Undo2',
+    'CircleX',
+    'XCircle',
+    'CircleStop',
+    'StopCircle',
+    'FolderPlus',
+    'UserPlus',
+    'BookmarkPlus',
+    'SearchCheck',
+    'ArrowRightLeft',
+    'MessageSquareReply',
+  ].flatMap((name) => [name, `${name}Icon`, `Lucide${name}`]),
+  message: 'Take action icons from ACTIONS in @/components/ui/actions.',
+};

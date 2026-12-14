@@ -45,7 +45,7 @@ through `@theme inline`, so `bg-`, `text-`, `border-`, `ring-`, `fill-` and
 | `border`, `input`, `ring`               | dividers, field borders (fields use `border-input`, `fieldFrame`), focus rings                                                                               | `border-gray-200/300`, `dark:border-gray-600/700`                   |
 | `primary`, `primary-foreground`         | brand purple: primary actions, selected states                                                                                                               | `bg-purple-*`, `text-purple-*`, `#7D54D1`, `#A076F6`                |
 | `link`                                  | text links: the Button `link` variant, `text-link`                                                                                                           | `text-primary` on a link                                            |
-| `secondary`, `secondary-foreground`     | pressed and active toggles (a brand tint), secondary buttons, the question bubble                                                                            | `bg-accent` on an active icon button                                |
+| `secondary`, `secondary-foreground`     | pressed and active toggles (a brand tint), the question bubble                                                                            | `bg-accent` on an active icon button                                |
 | `destructive`, `destructive-foreground` | errors, failed states, dangerous actions                                                                                                                     | `text-red-*`, `bg-red-50/100`, `#B42318`, `#E60000`                 |
 | `destructive-text`                      | red as text, a label at 14px: a labelled `ghost-destructive`, a destructive menu item. `destructive` is the fill                                             | `text-destructive` on a red label                                   |
 | `success`, `success-foreground`         | completed, active, healthy                                                                                                                                   | `text-green-*`, `text-emerald-*`, `bg-green-50/100`                 |
@@ -147,19 +147,14 @@ Patterns:
 - Status pill: `<Badge variant="success">`. Status box: `<Alert variant="warning">`.
   Reach for `bg-success/10 text-success` directly only on dots and borders.
 - Solid status fill: `bg-warning text-warning-foreground`.
-- Guardrail outcomes: block `destructive`, flag `warning`, redact `info`,
-  not evaluated `neutral`.
+- Block, Flag and Redact name kinds. Give Not evaluated a danger tag.
 - De-emphasised text: `text-muted-foreground`; go lighter with an opacity
   modifier (`text-muted-foreground/70`) rather than a lighter grey.
 - Text on the brand colour is `text-primary-foreground`, not `text-white`.
 - `secondary` is a brand tint, not a grey: primary at 10% (light) or the
   lighter #976af3 at 15% (dark) over whatever sits behind it, with `primary` text in light and a
-  lighter purple (#b89cf8) in dark. So a pressed toggle (CopyButton's copied
-  state, text-to-speech while speaking) shows on card, background and muted
-  alike, and never reads as the neutral ghost hover. On a Button, use it as
-  `variant={active ? 'secondary' : 'ghost-muted'}` with `aria-pressed={active}`;
-  a chip in a wrapping "any of N" row is `ToggleChip`, which draws the same
-  pair (see ToggleChip). That is for one thing
+  lighter purple (#b89cf8) in dark. A pressed `IconButton` uses the same tint through
+  `pressed`. Use `ToggleChip` for a choice in a wrapping row. That is for one thing
   switched on or off. Picking one value of several (a 7d / 30d / 90d range,
   a schedule's frequency, a filter row) is a `ToggleGroup`, whose on item has
   the `outline` look with no hue (see ToggleGroup).
@@ -172,18 +167,13 @@ Patterns:
   `has-[[data-state=checked]]:border-primary
 has-[[data-state=checked]]:bg-primary/5`; its wash beats the hover by
   design, so a chosen row never turns grey under the pointer.
-- A brand chip, a small action that opens something an answer produced (a
-  citation pill in its text), is also `variant="secondary" shape="pill"
-size="xs"`. It is the same tint as a pressed toggle; the difference is that
-  a chip never toggles and always opens or scrolls to something. The citation
-  pill keeps `h-5 min-w-5` (20px) so it sits in a line of text. An artifact an
-  answer produced is a card, not a chip (`components/ArtifactCard`, see
-  PATTERNS.md › Chat answer column).
-- The user's question bubble is `bg-secondary text-foreground`: the brand
-  tint as the fill, with body text in `foreground` (15.7:1 light, 12.4:1
-  dark) rather than `secondary-foreground`, which is only 4.5:1 in light.
-  Controls on it (the collapse chevron) are plain `ghost` with a lucide icon
-  in `currentColor`.
+- A citation opens the source from the line that cites it. Use a button
+  with `badgeVariants()` and `focusRing` for the brand tint, 12px text and
+  8px side padding. Keep it `h-5 min-w-5 border-0` so it fits inline.
+  Artifacts use `components/ArtifactCard` (PATTERNS.md › Chat answer column).
+- The user's question bubble uses `bg-secondary text-foreground` for body
+  text contrast of 15.7:1 in light mode and 12.4:1 in dark mode. Copy, Edit
+  and the collapse chevron use `IconButton place="row" variant="ghost-muted"`.
 - `white`, `black`, `transparent`, `current` and `inherit` are allowed; use
   them only for overlays and imagery, not for text or surfaces.
 - Swapping a state's colour for its same-hue token (amber to `warning`, red
@@ -245,10 +235,9 @@ Otherwise Secondary. Does it lose work or access? Add the red tint.
   (delete: `ghost-destructive-on-accent`). They hover with a
   `foreground/15` (`destructive/15`) tint, which shows on accent where
   ghost's accent square would not.
-- Retired for app code: `outline-primary`, `secondary`, `link` at the `xs`,
-  `sm` and `default` sizes, and the 28px sizes `xs` and `icon-xs` (a 28px
-  button takes its place's size). That leaves the four looks, their red
-  tints and the `-on-accent` twins.
+- Use `inline` or `text` for a link. The smallest button has a 32px target.
+  Use `SidebarButton` for 36px navigation rows and `PickerButton` for a
+  custom field that opens a picker. Both keep their own treatment.
 
 **One look per role.** Each role is drawn one way, sized by its place:
 
@@ -462,22 +451,22 @@ none. Menu items always have an icon, and an icon-only button is always an
 
 One glyph per verb:
 
-| Verb             | Glyph        | Verb                       | Glyph                             |
-| ---------------- | ------------ | -------------------------- | --------------------------------- |
-| Add, Generate    | `Plus`       | Save as prompt             | `BookmarkPlus`                    |
-| New folder       | `FolderPlus` | Discard, Don't save, Reset | `Undo2`                           |
-| Add member       | `UserPlus`   | Test retrieval             | `SearchCheck`                     |
-| Import           | `Upload`     | Review                     | `MessageSquareReply`              |
-| Export, Download | `Download`   | View trace                 | `Activity`                        |
-| Sync now         | `RefreshCw`  | Take over                  | `Wallet`                          |
-| Reconnect, Test  | `PlugZap`    | Transfer                   | `ArrowRightLeft`                  |
-| Retry            | `RotateCcw`  | Version picker             | `History`                         |
-| Edit             | `Pencil`     | Filter picker              | `ListFilter`                      |
-| Preview          | `Eye`        | Settings                   | `Settings2`                       |
-| Run              | `Play`       | Improve (the drafter)      | `WandSparkles`, in `text-primary` |
-| Stop a chat      | `Square`     | Delete something stored    | `Trash2`                          |
-| Save draft       | `Save`       | Remove from a row          | `X`                               |
-| Cancel a job     | `CircleX`    | Cancel a monitor           | `CircleStop`                      |
+| Verb             | Glyph        | Verb                             | Glyph                             |
+| ---------------- | ------------ | -------------------------------- | --------------------------------- |
+| Add, Generate    | `Plus`       | Save as prompt                   | `BookmarkPlus`                    |
+| New folder       | `FolderPlus` | Discard, Don't save, Reset, Undo | `Undo2`                           |
+| Add member       | `UserPlus`   | Search, Test retrieval           | `Search`, `SearchCheck`           |
+| Import           | `Upload`     | Review                           | `MessageSquareReply`              |
+| Export, Download | `Download`   | View trace                       | `Activity`                        |
+| Sync now         | `RefreshCw`  | Take over                        | `Wallet`                          |
+| Reconnect, Test  | `PlugZap`    | Transfer                         | `ArrowRightLeft`                  |
+| Retry            | `RotateCcw`  | Version picker                   | `History`                         |
+| Edit             | `Pencil`     | Filter picker                    | `ListFilter`                      |
+| Preview, Show    | `Eye`        | Settings, Configure              | `Settings2`                       |
+| Run              | `Play`       | Improve (the drafter)            | `WandSparkles`, in `text-primary` |
+| Stop a chat      | `Square`     | Delete something stored          | `Trash2`                          |
+| Save draft       | `Save`       | Remove from a row                | `X`                               |
+| Cancel a job     | `CircleX`    | Cancel a monitor                 | `CircleStop`                      |
 
 The list lives in code as `ACTIONS` (`ui/actions.tsx`): one entry per verb
 with its `icon`, its `look` (`main`, `secondary` or `quiet`), a `tint` of
@@ -516,7 +505,7 @@ Create only as a form's submit.
   parent (`gap-*`, not `mr-2` on the icon). Use current lucide names
   (`TriangleAlert`, `CircleAlert`, `CircleCheck`, `CircleX`, `Trash2`,
   `CodeXml`, `Search`), no `as` aliases. Inside a Button the size comes from
-  the Button: 16px, 14px at `xs`, 20px at `size="icon"`; write a `size-N`
+  the Button: 16px, 20px at `size="icon"`; write a `size-N`
   only to differ from it, since any `size-` class switches the default off.
 
 #### Props and recipes
@@ -524,13 +513,10 @@ Create only as a form's submit.
 | Prop      | Values                                                                                                                                                                                                                                          |
 | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `place`   | `chrome`, `footer`, `row`, `form`: sets `size` and `shape` (see Which place)                                                                                                                                                                    |
-| `variant` | `default`, `secondary`, `outline`, `outline-primary`, `ghost`, `ghost-muted`, `ghost-destructive`, `ghost-on-accent`, `ghost-destructive-on-accent`, `link`, `destructive`, `destructive-outline`, `combobox`, `sidebar-item`, `section-toggle` |
-| `size`    | `default`, `xs`, `sm`, `lg`, `field`, `icon`, `icon-xs`, `icon-sm`, `icon-field`, `inline`, `text`; the type (size and weight) lives on the size, and `text` has none, so it inherits                                                           |
+| `variant` | `default`, `outline`, `ghost`, `ghost-muted`, `ghost-destructive`, `ghost-on-accent`, `ghost-destructive-on-accent`, `link`, `destructive`, `destructive-outline`, `combobox`, `sidebar-item`, `section-toggle` |
+| `size`    | `default`, `sm`, `lg`, `field`, `icon`, `icon-sm`, `icon-field`, `inline`, `text`; the type (size and weight) lives on the size, and `text` has none, so it inherits                                                           |
 | `shape`   | `default` (rounded-md), `pill` (rounded-full, wider padding at `default`, `lg` and `field`)                                                                                                                                                     |
 | `tone`    | unset (the variant's colour) or `current` (the text colour of what it sits in, hover included)                                                                                                                                                  |
-
-The variants and sizes marked retired above are still in the file for the
-sites that use them; new code doesn't add to them.
 
 - **Links.** A link inside running text (an artifact link in an answer, a
   link in markdown, a hint's "Learn more", a Cancel in a status line) is
@@ -916,7 +902,7 @@ bleed, over an unframed `CommandList`, and caps itself at the height Radix
 says is free (`--radix-popover-content-available-height`, at most 600px).
 A picker's footer (`MultiSelectPopover footer`, `Combobox footer`) links to the
 page that manages the list, as a `link inline` Button with a 12px `ArrowRight`
-(Go to Knowledge, Go to Tools, Go to Prompts). A shortcut action (Upload new, Add tool, Add prompt; an `outline-primary pill`)
+(Go to Knowledge, Go to Tools, Go to Prompts). A shortcut action such as Add tool uses its leading icon on a 40px outline pill. It
 sits at the right end of the same row: `flex flex-wrap items-center
 justify-between gap-3`, so on a narrow sheet or in a long locale it wraps under
 the link rather than taking a row of its own everywhere. A picker whose host can't use the shortcut shows only the Go to …
@@ -1714,7 +1700,7 @@ gap-2` row with its own variant.
 
 Every variant is `role="alert"` except `success`, which is `role="status"` so a confirmation
 is announced politely; pass `role` only to override that. `onClose` adds a
-ghost `icon-xs` X in the top-right corner (named `close`) and pads the text
+ghost `icon-sm` X in the top-right corner (named `close`) and pads the text
 `pr-10` clear of it: the floating canvas notices (publish errors, stopped
 resources); never hand-place a close button in an Alert. Replaces the hand-rolled
 `rounded-lg border bg-amber-50 text-amber-800` boxes.
@@ -1949,7 +1935,7 @@ show the whole tree. A page never hand-draws a folder.
   `My agents › Customer-facing` (`Knowledge › Carriers`, `Prompts › Intake`;
   `Agents` in a team) on one line (parents truncate, the root stays whole),
   the count line under it as the byline, "Also in this folder" with an
-  `outline xs pill` link per other kind it holds (the same folder on that
+  `outline sm pill` link per other kind it holds (the same folder on that
   page), the page's buttons on the right and the folder's ⋯
   (`ActionMenu size="toolbar"`) last on the row. On a phone the ⋯ stays at the
   end of the crumb line and the buttons take their own row under the count
@@ -1983,8 +1969,9 @@ show the whole tree. A page never hand-draws a folder.
 - **Create and rename**: `FolderNameModal` (`Modal sm`, one labelled field,
   pending submit, closes only once the server saved it; `folder_name_taken`,
   `folder_too_deep` and a failed request stay under the field). New folder is
-  `NewFolderButton`: a text-only `outline field pill` on a page, and at the
-  third level it is disabled with a "Folders go 3 levels deep" tooltip.
+  `NewFolderButton`, an outline button with `FolderPlus`. It keeps its
+  accessible name and tooltip when only the icon fits. At the third level
+  it is disabled and the tooltip explains the depth limit.
 - **Move**: `MoveToFolderModal` (`kind`, `subject` items or a folder) is the
   one Move to folder dialog: `Move "<name>"`, a `CommandInput variant="field"`
   search over every level of the whole tree (a match shows its trail), the
@@ -2121,7 +2108,7 @@ gets its own cap: an inner `scrollbar-overlay max-h-[45svh] overflow-y-auto`
 div inside the frame (the run log's schedule card, the guardrail table's
 frame, a device's audit list), never on the Card. Under it, outside the
 scroller, `LoadMoreStatus` (`divider` under a flush table) says "Loading
-older…", "Nothing older" or offers Retry (an `outline xs` pill; `loadingLabel` / `doneLabel` for a
+older…", "Nothing older" or offers Retry (an `outline sm` pill; `loadingLabel` / `doneLabel` for a
 list that isn't newest-first: "Loading more…"); it keeps one row's height and so
 keeps the scrollbar clear of the rounded corner. A feed shorter than one page
 draws no strip. The end is a page shorter than requested, so no count is
@@ -2455,7 +2442,7 @@ The panel is itself a place: it paints no card of its own, panels in it are
 The row whose panel is open is `selected` (ListRow or TableRow). An agent is
 previewed in one shared panel, `agents/components/AgentPreviewSheet`, for
 workflow and classic agents alike: `size="wide"`, the agent's name as the
-one-line description, an `info` Running badge in `actions` while it answers,
+one-line description, a progress Running tag in `actions` while it answers,
 then the preview, which owns its scroller. The workflow preview's Execution
 details row is the answer's step-row recipe (see PATTERNS.md › Chat answer column), each
 step a `subtle sm` panel with its output in a `filled sm` well; a run's
@@ -2815,12 +2802,12 @@ list stays reviewable.
 
 | Where                                                 | Rule                                     | Why                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | ----------------------------------------------------- | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `components/Notification.tsx`                         | `shadcn/no-restyle`                      | The promo banner's close X (`ghost icon-xs`) sits on the purple gradient. Any fill would be a grey square on it, so hover dims the icon instead (`hover:bg-transparent hover:opacity-70`, plus `dark:hover:bg-transparent` to beat ghost's dark hover), and `text-primary-foreground` keeps it white, because the button inherits the page colour. One user, so it isn't a variant.                                                                                                             |
+| `components/Notification.tsx`                         | `shadcn/no-restyle`                      | The promo banner's close X (a 32px ghost IconButton) sits on the purple gradient. Any fill would be a grey square on it, so hover dims the icon instead (`hover:bg-transparent hover:opacity-70`, plus `dark:hover:bg-transparent` to beat ghost's dark hover), and `text-primary-foreground` keeps it white, because the button inherits the page colour. One user, so it isn't a variant.                                                                                                             |
 | `components/ui/calendar.tsx`                          | `shadcn/require-static-classes`          | The day button merges `defaultClassNames.day`, which react-day-picker returns from `getDefaultClassNames()` at runtime; no static form exists.                                                                                                                                                                                                                                                                                                                                                  |
 | `navigation/SidebarLevel.tsx`                         | `shadcn/no-arbitrary-values`             | The incoming sidebar panel casts a strong shadow off its left edge while it slides (`shadow-[-12px_0_24px_-6px_rgba(0,0,0,0.45)]`); no scale shadow is horizontal, and the container clips it once the panel comes to rest.                                                                                                                                                                                                                                                                     |
 | `components/MessageInput.tsx`                         | `shadcn/no-restyle`                      | The empty composer's send button is a grey circle (`bg-muted`, `dark:bg-accent`), not a faded brand one; no variant is neutral while disabled, and `secondary` is the brand-tinted pressed state.                                                                                                                                                                                                                                                                                               |
 | `lib/markdown.tsx`                                    | `shadcn/no-inline-styles`                | SyntaxHighlighter's `style` prop is its Prism theme object (`oneLight` / `vscDarkPlus`), picked by theme at runtime. It is not CSS, so no class or custom property can replace it. One disable, in `markdownCode`, which every markdown fence goes through.                                                                                                                                                                                                                                     |
-| `agents/workflow/WorkflowPreview.tsx`                 | `shadcn/no-restyle`                      | The Preview minimap's node rows are status tiles: the fill, border and ring follow the step (success, primary running + pulse, destructive, muted pending; a ring on the active row) and stay pinned on hover, pending and running rows stay unfaded while disabled, and clickable rows dim to 80% on hover. No Button variant is status-tinted. The rule reports each string inside `cn(...)`, so it's a `/* eslint-disable */` … `/* eslint-enable */` pair around the `className` attribute. |
+| `agents/workflow/WorkflowPreview.tsx`                 | `shadcn/no-restyle`                      | The selected row has a ring. Only a failed step has a danger tint. Keep disabled nodes legible and use a named status glyph before the kind icon. |
 | `agents/schedules/ScheduleFormModal.tsx`              | `shadcn/no-restyle`                      | The schedule's name is the dialog's editable title: a `bare` Input with title type (`text-xl font-semibold`), so the dialog passes `hideTitle` (see Modal › Steps). One disable.                                                                                                                                                                                                                                                                                                                |
 | `components/MermaidRenderer.tsx`                      | `shadcn/no-restyle`                      | The zoom − / + buttons sit on the diagram's `bg-black/70` overlay, where ghost's accent hover paints a light square with dark text; they hover to `white/20` with white text instead, in both themes. Two disables.                                                                                                                                                                                                                                                                             |
 | `Navigation.tsx`, `conversation/ConversationTile.tsx` | `shadcn/no-restyle`                      | A sidebar row whose link has sibling buttons (an agent's pin, a conversation's menu and rename Save / Cancel) keeps its fill while the pointer is on a sibling or the menu is open (`group-hover:bg-sidebar-accent`, `bg-sidebar-accent`), and `pr-10` keeps the label clear of the buttons. ConversationTile's `cn(...)` needs a `/* eslint-disable */` … `/* eslint-enable */` pair.                                                                                                          |
@@ -2912,9 +2899,21 @@ a selector there, with a test and a line here. Add a variant or token only when 
 is used in more than one place and none of the existing ones fits; a single
 special case gets a disable comment with a reason.
 
-The status rules (`statusSelectors`, see Status marks) apply to app code
-only, like the page rules, and roll out one area at a time: an area is
-checked once its directories are in `statusLintFiles` in `eslint.config.js`.
+The button and status checks apply together across application code.
+The components in `components/ui/`, design gallery and tests keep their own
+boundaries in `eslint.config.js`. Application examples and lint regression
+tests cover the shared contracts.
+
+- **L1–L3** keep shape and size on the placement. Set `place` on buttons and icon
+  buttons. Only links take an explicit `inline` or `text` size.
+- **L4–L5** restrict variants to public application looks and match link
+  sizes to links.
+- **L6** checks actions on alerts and destructive cards. Use the action
+  provided by the alert or a link in the surface colour. Frame a destructive
+  action on a tinted destructive card.
+- **L7** routes verb-only icons through `ACTIONS`. Calendar sync kinds, a connector
+  capability and Wiki edit history use their own narrowly scoped imports.
+  Keep an action on those screens in the dictionary too.
 
 - **S1, a coloured sentence:** a `<p>`, `<span>` or `<div>` with `text-warning`, `text-destructive`,
   `text-success` or `text-info` anywhere in its `className` (`cn()` and templates too). A message is an Alert,

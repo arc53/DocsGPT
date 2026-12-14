@@ -81,6 +81,9 @@ describe('Tooltip wrapping', () => {
     // text-balance evens the lines out but leaves the box at max-w-xs, so a
     // two-line tooltip used half its width; pretty fills each line first.
     expect(content.className).toContain('text-pretty');
+    expect(content.className).toContain(
+      '--radix-tooltip-content-available-width',
+    );
     expect(content.className).not.toContain('text-balance');
     await act(async () => root.unmount());
     host.remove();

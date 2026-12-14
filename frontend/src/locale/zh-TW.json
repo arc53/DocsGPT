@@ -14,6 +14,7 @@
     "reconnect": "重新連線",
     "remove": "移除",
     "retry": "重試",
+    "save": "儲存",
     "syncNow": "立即同步",
     "takeOver": "接手"
   },
@@ -275,7 +276,6 @@
       "reconnect": "{{name}} 需要重新連線",
       "reconnectAction": "重新連線",
       "review": "查看",
-      "running": "執行中",
       "runningTitle": "執行中",
       "since": "自 {{time}} 起",
       "stats": {
@@ -876,7 +876,7 @@
           "warning": "每次執行此排程時，已勾選工具中需要核准的操作都會直接執行，不再詢問。"
         },
         "at": "時間",
-        "create": "建立任務",
+        "create": "建立",
         "customTiming": "此排程使用自訂時間：{{pattern}}。變更下方的時間即可取代它。",
         "dayOfWeek": "星期",
         "days": {
@@ -974,6 +974,7 @@
       },
       "status": {
         "active": "啟用中",
+        "autoPaused_other": "失敗 {{count}} 次後已暫停",
         "cancelled": "已取消",
         "completed": "已完成",
         "failed": "失敗",
@@ -991,8 +992,7 @@
         "pendingCount_other": "{{count}} 個待執行的排程工作",
         "scheduled": "排程工作",
         "scheduling": "正在排程…",
-        "schedulingFailed": "排程失敗",
-        "taskCancelled": "已取消排程工作。"
+        "schedulingFailed": "排程失敗"
       },
       "trigger": {
         "cron": "排程",
@@ -1599,6 +1599,7 @@
       },
       "preview": "Artifact 預覽",
       "restore": "還原",
+      "restoreConfirm": "還原此版本？",
       "restoreFailed": "還原失敗",
       "todo": {
         "done": "已完成 {{count}}",
@@ -1989,6 +1990,7 @@
       "wikiRead": "已閱讀 Wiki 頁面 {{path}}"
     },
     "voice": {
+      "fileFallback": "{{message}} 請改為選取或錄製音訊檔案。",
       "finalizeFailed": "無法完成即時轉錄。",
       "insecure": "語音輸入需要安全連線（HTTPS 或 localhost）。",
       "micBlocked": "麥克風存取遭到封鎖。請允許麥克風權限後再試一次。",
@@ -2027,13 +2029,16 @@
     },
     "workflow": {
       "attempts_other": "嘗試 {{count}} 次",
+      "failedAt": "在「{{step}}」步驟失敗",
       "loopItems": "{{done}}/{{total}} 個項目",
       "loopItemsFailed": "{{count}} 個失敗",
+      "notStarted": "未開始",
       "retrying": "正在重試 · 第 {{attempt}} 次嘗試",
       "retryingOf": "正在重試 · 第 {{attempt}} 次嘗試，共 {{total}} 次",
       "step": "第 {{step}} 步",
       "stepCount_other": "{{count}} 步",
       "stepOf": "第 {{step}} 步，共 {{total}} 步",
+      "stopped": "已停止",
       "title": "工作流程"
     }
   },
@@ -2044,7 +2049,7 @@
         "allFilled": "所有步驟已填寫",
         "changePlaceholder": "或告訴我要改什麼…",
         "check": "檢查{{step}}",
-        "checkForm": "先檢查表單",
+        "checkForm": "檢查表單",
         "continue": "繼續：{{step}}。",
         "continueStep": "繼續：{{step}}",
         "describePlaceholder": "描述這個代理…",
@@ -2305,12 +2310,12 @@
         "worthALook": "值得一看"
       },
       "reviewLabel": "建議的修改",
-      "reviewOneByOne": "逐項檢視",
+      "reviewOneByOne": "檢查",
       "savePrompt": "儲存提示詞",
       "skipMessage": "就用你已知的資訊起草吧。",
       "suggestions": {
         "clearer": "寫得更清楚、更簡短",
-        "review": "審閱一下",
+        "review": "檢查",
         "reviewDescription": "服務對象、範圍、轉真人和語氣，以及與 DocsGPT 自身指令衝突的地方",
         "unsure": "補充不知道答案時該怎麼做"
       },
@@ -2431,7 +2436,7 @@
       "share": "佔問題的 {{share}}",
       "similar": "與「{{name}}」相似。",
       "statusFailed": "無法檢查是否能根據對話建議主題。",
-      "suggest": "根據對話建議",
+      "suggest": "建議",
       "taken": "已是主題",
       "tooManyOnePick_other": "只能再加入 {{formatted}} 個用於歸類問題的主題。加入前請取消勾選一些。",
       "tooManyOverlap_other": "只能再加入 {{formatted}} 個可重疊的主題。加入前請取消勾選一些。",
@@ -2625,6 +2630,7 @@
       },
       "generate": "產生",
       "learnMore": "了解更多",
+      "notGenerated": "尚未產生",
       "publicLink": "公開連結",
       "reset": "重設",
       "resetKey": "重設金鑰",
@@ -2679,6 +2685,8 @@
       "importError": "匯入失敗",
       "invalidFileType": "僅支援 .yaml 或 .yml 檔案",
       "leaveUnattached": "暫不附加",
+      "matched": "已符合",
+      "missing": "缺少",
       "modelCustom": "{{name}}：自訂模型",
       "modelLeftOff": "{{name}}：還不是團隊的模型，將被略過",
       "models": "模型",
@@ -2938,9 +2946,11 @@
       "copyUrl": "複製連結",
       "expires": "{{date}} 到期",
       "exposeConfirm": "向助理顯示",
+      "exposeDescription": "它的工具呼叫仍使用參照，並仍會請求你的核准。只有在助理必須自己讀取該值時才開啟。",
       "exposeFailed": "無法變更。請再試一次。",
       "exposeSecret": "向助理顯示",
-      "exposeWarning": "助理在列出其監控器時會看到原始密鑰，因此密鑰會傳送給模型供應商。它的工具呼叫仍使用參照，並仍會請求你的核准。只有在助理必須自己讀取該值時才開啟。",
+      "exposeTitle": "要向助理顯示這個密鑰嗎？",
+      "exposeWarning": "助理在列出其監控器時會看到原始密鑰，因此密鑰會傳送給模型供應商。",
       "exposedNote": "助理可以看到此密鑰。",
       "hideSecret": "隱藏密鑰",
       "revealFailed": "無法載入密鑰，請再試一次。",
@@ -2956,6 +2966,7 @@
       "setSecret": "設定簽章密鑰",
       "setSecretFailed": "無法儲存簽章密鑰。請再試一次。",
       "setSecretInvalid": "這看起來不像此連結的簽章密鑰。{{reason}}",
+      "signingSecretSet": "已設定簽章密鑰",
       "state": {
         "active": "有效",
         "decided": "已決定",
@@ -2970,6 +2981,14 @@
     "onEvent": "發生時",
     "openConversation": "開啟對話",
     "pause": "暫停",
+    "paused": {
+      "breaker": "因過於頻繁地喚醒助理而暫停",
+      "budget": "因評估預算已用完而暫停",
+      "errors": "因多次發生錯誤而暫停",
+      "revoked": "因來源存取權限被撤銷而暫停",
+      "unreachable": "因無法存取來源而暫停",
+      "user": "你已暫停此監控"
+    },
     "pausedBecause": "已暫停：{{reason}}",
     "resume": "繼續",
     "source": {
@@ -3052,7 +3071,6 @@
       "notice": "外部存取已暫停。{{reason}}",
       "noticeUnknown": "外部存取已暫停。",
       "paused": "已暫停",
-      "pausedBecause": "已暫停 · {{reason}}",
       "takenOver": "現在由您為此代理的外部使用付費。"
     },
     "common": {
@@ -3175,8 +3193,6 @@
       },
       "empty": "此期間這裡沒有任何用量。",
       "export": {
-        "action": "匯出",
-        "description": "將此工作區的所有聊天匯出為一個檔案：誰、何時、哪個代理。個人聊天永遠不會包含在內。每次匯出都會寫入稽核記錄。",
         "failed": "無法匯出聊天。請再試一次。",
         "title": "匯出聊天"
       },
@@ -3339,6 +3355,7 @@
   "settings": {
     "accessTokens": {
       "actions": "操作",
+      "actionsFor": "權杖 {{name}} 的操作",
       "allResources": "所有資源",
       "create": {
         "allSelected": "全部（不限制）",
@@ -3362,11 +3379,11 @@
         "scopes": "權限範圍",
         "scopesHint": "選擇此權杖可以執行的操作。寫入權限包含讀取權限。",
         "searchResources": "搜尋...",
-        "submit": "建立權杖",
+        "submit": "建立",
         "subtitle": "權杖將以您的身分操作，但僅限於您在此選擇的權限範圍和資源。",
         "title": "建立存取權杖"
       },
-      "createToken": "建立權杖",
+      "createToken": "新增權杖",
       "created": {
         "createTool": "為智慧體建立工具",
         "done": "完成",
@@ -3412,7 +3429,6 @@
       "never": "從不",
       "regenerate": {
         "action": "重新產生",
-        "aria": "重新產生權杖 {{name}}",
         "done": {
           "subtitle": "「{{name}}」的新密鑰已就緒，舊密鑰已失效。",
           "title": "權杖已重新產生"
@@ -3437,7 +3453,6 @@
         "workflows_other": "{{count}} 個工作流程"
       },
       "revoke": "撤銷",
-      "revokeAria": "撤銷權杖 {{name}}",
       "revokeConsequence": "仍在使用它的任何項目都會立即停止運作。此操作無法復原。",
       "revokeError": "撤銷權杖失敗，請再試一次。",
       "revokeWarning": "要撤銷「{{name}}」嗎？",
@@ -3795,7 +3810,6 @@
         "expired": "登入已過期。重新連線以繼續使用此連線。",
         "failed": "無法載入此連線。",
         "firstSyncStarted": "首次同步已開始（{{time}}）",
-        "indexing": "正在索引",
         "keyEnding": "金鑰 {{hint}}",
         "lastSync": "{{when}}已同步",
         "noAccounts": "尚未連線帳號。",
@@ -4668,7 +4682,7 @@
       "deleteUsedBy_other": "有 {{usage}}正在使用，刪除後它們將失去此來源。其檔案與區塊也會一併刪除。此操作無法復原。",
       "deleteWarning": "要刪除「{{name}}」嗎？",
       "deleting": "正在刪除…",
-      "deletingTitle": "正在刪除...",
+      "deletingTitle": "正在刪除…",
       "details": {
         "action": "詳情",
         "addDescription": "新增",
@@ -4873,6 +4887,7 @@
           "otherTypesMore_other": "另外 {{formatted}} 個",
           "quote": "「{{quote}}」",
           "rebuildForEvidence": "重新建構以取得每個事實的依據",
+          "rebuildMissing": "請重建圖譜以擷取缺失的片段並還原舊事實的依據。",
           "relatedTo": "相關",
           "relationshipCount_one": "{{formatted}} 個關係",
           "relationshipCount_other": "{{formatted}} 個關係",
@@ -4903,7 +4918,8 @@
         }
       },
       "ingestFailed": "索引失敗",
-      "ingestProcessing": "索引中...",
+      "ingestFailedNotice": "無法為此來源建立索引。請重新加入其檔案或移除此來源。",
+      "ingestProcessing": "索引中…",
       "injection": {
         "flaggedNotice": "此文本塊看起來像提示詞注入（分數 {{percent}}%）。檢查檢索來源的代理會標記它，或在回答中略去它。",
         "flaggedOnly": "僅顯示已標記",
@@ -5075,6 +5091,7 @@
       "size": "大小",
       "staleHint": "自 {{when}} 起無法擷取。最後的錯誤：{{error}}",
       "status": {
+        "ocrSkipped": "已略過 OCR",
         "ocrSkippedBudgetHint": "其餘部分已索引。配額重設或提高後會重新讀取這些檔案。",
         "ocrSkippedBudget_one": "已略過 {{files}} 個檔案的 OCR：您的使用配額已用完。",
         "ocrSkippedBudget_other": "已略過 {{files}} 個檔案的 OCR：您的使用配額已用完。",
@@ -5085,7 +5102,8 @@
         "ocrSkippedOff_one": "OCR 已關閉：{{files}} 個含掃描頁面的檔案未完整讀取。",
         "ocrSkippedOff_other": "OCR 已關閉：{{files}} 個含掃描頁面的檔案未完整讀取。",
         "partial": "部分索引：已索引 {{total}} 個檔案中的 {{indexed}} 個，上限 {{limit}} 個令牌。",
-        "partialHint": "將資料夾拆分為較小的來源、選擇子資料夾或刪除重複檔案，以索引其餘部分。"
+        "partialHint": "將資料夾拆分為較小的來源、選擇子資料夾或刪除重複檔案，以索引其餘部分。",
+        "partlyIndexed": "部分已索引"
       },
       "subtitle": "DocsGPT 可以搜尋和引用的內容：上傳的檔案、網站、Wiki，以及從連線同步的內容。",
       "syncConfirmation": "要同步「{{sourceName}}」嗎？",
@@ -5118,6 +5136,7 @@
         "tooManyTokens": "同步已暫停：此來源的文字超過 {{limit}} 個令牌的上限。請將其拆分為較小的來源。"
       },
       "syncStarted": "正在同步 {{name}}…",
+      "syncedIngestFailedNotice": "同步時無法為此來源建立索引。",
       "syncing": "同步中...",
       "testRetrieval": {
         "action": "測試檢索",
@@ -5168,7 +5187,6 @@
         "resultSummary": "檢索到 {{count}} 個區塊 · {{retriever}}",
         "run": "執行",
         "runToSave": "執行測試以儲存這些設定。",
-        "saveToSource": "儲存到來源",
         "scoreKinds": {
           "cosine_similarity": "相似度",
           "l2_distance": "距離",
@@ -5191,7 +5209,7 @@
       "type": "類型",
       "uploadNew": "上傳新文件",
       "uploading": "正在上傳…",
-      "uploadingFilesTitle": "正在上傳檔案...",
+      "uploadingFilesTitle": "正在上傳檔案…",
       "viaConnection": "透過 {{name}}",
       "viaConnectionFiles_one": "透過 {{name}} · {{files}} 個檔案",
       "viaConnectionFiles_other": "透過 {{name}} · {{files}} 個檔案",
@@ -5467,6 +5485,7 @@
           }
         }
       },
+      "actionsFor": "團隊 {{name}} 的操作",
       "add": "新增",
       "addMember": "新增成員",
       "addMemberDescription": "透過電子郵件邀請成員。對方必須至少登入過一次。",
@@ -5767,7 +5786,6 @@
       "selectTeamHint": "選擇團隊以管理其成員與共享資源。",
       "selectTeamTitle": "未選擇團隊",
       "settingsTab": {
-        "deleteHint": "只能刪除空的團隊。請先移動或刪除它的代理、知識、工具、提示和資料夾。",
         "details": "詳細資料"
       },
       "share": {

@@ -145,6 +145,78 @@ describe('admin Users actions', () => {
     return result;
   };
 
+  it('keeps destructive admin actions together at the end of the row menu', async () => {
+    await render({ active: true }, ['priya']);
+    const labels = Array.from(
+      container.querySelectorAll('[data-testid="user-menu"] button'),
+      (b) => b.textContent,
+    );
+    expect(labels.slice(-2)).toEqual(['Revoke admin', 'Deactivate']);
+    expect(container.querySelector('[data-status-level]')).toBeNull();
+  });
+  it('identifies an inactive user in the list', async () => {
+    await render({ active: false });
+    expect(
+      container.querySelector('[data-status-level="danger"]')?.textContent,
+    ).toBe('Inactive');
+  });
+  it('applies a draft on Enter or blur and ignores stale list responses', async () => {
+    await render();
+    const field = container.querySelector('input')!;
+    const type = (value: string) =>
+      act(() => {
+        Object.getOwnPropertyDescriptor(
+          HTMLInputElement.prototype,
+          'value',
+        )!.set!.call(field, value);
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    expect(container.textContent).not.toContain('Clear');
+    let finish!: () => void;
+    getUsers.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () =>
+            resolve(
+              respond({
+                success: true,
+                total: 1,
+                users: [{ user_id: 'old-result', active: true }],
+              }),
+            );
+        }),
+    );
+    type(' old ');
+    expect(getUsers).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      field.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    expect(getUsers.mock.lastCall![0]).toMatchObject({
+      user_id: 'old',
+      page: 1,
+    });
+    expect(container.textContent).toContain('Clear');
+    type(' priya ');
+    await act(async () => {
+      field.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    });
+    expect(getUsers.mock.lastCall![0]).toMatchObject({
+      user_id: 'priya',
+      page: 1,
+    });
+    await act(async () => finish());
+    expect(container.textContent).not.toContain('old-result');
+    expect(container.textContent).toContain('priya');
+    const clear = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Clear',
+    )!;
+    await act(async () => clear.click());
+    expect(field.value).toBe('');
+    expect(getUsers.mock.lastCall![0].user_id).toBeUndefined();
+  });
+
   it('a row shows the email over the full user id', async () => {
     await render({ email: 'priya@example.com' });
     const cell = container.querySelector('tbody td')!;
@@ -175,6 +247,12 @@ describe('admin Users actions', () => {
       dt.textContent,
       dt.nextElementSibling?.textContent,
     ]);
+    expect(
+      dialog.querySelector('[data-status-level="success"]')?.textContent,
+    ).toBe('Active');
+    expect(
+      dialog.querySelector('[data-slot="modal-footer"]')?.textContent,
+    ).toContain('Spend breakdown');
     expect(items).toContainEqual(['Email', 'priya@example.com']);
     expect(items).toContainEqual(['User ID', 'priya']);
   });

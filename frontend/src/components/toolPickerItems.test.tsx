@@ -160,11 +160,11 @@ describe('toolPickerItems', () => {
         connection_id: 'c-lin',
       },
     ]);
-    expect(row.description).toBeUndefined();
-    expect(text(row.descriptionNode)).toMatch(
-      /settings\.connectors\.status\.reconnect.*Ops/,
+    expect(row.description).toContain('Ops');
+    expect(text(row.status)).toMatch(
+      /settings\.connectors\.status\.needsReconnecting/,
     );
-    const html = renderToStaticMarkup(<>{row.descriptionNode}</>);
+    const html = renderToStaticMarkup(<>{row.status}</>);
     expect(html).toContain('data-variant="warning"');
   });
 
@@ -183,13 +183,12 @@ describe('toolPickerItems', () => {
     const [online] = build([device], {
       deviceOnline: new Map([['d1', true]]),
     });
-    expect(text(online.descriptionNode)).toMatch(
-      /settings\.devices\.online.*Spreadsheet clean-up/,
-    );
+    expect(online.status).toBeUndefined();
+    expect(online.description).toBe('Spreadsheet clean-up');
     const [offline] = build([device], {
       deviceOnline: new Map([['d1', false]]),
     });
-    const html = renderToStaticMarkup(<>{offline.descriptionNode}</>);
+    const html = renderToStaticMarkup(<>{offline.status}</>);
     expect(html).toContain('settings.devices.offline');
     expect(html).toContain('data-variant="neutral"');
   });

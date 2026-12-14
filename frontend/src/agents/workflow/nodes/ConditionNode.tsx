@@ -82,7 +82,7 @@ const ConditionNode = ({ data, selected }: NodeProps<ConditionNodeData>) => {
             className="flex items-center gap-1"
             style={{ height: ROW_HEIGHT }}
           >
-            <span className="text-warning shrink-0 text-xs font-medium">
+            <span className="text-muted-foreground shrink-0 text-xs font-medium">
               {isAi
                 ? t('agents.workflow.nodes.branch', { index: i + 1 })
                 : i === 0

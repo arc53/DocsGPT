@@ -1,7 +1,9 @@
+import { StatusTag } from '@/components/ui/status-mark';
+import { ACTIONS } from '@/components/ui/actions';
 import 'reactflow/dist/style.css';
 
 import isEqual from 'lodash/isEqual';
-import { Bot, Link, Pencil, Play, Trash2, Users } from 'lucide-react';
+import { Bot, Link, Users } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
@@ -23,8 +25,6 @@ import ReactFlow, {
 } from 'reactflow';
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
-import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
 
 import modelService from '../../api/services/modelService';
@@ -44,7 +44,6 @@ import {
 } from '../../workspace/workspaceSlice';
 import { selectPrompts, selectToken } from '../../preferences/preferenceSlice';
 import { agentsListPath } from '../paths';
-import { ActionMenu } from '@/components/ui/dropdown-menu';
 import AgentPageHeader from '../AgentPageHeader';
 import AgentPreviewSheet from '../components/AgentPreviewSheet';
 
@@ -2796,73 +2795,69 @@ function WorkflowBuilderInner() {
             onNavigate={leaveGuard.onNavigate()}
             status={
               isPublished ? (
-                <Badge variant="success">
-                  {t('agents.form.status.published')}
-                </Badge>
+                <StatusTag
+                  level="success"
+                  label={t('agents.form.status.published')}
+                />
               ) : (
-                <Badge variant="neutral">{t('agents.card.draft')}</Badge>
+                <StatusTag level="neutral" label={t('agents.card.draft')} />
               )
             }
-            inline
-          />
-          <div className="flex shrink-0 items-center gap-2">
-            {hasUnsavedWork && (
-              <span className="text-muted-foreground mr-2 text-sm">
-                {t('agents.workflow.builder.unsavedChanges')}
-              </span>
-            )}
-            {canSaveDraft && (
-              <Button
-                type="button"
-                variant={canSubmit ? 'outline' : 'default'}
-                size="field"
-                shape="pill"
-                onClick={handleSaveDraft}
-                disabled={isPublishing || !canSave}
-                loading={showPrimaryActionSpinner && savingStatus === 'draft'}
-              >
-                {t('agents.form.buttons.saveDraft')}
-              </Button>
-            )}
-            <Button
-              type="button"
-              variant="outline"
-              size="field"
-              shape="pill"
-              onClick={() => {
-                const validationErrors = validateWorkflow();
-                if (validationErrors.length > 0) {
-                  setErrorContext('preview');
-                  setPublishErrors(validationErrors);
-                  return;
-                }
-                setShowPreview(true);
-              }}
-            >
-              <Play />
-              {t('agents.form.sections.preview')}
-            </Button>
-            {canSubmit && (
-              <Button
-                type="button"
-                onClick={handlePrimaryAction}
-                disabled={isPrimaryActionDisabled}
-                loading={
-                  showPrimaryActionSpinner && savingStatus === 'published'
-                }
-                size="field"
-                shape="pill"
-              >
-                {primaryActionLabel}
-              </Button>
-            )}
-            <ActionMenu
-              size="toolbar"
-              triggerLabel={t('agents.form.buttons.moreActions')}
-              options={[
+            bar={{
+              status: hasUnsavedWork
+                ? t('agents.workflow.builder.unsavedChanges')
+                : undefined,
+              items: [
+                ...(canSaveDraft
+                  ? [
+                      {
+                        ...(canSubmit
+                          ? {
+                              look: 'secondary' as const,
+                              icon: ACTIONS.saveDraft.icon,
+                              firstInto: 'menu' as const,
+                            }
+                          : { look: 'main' as const }),
+                        label: t('agents.form.buttons.saveDraft'),
+                        onClick: handleSaveDraft,
+                        disabled: isPublishing || !canSave,
+                        loading:
+                          showPrimaryActionSpinner && savingStatus === 'draft',
+                      },
+                    ]
+                  : []),
+                {
+                  look: 'secondary',
+                  icon: ACTIONS.preview.icon,
+                  label: t('agents.form.sections.preview'),
+                  onClick: () => {
+                    const validationErrors = validateWorkflow();
+                    if (validationErrors.length > 0) {
+                      setErrorContext('preview');
+                      setPublishErrors(validationErrors);
+                      return;
+                    }
+                    setShowPreview(true);
+                  },
+                },
+                ...(canSubmit
+                  ? [
+                      {
+                        look: 'main' as const,
+                        label: primaryActionLabel,
+                        onClick: handlePrimaryAction,
+                        disabled: isPrimaryActionDisabled,
+                        loading:
+                          showPrimaryActionSpinner &&
+                          savingStatus === 'published',
+                      },
+                    ]
+                  : []),
+              ],
+              menu: [
                 {
                   label: t('agents.workflow.builder.editDetailsMenu'),
-                  icon: Pencil,
+                  icon: ACTIONS.edit.icon,
                   onClick: openDetails,
                 },
                 ...(canManageAgent && can(currentAgent, 'manage_access_details')
@@ -2887,16 +2882,16 @@ function WorkflowBuilderInner() {
                   ? [
                       {
                         label: t('agents.form.buttons.delete'),
-                        icon: Trash2,
+                        icon: ACTIONS.delete.icon,
                         variant: 'destructive' as const,
                         disabled: isDeletingAgent,
                         onClick: () => setDeleteConfirmation('ACTIVE'),
                       },
                     ]
                   : []),
-              ]}
-            />
-          </div>
+              ],
+            }}
+          />
         </div>
 
         {publishErrors.length > 0 && !showDetails && (

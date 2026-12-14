@@ -14,6 +14,7 @@
     "reconnect": "Neu verbinden",
     "remove": "Entfernen",
     "retry": "Erneut versuchen",
+    "save": "Speichern",
     "syncNow": "Jetzt synchronisieren",
     "takeOver": "Übernehmen"
   },
@@ -275,7 +276,6 @@
       "reconnect": "{{name}} muss neu verbunden werden",
       "reconnectAction": "Neu verbinden",
       "review": "Prüfen",
-      "running": "Läuft",
       "runningTitle": "Läuft",
       "since": "seit {{time}}",
       "stats": {
@@ -559,7 +559,7 @@
         "flagThreshold": "Schwelle für Markierungen",
         "flagThresholdHint": "Ab diesem Wert wird der Text markiert und protokolliert, aber nichts blockiert (Standard 0,5).",
         "floorControl": "{{stage}}: {{action}} – von der Richtlinie der Instanz vorgeschrieben",
-        "floorNotice": "Diese Instanz schreibt {{count}} Kontrolle(n) vor, die immer gelten.",
+        "floorNotice": "Immer aktive, vorgeschriebene Kontrollen: {{count}}",
         "instanceDisabled": "Guardrails sind für diese Instanz ausgeschaltet, daher wird nichts von dem ausgeführt, was hier konfiguriert ist. Bitte deinen Administrator, GUARDRAILS_ENABLED zu setzen.",
         "itemLevelHint": "Blockieren hält nur die markierte Quelle oder Datei zurück.",
         "latencyHint": "Ungefähre zusätzliche Latenz, wenn diese Prüfung läuft",
@@ -878,7 +878,7 @@
           "warning": "Bei einem angehakten Tool laufen Aktionen, die eine Freigabe brauchen, bei jeder Ausführung dieses Zeitplans ohne Nachfrage."
         },
         "at": "Um",
-        "create": "Aufgabe erstellen",
+        "create": "Erstellen",
         "customTiming": "Dieser Zeitplan läuft nach einem eigenen Takt: {{pattern}}. Ändere die Zeit unten, um ihn zu ersetzen.",
         "dayOfWeek": "Wochentag",
         "days": {
@@ -976,6 +976,8 @@
       },
       "status": {
         "active": "Aktiv",
+        "autoPaused_one": "Nach {{count}} Fehler pausiert",
+        "autoPaused_other": "Nach {{count}} Fehlern pausiert",
         "cancelled": "Abgebrochen",
         "completed": "Abgeschlossen",
         "failed": "Fehlgeschlagen",
@@ -993,8 +995,7 @@
         "pendingCount_other": "{{count}} ausstehende geplante Aufgaben",
         "scheduled": "Geplante Aufgabe",
         "scheduling": "Wird geplant…",
-        "schedulingFailed": "Planung fehlgeschlagen",
-        "taskCancelled": "Geplante Aufgabe abgebrochen."
+        "schedulingFailed": "Planung fehlgeschlagen"
       },
       "trigger": {
         "cron": "Geplant",
@@ -1608,6 +1609,7 @@
       },
       "preview": "Artefaktvorschau",
       "restore": "Wiederherstellen",
+      "restoreConfirm": "Diese Version wiederherstellen?",
       "restoreFailed": "Wiederherstellung fehlgeschlagen",
       "todo": {
         "done": "{{count}} erledigt",
@@ -2004,6 +2006,7 @@
       "wikiRead": "Wiki-Seite {{path}} gelesen"
     },
     "voice": {
+      "fileFallback": "{{message}} Wähle stattdessen eine Audiodatei aus oder nimm eine auf.",
       "finalizeFailed": "Live-Transkription konnte nicht abgeschlossen werden.",
       "insecure": "Die Spracheingabe erfordert eine sichere Verbindung (HTTPS oder localhost).",
       "micBlocked": "Der Mikrofonzugriff wurde blockiert. Erlaube den Mikrofonzugriff und versuche es erneut.",
@@ -2043,14 +2046,17 @@
     "workflow": {
       "attempts_one": "{{count}} Versuch",
       "attempts_other": "{{count}} Versuche",
+      "failedAt": "Fehler bei {{step}}",
       "loopItems": "{{done}} von {{total}} Elementen",
       "loopItemsFailed": "{{count}} fehlgeschlagen",
+      "notStarted": "Nicht gestartet",
       "retrying": "Neuer Versuch · Versuch {{attempt}}",
       "retryingOf": "Neuer Versuch · Versuch {{attempt}} von {{total}}",
       "step": "Schritt {{step}}",
       "stepCount_one": "{{count}} Schritt",
       "stepCount_other": "{{count}} Schritte",
       "stepOf": "Schritt {{step}} von {{total}}",
+      "stopped": "Angehalten",
       "title": "Workflow"
     }
   },
@@ -2061,7 +2067,7 @@
         "allFilled": "Alle Schritte ausgefüllt",
         "changePlaceholder": "Oder sag mir, was ich ändern soll…",
         "check": "{{step}} prüfen",
-        "checkForm": "Erst das Formular prüfen",
+        "checkForm": "Formular prüfen",
         "continue": "Weiter mit {{step}}.",
         "continueStep": "Fortsetzen: {{step}}",
         "describePlaceholder": "Beschreibe den Agenten…",
@@ -2329,7 +2335,7 @@
         "worthALook": "Einen Blick wert"
       },
       "reviewLabel": "Vorgeschlagene Änderungen",
-      "reviewOneByOne": "Einzeln prüfen",
+      "reviewOneByOne": "Prüfen",
       "savePrompt": "Prompt speichern",
       "skipMessage": "Entwirf ihn mit dem, was du weißt.",
       "suggestions": {
@@ -2459,7 +2465,7 @@
       "share": "{{share}} der Fragen",
       "similar": "Ähnlich wie „{{name}}“.",
       "statusFailed": "Es ließ sich nicht prüfen, ob Vorschläge aus Gesprächen verfügbar sind.",
-      "suggest": "Aus Gesprächen vorschlagen",
+      "suggest": "Vorschlagen",
       "taken": "Bereits ein Thema",
       "tooManyOnePick_one": "Es passt nur noch {{formatted}} Thema, das Fragen einsortiert. Wähle vor dem Hinzufügen einige ab.",
       "tooManyOnePick_other": "Es passen nur noch {{formatted}} Themen, die Fragen einsortieren. Wähle vor dem Hinzufügen einige ab.",
@@ -2657,6 +2663,7 @@
       },
       "generate": "Generieren",
       "learnMore": "Mehr erfahren",
+      "notGenerated": "Nicht erstellt",
       "publicLink": "Öffentlicher Link",
       "reset": "Zurücksetzen",
       "resetKey": "Schlüssel zurücksetzen",
@@ -2711,6 +2718,8 @@
       "importError": "Import fehlgeschlagen",
       "invalidFileType": "Nur .yaml- oder .yml-Dateien werden unterstützt",
       "leaveUnattached": "Nicht verknüpfen",
+      "matched": "Zugeordnet",
+      "missing": "Fehlt",
       "modelCustom": "{{name}}: eigenes Modell",
       "modelLeftOff": "{{name}}: noch kein Modell des Teams, wird weggelassen",
       "models": "Modelle",
@@ -2971,9 +2980,11 @@
       "copyUrl": "Link kopieren",
       "expires": "Läuft ab am {{date}}",
       "exposeConfirm": "Dem Assistenten zeigen",
+      "exposeDescription": "Seine Tool-Aufrufe verwenden weiterhin die Referenz und fragen weiterhin nach deiner Freigabe. Schalte das nur ein, wenn der Assistent den Wert selbst lesen muss.",
       "exposeFailed": "Das konnte nicht geändert werden. Versuch es noch einmal.",
       "exposeSecret": "Dem Assistenten zeigen",
-      "exposeWarning": "Der Assistent sieht das Geheimnis im Klartext, wenn er seine Monitore auflistet; es wird also an den Modellanbieter gesendet. Seine Tool-Aufrufe verwenden weiterhin die Referenz und fragen weiterhin nach deiner Freigabe. Schalte das nur ein, wenn der Assistent den Wert selbst lesen muss.",
+      "exposeTitle": "Dieses Geheimnis dem Assistenten zeigen?",
+      "exposeWarning": "Der Assistent sieht das Geheimnis im Klartext, wenn er seine Monitore auflistet; es wird also an den Modellanbieter gesendet.",
       "exposedNote": "Der Assistent kann dieses Geheimnis sehen.",
       "hideSecret": "Geheimnis ausblenden",
       "revealFailed": "Das Geheimnis konnte nicht geladen werden. Versuch es noch einmal.",
@@ -2989,6 +3000,7 @@
       "setSecret": "Signaturgeheimnis festlegen",
       "setSecretFailed": "Das Signaturgeheimnis konnte nicht gespeichert werden. Versuch es noch einmal.",
       "setSecretInvalid": "Das sieht nicht nach dem Signaturgeheimnis dieses Links aus. {{reason}}",
+      "signingSecretSet": "Signaturschlüssel festgelegt",
       "state": {
         "active": "Aktiv",
         "decided": "Entschieden",
@@ -3003,6 +3015,14 @@
     "onEvent": "Wenn es passiert",
     "openConversation": "Gespräch öffnen",
     "pause": "Pausieren",
+    "paused": {
+      "breaker": "Pausiert, weil der Assistent zu oft aktiviert wurde",
+      "budget": "Pausiert, weil das Auswertungsbudget aufgebraucht ist",
+      "errors": "Nach wiederholten Fehlern pausiert",
+      "revoked": "Pausiert, weil der Zugriff auf die Quelle entzogen wurde",
+      "unreachable": "Pausiert, weil die Quelle nicht erreichbar ist",
+      "user": "Von dir pausiert"
+    },
     "pausedBecause": "Pausiert: {{reason}}",
     "resume": "Fortsetzen",
     "source": {
@@ -3086,7 +3106,6 @@
       "notice": "Der Zugriff von außen ist pausiert. {{reason}}",
       "noticeUnknown": "Der Zugriff von außen ist pausiert.",
       "paused": "Pausiert",
-      "pausedBecause": "Pausiert · {{reason}}",
       "takenOver": "Sie bezahlen jetzt die Nutzung dieses Agenten von außen."
     },
     "common": {
@@ -3209,8 +3228,6 @@
       },
       "empty": "In diesem Zeitraum wurde hier nichts genutzt.",
       "export": {
-        "action": "Exportieren",
-        "description": "Eine Datei mit jedem Chat in diesem Arbeitsbereich: wer, wann, welcher Agent. Persönliche Chats sind nie enthalten. Jeder Export wird im Audit-Log festgehalten.",
         "failed": "Die Chats konnten nicht exportiert werden. Bitte versuchen Sie es erneut.",
         "title": "Chats exportieren"
       },
@@ -3375,6 +3392,7 @@
   "settings": {
     "accessTokens": {
       "actions": "Aktionen",
+      "actionsFor": "Aktionen für Token {{name}}",
       "allResources": "Alle Ressourcen",
       "create": {
         "allSelected": "Alle (keine Beschränkung)",
@@ -3398,11 +3416,11 @@
         "scopes": "Berechtigungen",
         "scopesHint": "Lege fest, was dieses Token darf. Schreibzugriff schließt Lesezugriff ein.",
         "searchResources": "Suchen...",
-        "submit": "Token erstellen",
+        "submit": "Erstellen",
         "subtitle": "Das Token handelt in deinem Namen, beschränkt auf die Berechtigungen und Ressourcen, die du hier auswählst.",
         "title": "Zugriffstoken erstellen"
       },
-      "createToken": "Token erstellen",
+      "createToken": "Neuer Token",
       "created": {
         "createTool": "Tool für Agenten erstellen",
         "done": "Fertig",
@@ -3448,7 +3466,6 @@
       "never": "Nie",
       "regenerate": {
         "action": "Neu generieren",
-        "aria": "Token {{name}} neu generieren",
         "done": {
           "subtitle": "Das neue Geheimnis für \"{{name}}\" ist bereit. Das alte funktioniert nicht mehr.",
           "title": "Token neu generiert"
@@ -3473,7 +3490,6 @@
         "workflows_other": "{{count}} Workflows"
       },
       "revoke": "Widerrufen",
-      "revokeAria": "Token {{name}} widerrufen",
       "revokeConsequence": "Alles, was es noch verwendet, funktioniert sofort nicht mehr. Dies kann nicht rückgängig gemacht werden.",
       "revokeError": "Das Token konnte nicht widerrufen werden. Bitte versuche es erneut.",
       "revokeWarning": "\"{{name}}\" widerrufen?",
@@ -3831,7 +3847,6 @@
         "expired": "Die Anmeldung ist abgelaufen. Verbinde neu, um diese Verbindung weiter zu nutzen.",
         "failed": "Diese Verbindung konnte nicht geladen werden.",
         "firstSyncStarted": "Erste Synchronisierung gestartet: {{time}}",
-        "indexing": "Wird indexiert",
         "keyEnding": "Schlüssel {{hint}}",
         "lastSync": "Synchronisiert {{when}}",
         "noAccounts": "Noch kein Konto verbunden.",
@@ -4712,7 +4727,7 @@
       "deleteUsedBy_other": "Verwendet in: {{usage}}. Sie haben diese Quelle danach nicht mehr. Ihre Dateien und Abschnitte werden ebenfalls gelöscht. Dies kann nicht rückgängig gemacht werden.",
       "deleteWarning": "\"{{name}}\" löschen?",
       "deleting": "Wird gelöscht…",
-      "deletingTitle": "Wird gelöscht...",
+      "deletingTitle": "Wird gelöscht…",
       "details": {
         "action": "Details",
         "addDescription": "Hinzufügen",
@@ -4917,6 +4932,7 @@
           "otherTypesMore_other": "{{formatted}} weitere",
           "quote": "„{{quote}}“",
           "rebuildForEvidence": "Neu aufbauen, um für jede Aussage Belege zu erhalten",
+          "rebuildMissing": "Erstelle den Graphen neu, um fehlende Abschnitte zu extrahieren und Belege für ältere Fakten wiederherzustellen.",
           "relatedTo": "verbunden mit",
           "relationshipCount_one": "{{formatted}} Beziehung",
           "relationshipCount_other": "{{formatted}} Beziehungen",
@@ -4947,7 +4963,8 @@
         }
       },
       "ingestFailed": "Indexierung fehlgeschlagen",
-      "ingestProcessing": "Indexierung...",
+      "ingestFailedNotice": "Diese Quelle konnte nicht indexiert werden. Füge ihre Dateien erneut hinzu oder entferne die Quelle.",
+      "ingestProcessing": "Indexierung…",
       "injection": {
         "flaggedNotice": "Dieser Chunk liest sich wie eine Prompt-Injection (Wert {{percent}} %). Agenten, die abgerufene Quellen prüfen, markieren ihn oder lassen ihn in ihren Antworten weg.",
         "flaggedOnly": "Nur markierte",
@@ -5119,6 +5136,7 @@
       "size": "Größe",
       "staleHint": "Seit {{when}} nicht abrufbar. Letzter Fehler: {{error}}",
       "status": {
+        "ocrSkipped": "OCR übersprungen",
         "ocrSkippedBudgetHint": "Der Rest ist indexiert. Diese Dateien werden erneut gelesen, sobald das Kontingent zurückgesetzt oder erhöht wird.",
         "ocrSkippedBudget_one": "OCR für {{files}} Datei übersprungen: Dein Nutzungskontingent ist aufgebraucht.",
         "ocrSkippedBudget_other": "OCR für {{files}} Dateien übersprungen: Dein Nutzungskontingent ist aufgebraucht.",
@@ -5129,7 +5147,8 @@
         "ocrSkippedOff_one": "OCR ist aus: {{files}} Datei mit gescannten Seiten wurde nicht vollständig gelesen.",
         "ocrSkippedOff_other": "OCR ist aus: {{files}} Dateien mit gescannten Seiten wurden nicht vollständig gelesen.",
         "partial": "Teilweise: {{indexed}} von {{total}} Dateien indexiert, Limit {{limit}} Tokens.",
-        "partialHint": "Teile den Ordner in kleinere Quellen auf, wähle einen Unterordner oder entferne Duplikate, um den Rest zu indexieren."
+        "partialHint": "Teile den Ordner in kleinere Quellen auf, wähle einen Unterordner oder entferne Duplikate, um den Rest zu indexieren.",
+        "partlyIndexed": "Teilweise indexiert"
       },
       "subtitle": "Inhalte, die DocsGPT durchsuchen und zitieren kann: Uploads, Websites, Wikis und aus deinen Verbindungen synchronisierte Inhalte.",
       "syncConfirmation": "\"{{sourceName}}\" synchronisieren?",
@@ -5162,6 +5181,7 @@
         "tooManyTokens": "Synchronisierung pausiert: Diese Quelle hat mehr als {{limit}} Tokens Text, mehr als eine Quelle enthalten kann. Teile sie in kleinere Quellen auf."
       },
       "syncStarted": "{{name}} wird synchronisiert…",
+      "syncedIngestFailedNotice": "Diese Quelle konnte bei der Synchronisierung nicht indexiert werden.",
       "syncing": "Synchronisiere...",
       "testRetrieval": {
         "action": "Retrieval testen",
@@ -5213,7 +5233,6 @@
         "resultSummary_other": "{{count}} Chunks abgerufen · {{retriever}}",
         "run": "Ausführen",
         "runToSave": "Führe den Test aus, um diese Einstellungen zu speichern.",
-        "saveToSource": "In Quelle speichern",
         "scoreKinds": {
           "cosine_similarity": "Ähnlichkeit",
           "l2_distance": "Distanz",
@@ -5236,7 +5255,7 @@
       "type": "Typ",
       "uploadNew": "Neu hochladen",
       "uploading": "Wird hochgeladen…",
-      "uploadingFilesTitle": "Dateien werden hochgeladen...",
+      "uploadingFilesTitle": "Dateien werden hochgeladen…",
       "viaConnection": "über {{name}}",
       "viaConnectionFiles_one": "über {{name}} · {{files}} Datei",
       "viaConnectionFiles_other": "über {{name}} · {{files}} Dateien",
@@ -5513,6 +5532,7 @@
           }
         }
       },
+      "actionsFor": "Teamaktionen für {{name}}",
       "add": "Hinzufügen",
       "addMember": "Mitglied hinzufügen",
       "addMemberDescription": "Lade jemanden per E-Mail ein. Die Person muss sich mindestens einmal angemeldet haben.",
@@ -5813,7 +5833,6 @@
       "selectTeamHint": "Wähle ein Team aus, um seine Mitglieder und geteilten Ressourcen zu verwalten.",
       "selectTeamTitle": "Kein Team ausgewählt",
       "settingsTab": {
-        "deleteHint": "Nur ein leeres Team kann gelöscht werden. Verschiebe oder lösche zuerst seine Agenten, Wissensquellen, Werkzeuge, Prompts und Ordner.",
         "details": "Details"
       },
       "share": {

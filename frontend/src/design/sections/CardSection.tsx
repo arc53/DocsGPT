@@ -106,7 +106,7 @@ export default function CardSection() {
               </CardTitle>
               <CardAction>
                 <IconButton
-                  size="icon-xs"
+                  place="row"
                   variant="ghost-muted"
                   label="More"
                   icon={MoreHorizontal}
@@ -130,7 +130,7 @@ export default function CardSection() {
               </div>
               <CardAction>
                 <IconButton
-                  size="icon-xs"
+                  place="row"
                   variant="ghost-muted"
                   label="More"
                   icon={MoreHorizontal}
@@ -153,7 +153,7 @@ export default function CardSection() {
               </span>
               <CardAction>
                 <IconButton
-                  size="icon-xs"
+                  place="row"
                   variant="ghost-muted"
                   label="More"
                   icon={MoreHorizontal}

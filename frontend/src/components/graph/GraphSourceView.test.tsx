@@ -414,8 +414,9 @@ describe('GraphSourceView', () => {
       ok({ ...OVERVIEW, stats: { nodes: 1, edges: 1, not_extracted: 40 } }),
     );
     await render();
-    expect(container.textContent).toContain(
-      '1 entity · 1 relationship · 40 not extracted',
+    expect(container.textContent).toContain('1 entity · 1 relationship');
+    expect(container.querySelector('[role=note]')?.textContent).toContain(
+      '40 not extracted',
     );
   });
 
@@ -427,8 +428,9 @@ describe('GraphSourceView', () => {
       }),
     );
     await render();
-    expect(container.textContent).toContain(
-      '1 entity · 1 relationship · settings.sources.graphrag.view.rebuildForEvidence',
+    expect(container.textContent).toContain('1 entity · 1 relationship');
+    expect(container.querySelector('[role=note]')?.textContent).toContain(
+      'settings.sources.graphrag.view.rebuildForEvidence',
     );
   });
 
@@ -904,14 +906,20 @@ describe('GraphSourceView', () => {
       other: { status: 'building', current: 1, total: 2, nodes: 0, edges: 0 },
     };
     await render();
-    expect(badge()).toBe('settings.sources.graphrag.buildingPct:40');
+    expect(badge()).toBe('settings.sources.graphrag.view.title');
+    expect(
+      container.querySelector('[data-status-level=progress]')?.textContent,
+    ).toBe('settings.sources.graphrag.buildingPct:40');
     expect(service.getSourceGraph).toHaveBeenCalledTimes(1);
 
     redux.builds = {
       doc: { status: 'building', current: 0, total: 0, nodes: 0, edges: 0 },
     };
     await render();
-    expect(badge()).toBe('settings.sources.graphrag.building');
+    expect(badge()).toBe('settings.sources.graphrag.view.title');
+    expect(
+      container.querySelector('[data-status-level=progress]')?.textContent,
+    ).toBe('settings.sources.graphrag.building');
 
     service.getSourceGraph.mockResolvedValue(
       ok({ ...OVERVIEW, stats: { nodes: 380, edges: 1200 } }),

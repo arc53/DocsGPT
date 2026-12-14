@@ -1,3 +1,5 @@
+import { ACTIONS } from '@/components/ui/actions';
+import JobStatus from './JobStatus';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
@@ -6,7 +8,6 @@ import type {
   BackgroundJobNotice,
   BackgroundJobStatus,
 } from '../api/services/backgroundService';
-import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { Progress } from '../components/ui/progress';
 import { StepIcon } from '../conversation/StepGroup';
@@ -29,17 +30,6 @@ import {
 
 /** Polling cadence while the event stream is down and the job still runs. */
 export const JOB_POLL_MS = 10_000;
-
-const STATUS_BADGE: Record<
-  BackgroundJobStatus,
-  'info' | 'success' | 'destructive' | 'neutral' | 'warning'
-> = {
-  working: 'info',
-  completed: 'success',
-  failed: 'destructive',
-  cancelled: 'neutral',
-  lost: 'warning',
-};
 
 /**
  * The job's status as best known: the store (events and fetches) first, then
@@ -248,7 +238,8 @@ export default function BackgroundJobCard({
     <div className="w-full min-w-0" data-testid="background-job-card">
       <div className="my-2 mr-5 ml-6 min-w-0">
         <ToolCallCard
-          icon={<StepIcon call={toolCall} pulse={running} />}
+          wrapHeader
+          icon={<StepIcon call={{ ...toolCall, status: 'completed' }} />}
           title={label}
           meta={
             elapsed !== null ? (
@@ -258,26 +249,18 @@ export default function BackgroundJobCard({
             ) : null
           }
           state={
-            waitingForDevice ? (
-              <Badge variant="warning" data-testid="job-badge-waiting-device">
-                {t('backgroundJobs.card.waitingBadge')}
-              </Badge>
-            ) : (
-              <Badge variant={STATUS_BADGE[status]}>
-                {t(`backgroundJobs.card.status.${status}`)}
-              </Badge>
-            )
+            <JobStatus status={status} waitingForDevice={waitingForDevice} />
           }
           actions={
             running && !unavailable ? (
               <Button
+                place="row"
                 type="button"
-                variant="outline"
-                size="xs"
-                shape="pill"
+                variant="ghost-destructive"
                 onClick={() => void cancel()}
                 disabled={cancelRequested}
               >
+                <ACTIONS.cancelJob.icon />
                 {cancelRequested
                   ? t('backgroundJobs.card.cancelling')
                   : t('backgroundJobs.card.cancel')}
@@ -316,7 +299,7 @@ export default function BackgroundJobCard({
           )}
           {waitingForDevice && (
             <p
-              className="text-warning mt-2 text-sm"
+              className="text-muted-foreground mt-2 text-xs"
               role="status"
               data-testid="job-waiting-device"
             >
@@ -344,7 +327,7 @@ export default function BackgroundJobCard({
           ))}
           {status === 'failed' && job?.error && (
             <p
-              className="text-destructive mt-1 line-clamp-3 font-mono text-xs wrap-break-word"
+              className="text-muted-foreground mt-1 line-clamp-3 font-mono text-xs wrap-break-word"
               title={job.error}
             >
               {job.error}

@@ -1,4 +1,7 @@
-import { Network, Waypoints } from 'lucide-react';
+import { AlertDescription } from '@/components/ui/alert';
+import { Alert } from '@/components/ui/alert';
+import { StatusTag } from '@/components/ui/status-mark';
+import { Waypoints } from 'lucide-react';
 import {
   useCallback,
   useEffect,
@@ -339,6 +342,23 @@ export default function GraphSourceView({
 
   return (
     <div className="flex flex-col gap-4">
+      {stats && (stats.not_extracted || stats.needs_evidence_rebuild) ? (
+        <Alert role="note" variant="info">
+          <AlertDescription>
+            {stats.not_extracted
+              ? t('settings.sources.graphrag.view.notExtracted', {
+                  count: stats.not_extracted,
+                  formatted: formatCount(stats.not_extracted),
+                })
+              : null}
+            {stats.not_extracted && stats.needs_evidence_rebuild
+              ? ' · ' + t('settings.sources.graphrag.view.rebuildMissing')
+              : stats.needs_evidence_rebuild
+                ? t('settings.sources.graphrag.view.rebuildForEvidence')
+                : null}
+          </AlertDescription>
+        </Alert>
+      ) : null}
       <PathHeader
         root={{
           label: t('settings.sources.label'),
@@ -350,19 +370,27 @@ export default function GraphSourceView({
             : [{ label: sourceName }]
         }
         badge={
-          build.building ? (
-            <Badge variant="neutral">
-              <Network aria-hidden="true" />
-              {build.pct !== null
-                ? t('settings.sources.graphrag.buildingPct', { pct: build.pct })
-                : t('settings.sources.graphrag.building')}
-            </Badge>
-          ) : (
+          <>
             <Badge variant="neutral">
               <Waypoints />
               {t('settings.sources.graphrag.view.title')}
             </Badge>
-          )
+            {build.building && (
+              <StatusTag
+                level="progress"
+                label={
+                  build.pct !== null
+                    ? t('settings.sources.graphrag.buildingPct', {
+                        pct: build.pct,
+                      })
+                    : t('settings.sources.graphrag.building')
+                }
+              />
+            )}
+            {changes.status && !(tab === 'files' && isNested && website) && (
+              <StatusTag level="progress" label={changes.status} />
+            )}
+          </>
         }
         byline={
           stats
@@ -381,30 +409,12 @@ export default function GraphSourceView({
                   ),
                   interpolation: { escapeValue: false },
                 }),
-                ...(stats.not_extracted
-                  ? [
-                      t('settings.sources.graphrag.view.notExtracted', {
-                        count: stats.not_extracted,
-                        formatted: formatCount(stats.not_extracted),
-                      }),
-                    ]
-                  : []),
-                ...(stats.needs_evidence_rebuild
-                  ? [t('settings.sources.graphrag.view.rebuildForEvidence')]
-                  : []),
               ].join(' · ')
             : undefined
         }
         actions={
           <>
             {headerAction}
-            {/* A change still running, where the Files tab's page list
-                would say so: on the other tabs, or a source without one. */}
-            {changes.status && !(tab === 'files' && isNested && website) ? (
-              <div className="text-muted-foreground text-sm">
-                {changes.status}
-              </div>
-            ) : null}
             {/* The Files tab's own action (Add file, Add pages, Sync)
                 portals in here, beside Test retrieval, like on a plain
                 source. */}

@@ -1,19 +1,16 @@
+import { ActionMenu } from '@/components/ui/dropdown-menu';
+import { StatusTag } from '@/components/ui/status-mark';
 import { ShieldCheck, Webhook } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
 
 import CopyButton from '../components/CopyButton';
-import { Badge } from '../components/ui/badge';
 import { CodeBlock } from '../components/ui/code-block';
 import ToolCallCard from '../conversation/ToolCallCard';
 import { formatDeadline } from '../utils/dateTimeUtils';
 import { selectMonitor, type WithMonitors } from './monitorsSlice';
-import {
-  isSigned,
-  SecretActions,
-  SecretPanel,
-  useSecretControls,
-} from './SecretControls';
+import { SecretControls } from './SecretControls';
+import { monitorStatus, type LinkState } from './monitorStatus';
 import type { Monitor } from './types';
 
 /** What the card needs from a `monitor_create` result that made a webhook or approval link. */
@@ -75,8 +72,6 @@ export function parseMonitorLink(result: unknown): MonitorLink | null {
   return link;
 }
 
-type LinkState = 'active' | 'pending' | 'decided' | 'ended';
-
 /**
  * Where the link stands, from its monitor as the store knows it (kept live by
  * `monitor.updated`). A monitor the store hasn't loaded counts as live.
@@ -92,27 +87,24 @@ export function linkState(
     const end = expiresAt ? Date.parse(expiresAt) : NaN;
     return Number.isFinite(end) && end <= now ? 'ended' : live;
   }
-  if (monitor.status === 'active' || monitor.status === 'paused') return live;
+  const link = monitor.links?.find((l) => l.kind === kind);
+  if (kind === 'approval' && link?.decided) return 'decided';
+  if (monitor.status === 'active' || monitor.status === 'paused') {
+    if (link?.revoked || (link?.state && link.state !== 'live')) return 'ended';
+    return monitor.status === 'paused' ? 'paused' : live;
+  }
   if (kind === 'approval' && monitor.paused_reason === 'decided')
     return 'decided';
   return 'ended';
 }
-
-const STATE_BADGE: Record<LinkState, 'info' | 'success' | 'neutral'> = {
-  active: 'info',
-  pending: 'info',
-  decided: 'success',
-  ended: 'neutral',
-};
 
 /**
  * A webhook or approval link the assistant made, in the chat: the URL to
  * copy, its expiry and where it stands (waiting, decided, ended). A signed
  * webhook link also has Reveal secret (and, for Stripe and Slack, which
  * create their own, Set signing secret) while the link is live. The
- * assistant only ever sees a reference to the secret; the owner fetches it
- * here, and it lives in this card's state only (never in the store, never
- * logged).
+ * owner must confirm before sharing its raw value with the assistant.
+ * A reveal stays local to this card.
  */
 export default function MonitorLinkCard({ link }: { link: MonitorLink }) {
   const { t } = useTranslation();
@@ -120,74 +112,105 @@ export default function MonitorLinkCard({ link }: { link: MonitorLink }) {
     selectMonitor(state, link.monitorId),
   );
   const storedLink = monitor?.links?.find((l) => l.kind === 'webhook');
-  const controls = useSecretControls(
-    link.monitorId,
-    link.signature,
-    storedLink?.has_secret,
-  );
   const status = linkState(link.kind, monitor, Date.now(), link.expiresAt);
   const ended = status === 'ended' || status === 'decided';
-  const signed = link.kind === 'webhook' && isSigned(link.signature) && !ended;
+  const signature =
+    link.kind === 'webhook' && !ended
+      ? (storedLink?.signature ?? link.signature)
+      : null;
+  const { level, reasonKey } = monitorStatus(status, monitor?.paused_kind);
+  const reason = reasonKey ? t(reasonKey) : monitor?.paused_reason;
+  const label =
+    status === 'paused'
+      ? t('monitors.status.paused')
+      : t(`monitors.linkCard.state.${status}`);
   const expiresAt = monitor?.expires_at ?? link.expiresAt;
 
   return (
     // Stretched to the column (see BackgroundJobCard) so it never spills on a phone.
     <div className="w-full min-w-0" data-testid="monitor-link-card">
       <div className="my-2 mr-5 ml-6 min-w-0">
-        <ToolCallCard
-          icon={
-            link.kind === 'approval' ? (
-              <ShieldCheck
-                className="text-muted-foreground size-4"
-                aria-hidden
-              />
-            ) : (
-              <Webhook className="text-muted-foreground size-4" aria-hidden />
-            )
-          }
-          title={t(
-            link.kind === 'approval'
-              ? 'monitors.linkCard.approvalTitle'
-              : 'monitors.linkCard.title',
-          )}
-          actions={signed ? <SecretActions controls={controls} /> : null}
+        <SecretControls
+          monitorId={link.monitorId}
+          place="chat"
+          signature={signature}
+          hasSecret={storedLink?.has_secret}
+          exposed={storedLink?.secret_exposed}
         >
-          <div className="flex flex-col gap-2">
-            {link.question && (
-              <p className="text-foreground text-sm">{link.question}</p>
-            )}
-            <div className="flex min-w-0 items-start gap-1">
-              <CodeBlock
-                surface="subtle"
-                wrap="anywhere"
-                className="min-w-0 flex-1"
-              >
-                {link.url}
-              </CodeBlock>
-              <CopyButton
-                textToCopy={link.url}
-                copyLabel={t('monitors.linkCard.copyUrl')}
-              />
-            </div>
-            {signed && <SecretPanel controls={controls} />}
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <Badge
-                variant={STATE_BADGE[status]}
-                data-testid="monitor-link-state"
-              >
-                {t(`monitors.linkCard.state.${status}`)}
-              </Badge>
-              {expiresAt && !ended && (
-                <span className="text-muted-foreground">
-                  {t('monitors.linkCard.expires', {
-                    date: formatDeadline(expiresAt),
-                    interpolation: { escapeValue: false },
-                  })}
-                </span>
+          {(options, panel) => (
+            <ToolCallCard
+              icon={
+                link.kind === 'approval' ? (
+                  <ShieldCheck
+                    className="text-muted-foreground size-4"
+                    aria-hidden
+                  />
+                ) : (
+                  <Webhook
+                    className="text-muted-foreground size-4"
+                    aria-hidden
+                  />
+                )
+              }
+              title={t(
+                link.kind === 'approval'
+                  ? 'monitors.linkCard.approvalTitle'
+                  : 'monitors.linkCard.title',
               )}
-            </div>
-          </div>
-        </ToolCallCard>
+              actions={null}
+              state={
+                options.length ? (
+                  <ActionMenu
+                    options={options}
+                    triggerLabel={t('monitors.menu', {
+                      name:
+                        monitor?.description || t('monitors.linkCard.title'),
+                      interpolation: { escapeValue: false },
+                    })}
+                  />
+                ) : null
+              }
+            >
+              <div className="flex flex-col gap-2">
+                {link.question && (
+                  <p className="text-foreground text-sm">{link.question}</p>
+                )}
+                <div className="flex min-w-0 items-start gap-1">
+                  <CodeBlock
+                    surface="subtle"
+                    wrap="anywhere"
+                    className="min-w-0 flex-1"
+                  >
+                    {link.url}
+                  </CodeBlock>
+                  <CopyButton
+                    textToCopy={link.url}
+                    copyLabel={t('monitors.linkCard.copyUrl')}
+                  />
+                </div>
+                {panel}
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span data-testid="monitor-link-state">
+                    <StatusTag level={level} label={label} />
+                  </span>
+                  {status === 'paused' && reason && (
+                    <span className="text-muted-foreground wrap-anywhere">
+                      {reason}
+                    </span>
+                  )}
+                  {expiresAt && !ended && (
+                    <span className="text-muted-foreground">
+                      {t('monitors.linkCard.expires', {
+                        date: formatDeadline(expiresAt),
+                        interpolation: { escapeValue: false },
+                      })}
+                    </span>
+                  )}
+                </div>
+              </div>
+            </ToolCallCard>
+          )}
+        </SecretControls>
       </div>
     </div>
   );

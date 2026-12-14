@@ -1,3 +1,4 @@
+import { ComposerButton, type ComposerFit } from './ComposerButton';
 import { Wrench } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -9,9 +10,8 @@ import {
 } from '../MultiSelectPopover';
 import PickerFooter from '../PickerFooter';
 import { Badge } from '../ui/badge';
-import { Button } from '../ui/button';
 
-type ToolsTriggerProps = {
+type ToolsTriggerProps = ComposerFit & {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   items: MultiSelectPopoverItem[];
@@ -27,6 +27,8 @@ type ToolsTriggerProps = {
 };
 
 export default function ToolsTrigger({
+  compact = false,
+  measuring = false,
   open,
   onOpenChange,
   items,
@@ -39,12 +41,42 @@ export default function ToolsTrigger({
 }: ToolsTriggerProps) {
   const { t } = useTranslation();
   const count = selectedIds.length;
+  const label = t('settings.tools.label');
 
+  const trigger = (
+    <ComposerButton
+      measuring={measuring}
+      compact={compact}
+      iconOnly={compact && count === 0}
+      type="button"
+      variant="outline"
+      label={label}
+      aria-label={
+        count > 0
+          ? t('settings.tools.triggerLabel', {
+              count,
+              formatted: formatCount(count),
+            })
+          : label
+      }
+    >
+      <Wrench className="size-4" />
+      {!compact && <span className="text-foreground">{label}</span>}
+      {/* The tools on in this chat, so the pill shows it without opening
+              the picker. The aria-label says it for screen readers. */}
+      {count > 0 && (
+        <Badge className="tabular-nums" aria-hidden="true">
+          {formatCount(count)}
+        </Badge>
+      )}
+    </ComposerButton>
+  );
+  if (measuring) return trigger;
   return (
     <MultiSelectPopover
       open={open}
       onOpenChange={onOpenChange}
-      title={t('settings.tools.label')}
+      title={label}
       items={items}
       selectedIds={selectedIds}
       onToggle={onToggle}
@@ -70,35 +102,7 @@ export default function ToolsTrigger({
           />
         </div>
       }
-      trigger={
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          shape="pill"
-          className="max-w-[130px] justify-start"
-          aria-label={
-            count > 0
-              ? t('settings.tools.triggerLabel', {
-                  count,
-                  formatted: formatCount(count),
-                })
-              : undefined
-          }
-        >
-          <Wrench className="size-3.5 sm:size-4" />
-          <span className="text-foreground truncate overflow-hidden text-xs sm:text-sm">
-            {t('settings.tools.label')}
-          </span>
-          {/* The tools on in this chat, so the pill shows it without opening
-              the picker. The aria-label says it for screen readers. */}
-          {count > 0 && (
-            <Badge className="tabular-nums" aria-hidden="true">
-              {formatCount(count)}
-            </Badge>
-          )}
-        </Button>
-      }
+      trigger={trigger}
     />
   );
 }

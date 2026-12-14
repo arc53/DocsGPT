@@ -1,5 +1,6 @@
+import { ACTIONS } from '@/components/ui/actions';
 import copy from 'copy-to-clipboard';
-import { Check, Copy } from 'lucide-react';
+import { Check } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -8,16 +9,9 @@ import { IconButton, type IconButtonProps } from './ui/icon-button';
 
 type CopyButtonProps = {
   textToCopy: string;
-  /**
-   * `xs` is `icon-xs` (28px) and `sm` is `icon-sm` (32px), icon only; `lg`
-   * is a text-only primary pill (Button `lg`, 40px) for a dialog footer.
-   */
-  size?: 'xs' | 'sm' | 'lg';
-  /**
-   * Show a "Copy"/"Copied" label next to the icon (renders at Button `xs`).
-   * Never in the code-block family (`ui/code-block`): its copy buttons are
-   * all icon-only at `sm`, drawn by the component.
-   */
+  /** A 32px row control or a text-only Main in a dialog footer. */
+  size?: 'sm' | 'lg';
+  /** Include the copy label beside the icon. */
   showText?: boolean;
   copiedDuration?: number;
   /** The idle label (default `conversation.copy`). */
@@ -49,7 +43,7 @@ export default function CopyButton({
   // never disabled, so the copied confirmation does not fade.
   const copyInFlightRef = useRef(false);
 
-  const IconComponent = isCopied ? Check : Copy;
+  const IconComponent = isCopied ? Check : ACTIONS.copy.icon;
 
   const buttonTitle = isCopied
     ? (copiedLabel ?? t('conversation.copied'))
@@ -94,15 +88,14 @@ export default function CopyButton({
       {isCopied ? t('conversation.copied', 'Copied to clipboard') : ''}
     </span>
   );
-  const variant = isCopied ? 'secondary' : 'ghost-muted';
+  const variant = isCopied ? 'ghost' : 'ghost-muted';
 
   if (size === 'lg') {
     // The visible label is the name; the live region announces the copy.
     return (
       <Button
+        place="footer"
         type="button"
-        size="lg"
-        shape="pill"
         onClick={handleCopy}
         className={className}
       >
@@ -115,10 +108,10 @@ export default function CopyButton({
   if (showText) {
     return (
       <Button
+        place="row"
         type="button"
         variant={variant}
-        size="xs"
-        shape="pill"
+        data-copied={isCopied || undefined}
         onClick={handleCopy}
         className={className}
         aria-label={buttonTitle}
@@ -132,10 +125,10 @@ export default function CopyButton({
 
   return (
     <IconButton
+      place="row"
       label={buttonTitle}
       variant={variant}
-      size={size === 'xs' ? 'icon-xs' : 'icon-sm'}
-      shape="pill"
+      data-copied={isCopied || undefined}
       onClick={handleCopy}
       className={className}
       side={side}

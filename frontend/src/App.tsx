@@ -88,9 +88,9 @@ function AuthWrapper({ children }: { children: React.ReactNode }) {
           {message}
         </p>
         <Button
+          place="row"
           type="button"
           onClick={retryOidcLogin}
-          shape="pill"
           data-testid="oidc-signin"
         >
           {t('auth.signInWith', { provider: oidcProviderName || 'SSO' })}

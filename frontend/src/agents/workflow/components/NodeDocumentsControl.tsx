@@ -109,6 +109,7 @@ export default function NodeDocumentsControl({
               placeholder={t('agents.workflow.documents.refPlaceholder')}
             />
             <Button
+              place="row"
               type="button"
               variant="ghost-muted"
               onClick={addRef}

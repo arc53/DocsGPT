@@ -1,4 +1,5 @@
-import { X } from 'lucide-react';
+import { ACTIONS } from '@/components/ui/actions';
+import { IconButton } from '@/components/ui/icon-button';
 import { useCallback, useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
@@ -110,25 +111,18 @@ function NotificationCard({
       <ToastHeader variant="default">
         <ToastTitle wrap>{t(notificationHeadingKey(payload.kind))}</ToastTitle>
         <ToastActions>
-          <Button
-            type="button"
+          <IconButton
+            place="row"
             variant="ghost-muted"
-            size="icon-sm"
+            icon={ACTIONS.close.icon}
             onClick={() => onDismiss(id)}
-            aria-label={t('notifications.dismiss')}
-          >
-            <X />
-          </Button>
+            label={t('notifications.dismiss')}
+          />
         </ToastActions>
       </ToastHeader>
       <ToastContent>
         <ToastItem label={<span title={title}>{title}</span>}>
-          <Button
-            type="button"
-            size="xs"
-            shape="pill"
-            onClick={() => onOpen(event)}
-          >
+          <Button place="row" type="button" onClick={() => onOpen(event)}>
             {t('backgroundJobs.notify.open')}
           </Button>
         </ToastItem>

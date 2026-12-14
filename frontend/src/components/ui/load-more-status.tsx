@@ -1,3 +1,4 @@
+import { ACTIONS } from '@/components/ui/actions';
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
@@ -54,7 +55,8 @@ function LoadMoreStatus({
       ) : error ? (
         <>
           {t('pagination.olderFailed')}
-          <Button variant="outline" size="xs" shape="pill" onClick={onRetry}>
+          <Button variant="outline" place="row" onClick={onRetry}>
+            <ACTIONS.retry.icon />
             {t('retry')}
           </Button>
         </>

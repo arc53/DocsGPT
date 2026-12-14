@@ -1,3 +1,5 @@
+import { StatusTag } from '@/components/ui/status-mark';
+import { ArrowRight } from 'lucide-react';
 import { ExternalLink } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -430,9 +432,10 @@ export default function CitationReader({
         metadata={
           <>
             {withheld ? (
-              <Badge variant="warning">
-                {t('conversation.sources.withheld')}
-              </Badge>
+              <StatusTag
+                level="warning"
+                label={t('conversation.sources.withheld')}
+              />
             ) : (
               <SourceRelevance relevance={source.relevance} />
             )}
@@ -446,17 +449,18 @@ export default function CitationReader({
       {href || inKnowledge ? (
         <PanelFooter>
           {href ? (
-            <Button variant="outline" size="lg" shape="pill" asChild>
+            <Button variant="link" size="inline" asChild>
               <a href={href} target="_blank" rel="noopener noreferrer">
-                <ExternalLink />
                 {t('conversation.sources.reader.openLink')}
+                <ExternalLink aria-hidden />
               </a>
             </Button>
           ) : null}
           {inKnowledge ? (
-            <Button size="lg" shape="pill" asChild>
+            <Button variant="link" size="inline" asChild>
               <Link to={inKnowledge}>
                 {t('conversation.sources.reader.openInKnowledge')}
+                <ArrowRight aria-hidden />
               </Link>
             </Button>
           ) : null}

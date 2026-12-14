@@ -161,10 +161,7 @@ describe('outcomeTone', () => {
     expect(outcomeTone('triggered')).toBe('destructive');
   });
 
-  it('leaves a check that never ran neutral', () => {
-    expect(outcomeTone('not_evaluated')).toBe('neutral');
-  });
-
+  // Activity.test covers Not evaluated, the sole status among these events.
   it('reads a dispatched device command as a success', () => {
     expect(outcomeTone('dispatched')).toBe('success');
   });

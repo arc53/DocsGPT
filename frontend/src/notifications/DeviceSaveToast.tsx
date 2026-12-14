@@ -1,3 +1,4 @@
+import { IconButton } from '@/components/ui/icon-button';
 import { X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useSelector, useStore } from 'react-redux';
@@ -82,17 +83,16 @@ export default function DeviceSaveToast() {
               })}
             </ToastTitle>
             <ToastActions>
-              <Button
+              <IconButton
+                place="row"
                 variant="ghost-muted"
-                size="icon-sm"
                 disabled={!!pending}
-                aria-label={t('notifications.dismiss')}
+                label={t('notifications.dismiss')}
                 onClick={() =>
                   store.dispatch(dismissFailedSave({ deviceId, owner }))
                 }
-              >
-                <X />
-              </Button>
+                icon={X}
+              />
             </ToastActions>
           </ToastHeader>
           {failure.conflict === 'refresh' || confirmAsk ? (

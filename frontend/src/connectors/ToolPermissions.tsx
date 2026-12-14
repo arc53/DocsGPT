@@ -49,6 +49,7 @@ function ActionRow({
   const [showParameters, setShowParameters] = useState(false);
   const parametersId = useId();
   const parameters = action.parameters ?? [];
+  const flagged = injectionFlagged(action);
   const fixedCount = parameters.filter((parameter) => parameter.fixed).length;
   const title = actionTitle(action.name);
   return (
@@ -57,17 +58,19 @@ function ActionRow({
       name={action.name}
       description={action.description}
       badge={
-        <>
-          {injectionFlagged(action) && <InjectionFlagBadge />}
-          {fixedCount > 0 && (
-            <Badge variant="neutral">
-              {t('settings.connectors.parameters.fixedCount', {
-                count: fixedCount,
-                formatted: formatCount(fixedCount),
-              })}
-            </Badge>
-          )}
-        </>
+        (flagged || fixedCount > 0) && (
+          <>
+            {flagged && <InjectionFlagBadge />}
+            {fixedCount > 0 && (
+              <Badge variant="neutral">
+                {t('settings.connectors.parameters.fixedCount', {
+                  count: fixedCount,
+                  formatted: formatCount(fixedCount),
+                })}
+              </Badge>
+            )}
+          </>
+        )
       }
       control={
         <PermissionSelect

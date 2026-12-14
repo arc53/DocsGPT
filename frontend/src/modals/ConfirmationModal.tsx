@@ -2,7 +2,12 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Alert, AlertDescription } from '../components/ui/alert';
-import { Modal, ModalActions, type ModalExtra } from '../components/ui/modal';
+import {
+  Modal,
+  ModalActions,
+  type ModalExtra,
+  type ModalProps,
+} from '../components/ui/modal';
 import { ActiveState } from '../models/misc';
 
 function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
@@ -34,6 +39,7 @@ export default function ConfirmationModal({
   handleSubmit,
   cancelLabel,
   handleCancel,
+  focusFallback,
   variant = 'default',
   error,
   externalError,
@@ -50,6 +56,7 @@ export default function ConfirmationModal({
   handleSubmit: () => void | Promise<unknown>;
   cancelLabel?: string;
   handleCancel?: () => void;
+  focusFallback?: ModalProps['focusFallback'];
   variant?: 'default' | 'destructive';
   /**
    * The Alert text when the submit's promise rejects, or a function of the
@@ -138,6 +145,7 @@ export default function ConfirmationModal({
   return (
     <Modal
       mobileVariant="dialog"
+      focusFallback={focusFallback}
       open={modalState === 'ACTIVE'}
       onOpenChange={(open) => {
         if (!open && !pending) close();

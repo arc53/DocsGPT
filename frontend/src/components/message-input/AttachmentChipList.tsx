@@ -1,4 +1,6 @@
-import { CircleAlert, Clock, Paperclip, X } from 'lucide-react';
+import { Avatar } from '@/components/ui/avatar';
+import { StatusGlyph } from '@/components/ui/status-mark';
+import { Clock, Paperclip, X } from 'lucide-react';
 import { useId } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -94,14 +96,19 @@ export default function AttachmentChipList({
                   draggingId === attachment.id && 'ring-primary/30 ring-2',
                 )}
               >
-                <div
+                <Avatar
                   data-slot="attachment-tile"
-                  className={cn(
-                    'mr-2 flex size-8 items-center justify-center rounded-md p-1',
+                  size="sm"
+                  shape="square"
+                  variant={
                     failed
-                      ? 'bg-destructive text-destructive-foreground'
-                      : 'bg-primary text-primary-foreground',
-                  )}
+                      ? 'destructive'
+                      : ocrSkipped.includes(attachment) ||
+                          unreadable.includes(attachment)
+                        ? 'warning'
+                        : 'primary'
+                  }
+                  className="mr-2"
                 >
                   {attachment.status === 'completed' && (
                     <Paperclip
@@ -111,9 +118,9 @@ export default function AttachmentChipList({
                   )}
 
                   {failed && (
-                    <CircleAlert
-                      aria-label={t('conversation.attachments.failed')}
-                      className="size-4"
+                    <StatusGlyph
+                      level="danger"
+                      label={t('conversation.attachments.failed')}
                     />
                   )}
 
@@ -157,7 +164,7 @@ export default function AttachmentChipList({
                         </svg>
                       </div>
                     )}
-                </div>
+                </Avatar>
 
                 <span
                   className="max-w-[120px] truncate font-medium sm:max-w-[150px]"
@@ -172,10 +179,9 @@ export default function AttachmentChipList({
                 )}
 
                 <IconButton
+                  place="row"
                   label={t('conversation.attachments.remove')}
                   variant="ghost"
-                  size="icon-xs"
-                  shape="pill"
                   className="ml-1.5"
                   aria-describedby={failureReason ? reasonId : undefined}
                   onClick={() => {
@@ -188,7 +194,7 @@ export default function AttachmentChipList({
             );
             if (!failureReason) return chip;
             return (
-              <Tooltip key={attachment.id}>
+              <Tooltip openOnTap key={attachment.id}>
                 <TooltipTrigger asChild>{chip}</TooltipTrigger>
                 <TooltipContent>
                   <span className="wrap-anywhere">{attachment.fileName}</span>:{' '}
@@ -214,7 +220,7 @@ export default function AttachmentChipList({
 
       {ocrSkipped.length > 0 && (
         <div
-          className="text-warning flex flex-col gap-0.5 px-2 pb-1 text-xs sm:px-3"
+          className="text-muted-foreground flex flex-col gap-0.5 px-2 pb-1 text-xs sm:px-3"
           role="status"
           data-slot="attachment-ocr-skipped"
         >
@@ -238,7 +244,7 @@ export default function AttachmentChipList({
 
       {unreadable.length > 0 && (
         <div
-          className="text-warning flex flex-col gap-0.5 px-2 pb-1 text-xs sm:px-3"
+          className="text-muted-foreground flex flex-col gap-0.5 px-2 pb-1 text-xs sm:px-3"
           role="status"
         >
           {unreadable.map((attachment) => (

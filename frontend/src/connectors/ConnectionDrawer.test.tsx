@@ -312,13 +312,16 @@ describe('ConnectionDrawer', () => {
   it('names the account like the Tools card, next to its status', async () => {
     await render();
     const row = accountRow('lena@example.com');
+    expect(
+      row.querySelector('[data-status-level=success] .lucide-circle-check'),
+    ).toBeTruthy();
     expect(row.textContent).toContain(
       'settings.connectors.connectionStatus.connected',
     );
     expect(text()).not.toContain('settings.connectors.detail.connectedAs');
   });
 
-  it('marks an account that needs signing in with Reconnect', async () => {
+  it('separates the warning state from the Reconnect action', async () => {
     connectors.getConnection.mockResolvedValue({
       success: true,
       connection: { ...DETAIL, status: 'reconnect_needed' },
@@ -327,7 +330,11 @@ describe('ConnectionDrawer', () => {
     const badge = accountRow('lena@example.com').querySelector(
       '[data-slot="badge"]',
     );
-    expect(badge?.textContent).toBe('settings.connectors.status.reconnect');
+    expect(badge?.textContent).toBe(
+      'settings.connectors.status.needsReconnecting',
+    );
+    expect(badge?.getAttribute('data-status-level')).toBe('warning');
+    expect(badge?.querySelector('.lucide-triangle-alert')).toBeTruthy();
     expect(text()).not.toContain(
       'settings.connectors.connectionStatus.reconnect_needed',
     );
@@ -534,9 +541,9 @@ describe('ConnectionDrawer', () => {
     );
     expect(users.syncConnector).toHaveBeenCalledWith('src-1', null);
     expect(users.syncSource).not.toHaveBeenCalled();
-    // Pending: a spinner on the row, and no second start.
+    // Pending: a progress tag on the row, and no second start.
     expect(
-      accountRow('Handbook').querySelector('[data-slot="spinner"]'),
+      accountRow('Handbook').querySelector('[data-status-level="progress"]'),
     ).not.toBeNull();
     await openSourceMenu();
     expect(
@@ -548,7 +555,7 @@ describe('ConnectionDrawer', () => {
       answer({ json: async () => ({ success: true }) });
     });
     expect(
-      accountRow('Handbook').querySelector('[data-slot="spinner"]'),
+      accountRow('Handbook').querySelector('[data-status-level="progress"]'),
     ).toBeNull();
     expect(users.syncConnector).toHaveBeenCalledTimes(1);
     expect(
@@ -784,7 +791,7 @@ describe('ConnectionDrawer', () => {
       const row = accountRow('Contracts');
       expect(
         row.querySelector('p [data-status-level="progress"]')?.textContent,
-      ).toBe('settings.connectors.detail.indexing');
+      ).toBe('settings.sources.ingestProcessing');
       expect(row.textContent).toContain(
         'settings.connectors.detail.firstSyncStarted',
       );
@@ -814,7 +821,7 @@ describe('ConnectionDrawer', () => {
       await ingestEnded('src-new');
       expect(connectors.getConnection.mock.calls.length).toBeGreaterThan(calls);
       expect(accountRow('Contracts').textContent).not.toContain(
-        'settings.connectors.detail.indexing',
+        'settings.sources.ingestProcessing',
       );
       // Listed now, it is no longer kept as started.
       expect(startedIds()).toEqual(['src-elsewhere']);
@@ -846,7 +853,7 @@ describe('ConnectionDrawer', () => {
       // The account still shows, without the sync.
       expect(text()).toContain('lena@example.com');
       expect(text()).not.toContain('Contracts');
-      expect(text()).not.toContain('settings.connectors.detail.indexing');
+      expect(text()).not.toContain('settings.sources.ingestProcessing');
       // A finished one the reload still doesn't list is forgotten, so the
       // next drawer doesn't reload for it again.
       expect(startedIds()).toEqual([]);
@@ -860,7 +867,7 @@ describe('ConnectionDrawer', () => {
         row.querySelector('p [data-status-level="danger"]')?.textContent,
       ).toBe('settings.sources.ingestFailed');
       expect(row.textContent).not.toContain(
-        'settings.connectors.detail.indexing',
+        'settings.sources.ingestProcessing',
       );
       expect(startedIds()).toEqual(['src-new']);
       const dismiss = row.querySelector<HTMLButtonElement>(
@@ -896,7 +903,7 @@ describe('ConnectionDrawer', () => {
         'Alpha',
       ]);
       expect(rows[2]).toContain('settings.sources.ingestFailed');
-      expect(rows[0]).toContain('settings.connectors.detail.indexing');
+      expect(rows[0]).toContain('settings.sources.ingestProcessing');
     });
 
     it('gives up on a sync with no word on its ingest after 15 minutes', async () => {
@@ -906,7 +913,7 @@ describe('ConnectionDrawer', () => {
       });
       await render(DRIVE, { startedSyncs: [started(16)] });
       expect(text()).not.toContain('Contracts');
-      expect(text()).not.toContain('settings.connectors.detail.indexing');
+      expect(text()).not.toContain('settings.sources.ingestProcessing');
     });
 
     it('gives up 15 minutes after a sync started while it was mounted', async () => {
@@ -969,9 +976,13 @@ describe('ConnectionDrawer', () => {
     expect(text).not.toContain('settings.connectors.detail.connectedAs');
     // The provider's message stays available on hover, not as the sentence.
     expect(text).not.toContain('invalid_grant');
-    expect(
-      document.body.querySelector('[title="invalid_grant: token expired"]'),
-    ).not.toBeNull();
+    const tag = document.body.querySelector<HTMLElement>(
+      '[data-status-level="warning"][tabindex="0"]',
+    )!;
+    await act(async () => tag.focus());
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toContain(
+      'invalid_grant: token expired',
+    );
   });
 
   const openAccountMenu = async () => {
@@ -1243,7 +1254,7 @@ describe('ConnectionDrawer', () => {
       expect(part.textContent).toContain('settings.connectors.descriptions.');
       const connect = connectIn(part)!;
       expect(connect.closest('[data-slot="empty-state"]')).not.toBeNull();
-      expect(connect.getAttribute('data-size')).toBe('default');
+      expect(connect.getAttribute('data-place')).toBe('row');
       // The union of what they do sits in the header, not per part.
       const header = document.body.querySelector('[data-slot="panel-header"]')!;
       expect(header.textContent).toContain(

@@ -1,3 +1,5 @@
+import { ACTIONS } from '@/components/ui/actions';
+import ScheduleStatusBadge from '../agents/schedules/StatusBadge';
 import { Clock, Users } from 'lucide-react';
 import {
   useCallback,
@@ -34,6 +36,7 @@ import CancelRequestConfirm from './CancelRequestConfirm';
 import {
   answeredByReader,
   askedLine,
+  waitingForLabel,
   NO_ESCAPE,
   requestStarterLine,
   SAID_BY_STATE,
@@ -65,7 +68,7 @@ export type RequestPanelProps = {
 /**
  * The panel a person answers a request in (H4): a modal side panel with the
  * message, the details a tool request carries, the fields to fill in, a
- * comment and one button per answer (the first answer is the primary one).
+ * comment and one outlined button per answer.
  * Answered, expired and cancelled requests show what happened and no
  * buttons; the person who started the run, when not asked, sees who is
  * asked and until when. The starter may cancel an open request: a Cancel
@@ -140,7 +143,7 @@ function RequestPanelContent({
       <>
         <PanelHeader
           title={t('personRequests.request')}
-          leading={<RequestTile />}
+          leading={<RequestTile tone="muted" />}
         />
         <PanelBody>
           {load === 'loading' ? (
@@ -187,7 +190,25 @@ function RequestPanelContent({
   const header = (
     <PanelHeader
       title={request.title}
-      leading={<RequestTile />}
+      leading={<RequestTile tone={canAnswer ? 'warning' : 'muted'} />}
+      metadata={
+        <ScheduleStatusBadge
+          status={status === 'open' ? 'waiting' : status}
+          context={{ history: true, you_can_answer: canAnswer }}
+          label={
+            status === 'open'
+              ? canAnswer
+                ? t('activity.now.waitingForAnswer')
+                : waitingForLabel(t, {
+                    asked: request.asked,
+                    count: request.asked.length,
+                    mode: request.ask?.mode ?? null,
+                    role: request.ask?.role ?? null,
+                  })
+              : undefined
+          }
+        />
+      }
       description={[
         request.source?.name,
         requestStarterLine(t, request.trigger, request.starter),
@@ -240,8 +261,7 @@ function RequestPanelContent({
       const quote = request.comment
         ? t('personRequests.quoted', { ...NO_ESCAPE, text: request.comment })
         : null;
-      // A settled request is a record, not a confirmation: the quiet info
-      // tone for every answer, whoever gave it, as for an expiry or a cancel.
+      // The answer is a record of who decided and when.
       const nothingLeft = !byYou && request.you.asked;
       return (
         <Alert variant="info" role="status">
@@ -264,7 +284,7 @@ function RequestPanelContent({
     }
     if (status === 'expired') {
       return (
-        <Alert variant="info" role="status">
+        <Alert variant="warning" role="status">
           <AlertDescription>
             {t('personRequests.expired', {
               ...NO_ESCAPE,
@@ -331,8 +351,22 @@ function RequestPanelContent({
 
   const shownOutcome = outcome();
   const answers = request.answers ?? [];
-  // The first answer is the primary one, placed last, as Save is.
-  const ordered = [...answers.slice(1).reverse(), ...answers.slice(0, 1)];
+  const stacked = answers.length > 2;
+  const ordered = stacked ? answers : [...answers].reverse();
+  const cancelAction = canCancel ? (
+    <Button
+      type="button"
+      place="footer"
+      variant="ghost-destructive"
+      className={stacked ? 'w-full' : 'mr-auto'}
+      loading={pending === 'cancel'}
+      disabled={pending !== null && pending !== 'cancel'}
+      onClick={() => setConfirmCancel('ACTIVE')}
+    >
+      <ACTIONS.cancelJob.icon />
+      {t('personRequests.cancel')}
+    </Button>
+  ) : null;
   const showAnswers = canAnswer && answers.length > 0;
 
   return (
@@ -430,55 +464,36 @@ function RequestPanelContent({
           </div>
         )}
       </PanelBody>
-      {showAnswers && (
-        <PanelFooter className="flex-wrap">
-          {canCancel && (
-            // The starter who is also asked: a quiet link at the footer's
-            // start, apart from the answers (free labels, as pills).
-            <Button
-              type="button"
-              variant="link"
-              size="inline"
-              className="mr-auto self-center"
-              loading={pending === 'cancel'}
-              disabled={pending !== null && pending !== 'cancel'}
-              onClick={() => setConfirmCancel('ACTIVE')}
+      {(showAnswers || canCancel) && (
+        <PanelFooter className={stacked ? 'flex-col' : 'items-center'}>
+          {!stacked && cancelAction}
+          {showAnswers && (
+            <div
+              className={
+                stacked ? 'contents' : 'ml-auto flex max-w-full min-w-0 gap-3'
+              }
             >
-              {t('personRequests.cancel')}
-            </Button>
+              {ordered.map((option) => (
+                <Button
+                  place="footer"
+                  key={option.sourceHandle}
+                  type="button"
+                  variant="outline"
+                  className={
+                    stacked ? 'w-full min-w-0' : 'max-w-full min-w-0 shrink'
+                  }
+                  disabled={pending !== null && pending !== option.sourceHandle}
+                  loading={pending === option.sourceHandle}
+                  onClick={() => void send(option.sourceHandle)}
+                >
+                  <span className="truncate" title={option.label}>
+                    {option.label}
+                  </span>
+                </Button>
+              ))}
+            </div>
           )}
-          {ordered.map((option) => {
-            const primary = option === answers[0];
-            return (
-              <Button
-                key={option.sourceHandle}
-                type="button"
-                variant={primary ? 'default' : 'outline'}
-                size="lg"
-                shape="pill"
-                className="max-w-full min-w-0"
-                disabled={pending !== null && pending !== option.sourceHandle}
-                loading={pending === option.sourceHandle}
-                onClick={() => void send(option.sourceHandle)}
-              >
-                <span className="truncate">{option.label}</span>
-              </Button>
-            );
-          })}
-        </PanelFooter>
-      )}
-      {!showAnswers && canCancel && (
-        <PanelFooter>
-          <Button
-            type="button"
-            variant="outline"
-            size="lg"
-            shape="pill"
-            loading={pending === 'cancel'}
-            onClick={() => setConfirmCancel('ACTIVE')}
-          >
-            {t('personRequests.cancel')}
-          </Button>
+          {stacked && cancelAction}
         </PanelFooter>
       )}
       <CancelRequestConfirm
