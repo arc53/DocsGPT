@@ -219,6 +219,42 @@ describe('RunDetailDrawer', () => {
     expect(content()!.querySelector('[data-slot="alert"]')).toBeNull();
   });
 
+  it.each([
+    'previous run still active',
+    'previous run still waiting for an answer',
+  ])('preserves why an overlap was skipped: %s', async (error) => {
+    await act(async () =>
+      root.render(
+        <RunDetailDrawer
+          run={{ ...run, status: 'skipped', error_type: 'overlap', error }}
+          onClose={vi.fn()}
+        />,
+      ),
+    );
+    expect(content()!.querySelector('p')!.textContent).toBe(error);
+    expect(content()!.querySelector('[data-slot="alert"]')).toBeNull();
+  });
+
+  it('keeps the reason for a denied request beside a neutral outcome', async () => {
+    await act(async () =>
+      root.render(
+        <RunDetailDrawer
+          run={{
+            ...run,
+            error_type: 'request_denied',
+            error: 'Approval refused',
+          }}
+          onClose={vi.fn()}
+        />,
+      ),
+    );
+    expect(
+      content()!.querySelector('[data-status-level="neutral"]')?.textContent,
+    ).toBe('Denied');
+    expect(content()!.textContent).toContain('Approval refused');
+    expect(content()!.querySelector('[data-slot="alert"]')).toBeNull();
+  });
+
   it('closes from the X', async () => {
     const onClose = vi.fn();
     await act(async () =>

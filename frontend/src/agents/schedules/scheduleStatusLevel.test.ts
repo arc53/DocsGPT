@@ -30,6 +30,16 @@ describe('scheduleStatusLevel', () => {
       'warning',
     ),
   );
+  it.each([
+    ['request_denied', 'denied'],
+    ['request_cancelled', 'cancelled'],
+    ['request_expired', 'expired'],
+  ])('matches History for a run that ended with %s', (error_type, status) => {
+    expect(scheduleStatusLevel('failed', { error_type })).toEqual(
+      scheduleStatusLevel(status, { history: true, error_type }),
+    );
+  });
+
   it('uses the stable reason before a legacy error', () => {
     expect(
       scheduleStatusLevel('skipped', {

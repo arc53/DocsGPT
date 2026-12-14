@@ -78,6 +78,9 @@ export default function RunDetailDrawer({
             </Link>
           </Button>
         )}
+        {level === 'neutral' && run.error && (
+          <p className="text-sm wrap-break-word">{run.error}</p>
+        )}
         {(level === 'danger' || level === 'warning') && (
           <section className="flex flex-col gap-1">
             <Alert variant={level === 'warning' ? 'warning' : 'destructive'}>

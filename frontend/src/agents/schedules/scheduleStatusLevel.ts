@@ -57,6 +57,17 @@ export function scheduleStatusLevel(
         key,
       };
     case 'failed':
+      // History folds these run failures into the person's request outcome.
+      switch (context.error_type) {
+        case 'request_denied':
+          return scheduleStatusLevel('denied', { history: true });
+        case 'request_cancelled':
+          return scheduleStatusLevel('cancelled', { history: true });
+        case 'request_expired':
+          return scheduleStatusLevel('expired', { history: true });
+        default:
+          return { level: 'danger', key };
+      }
     case 'timeout':
       return { level: 'danger', key };
     case 'running':
