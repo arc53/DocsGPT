@@ -899,6 +899,16 @@ class GoogleLLM(BaseLLM):
                 return schema
             result = {}
             schema_type = schema.get("type")
+            if isinstance(schema_type, list):
+                # A JSON-schema type list (``["string", "null"]`` is how OpenAI's
+                # strict mode spells an optional field) becomes one type, or an
+                # ``anyOf`` of types, with ``"null"`` read as ``nullable``.
+                types_ = [t for t in schema_type if t != "null"]
+                if "null" in schema_type:
+                    result["nullable"] = True
+                schema_type = types_[0] if len(types_) == 1 else None
+                if len(types_) > 1:
+                    result["anyOf"] = [convert({"type": t}) for t in types_]
             if schema_type:
                 result["type"] = type_map.get(schema_type.lower(), schema_type.upper())
             for key in [
@@ -931,7 +941,7 @@ class GoogleLLM(BaseLLM):
                 result["items"] = convert(schema["items"])
             for field in ["anyOf", "oneOf", "allOf"]:
                 if field in schema:
-                    result[field] = [convert(s) for s in schema[field]]
+                    result[field] = result.get(field, []) + [convert(s) for s in schema[field]]
             return result
 
         try:
