@@ -39,7 +39,9 @@ export default function PageToolbar({
         className={
           stack
             ? 'mb-6 flex flex-col items-start gap-3 @2xl:flex-row @2xl:items-center @2xl:justify-between'
-            : 'relative mb-6 flex min-h-9.5 flex-wrap items-center justify-between gap-3 @max-xs:gap-2'
+            : search
+              ? 'relative mb-6 flex min-h-9.5 flex-wrap items-center justify-between gap-3 @max-xs:gap-2'
+              : 'mb-6 flex min-h-9.5 flex-wrap items-center justify-between gap-3'
         }
       >
         {introInRow ? (
