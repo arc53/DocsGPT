@@ -338,7 +338,6 @@ export default function DocsGaps({
                 place="chrome"
                 type="button"
                 variant="outline"
-
                 onClick={exportCsv}
               >
                 <ACTIONS.download.icon />

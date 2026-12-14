@@ -57,7 +57,6 @@ export function WandButton({
       place="chrome"
       type="button"
       variant="outline"
-
       className={compactOnPhone ? 'hidden sm:inline-flex' : undefined}
       aria-label={label ?? (compact ? word : undefined)}
       iconOnly={compact}
@@ -76,10 +75,8 @@ export function WandButton({
         <IconButton
           place="chrome"
           variant="outline"
-
           className="sm:hidden"
           label={label ?? word}
-
           aria-expanded={open}
           data-drafter-entry=""
           onClick={onClick}

@@ -53,12 +53,7 @@ export default function SectionNav({
     const isActive = item.key === activeItemKey;
     const Icon = item.icon;
     return (
-      <SidebarButton
-        key={item.key}
-
-        asChild
-        className="mx-4 my-1 flex"
-      >
+      <SidebarButton key={item.key} asChild className="mx-4 my-1 flex">
         <Link
           to={item.path}
           onClick={(event) => {
@@ -84,7 +79,6 @@ export default function SectionNav({
     <div className="flex h-full flex-col">
       <SidebarButton
         type="button"
-
         onClick={onBack}
         className="mx-4 mt-4 flex shrink-0"
       >

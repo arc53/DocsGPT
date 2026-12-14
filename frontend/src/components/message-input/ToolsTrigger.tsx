@@ -48,7 +48,6 @@ export default function ToolsTrigger({
       compact={compact && count < 1}
       type="button"
       variant="outline"
-
       className="max-w-[130px]"
       label={
         count > 0

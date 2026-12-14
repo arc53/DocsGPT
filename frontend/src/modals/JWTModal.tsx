@@ -30,7 +30,6 @@ export default function JWTModal({
         <Button
           place="footer"
           type="button"
-
           disabled={jwtToken.length === 0}
           onClick={handleTokenSubmit.bind(null, jwtToken)}
           data-testid="jwt-token-submit"

@@ -181,7 +181,6 @@ export default function ConditionPanel({
                 <IconButton
                   place="row"
                   variant="ghost-destructive"
-
                   label={
                     isAi
                       ? t('agents.workflow.removeBranch', { index: idx + 1 })
@@ -353,7 +352,6 @@ export default function ConditionPanel({
         place="row"
         type="button"
         variant="outline"
-
         onClick={addCase}
         className="self-start"
       >

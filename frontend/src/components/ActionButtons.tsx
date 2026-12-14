@@ -40,7 +40,6 @@ export default function ActionButtons({
               label={t('actionButtons.share')}
               side="bottom"
               variant="ghost-muted"
-
               onClick={() => setShareModalState(true)}
             >
               <Share aria-hidden />

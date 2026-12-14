@@ -70,7 +70,6 @@ function ShareToast({
             place="row"
             type="button"
             variant="ghost-muted"
-
             onClick={() => onDismiss(id)}
             aria-label={dismissLabel}
           >

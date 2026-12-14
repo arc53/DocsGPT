@@ -358,7 +358,6 @@ const ConversationBubble = forwardRef<
                             : t('conversation.question.collapse')
                         }
                         variant="ghost"
-
                         onClick={(e) => {
                           e.stopPropagation();
                           setIsQuestionCollapsed(!isQuestionCollapsed);
@@ -383,7 +382,6 @@ const ConversationBubble = forwardRef<
                         label={t('conversation.edit.label')}
                         icon={ACTIONS.edit.icon}
                         variant="ghost"
-
                         onClick={() => {
                           setIsEditClicked(true);
                           setEditInputBox(message ?? '');
@@ -423,7 +421,6 @@ const ConversationBubble = forwardRef<
                   place="row"
                   type="button"
                   variant="ghost"
-
                   onClick={() => setIsEditClicked(false)}
                 >
                   {t('conversation.edit.cancel')}
@@ -431,7 +428,6 @@ const ConversationBubble = forwardRef<
                 <Button
                   place="row"
                   type="button"
-
                   onClick={handleEditClick}
                   disabled={
                     !editInputBox.trim() ||
@@ -455,7 +451,11 @@ const ConversationBubble = forwardRef<
     bubble = (
       <div
         ref={ref}
-        className={cn('flex min-w-0 max-w-full flex-wrap self-start', className, 'group flex-col')}
+        className={cn(
+          'flex max-w-full min-w-0 flex-wrap self-start',
+          className,
+          'group flex-col',
+        )}
       >
         {!showSources
           ? null
@@ -469,7 +469,6 @@ const ConversationBubble = forwardRef<
                   place="row"
                   type="button"
                   variant="ghost"
-
                   aria-haspopup={companion?.openSources ? undefined : 'dialog'}
                   onClick={() => openSources()}
                   className="my-2 ml-3.5 w-fit"
@@ -785,7 +784,6 @@ const ConversationBubble = forwardRef<
                           label={t('conversation.exportMarkdown')}
                           icon={ACTIONS.download.icon}
                           variant="ghost-muted"
-
                           onClick={() => {
                             const blob = new Blob([message], {
                               type: 'text/markdown',
@@ -817,7 +815,6 @@ const ConversationBubble = forwardRef<
                                 : t('conversation.feedback.like')
                             }
                             variant="ghost-muted"
-
                             className="cursor-pointer"
                             onClick={() => {
                               if (feedback === 'LIKE') {
@@ -845,7 +842,6 @@ const ConversationBubble = forwardRef<
                                 : t('conversation.feedback.dislike')
                             }
                             variant="ghost-muted"
-
                             className="cursor-pointer"
                             onClick={() => {
                               if (feedback === 'DISLIKE') {
@@ -991,7 +987,6 @@ function ToolCallApprovalBar({
                 place="row"
                 type="button"
                 variant="ghost"
-
                 onClick={() => {
                   if (expanded && comment) {
                     onToolAction?.(toolCall.call_id, 'denied', comment);
@@ -1008,7 +1003,6 @@ function ToolCallApprovalBar({
                 place="row"
                 label={t('conversation.toolApproval.details')}
                 variant="ghost-muted"
-
                 onClick={() => setExpanded(!expanded)}
                 aria-expanded={expanded}
               >
@@ -1077,7 +1071,6 @@ function ToolCallApprovalBar({
           place="row"
           type="button"
           variant="outline"
-
           disabled={Boolean(comment)}
           onClick={() => {
             void dispatch(approveAllToolCalls({ callId: toolCall.call_id }));

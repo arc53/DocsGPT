@@ -191,7 +191,6 @@ export function PromptDraftPanel({
               <Button
                 place="row"
                 type="button"
-
                 disabled={save.disabled}
                 loading={save.saving}
                 onClick={save.onSave}

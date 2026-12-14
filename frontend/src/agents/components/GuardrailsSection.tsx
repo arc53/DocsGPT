@@ -872,7 +872,6 @@ function CheckCard({
                   variant={
                     needsSetup ? 'destructive-outline' : 'ghost-destructive'
                   }
-
                   disabled={disabled}
                   data-testid={`guardrail-remove-${control.check}-${control.stage}`}
                   onClick={() => removeControl(control.check, control.stage)}

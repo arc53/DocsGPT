@@ -556,7 +556,6 @@ export default function AgentPanel({
                   place="chrome"
                   type="button"
                   variant="outline"
-
                   // Held on a broken template, as Save is.
                   disabled={templateBroken(draft)}
                   onClick={() => {
@@ -574,7 +573,6 @@ export default function AgentPanel({
               <Button
                 place="chrome"
                 type="button"
-
                 disabled={!ownPrompt.canSave}
                 onClick={ownPrompt.save}
               >

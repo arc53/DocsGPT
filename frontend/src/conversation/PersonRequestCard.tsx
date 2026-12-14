@@ -347,9 +347,7 @@ function ChatRequestCard({
                     place="row"
                     key={option.sourceHandle}
                     type="button"
-
                     variant="outline"
-
                     className={
                       answers.length > 2
                         ? 'w-full min-w-0'
@@ -371,7 +369,6 @@ function ChatRequestCard({
                   place="row"
                   label={t('conversation.toolApproval.details')}
                   variant="ghost-muted"
-
                   aria-expanded={detailsOpen}
                   onClick={() => setDetailsOpen(!detailsOpen)}
                 >

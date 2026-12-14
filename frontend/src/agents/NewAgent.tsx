@@ -1333,20 +1333,13 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
       <Button
         place="row"
         type="button"
-
         disabled={drafterSession.streaming}
         onClick={goNext}
       >
         {nextLabel}
       </Button>
       {build.filledAhead && (
-        <Button
-          place="row"
-          type="button"
-          variant="outline"
-
-          onClick={checkForm}
-        >
+        <Button place="row" type="button" variant="outline" onClick={checkForm}>
           {t('drafter.agent.build.checkForm')}
         </Button>
       )}
@@ -1512,7 +1505,6 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
           <Button
             place="row"
             type="button"
-
             onClick={() => {
               revealPage();
               promptView.reopenDraft();
@@ -1524,7 +1516,6 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
             place="row"
             type="button"
             variant="outline"
-
             onClick={promptView.dropDraft}
           >
             {t('drafter.agent.prompt.keep', {
@@ -1543,7 +1534,6 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
       <Button
         place="row"
         type="button"
-
         onClick={() =>
           panelSession.send(
             t('drafter.agent.build.continue', {
@@ -2691,7 +2681,6 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
                           <PickerButton
                             place="form"
                             type="button"
-
                             role="combobox"
                             id={sourcesPickerId}
                             ref={sourceAnchorButtonRef}
@@ -2776,7 +2765,6 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
                           <PickerButton
                             place="form"
                             type="button"
-
                             role="combobox"
                             id={toolsPickerId}
                             ref={toolAnchorButtonRef}
@@ -2944,7 +2932,6 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
                         <PickerButton
                           place="form"
                           type="button"
-
                           role="combobox"
                           id={modelsPickerId}
                           ref={modelAnchorButtonRef}
@@ -3365,7 +3352,6 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
                   place="row"
                   type="button"
                   variant="ghost-muted"
-
                   onClick={() => dispatch(resetPreview())}
                 >
                   <SquarePen />
@@ -3401,7 +3387,6 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
                       <Button
                         place="row"
                         type="button"
-
                         disabled={!isPublishable}
                         loading={publishLoading}
                         onClick={() => void saveAgent('published')}

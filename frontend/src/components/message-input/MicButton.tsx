@@ -47,7 +47,6 @@ export default function MicButton({
       }
       type="button"
       variant={isRecording ? 'destructive-outline' : 'outline'}
-
       onClick={onClick}
       label={voiceButtonLabel}
       disabled={loading || recordingState === 'transcribing'}

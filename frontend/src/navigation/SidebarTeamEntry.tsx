@@ -35,7 +35,6 @@ export default function SidebarTeamEntry({
         label={t(team.labelKey)}
         side="right"
         variant="ghost-muted"
-
         onClick={() => onNavigate(team.path)}
       >
         <Icon aria-hidden />

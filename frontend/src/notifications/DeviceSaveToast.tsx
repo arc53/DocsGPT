@@ -85,7 +85,6 @@ export default function DeviceSaveToast() {
               <Button
                 place="row"
                 variant="ghost-muted"
-
                 disabled={!!pending}
                 aria-label={t('notifications.dismiss')}
                 onClick={() =>

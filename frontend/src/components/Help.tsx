@@ -19,11 +19,7 @@ const Help = () => {
     <div className="inline-block text-sm">
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <SidebarButton
-            type="button"
-
-            className="mx-4 my-auto w-full"
-          >
+          <SidebarButton type="button" className="mx-4 my-auto w-full">
             <Info className="text-muted-foreground size-5 shrink-0" />
             {t('help')}
           </SidebarButton>

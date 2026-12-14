@@ -214,7 +214,6 @@ export default function ResourceStatusNotice({
                     place="row"
                     type="button"
                     variant="outline"
-
                     aria-label={t('agents.form.resourceStates.reconnectLabel', {
                       ...plain,
                       name,
@@ -230,7 +229,6 @@ export default function ResourceStatusNotice({
                     place="row"
                     type="button"
                     variant="outline"
-
                     aria-label={t('agents.form.sponsors.takeOverLabel', {
                       ...plain,
                       name,

@@ -163,7 +163,6 @@ export function ArtifactCard({
             label={t('conversation.artifacts.download', { title: item.title })}
             icon={ACTIONS.download.icon}
             variant="ghost-muted"
-
             loading={downloading}
             onClick={() => download(item)}
             className="relative z-10"

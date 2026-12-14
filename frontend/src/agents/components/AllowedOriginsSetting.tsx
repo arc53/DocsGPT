@@ -186,7 +186,6 @@ export default function AllowedOriginsSetting({
                 place="form"
                 type="button"
                 variant="outline"
-
                 onClick={add}
                 disabled={!editable || !draft.trim()}
               >

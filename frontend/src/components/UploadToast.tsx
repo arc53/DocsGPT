@@ -86,7 +86,6 @@ export default function UploadToast() {
             place="row"
             type="button"
             variant="ghost-muted"
-
             onClick={() => setCollapsed((prev) => !prev)}
             aria-expanded={!collapsed}
             aria-controls={rowsId}
@@ -107,7 +106,6 @@ export default function UploadToast() {
             place="row"
             type="button"
             variant="ghost-muted"
-
             onClick={dismissAll}
             aria-label={t('modals.uploadDoc.progress.dismiss')}
           >

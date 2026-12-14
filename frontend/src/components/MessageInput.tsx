@@ -2051,7 +2051,6 @@ export default function MessageInput({
               place="row"
               label={t('cancel')}
               variant="default"
-
               onClick={handleCancel}
               className="ml-auto shrink-0"
               disabled={!loading}
@@ -2063,7 +2062,6 @@ export default function MessageInput({
               place="row"
               label={t('conversation.send')}
               variant="default"
-
               onClick={handleSubmit}
               className={cn(
                 'ml-auto shrink-0',

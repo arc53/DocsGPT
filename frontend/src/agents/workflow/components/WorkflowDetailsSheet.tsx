@@ -318,7 +318,6 @@ export default function WorkflowDetailsSheet({
           place="footer"
           type="button"
           variant="ghost"
-
           onClick={() => onOpenChange(false)}
         >
           {t('agents.form.buttons.cancel')}
@@ -326,7 +325,6 @@ export default function WorkflowDetailsSheet({
         <Button
           place="footer"
           type="button"
-
           disabled={!dirty || contextLimitInvalid}
           loading={saving}
           onClick={() => onSave({ ...draft, imageFile })}

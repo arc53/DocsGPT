@@ -196,7 +196,6 @@ export default function WaitingToast() {
             place="row"
             type="button"
             variant="ghost-muted"
-
             onClick={() => dispatch(dismissWaiting(shown.map(dismissKey)))}
             aria-label={t('notifications.dismiss')}
           >
@@ -220,7 +219,6 @@ export default function WaitingToast() {
               <Button
                 place="row"
                 type="button"
-
                 aria-describedby={labelId}
                 onClick={() => review(item)}
               >

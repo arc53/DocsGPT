@@ -109,7 +109,6 @@ export default function NodePanel({
               </span>
               <CopyButton
                 textToCopy={node.id}
-
                 copyLabel={t('agents.workflow.builder.copyNodeId')}
                 side="bottom"
               />

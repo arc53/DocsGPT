@@ -190,7 +190,6 @@ export default function MarkdownAnswer({
                   place="row"
                   type="button"
                   variant="outline"
-
                   onClick={() => onOpenSource?.(sourceIdx)}
                   className="mx-0.5 h-5 min-w-5"
                 >

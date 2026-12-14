@@ -133,7 +133,6 @@ export default function ConnectToolCallBar({
       <Button
         place="row"
         type="button"
-
         onClick={() => onToolAction?.(toolCall.call_id, 'approved')}
       >
         {t('conversation.toolApproval.continue')}
@@ -196,7 +195,6 @@ export default function ConnectToolCallBar({
               place="row"
               type="button"
               variant="ghost"
-
               onClick={() => onToolAction?.(toolCall.call_id, 'denied')}
             >
               {t('conversation.toolApproval.skip')}

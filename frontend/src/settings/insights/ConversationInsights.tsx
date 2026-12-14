@@ -206,7 +206,6 @@ export default function ConversationInsights({
               place="row"
               type="button"
               variant="outline"
-
               onClick={onTurnOn}
             >
               <ACTIONS.settings.icon aria-hidden />
@@ -656,13 +655,7 @@ function TopicsPanel({
           'settings.analytics.insights.panels.noTopics.description',
         )}
         action={
-          <Button
-            place="row"
-            type="button"
-            variant="outline"
-
-            onClick={onSetUp}
-          >
+          <Button place="row" type="button" variant="outline" onClick={onSetUp}>
             <ACTIONS.settings.icon aria-hidden />
             {t('settings.analytics.insights.panels.noTopics.action')}
           </Button>

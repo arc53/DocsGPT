@@ -160,7 +160,6 @@ export function useTopicSuggestions({
         place="row"
         type="button"
         variant="outline"
-
         data-drafter-entry=""
         onClick={start}
       >
@@ -287,7 +286,6 @@ export function TopicSuggestionsCard({
           place="row"
           type="button"
           variant="ghost"
-
           onClick={() => {
             session.stop();
             onDiscard();
@@ -676,7 +674,6 @@ function Suggestions({
           <Button
             place="row"
             type="button"
-
             disabled={chosen.length === 0 || overOnePick || overOverlap}
             onClick={() =>
               onAdd(

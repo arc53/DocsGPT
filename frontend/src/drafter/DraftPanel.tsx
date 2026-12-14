@@ -577,7 +577,6 @@ export function DraftPanel({
             <IconButton
               place="row"
               variant="ghost-muted"
-
               side="bottom"
               label={t('drafter.startOver')}
               icon={ACTIONS.retry.icon}
@@ -781,7 +780,6 @@ function Composer({
           <IconButton
             place="row"
             key="stop"
-
             label={t('drafter.stop')}
             onClick={onStop}
           >
@@ -791,7 +789,6 @@ function Composer({
           <IconButton
             place="row"
             key="send"
-
             label={t('drafter.send')}
             icon={ArrowUp}
             disabled={empty}

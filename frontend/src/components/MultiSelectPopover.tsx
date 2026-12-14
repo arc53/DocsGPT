@@ -337,7 +337,6 @@ export function MultiSelectPopover({
             <IconButton
               place="row"
               variant="ghost-muted"
-
               tabIndex={-1}
               data-slot="row-opener"
               label={item.openLabel ?? ''}

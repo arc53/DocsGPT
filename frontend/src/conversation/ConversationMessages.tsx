@@ -415,7 +415,6 @@ export default function ConversationMessages({
             place="row"
             label={t('conversation.retry')}
             variant="ghost-muted"
-
             disabled={status === 'loading'}
             onClick={() => {
               const questionToRetry = queries[index].prompt;

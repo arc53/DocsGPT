@@ -182,7 +182,6 @@ export default function AttachmentChipList({
                   place="row"
                   label={t('conversation.attachments.remove')}
                   variant="ghost"
-
                   className="ml-1.5"
                   aria-describedby={failureReason ? reasonId : undefined}
                   onClick={() => {

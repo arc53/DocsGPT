@@ -200,12 +200,12 @@ export function ToolCallDetail({
   );
 }
 
-// A 28px row in an opened group. Its icon sits on the timeline rule (the icon's
+// A 32px row in an opened group. Its icon sits on the timeline rule (the icon's
 // background masks the rule), its label is muted until hovered, and the
 // chevron shows on hover or while open.
 const rowClass = cn(
   focusRing,
-  'group/row flex h-7 w-full min-w-0 items-center gap-2 rounded-sm text-left text-sm outline-none',
+  'group/row flex h-8 w-full min-w-0 items-center gap-2 rounded-sm text-left text-sm outline-none',
 );
 
 function RowChevron({ open }: { open: boolean }) {
@@ -386,7 +386,6 @@ export default function StepGroup({
         place="row"
         type="button"
         variant="ghost"
-
         onClick={() => setUserOpen(!expanded)}
         aria-expanded={expanded}
         aria-controls={bodyId}

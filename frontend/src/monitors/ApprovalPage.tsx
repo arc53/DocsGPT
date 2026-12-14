@@ -204,7 +204,6 @@ export default function ApprovalPage() {
                 place="row"
                 key={option}
                 type="button"
-
                 variant="outline"
                 loading={pending === option}
                 disabled={pending !== null}

@@ -267,7 +267,6 @@ function InlineThoughtChip({
         variant="ghost"
         onClick={() => setIsOpen(!isOpen)}
         aria-expanded={isOpen}
-
         // ml-3.5 plus size sm's own has-[>svg]:px-2.5 (the chevron is a direct
         // svg child) puts the icon on the answer's ml-6 text column.
         className="ml-3.5 w-fit max-w-full justify-start"
@@ -334,7 +333,6 @@ function InlineToolCallChip({
         variant="ghost"
         onClick={() => setIsOpen(!isOpen)}
         aria-expanded={isOpen}
-
         // ml-3.5 plus size sm's own has-[>svg]:px-2.5 (the chevron is a direct
         // svg child) puts the icon on the answer's ml-6 text column.
         className="ml-3.5 w-fit max-w-full justify-start"

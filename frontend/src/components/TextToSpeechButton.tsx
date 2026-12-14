@@ -185,7 +185,6 @@ export default function SpeakButton({ text }: { text: string }) {
             : t('conversation.speak')
       }
       pressed={isSpeaking || isLoading}
-
       className="cursor-pointer"
       onClick={handleSpeakClick}
       icon={isSpeaking ? Square : Volume2}

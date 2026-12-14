@@ -150,11 +150,7 @@ export default function RepoPicker({
         }
         action={
           error === 'reconnect' && onReconnect ? (
-            <Button
-              place="row"
-              variant="outline"
-              onClick={onReconnect}
-            >
+            <Button place="row" variant="outline" onClick={onReconnect}>
               <ACTIONS.reconnect.icon aria-hidden />
               {t('settings.connectors.status.reconnect')}
             </Button>

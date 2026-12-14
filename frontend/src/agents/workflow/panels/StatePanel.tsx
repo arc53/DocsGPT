@@ -65,7 +65,6 @@ export default function StatePanel({ node, onUpdate }: NodePanelBodyProps) {
               <IconButton
                 place="row"
                 variant="ghost-destructive"
-
                 label={t('agents.workflow.removeAssignment', {
                   index: idx + 1,
                 })}
@@ -117,7 +116,6 @@ export default function StatePanel({ node, onUpdate }: NodePanelBodyProps) {
         place="row"
         type="button"
         variant="outline"
-
         onClick={() =>
           setOperations([
             ...operations,

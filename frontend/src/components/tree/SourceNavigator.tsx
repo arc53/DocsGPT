@@ -321,7 +321,6 @@ export default function SourceNavigator({
       <PickerButton
         place="chrome"
         type="button"
-
         className={cn('w-full justify-between', className)}
         onClick={() => setSheetOpen(true)}
         data-placeholder={current ? undefined : ''}

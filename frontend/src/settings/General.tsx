@@ -155,7 +155,6 @@ export default function General() {
             place="chrome"
             type="button"
             variant="destructive-outline"
-
             className="shrink-0"
             onClick={() => dispatch(setModalStateDeleteConv('ACTIVE'))}
           >

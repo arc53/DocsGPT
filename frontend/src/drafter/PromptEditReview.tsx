@@ -188,7 +188,6 @@ export function PromptEditReview({
                     place="row"
                     type="button"
                     variant="outline"
-
                     data-action="accept"
                     aria-label={t('drafter.prompt.acceptChange', { number })}
                     onClick={() => onDecide(edit.id, 'accepted')}
@@ -199,7 +198,6 @@ export function PromptEditReview({
                     place="row"
                     type="button"
                     variant="ghost"
-
                     data-action="reject"
                     aria-label={t('drafter.prompt.rejectChange', { number })}
                     onClick={() => onDecide(edit.id, 'rejected')}

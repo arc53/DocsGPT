@@ -765,7 +765,6 @@ export default function WikiHistoryPanel({
             <Button
               place="footer"
               type="button"
-
               onClick={() => setConfirming(true)}
             >
               {t(`${KEY}.restore`)}

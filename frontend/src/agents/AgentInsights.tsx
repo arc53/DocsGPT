@@ -59,7 +59,6 @@ export default function AgentInsights() {
                 place="chrome"
                 type="button"
                 variant="outline"
-
                 onClick={() => openSettings(false)}
               >
                 <Settings2 />

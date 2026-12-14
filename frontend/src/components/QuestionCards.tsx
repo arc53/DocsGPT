@@ -486,20 +486,13 @@ export function QuestionCards({
           <Button
             place="row"
             type="button"
-
             disabled={!message}
             onClick={submit}
           >
             {t('questions.sendAnswers')}
           </Button>
           {onSkip && (
-            <Button
-              place="row"
-              type="button"
-              variant="ghost"
-
-              onClick={onSkip}
-            >
+            <Button place="row" type="button" variant="ghost" onClick={onSkip}>
               {skipLabel}
             </Button>
           )}

@@ -41,7 +41,6 @@ export default function FloatingResourceNotice({
           place="row"
           type="button"
           variant="outline"
-
           onClick={() => setOpen(true)}
         >
           <TriangleAlert className="text-warning" />

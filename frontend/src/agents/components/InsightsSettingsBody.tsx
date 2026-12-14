@@ -458,7 +458,6 @@ export default function InsightsSettingsBody({
               place="row"
               type="button"
               variant="outline"
-
               onClick={showHidden}
             >
               <ACTIONS.preview.icon aria-hidden />
@@ -530,7 +529,6 @@ export default function InsightsSettingsBody({
                         place="row"
                         type="button"
                         variant="outline"
-
                         onClick={() => setEditing({ index: null })}
                       >
                         <Plus />

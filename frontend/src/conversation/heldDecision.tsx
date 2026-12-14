@@ -38,7 +38,7 @@ export function useTurnApprovals(callId: string): {
   };
 }
 
-/** The state Badge of a card whose decision is held. */
+/** The status tag of a card whose decision is held. */
 export function HeldDecisionBadge({
   decision,
 }: {
@@ -70,7 +70,6 @@ export function UndoDecisionButton({ callId }: { callId: string }) {
       place="row"
       type="button"
       variant="ghost"
-
       onClick={() => dispatch(setToolDecision({ callId, decision: null }))}
     >
       <ACTIONS.undo.icon aria-hidden />

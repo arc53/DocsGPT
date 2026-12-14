@@ -407,7 +407,6 @@ export default function McpAppView({
                   place="row"
                   label={t('conversation.toolApproval.details')}
                   variant="ghost-muted"
-
                   onClick={() => setArgsOpen(!argsOpen)}
                   aria-expanded={argsOpen}
                 >
@@ -424,7 +423,6 @@ export default function McpAppView({
               <IconButton
                 place="row"
                 variant="ghost-muted"
-
                 icon={RotateCw}
                 label={t('conversation.mcpApp.reload')}
                 onClick={reload}

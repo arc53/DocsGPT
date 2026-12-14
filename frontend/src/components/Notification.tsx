@@ -100,7 +100,6 @@ export default function Notification({
         label={t('notification.closeAriaLabel')}
         icon={X}
         variant="ghost"
-
         /* eslint-disable-next-line shadcn/no-restyle -- the close X on the promo gradient: any fill would be a grey square on the purple, so hover dims it instead; primary-foreground keeps it white because the button inherits the page colour */
         className="text-primary-foreground absolute top-1 right-1 z-20 hover:bg-transparent hover:opacity-70"
         onClick={(e) => {

@@ -51,7 +51,6 @@ export default function ActionToast() {
             place="row"
             type="button"
             variant="ghost-muted"
-
             onClick={() => dispatch(dismissActionToast(toast.id))}
             aria-label={t('notifications.dismiss')}
           >

@@ -38,7 +38,6 @@ export default function CanvasControls({
       <IconButton
         place="row"
         variant="ghost-muted"
-
         onClick={onUndo}
         disabled={!canUndo}
         label={t('agents.workflow.undo')}
@@ -48,7 +47,6 @@ export default function CanvasControls({
       <IconButton
         place="row"
         variant="ghost-muted"
-
         onClick={onRedo}
         disabled={!canRedo}
         label={t('agents.workflow.redo')}
@@ -59,7 +57,6 @@ export default function CanvasControls({
       <IconButton
         place="row"
         variant="ghost-muted"
-
         onClick={() => zoomOut({ duration: ZOOM_DURATION_MS })}
         label={t('agents.workflow.zoomOut')}
         icon={Minus}
@@ -70,7 +67,6 @@ export default function CanvasControls({
       <IconButton
         place="row"
         variant="ghost-muted"
-
         onClick={() => zoomIn({ duration: ZOOM_DURATION_MS })}
         label={t('agents.workflow.zoomIn')}
         icon={Plus}
@@ -78,7 +74,6 @@ export default function CanvasControls({
       <IconButton
         place="row"
         variant="ghost-muted"
-
         onClick={() =>
           fitView({ padding: 0.2, maxZoom: 0.8, duration: ZOOM_DURATION_MS })
         }

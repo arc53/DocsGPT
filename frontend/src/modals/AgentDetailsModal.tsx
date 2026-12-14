@@ -153,7 +153,6 @@ function OutsidePayer({
               place="row"
               type="button"
               variant="outline"
-
               className="shrink-0"
               onClick={openTakeOver}
             >
@@ -397,7 +396,6 @@ export default function AgentDetailsModal({
                         place="row"
                         type="button"
                         variant="outline"
-
                         onClick={handleGeneratePublicLink}
                         loading={loadingStates.publicLink}
                       >
@@ -422,7 +420,6 @@ export default function AgentDetailsModal({
                     </a>
                     <CopyButton
                       textToCopy={`${baseURL}/shared/agent/${sharedToken}`}
-
                       className="shrink-0"
                     />
                   </p>
@@ -514,7 +511,6 @@ export default function AgentDetailsModal({
                         place="row"
                         type="button"
                         variant="outline"
-
                         onClick={handleGenerateWebhook}
                         loading={loadingStates.webhook}
                       >
@@ -537,11 +533,7 @@ export default function AgentDetailsModal({
                     >
                       {webhookUrl}
                     </a>
-                    <CopyButton
-                      textToCopy={webhookUrl}
-
-                      className="shrink-0"
-                    />
+                    <CopyButton textToCopy={webhookUrl} className="shrink-0" />
                   </p>
                   <Button
                     variant="link"

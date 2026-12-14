@@ -907,7 +907,7 @@ bleed, over an unframed `CommandList`, and caps itself at the height Radix
 says is free (`--radix-popover-content-available-height`, at most 600px).
 A picker's footer (`MultiSelectPopover footer`, `Combobox footer`) links to the
 page that manages the list, as a `link inline` Button with a 12px `ArrowRight`
-(Go to Knowledge, Go to Tools, Go to Prompts). A shortcut action (Upload new, Add tool, Add prompt; an `outline-primary pill`)
+(Go to Knowledge, Go to Tools, Go to Prompts). A shortcut action such as Add tool uses its leading icon on a 40px outline pill. It
 sits at the right end of the same row: `flex flex-wrap items-center
 justify-between gap-3`, so on a narrow sheet or in a long locale it wraps under
 the link rather than taking a row of its own everywhere. A picker whose host can't use the shortcut shows only the Go to …
@@ -2807,7 +2807,7 @@ list stays reviewable.
 
 | Where                                                 | Rule                                     | Why                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | ----------------------------------------------------- | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `components/Notification.tsx`                         | `shadcn/no-restyle`                      | The promo banner's close X (`ghost icon-xs`) sits on the purple gradient. Any fill would be a grey square on it, so hover dims the icon instead (`hover:bg-transparent hover:opacity-70`, plus `dark:hover:bg-transparent` to beat ghost's dark hover), and `text-primary-foreground` keeps it white, because the button inherits the page colour. One user, so it isn't a variant.                                                                                                             |
+| `components/Notification.tsx`                         | `shadcn/no-restyle`                      | The promo banner's close X (a 32px ghost IconButton) sits on the purple gradient. Any fill would be a grey square on it, so hover dims the icon instead (`hover:bg-transparent hover:opacity-70`, plus `dark:hover:bg-transparent` to beat ghost's dark hover), and `text-primary-foreground` keeps it white, because the button inherits the page colour. One user, so it isn't a variant.                                                                                                             |
 | `components/ui/calendar.tsx`                          | `shadcn/require-static-classes`          | The day button merges `defaultClassNames.day`, which react-day-picker returns from `getDefaultClassNames()` at runtime; no static form exists.                                                                                                                                                                                                                                                                                                                                                  |
 | `navigation/SidebarLevel.tsx`                         | `shadcn/no-arbitrary-values`             | The incoming sidebar panel casts a strong shadow off its left edge while it slides (`shadow-[-12px_0_24px_-6px_rgba(0,0,0,0.45)]`); no scale shadow is horizontal, and the container clips it once the panel comes to rest.                                                                                                                                                                                                                                                                     |
 | `components/MessageInput.tsx`                         | `shadcn/no-restyle`                      | The empty composer's send button is a grey circle (`bg-muted`, `dark:bg-accent`), not a faded brand one; no variant is neutral while disabled, and `secondary` is the brand-tinted pressed state.                                                                                                                                                                                                                                                                                               |
@@ -2904,9 +2904,21 @@ a selector there, with a test and a line here. Add a variant or token only when 
 is used in more than one place and none of the existing ones fits; a single
 special case gets a disable comment with a reason.
 
-The status rules (`statusSelectors`, see Status marks) apply to app code
-only, like the page rules, and roll out one area at a time: an area is
-checked once its directories are in `statusLintFiles` in `eslint.config.js`.
+The button and status checks apply together across application code.
+The components in `components/ui/`, design gallery and tests keep their own
+boundaries in `eslint.config.js`. Application examples and lint regression
+tests cover the shared contracts.
+
+- **L1–L3** keep shape and size on the placement. Set `place` on buttons and icon
+  buttons. Only links take an explicit `inline` or `text` size.
+- **L4–L5** restrict variants to public application looks and match link
+  sizes to links.
+- **L6** checks actions on alerts and destructive cards. Use the action
+  provided by the alert or a link in the surface colour. Frame a destructive
+  action on a tinted destructive card.
+- **L7** routes verb-only icons through `ACTIONS`. Calendar sync kinds, a connector
+  capability and Wiki edit history use their own narrowly scoped imports.
+  Keep an action on those screens in the dictionary too.
 
 - **S1, a coloured sentence:** a `<p>`, `<span>` or `<div>` with `text-warning`, `text-destructive`,
   `text-success` or `text-info` anywhere in its `className` (`cn()` and templates too). A message is an Alert,

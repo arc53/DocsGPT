@@ -370,7 +370,6 @@ const MermaidRenderer: React.FC<MermaidRendererProps> = ({
                       label={t('mermaid.decreaseZoom')}
                       side="bottom"
                       variant="ghost"
-
                       onClick={() =>
                         setZoomFactor((prev) => Math.max(1, prev - 0.5))
                       }
@@ -399,7 +398,6 @@ const MermaidRenderer: React.FC<MermaidRendererProps> = ({
                       label={t('mermaid.increaseZoom')}
                       side="bottom"
                       variant="ghost"
-
                       onClick={() =>
                         setZoomFactor((prev) => Math.min(6, prev + 0.5))
                       }

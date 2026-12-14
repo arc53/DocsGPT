@@ -154,7 +154,6 @@ function StepDisclosure({
         place="row"
         type="button"
         variant="ghost"
-
         onClick={onToggle}
         aria-expanded={isOpen}
         aria-controls={bodyId}
@@ -427,7 +426,6 @@ export function ExecutionDetails({
                   <Button
                     place="row"
                     variant="ghost"
-
                     loading={load === 'loading'}
                     onClick={() => loadFullStep(step.stepIndex as number)}
                   >
@@ -545,7 +543,6 @@ export function WorkflowMiniMap({
               place="row"
               type="button"
               variant="outline"
-
               onClick={() => hasStepData(node.id) && onNodeClick?.(node.id)}
               disabled={!hasStepData(node.id)}
               /* eslint-disable shadcn/no-restyle --

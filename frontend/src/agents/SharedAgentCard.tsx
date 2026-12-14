@@ -60,7 +60,6 @@ export default function SharedAgentCard({
               label={t('agents.edit')}
               icon={ACTIONS.edit.icon}
               variant="outline"
-
               onClick={onEdit}
               className="shrink-0 sm:hidden"
             />
@@ -68,7 +67,6 @@ export default function SharedAgentCard({
               place="row"
               type="button"
               variant="outline"
-
               onClick={onEdit}
               className="hidden shrink-0 sm:inline-flex"
             >

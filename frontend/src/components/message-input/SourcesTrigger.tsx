@@ -69,7 +69,6 @@ export default function SourcesTrigger({
       compact={compact && count < 2}
       type="button"
       variant="outline"
-
       className="max-w-[130px] sm:max-w-[150px]"
       label={
         count > 1

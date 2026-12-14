@@ -63,7 +63,6 @@ export function PromptSaveButton({
     <Button
       place="chrome"
       type="button"
-
       onClick={() => void savePrompt(detail)}
       disabled={disabled}
       loading={detail.saving}
@@ -182,7 +181,6 @@ export function PromptReviewActions({
       <Button
         place="row"
         type="button"
-
         onClick={() => keepFocus(actions.acceptAll)}
       >
         {t('drafter.prompt.acceptAll')}
@@ -192,7 +190,6 @@ export function PromptReviewActions({
           place="row"
           type="button"
           variant="outline"
-
           onClick={actions.reviewOneByOne}
         >
           {t('drafter.prompt.reviewOneByOne')}
@@ -202,7 +199,6 @@ export function PromptReviewActions({
         place="row"
         type="button"
         variant="ghost-destructive"
-
         onClick={() => keepFocus(actions.discard)}
       >
         <ACTIONS.discard.icon />

@@ -62,7 +62,6 @@ export function DrafterStepRow({
         place="row"
         type="button"
         variant="ghost"
-
         aria-expanded={open}
         aria-controls={bodyId}
         onClick={() => setOpen(!open)}

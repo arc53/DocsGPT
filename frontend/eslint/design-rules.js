@@ -92,8 +92,8 @@ export const pageSelectors = [
 ];
 
 // DESIGN.md "Status marks": a status is said once, by the parts that draw
-// the level's colour and glyph. Rolled out one directory at a time (see
-// eslint.config.js), so app code only, like pageSelectors.
+// the level's colour and glyph. Applies to application code alongside
+// the page and button selectors in eslint.config.js.
 const STATUS_TEXT =
   '/(^|[\\s:])text-(warning|destructive|success|info)(\\u002f\\d+)?(\\s|$)/';
 const STATUS_VARIANT = '/^(success|warning|destructive|info)$/';

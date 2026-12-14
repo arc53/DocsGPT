@@ -484,11 +484,7 @@ const WebsiteTree: React.FC<WebsiteTreeProps> = ({
     <>
       {embedded ? null : headerAction}
       {canEdit && !status ? (
-        <Button
-          place="chrome"
-          type="button"
-          onClick={() => setAddOpen(true)}
-        >
+        <Button place="chrome" type="button" onClick={() => setAddOpen(true)}>
           {tr('addPages')}
         </Button>
       ) : null}

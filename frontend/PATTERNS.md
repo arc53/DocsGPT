@@ -124,7 +124,7 @@ Cards (the recipes by role in DESIGN.md › Card surfaces, applied here):
   Starters, Advanced, Guardrails, Insights) are `subtle lg` with `gap-5`; Basics, Knowledge and
   behaviour, Model and Starters are titled by a `SectionHeader`, Advanced,
   Guardrails and Insights by a `CollapsibleTrigger look="section"` in an `<h2>` (see
-  DESIGN.md › Disclosure), its status badges beside the `<h2>` (Insights' `neutral`
+  DESIGN.md › Disclosure), its status tags beside the `<h2>` (Insights' `neutral`
   Off while the agent collects none). The toggle
   and its Collapsible share a plain `<div>`, and the body opens with `pt-5`
   (its rows in a `flex flex-col gap-5` column, no `mt-*`), so every section
@@ -289,7 +289,7 @@ as interactive `ListRows` linking into Logs.
   hue: up `destructive`, down `success`.
 
 Logs label chips (`settings/LabelChips`, in the row's header) are text-only
-`Badge`s, since status and outcome badges carry no icon, coloured by meaning:
+category badges coloured by meaning:
 `warning` where the answer needs attention (Docs gap, Not fully answered,
 Asked for a person), `destructive` where the user is upset (Asked again or
 pushed back, Negative sentiment, Frustrated), `neutral` for the agent's
@@ -487,7 +487,7 @@ that order into blocks:
   are one step row in the Sources row's shape: the lucide `Wrench` (the
   composer's Tools icon), "Tools" (`settings.tools.label`'s word), the call
   count in `text-muted-foreground/70 font-normal`, and a danger glyph and muted "N failed" when
-  any failed. It opens a `Collapsible` list of 28px rows on a
+  any failed. It opens a `Collapsible` list of 32px rows on a
   1px `bg-border` rule through the icon centres. A row is a framed-row
   `<button aria-expanded aria-controls>` (see DESIGN.md › Disclosure) whose
   chevron shows on hover, focus or while open, and opens the call's Arguments
@@ -942,7 +942,7 @@ settings, Test retrieval and admin Defaults use the default.
 
 The connection drawer (`ConnectionDrawer`, a `default` SidePanel) keeps the
 capability badges in `PanelHeader` children. Its accounts are one `Card subtle
-padding="none" overflow-hidden` of ListRows (name, account line, status Badge,
+padding="none" overflow-hidden` of ListRows (name, account line with a leading status tag,
 ⋯); with several, the row whose tools show below is `selected` (see DESIGN.md › ListRow).
 A part (Jira & Confluence inside Confluence) is a sibling section with the
 parent's header row and Connect size. It shows `LoadingState` until the
@@ -1013,19 +1013,19 @@ text` Button, so it takes the hint's size and weight, with a trailing 12px
 A paused tool call in chat, an approval or a Connect card, is
 `conversation/ToolCallCard`: a `bg-muted rounded-2xl border` frame, a header
 row (a 20px logo, "Service · Action" truncating, an optional muted meta, a
-state Badge: `info` Needs approval, `neutral` Not connected, `warning`
-Reconnect, `success` Connected), an optional body and a wrapping row of `xs`
-pill actions. The arguments stay behind the Details chevron. The card sits in
+status tag), an optional body and a wrapping row of 32px pill actions.
+Needs approval, Not connected and Needs reconnecting are warnings.
+Connected and Approved use success. Denied uses neutral. The arguments stay behind the Details chevron. The card sits in
 a `w-full min-w-0` wrapper with its margins on an inner div, because the
 answer bubble is a wrapping flex column and would let a one-line preview widen
 the card past the column.
 
 An MCP App view (`conversation/McpAppView`: a call whose MCP server ships an
 interactive `ui://` view, such as Excalidraw's canvas) is the same
-`ToolCallCard`, with the view as its body: the step's icon and label, a state
-Badge (`neutral` Loading, `success` Interactive, `destructive` Failed, `info`
-Needs approval while the view asks to run a tool) and Reload as a
-`ghost-muted icon-sm pill` in the actions row. The view is a sandboxed iframe
+`ToolCallCard`, with the view as its body: the step's icon and label,
+a status tag while loading (progress), on failure (danger) or when the view
+asks to run a tool (warning), and a 32px Reload icon in the actions row.
+A ready view drops the tag. The view is a sandboxed iframe
 on the sandbox origin, never the app's, at the height it reports (capped at
 1200px and `70svh`), hidden under a `LoadingState fill="parent"` until it
 starts. A tool the view calls that needs approval asks in the card as the

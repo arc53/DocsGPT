@@ -96,7 +96,6 @@ export default function CopyButton({
       <Button
         place="footer"
         type="button"
-
         onClick={handleCopy}
         className={className}
       >
@@ -113,7 +112,6 @@ export default function CopyButton({
         type="button"
         variant={variant}
         data-copied={isCopied || undefined}
-
         onClick={handleCopy}
         className={className}
         aria-label={buttonTitle}
@@ -131,7 +129,6 @@ export default function CopyButton({
       label={buttonTitle}
       variant={variant}
       data-copied={isCopied || undefined}
-
       onClick={handleCopy}
       className={className}
       side={side}

@@ -213,7 +213,6 @@ export const SharedConversation = () => {
               place="footer"
               type="button"
               onClick={() => navigate('/')}
-
               className="mb-14 w-fit sm:mb-0"
             >
               {t('sharedConv.button')}

@@ -139,7 +139,6 @@ export default function AgentTypeModal({
           place="row"
           type="button"
           variant="ghost-muted"
-
           onClick={() => handleSelect(type)}
         >
           <Icon />
@@ -166,7 +165,6 @@ export default function AgentTypeModal({
           <Button
             place="footer"
             type="button"
-
             disabled={!described}
             onClick={build}
           >
@@ -202,7 +200,6 @@ export default function AgentTypeModal({
                 key={key}
                 type="button"
                 variant="outline"
-
                 data-template-chip={key}
                 onClick={() => draft({ starter: key })}
               >

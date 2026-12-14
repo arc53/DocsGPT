@@ -91,7 +91,6 @@ function AuthWrapper({ children }: { children: React.ReactNode }) {
           place="row"
           type="button"
           onClick={retryOidcLogin}
-
           data-testid="oidc-signin"
         >
           {t('auth.signInWith', { provider: oidcProviderName || 'SSO' })}

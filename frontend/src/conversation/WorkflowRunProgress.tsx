@@ -300,7 +300,6 @@ export default function WorkflowRunProgress({
         place="row"
         type="button"
         variant="ghost"
-
         onClick={() => setIsOpen(!isOpen)}
         aria-expanded={isOpen}
         aria-controls={bodyId}

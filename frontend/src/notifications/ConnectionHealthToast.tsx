@@ -132,7 +132,6 @@ export default function ConnectionHealthToast() {
                   place="row"
                   type="button"
                   variant="ghost-muted"
-
                   onClick={() => onDismiss(event.id as string)}
                   aria-label={t('notifications.dismiss')}
                 >

@@ -144,7 +144,6 @@ export default function ArtifactsPanel({
                               })}
                               icon={ACTIONS.download.icon}
                               variant="ghost-muted"
-
                               loading={downloadingId === item.id}
                               onClick={() => download(item)}
                               className="relative z-10"

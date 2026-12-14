@@ -401,7 +401,6 @@ export function usePromptView({
               <Button
                 place="chrome"
                 type="button"
-
                 onClick={() => void detail.duplicate(saved)}
               >
                 {t('settings.prompts.duplicate')}

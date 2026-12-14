@@ -172,7 +172,6 @@ function SheetContents({
           place="footer"
           type="button"
           variant="ghost"
-
           disabled={saving}
           onClick={onClose}
         >
@@ -181,7 +180,6 @@ function SheetContents({
         <Button
           place="footer"
           type="button"
-
           disabled={!dirty}
           loading={saving}
           onClick={save}

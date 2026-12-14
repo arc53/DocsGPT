@@ -121,7 +121,6 @@ function DayPicker({
         <PickerButton
           place="form"
           type="button"
-
           role="combobox"
           aria-expanded={open}
           data-placeholder={value ? undefined : ''}

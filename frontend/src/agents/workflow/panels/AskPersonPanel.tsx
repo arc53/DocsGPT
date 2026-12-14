@@ -218,7 +218,6 @@ export default function AskPersonPanel({
                   <IconButton
                     place="row"
                     variant="ghost-destructive"
-
                     label={t('agents.workflow.askPerson.removeAnswer', {
                       index: index + 1,
                     })}
@@ -249,7 +248,6 @@ export default function AskPersonPanel({
             place="row"
             type="button"
             variant="outline"
-
             onClick={addAnswer}
             className="self-start"
           >
@@ -283,7 +281,6 @@ export default function AskPersonPanel({
               <IconButton
                 place="row"
                 variant="ghost-destructive"
-
                 label={t('agents.workflow.askPerson.removeField', {
                   index: index + 1,
                 })}
@@ -368,7 +365,6 @@ export default function AskPersonPanel({
           place="row"
           type="button"
           variant="outline"
-
           onClick={addField}
           className="self-start"
         >

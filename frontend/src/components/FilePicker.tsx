@@ -365,11 +365,7 @@ export const FilePicker: React.FC<CloudFilePickerProps> = ({
             onRetry={needsReconnect || refusal ? undefined : feed.retry}
             action={
               needsReconnect && onReconnect ? (
-                <Button
-                  place="row"
-                  variant="outline"
-                  onClick={onReconnect}
-                >
+                <Button place="row" variant="outline" onClick={onReconnect}>
                   <ACTIONS.reconnect.icon aria-hidden />
                   {t('settings.connectors.status.reconnect')}
                 </Button>

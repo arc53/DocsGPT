@@ -64,7 +64,6 @@ export default function SectionRail({
         label={backLabel}
         side="right"
         variant="ghost-muted"
-
         onClick={onBack}
       >
         <ArrowLeft aria-hidden />
