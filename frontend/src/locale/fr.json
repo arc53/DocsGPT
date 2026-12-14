@@ -2060,6 +2060,7 @@
       "wikiRead": "Page wiki {{path}} lue"
     },
     "voice": {
+      "fileFallback": "{{message}} Choisissez ou enregistrez un fichier audio à la place.",
       "finalizeFailed": "Échec de la finalisation de la transcription en direct.",
       "insecure": "La saisie vocale nécessite une connexion sécurisée (HTTPS ou localhost).",
       "micBlocked": "L’accès au microphone a été bloqué. Autorisez le microphone et réessayez.",

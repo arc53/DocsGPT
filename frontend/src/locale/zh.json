@@ -1992,6 +1992,7 @@
       "wikiRead": "已阅读 Wiki 页面 {{path}}"
     },
     "voice": {
+      "fileFallback": "{{message}} 请改为选择或录制音频文件。",
       "finalizeFailed": "无法完成实时转写。",
       "insecure": "语音输入需要安全连接（HTTPS 或 localhost）。",
       "micBlocked": "麦克风访问被阻止。请允许麦克风权限后重试。",

@@ -41,7 +41,10 @@ export default function MicButton({
   return (
     <ComposerButton
       measuring={measuring}
-      compact={compact && recordingState !== 'transcribing'}
+      compact={compact}
+      data-compact-voice={
+        (compact && recordingState === 'transcribing') || undefined
+      }
       type="button"
       variant={isRecording ? 'destructive-outline' : 'outline'}
 
@@ -56,9 +59,7 @@ export default function MicButton({
       ) : (
         <Mic className="size-4" />
       )}
-      {(!compact || recordingState === 'transcribing') && (
-        <span>{voiceButtonText}</span>
-      )}
+      {!compact && <span>{voiceButtonText}</span>}
     </ComposerButton>
   );
 }

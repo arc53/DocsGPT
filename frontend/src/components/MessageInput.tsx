@@ -1108,7 +1108,12 @@ export default function MessageInput({
 
   const promptVoiceFileFallback = (message: string) => {
     setRecordingState('idle');
-    setVoiceError(`${message} Choose or record an audio file instead.`);
+    setVoiceError(
+      t('conversation.voice.fileFallback', {
+        message,
+        interpolation: { escapeValue: false },
+      }),
+    );
     setTimeout(() => {
       voiceFileInputRef.current?.click();
     }, 0);
@@ -1864,7 +1869,7 @@ export default function MessageInput({
       <div
         ref={composerRef}
         translate="no"
-        className="border-border bg-card relative flex w-full flex-col rounded-3xl border"
+        className="group/composer border-border bg-card relative flex w-full flex-col rounded-3xl border"
       >
         <AttachmentChipList
           attachments={attachments}
@@ -1907,6 +1912,16 @@ export default function MessageInput({
               {t('conversation.attachments.cancelQueuedSend')}
             </Button>
           </div>
+        )}
+        {/* Keep the spinner's text visible when the action bar reduces Voice
+            to an icon. Only the live trigger carries this attribute. */}
+        {recordingState === 'transcribing' && (
+          <span
+            aria-hidden="true"
+            className="text-muted-foreground hidden px-3 py-1 text-xs group-has-[[data-compact-voice]]/composer:block"
+          >
+            {t('conversation.voice.transcribing')}
+          </span>
         )}
         {voiceError && (
           <InlineMessage level="danger" className="basis-full">

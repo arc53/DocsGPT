@@ -2060,6 +2060,7 @@
       "wikiRead": "Leída la página de la wiki {{path}}"
     },
     "voice": {
+      "fileFallback": "{{message}} Elige o graba un archivo de audio en su lugar.",
       "finalizeFailed": "No se pudo finalizar la transcripción en vivo.",
       "insecure": "La entrada de voz requiere una conexión segura (HTTPS o localhost).",
       "micBlocked": "Se bloqueó el acceso al micrófono. Permite el acceso al micrófono e inténtalo de nuevo.",

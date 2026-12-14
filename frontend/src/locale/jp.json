@@ -1992,6 +1992,7 @@
       "wikiRead": "Wiki ページ {{path}} を読み込み済み"
     },
     "voice": {
+      "fileFallback": "{{message}} 代わりに音声ファイルを選択するか録音してください。",
       "finalizeFailed": "ライブ文字起こしを完了できませんでした。",
       "insecure": "音声入力には安全な接続（HTTPS または localhost）が必要です。",
       "micBlocked": "マイクへのアクセスがブロックされました。マイクの使用を許可して、もう一度お試しください。",

@@ -2029,6 +2029,7 @@
       "wikiRead": "Read wiki page {{path}}"
     },
     "voice": {
+      "fileFallback": "{{message}} Choose or record an audio file instead.",
       "finalizeFailed": "Failed to finalize live transcription.",
       "insecure": "Voice input requires a secure connection (HTTPS or localhost).",
       "micBlocked": "Microphone access was blocked. Allow microphone permission and try again.",

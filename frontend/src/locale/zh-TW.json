@@ -1992,6 +1992,7 @@
       "wikiRead": "已閱讀 Wiki 頁面 {{path}}"
     },
     "voice": {
+      "fileFallback": "{{message}} 請改為選取或錄製音訊檔案。",
       "finalizeFailed": "無法完成即時轉錄。",
       "insecure": "語音輸入需要安全連線（HTTPS 或 localhost）。",
       "micBlocked": "麥克風存取遭到封鎖。請允許麥克風權限後再試一次。",

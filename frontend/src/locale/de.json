@@ -2008,6 +2008,7 @@
       "wikiRead": "Wiki-Seite {{path}} gelesen"
     },
     "voice": {
+      "fileFallback": "{{message}} Wähle stattdessen eine Audiodatei aus oder nimm eine auf.",
       "finalizeFailed": "Live-Transkription konnte nicht abgeschlossen werden.",
       "insecure": "Die Spracheingabe erfordert eine sichere Verbindung (HTTPS oder localhost).",
       "micBlocked": "Der Mikrofonzugriff wurde blockiert. Erlaube den Mikrofonzugriff und versuche es erneut.",
