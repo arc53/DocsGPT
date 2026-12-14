@@ -206,7 +206,10 @@ describe('Chunks', () => {
     expect(container.textContent).toContain(
       'settings.sources.chunkCount {"count":1,"formatted":"1"}',
     );
-    expect(buttonByText('settings.sources.addChunk')).toBeDefined();
+    // A flat graph's Files tab embeds this list with no primary header action.
+    const add = buttonByText('settings.sources.addChunk');
+    expect(add?.dataset.variant).toBe('default');
+    expect(add?.querySelector('svg')).toBeNull();
   });
 
   // The header's byline already carries it; only a chunk list inside a file

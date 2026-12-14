@@ -480,10 +480,11 @@ const WebsiteTree: React.FC<WebsiteTreeProps> = ({
     return options;
   };
 
+  const showAddPages = canEdit && !status;
   const topRightAction = (
     <>
       {embedded ? null : headerAction}
-      {canEdit && !status ? (
+      {showAddPages ? (
         <Button place="chrome" type="button" onClick={() => setAddOpen(true)}>
           {tr('addPages')}
         </Button>
@@ -530,6 +531,7 @@ const WebsiteTree: React.FC<WebsiteTreeProps> = ({
         variant="pages"
         renderByline={renderByline}
         topRightAction={topRightAction}
+        hasPrimaryAction={showAddPages}
         headerMenu={headerMenu}
         statusLabel={status}
         getRowMenuOptions={getRowMenuOptions}

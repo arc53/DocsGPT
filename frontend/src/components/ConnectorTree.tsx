@@ -235,10 +235,11 @@ const ConnectorTree: React.FC<ConnectorTreeProps> = ({
     }
   };
 
+  const showSync = canEdit && canSync;
   const topRightAction = (
     <>
       {embedded ? null : headerAction}
-      {canEdit && canSync ? (
+      {showSync ? (
         <Button
           place="chrome"
           type="button"
@@ -335,6 +336,7 @@ const ConnectorTree: React.FC<ConnectorTreeProps> = ({
       sortEntries
       controllerRef={controllerRef}
       topRightAction={topRightAction}
+      hasPrimaryAction={showSync}
       headerMenu={headerMenu}
       extraContent={extraContent}
       onDirectoryDataLoaded={(data) => {

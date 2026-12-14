@@ -277,10 +277,11 @@ const FileTree: React.FC<FileTreeProps> = ({
 
   // headerAction stays visible while an upload/delete is in flight — only the
   // Add file button is suppressed then.
+  const showAddFile = canEdit && !isProcessing;
   const topRightAction = (
     <>
       {embedded ? null : headerAction}
-      {canEdit && !isProcessing ? (
+      {showAddFile ? (
         <Button place="chrome" type="button" onClick={handleAddFile}>
           {t('settings.sources.addFile')}
         </Button>
@@ -323,6 +324,7 @@ const FileTree: React.FC<FileTreeProps> = ({
       sortEntries={false}
       controllerRef={controllerRef}
       topRightAction={topRightAction}
+      hasPrimaryAction={showAddFile}
       headerMenu={headerMenu}
       statusLabel={statusLabel}
       getRowMenuOptions={getRowMenuOptions}

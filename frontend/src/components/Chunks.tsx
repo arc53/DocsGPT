@@ -121,8 +121,9 @@ interface ChunksProps {
    * no PathHeader here. The host's crumbs show the open chunk
    * (`onOpenChunkChange`) and close it (`controllerRef`).
    */
-  secondaryAdd?: boolean;
   embedded?: boolean;
+  /** The source header already has a primary action, such as Sync now. */
+  secondaryAdd?: boolean;
   /** Where the open chunk is; see {@link OpenChunkPosition}. */
   onOpenChunkChange?: (position: OpenChunkPosition) => void;
   /**
@@ -885,10 +886,10 @@ const Chunks: React.FC<ChunksProps> = ({
           place="chrome"
           type="button"
           className="sm:ml-auto"
-          variant={embedded || secondaryAdd ? 'outline' : 'default'}
+          variant={secondaryAdd ? 'outline' : 'default'}
           onClick={() => openSheet('add')}
         >
-          {(embedded || secondaryAdd) && <ACTIONS.add.icon aria-hidden />}
+          {secondaryAdd && <ACTIONS.add.icon aria-hidden />}
           {t('settings.sources.addChunk')}
         </Button>
       ) : null}

@@ -128,6 +128,8 @@ export interface TreeBrowserProps {
   sortEntries?: boolean;
   /** Top-right action area (e.g. Add File button, Sync button). */
   topRightAction: React.ReactNode;
+  /** Whether the source has its own primary action above Add chunk. */
+  hasPrimaryAction?: boolean;
   /**
    * The source's ⋯, last in the title row (PathHeader's `menu`). Never
    * portalled: an embedded tree's host draws its own.
@@ -317,6 +319,7 @@ const TreeBrowser: React.FC<TreeBrowserProps> = ({
   columnOrder = 'size-first',
   sortEntries = false,
   topRightAction,
+  hasPrimaryAction = false,
   headerMenu,
   statusLabel,
   getRowMenuOptions,
@@ -1160,6 +1163,7 @@ const TreeBrowser: React.FC<TreeBrowserProps> = ({
       <Chunks
         key={file.id}
         embedded
+        secondaryAdd={hasPrimaryAction}
         documentId={docId}
         documentName={sourceName}
         handleGoBack={() => setSelectedFile(null)}
