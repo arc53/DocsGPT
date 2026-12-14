@@ -642,8 +642,7 @@ class SchedulesRepository:
         threshold reads as paused by the scheduler. A Run now that succeeds
         on a schedule the scheduler paused would otherwise zero the count and
         make that pause read as the user's, though the schedule is still
-        paused. Resume sets the status to active first, in the same
-        transaction, so its reset still applies.
+        paused. Resume resets the count together with the status.
 
         Args:
             schedule_id: The schedule's id.

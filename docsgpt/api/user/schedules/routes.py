@@ -997,7 +997,7 @@ class ScheduleResource(Resource):
                 fields_in: Dict[str, Any] = {"status": "paused", "next_run_at": None}
             else:
                 # Resume: recurring recomputes from now; once honours run_at if still future.
-                fields_in = {"status": "active"}
+                fields_in = {"status": "active", "consecutive_failure_count": 0}
                 if existing.get("trigger_type") == "recurring":
                     try:
                         fields_in["next_run_at"] = next_cron_run(
@@ -1044,8 +1044,6 @@ class ScheduleResource(Resource):
             updated = SchedulesRepository(conn).update(
                 schedule_id, acting, fields_in,
             )
-            if action == "resume":
-                SchedulesRepository(conn).reset_failure_count(schedule_id)
         if action == "resume" and updated:
             _publish_schedule_event(
                 acting, "schedule.resumed", schedule_id, status="active",

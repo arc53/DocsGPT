@@ -233,7 +233,8 @@ class TestExecuteScheduledRunBody:
         with pg_engine.connect() as conn:
             sched = SchedulesRepository(conn).get_internal(str(schedule["id"]))
         assert sched["status"] == "paused"
-        assert "schedule.autopaused" in {e[0] for e in stub_events}
+        [notice] = [payload for name, payload, _ in stub_events if name == "schedule.autopaused"]
+        assert notice["consecutive_failure_count"] == sched["consecutive_failure_count"]
 
     def test_a_run_failing_after_the_user_paused_it_does_not_count(
         self, pg_engine, patched_engine, stub_events, monkeypatch,

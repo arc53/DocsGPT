@@ -293,7 +293,7 @@ def _after_failure(
             "schedule.autopaused",
             run,
             schedule,
-            consecutive_failure_count=settings.SCHEDULE_AUTOPAUSE_FAILURES,
+            consecutive_failure_count=failures,
         )
         # Once per pause: ``autopause`` flips only an active schedule, so the
         # runs a paused one still gets (Run now) don't notify again.
