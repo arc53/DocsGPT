@@ -1,3 +1,4 @@
+import { SidebarButton } from '@/components/ui/button';
 import { useId, type ReactElement } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
@@ -16,7 +17,6 @@ import {
   DropdownMenuTrigger,
 } from '../components/ui/dropdown-menu';
 import { Avatar } from '../components/ui/avatar';
-import { Button } from '../components/ui/button';
 import {
   Tooltip,
   TooltipContent,
@@ -228,10 +228,8 @@ export default function TeamSwitcher({
             {elsewhere}
           </button>
         ) : (
-          <Button
+          <SidebarButton
             type="button"
-            variant="sidebar-item"
-            size="lg"
             aria-label={t('teams.switcher.ariaLabel')}
             aria-describedby={describedBy}
             className="w-full"
@@ -252,7 +250,7 @@ export default function TeamSwitcher({
             {/* sidebar-item rows carry no right padding, so the chevron's
                 margin keeps it clear of the pill's end. */}
             <ChevronsUpDown className="text-muted-foreground mr-3 size-4" />
-          </Button>
+          </SidebarButton>
         )}
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-62">

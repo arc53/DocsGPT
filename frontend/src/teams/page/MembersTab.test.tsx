@@ -1,3 +1,4 @@
+import TeamHeaderActions from './TeamHeaderActions';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter, useLocation } from 'react-router-dom';
@@ -224,9 +225,9 @@ describe('MembersTab', () => {
   };
 
   const button = (label: string, scope: ParentNode = body()) =>
-    Array.from(scope.querySelectorAll<HTMLButtonElement>('button')).find(
-      (b) => b.textContent === label,
-    )!;
+    Array.from(
+      scope.querySelectorAll<HTMLButtonElement>('button,[role="menuitem"]'),
+    ).find((b) => b.textContent === label)!;
 
   it('shows each member in the four roles, the owner without a select', async () => {
     await render();
@@ -397,12 +398,23 @@ describe('MembersTab', () => {
       return <div data-testid="where">{useLocation().pathname}</div>;
     }
     const renderAt = async (role: 'owner' | 'admin' | 'editor' | 'viewer') => {
+      mockState.workspace ??= { current: 'personal', workspaces: [] };
       act(() => {
         root.render(
           <MemoryRouter initialEntries={['/teams/t1']}>
+            <TeamHeaderActions key={role} team={TEAM} role={role} />
             <MembersTab team={TEAM} role={role} grants={[]} />
             <Where />
           </MemoryRouter>,
+        );
+      });
+      await flush();
+      const trigger = body().querySelector<HTMLButtonElement>(
+        '[aria-haspopup="menu"]',
+      )!;
+      await act(async () => {
+        trigger.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
         );
       });
       await flush();

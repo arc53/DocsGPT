@@ -417,6 +417,46 @@ describe('SharedItemsTab, outside the team', () => {
     ).toBe('settings.teams.errors.roleRequired');
   });
 
+  it('distinguishes an unpaid agent from an owner lock', async () => {
+    const data = outside();
+    const [agent] = data.published;
+    data.published = [
+      {
+        ...agent,
+        outside_access: {
+          ...agent.outside_access,
+          paused_for: { reason: 'no_payer' },
+        },
+      },
+      {
+        ...agent,
+        agent_id: 'a6',
+        outside_access: {
+          ...agent.outside_access,
+          paused_for: { reason: 'team_locked' },
+        },
+      },
+    ];
+    getOutside.mockResolvedValue(data);
+    await render();
+    const [unpaid, locked] = rows('outside-published-row');
+    expect(
+      unpaid.querySelectorAll('[data-status-level="warning"]'),
+    ).toHaveLength(1);
+    expect(
+      unpaid
+        .querySelector('[data-slot="avatar"]')
+        ?.getAttribute('data-variant'),
+    ).toBe('warning');
+    expect(locked.querySelector('[data-status-level]')).toBeNull();
+    expect(
+      locked
+        .querySelector('[data-slot="avatar"]')
+        ?.getAttribute('data-variant'),
+    ).toBe('icon');
+    expect(locked.textContent).toContain('payer.common.pause.teamLocked');
+  });
+
   it('lists agents reachable from outside, read-only, opened in the team by Editors', async () => {
     await render([], 'editor');
     const [agent] = rows('outside-published-row');

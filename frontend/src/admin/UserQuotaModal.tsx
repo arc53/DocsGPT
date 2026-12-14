@@ -8,7 +8,7 @@ import { selectToken } from '../preferences/preferenceSlice';
 import { LoadingState } from '@/components/ui/loading-state';
 import { SectionHeader } from '@/components/ui/section-header';
 import { LoadError, fmtDate, userName } from './AdminUI';
-import QuotaEditor, { UsageBar } from './QuotaEditor';
+import useQuotaEditor, { UsageBar } from './QuotaEditor';
 import {
   sourceLabel,
   type BucketStatus,
@@ -75,8 +75,20 @@ export default function UserQuotaModal({
       budget.source_id ? teamNames[budget.source_id] : undefined,
     );
 
+  const editor = useQuotaEditor({
+    open: !!userId && !!data?.success,
+    scope: 'user',
+    subjectId: userId,
+    policy: override,
+    inheritHint:
+      'Overrides team allowances and the instance default for this user. Leave a budget as “Not set here” to keep what the user inherits.',
+    onSaved: onClose,
+    onCancel: onClose,
+  });
   return (
     <Modal
+      isPerformingTask={editor.busy}
+      footer={data?.success ? editor.footer : undefined}
       open={userId !== null}
       onOpenChange={(open) => {
         if (!open) onClose();
@@ -110,13 +122,7 @@ export default function UserQuotaModal({
           ) : null}
           <div className="border-border flex flex-col gap-2 border-t pt-4">
             <SectionHeader as="h3" size="xs" title="User override" />
-            <QuotaEditor
-              scope="user"
-              subjectId={userId}
-              policy={override}
-              inheritHint="Overrides team allowances and the instance default for this user. Leave a budget as “Not set here” to keep what the user inherits."
-              onSaved={load}
-            />
+            {editor.body}
           </div>
         </div>
       )}

@@ -121,7 +121,7 @@ export default function TeamsList() {
         <PageToolbar
           intro={t('settings.teams.subtitle')}
           action={
-            <Button size="field" shape="pill" onClick={openCreateModal}>
+            <Button place="chrome" onClick={openCreateModal}>
               {t('settings.teams.newTeam')}
             </Button>
           }
@@ -140,7 +140,7 @@ export default function TeamsList() {
           <EmptyState
             title={t('settings.teams.noTeams')}
             action={
-              <Button type="button" shape="pill" onClick={openCreateModal}>
+              <Button place="row" type="button" onClick={openCreateModal}>
                 {t('settings.teams.newTeam')}
               </Button>
             }

@@ -1,4 +1,4 @@
-import { act } from 'react';
+import { act, useCallback, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 
@@ -103,7 +103,29 @@ vi.mock('../../hooks', async (importOriginal) => ({
 }));
 
 import type { Team } from '../teamsSlice';
-import SettingsTab from './SettingsTab';
+import SettingsForm from './SettingsTab';
+import TeamHeaderActions from './TeamHeaderActions';
+
+// Render the page's Settings pair, including the same queued save in both exits.
+function SettingsTab({
+  onLeaveSave,
+  ...props
+}: Parameters<typeof SettingsForm>[0]) {
+  const [save, setSave] = useState<(() => Promise<void>) | null>(null);
+  const expose = useCallback(
+    (next: (() => Promise<void>) | null) => {
+      onLeaveSave?.(next);
+      setSave(() => next);
+    },
+    [onLeaveSave],
+  );
+  return (
+    <>
+      <TeamHeaderActions team={props.team} role={props.role} save={save} />
+      <SettingsForm {...props} onLeaveSave={expose} />
+    </>
+  );
+}
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -183,9 +205,9 @@ describe('SettingsTab', () => {
   };
 
   const button = (label: string, scope: ParentNode = body()) =>
-    Array.from(scope.querySelectorAll<HTMLButtonElement>('button')).find(
-      (b) => b.textContent === label,
-    );
+    Array.from(
+      scope.querySelectorAll<HTMLButtonElement>('button,[role="menuitem"]'),
+    ).find((b) => b.textContent === label);
 
   const nameField = () =>
     body().querySelector<HTMLInputElement>('input[name="team-name"]')!;
@@ -205,7 +227,20 @@ describe('SettingsTab', () => {
   const actions = () =>
     mockDispatch.mock.calls.map(([action]) => action as { type?: string });
 
+  const openActions = async () => {
+    const trigger = body().querySelector<HTMLButtonElement>(
+      '[aria-haspopup="menu"]',
+    )!;
+    await act(async () => {
+      trigger.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    await flush();
+  };
+
   const deleteAndConfirm = async () => {
+    await openActions();
     act(() => button('settings.teams.deleteTeam')!.click());
     await flush();
     const confirm = body().querySelector('[data-testid="confirm"]')!;
@@ -833,6 +868,12 @@ describe('SettingsTab', () => {
   });
 
   const openPicker = async () => {
+    expect(listMembers).not.toHaveBeenCalled();
+    await openActions();
+    expect(button('settings.teams.leave.action')).toBeUndefined();
+    await act(async () => button('settings.teams.transfer.title')!.click());
+    await flush();
+    expect(body().querySelector('[role="dialog"]')).not.toBeNull();
     const trigger = body().querySelector<HTMLElement>(
       '[role="combobox"][aria-label="settings.teams.transfer.memberLabel"]',
     )!;
@@ -931,8 +972,9 @@ describe('SettingsTab', () => {
   it('gives an Admin who is not the owner no transfer or delete', async () => {
     await render({ ...TEAM, is_owner: false, owner_id: 'lena' }, 'admin');
     expect(button('settings.teams.save')).toBeDefined();
+    await openActions();
     expect(button('settings.teams.deleteTeam')).toBeUndefined();
-    expect(button('settings.teams.transfer.action')).toBeUndefined();
+    expect(button('settings.teams.transfer.title')).toBeUndefined();
     expect(listMembers).not.toHaveBeenCalled();
   });
 });

@@ -86,9 +86,18 @@ describe('PersonalAccessTokens revoke', () => {
       root.render(<PersonalAccessTokens />);
     });
     const button = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="settings.accessTokens.revokeAria"]',
+      'button[aria-label="settings.accessTokens.actionsFor"]',
     )!;
-    await act(async () => button.click());
+    await act(async () => {
+      button.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    const revokeItem = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).find((item) => item.textContent === 'settings.accessTokens.revoke');
+    expect(revokeItem).toBeDefined();
+    await act(async () => revokeItem!.click());
     expect(confirmProps.current?.modalState).toBe('ACTIVE');
   };
 
