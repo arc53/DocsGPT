@@ -1366,7 +1366,8 @@ class PromoteDiscoveredTopic(Resource):
             "Add a discovered topic to the agent's own topics (one per question), so the decision model sorts "
             "questions into it from then on. Needs edit access to the agent. 409 with code 'topic_limit' when the "
             "agent already has ANALYTICS_MAX_TOPICS of its own, 'name_taken' when one of them has the name, and "
-            "'stale_write' when the agent changed meanwhile. Promoting a topic twice returns the first id."
+            "'stale_write' when the agent changed meanwhile. Promoting a topic again returns the id it got, unless "
+            "that topic was removed from the agent since: then it is added again."
         )
     )
     def post(self, topic_id):
@@ -1374,6 +1375,7 @@ class PromoteDiscoveredTopic(Resource):
 
         from pydantic import ValidationError
 
+        from docsgpt.analytics import emerging
         from docsgpt.analytics.config import STORED_CONTEXT
         from docsgpt.api.audit import record_event
         from docsgpt.storage.db.repositories.discovered_topics import DiscoveredTopicsRepository
@@ -1400,7 +1402,9 @@ class PromoteDiscoveredTopic(Resource):
                 topic = repo.topic(topic_id) if agent and repo.available() else None
                 if topic is None or topic["agent_id"] != str(agent["id"]):
                     raise AccessDenied(404, "Topic not found")
-                if topic["promoted_topic_id"]:
+                # Promoting again returns the topic it made, while the agent still has it; one the owner removed
+                # since is added afresh.
+                if topic["promoted_topic_id"] and topic["promoted_topic_id"] in emerging.owner_topic_ids(agent):
                     return make_response(jsonify({"success": True, "topic_id": topic["promoted_topic_id"]}), 200)
                 name = (data.get("name") or topic["name"] or "").strip()
                 if not name:

@@ -89,6 +89,40 @@ class TestOwnerTopicTrends:
         assert install["questions"] == pytest.approx(18.0)
         assert len(install["history"]) == 4 and install["change"] > 2
 
+    def _weekly(self, conn, aid, weeks, probabilities, n=12):
+        for week in weeks:
+            for _ in range(n):
+                cid, mid = _message(conn, aid, when=_weeks_ago(week))
+                _label(conn, aid, cid, mid, "topic_effective", probabilities, _weeks_ago(week))
+
+    def test_a_renamed_topic_is_compared_only_with_the_weeks_it_was_offered(self, pg_conn, on):
+        """12 questions a week throughout; ``Code`` became ``API`` late in week 3."""
+        agent = _agent(pg_conn)
+        aid = str(agent["id"])
+        self._weekly(pg_conn, aid, (6, 5, 4), {"Code": 1.0, schema.NONE_OPTION: 0.0})
+        self._weekly(pg_conn, aid, (3, 2, 1, 0), {"API": 1.0, schema.NONE_OPTION: 0.0})
+
+        trends_ = emerging.owner_topic_trends(pg_conn, aid, NOW)
+
+        # ``Code`` is no longer offered: no -100%. ``API`` reads weeks 1 and 2: not week 3, which it had only the
+        # end of, nor the weeks before it.
+        assert set(trends_) == {"API"}
+        api = trends_["API"]
+        assert api["history"] == [pytest.approx(12.0), pytest.approx(12.0)]
+        assert api["trend"] == "steady" and api["change"] == pytest.approx(0.0)
+
+    def test_weeks_a_topic_was_not_offered_are_left_out_of_its_history(self, pg_conn, on):
+        agent = _agent(pg_conn)
+        aid = str(agent["id"])
+        self._weekly(pg_conn, aid, (5, 4), {"Billing": 0.5, "Other": 0.5})
+        self._weekly(pg_conn, aid, (3, 2), {"Other": 1.0})  # Billing taken out of the list for two weeks
+        self._weekly(pg_conn, aid, (1, 0), {"Billing": 0.5, "Other": 0.5})
+
+        billing = emerging.owner_topic_trends(pg_conn, aid, NOW)["Billing"]
+
+        assert billing["history"] == [pytest.approx(6.0)] * 2  # weeks 1 and 4 of the 4 a trend reads
+        assert billing["trend"] == "steady" and billing["change"] == pytest.approx(0.0)
+
 
 @pytest.mark.usefixtures("requires_pgvector")
 class TestDiscovered:
@@ -295,6 +329,31 @@ class TestRoutes:
         again = _promote(app, pg_conn, "owner", tid, {"agent_id": aid})
         assert again.json["topic_id"] == added
         assert len(AgentsRepository(pg_conn).get_by_id(aid)["config"]["analytics"]["topics"]) == 2
+
+    def test_a_promotion_the_owner_removed_can_be_made_again(self, app, pg_conn, on):
+        agent = _agent(pg_conn, topics=[{"id": "billing01", "name": "Billing"}])
+        aid = str(agent["id"])
+        tid = self._topic(pg_conn, aid)
+        now = datetime.datetime.now(datetime.timezone.utc)
+        for _ in range(3):
+            cid, mid = _message(pg_conn, aid, "sso login", when=now)
+            DiscoveredTopicsRepository(pg_conn).add_questions(MODEL, [{
+                "message_id": mid, "agent_id": aid, "prompt": "sso login", "occurred_at": now,
+                "embedding": [1.0, 0.0], "topic_id": tid, "similarity": 0.9}])
+        first = _promote(app, pg_conn, "owner", tid, {"agent_id": aid}).json["topic_id"]
+        assert _get(app, pg_conn, "owner", aid).json["topics"][0]["promoted_topic_id"] == first
+        # The owner takes it out of the agent's topics again.
+        repo = AgentsRepository(pg_conn)
+        config = repo.get_by_id(aid)["config"]
+        config["analytics"]["topics"] = [t for t in config["analytics"]["topics"] if t["id"] != first]
+        repo.update_by_id(aid, {"config": config})
+
+        assert _get(app, pg_conn, "owner", aid).json["topics"][0]["promoted_topic_id"] is None
+        again = _promote(app, pg_conn, "owner", tid, {"agent_id": aid})
+        assert again.status_code == 200 and again.json["topic_id"] != first
+        stored = repo.get_by_id(aid)["config"]["analytics"]["topics"]
+        assert [t["id"] for t in stored] == ["billing01", again.json["topic_id"]]
+        assert _get(app, pg_conn, "owner", aid).json["topics"][0]["promoted_topic_id"] == again.json["topic_id"]
 
     def test_promote_refuses_a_taken_name_a_full_list_and_a_reader(self, app, pg_conn, on, monkeypatch):
         agent = _agent(pg_conn, topics=[{"id": "sso00001", "name": "sso setup"}])

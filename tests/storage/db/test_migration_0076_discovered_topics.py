@@ -1,4 +1,4 @@
-"""Migration 0075: topic discovery's tables on pgvector, and an upgrade that goes on without them."""
+"""Migration 0076: topic discovery's tables on pgvector, and an upgrade that goes on without them."""
 
 from __future__ import annotations
 
@@ -16,8 +16,8 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import text
 
-_0074 = "0074_name_trigram_index"
-_MIGRATION = importlib.import_module("docsgpt.alembic.versions.0075_discovered_topics")
+_PREVIOUS = "0075_device_settings_revision"
+_MIGRATION = importlib.import_module("docsgpt.alembic.versions.0076_discovered_topics")
 _TABLES = ("discovered_topics", "discovered_questions", "discovery_runs")
 
 
@@ -63,7 +63,7 @@ class TestWithPgvector:
 
     def test_downgrade_drops_the_tables_and_upgrade_restores_them(self, pg_engine):
         url = pg_engine.url.render_as_string(hide_password=False)
-        _run_alembic(url, "downgrade", _0074)
+        _run_alembic(url, "downgrade", _PREVIOUS)
         with pg_engine.connect() as conn:
             assert _tables(conn) == set()
             # other things (the pgvector store, GraphRAG) may use it
@@ -125,4 +125,4 @@ def test_a_server_without_pgvector_upgrades_without_the_tables(pg_engine, caplog
 
 def test_the_upgrade_notes_name_the_extension_statement():
     notes = Path(__file__).resolve().parents[3] / "docs" / "content" / "upgrading.mdx"
-    assert "0075_discovered_topics" in notes.read_text(encoding="utf-8")
+    assert "0076_discovered_topics" in notes.read_text(encoding="utf-8")

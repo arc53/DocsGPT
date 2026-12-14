@@ -893,16 +893,21 @@ class ConversationLabelsRepository:
     def topic_weeks(self, agent_id: str, schema_hash: str, now: datetime.datetime, weeks: int) -> Dict[str, Any]:
         """One agent's expected questions per effective topic per week, week 0 being the 7 days up to ``now``.
 
+        A topic was offered in a week when one of that week's ``topic_effective`` rows has it among its options
+        (every option is a key of ``probabilities``, at 0 too), so a renamed or removed topic has no weeks it was
+        not in the list.
+
         Returns:
-            ``{"topics": {name: [week 0, week 1, ...]}, "oldest": datetime or None}``, each list ``weeks + 1``
-            long; ``oldest`` is the agent's oldest ``topic_effective`` row, so a trend knows how much history
-            there is.
+            ``{"topics": {name: [week 0, week 1, ...]}, "offered": {name: [bool per week]}, "first": {name:
+            datetime}, "current": set of names}``: each list ``weeks + 1`` long; ``first`` is when each topic was
+            first offered (over every row, not only these weeks), so a trend knows how much history it has;
+            ``current`` is the options of the agent's latest row up to ``now`` (empty without one).
         """
         week = 7 * 24 * 3600
         params = {"agent_id": agent_id, "schema_hash": schema_hash, "now": now, "week": week,
                   "span": (weeks + 1) * week}
         where = ("l.agent_id = CAST(:agent_id AS uuid) AND l.label = 'topic_effective' "
-                 "AND l.schema_hash = :schema_hash")
+                 "AND l.schema_hash = :schema_hash AND l.occurred_at <= :now")
         result = self._conn.execute(
             text(
                 f"""
@@ -910,7 +915,7 @@ class ConversationLabelsRepository:
                        SUM(t.value::float8) AS expected
                 FROM conversation_labels l
                 CROSS JOIN LATERAL jsonb_each_text(l.probabilities) AS t(key, value)
-                WHERE {where} AND l.occurred_at <= :now AND l.occurred_at > :now - make_interval(secs => :span)
+                WHERE {where} AND l.occurred_at > :now - make_interval(secs => :span)
                 GROUP BY 1, 2
                 """
             ),
@@ -918,13 +923,34 @@ class ConversationLabelsRepository:
         )
         size = weeks + 1
         topics: Dict[str, List[float]] = {}
+        offered: Dict[str, List[bool]] = {}
         for row in result.fetchall():
             if 0 <= row.week < size:
                 topics.setdefault(row.topic, [0.0] * size)[row.week] += float(row.expected or 0)
-        oldest = self._conn.execute(
-            text(f"SELECT MIN(l.occurred_at) FROM conversation_labels l WHERE {where}"), params
+                offered.setdefault(row.topic, [False] * size)[row.week] = True
+        first = {
+            row.topic: row.first
+            for row in self._conn.execute(
+                text(
+                    f"""
+                    SELECT t.key AS topic, MIN(l.occurred_at) AS first
+                    FROM conversation_labels l
+                    CROSS JOIN LATERAL jsonb_object_keys(l.probabilities) AS t(key)
+                    WHERE {where} AND jsonb_typeof(l.probabilities) = 'object'
+                    GROUP BY 1
+                    """
+                ),
+                params,
+            ).fetchall()
+            if row.topic in topics
+        }
+        latest = self._conn.execute(
+            text(f"SELECT l.probabilities FROM conversation_labels l WHERE {where} "
+                 "ORDER BY l.occurred_at DESC LIMIT 1"),
+            params,
         ).scalar()
-        return {"topics": topics, "oldest": oldest}
+        current = set(latest) if isinstance(latest, dict) else set()
+        return {"topics": topics, "offered": offered, "first": first, "current": current}
 
     # ---- dashboard reads ----------------------------------------------------------------------------------------
 

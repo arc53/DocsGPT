@@ -7,7 +7,7 @@ check. The delete takes the graph's per-source advisory lock first, so the two
 take turns instead of deadlocking.
 
 The live tests run without needing the pgvector extension: where the database
-has no ``vector`` type (migration 0075 creates the extension when the server
+has no ``vector`` type (migration 0076 creates the extension when the server
 has it), ``vector`` is a plain ``float8[]`` domain, which nothing exercised here
 reads as a vector.
 """

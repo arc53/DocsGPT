@@ -267,6 +267,25 @@ class TestReviewFixes:
         assert discover.run()["embedded"] == 1
         assert discover.run()["embedded"] == 0
 
+    def test_a_question_edited_into_no_question_leaves_its_topic(self, db, embedder, names, decider, monkeypatch):
+        agent = _agent(db, topics=TOPICS)
+        aid = str(agent["id"])
+        _ask(db, aid, [f"install trouble {i}" for i in range(6)])
+        _label(db)
+        discover.run()
+        mid = db.execute(text("SELECT CAST(message_id AS text) FROM discovered_questions LIMIT 1")).scalar()
+        db.execute(text("UPDATE conversation_labels SET created_at = now() - interval '10 minutes'"))
+        db.execute(text("UPDATE conversation_messages SET prompt = 'Thanks!' WHERE id = :m"), {"m": mid})
+        monkeypatch.setattr(settings, "ANALYTICS_TURN_SETTLE_SECONDS", 0)
+        decider.answers["answer_status"] = {"fully answered": 0.05, "not a request": 0.95}
+        assert tasks.sweep()["messages"] == 1  # only the edited message is labelled again
+
+        report = discover.run()
+
+        assert report["embedded"] == 0 and report["dropped"] == 1
+        left = db.execute(text("SELECT CAST(message_id AS text) FROM discovered_questions")).scalars().all()
+        assert len(left) == 5 and mid not in left
+
     def test_a_message_deleted_while_it_was_embedded_is_skipped(self, db):
         agent = _agent(db)
         cid = _conversation(db, agent_id=str(agent["id"]))

@@ -2,8 +2,9 @@
 show, and the weekly summary names.
 
 Both kinds of topic get a trend (``docsgpt.analytics.trends``) from weekly counts: the 7 days up to now against
-the ``ANALYTICS_TREND_WEEKS`` weeks before them, cut to the weeks the agent has data for, so a new agent's first
-busy week is never a rise. The owner's topics count expected questions (sums of ``topic_effective``
+the ``ANALYTICS_TREND_WEEKS`` weeks before them, cut to the weeks there is data for, so a new agent's first busy
+week is never a rise. An owner's topic reads only the weeks it was one of the agent's options, so renaming one
+is neither a rise nor a fall. The owner's topics count expected questions (sums of ``topic_effective``
 probabilities); discovered topics count the questions put in them. A discovered topic first seen in the last 7
 days is ``new``. Discovered topics show only once they span ``ANALYTICS_DISCOVERY_MIN_CONVERSATIONS``
 conversations, the floor that keeps rare questions, which could point at one person, out of the list.
@@ -41,8 +42,10 @@ def history_weeks(oldest: Optional[datetime.datetime], now: datetime.datetime, w
     return max(0, min(weeks, int((now - WEEK - oldest) / WEEK)))
 
 
-def _trend(counts: List[float], available: int) -> Dict[str, Any]:
-    history = counts[1:1 + available]
+def _trend(counts: List[float], available: int, offered: Optional[List[bool]] = None) -> Dict[str, Any]:
+    """This week's count against the ``available`` weeks before it, leaving out the weeks ``offered`` says no to."""
+    weeks = range(1, 1 + available)
+    history = [counts[w] for w in weeks if offered is None or offered[w]]
     return {
         "questions": counts[0],
         "history": history,
@@ -52,23 +55,36 @@ def _trend(counts: List[float], available: int) -> Dict[str, Any]:
 
 
 def owner_topic_trends(conn: Connection, agent_id: str, now: datetime.datetime) -> Dict[str, Dict[str, Any]]:
-    """Each of the agent's topics (and folders) its questions were sorted into: this week, history and trend.
+    """Each of the agent's topics (and folders) its questions are sorted into now: this week, history and trend.
+
+    A topic is compared only with the weeks it was offered in: its history starts at the first whole week after it
+    first was (a renamed topic starts again under its new name) and skips weeks it was out of the list. A topic no
+    longer offered gets no trend, so a rename is never a fall.
 
     Returns:
         ``{name: {"questions", "history", "change", "trend"}}``; "none of these" is left out.
     """
     weeks = settings.ANALYTICS_TREND_WEEKS
     data = ConversationLabelsRepository(conn).topic_weeks(agent_id, schema.SCHEMA_HASH, now, weeks)
-    available = history_weeks(data["oldest"], now, weeks)
-    return {name: _trend(counts, available) for name, counts in data["topics"].items()
-            if name != schema.NONE_OPTION}
+    return {
+        name: _trend(counts, history_weeks(data["first"].get(name), now, weeks), data["offered"][name])
+        for name, counts in data["topics"].items()
+        if name != schema.NONE_OPTION and name in data["current"]
+    }
+
+
+def owner_topic_ids(agent: Optional[dict]) -> set:
+    """The ids of the agent's own topics, as its analytics settings store them now."""
+    analytics = ((agent or {}).get("config") or {}).get("analytics")
+    topics = analytics.get("topics") if isinstance(analytics, dict) else None
+    return {str(t["id"]) for t in topics or [] if isinstance(t, dict) and t.get("id")}
 
 
 def unavailable_reason(conn: Connection, agent: Optional[dict]) -> Optional[str]:
     """Why an agent has no discovered topics to show, or None when discovery runs for it.
 
     Returns:
-        ``disabled`` (the operator's switch, or analytics off for the instance), ``no_pgvector`` (migration 0075
+        ``disabled`` (the operator's switch, or analytics off for the instance), ``no_pgvector`` (migration 0076
         found no pgvector), ``agent_off`` (the agent's own analytics switch), or None.
     """
     from docsgpt.analytics.discover import enabled
@@ -92,7 +108,8 @@ def discovered(conn: Connection, agent: dict, now: datetime.datetime) -> Dict[st
         ``questions`` and ``unassigned``) and ``topics``: per topic its ``id``, ``name`` (None until named),
         ``description``, ``examples``, ``status`` (``new``, ``rising``, ``falling`` or ``steady``), ``questions``
         this week, ``history``, ``change``, ``not_answered`` (the rate over the window, None under
-        ``MIN_SAMPLE`` labelled answers), ``first_seen`` and ``promoted_topic_id``.
+        ``MIN_SAMPLE`` labelled answers), ``first_seen`` and ``promoted_topic_id`` (the agent's own topic it was added as, None when it wasn't or the
+        owner has removed that topic since).
     """
     reason = unavailable_reason(conn, agent)
     out: Dict[str, Any] = {"reason": reason, "grouped_at": None, "weeks": 0,
@@ -119,6 +136,8 @@ def discovered(conn: Connection, agent: dict, now: datetime.datetime) -> Dict[st
     since = now - datetime.timedelta(days=settings.ANALYTICS_DISCOVERY_WINDOW_DAYS)
     answered = repo.not_answered(agent_id, model, since, schema.SCHEMA_HASH)
     examples = repo.examples([t["id"] for t in rows], EXAMPLES)
+    # A promotion counts while the owner keeps the topic it made; once they remove it, the topic can be added again.
+    owned = owner_topic_ids(agent)
     topics = []
     for t in rows:
         figures = _trend([float(c) for c in counts["topics"][t["id"]]], available)
@@ -136,7 +155,7 @@ def discovered(conn: Connection, agent: dict, now: datetime.datetime) -> Dict[st
             "not_answered": (labelled["expected"] / labelled["labelled"]
                              if labelled["labelled"] >= MIN_SAMPLE else None),
             "first_seen": t["first_seen"],
-            "promoted_topic_id": t["promoted_topic_id"],
+            "promoted_topic_id": t["promoted_topic_id"] if t["promoted_topic_id"] in owned else None,
         })
     order = {NEW: 0, trends.RISING: 1, trends.STEADY: 2, trends.FALLING: 3}
     topics.sort(key=lambda t: (order[t["status"]], -t["questions"], (t["name"] or "").lower()))

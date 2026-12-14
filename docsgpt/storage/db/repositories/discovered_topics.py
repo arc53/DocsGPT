@@ -1,6 +1,6 @@
 """Repository for topic discovery: ``discovered_questions``, ``discovered_topics`` and ``discovery_runs``.
 
-The tables need pgvector (migration 0075 leaves them out without it), so every caller checks :meth:`available`
+The tables need pgvector (migration 0076 leaves them out without it), so every caller checks :meth:`available`
 first. Vectors go in as pgvector's text form (``'[0.1,0.2]'``) cast to the column's own type, read from the catalog
 so an extension kept in another schema works, and come back as ``real[]``; no psycopg type registration is needed.
 The similarity maths runs in numpy (``docsgpt.analytics.discovery``). Rows hold message ids, not text: the
@@ -29,6 +29,26 @@ NOT_ANSWERED = ("partially answered", "declined, no information", "asked a clari
 #: Characters of a question read for an example or a name.
 EXAMPLE_CHARS = 300
 _WEEK_SECONDS = 7 * 24 * 3600
+#: SQL: user message ``m``, with its ``answer_status`` row ``a``, is a question of its own: labelled a request,
+#: with text, not a reply that mostly continues the turn before it or only thanks, and not chit-chat. Its
+#: parameters are ``p`` (``NOT_A_QUESTION_P``) and ``reactions`` (``NOT_A_QUESTION_REACTIONS``).
+_QUESTION = """(
+    a.label = 'answer_status'
+    AND COALESCE((a.probabilities->>'not a request')::float8, 0) < :p
+    AND btrim(COALESCE(m.prompt, '')) <> ''
+    AND NOT EXISTS (
+        SELECT 1 FROM conversation_labels r
+        WHERE r.reply_message_id = a.message_id AND r.label = 'reaction'
+          AND (SELECT COALESCE(SUM(v.value::float8), 0)
+               FROM jsonb_each_text(r.probabilities) AS v(key, value)
+               WHERE v.key = ANY(CAST(:reactions AS text[]))) >= :p
+    )
+    AND NOT EXISTS (
+        SELECT 1 FROM conversation_labels t
+        WHERE t.message_id = a.message_id AND t.label = 'request_type' AND t.top = 'chit-chat'
+          AND t.p_top >= :p
+    )
+)"""
 
 
 def prompt_hash(prompt: str) -> str:
@@ -49,7 +69,7 @@ class DiscoveredTopicsRepository:
     # ---- schema ------------------------------------------------------------------------------------------------
 
     def available(self) -> bool:
-        """Whether migration 0075 created the tables (it does only where pgvector is)."""
+        """Whether migration 0076 created the tables (it does only where pgvector is)."""
         return bool(self._conn.execute(text("SELECT to_regclass('discovered_questions') IS NOT NULL")).scalar())
 
     def _vector_type(self) -> str:
@@ -85,32 +105,18 @@ class DiscoveredTopicsRepository:
         """
         result = self._conn.execute(
             text(
-                """
+                f"""
                 SELECT CAST(a.message_id AS text) AS message_id, CAST(a.conversation_id AS text) AS conversation_id,
                        CAST(a.agent_id AS text) AS agent_id, LEFT(m.prompt, :chars) AS prompt, a.occurred_at
                 FROM conversation_labels a
                 JOIN conversation_messages m ON m.id = a.message_id
                 JOIN agents ag ON ag.id = a.agent_id
-                WHERE a.label = 'answer_status' AND a.agent_id IS NOT NULL AND a.occurred_at >= :since
-                  AND COALESCE((a.probabilities->>'not a request')::float8, 0) < :p
+                WHERE a.agent_id IS NOT NULL AND a.occurred_at >= :since AND {_QUESTION}
                   AND COALESCE(ag.config->'analytics'->>'enabled', 'true') <> 'false'
-                  AND btrim(COALESCE(m.prompt, '')) <> ''
                   AND NOT EXISTS (
                       SELECT 1 FROM discovered_questions d
                       WHERE d.message_id = a.message_id AND d.model = :model
                         AND d.prompt_hash = md5(LEFT(m.prompt, :chars))
-                  )
-                  AND NOT EXISTS (
-                      SELECT 1 FROM conversation_labels r
-                      WHERE r.reply_message_id = a.message_id AND r.label = 'reaction'
-                        AND (SELECT COALESCE(SUM(v.value::float8), 0)
-                             FROM jsonb_each_text(r.probabilities) AS v(key, value)
-                             WHERE v.key = ANY(CAST(:reactions AS text[]))) >= :p
-                  )
-                  AND NOT EXISTS (
-                      SELECT 1 FROM conversation_labels t
-                      WHERE t.message_id = a.message_id AND t.label = 'request_type' AND t.top = 'chit-chat'
-                        AND t.p_top >= :p
                   )
                 ORDER BY a.occurred_at DESC, a.message_id
                 LIMIT :limit
@@ -120,6 +126,38 @@ class DiscoveredTopicsRepository:
              "reactions": list(NOT_A_QUESTION_REACTIONS)},
         )
         return [dict(row._mapping) for row in result.fetchall()]
+
+    def drop_unqualified(self, since: datetime.datetime, chars: int) -> int:
+        """Delete embedded questions from ``since`` on that :meth:`candidates` would no longer pick.
+
+        A message edited in place, or labelled again, can stop being a question of its own (``Thanks!``); its
+        embedding then leaves its topic's counts. So does one whose text changed since it was embedded (its
+        ``prompt_hash`` no longer matches): it is embedded again from the new text if it still is a question.
+        An agent with analytics off keeps its rows; :meth:`candidates` adds none for it.
+
+        Args:
+            since: The oldest message time read, as for :meth:`candidates`.
+            chars: Characters of each question embedded, as for :meth:`candidates`.
+
+        Returns:
+            Rows deleted.
+        """
+        deleted = self._conn.execute(
+            text(
+                f"""
+                DELETE FROM discovered_questions d
+                WHERE d.occurred_at >= :since
+                  AND NOT EXISTS (
+                      SELECT 1 FROM conversation_messages m
+                      JOIN conversation_labels a ON a.message_id = m.id
+                      WHERE m.id = d.message_id AND d.prompt_hash = md5(LEFT(m.prompt, :chars)) AND {_QUESTION}
+                  )
+                """
+            ),
+            {"since": since, "chars": int(chars), "p": NOT_A_QUESTION_P,
+             "reactions": list(NOT_A_QUESTION_REACTIONS)},
+        ).rowcount
+        return int(deleted or 0)
 
     def add_questions(self, model: str, rows: Sequence[Dict[str, Any]]) -> int:
         """Store embedded questions, replacing a row of another model.

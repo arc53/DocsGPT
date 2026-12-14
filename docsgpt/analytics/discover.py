@@ -1,10 +1,13 @@
 """Topic discovery: group an agent's questions into topics nobody had to name first, and keep them week to week.
 
 A beat task every ``ANALYTICS_DISCOVERY_SECONDS`` on the analytics queue, under its own Redis lock, while
-``DECISION_ANALYTICS_ENABLED`` and ``ANALYTICS_DISCOVERY_ENABLED`` are on and migration 0075 found pgvector. It
+``DECISION_ANALYTICS_ENABLED`` and ``ANALYTICS_DISCOVERY_ENABLED`` are on and migration 0076 found pgvector. It
 reads what the sweep labelled, so it adds no decision-model call, and it loads ``ANALYTICS_DISCOVERY_MODEL``
 (granite) in the worker only for the run. One run:
 
+0. **Drop.** Embedded questions that no longer are questions of their own, because an edit or a new label made
+   them a thanks, a follow-up or chit-chat, or whose text changed since, leave their topics
+   (``DiscoveredTopicsRepository.drop_unqualified``); one that still is a question is embedded again in step 1.
 1. **Embed.** Up to ``ANALYTICS_DISCOVERY_BATCH`` labelled questions not yet embedded, newest first, as far back
    as a trend reads (``ANALYTICS_TREND_WEEKS`` and the week itself). A question is a user message the sweep
    labelled as a request; a reply that mostly continues the turn before it, or only thanks, and chit-chat are left
@@ -150,6 +153,18 @@ def _assignments(message_ids: Sequence[str], centred: np.ndarray,
     index, similarity = discovery.assign(centred, centres, settings.ANALYTICS_DISCOVERY_ASSIGN_SIMILARITY)
     return [(mid, ids[k] if k >= 0 else None, float(s) if k >= 0 else None)
             for mid, k, s in zip(message_ids, index.tolist(), similarity.tolist())]
+
+
+def drop_unqualified(now: datetime.datetime) -> int:
+    """Step 0: take out of the topics the embedded questions that no longer are questions of their own (an edit or
+    a new label made them a thanks, a follow-up or chit-chat) or whose text changed since.
+
+    Returns:
+        Questions dropped.
+    """
+    since = now - datetime.timedelta(days=history_days())
+    with db_session() as conn:
+        return DiscoveredTopicsRepository(conn).drop_unqualified(since, EMBED_CHARS)
 
 
 def embed_new(model: Model, now: datetime.datetime, keep_going: Callable[[], bool] = lambda: True) -> int:
@@ -405,7 +420,8 @@ def run(now: Optional[datetime.datetime] = None) -> dict:
     """One discovery run, under its lock; see the module docstring.
 
     Returns:
-        ``{"embedded", "grouped", "named"}``, ``{"error": ...}``, or ``{"skipped": reason}``.
+        ``{"embedded", "grouped", "named"}`` (with ``dropped`` when questions left their topics, ``lock_lost``
+        when the lock went), ``{"error": ...}``, or ``{"skipped": reason}``.
     """
     from docsgpt.analytics.tasks import _Lock
 
@@ -431,8 +447,11 @@ def run(now: Optional[datetime.datetime] = None) -> dict:
 
     try:
         model = load_model(name)
+        dropped = drop_unqualified(now)
         report = {"embedded": embed_new(model, now, keep_going), "grouped": regroup(model, now, keep_going)}
         report["named"] = name_new(name, keep_going)
+        if dropped:
+            report["dropped"] = dropped
         if not held[0]:
             report["lock_lost"] = True
     except DiscoveryError as exc:
