@@ -13,15 +13,19 @@ conversations, the floor that keeps rare questions, which could point at one per
 from __future__ import annotations
 
 import datetime
+import logging
 from typing import Any, Dict, List, Optional
 
 from sqlalchemy import Connection
 
-from docsgpt.analytics import schema, trends
+from docsgpt.analytics import schema, topics, trends
+from docsgpt.analytics.config import AnalyticsConfig
 from docsgpt.analytics.insights import MIN_SAMPLE
 from docsgpt.core.settings import settings
 from docsgpt.storage.db.repositories.conversation_labels import ConversationLabelsRepository
 from docsgpt.storage.db.repositories.discovered_topics import DiscoveredTopicsRepository
+
+logger = logging.getLogger(__name__)
 
 NEW = "new"
 #: Example questions shown per discovered topic.
@@ -54,22 +58,36 @@ def _trend(counts: List[float], available: int, offered: Optional[List[bool]] = 
     }
 
 
-def owner_topic_trends(conn: Connection, agent_id: str, now: datetime.datetime) -> Dict[str, Dict[str, Any]]:
+def offered_topics(conn: Connection, agent: dict) -> Optional[set]:
+    """The options the agent's topic question asks now (its own topics, then its source folders), or None when
+    they can't be read (a broken source structure)."""
+    try:
+        config = AnalyticsConfig.parse(((agent.get("config") or {}).get("analytics")))
+        return set(topics.options(conn, agent, config))
+    except Exception:  # noqa: BLE001 - the latest labels stand in; a trend is not worth failing the page
+        logger.warning("Insights: no topic list for agent %s", agent.get("id"), exc_info=True)
+        return None
+
+
+def owner_topic_trends(conn: Connection, agent: dict, now: datetime.datetime) -> Dict[str, Dict[str, Any]]:
     """Each of the agent's topics (and folders) its questions are sorted into now: this week, history and trend.
 
     A topic is compared only with the weeks it was offered in: its history starts at the first whole week after it
-    first was (a renamed topic starts again under its new name) and skips weeks it was out of the list. A topic no
-    longer offered gets no trend, so a rename is never a fall.
+    first was (a renamed topic starts again under its new name) and skips weeks it was out of the list. A topic the
+    agent's settings no longer offer gets no trend, so a rename is never a fall, even before a question is labelled
+    with the new list. When the settings can't be read, the options of the latest label stand in.
 
     Returns:
         ``{name: {"questions", "history", "change", "trend"}}``; "none of these" is left out.
     """
     weeks = settings.ANALYTICS_TREND_WEEKS
-    data = ConversationLabelsRepository(conn).topic_weeks(agent_id, schema.SCHEMA_HASH, now, weeks)
+    data = ConversationLabelsRepository(conn).topic_weeks(str(agent["id"]), schema.SCHEMA_HASH, now, weeks)
+    offered = offered_topics(conn, agent)
+    current = data["current"] if offered is None else offered
     return {
         name: _trend(counts, history_weeks(data["first"].get(name), now, weeks), data["offered"][name])
         for name, counts in data["topics"].items()
-        if name != schema.NONE_OPTION and name in data["current"]
+        if name != schema.NONE_OPTION and name in current
     }
 
 

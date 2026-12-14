@@ -1337,7 +1337,7 @@ class GetDiscoveredTopics(Resource):
                 if agent is None:
                     return make_response(jsonify(empty), 200)
                 data = emerging.discovered(conn, agent, now)
-                owner_topics = emerging.owner_topic_trends(conn, agent_pg_id, now)
+                owner_topics = emerging.owner_topic_trends(conn, agent, now)
         except AccessDenied as denied:
             return _denied(denied)
         except Exception as err:

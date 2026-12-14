@@ -109,7 +109,7 @@ def summary(conn: Connection, agent: dict, now: datetime.datetime) -> Optional[t
         (t["status"], t["name"], t["change"]) for t in named
         if t["status"] in (trends.RISING, trends.FALLING) and t["change"] is not None
     ]
-    changes += [(f["trend"], name, f["change"]) for name, f in emerging.owner_topic_trends(conn, agent_id, now).items()
+    changes += [(f["trend"], name, f["change"]) for name, f in emerging.owner_topic_trends(conn, agent, now).items()
                 if f["trend"] in (trends.RISING, trends.FALLING) and f["change"] is not None]
     rising = sorted((c for c in changes if c[0] == trends.RISING), key=lambda c: (-c[2], c[1]))[:CHANGES_SHOWN]
     falling = sorted((c for c in changes if c[0] == trends.FALLING), key=lambda c: (c[2], c[1]))[:FALLING_SHOWN]

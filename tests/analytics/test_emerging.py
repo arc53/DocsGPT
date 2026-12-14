@@ -73,16 +73,21 @@ class TestHistoryWeeks:
         assert emerging.history_weeks(NOW - datetime.timedelta(days=400), NOW, 8) == 8
 
 
+def _own(*names):
+    """The agent's own topics, as its settings store them."""
+    return [{"id": f"topic{i:04d}", "name": name} for i, name in enumerate(names)]
+
+
 class TestOwnerTopicTrends:
     def test_a_topic_that_jumps_this_week_is_rising_and_none_of_these_is_left_out(self, pg_conn, on):
-        agent = _agent(pg_conn)
+        agent = _agent(pg_conn, topics=_own("install", "auth"))
         aid = str(agent["id"])
         for week, n in ((5, 1), (4, 6), (3, 6), (2, 5), (1, 6), (0, 20)):
             for _ in range(n):
                 cid, mid = _message(pg_conn, aid, when=_weeks_ago(week))
                 _label(pg_conn, aid, cid, mid, "topic_effective",
                        {"install": 0.9, schema.NONE_OPTION: 0.1}, _weeks_ago(week))
-        trends_ = emerging.owner_topic_trends(pg_conn, aid, NOW)
+        trends_ = emerging.owner_topic_trends(pg_conn, agent, NOW)
         assert set(trends_) == {"install"}
         install = trends_["install"]
         assert install["trend"] == "rising"
@@ -97,31 +102,53 @@ class TestOwnerTopicTrends:
 
     def test_a_renamed_topic_is_compared_only_with_the_weeks_it_was_offered(self, pg_conn, on):
         """12 questions a week throughout; ``Code`` became ``API`` late in week 3."""
-        agent = _agent(pg_conn)
+        agent = _agent(pg_conn, topics=_own("API", "Other"))
         aid = str(agent["id"])
-        self._weekly(pg_conn, aid, (6, 5, 4), {"Code": 1.0, schema.NONE_OPTION: 0.0})
-        self._weekly(pg_conn, aid, (3, 2, 1, 0), {"API": 1.0, schema.NONE_OPTION: 0.0})
+        self._weekly(pg_conn, aid, (6, 5, 4), {"Code": 1.0, "Other": 0.0, schema.NONE_OPTION: 0.0})
+        self._weekly(pg_conn, aid, (3, 2, 1, 0), {"API": 1.0, "Other": 0.0, schema.NONE_OPTION: 0.0})
 
-        trends_ = emerging.owner_topic_trends(pg_conn, aid, NOW)
+        trends_ = emerging.owner_topic_trends(pg_conn, agent, NOW)
 
         # ``Code`` is no longer offered: no -100%. ``API`` reads weeks 1 and 2: not week 3, which it had only the
         # end of, nor the weeks before it.
-        assert set(trends_) == {"API"}
+        assert set(trends_) == {"API", "Other"}
         api = trends_["API"]
         assert api["history"] == [pytest.approx(12.0), pytest.approx(12.0)]
         assert api["trend"] == "steady" and api["change"] == pytest.approx(0.0)
 
     def test_weeks_a_topic_was_not_offered_are_left_out_of_its_history(self, pg_conn, on):
-        agent = _agent(pg_conn)
+        agent = _agent(pg_conn, topics=_own("Billing", "Other"))
         aid = str(agent["id"])
         self._weekly(pg_conn, aid, (5, 4), {"Billing": 0.5, "Other": 0.5})
         self._weekly(pg_conn, aid, (3, 2), {"Other": 1.0})  # Billing taken out of the list for two weeks
         self._weekly(pg_conn, aid, (1, 0), {"Billing": 0.5, "Other": 0.5})
 
-        billing = emerging.owner_topic_trends(pg_conn, aid, NOW)["Billing"]
+        billing = emerging.owner_topic_trends(pg_conn, agent, NOW)["Billing"]
 
         assert billing["history"] == [pytest.approx(6.0)] * 2  # weeks 1 and 4 of the 4 a trend reads
         assert billing["trend"] == "steady" and billing["change"] == pytest.approx(0.0)
+
+    def test_a_topic_removed_from_the_settings_has_no_trend_before_new_questions_come(self, pg_conn, on):
+        """The owner renamed ``Code`` to ``API`` today and nobody has asked since: the labels still name ``Code``."""
+        agent = _agent(pg_conn, topics=_own("API", "Other"))
+        aid = str(agent["id"])
+        self._weekly(pg_conn, aid, (5, 4, 3, 2, 1), {"Code": 0.5, "Other": 0.5}, n=100)
+
+        trends_ = emerging.owner_topic_trends(pg_conn, agent, NOW)
+
+        assert "Code" not in trends_
+        assert trends_["Other"]["trend"] == "falling"  # it is still offered, and nobody asked this week
+
+    def test_without_its_settings_the_latest_labels_name_the_topics(self, pg_conn, on, monkeypatch):
+        agent = _agent(pg_conn, topics=_own("API", "Other"))
+        aid = str(agent["id"])
+        self._weekly(pg_conn, aid, (2, 1, 0), {"Code": 0.5, "Other": 0.5})
+
+        def broken(conn, row, config):
+            raise RuntimeError("source structure unreadable")
+
+        monkeypatch.setattr(emerging.topics, "options", broken)
+        assert set(emerging.owner_topic_trends(pg_conn, agent, NOW)) == {"Code", "Other"}
 
 
 @pytest.mark.usefixtures("requires_pgvector")
