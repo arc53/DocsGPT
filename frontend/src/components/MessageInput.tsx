@@ -1924,9 +1924,9 @@ export default function MessageInput({
           </span>
         )}
         {voiceError && (
-          <InlineMessage level="danger" className="basis-full">
-            {voiceError}
-          </InlineMessage>
+          <div className="basis-full px-2 pb-1 sm:px-3">
+            <InlineMessage level="danger">{voiceError}</InlineMessage>
+          </div>
         )}
 
         <div className="w-full">

@@ -41,29 +41,27 @@ export default function ToolsTrigger({
 }: ToolsTriggerProps) {
   const { t } = useTranslation();
   const count = selectedIds.length;
+  const label = t('settings.tools.label');
 
   const trigger = (
     <ComposerButton
       measuring={measuring}
-      compact={compact && count < 1}
+      compact={compact}
+      iconOnly={compact && count === 0}
       type="button"
       variant="outline"
-      className="max-w-[130px]"
-      label={
+      label={label}
+      aria-label={
         count > 0
           ? t('settings.tools.triggerLabel', {
               count,
               formatted: formatCount(count),
             })
-          : t('settings.tools.label')
+          : label
       }
     >
       <Wrench className="size-4" />
-      {!compact && (
-        <span className="text-foreground truncate overflow-hidden">
-          {t('settings.tools.label')}
-        </span>
-      )}
+      {!compact && <span className="text-foreground">{label}</span>}
       {/* The tools on in this chat, so the pill shows it without opening
               the picker. The aria-label says it for screen readers. */}
       {count > 0 && (
@@ -78,7 +76,7 @@ export default function ToolsTrigger({
     <MultiSelectPopover
       open={open}
       onOpenChange={onOpenChange}
-      title={t('settings.tools.label')}
+      title={label}
       items={items}
       selectedIds={selectedIds}
       onToggle={onToggle}

@@ -8,6 +8,8 @@ export type ComposerFit = { compact?: boolean; measuring?: boolean };
 export function ComposerButton({
   measuring,
   compact,
+  // A collapsed picker that keeps a count needs room for both icon and badge.
+  iconOnly = compact,
   label,
   children,
   ...props
@@ -21,7 +23,7 @@ export function ComposerButton({
         asChild
         place="row"
         variant="outline"
-        iconOnly={compact}
+        iconOnly={iconOnly}
         className={props.className}
       >
         <span>{children}</span>
@@ -34,7 +36,7 @@ export function ComposerButton({
           place="row"
           variant="outline"
           type="button"
-          iconOnly={compact}
+          iconOnly={iconOnly}
           aria-label={label}
           {...props}
         >

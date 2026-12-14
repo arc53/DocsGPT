@@ -62,23 +62,23 @@ export default function SourcesTrigger({
     ...docs.map((doc) => doc.name),
   ];
   const loneFolder = docs.length === 0 && selectedFolders.length === 1;
+  const label = count === 1 ? names[0] : t('conversation.sources.knowledge');
 
   const trigger = (
     <ComposerButton
       measuring={measuring}
-      compact={compact && count < 2}
+      compact={compact}
+      iconOnly={compact && count < 2}
       type="button"
       variant="outline"
-      className="max-w-[130px] sm:max-w-[150px]"
-      label={
+      label={label}
+      aria-label={
         count > 1
           ? t('conversation.sources.triggerLabel', {
               count,
               formatted: formatCount(count),
             })
-          : count === 1
-            ? names[0]
-            : t('conversation.sources.knowledge')
+          : label
       }
     >
       {/* One folder and nothing else reads as the folder. */}
@@ -89,10 +89,10 @@ export default function SourcesTrigger({
       )}
       {!compact && (
         <span
-          className="text-foreground truncate overflow-hidden"
+          className="text-foreground"
           title={count > 0 ? names.join(', ') : undefined}
         >
-          {count === 1 ? names[0] : t('conversation.sources.knowledge')}
+          {label}
         </span>
       )}
       {/* One source is named; several are counted, like the Tools pill.
