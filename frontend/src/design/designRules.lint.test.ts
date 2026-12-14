@@ -241,6 +241,24 @@ describe('button contract', () => {
   });
 });
 
+// The two rules these tests read, as design-rules.js configures them.
+type ResolvedDesignRules = {
+  'no-restricted-syntax': [number, ...{ selector: string; message: string }[]];
+  'no-restricted-imports': [
+    number,
+    { paths: { name: string; importNames: string[]; message: string }[] },
+  ];
+};
+
+const resolvedRules = async (
+  eslint: ESLint,
+  path: string,
+): Promise<ResolvedDesignRules> => {
+  const config = await eslint.calculateConfigForFile(path);
+  if (!config?.rules) throw new Error(`no ESLint config for ${path}`);
+  return config.rules as unknown as ResolvedDesignRules;
+};
+
 it('keeps app guards together and out of internal components, gallery and tests', async () => {
   const eslint = new ESLint();
   for (const [path, app] of [
@@ -249,21 +267,19 @@ it('keeps app guards together and out of internal components, gallery and tests'
     ['src/design/sections/ButtonSection.tsx', false],
     ['src/settings/Tools.workspace.test.tsx', false],
   ] as const) {
-    const config = await eslint.calculateConfigForFile(path);
-    const [severity, ...selectors] = config.rules['no-restricted-syntax'];
+    const rules = await resolvedRules(eslint, path);
+    const [severity, ...selectors] = rules['no-restricted-syntax'];
     expect(severity).toBe(2);
     for (const rule of [...buttonSelectors, ...statusSelectors]) {
-      expect(
-        selectors.some(
-          (entry: { selector: string }) => entry.selector === rule.selector,
-        ),
-      ).toBe(app);
+      expect(selectors.some((entry) => entry.selector === rule.selector)).toBe(
+        app,
+      );
     }
     if (app) {
       expect(selectors).toEqual(
         expect.arrayContaining([...everywhereSelectors, ...pageSelectors]),
       );
-      expect(config.rules['no-restricted-imports'][1].paths).toContainEqual(
+      expect(rules['no-restricted-imports'][1].paths).toContainEqual(
         verbImports,
       );
     }
@@ -276,8 +292,8 @@ it('restricts the non-action sync exemption to kind renderers and preserves othe
     'src/activity/calendar/WeekGrid.tsx',
     'src/settings/Tools.tsx',
   ]) {
-    const config = await lint.calculateConfigForFile(path);
-    const names = config.rules['no-restricted-imports'][1].paths[0].importNames;
+    const rules = await resolvedRules(lint, path);
+    const names = rules['no-restricted-imports'][1].paths[0].importNames;
     expect(names.includes('RefreshCw')).toBe(path.endsWith('Tools.tsx'));
     expect(names).toContain('Trash2');
   }
