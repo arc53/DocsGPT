@@ -439,5 +439,10 @@ class TestRouteEdges:
         monkeypatch.setattr(AgentsRepository, "update_by_id", lambda self, *a, **k: None)
         stale = _promote(app, pg_conn, "owner", unnamed, {"agent_id": aid, "name": "Sign-on"})
         assert stale.status_code == 409 and stale.json["code"] == "stale_write"
+        # deleted after it was read: no topic id that was never saved
+        monkeypatch.setattr(AgentsRepository, "update_by_id", lambda self, *a, **k: False)
+        gone = _promote(app, pg_conn, "owner", unnamed, {"agent_id": aid, "name": "Sign-on"})
+        assert gone.status_code == 404 and "topic_id" not in gone.json
+        assert repo.topic(unnamed)["promoted_topic_id"] is None
         monkeypatch.setattr(AgentsRepository, "update_by_id", lambda self, *a, **k: 1 / 0)
         assert _promote(app, pg_conn, "owner", unnamed, {"agent_id": aid, "name": "Sign-on"}).status_code == 400

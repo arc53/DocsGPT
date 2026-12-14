@@ -1430,6 +1430,8 @@ class PromoteDiscoveredTopic(Resource):
                                               expected_updated_at=agent.get("updated_at"))
                 if written is None:
                     return conflict("stale_write", "Agent was modified by someone else")
+                if not written:
+                    raise AccessDenied(404, "Agent not found")  # deleted since it was read
                 repo.promote(topic_id, new_id)
                 record_event(conn, "agent.updated", actor=user, agent_id=str(agent["id"]), fields=["config"])
         except AccessDenied as denied:
