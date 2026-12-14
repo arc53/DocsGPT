@@ -351,13 +351,13 @@ const ConversationBubble = forwardRef<
                     </div>
                     {shouldShowToggle && (
                       <IconButton
-                        place="chrome"
+                        place="row"
                         label={
                           isQuestionCollapsed
                             ? t('conversation.question.expand')
                             : t('conversation.question.collapse')
                         }
-                        variant="ghost"
+                        variant="ghost-muted"
                         onClick={(e) => {
                           e.stopPropagation();
                           setIsQuestionCollapsed(!isQuestionCollapsed);
@@ -381,12 +381,11 @@ const ConversationBubble = forwardRef<
                         place="row"
                         label={t('conversation.edit.label')}
                         icon={ACTIONS.edit.icon}
-                        variant="ghost"
+                        variant="ghost-muted"
                         onClick={() => {
                           setIsEditClicked(true);
                           setEditInputBox(message ?? '');
                         }}
-                        className="cursor-pointer"
                       />
                     )}
                   </div>

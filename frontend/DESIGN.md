@@ -167,18 +167,13 @@ Patterns:
   `has-[[data-state=checked]]:border-primary
 has-[[data-state=checked]]:bg-primary/5`; its wash beats the hover by
   design, so a chosen row never turns grey under the pointer.
-- A brand chip, a small action that opens something an answer produced (a
-  citation pill in its text), is also `variant="secondary" shape="pill"
-size="xs"`. It is the same tint as a pressed toggle; the difference is that
-  a chip never toggles and always opens or scrolls to something. The citation
-  pill keeps `h-5 min-w-5` (20px) so it sits in a line of text. An artifact an
-  answer produced is a card, not a chip (`components/ArtifactCard`, see
-  PATTERNS.md › Chat answer column).
-- The user's question bubble is `bg-secondary text-foreground`: the brand
-  tint as the fill, with body text in `foreground` (15.7:1 light, 12.4:1
-  dark) rather than `secondary-foreground`, which is only 4.5:1 in light.
-  Controls on it (the collapse chevron) are plain `ghost` with a lucide icon
-  in `currentColor`.
+- A citation opens the source from the line that cites it. Use a button
+  with `badgeVariants()` and `focusRing` for the brand tint, 12px text and
+  8px side padding. Keep it `h-5 min-w-5 border-0` so it fits inline.
+  Artifacts use `components/ArtifactCard` (PATTERNS.md › Chat answer column).
+- The user's question bubble uses `bg-secondary text-foreground` for body
+  text contrast of 15.7:1 in light mode and 12.4:1 in dark mode. Copy, Edit
+  and the collapse chevron use `IconButton place="row" variant="ghost-muted"`.
 - `white`, `black`, `transparent`, `current` and `inherit` are allowed; use
   them only for overlays and imagery, not for text or surfaces.
 - Swapping a state's colour for its same-hue token (amber to `warning`, red

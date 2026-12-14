@@ -532,9 +532,14 @@ describe('ConversationBubble', () => {
     const edit = container.querySelector(
       `button[aria-label="${tr('conversation.edit.label')}"]`,
     ) as HTMLButtonElement;
-    expect(edit.dataset.size).toBe('icon-sm');
-    expect(container.querySelector('button[aria-label="Copy"]')).toBeTruthy();
-    expect(edit.dataset.shape).toBe('pill');
+    const copy = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Copy"]',
+    )!;
+    for (const action of [edit, copy]) {
+      expect(action.dataset.size).toBe('icon-sm');
+      expect(action.dataset.variant).toBe('ghost-muted');
+      expect(action.dataset.shape).toBe('pill');
+    }
     // Hidden by opacity, not visibility: Tab reaches it, focus and touch show it.
     // The classes sit on its wrapper (IconButton owns its effects).
     const reveal = edit.parentElement as HTMLElement;
@@ -586,7 +591,7 @@ describe('ConversationBubble', () => {
     expect(submit).not.toHaveBeenCalled();
   });
 
-  it('renders the question on the secondary tint with a foreground chevron', async () => {
+  it('renders the question on the secondary tint with a muted row chevron', async () => {
     const scrollHeight = vi
       .spyOn(HTMLElement.prototype, 'scrollHeight', 'get')
       .mockReturnValue(200);
@@ -603,7 +608,9 @@ describe('ConversationBubble', () => {
     const toggle = bubble.querySelector<HTMLButtonElement>(
       `button[aria-label="${tr('conversation.question.expand')}"]`,
     )!;
-    expect(toggle.dataset.variant).toBe('ghost');
+    expect(toggle.dataset.variant).toBe('ghost-muted');
+    expect(toggle.dataset.size).toBe('icon-sm');
+    expect(toggle.dataset.shape).toBe('pill');
     expect(toggle.className).not.toContain('white/20');
     expect(toggle.querySelector('img')).toBeNull();
     expect(toggle.querySelector('svg')).not.toBeNull();
