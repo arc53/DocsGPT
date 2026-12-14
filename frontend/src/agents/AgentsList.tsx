@@ -358,8 +358,6 @@ function UserSectionButtons({
   atDepthLimit?: boolean;
 }) {
   const { t } = useTranslation();
-  const canCreate = useSelector(selectCanCreate);
-  if (!canCreate) return null;
   return (
     <ActionBar
       place="chrome"
@@ -517,13 +515,15 @@ function AgentFolderView({
         onNavigate={openFolder}
         meta={folderCountLine(t, folder, 'agent')}
         actions={
-          <UserSectionButtons
-            folderId={folderId}
-            atDepthLimit={!canCreateIn(tree, folderId)}
-            onNewFolder={onNewFolder}
-            onImport={onImport}
-            onNewAgent={onNewAgent}
-          />
+          canCreate && (
+            <UserSectionButtons
+              folderId={folderId}
+              atDepthLimit={!canCreateIn(tree, folderId)}
+              onNewFolder={onNewFolder}
+              onImport={onImport}
+              onNewAgent={onNewAgent}
+            />
+          )
         }
         menu={folderMenu.crumbMenu(folder)}
       />
@@ -754,7 +754,7 @@ function AgentSection({
             {t(`${copy}.description`)}
           </p>
         </div>
-        {isUser && (
+        {isUser && canCreate && (
           <div className="min-w-0 sm:flex-1">
             <UserSectionButtons
               folderId={null}

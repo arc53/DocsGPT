@@ -10,6 +10,8 @@ import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
 import { Link } from 'react-router-dom';
 
+import { cn } from '@/lib/utils';
+
 import {
   Breadcrumb,
   BreadcrumbItem,
@@ -96,7 +98,14 @@ export default function FolderCrumbRow({
   return (
     <div
       data-slot="folder-crumb-row"
-      className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-2 sm:grid-cols-[minmax(0,1fr)_auto_auto]"
+      // Give a measuring ActionBar the space after the crumbs. An auto
+      // track would shrink to the buttons it chose on the last layout.
+      className={cn(
+        'grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-2',
+        actions
+          ? 'sm:grid-cols-[fit-content(40%)_minmax(0,1fr)_auto]'
+          : 'sm:grid-cols-[minmax(0,1fr)_auto_auto]',
+      )}
     >
       <div className="col-start-1 row-start-1 flex min-h-9.5 min-w-0 items-center">
         <Breadcrumb className="min-w-0">

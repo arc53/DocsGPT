@@ -302,6 +302,22 @@ describe('AgentsList folders', () => {
     ).not.toBeNull();
   });
 
+  it('allocates the remaining folder header width to the measured action bar', async () => {
+    setUp();
+    await render('/agents/manage?folder=f1');
+    const row = container.querySelector('[data-slot="folder-crumb-row"]');
+    expect(row?.querySelector('[data-slot="action-bar"]')).not.toBeNull();
+    // An auto-sized second track locks the bar into its collapsed layout.
+    expect(row?.className).toContain('_minmax(0,1fr)_auto]');
+    expect(buttonLabels()).toEqual(
+      expect.arrayContaining([
+        'folders.newFolder',
+        'agents.importAgent',
+        'agents.newAgent',
+      ]),
+    );
+  });
+
   it('keeps the whole trail for a link to a nested folder', async () => {
     setUp();
     await render('/agents/manage?folder=f3');
